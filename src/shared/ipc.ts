@@ -365,7 +365,7 @@ export interface ConversationMessage {
   author: ConversationMessageAuthor;
   text: string;
   createdAt: string;
-  status: "streaming" | "completed" | "failed" | "interrupted";
+  status: "streaming" | "completed" | "failed" | "interrupted" | "partial" | "cancelled";
   itemType?: string;
   source?: "user" | "assistant" | "agent" | "system";
   senderBotId?: string;

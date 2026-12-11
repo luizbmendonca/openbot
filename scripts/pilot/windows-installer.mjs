@@ -47,7 +47,13 @@ async function smoke(phase, profile, version) {
     await run(
       process.execPath,
       ["scripts/pilot/installed-desktop.mjs", phase, exe, join(work, profile), version],
-      { env: { ...process.env, ...fixture?.env } },
+      {
+        env: {
+          ...process.env,
+          ...fixture?.env,
+          OPENBOT_PILOT_MANUAL_WINDOWS_UPDATE: version === versions[1] ? "1" : "0",
+        },
+      },
     );
     return true;
   } catch (error) {

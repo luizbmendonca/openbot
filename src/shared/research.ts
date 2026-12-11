@@ -32,6 +32,26 @@ export interface ResearchRun extends ResearchRequest {
   reservedTokens: number;
   usage: { inputTokens: number | null; outputTokens: number | null }[];
 }
+
+export function researchResultSections(
+  run: Pick<ResearchRun, "urls" | "findings" | "summary" | "pending">,
+): { title: string; body: string }[] {
+  const sections = [];
+  if (run.urls.length) {
+    const sources = [...new Set(run.urls)].map((url) => {
+      const quotes = new Set(
+        run.findings.filter((finding) => finding.url === url).map((f) => f.quote),
+      );
+      const passages = Array.from(quotes, (quote) => `“${quote}”`);
+      return [url, ...(passages.length ? passages : ["No verified passage."])].join("\n");
+    });
+    sections.push({ title: "Source evidence", body: sources.join("\n\n") });
+  }
+  if (run.summary) sections.push({ title: "Model summary", body: run.summary });
+  if (run.pending.length)
+    sections.push({ title: "Pending", body: [...new Set(run.pending)].join("\n") });
+  return sections;
+}
 export interface ResearchApi {
   list(botId: string): Promise<ResearchRun[]>;
   start(request: ResearchRequest): Promise<string>;

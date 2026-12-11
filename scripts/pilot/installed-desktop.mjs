@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { assertRecoveryCitations } from "./recovery-citations.mjs";
 
 const [phase, executable, profileArg, version] = process.argv.slice(2);
 if (
@@ -170,6 +171,16 @@ try {
   const info = await api("getAppInfo");
   assert.equal(info.name, "OpenBot Operador");
   assert.equal(info.version, version);
+  if (process.env.OPENBOT_PILOT_MANUAL_WINDOWS_UPDATE === "1") {
+    assert.equal(info.platform, "win32");
+    assert.equal(info.installation.updateChannel, "disabled");
+    const status = await api("update.check");
+    assert.equal(status.phase, "unsupported");
+    assert.match(status.message, /Windows installer/i);
+    assert.equal((await api("update.download")).phase, "unsupported");
+    await assert.rejects(api("update.install"), /not ready/i);
+    console.log("Unsigned NSIS confirmed manual-only updates.");
+  }
   console.log(
     "Installation",
     JSON.stringify(info),
@@ -272,16 +283,15 @@ try {
       const { reply } = await send(
         "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?",
       );
-      assert.match(reply, /35(?:\s*mil|[.,]000)/iu);
-      assert(reply.includes(state.ids[2]), "The source ID differs from the original correction.");
-      assert.match(
-        reply,
-        /pendente|pending|not (?:yet )?approved|não (?:foi |está )?aprovad|aguarda.*autoriza/iu,
+      const captured = messages.find((message) => message.id === state.ids[2]);
+      assert(
+        captured?.author === "user" && captured.text.includes("35 mil"),
+        "The correction source does not open on the original operator message.",
       );
-      assert.doesNotMatch(
+      assertRecoveryCitations(
         reply,
-        /no (?:correction|source) (?:id|identifier) is (?:documented|available)|(?:id|origem) da correção (?:não|desconhecid)/iu,
-        "The answer contradicts the source attribution.",
+        state.ids[2],
+        messages.map((message) => message.id),
       );
       console.log("M01 recovered the decision and source", state.ids[2]);
     } catch (error) {

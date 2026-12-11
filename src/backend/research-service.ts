@@ -442,8 +442,10 @@ export class ResearchService {
     for (const f of result.findings)
       if (!run.sources.some((s) => s.url === f.url && s.text.includes(f.quote)))
         throw new Error("Unverified citation returned by model.");
-    if (run.sources.length && !result.findings.length)
+    if (run.sources.length && !result.findings.length) {
+      run.pending = result.pending;
       throw new Error("No verifiable citations returned.");
+    }
     run.summary = result.summary;
     run.findings = result.findings;
     run.pending = result.pending;

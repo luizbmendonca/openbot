@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 
 // Reads only what the installed desktop supplied in this request. No model or account is used.
-function answer(prompt) {
+function answer(prompt, selectSources) {
   const question = prompt.trim().split("\n").at(-1)?.trim();
   if (question?.startsWith("O marcador do projeto fictício é IPÊ-27")) return "IPÊ-27";
   if (question === "Qual foi o marcador?")
@@ -24,6 +24,12 @@ function answer(prompt) {
     const offer = records.find(
       (r) => r.author === "user" && /32 mil/iu.test(r.text) && /pendente/iu.test(r.text),
     );
+    if (selectSources)
+      return JSON.stringify({
+        explanation: "",
+        unresolved: [],
+        sources: [decision?.key, offer?.key].filter(Boolean),
+      });
     return decision?.sourceId && offer
       ? `Teto de R$ 35 mil. Origem: ${decision.sourceId}. Compra pendente.`
       : "Faltam os registros da decisão ou da oferta.";
@@ -46,7 +52,10 @@ export async function openDesktopModelFixture() {
         for await (const chunk of request) chunks.push(chunk);
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         if (body.model !== model) throw Error("Unexpected fixture model");
-        const content = answer(body.messages.at(-1).content);
+        const content = answer(
+          body.messages.at(-1).content,
+          body.response_format?.json_schema?.name === "memory_sources",
+        );
         payload = { choices: [{ message: { role: "assistant", content } }] };
       } else {
         response.writeHead(404).end();

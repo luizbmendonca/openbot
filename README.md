@@ -48,6 +48,8 @@ OpenBot supports macOS 12 or newer on Apple Silicon and Windows 10 or newer on x
 1. Download the `OpenBot-Operador-*-x64.exe` when available from [fork releases](https://github.com/luizbmendonca/openbot/releases).
 2. Run the installer and open OpenBot.
 
+Install subsequent Windows versions with the NSIS installer. Automatic updates on Windows require a signed publisher for this channel.
+
 > [!IMPORTANT]
 > The Windows preview is not code-signed. Windows can show an `Unknown publisher` or SmartScreen
 > warning. Check the release checksum or GitHub build attestation before you run the installer.

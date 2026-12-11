@@ -274,9 +274,18 @@ describe.sequential("AgentService", () => {
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString());
       received.set(body.model, body.messages[0].content);
+      const keys = body.response_format?.json_schema?.schema.properties.sources.items.enum;
+      const mixed = body.messages[0].content.includes("calcule a margem");
+      const answer = keys
+        ? JSON.stringify({
+            explanation: mixed ? "A margem é de R$ 3 mil (35 mil menos 32 mil)." : "",
+            unresolved: mixed ? ["O prazo de entrega."] : [],
+            sources: keys,
+          })
+        : "Registrado.";
       res.end(
         JSON.stringify({
-          choices: [{ message: { content: "Registrado." } }],
+          choices: [{ message: { content: answer } }],
           usage: { prompt_tokens: 100, completion_tokens: 5 },
         }),
       );
@@ -334,7 +343,7 @@ describe.sequential("AgentService", () => {
         for (const target of models.filter((model) => model !== origin)) {
           await current.updateBot({ botId: id, model: origin });
           await current.updateBot({ botId: id, model: target });
-          await complete(id, "Qual é a decisão vigente e sua fonte?");
+          const question = await complete(id, "Qual é a decisão vigente e sua fonte?");
           let request: string | undefined;
           if (target === "gpt-5.6-luna")
             request = JSON.stringify(
@@ -343,13 +352,44 @@ describe.sequential("AgentService", () => {
             );
           else if (target === "claude-sonnet-5") request = claudePrompts.at(-1);
           else request = received.get(target.split("/")[1]);
-          expect(request, `${origin} → ${target}`).toContain(source);
+          if (target.startsWith("ollama/") || target.startsWith("lmstudio/")) {
+            expect(request).toContain('"key":"mem:');
+            expect(request).not.toContain(source);
+            const turnId = current
+              .listQueue(id)
+              .deliveries.find((row) => row.id === question)?.turnId;
+            const answer = (await current.readConversation(id)).messages.find(
+              (m) => m.author === "assistant" && m.turnId === turnId,
+            )?.text;
+            expect(answer).toContain(`Correção do operador: Teto vigente: R$ 35 mil [${source}]`);
+          } else expect(request, `${origin} → ${target}`).toContain(source);
           expect(request).toContain("35 mil");
           expect(request).toContain("32 mil");
           expect(request).toContain("pendente");
           expect(request).not.toContain("50 mil");
         }
       }
+      current.research = {
+        latest: () => ({ started: Date.now() + 1000 }),
+        context: () => "Earlier page: https://old.example.invalid. Prior result only.",
+        caller: () => "both",
+        runtimeChanged: () => {},
+        conversationRuns: () => [],
+      } as unknown as import("./research-service").ResearchService;
+      const id = "task-0";
+      await current.updateBot({ botId: id, model: "ollama/ollama-fixture" });
+      const query = await complete(
+        id,
+        "Cite a fonte da correção do teto, calcule a margem sobre a oferta e diga o prazo de entrega.",
+      );
+      const turn = current.listQueue(id).deliveries.find((row) => row.id === query)?.turnId;
+      const answer = (await current.readConversation(id)).messages.find(
+        (m) => m.author === "assistant" && m.turnId === turn,
+      )?.text;
+      expect(received.get("ollama-fixture")).toContain("Earlier page");
+      expect(answer).toContain("Correção do operador");
+      expect(answer).toContain("A margem é de R$ 3 mil");
+      expect(answer).toContain("Sem confirmação: O prazo de entrega.");
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

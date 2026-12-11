@@ -13,6 +13,7 @@ import {
   safeStorage,
   session,
   shell,
+  autoUpdater as squirrelUpdater,
   systemPreferences,
 } from "electron";
 import electronUpdater from "electron-updater";
@@ -545,6 +546,11 @@ if (!hasSingleInstanceLock) {
       const { autoUpdater } = electronUpdater;
       updateService = new UpdateService(autoUpdater, {
         currentVersion: app.getVersion(),
+        nativeMacUpdater: process.platform === "darwin" ? squirrelUpdater : undefined,
+        disabledReason:
+          app.isPackaged && process.platform === "win32"
+            ? "Use the Windows installer to update. A signed Windows publisher has not been configured."
+            : undefined,
         enabled:
           app.isPackaged &&
           supportsInstalledUpdates(process.platform) &&

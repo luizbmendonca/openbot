@@ -224,7 +224,7 @@ describe("operator model transports", () => {
     }
   });
 });
-async function runTurn(client: ChatAgentClient) {
+async function runTurn(client: ChatAgentClient, sources?: unknown[]) {
   const events: string[] = [];
   let complete!: () => void;
   const finished = new Promise<void>((resolve) => {
@@ -242,10 +242,77 @@ async function runTurn(client: ChatAgentClient) {
     threadId: "isolated-task",
     model: chatModelId(client.connection),
     input: [{ type: "text", text: "synthetic task" }],
+    memorySources: sources,
   });
   await finished;
   return events;
 }
+
+it("M01 renders each selected record with its own source and rejects a contradictory provider response before it enters history", async () => {
+  const client = new ChatAgentClient(config("ollama"), none);
+  client.start();
+  const sources = [
+    {
+      key: "mem:1",
+      id: "source-correction",
+      text: "Decisão de usar chá.",
+      label: "Correção do operador",
+    },
+    { key: "mem:2", id: "source-other", text: "Proposta pendente.", label: "Relato do operador" },
+  ];
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      completion(
+        JSON.stringify({ explanation: "", unresolved: [], sources: ["mem:2", "mem:1", "mem:2"] }),
+      ),
+    )
+    .mockResolvedValueOnce(
+      completion(JSON.stringify({ explanation: "", unresolved: [], sources: ["mem:1", "mem:34"] })),
+    )
+    .mockResolvedValueOnce(
+      completion(
+        "A origem é 88959141-cffe-46e7-8849-215835be8027. Justificativa: source-correction",
+      ),
+    )
+    .mockResolvedValueOnce(
+      completion(
+        JSON.stringify({
+          explanation: "",
+          unresolved: [],
+          sources: ["mem:1"],
+          answer: "A origem é falsa",
+        }),
+      ),
+    );
+  fetch.mockResolvedValueOnce(
+    completion(
+      JSON.stringify({
+        sources: ["mem:1"],
+        explanation: "A origem é 88959141-cffe-46e7-8849-215835be8027.",
+        unresolved: [],
+      }),
+    ),
+  );
+  vi.stubGlobal("fetch", fetch);
+  try {
+    expect((await runTurn(client, sources))[0]).toBe(
+      "Relato do operador: Proposta pendente. [source-other]\nCorreção do operador: Decisão de usar chá. [source-correction]",
+    );
+    const body = JSON.parse(fetch.mock.calls[0][1].body);
+    expect(body.response_format.json_schema.schema.properties.sources.items.enum).toEqual([
+      "mem:1",
+      "mem:2",
+    ]);
+    for (let i = 0; i < 4; i++) expect(await runTurn(client, sources)).toEqual(["failed"]);
+    const history = JSON.stringify(
+      await client.request("thread/read", { threadId: "isolated-task" }),
+    );
+    expect(history).not.toMatch(/88959141|origem é falsa|mem:34/);
+  } finally {
+    await client.stop();
+  }
+});
 
 it("preserves distinct reply times and reported usage when two provider turns begin in the same second", async () => {
   const client = new ChatAgentClient(config("ollama"), none);

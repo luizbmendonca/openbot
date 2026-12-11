@@ -2,14 +2,17 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { chatModelId, PROVIDERS } from "../shared/providers";
 import type { AgentClient } from "./agent-client";
+import { memoryAnswerFormat, renderMemoryAnswer } from "./memory-answer";
 import {
   type AppServerNotification,
   type AppServerRequest,
   getArray,
   getString,
+  isRecord,
   type TurnRecord,
 } from "./protocol";
 import { type FileAccess, type ProviderConnection, runProviderChat } from "./provider-chat";
+import type { MemorySource } from "./task-memory";
 
 export class ChatAgentClient
   extends EventEmitter<{
@@ -85,9 +88,13 @@ export class ChatAgentClient
           .map((item) => getString(item, "text") ?? "")
           .join("\n");
         const prompt = [this.#instructions.get(threadId), input].filter(Boolean).join("\n\n");
+        const sources =
+          isRecord(params) && Array.isArray(params.memorySources)
+            ? (params.memorySources as MemorySource[])
+            : undefined;
         const controller = new AbortController();
         const promise = new Promise<void>((resolve) => setImmediate(resolve)).then(() =>
-          this.#generate(threadId, turn, prompt, controller),
+          this.#generate(threadId, turn, prompt, controller, sources),
         );
         this.#active.set(threadId, { id: turn.id, controller, promise });
         return { turn: { id: turn.id } } as T;
@@ -96,7 +103,13 @@ export class ChatAgentClient
         throw new Error(`${PROVIDERS[this.provider]} does not implement ${method}.`);
     }
   }
-  async #generate(threadId: string, turn: TurnRecord, prompt: string, controller: AbortController) {
+  async #generate(
+    threadId: string,
+    turn: TurnRecord,
+    prompt: string,
+    controller: AbortController,
+    sources?: MemorySource[],
+  ) {
     const notify = (method: string, params: Record<string, unknown>) =>
       this.emit("notification", { method, params: { threadId, turnId: turn.id, ...params } });
     notify("turn/started", { turn: { id: turn.id } });
@@ -105,30 +118,48 @@ export class ChatAgentClient
       let used = this.connection;
       const selected = this.file(threadId);
       let fileRead = false;
-      const reply = await runProviderChat(used, prompt, signal, 2048, {
-        available: () => selected.available(),
-        read: async (signal) => {
-          fileRead = true;
-          return selected.read(signal);
-        },
-      }).catch(async (error) => {
-        if (
-          signal.aborted ||
-          fileRead ||
-          !(error instanceof Error) ||
-          !/quota|rate limit/i.test(error.message)
-        )
-          throw error;
-        const backup = this.fallback(threadId);
-        if (!backup) throw error;
-        used = backup;
-        return runProviderChat(backup, prompt, signal, 2048);
-      });
+      const format = sources?.length ? memoryAnswerFormat(sources) : undefined;
+      const reply =
+        sources?.length === 0
+          ? {
+              text: '{"explanation":"","sources":[],"unresolved":[]}',
+              inputTokens: 0,
+              outputTokens: 0,
+            }
+          : await runProviderChat(
+              used,
+              prompt,
+              signal,
+              2048,
+              sources
+                ? undefined
+                : {
+                    available: () => selected.available(),
+                    read: async (signal) => {
+                      fileRead = true;
+                      return selected.read(signal);
+                    },
+                  },
+              format,
+            ).catch(async (error) => {
+              if (
+                signal.aborted ||
+                fileRead ||
+                !(error instanceof Error) ||
+                !/quota|rate limit/i.test(error.message)
+              )
+                throw error;
+              const backup = this.fallback(threadId);
+              // A selection reply needs a provider that can enforce the source schema.
+              if (!backup || (sources && backup.provider === "copilot")) throw error;
+              used = backup;
+              return runProviderChat(backup, prompt, signal, 2048, undefined, format);
+            });
       signal.throwIfAborted();
       const item = {
         type: "agentMessage",
         id: randomUUID(),
-        text: reply.text,
+        text: sources ? renderMemoryAnswer(reply.text, sources) : reply.text,
         usage: {
           provider: used.provider,
           model: used.model,

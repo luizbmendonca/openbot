@@ -29,6 +29,7 @@ import {
   PROVIDERS,
   providerForModel,
 } from "../shared/providers";
+import { researchResultSections } from "../shared/research";
 import type { TaskMemoryChange } from "../shared/task-memory";
 import type { AgentClient, AgentProvider } from "./agent-client";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
@@ -1348,14 +1349,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         8_192,
         Math.floor(windowSize * 0.75) - (usage?.usedTokens ?? 0) - Buffer.byteLength(text),
       );
-      const selected = await memory.context(
+      const selected = await memory.turnContext(
         bot.id,
         delivery.id,
         budget,
         delivery.text,
         Boolean(delivery.replyToMessageId),
+        client instanceof ChatAgentClient &&
+          isLocalProvider(client.provider) &&
+          delivery.sender.kind === "user" &&
+          !skill &&
+          !managedAttachments.length &&
+          !this.#files.available(bot.id),
       );
-      if (selected) text = `${selected}\n\nCurrent message:\n${text}`;
+      if (selected.text) text = `${selected.text}\n\nCurrent message:\n${text}`;
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {
         input.push(
@@ -1390,6 +1397,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           model: bot.model,
           effort: bot.reasoningEffort,
           clientUserMessageId: delivery.id,
+          ...(selected.sources ? { memorySources: selected.sources } : {}),
           input,
           cwd: bot.workspacePath,
           runtimeWorkspaceRoots: [bot.workspacePath, this.#store.sharedRoot],
@@ -1557,11 +1565,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           author: "agent",
           source: "agent",
           itemType: "operatorResearch",
-          status: "completed",
+          status: run.status,
           createdAt: new Date(run.finished ?? run.started).toISOString(),
-          text: [run.summary, ...run.findings.map((f) => f.quote + " — " + f.url), ...run.pending]
-            .filter(Boolean)
-            .join("\n"),
+          text: [
+            `Research result · ${run.status}`,
+            ...researchResultSections(run).map(({ title, body }) => `${title}\n${body}`),
+          ].join("\n\n"),
         });
       }
     }

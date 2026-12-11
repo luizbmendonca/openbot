@@ -1,5 +1,6 @@
 import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Caller, ResearchMode } from "../../../shared/research";
+import { researchResultSections } from "../../../shared/research";
 
 export function ResearchPanel(props: {
   botId: string;
@@ -137,7 +138,16 @@ export function ResearchPanel(props: {
               <p>
                 {r.route} · {r.reason}
               </p>
-              <p>{r.summary}</p>
+              <Show when={r.status !== "running"}>
+                <For each={researchResultSections(r)}>
+                  {(section) => (
+                    <section>
+                      <h4>{section.title}</h4>
+                      <p class="message-copy">{section.body}</p>
+                    </section>
+                  )}
+                </For>
+              </Show>
               <For each={r.urls}>
                 {(url) => (
                   <button
@@ -148,14 +158,6 @@ export function ResearchPanel(props: {
                   </button>
                 )}
               </For>
-              <For each={r.findings}>
-                {(f) => (
-                  <p>
-                    {f.quote} — {f.url}
-                  </p>
-                )}
-              </For>
-              <For each={r.pending}>{(p) => <p>{p}</p>}</For>
               <For each={r.sources}>
                 {(s) => (
                   <details>
@@ -168,8 +170,7 @@ export function ResearchPanel(props: {
                 Reserved budget {r.reservedTokens} / {r.tokenLimit}. Measured input / output{" "}
                 {r.usage
                   .map(
-                    (u) =>
-                      (u.inputTokens ?? "unavailable") + " / " + (u.outputTokens ?? "unavailable"),
+                    (u) => `${u.inputTokens ?? "unavailable"} / ${u.outputTokens ?? "unavailable"}`,
                   )
                   .join(", ") || "unavailable"}
                 .

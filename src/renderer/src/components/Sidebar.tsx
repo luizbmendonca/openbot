@@ -550,6 +550,14 @@ export function Sidebar(props: SidebarProps) {
                     {metadata().revision ?? "revision unavailable"}
                   </p>
                   <p>Update channel: {metadata().updateChannel}</p>
+                  <Show
+                    when={
+                      props.appInfo?.platform === "win32" &&
+                      props.updateStatus.phase === "unsupported"
+                    }
+                  >
+                    <p>{props.updateStatus.message}</p>
+                  </Show>
                   <p>Profile: {metadata().profile}</p>
                 </details>
               )}
