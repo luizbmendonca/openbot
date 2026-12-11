@@ -58,10 +58,11 @@ export class BotStore {
   }
 
   initialize(): Promise<void> {
-    return (this.#initialization ??= this.#load().catch((error) => {
+    this.#initialization ??= this.#load().catch((error) => {
       this.#initialization = undefined;
       throw error;
-    }));
+    });
+    return this.#initialization;
   }
 
   async #load(): Promise<void> {
