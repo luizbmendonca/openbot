@@ -1,6 +1,8 @@
-appId: app.openbot.desktop
-productName: OpenBot
+appId: br.com.luizbmendonca.openbot.operador
+productName: OpenBot Operador
 asar: true
+asarUnpack:
+  - node_modules/@github/copilot-sdk-*/**/*
 artifactName: ${productName}-${version}-${arch}.${ext}
 electronUpdaterCompatibility: ">=2.16"
 electronFuses:
@@ -15,7 +17,8 @@ electronFuses:
   grantFileProtocolExtraPrivileges: false
 publish:
   provider: github
-  owner: NorbertBodziony
+  channel: operador
+  owner: luizbmendonca
   repo: openbot
 files:
   - out/**/*
@@ -39,12 +42,8 @@ mac:
   entitlementsInherit: build/entitlements.mac.inherit.plist
   darkModeSupport: true
   target:
-    - target: dmg
-      arch:
-        - arm64
-    - target: zip
-      arch:
-        - arm64
+    - dmg
+    - zip
 win:
   icon: build/icon.ico
   # Windows builds are intentionally unsigned until release signing is configured.
@@ -64,3 +63,5 @@ dmg:
       y: 180
       type: link
       path: /Applications
+linux:
+  category: Office

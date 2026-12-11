@@ -8,6 +8,8 @@ import type {
   MacPermissionId,
   MacPermissionsState,
 } from "../../../shared/ipc";
+import { isChatProvider, PROVIDERS as PROVIDER_NAMES } from "../../../shared/providers";
+import { ProviderConnections } from "./ProviderConnections";
 import { ProviderPicker, type ProviderPickerOption } from "./ProviderPicker";
 
 interface InitialSetupProps {
@@ -64,7 +66,12 @@ export function InitialSetup(props: InitialSetupProps) {
   const [permissionBusy, setPermissionBusy] = createSignal<MacPermissionId | null>(null);
   const [error, setError] = createSignal("");
   const providerOptions = createMemo<ProviderPickerOption[]>(() =>
-    PROVIDERS.map((provider) => {
+    [
+      ...PROVIDERS,
+      ...(props.agentStatus.providers ?? [])
+        .filter((p) => isChatProvider(p.id))
+        .map((p) => ({ id: p.id, name: PROVIDER_NAMES[p.id] })),
+    ].map((provider) => {
       const status = props.agentStatus.providers?.find((candidate) => candidate.id === provider.id);
       return {
         ...provider,
@@ -162,6 +169,7 @@ export function InitialSetup(props: InitialSetupProps) {
           onChange={setSelectedProvider}
         />
 
+        <ProviderConnections />
         <Show when={props.platform === "darwin"}>
           <section class="mac-permissions" aria-labelledby="mac-permissions-title">
             <div class="mac-permissions-heading">
@@ -252,7 +260,7 @@ function permissionLabel(state: MacPermissionsState["screenRecording"]): string 
 }
 
 function providerName(provider: AgentProviderId | null): string {
-  return provider === "claude" ? "Claude" : "Codex";
+  return provider ? PROVIDER_NAMES[provider] : "";
 }
 
 function fallbackProviderState(status: AgentStatus): AgentProviderState {

@@ -1,3 +1,12 @@
+import {
+  type ChatModelId,
+  isChatProvider,
+  type ProviderId,
+  type ProviderSettingsInput,
+  type ProviderSettingsView,
+} from "./providers";
+import type { TaskMemoryChange, TaskMemoryView } from "./task-memory";
+
 export const IPC_CHANNELS = {
   getAppInfo: "app:get-info",
   getSetupState: "app:get-setup-state",
@@ -14,12 +23,19 @@ export const IPC_CHANNELS = {
   maintenanceExportData: "maintenance:export-data",
   maintenanceExportDiagnostics: "maintenance:export-diagnostics",
   agentGetStatus: "agent:get-status",
+  providerList: "provider:list",
+  providerConfigure: "provider:configure",
+  providerDisconnect: "provider:disconnect",
+  providerChooseFile: "provider:choose-file",
+  providerRevokeFile: "provider:revoke-file",
   agentGetUsage: "agent:get-usage",
   agentListModels: "agent:list-models",
   agentListBots: "agent:list-bots",
   agentCreateBot: "agent:create-bot",
   agentUpdateBot: "agent:update-bot",
   agentDeleteBot: "agent:delete-bot",
+  agentReadTaskMemory: "agent:read-task-memory",
+  agentChangeTaskMemory: "agent:change-task-memory",
   agentReadConversation: "agent:read-conversation",
   agentSendMessage: "agent:send-message",
   agentSetMessageReaction: "agent:set-message-reaction",
@@ -37,6 +53,7 @@ export const IPC_CHANNELS = {
   browserActivate: "browser:activate",
   browserClose: "browser:close",
   browserListTabs: "browser:list-tabs",
+  browserSetOperatorControl: "browser:set-operator-control",
   browserGetControlState: "browser:get-control-state",
   browserSetVisible: "browser:set-visible",
 } as const;
@@ -77,7 +94,7 @@ export type AgentPhase = "idle" | "starting" | "ready" | "restarting" | "blocked
 
 export type CapabilityState = "ready" | "setup-required" | "unavailable";
 
-export type AgentProviderId = "codex" | "claude";
+export type AgentProviderId = ProviderId;
 export type AgentProviderState =
   | "not-started"
   | "checking"
@@ -113,6 +130,7 @@ export interface MacPermissionsState {
 }
 
 export type AgentAuthState =
+  | { kind: "provider"; name: string }
   | { kind: "unknown" }
   | { kind: "signed-out" }
   | { kind: "unsupported"; accountType: string }
@@ -152,6 +170,8 @@ export interface AgentStatus {
 }
 
 export interface BotSummary {
+  fallbackModel?: AgentModelId | null;
+  fallbackEndpoint?: string | null;
   id: string;
   name: string;
   role: string;
@@ -175,12 +195,13 @@ export const AGENT_MODELS = [
   "claude-opus-5",
   "claude-sonnet-5",
 ] as const;
-export type AgentModelId = (typeof AGENT_MODELS)[number];
+export type AgentModelId = (typeof AGENT_MODELS)[number] | ChatModelId;
 
 export const AGENT_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type AgentReasoningEffort = (typeof AGENT_REASONING_EFFORTS)[number];
 
 export interface AgentModelOption {
+  fileTool?: boolean;
   id: AgentModelId;
   name: string;
   description: string;
@@ -216,7 +237,14 @@ export const BOT_AVATAR_COLORS = [
 export type BotAvatarColor = (typeof BOT_AVATAR_COLORS)[number];
 
 export function isAgentModel(value: unknown): value is AgentModelId {
-  return typeof value === "string" && AGENT_MODELS.includes(value as AgentModelId);
+  if (typeof value !== "string") return false;
+  const slash = value.indexOf("/");
+  return (
+    AGENT_MODELS.some((model) => model === value) ||
+    (slash > 0 &&
+      isChatProvider(value.slice(0, slash)) &&
+      /^[\w.:-][\w./:-]{0,199}$/.test(value.slice(slash + 1)))
+  );
 }
 
 export function isClaudeModel(model: AgentModelId): boolean {
@@ -238,6 +266,7 @@ export function isAvatarColor(value: unknown): value is BotAvatarColor {
 }
 
 export interface UpdateBotInput {
+  fallbackModel?: AgentModelId | null;
   botId: string;
   name?: string;
   role?: string;
@@ -318,6 +347,12 @@ export interface QueueSnapshot {
 }
 
 export interface ConversationMessage {
+  usage?: {
+    provider: ProviderId;
+    model: string;
+    inputTokens: number | null;
+    outputTokens: number | null;
+  };
   id: string;
   turnId?: string;
   author: ConversationMessageAuthor;
@@ -486,6 +521,8 @@ export interface BrowserControlSession {
 }
 
 export interface BrowserControlState {
+  operatorControl?: boolean;
+  draining?: boolean;
   sessions: BrowserControlSession[];
 }
 
@@ -508,6 +545,11 @@ export interface BrowserVisibilityInput {
 }
 
 export interface AgentDesktopApi {
+  listProviders: () => Promise<ProviderSettingsView[]>;
+  configureProvider: (input: ProviderSettingsInput) => Promise<void>;
+  disconnectProvider: (provider: ProviderId) => Promise<void>;
+  chooseProviderFile: (botId: string) => Promise<string | null>;
+  revokeProviderFile: (botId: string) => Promise<void>;
   getStatus: () => Promise<AgentStatus>;
   getUsage: () => Promise<AccountUsage>;
   listModels: () => Promise<AgentModelOption[]>;
@@ -515,6 +557,8 @@ export interface AgentDesktopApi {
   createBot: () => Promise<BotSummary>;
   updateBot: (input: UpdateBotInput) => Promise<BotSummary>;
   deleteBot: (botId: string) => Promise<void>;
+  readTaskMemory: (botId: string) => Promise<TaskMemoryView>;
+  changeTaskMemory: (botId: string, change: TaskMemoryChange) => Promise<TaskMemoryView>;
   readConversation: (botId: string) => Promise<ConversationSnapshot>;
   chooseAttachments: () => Promise<DraftAttachment[]>;
   onAttachmentImport: (listener: (event: AttachmentImportEvent) => void) => () => void;
@@ -536,6 +580,7 @@ export interface BrowserDesktopApi {
   close: (tabId: string) => Promise<void>;
   listTabs: () => Promise<BrowserTab[]>;
   getControlState: () => Promise<BrowserControlState>;
+  setOperatorControl: (hold: boolean) => Promise<void>;
   setVisible: (input: BrowserVisibilityInput) => Promise<void>;
 }
 
@@ -553,6 +598,9 @@ export interface MaintenanceDesktopApi {
 }
 
 export interface OpenBotDesktopApi {
+  routines?: import("./routines").RoutinesApi;
+  operatorTools?: import("./operator-tools").OperatorToolsApi;
+  research?: import("./research").ResearchApi;
   getAppInfo: () => Promise<AppInfo>;
   getSetupState: () => Promise<AppSetupState>;
   saveSetup: (input: SaveSetupInput) => Promise<AppSetupState>;

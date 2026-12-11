@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   app,
@@ -11,6 +10,7 @@ import {
   Notification,
   type OpenDialogOptions,
   protocol,
+  safeStorage,
   session,
   shell,
   systemPreferences,
@@ -20,6 +20,12 @@ import { AgentService } from "../backend/agent-service";
 import { BotStore } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
 import { MailboxStore } from "../backend/mailbox-store";
+import { ConnectorStore } from "../backend/operator-connectors";
+import { OperatorSkills } from "../backend/operator-skills";
+import { runIsolatedChat } from "../backend/provider-chat";
+import { ProviderSettingsStore } from "../backend/provider-settings";
+import { ResearchService } from "../backend/research-service";
+import { RoutineService } from "../backend/routines";
 import {
   type AgentEvent,
   type AgentProviderId,
@@ -46,19 +52,28 @@ import {
   type SetQueuePausedInput,
   type UpdateBotInput,
 } from "../shared/ipc";
+import { isChatProvider, isProvider } from "../shared/providers";
+import { parseTaskMemoryChange } from "../shared/task-memory";
 import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
 import { exportDiagnostics, exportOpenBotData } from "./maintenance-service";
+import { operatorProfile } from "./operator-profile";
+import { readResearchPage } from "./research-browser";
+import { registerRoutineIpc } from "./routine-ipc";
 import { readSetupState, writeSetupState } from "./setup-store";
 import { handleTrusted } from "./trusted-ipc";
 import { isTrustedRendererUrl } from "./trusted-renderer";
 import { supportsInstalledUpdates, UpdateService } from "./update-service";
 
-if (!app.isPackaged) {
-  app.setPath("userData", join(app.getPath("appData"), "OpenBot Dev"));
-}
+const profile = operatorProfile(
+  app.getPath("appData"),
+  app.getPath("home"),
+  app.isPackaged,
+  app.commandLine.getSwitchValue("user-data-dir"),
+);
+app.setPath("userData", profile.userData);
 app.enableSandbox();
-if (process.platform === "win32") app.setAppUserModelId("app.openbot.desktop");
+if (process.platform === "win32") app.setAppUserModelId("br.com.luizbmendonca.openbot.operador");
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 protocol.registerSchemesAsPrivileged([
   {
@@ -75,6 +90,7 @@ let mainWindow: BrowserWindow | null = null;
 let browserHost: BrowserHost | null = null;
 let agentService: AgentService | null = null;
 let mailboxStore: MailboxStore | null = null;
+let routines: RoutineService | null = null;
 let updateService: UpdateService | null = null;
 let isQuitting = false;
 let shutdownStarted = false;
@@ -83,7 +99,8 @@ const SETUP_FILE = "openbot-setup-v2.json";
 const BROWSER_STATE_FILE = "openbot-browser-state-v1.json";
 
 const EXTERNAL_DESTINATIONS: Record<ExternalDestination, string> = {
-  "agent-setup": "https://github.com/NorbertBodziony/openbot/blob/main/docs/TROUBLESHOOTING.md",
+  "agent-setup":
+    "https://github.com/luizbmendonca/openbot/blob/codex/evolucao-apache/docs/TROUBLESHOOTING.md",
   feedback: "https://x.com/intent/post?text=Feedback%20for%20OpenBot%20%40norbertbodziony%3A%20",
   message: "https://x.com/norbertbodziony",
 };
@@ -163,6 +180,28 @@ function registerIpcHandlers(
     exportDiagnostics({ service, browser, updater, parentWindow: mainWindow }),
   );
 
+  handleTrusted(IPC_CHANNELS.providerList, () => service.providerSettings?.list() ?? []);
+  handleTrusted(IPC_CHANNELS.providerConfigure, (input: unknown) =>
+    service.configureProvider(input),
+  );
+  handleTrusted(IPC_CHANNELS.providerDisconnect, (provider: unknown) => {
+    if (!isChatProvider(provider)) throw new Error("Unknown provider.");
+    return service.disconnectProvider(provider);
+  });
+  handleTrusted(IPC_CHANNELS.providerChooseFile, async (input: unknown) => {
+    const botId = requireString(input, "botId");
+    const options: OpenDialogOptions = {
+      properties: ["openFile"],
+      title: "Allow this task to read a text file",
+    };
+    const result = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, options)
+      : await dialog.showOpenDialog(options);
+    return result.canceled ? null : service.grantFile(botId, result.filePaths[0]);
+  });
+  handleTrusted(IPC_CHANNELS.providerRevokeFile, (input: unknown) =>
+    service.revokeFile(requireString(input, "botId")),
+  );
   handleTrusted(IPC_CHANNELS.agentGetStatus, () => service.getStatus());
   handleTrusted(IPC_CHANNELS.agentGetUsage, () => service.getUsage());
   handleTrusted(IPC_CHANNELS.agentListModels, () => service.listModels());
@@ -173,6 +212,12 @@ function registerIpcHandlers(
   );
   handleTrusted(IPC_CHANNELS.agentDeleteBot, (botId: unknown) =>
     service.deleteBot(requireString(botId, "botId")),
+  );
+  handleTrusted(IPC_CHANNELS.agentReadTaskMemory, (botId: unknown) =>
+    service.readTaskMemory(requireString(botId, "botId")),
+  );
+  handleTrusted(IPC_CHANNELS.agentChangeTaskMemory, (botId: unknown, change: unknown) =>
+    service.changeTaskMemory(requireString(botId, "botId"), parseTaskMemoryChange(change)),
   );
   handleTrusted(IPC_CHANNELS.agentReadConversation, (botId: unknown) =>
     service.readConversation(requireString(botId, "botId")),
@@ -239,6 +284,10 @@ function registerIpcHandlers(
     browser.close(requireString(tabId, "tabId")),
   );
   handleTrusted(IPC_CHANNELS.browserListTabs, () => browser.listTabs());
+  handleTrusted(IPC_CHANNELS.browserSetOperatorControl, (hold: unknown) => {
+    if (typeof hold !== "boolean") throw Error("Invalid browser control request.");
+    return browser.setOperatorControl(hold);
+  });
   handleTrusted(IPC_CHANNELS.browserGetControlState, () => browser.getControlState());
   handleTrusted(IPC_CHANNELS.browserSetVisible, async (input: unknown) => {
     const parsed = parseVisibility(input);
@@ -254,7 +303,7 @@ function createWindow(): BrowserWindow {
     minHeight: 640,
     show: false,
     backgroundColor: "#0b0d0e",
-    title: "OpenBot",
+    title: "OpenBot Operador",
     ...(process.platform === "darwin"
       ? { titleBarStyle: "hidden" as const, trafficLightPosition: { x: 13, y: 14 } }
       : {}),
@@ -361,7 +410,7 @@ if (!hasSingleInstanceLock) {
     .then(async () => {
       configureContentSecurityPolicy();
       mainWindow = createWindow();
-      const store = new BotStore(app.getPath("userData"), homedir());
+      const store = new BotStore(profile.userData, profile.workspaceParent, profile.workspaceName);
       await store.initialize();
       mailboxStore = new MailboxStore(app.getPath("userData"), store.sharedRoot);
       await mailboxStore.initialize();
@@ -383,7 +432,89 @@ if (!hasSingleInstanceLock) {
         30_000,
         setupState.preferredProvider ?? "codex",
       );
+      agentService.providerSettings = new ProviderSettingsStore(
+        join(app.getPath("userData"), "provider-settings.json"),
+        {
+          encrypt(value) {
+            if (
+              !safeStorage.isEncryptionAvailable() ||
+              (process.platform === "linux" &&
+                safeStorage.getSelectedStorageBackend() === "basic_text")
+            )
+              throw new Error("Unlock your system credential store before saving a provider key.");
+            return safeStorage.encryptString(value);
+          },
+          decrypt(value) {
+            return safeStorage.decryptString(value);
+          },
+        },
+      );
+      await agentService.providerSettings.load();
       const service = agentService;
+      const connectors = new ConnectorStore(profile.userData);
+      service.connectors = connectors;
+      const skills = new OperatorSkills(profile.userData);
+      service.skills = skills;
+      const existingBot = (raw: unknown) => {
+        const id = requireString(raw, "botId");
+        if (!store.list().some((b) => b.id === id)) throw new Error("Unknown agent.");
+        return id;
+      };
+      routines = new RoutineService(profile.userData, connectors);
+      registerRoutineIpc(routines, existingBot, () => mainWindow);
+      routines.start();
+      handleTrusted("operator:connections", () => connectors.list());
+      handleTrusted("operator:connect", (input) => connectors.connect(input));
+      handleTrusted("operator:disconnect", (id) =>
+        connectors.disconnect(requireString(id, "connection")),
+      );
+      handleTrusted("operator:skills", (bot) => skills.list(existingBot(bot)));
+      handleTrusted("operator:install-skill", (bot, name, body) =>
+        skills.install(
+          existingBot(bot),
+          requireString(name, "name"),
+          requireString(body, "instructions"),
+        ),
+      );
+      handleTrusted("operator:activate-skill", (bot, id) =>
+        skills.activate(existingBot(bot), id === null ? null : requireString(id, "version")),
+      );
+      service.research = new ResearchService(profile.userData, {
+        profile: (id) => {
+          const bot = store.list().find((b) => b.id === id);
+          return bot && { name: bot.name, instructions: [bot.role, bot.description].join("\n") };
+        },
+        model: (id) => {
+          const bot = store.list().find((b) => b.id === id);
+          const connection = bot && service.providerConnection(bot.model);
+          return connection && ["ollama", "lmstudio"].includes(connection.provider)
+            ? { ask: (prompt, signal, max) => runIsolatedChat(connection, prompt, signal, max) }
+            : null;
+        },
+        context: (id) => store.taskMemory.context(id, "", 2400),
+        page: readResearchPage,
+        changed: (id) => service.researchChanged(id),
+      });
+      const research = service.research;
+      handleTrusted("research:list", (id) => research.list(requireString(id, "botId")));
+      handleTrusted("research:start", (input) => research.start(input));
+      handleTrusted("research:cancel", (bot, id) =>
+        research.cancel(requireString(bot, "botId"), requireString(id, "run")),
+      );
+      handleTrusted("research:revoke-page", (bot, id, url) =>
+        research.revokePage(
+          requireString(bot, "botId"),
+          requireString(id, "run"),
+          requireString(url, "URL"),
+        ),
+      );
+      handleTrusted("research:revoke", (bot, id) =>
+        research.revoke(requireString(bot, "botId"), requireString(id, "run")),
+      );
+      handleTrusted("research:caller", (bot) => research.caller(requireString(bot, "botId")));
+      handleTrusted("research:set-caller", (bot, caller) =>
+        research.setCaller(requireString(bot, "botId"), caller),
+      );
       const { autoUpdater } = electronUpdater;
       updateService = new UpdateService(autoUpdater, {
         currentVersion: app.getVersion(),
@@ -472,7 +603,7 @@ async function requestMacPermission(permission: MacPermissionId): Promise<MacPer
 function parseProvider(input: unknown): AgentProviderId {
   if (!input || typeof input !== "object") throw new Error("Setup input is required.");
   const provider = Reflect.get(input, "preferredProvider");
-  if (provider !== "codex" && provider !== "claude") throw new Error("Unknown provider.");
+  if (!isProvider(provider)) throw new Error("Unknown provider.");
   return provider;
 }
 
@@ -499,8 +630,16 @@ async function prepareForShutdown(): Promise<void> {
   shutdownStarted = true;
   isQuitting = true;
   updateService?.stop();
+  await routines?.close();
   await (browserHost?.destroy() ?? Promise.resolve());
   await (agentService?.stop() ?? Promise.resolve());
+  if (agentService) {
+    const research = agentService.research;
+    agentService.research = undefined;
+    research?.close();
+  }
+  agentService?.connectors?.close();
+  agentService?.skills?.close();
 }
 
 function requireString(value: unknown, field: string): string {
@@ -562,6 +701,11 @@ function parseUpdateBot(value: unknown): UpdateBotInput {
   if (value.model !== undefined) {
     if (!isAgentModel(value.model)) throw new Error("Invalid agent model.");
     result.model = value.model;
+  }
+  if (value.fallbackModel !== undefined) {
+    if (value.fallbackModel !== null && !isAgentModel(value.fallbackModel))
+      throw new Error("Invalid fallback model.");
+    result.fallbackModel = value.fallbackModel;
   }
   if (value.reasoningEffort !== undefined) {
     if (!isReasoningEffort(value.reasoningEffort)) throw new Error("Invalid reasoning effort.");

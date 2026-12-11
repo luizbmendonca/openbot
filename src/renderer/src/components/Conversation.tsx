@@ -17,14 +17,20 @@ import type {
   UpdateBotInput,
 } from "../../../shared/ipc";
 import { MESSAGE_REACTIONS, MORE_MESSAGE_REACTIONS } from "../../../shared/ipc";
+import { isChatProvider, isLocalProvider, providerForModel } from "../../../shared/providers";
 import type { BotMessage, BotProfile } from "../data";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
 import { ChoiceCard, PromptCard } from "./ConversationPrompts";
+import { OperatorToolsPanel } from "./OperatorToolsPanel";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
+import { ProviderFileGrant } from "./ProviderConnections";
 import { ProviderModelPicker } from "./ProviderModelPicker";
+import { ResearchPanel } from "./ResearchPanel";
+import { RoutinePanel } from "./RoutinePanel";
 import { SidebarToggleIcon } from "./Sidebar";
+import { TaskMemoryPanel } from "./TaskMemoryPanel";
 
 interface ConversationProps {
   agentStatus: AgentStatus;
@@ -69,6 +75,11 @@ interface ConversationProps {
 }
 
 interface ComposerDraft {
+  research?: {
+    mode: import("../../../shared/research").ResearchMode;
+    pages: string;
+    profileId?: string;
+  };
   text: string;
   attachments: DraftAttachment[];
   replyToMessageId: string | null;
@@ -444,12 +455,21 @@ function ExchangeSystemRow(props: {
           </button>
         </Show>
       </Show>
+      <Show when={props.message.usage}>
+        {(usage) => (
+          <small>
+            {usage().provider} · {usage().model} · {usage().inputTokens ?? "?"} in /{" "}
+            {usage().outputTokens ?? "?"} out
+          </small>
+        )}
+      </Show>
       <time dateTime={props.message.time}>{props.message.time}</time>
     </div>
   );
 }
 
 function MessageBody(props: {
+  sourceIds: ReadonlySet<string>;
   message: BotMessage;
   referencedMessage?: BotMessage;
   bots: BotProfile[];
@@ -472,6 +492,7 @@ function MessageBody(props: {
         <p class="message-copy">
           <RichMessageText
             body={props.message.body}
+            sourceIds={props.sourceIds}
             bots={props.bots}
             onSelectAgent={props.onSelectAgent}
             onOpenLink={props.onOpenLink}
@@ -603,15 +624,34 @@ function MessageActions(props: {
 }
 
 function RichMessageText(props: {
+  sourceIds: ReadonlySet<string>;
   body: string;
   bots: BotProfile[];
   onSelectAgent: (botId: string) => void;
   onOpenLink: (url: string) => void;
 }) {
-  const parts = createMemo(() => richMessageParts(props.body, props.bots));
+  const parts = createMemo(() => richMessageParts(props.body, props.bots, props.sourceIds));
   return (
     <For each={parts()}>
       {(part) => {
+        if (part.source) {
+          const localId = `message-${part.source}`;
+          return (
+            <a
+              class="message-link"
+              href={`#${localId}`}
+              title="Open original message"
+              onClick={(event) => {
+                event.preventDefault();
+                const original = document.getElementById(localId);
+                original?.focus({ preventScroll: true });
+                original?.scrollIntoView?.({ block: "center" });
+              }}
+            >
+              {part.text}
+            </a>
+          );
+        }
         if (part.url) {
           return (
             <a
@@ -658,16 +698,39 @@ function RichMessageText(props: {
 }
 
 interface RichMessagePart {
+  source?: string;
   text: string;
   bot?: BotProfile;
   url?: string;
 }
 
-function richMessageParts(body: string, bots: BotProfile[]): RichMessagePart[] {
+function richMessageParts(
+  body: string,
+  bots: BotProfile[],
+  sourceIds: ReadonlySet<string>,
+): RichMessagePart[] {
   const parts: RichMessagePart[] = [];
   for (const part of linkedMessageParts(body)) {
-    if (part.url) parts.push(part);
-    else parts.push(...taggedMessageParts(part.text, bots));
+    if (part.url) {
+      const pathId = new URL(part.url).pathname.split("/").at(-1);
+      const source = sourceIds.has(part.text)
+        ? part.text
+        : pathId && sourceIds.has(pathId)
+          ? pathId
+          : undefined;
+      parts.push(source ? { text: part.text === part.url ? source : part.text, source } : part);
+    } else {
+      let offset = 0;
+      for (const match of part.text.matchAll(/[\w][\w:-]{7,}/gu)) {
+        if (!sourceIds.has(match[0])) continue;
+        parts.push(...taggedMessageParts(part.text.slice(offset, match.index), bots), {
+          text: match[0],
+          source: match[0],
+        });
+        offset = match.index + match[0].length;
+      }
+      parts.push(...taggedMessageParts(part.text.slice(offset), bots));
+    }
   }
   return parts;
 }
@@ -796,6 +859,7 @@ function ThinkingDisclosure(props: { message: BotMessage }) {
 }
 
 export function Conversation(props: ConversationProps) {
+  const sourceIds = createMemo(() => new Set(props.messages.map((message) => message.id)));
   const agentReady = () => props.agentStatus.phase === "ready";
   const [drafts, setDrafts] = createSignal<Record<string, ComposerDraft>>({});
   const [showAttachments, setShowAttachments] = createSignal(false);
@@ -1355,12 +1419,37 @@ export function Conversation(props: ConversationProps) {
     stickToLatest = true;
     setSubmitting(true);
     setComposerError(null);
-    const sent = await props.onSendMessage(
-      text,
-      attachments.map((item) => item.id),
-      override ? null : draft.replyToMessageId,
-    );
-    setSubmitting(false);
+    let sent = false;
+    try {
+      if (!override && draft.research) {
+        if (attachments.length || draft.replyToMessageId)
+          throw new Error("Research accepts the question and the pages listed for this task.");
+        const research = window.openbot.research;
+        if (!research) throw new Error("Research is unavailable.");
+        await research.start({
+          botId,
+          question: text,
+          urls: draft.research.pages
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+          mode: draft.research.mode,
+          profileId: draft.research.profileId,
+          tokenLimit: 32000,
+          timeoutSeconds: 180,
+        });
+        sent = true;
+      } else
+        sent = await props.onSendMessage(
+          text,
+          attachments.map((item) => item.id),
+          override ? null : draft.replyToMessageId,
+        );
+    } catch (error) {
+      setComposerError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSubmitting(false);
+    }
     if (sent) {
       setDrafts((current) => ({ ...current, [botId]: EMPTY_DRAFT }));
       finishOnboarding(botId);
@@ -1771,6 +1860,8 @@ export function Conversation(props: ConversationProps) {
                       when={message.kind === "thinking"}
                       fallback={
                         <article
+                          id={`message-${message.id}`}
+                          tabIndex={-1}
                           class="message-entry"
                           classList={{
                             "message-entry-animated": animateEntrance,
@@ -1785,6 +1876,7 @@ export function Conversation(props: ConversationProps) {
                             >
                               <MessageBody
                                 message={message}
+                                sourceIds={sourceIds()}
                                 referencedMessage={props.messages.find(
                                   (candidate) => candidate.id === message.replyToMessageId,
                                 )}
@@ -1896,8 +1988,77 @@ export function Conversation(props: ConversationProps) {
               <FileIcon />
               {attachmentBusy() ? "Importing…" : "Attach files"}
             </button>
+            <Show when={window.openbot.research}>
+              <button
+                type="button"
+                onClick={() => {
+                  updateCurrentDraft({ research: { mode: "auto", pages: "" } });
+                  setShowAttachments(false);
+                }}
+              >
+                Research web pages
+              </button>
+            </Show>
             <span class="attachment-menu-hint">You can also drop files or paste an image</span>
           </div>
+        </Show>
+        <Show when={currentDraft().research}>
+          {(draft) => (
+            <section
+              class="operator-panel composer-research"
+              aria-label="Research for next message"
+            >
+              <label>
+                Authorized pages for this question
+                <textarea
+                  rows="2"
+                  value={draft().pages}
+                  onInput={(e) =>
+                    updateCurrentDraft({ research: { ...draft(), pages: e.currentTarget.value } })
+                  }
+                  placeholder="One URL per line"
+                />
+              </label>
+              <label>
+                Research mode
+                <select
+                  value={draft().mode}
+                  onChange={(e) =>
+                    updateCurrentDraft({
+                      research: {
+                        ...draft(),
+                        mode: e.currentTarget
+                          .value as import("../../../shared/research").ResearchMode,
+                      },
+                    })
+                  }
+                >
+                  <option value="auto">Let the agent choose</option>
+                  <option value="off">Work directly</option>
+                  <option value="required">Require a separate session</option>
+                </select>
+              </label>
+              <label>
+                Specialist
+                <select
+                  value={draft().profileId ?? ""}
+                  onChange={(e) =>
+                    updateCurrentDraft({
+                      research: { ...draft(), profileId: e.currentTarget.value || undefined },
+                    })
+                  }
+                >
+                  <option value="">Temporary assistant when needed</option>
+                  <For each={props.bots.filter((b) => b.id !== props.bot?.id)}>
+                    {(b) => <option value={b.id}>{b.name}</option>}
+                  </For>
+                </select>
+              </label>
+              <button type="button" onClick={() => updateCurrentDraft({ research: undefined })}>
+                Return to chat
+              </button>
+            </section>
+          )}
         </Show>
         <For each={currentDraft().attachments}>
           {(attachment) => (
@@ -2217,6 +2378,23 @@ export function Conversation(props: ConversationProps) {
                 onInput={(event) => setBrowserAddress(event.currentTarget.value)}
               />
             </form>
+            <button
+              type="button"
+              class="browser-operator-control"
+              aria-pressed={Boolean(props.browserControlState.operatorControl)}
+              disabled={props.browserControlState.draining}
+              onClick={() =>
+                void window.openbot.browser
+                  .setOperatorControl(!props.browserControlState.operatorControl)
+                  .catch((error) => setComposerError(String(error)))
+              }
+            >
+              {props.browserControlState.draining
+                ? "Finishing action…"
+                : props.browserControlState.operatorControl
+                  ? "Return control"
+                  : "Take control"}
+            </button>
             <button type="button" class="browser-toolbar-button" aria-label="Browser menu">
               <span class="browser-menu-dots">•••</span>
             </button>
@@ -2356,6 +2534,14 @@ export function Conversation(props: ConversationProps) {
                 onBlur={() => saveBotPatch({ description: settingsDescription() })}
               />
             </label>
+            <Show when={props.bot?.id} keyed>
+              {(id) => (
+                <>
+                  <OperatorToolsPanel botId={id} />
+                  <ResearchPanel botId={id} profiles={props.bots} />
+                </>
+              )}
+            </Show>
             <section class="agent-settings-model" aria-labelledby="agent-model-heading">
               <div class="agent-settings-section-heading">
                 <strong id="agent-model-heading">Runtime</strong>
@@ -2381,6 +2567,40 @@ export function Conversation(props: ConversationProps) {
                     {(model) => <p class="agent-settings-model-description">{model.description}</p>}
                   </Show>
                 </div>
+                <Show when={isChatProvider(providerForModel(settingsModel()))}>
+                  <label class="agent-settings-model-row">
+                    If quota is reached
+                    <select
+                      aria-label="Authorized fallback model"
+                      value={props.bot?.fallbackModel ?? ""}
+                      onChange={(event) =>
+                        void saveBotPatch({
+                          fallbackModel: (event.currentTarget.value as AgentModelId) || null,
+                        })
+                      }
+                    >
+                      <option value="">Wait for my choice</option>
+                      <For
+                        each={props.modelOptions.filter(
+                          (option) =>
+                            isChatProvider(providerForModel(option.id)) &&
+                            providerForModel(option.id) !== providerForModel(settingsModel()) &&
+                            (!isLocalProvider(providerForModel(settingsModel())) ||
+                              isLocalProvider(providerForModel(option.id))),
+                        )}
+                      >
+                        {(option) => (
+                          <option value={option.id}>
+                            {option.name} · {option.description}
+                          </option>
+                        )}
+                      </For>
+                    </select>
+                  </label>
+                </Show>
+                <Show when={selectedModel()?.fileTool && props.bot?.id} keyed>
+                  {(id) => <ProviderFileGrant botId={id} />}
+                </Show>
                 <label class="agent-settings-model-row agent-settings-thinking-row">
                   <span>Reasoning</span>
                   <select
@@ -2399,6 +2619,19 @@ export function Conversation(props: ConversationProps) {
                 </label>
               </div>
             </section>
+            <Show when={props.bot?.id} keyed>
+              {(botId) => <TaskMemoryPanel botId={botId} messages={props.messages} />}
+            </Show>
+            <Show when={window.openbot.routines && props.bot?.id} keyed>
+              {(owner) => (
+                <details>
+                  <summary>Workflows and runs</summary>
+                  <Show when={window.openbot.routines}>
+                    {(api) => <RoutinePanel owner={owner} api={api()} />}
+                  </Show>
+                </details>
+              )}
+            </Show>
             <Show when={settingsSaveError()}>
               {(message) => (
                 <p class="agent-settings-save-error" role="alert">

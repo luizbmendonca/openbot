@@ -1,6 +1,6 @@
-# OpenBot
+# OpenBot Operador
 
-[![CI](https://github.com/NorbertBodziony/openbot/actions/workflows/ci.yml/badge.svg)](https://github.com/NorbertBodziony/openbot/actions/workflows/ci.yml)
+[![CI](https://github.com/luizbmendonca/openbot/actions/workflows/ci.yml/badge.svg)](https://github.com/luizbmendonca/openbot/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 OpenBot is a local-first desktop workspace for persistent AI teammates. It supports the local
@@ -32,16 +32,20 @@ visited pages use the network, and installed plugins may connect to their own se
 
 ## Install
 
+The individual operator pilot runs from this Apache branch. For a local build, use Bun 1.3.11 and Node 22.12 or newer, then run `bun install --frozen-lockfile` and `bun run dev`. On Apple Silicon, `bun run dist:mac` creates the pilot disk image under `dist/`. The pilot has separate development and installed profiles. Use `--user-data-dir=/absolute/path` when launching the desktop with disposable data.
+
+In agent settings, choose a local or hosted model, inspect task memory and its sources, authorize research pages, manage skill versions and configure workflow deliveries. The scenario catalog and execution evidence are in [the pilot directory](docs/evolucoes/operador-individual/).
+
 OpenBot supports macOS 12 or newer on Apple Silicon and Windows 10 or newer on x64 systems.
 
 ### macOS
 
-1. Download the latest `OpenBot-*.dmg` from [GitHub Releases](https://github.com/NorbertBodziony/openbot/releases).
+1. Download the signed `OpenBot-Operador-*.dmg` when available from [fork releases](https://github.com/luizbmendonca/openbot/releases).
 2. Drag OpenBot to Applications and open it.
 
 ### Windows
 
-1. Download the latest `OpenBot-*-x64.exe` from [GitHub Releases](https://github.com/NorbertBodziony/openbot/releases).
+1. Download the `OpenBot-Operador-*-x64.exe` when available from [fork releases](https://github.com/luizbmendonca/openbot/releases).
 2. Run the installer and open OpenBot.
 
 > [!IMPORTANT]
@@ -50,7 +54,7 @@ OpenBot supports macOS 12 or newer on Apple Silicon and Windows 10 or newer on x
 
 ### Agent setup
 
-Install at least one supported CLI. You can install both.
+Choose an installed local model or configure a provider. For the original Codex or Claude runtimes, install the corresponding CLI.
 
 Codex CLI on macOS:
 

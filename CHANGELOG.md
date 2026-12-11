@@ -5,6 +5,11 @@ All notable changes to OpenBot will be documented here. The project follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
+- First OpenBot Operador pilot from the Apache desktop line. The fork uses its own application ID, data directories, and update channel.
+- Added sourced task memory, isolated local research sessions, configurable model providers, versioned skills and individually approved workflow deliveries.
+
 ## [0.1.11] - 2026-08-16
 
 ### Added

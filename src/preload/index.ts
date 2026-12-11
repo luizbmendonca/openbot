@@ -62,6 +62,38 @@ window.addEventListener("paste", (event) => {
 });
 
 const openbotApi: OpenBotDesktopApi = {
+  routines: {
+    revokeFile: (owner, id) => ipcRenderer.invoke("routine:revoke-file", owner, id),
+    recordReceipt: (owner, id, receipt) =>
+      ipcRenderer.invoke("routine:record-receipt", owner, id, receipt),
+    list: (owner) => ipcRenderer.invoke("routine:list", owner),
+    save: (owner, id, version, draft) =>
+      ipcRenderer.invoke("routine:save", owner, id, version, draft),
+    chooseFile: (owner) => ipcRenderer.invoke("routine:file", owner),
+    trigger: (owner, id, request) => ipcRenderer.invoke("routine:trigger", owner, id, request),
+    webhook: (owner, id, key) => ipcRenderer.invoke("routine:webhook", owner, id, key),
+    approve: (owner, id, hash) => ipcRenderer.invoke("routine:approve", owner, id, hash),
+    publish: (owner, id) => ipcRenderer.invoke("routine:publish", owner, id),
+    reconcile: (owner, id) => ipcRenderer.invoke("routine:reconcile", owner, id),
+    revise: (owner, id) => ipcRenderer.invoke("routine:revise", owner, id),
+  },
+  operatorTools: {
+    connections: () => ipcRenderer.invoke("operator:connections"),
+    connect: (c) => ipcRenderer.invoke("operator:connect", c),
+    disconnect: (id) => ipcRenderer.invoke("operator:disconnect", id),
+    skills: (bot) => ipcRenderer.invoke("operator:skills", bot),
+    install: (bot, name, body) => ipcRenderer.invoke("operator:install-skill", bot, name, body),
+    activate: (bot, id) => ipcRenderer.invoke("operator:activate-skill", bot, id),
+  },
+  research: {
+    list: (id) => ipcRenderer.invoke("research:list", id),
+    start: (input) => ipcRenderer.invoke("research:start", input),
+    cancel: (bot, id) => ipcRenderer.invoke("research:cancel", bot, id),
+    revoke: (bot, id) => ipcRenderer.invoke("research:revoke", bot, id),
+    revokePage: (bot, id, url) => ipcRenderer.invoke("research:revoke-page", bot, id, url),
+    getCaller: (bot) => ipcRenderer.invoke("research:caller", bot),
+    setCaller: (bot, caller) => ipcRenderer.invoke("research:set-caller", bot, caller),
+  },
   getAppInfo: () => ipcRenderer.invoke(IPC_CHANNELS.getAppInfo),
   getSetupState: () => ipcRenderer.invoke(IPC_CHANNELS.getSetupState),
   saveSetup: (input) => ipcRenderer.invoke(IPC_CHANNELS.saveSetup, input),
@@ -71,6 +103,11 @@ const openbotApi: OpenBotDesktopApi = {
   openExternal: (destination) => ipcRenderer.invoke(IPC_CHANNELS.openExternal, destination),
   openUrl: (url) => ipcRenderer.invoke(IPC_CHANNELS.openUrl, url),
   agent: {
+    listProviders: () => ipcRenderer.invoke(IPC_CHANNELS.providerList),
+    configureProvider: (input) => ipcRenderer.invoke(IPC_CHANNELS.providerConfigure, input),
+    disconnectProvider: (provider) => ipcRenderer.invoke(IPC_CHANNELS.providerDisconnect, provider),
+    chooseProviderFile: (botId) => ipcRenderer.invoke(IPC_CHANNELS.providerChooseFile, botId),
+    revokeProviderFile: (botId) => ipcRenderer.invoke(IPC_CHANNELS.providerRevokeFile, botId),
     getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.agentGetStatus),
     getUsage: () => ipcRenderer.invoke(IPC_CHANNELS.agentGetUsage),
     listModels: () => ipcRenderer.invoke(IPC_CHANNELS.agentListModels),
@@ -78,6 +115,9 @@ const openbotApi: OpenBotDesktopApi = {
     createBot: () => ipcRenderer.invoke(IPC_CHANNELS.agentCreateBot),
     updateBot: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentUpdateBot, input),
     deleteBot: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentDeleteBot, botId),
+    readTaskMemory: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentReadTaskMemory, botId),
+    changeTaskMemory: (botId, change) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentChangeTaskMemory, botId, change),
     readConversation: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentReadConversation, botId),
     chooseAttachments: () => ipcRenderer.invoke(IPC_CHANNELS.agentChooseAttachments),
     onAttachmentImport: (listener) => {
@@ -106,6 +146,7 @@ const openbotApi: OpenBotDesktopApi = {
     activate: (tabId) => ipcRenderer.invoke(IPC_CHANNELS.browserActivate, tabId),
     close: (tabId) => ipcRenderer.invoke(IPC_CHANNELS.browserClose, tabId),
     listTabs: () => ipcRenderer.invoke(IPC_CHANNELS.browserListTabs),
+    setOperatorControl: (hold) => ipcRenderer.invoke(IPC_CHANNELS.browserSetOperatorControl, hold),
     getControlState: () => ipcRenderer.invoke(IPC_CHANNELS.browserGetControlState),
     setVisible: (input) => ipcRenderer.invoke(IPC_CHANNELS.browserSetVisible, input),
   },

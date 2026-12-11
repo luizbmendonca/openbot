@@ -1,0 +1,154 @@
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { chatModelId, PROVIDERS } from "../shared/providers";
+import type { AgentClient } from "./agent-client";
+import {
+  type AppServerNotification,
+  type AppServerRequest,
+  getArray,
+  getString,
+  type TurnRecord,
+} from "./protocol";
+import { type FileAccess, type ProviderConnection, runProviderChat } from "./provider-chat";
+
+export class ChatAgentClient
+  extends EventEmitter<{
+    notification: [AppServerNotification];
+    request: [AppServerRequest];
+    diagnostic: [string];
+    exit: [Error];
+  }>
+  implements AgentClient
+{
+  readonly provider;
+  running = false;
+  #instructions = new Map<string, string>();
+  #turns = new Map<string, TurnRecord[]>();
+  #active = new Map<string, { id: string; controller: AbortController; promise: Promise<void> }>();
+  constructor(
+    readonly connection: ProviderConnection,
+    private readonly file: (threadId: string) => FileAccess,
+    private readonly fallback: (threadId: string) => ProviderConnection | null = () => null,
+  ) {
+    super();
+    this.provider = connection.provider;
+  }
+  start() {
+    this.running = true;
+  }
+  async stop() {
+    this.running = false;
+    for (const turn of this.#active.values()) turn.controller.abort();
+    await Promise.allSettled([...this.#active.values()].map((turn) => turn.promise));
+    this.#turns.clear();
+  }
+  notify() {}
+  respond() {}
+  respondError() {}
+  async request<T>(method: string, params: unknown): Promise<T> {
+    if (!this.running) throw new Error("Provider disconnected.");
+    const threadId = getString(params, "threadId") ?? randomUUID();
+    switch (method) {
+      case "model/list":
+        return {
+          data: [{ model: chatModelId(this.connection), displayName: this.connection.model }],
+        } as T;
+      case "thread/start":
+      case "thread/resume":
+      case "thread/read": {
+        const instructions = getString(params, "developerInstructions");
+        if (instructions !== null) this.#instructions.set(threadId, instructions);
+        const turns = this.#turns.get(threadId) ?? [];
+        this.#turns.set(threadId, turns);
+        return { thread: { id: threadId, turns } } as T;
+      }
+      case "turn/interrupt": {
+        const active = this.#active.get(threadId);
+        if (active?.id === getString(params, "turnId")) active.controller.abort();
+        return {} as T;
+      }
+      case "turn/start": {
+        if (this.#active.has(threadId)) throw new Error("This task has an active generation.");
+        if (getString(params, "model") !== chatModelId(this.connection))
+          throw new Error("The configured model changed. Select a model again.");
+        const turn: TurnRecord = {
+          id: randomUUID(),
+          items: [],
+          status: "inProgress",
+          startedAt: Date.now() / 1000,
+        };
+        const turns = this.#turns.get(threadId) ?? [];
+        turns.push(turn);
+        this.#turns.set(threadId, turns);
+        const input = getArray(params, "input")
+          .filter((item) => getString(item, "type") === "text")
+          .map((item) => getString(item, "text") ?? "")
+          .join("\n");
+        const prompt = [this.#instructions.get(threadId), input].filter(Boolean).join("\n\n");
+        const controller = new AbortController();
+        const promise = new Promise<void>((resolve) => setImmediate(resolve)).then(() =>
+          this.#generate(threadId, turn, prompt, controller),
+        );
+        this.#active.set(threadId, { id: turn.id, controller, promise });
+        return { turn: { id: turn.id } } as T;
+      }
+      default:
+        throw new Error(`${PROVIDERS[this.provider]} does not implement ${method}.`);
+    }
+  }
+  async #generate(threadId: string, turn: TurnRecord, prompt: string, controller: AbortController) {
+    const notify = (method: string, params: Record<string, unknown>) =>
+      this.emit("notification", { method, params: { threadId, turnId: turn.id, ...params } });
+    notify("turn/started", { turn: { id: turn.id } });
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(240_000)]);
+      let used = this.connection;
+      const selected = this.file(threadId);
+      let fileRead = false;
+      const reply = await runProviderChat(used, prompt, signal, 2048, {
+        available: () => selected.available(),
+        read: async (signal) => {
+          fileRead = true;
+          return selected.read(signal);
+        },
+      }).catch(async (error) => {
+        if (
+          signal.aborted ||
+          fileRead ||
+          !(error instanceof Error) ||
+          !/quota|rate limit/i.test(error.message)
+        )
+          throw error;
+        const backup = this.fallback(threadId);
+        if (!backup) throw error;
+        used = backup;
+        return runProviderChat(backup, prompt, signal, 2048);
+      });
+      signal.throwIfAborted();
+      const item = {
+        type: "agentMessage",
+        id: randomUUID(),
+        text: reply.text,
+        usage: {
+          provider: used.provider,
+          model: used.model,
+          inputTokens: reply.inputTokens,
+          outputTokens: reply.outputTokens,
+        },
+      };
+      turn.items = [item];
+      turn.status = "completed";
+      notify("item/completed", { item });
+      notify("provider/usage", { itemId: item.id, ...item.usage });
+    } catch (error) {
+      turn.status = controller.signal.aborted ? "interrupted" : "failed";
+      if (turn.status === "failed")
+        notify("error", {
+          message: error instanceof Error ? error.message : "Provider request failed.",
+        });
+    } finally {
+      this.#active.delete(threadId);
+      notify("turn/completed", { turn: { id: turn.id, status: turn.status } });
+    }
+  }
+}

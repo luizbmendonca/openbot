@@ -1,0 +1,289 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { type ChatProvider, chatModelId, DEFAULT_ENDPOINTS } from "../shared/providers";
+import { ChatAgentClient } from "./chat-agent-client";
+import { type AppServerNotification, getRecord, getString } from "./protocol";
+import { probeProvider, runIsolatedChat, runProviderChat } from "./provider-chat";
+import { ProviderFiles } from "./provider-files";
+import { ProviderSettingsStore, validateConnection } from "./provider-settings";
+
+const config = (provider: ChatProvider) => ({
+  provider,
+  model: "demo",
+  endpoint: DEFAULT_ENDPOINTS[provider],
+  allowFileTool: true,
+  apiKey: undefined,
+});
+const none = () => ({
+  available: () => false,
+  read: async () => {
+    throw new Error("Unauthorized read");
+  },
+});
+const completion = (text: string) =>
+  Response.json({
+    choices: [{ message: { content: text } }],
+    usage: { prompt_tokens: 3, completion_tokens: 2 },
+  });
+const requestedFile = () =>
+  Response.json({
+    choices: [
+      {
+        message: {
+          content: null,
+          tool_calls: [
+            {
+              id: "a",
+              type: "function",
+              function: { name: "read_selected_file", arguments: "{}" },
+            },
+          ],
+        },
+      },
+    ],
+  });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("operator model transports", () => {
+  it.each(["ollama", "lmstudio"] as const)(
+    "P02 %s distinguishes stopped server and missing model; plain text works without tools",
+    async (provider) => {
+      const c = config(provider);
+      const fetch = vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError("refused"))
+        .mockResolvedValueOnce(Response.json({ data: [] }))
+        .mockResolvedValueOnce(Response.json({ data: [{ id: "demo" }] }))
+        .mockResolvedValueOnce(
+          Response.json(
+            provider === "ollama"
+              ? { capabilities: ["completion"] }
+              : { models: [{ key: "demo", capabilities: { trained_for_tool_use: false } }] },
+          ),
+        )
+        .mockResolvedValueOnce(completion("IPÊ-27"));
+      vi.stubGlobal("fetch", fetch);
+      await expect(probeProvider(c)).rejects.toThrow("server unavailable");
+      await expect(probeProvider(c)).rejects.toThrow("Model demo is unavailable");
+      expect(await probeProvider(c)).toBe(false);
+      expect((await runIsolatedChat(c, "IPÊ-27", new AbortController().signal, 60)).text).toBe(
+        "IPÊ-27",
+      );
+      expect(fetch.mock.calls.every(([url]) => new URL(url).hostname === "127.0.0.1")).toBe(true);
+      expect(JSON.parse(fetch.mock.calls.at(-1)?.[1].body)).not.toHaveProperty("tools");
+    },
+  );
+  it("rejects remote forwarding and cloud model aliases in local mode", async () => {
+    expect(() =>
+      validateConnection({ ...config("ollama"), endpoint: "http://example.org:11434" }),
+    ).toThrow("loopback");
+    expect(() => validateConnection({ ...config("ollama"), model: "qwen:cloud" })).toThrow(
+      "locally installed",
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ data: [{ id: "demo" }] }))
+        .mockResolvedValueOnce(Response.json({ remote_host: "example.org" })),
+    );
+    await expect(probeProvider(config("ollama"))).rejects.toThrow("locally installed");
+  });
+  it("P03 reads a single authorized handle, blocks revocation and cancellation just before the tool call", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openbot-read-")),
+      files = new ProviderFiles();
+    try {
+      const path = join(dir, "synthetic.txt");
+      await writeFile(path, "MARCADOR-A");
+      const c = config("ollama");
+      await files.grant("bot-a", path);
+      const access = {
+        available: () => files.available("bot-a"),
+        read: vi.fn((signal: AbortSignal) => files.read("bot-a", signal)),
+      };
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(requestedFile())
+        .mockResolvedValueOnce(completion("MARCADOR-A"));
+      vi.stubGlobal("fetch", fetch);
+      expect(
+        (await runProviderChat(c, "Read", new AbortController().signal, 50, access)).text,
+      ).toBe("MARCADOR-A");
+      expect(fetch.mock.calls[1][1].body).toContain("MARCADOR-A");
+      expect(access.read).toHaveBeenCalledTimes(1);
+      fetch.mockImplementationOnce(async () => {
+        await files.revoke("bot-a");
+        return requestedFile();
+      });
+      await expect(
+        runProviderChat(c, "Read", new AbortController().signal, 50, access),
+      ).rejects.toThrow("authorized file");
+      expect(access.read).toHaveBeenCalledTimes(1);
+      await files.grant("bot-a", path);
+      const cancelled = new AbortController();
+      fetch.mockImplementationOnce(async () => {
+        cancelled.abort();
+        return requestedFile();
+      });
+      await expect(runProviderChat(c, "Read", cancelled.signal, 50, access)).rejects.toThrow();
+      await expect(files.read("bot-b", new AbortController().signal)).rejects.toThrow("revoked");
+      expect(fetch).toHaveBeenCalledTimes(4);
+    } finally {
+      await files.clear();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it.each(["gemini", "grok"] as const)(
+    "I01 %s targets the official endpoint with distinct credential, entitlement and quota errors",
+    async (provider) => {
+      const c = { ...config(provider), apiKey: "synthetic" };
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      for (const [code, message] of [
+        [401, "Credential rejected"],
+        [403, "lacks access"],
+        [429, "Quota"],
+      ] as const) {
+        fetch.mockResolvedValueOnce(new Response("sensitive upstream detail", { status: code }));
+        await expect(runProviderChat(c, "test", new AbortController().signal, 12)).rejects.toThrow(
+          message,
+        );
+      }
+      fetch.mockResolvedValueOnce(completion("OK"));
+      expect(await runProviderChat(c, "test", new AbortController().signal, 12)).toEqual({
+        text: "OK",
+        inputTokens: 3,
+        outputTokens: 2,
+      });
+      const [url, init] = fetch.mock.calls[0];
+      expect(url).toBe(`${DEFAULT_ENDPOINTS[provider]}/chat/completions`);
+      expect(init.headers.Authorization).toBe("Bearer synthetic");
+      expect(init.redirect).toBe("error");
+    },
+  );
+  it("I02 quota chooses one authorized fallback for a text-only turn and never repeats a file action", async () => {
+    const primary = config("gemini"),
+      secondary = config("grok");
+    const fallback = vi.fn(() => secondary);
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 429 }))
+      .mockResolvedValueOnce(completion("backup"));
+    vi.stubGlobal("fetch", fetch);
+    const client = new ChatAgentClient(primary, none, fallback);
+    client.start();
+    const finished = await runTurn(client);
+    expect(finished).toContain("backup");
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      `${primary.endpoint}/chat/completions`,
+      `${secondary.endpoint}/chat/completions`,
+    ]);
+    await client.stop();
+    fetch
+      .mockReset()
+      .mockResolvedValueOnce(requestedFile())
+      .mockResolvedValueOnce(new Response(null, { status: 429 }));
+    const granted = { available: () => true, read: vi.fn(async () => "synthetic file") };
+    const local = new ChatAgentClient(config("ollama"), () => granted, fallback);
+    local.start();
+    expect(await runTurn(local)).toContain("failed");
+    expect(granted.read).toHaveBeenCalledTimes(1);
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await local.stop();
+  });
+  it("saves protected credentials, reopens by model identity and disconnects", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "openbot-provider-"));
+    try {
+      const path = join(dir, "providers.json");
+      const codec = {
+        encrypt: (key: string) => Buffer.from([...key].reverse().join("")),
+        decrypt: (cipher: Buffer) => [...cipher.toString()].reverse().join(""),
+      };
+      const store = new ProviderSettingsStore(path, codec);
+      await store.save({ ...config("gemini"), apiKey: "SYNTHETIC" });
+      await store.save({ ...config("lmstudio") });
+      expect(await readFile(path, "utf8")).not.toContain("SYNTHETIC");
+      const restored = new ProviderSettingsStore(path, codec);
+      await restored.load();
+      expect(restored.list().find((p) => p.provider === "gemini")).toMatchObject({
+        hasKey: true,
+        model: "demo",
+      });
+      expect(restored.connection("gemini")?.apiKey).toBe("SYNTHETIC");
+      await restored.remove("gemini");
+      expect(restored.connection("gemini")).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+async function runTurn(client: ChatAgentClient) {
+  const events: string[] = [];
+  let complete!: () => void;
+  const finished = new Promise<void>((resolve) => {
+    complete = resolve;
+  });
+  client.on("notification", (ev: AppServerNotification) => {
+    if (ev.method === "item/completed")
+      events.push(getString(getRecord(ev.params, "item"), "text") ?? "");
+    if (ev.method === "turn/completed") {
+      events.push(getString(getRecord(ev.params, "turn"), "status") ?? "");
+      complete();
+    }
+  });
+  await client.request("turn/start", {
+    threadId: "isolated-task",
+    model: chatModelId(client.connection),
+    input: [{ type: "text", text: "synthetic task" }],
+  });
+  await finished;
+  return events;
+}
+
+it("preserves distinct reply times and reported usage when two provider turns begin in the same second", async () => {
+  const client = new ChatAgentClient(config("ollama"), none);
+  client.start();
+  const clock = vi.spyOn(Date, "now");
+  try {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async () => completion("IPÊ-27")),
+    );
+    clock.mockReturnValue(1700000000011);
+    await runTurn(client);
+    clock.mockReturnValue(1700000000457);
+    await runTurn(client);
+    const { thread } = await client.request<import("./protocol").ThreadResponse>("thread/read", {
+      threadId: "isolated-task",
+    });
+    const { snapshotFromThread } = await import("./conversation-snapshots");
+    const messages = snapshotFromThread("bot", thread, () => null).messages;
+    expect(messages.map((message) => new Date(message.createdAt).getUTCMilliseconds())).toEqual([
+      11, 457,
+    ]);
+    expect(messages[1]?.usage).toMatchObject({ model: "demo", inputTokens: 3, outputTokens: 2 });
+  } finally {
+    await client.stop();
+  }
+});
+
+it.each([
+  [
+    "gemini",
+    { error: { code: 400, message: "Please pass a valid API key", status: "INVALID_ARGUMENT" } },
+  ],
+  ["grok", { code: "invalid-argument", error: "Incorrect API key provided." }],
+] as const)(
+  "recognizes the real %s invalid-key response without leaking provider text",
+  async (provider, payload) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(payload, { status: 400 })));
+    await expect(probeProvider(config(provider))).rejects.toThrow("Credential rejected (HTTP 400)");
+  },
+);

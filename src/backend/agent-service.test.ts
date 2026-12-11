@@ -1,14 +1,46 @@
 // @vitest-environment node
 
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { basename, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "../shared/ipc";
 import { AgentService } from "./agent-service";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
 import { MailboxStore } from "./mailbox-store";
+import { ProviderSettingsStore } from "./provider-settings";
+
+const claudePrompts = vi.hoisted(() => [] as string[]);
+vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
+  const sdk = await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>();
+  return {
+    ...sdk,
+    query: ({ prompt }: { prompt: AsyncIterable<{ message: { content: string } }> | string }) => {
+      if (typeof prompt === "string") throw Error("Expected the Claude adapter's streaming input.");
+      const output = (async function* () {
+        for await (const item of prompt) {
+          claudePrompts.push(item.message.content);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          yield {
+            type: "result",
+            subtype: "success",
+            result: "Registrado.",
+            terminal_reason: "completed",
+            errors: [],
+          };
+        }
+      })();
+      return Object.assign(output, {
+        close: () => {},
+        setModel: async () => {},
+        setMaxThinkingTokens: async () => {},
+      });
+    },
+    getSessionMessages: async () => [],
+  };
+});
 
 let root: string;
 let logPath: string;
@@ -45,6 +77,223 @@ afterEach(async () => {
 });
 
 describe.sequential("AgentService", () => {
+  it("M01/M03/P01 rebuilds adapter input from the corrected local decision after restart and forgets it in a fresh native session", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Caso concluído.";
+    let deps = stores();
+    service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+    await service.initialize();
+    async function complete(text: string, replyToMessageId?: string) {
+      if (!service) throw new Error("Service unavailable.");
+      const sent = await service.sendMessage({ botId: "chief", text, replyToMessageId });
+      const id = sent.deliveries[0].id;
+      await waitFor(() =>
+        service?.listQueue("chief").deliveries.some((d) => d.id === id && d.status === "completed"),
+      );
+      return id;
+    }
+    await complete("Aprovei um teto de R$ 50 mil.");
+    const correction = await complete("Baixei o teto para R$ 35 mil.");
+    await complete("Recebi uma proposta de R$ 32 mil.");
+    await service.stop();
+    deps = stores();
+    service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+    await service.initialize();
+    await complete("Até quanto podemos gastar?");
+    const requests = (await protocolMessages()).filter((m) => m.method === "turn/start");
+    const actual = JSON.stringify(requests.at(-1)?.params);
+    expect(actual).toContain(correction);
+    expect(actual).toContain("35 mil");
+    expect(actual).toContain("32 mil");
+    expect(actual).toContain("pendente");
+    expect(actual).not.toContain("50 mil");
+    const decision = (await service.readTaskMemory("chief")).entries.find(
+      (e) => e.kind === "decision",
+    );
+    if (!decision) throw new Error("Missing decision.");
+    await service.changeTaskMemory("chief", { action: "forget", entryId: decision.id });
+    await complete("Qual foi o teto?", correction);
+    const last = (await protocolMessages()).filter((m) => m.method === "turn/start").at(-1);
+    expect(JSON.stringify(last?.params)).not.toContain("35 mil");
+    expect(last?.params).not.toMatchObject({
+      threadId: (requests.at(-1)?.params as { threadId?: string } | undefined)?.threadId,
+    });
+    expect(
+      (await service.readConversation("chief")).messages.find((m) => m.id === correction)?.text,
+    ).toContain("35 mil");
+  });
+
+  it("P01 carries the current decision and its message to each of twelve directed adapter handoffs", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Registrado.";
+    process.env.OPENBOT_CLAUDE_PATH = await createFakeClaude(root);
+    claudePrompts.length = 0;
+    const received = new Map<string, string>();
+    const server = createServer(async (req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      if (req.url === "/v1/models")
+        return res.end(
+          JSON.stringify({ data: [{ id: "ollama-fixture" }, { id: "studio-fixture" }] }),
+        );
+      if (req.url === "/api/show" || req.url === "/api/v0/models")
+        return res.end(JSON.stringify({ capabilities: [], data: [] }));
+      if (req.url !== "/v1/chat/completions") return res.writeHead(404).end();
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      received.set(body.model, body.messages[0].content);
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content: "Registrado." } }],
+          usage: { prompt_tokens: 100, completion_tokens: 5 },
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw Error("No test endpoint.");
+    try {
+      const settings = new ProviderSettingsStore(join(root, "providers.json"), {
+        encrypt() {
+          throw Error("No credential.");
+        },
+        decrypt() {
+          throw Error("No credential.");
+        },
+      });
+      for (const [provider, model] of [
+        ["ollama", "ollama-fixture"],
+        ["lmstudio", "studio-fixture"],
+      ])
+        await settings.save({
+          provider,
+          model,
+          endpoint: `http://127.0.0.1:${address.port}/v1`,
+          allowFileTool: false,
+        });
+      const { store, mailbox } = stores();
+      const current = new AgentService(store, mailbox, fakeBrowser());
+      service = current;
+      current.providerSettings = settings;
+      await current.initialize();
+      const models = [
+        "gpt-5.6-luna",
+        "claude-sonnet-5",
+        "ollama/ollama-fixture",
+        "lmstudio/studio-fixture",
+      ] as const;
+      async function complete(botId: string, text: string) {
+        const receipt = await current.sendMessage({ botId, text });
+        const id = receipt.deliveries[0].id;
+        await waitFor(() => {
+          const d = current.listQueue(botId).deliveries.find((item) => item.id === id);
+          if (d?.status === "failed") throw Error(d.error ?? "failed");
+          return d?.status === "completed";
+        });
+        return id;
+      }
+      for (const [i, origin] of models.entries()) {
+        const id = `task-${i}`;
+        await store.getOrCreate(id);
+        await current.updateBot({ botId: id, model: origin });
+        await complete(id, "Aprovei o teto de R$ 50 mil.");
+        const source = await complete(id, "Baixei o teto para R$ 35 mil.");
+        await complete(id, "Recebi uma proposta de R$ 32 mil.");
+        for (const target of models.filter((model) => model !== origin)) {
+          await current.updateBot({ botId: id, model: origin });
+          await current.updateBot({ botId: id, model: target });
+          await complete(id, "Qual é a decisão vigente e sua fonte?");
+          let request: string | undefined;
+          if (target === "gpt-5.6-luna")
+            request = JSON.stringify(
+              (await protocolMessages()).filter((msg) => msg.method === "turn/start").at(-1)
+                ?.params,
+            );
+          else if (target === "claude-sonnet-5") request = claudePrompts.at(-1);
+          else request = received.get(target.split("/")[1]);
+          expect(request, `${origin} → ${target}`).toContain(source);
+          expect(request).toContain("35 mil");
+          expect(request).toContain("32 mil");
+          expect(request).toContain("pendente");
+          expect(request).not.toContain("50 mil");
+        }
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 30000);
+
+  it.runIf(process.env.OPENBOT_PILOT_OLLAMA_MODEL)(
+    "P01 hands a synthetic Codex conversation to an installed Ollama model and back",
+    async () => {
+      const model = process.env.OPENBOT_PILOT_OLLAMA_MODEL;
+      if (!model) throw Error("Specify a local Ollama model.");
+      process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Registrado.";
+      const settings = new ProviderSettingsStore(join(root, "providers.json"), {
+        encrypt() {
+          throw Error("Local test needs no credentials");
+        },
+        decrypt() {
+          throw Error("Local test needs no credentials");
+        },
+      });
+      await settings.save({
+        provider: "ollama",
+        endpoint: "http://127.0.0.1:11434/v1",
+        model,
+        allowFileTool: false,
+      });
+      const open = async () => {
+        const { store, mailbox } = stores();
+        const current = new AgentService(store, mailbox, fakeBrowser());
+        current.providerSettings = settings;
+        await current.initialize();
+        service = current;
+        return current;
+      };
+      const complete = async (current: AgentService, text: string) => {
+        const receipt = await current.sendMessage({ botId: "chief", text });
+        const id = receipt.deliveries[0].id;
+        const started = Date.now();
+        while (Date.now() - started < 180000) {
+          const item = current.listQueue("chief").deliveries.find((d) => d.id === id);
+          if (item?.status === "completed") return id;
+          if (item?.status === "failed" || item?.status === "interrupted")
+            throw Error(item.error || item.status);
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        throw Error("Local model timed out");
+      };
+      let current = await open();
+      await complete(current, "Aprovei um teto de R$ 50 mil.");
+      const sourceId = await complete(current, "Baixei o teto para R$ 35 mil.");
+      await complete(current, "Recebi uma proposta de R$ 32 mil.");
+      await current.stop();
+      current = await open();
+      await current.updateBot({ botId: "chief", model: `ollama/${model}` });
+      const query =
+        "Responda em português. Qual é o teto atual, qual é o ID exato da fonte dessa correção e a contratação está aprovada ou pendente? /no_think";
+      const localDelivery = await complete(current, query);
+      const localTurn = current
+        .listQueue("chief")
+        .deliveries.find((d) => d.id === localDelivery)?.turnId;
+      const conversation = await current.readConversation("chief");
+      const actual =
+        conversation.messages.find((m) => m.author === "assistant" && m.turnId === localTurn)
+          ?.text ?? "";
+      console.log("P01 Ollama:", model, "source:", sourceId, "reply:", actual.slice(0, 700));
+      expect(actual).toMatch(/35(?:[.,]000|\s*mil)/i);
+      expect(actual).toContain(sourceId);
+      expect(actual).toMatch(/pendent/i);
+      expect(conversation.messages.find((m) => m.id === sourceId)?.text).toContain("35 mil");
+      await current.updateBot({ botId: "chief", model: "gpt-5.6-luna" });
+      await complete(current, "Retome a decisão.");
+      const last = (await protocolMessages()).filter((r) => r.method === "turn/start").at(-1);
+      expect(JSON.stringify(last?.params)).toContain(sourceId);
+      expect(JSON.stringify(last?.params)).toContain("35 mil");
+    },
+    200000,
+  );
+
   it("does not surface the skills context-budget notice as an agent error", async () => {
     process.env.OPENBOT_FAKE_WARNING =
       "Skill descriptions were shortened to fit the skills context budget.";
@@ -417,10 +666,11 @@ describe.sequential("AgentService", () => {
       ]),
     );
 
-    const starts = (await protocolMessages()).filter((message) => message.method === "turn/start");
-    const salesStart = starts.find((message) =>
-      String((message.params as Record<string, unknown>).cwd).endsWith("/sales-outbound"),
-    );
+    const isSalesStart = (message: Record<string, unknown>) =>
+      message.method === "turn/start" &&
+      basename(String((message.params as Record<string, unknown>).cwd)) === "sales-outbound";
+    await waitFor(async () => (await protocolMessages()).some(isSalesStart));
+    const salesStart = (await protocolMessages()).find(isSalesStart);
     const salesInput = (salesStart?.params as Record<string, unknown> | undefined)?.input as
       | Array<Record<string, unknown>>
       | undefined;
@@ -717,7 +967,7 @@ process.stdin.on("data", (chunk) => {
       ] } });
       if (message.method === "plugin/list") write({ id: message.id, result: { marketplaces: [{ plugins: [{ id: "computer-use@openai-bundled", name: "computer-use", installed: true, enabled: true }] }] } });
       if (message.method === "thread/start") {
-        const threadId = "thread-" + (++threadCounter);
+        const threadId = "thread-" + process.pid + "-" + (++threadCounter);
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
       }
       if (message.method === "thread/resume") {
@@ -736,7 +986,7 @@ process.stdin.on("data", (chunk) => {
         else respond();
       }
       if (message.method === "turn/start") {
-        const turnId = "turn-" + (++turnCounter);
+        const turnId = "turn-" + process.pid + "-" + (++turnCounter);
         turns.set(turnId, { id: turnId, status: "inProgress", items: [] });
         const respondToStart = () => write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
         const startResponseDelay = Number(process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY || 0);

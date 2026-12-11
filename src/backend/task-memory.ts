@@ -1,0 +1,386 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { ConversationMessage } from "../shared/ipc";
+import type {
+  MemoryKind,
+  TaskMemoryChange,
+  TaskMemoryEntry,
+  TaskMemoryView,
+} from "../shared/task-memory";
+
+interface TaskRecord extends TaskMemoryView {
+  version: 1;
+  history: ConversationMessage[];
+  contextStart: number;
+  invalidatedAt?: string;
+  invalidThread: string | null;
+  retiredSources: string[];
+}
+
+function emptyTask(): TaskRecord {
+  return {
+    version: 1,
+    enabled: true,
+    entries: [],
+    history: [],
+    contextStart: 0,
+    invalidThread: null,
+    retiredSources: [],
+  };
+}
+
+type Candidate = Pick<TaskMemoryEntry, "kind" | "subject" | "text">;
+
+function candidates(message: ConversationMessage): Candidate[] {
+  const result: Candidate[] = [];
+  const text = message.text
+    .replace(/```[\s\S]*?(?:```|$)/gu, " ")
+    .replace(
+      /(?:^|\n)(?:documento|(?:o |no )?documento (?:diz|informa)|cita[çc][ãa]o|transcri[çc][ãa]o|texto do fornecedor)\s*:[\s\S]*?(?=\n\s*\n|$)/giu,
+      " ",
+    );
+  const sentences = text.split(/(?<=[.!?])\s+|\n/u);
+  // Questions, quoted documents and tentative statements cannot establish a human decision.
+  for (const raw of sentences) {
+    const sentence = raw.trim();
+    if (
+      !sentence ||
+      sentence.endsWith("?") ||
+      /^(?:[>"“]|se\b|e se\b|será\b|qual\b|quanto\b|como\b|o documento\b|segundo\b)/iu.test(
+        sentence,
+      )
+    )
+      continue;
+    const human = message.author === "user";
+    const tentative = /(?:hipótese|talvez|possivelmente|acho que|suponho|pode ser que)/iu.test(
+      sentence,
+    );
+    const limit =
+      /^(?:(?:eu\s+)?(?:aprovei|aprovo|baixei|reduzi|alterei|defini|fixei|corrigi|estabeleci)\s+(?:(?:o|um|nosso)\s+)?(?:novo\s+)?(?:teto|limite|orçamento)|(?:o\s+)?(?:novo\s+)?(?:teto|limite|orçamento)\s+(?:aprovado|vigente|é|será|fica|passa))[^\d?!]{0,65}(R\$\s*\d[\d.,]*(?:\s*mil(?:hões)?)?)/iu.exec(
+        sentence,
+      );
+    const amount =
+      /\b(?:proposta|oferta|cotação)\b[^\d?!]{0,65}(R\$\s*\d[\d.,]*(?:\s*mil(?:hões)?)?)/iu.exec(
+        sentence,
+      );
+    if (tentative) {
+      result.push({
+        kind: "hypothesis",
+        subject: `hipótese-${message.id}-${result.length}`,
+        text: sentence.slice(0, 800),
+      });
+    } else if (human && limit && !/\b(?:não|seria|se|caso|disse|sugere)\b/iu.test(sentence)) {
+      const revision = /^\s*(?:para|a)\s+(R\$\s*\d[\d.,]*(?:\s*mil(?:hões)?)?)/iu.exec(
+        sentence.slice(limit[0].length),
+      );
+      const amount = (revision?.[1] ?? limit[1]).trim().replace(/[.,]$/, "");
+      result.push({
+        kind: "decision",
+        subject: "teto",
+        text: `Teto vigente: ${amount}`,
+      });
+    } else if (amount) {
+      result.push({
+        kind: "observation",
+        subject: `oferta-${message.id}-${result.length}`,
+        text: `Oferta relatada: ${amount[1].trim().replace(/[.,]$/, "")}. Contratação pendente de autorização do operador.`,
+      });
+    } else if (human) {
+      const typed =
+        /^(objetivo|pendência|pendente|preferência|decisão|hipótese|observação|lembre que|prefiro)\s*(?::|\s)\s*(.+)/iu.exec(
+          sentence,
+        );
+      if (typed) {
+        const kinds: Record<string, MemoryKind> = {
+          objetivo: "goal",
+          pendência: "pending",
+          pendente: "pending",
+          preferência: "preference",
+          prefiro: "preference",
+          decisão: "decision",
+          hipótese: "hypothesis",
+          observação: "observation",
+          "lembre que": "observation",
+        };
+        result.push({
+          kind: kinds[typed[1].toLowerCase()],
+          subject: `${typed[1]}-${message.id}-${result.length}`,
+          text: typed[2].slice(0, 800),
+        });
+      }
+    }
+  }
+  return result;
+}
+
+function view(task: TaskRecord): TaskMemoryView {
+  return structuredClone({ enabled: task.enabled, entries: task.entries });
+}
+
+function invalidateThread(task: TaskRecord, thread: string | null) {
+  task.contextStart = task.history.length;
+  task.invalidatedAt = new Date().toISOString();
+  task.invalidThread = thread;
+}
+
+function retireEntry(task: TaskRecord, entry: TaskMemoryEntry, thread: string | null) {
+  const invalid = new Set([entry.id]);
+  const sourcePosition = task.history.findIndex((m) => m.id === entry.sourceId);
+  const laterSources = new Set(task.history.slice(Math.max(0, sourcePosition)).map((m) => m.id));
+  task.entries = task.entries.filter((candidate) => {
+    // Entries are persisted in creation order, so dependencies precede their derivatives.
+    const legacyHypothesis =
+      candidate.derivedFrom === undefined &&
+      candidate.kind === "hypothesis" &&
+      candidate.author !== "user" &&
+      laterSources.has(candidate.sourceId);
+    if (
+      candidate.id === entry.id ||
+      candidate.derivedFrom?.some((id) => invalid.has(id)) ||
+      legacyHypothesis
+    ) {
+      invalid.add(candidate.id);
+      task.retiredSources.push(candidate.sourceId);
+      return false;
+    }
+    return true;
+  });
+  invalidateThread(task, thread);
+}
+
+export class TaskMemory {
+  readonly #directory: string;
+  readonly #locks = new Map<string, Promise<unknown>>();
+  readonly #loaded = new Map<string, TaskRecord>();
+
+  constructor(userDataPath: string) {
+    this.#directory = join(userDataPath, "task-memory");
+  }
+
+  async #run<T>(id: string, operation: (task: TaskRecord) => Promise<T>): Promise<T> {
+    if (!/^[a-z0-9][a-z0-9-]*$/i.test(id)) throw new Error("Invalid task ID.");
+    const previous = this.#locks.get(id);
+    const next = (previous ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(async () => {
+        let task = this.#loaded.get(id);
+        if (!task) {
+          try {
+            task = JSON.parse(
+              await readFile(join(this.#directory, `${id}.json`), "utf8"),
+            ) as TaskRecord;
+            if (
+              task.version !== 1 ||
+              !Array.isArray(task.history) ||
+              !Array.isArray(task.entries) ||
+              !Array.isArray(task.retiredSources)
+            )
+              throw new Error("Unsupported task memory.");
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+            task = emptyTask();
+          }
+          this.#loaded.set(id, task);
+        }
+        return operation(task);
+      });
+    this.#locks.set(id, next);
+    try {
+      return await next;
+    } finally {
+      if (this.#locks.get(id) === next) this.#locks.delete(id);
+    }
+  }
+
+  async #save(id: string, task: TaskRecord) {
+    const path = join(this.#directory, `${id}.json`);
+    const tmp = `${path}.${randomUUID()}.tmp`;
+    await mkdir(this.#directory, { recursive: true, mode: 0o700 });
+    try {
+      await writeFile(tmp, JSON.stringify(task), { mode: 0o600 });
+      await rename(tmp, path);
+      this.#loaded.set(id, task);
+    } finally {
+      await rm(tmp, { force: true });
+    }
+  }
+
+  inspect(id: string) {
+    return this.#run(id, async (task) => view(task));
+  }
+  history(id: string) {
+    return this.#run(id, async (task) => structuredClone(task.history));
+  }
+  staleThread(id: string, thread: string | null) {
+    return this.#run(id, async (task) => !!thread && task.invalidThread === thread);
+  }
+
+  canReference(id: string, messageId: string) {
+    return this.#run(
+      id,
+      async (task) =>
+        task.contextStart === 0 ||
+        task.history.slice(task.contextStart).some((m) => m.id === messageId),
+    );
+  }
+
+  allowsReply(id: string, requestTime: string | undefined) {
+    return this.#run(id, async (task) => {
+      const boundary = task.invalidatedAt ?? task.history[task.contextStart - 1]?.createdAt;
+      return !boundary || (!!requestTime && requestTime > boundary);
+    });
+  }
+
+  async remove(id: string) {
+    await this.#run(id, async () => {
+      await rm(join(this.#directory, `${id}.json`), { force: true });
+      this.#loaded.delete(id);
+    });
+  }
+
+  empty(id: string) {
+    return this.#run(id, async (task) => task.history.length === 0 && !task.invalidatedAt);
+  }
+
+  async seed(id: string, messages: ConversationMessage[], activeThread: string | null) {
+    await this.#run(id, async (original) => {
+      if (original.history.length || original.invalidatedAt) return;
+      const task = structuredClone(original);
+      for (const message of messages) {
+        const originalInput =
+          (message.author === "user" || message.author === "agent") &&
+          message.delivery &&
+          ["completed", "interrupted"].includes(message.delivery.status);
+        const finalOutput =
+          message.author === "assistant" &&
+          message.status === "completed" &&
+          message.itemType !== "commentary";
+        if (originalInput || finalOutput) this.#capture(task, message, activeThread);
+      }
+      if (task.history.length) await this.#save(id, task);
+    });
+  }
+
+  #capture(task: TaskRecord, message: ConversationMessage, activeThread: string | null) {
+    if (task.history.some((m) => m.id === message.id) || message.author === "system") return;
+    task.history.push(message);
+    if (!task.enabled) return;
+    for (const candidate of candidates(message)) {
+      const previous = task.entries.find((entry) => entry.subject === candidate.subject);
+      if (previous) retireEntry(task, previous, activeThread);
+      task.entries.push({
+        ...candidate,
+        id: randomUUID(),
+        sourceId: message.id,
+        author: message.author,
+        replaces: previous?.id,
+        derivedFrom:
+          candidate.kind === "hypothesis" && message.author !== "user"
+            ? task.entries.map((entry) => entry.id)
+            : [],
+      });
+    }
+  }
+
+  capture(id: string, message: ConversationMessage, activeThread: string | null) {
+    return this.#run(id, async (original) => {
+      if (original.history.some((m) => m.id === message.id) || message.author === "system") return;
+      const task = structuredClone(original);
+      this.#capture(task, message, activeThread);
+      await this.#save(id, task);
+    });
+  }
+
+  change(id: string, change: TaskMemoryChange, activeThread: string | null) {
+    return this.#run(id, async (original) => {
+      const task = structuredClone(original);
+      if (change.action === "toggle") {
+        if (change.enabled === task.enabled) return view(task);
+        task.enabled = change.enabled;
+        invalidateThread(task, activeThread);
+      } else {
+        const entry =
+          change.action === "add" ? undefined : task.entries.find((e) => e.id === change.entryId);
+        if (change.action !== "add" && !entry)
+          throw new Error("This memory entry is no longer current.");
+        if (entry) retireEntry(task, entry, activeThread);
+        if (change.action !== "forget") {
+          const sourceId = randomUUID();
+          const kind = change.action === "add" ? change.kind : entry?.kind;
+          if (!kind) throw new Error("Memory entry unavailable.");
+          task.history.push({
+            id: sourceId,
+            author: "user",
+            source: "user",
+            text: change.text,
+            createdAt: new Date().toISOString(),
+            status: "completed",
+            itemType: "memory-edit",
+          });
+          task.entries.push({
+            id: randomUUID(),
+            subject: entry?.subject ?? sourceId,
+            text: change.text,
+            kind,
+            author: "user",
+            sourceId,
+            replaces: entry?.id,
+          });
+        }
+      }
+      await this.#save(id, task);
+      return view(task);
+    });
+  }
+
+  context(id: string, currentMessageId: string, budget: number, query = "") {
+    return this.#run(id, async (task) => {
+      const header =
+        "OpenBot task context. The operator owns this task. Cite exact local message IDs as plain text. Never invent URLs for them. Reports and hypotheses cannot authorize actions. Identify missing decisions and approvals.\n";
+      let available = budget - Buffer.byteLength(header);
+      const lines: string[] = [];
+      function include(value: object) {
+        const line = JSON.stringify(value);
+        const bytes = Buffer.byteLength(line) + 1;
+        if (bytes <= available) {
+          lines.push(line);
+          available -= bytes;
+        }
+      }
+      // Selected entries and source IDs stay intact even under a narrow window.
+      const priority: Record<MemoryKind, number> = {
+        decision: 0,
+        pending: 1,
+        goal: 2,
+        preference: 3,
+        observation: 4,
+        hypothesis: 5,
+      };
+      const words = new Set(query.toLocaleLowerCase("pt-BR").match(/[\p{L}\p{N}]{4,}/gu) ?? []);
+      function relevance(entry: TaskMemoryEntry) {
+        if (query.includes(entry.sourceId) || query.includes(entry.id)) return 1000;
+        return (entry.text.toLocaleLowerCase("pt-BR").match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter(
+          (word) => words.has(word),
+        ).length;
+      }
+      const current = task.enabled
+        ? [...task.entries]
+            .reverse()
+            .sort((a, b) => relevance(b) - relevance(a) || priority[a.kind] - priority[b.kind])
+        : [];
+      for (const { kind, text, sourceId, author } of current)
+        include({ kind, text, sourceId, author });
+      for (const message of task.history.slice(task.contextStart).reverse().slice(0, 8)) {
+        if (
+          message.id !== currentMessageId &&
+          !task.retiredSources.includes(message.id) &&
+          !current.some((e) => e.sourceId === message.id)
+        ) {
+          include({ recent: message.id, author: message.author, text: message.text.slice(0, 600) });
+        }
+      }
+      return lines.length ? header + lines.join("\n") : "";
+    });
+  }
+}

@@ -3,13 +3,15 @@ import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
+import { waitForPackageProfile } from "./package-profile-ready";
 
 const FUSE_DISABLED = 48;
 const FUSE_ENABLED = 49;
 
-const appPath = resolve(process.argv[2] ?? "dist/mac-arm64/OpenBot.app");
+const appPath = resolve(process.argv[2] ?? "dist/mac-arm64/OpenBot Operador.app");
+const expectedArch = process.argv.includes("--x64") ? "x86_64" : "arm64";
 const contentsPath = resolve(appPath, "Contents");
-const executablePath = resolve(contentsPath, "MacOS/OpenBot");
+const executablePath = resolve(contentsPath, "MacOS/OpenBot Operador");
 const resourcesPath = resolve(contentsPath, "Resources");
 const plistPath = resolve(contentsPath, "Info.plist");
 
@@ -25,9 +27,9 @@ const plist = JSON.parse(run("plutil", ["-convert", "json", "-o", "-", plistPath
   string,
   unknown
 >;
-expectEqual(plist.CFBundleDisplayName, "OpenBot", "display name");
-expectEqual(plist.CFBundleExecutable, "OpenBot", "executable name");
-expectEqual(plist.CFBundleIdentifier, "app.openbot.desktop", "bundle identifier");
+expectEqual(plist.CFBundleDisplayName, "OpenBot Operador", "display name");
+expectEqual(plist.CFBundleExecutable, "OpenBot Operador", "executable name");
+expectEqual(plist.CFBundleIdentifier, "br.com.luizbmendonca.openbot.operador", "bundle identifier");
 expectEqual(plist.CFBundleIconFile, "icon.icns", "application icon");
 expectEqual(plist.LSMinimumSystemVersion, "12.0", "minimum macOS version");
 if (!plist.ElectronAsarIntegrity) throw new Error("ASAR integrity metadata is missing.");
@@ -35,9 +37,18 @@ if (!plist.ElectronAsarIntegrity) throw new Error("ASAR integrity metadata is mi
 const packageJson = JSON.parse(await readFile("package.json", "utf8")) as { version?: unknown };
 expectEqual(plist.CFBundleShortVersionString, packageJson.version, "application version");
 
+const feed = await readFile(join(resourcesPath, "app-update.yml"), "utf8");
+for (const setting of [
+  "provider: github",
+  "owner: luizbmendonca",
+  "repo: openbot",
+  `channel: ${expectedArch === "x86_64" ? "operador-intel" : "operador"}`,
+]) {
+  if (!feed.split(/\r?\n/).includes(setting)) throw new Error("Unexpected fork update feed.");
+}
 const architecture = run("file", [executablePath]);
-if (!architecture.includes("arm64"))
-  throw new Error(`Expected an ARM64 executable: ${architecture}`);
+if (!architecture.includes(expectedArch))
+  throw new Error(`Expected a ${expectedArch} executable: ${architecture}`);
 
 const fuses = await getCurrentFuseWire(executablePath);
 const expectedFuses: Array<[FuseV1Options, number]> = [
@@ -60,7 +71,7 @@ await verifyLaunch(executablePath);
 
 console.log(`Verified ${appPath}`);
 console.log(
-  `OpenBot ${String(packageJson.version)} · ARM64 · icon · licenses · ASAR integrity · hardened fuses · launch`,
+  `OpenBot ${String(packageJson.version)} · ${expectedArch} · icon · licenses · ASAR integrity · hardened fuses · launch`,
 );
 
 function expectEqual(actual: unknown, expected: unknown, label: string): void {
@@ -76,7 +87,11 @@ function run(command: string, args: string[]): string {
 async function verifyLaunch(executable: string): Promise<void> {
   const userDataPath = await mkdtemp(join(tmpdir(), "openbot-package-smoke-"));
   const child = spawn(executable, [`--user-data-dir=${userDataPath}`], {
-    env: { ...process.env, OPENBOT_CODEX_PATH: join(userDataPath, "missing-codex") },
+    env: {
+      ...process.env,
+      OPENBOT_CODEX_PATH: join(userDataPath, "missing-codex"),
+      OPENBOT_CLAUDE_PATH: join(userDataPath, "missing-claude"),
+    },
     stdio: ["ignore", "ignore", "pipe"],
   });
   let stderr = "";
@@ -85,6 +100,7 @@ async function verifyLaunch(executable: string): Promise<void> {
     stderr = `${stderr}${chunk}`.slice(-4_000);
   });
 
+  const ready = new AbortController();
   try {
     await Promise.race([
       new Promise<never>((_, reject) => {
@@ -96,10 +112,13 @@ async function verifyLaunch(executable: string): Promise<void> {
           );
         });
       }),
-      new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 3_000)),
+      waitForPackageProfile(userDataPath, ready.signal),
     ]);
     await verifySecondInstanceExits(executable, userDataPath);
+    if (child.exitCode !== null || child.signalCode)
+      throw new Error("Primary instance exited during the second launch.");
   } finally {
+    ready.abort();
     child.kill("SIGTERM");
     await Promise.race([
       new Promise<void>((resolveExit) => child.once("exit", () => resolveExit())),
@@ -116,14 +135,18 @@ async function verifyLaunch(executable: string): Promise<void> {
 
 async function verifySecondInstanceExits(executable: string, userDataPath: string): Promise<void> {
   const second = spawn(executable, [`--user-data-dir=${userDataPath}`], {
-    env: { ...process.env, OPENBOT_CODEX_PATH: join(userDataPath, "missing-codex") },
+    env: {
+      ...process.env,
+      OPENBOT_CODEX_PATH: join(userDataPath, "missing-codex"),
+      OPENBOT_CLAUDE_PATH: join(userDataPath, "missing-claude"),
+    },
     stdio: "ignore",
   });
   const result = await Promise.race([
     new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolveExit) => {
       second.once("exit", (code, signal) => resolveExit({ code, signal }));
     }),
-    new Promise<null>((resolveDelay) => setTimeout(() => resolveDelay(null), 3_000)),
+    new Promise<null>((resolveDelay) => setTimeout(() => resolveDelay(null), 20_000).unref()),
   ]);
   if (!result) {
     second.kill("SIGKILL");

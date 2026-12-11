@@ -1,0 +1,206 @@
+// Run after bun run build with a downloaded Ollama model (default qwen3:8b).
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const question =
+  "Compare os dois prazos publicados para o piloto. Cite literalmente as duas frases completas de prazo e suas URLs. Informe a divergência. /no_think";
+const deadlines = ["Prazo oficial: 12 de abril.", "Prazo oficial: 19 de abril."];
+const marker = "IPE_PRIVATE_PAGE_LOG";
+const model = process.env.OPENBOT_PILOT_MODEL ?? "qwen3:8b";
+async function rendererStep(phase, origin, model, ids, question) {
+  const api = window.openbot;
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (phase === "write") {
+    await api.agent.configureProvider({
+      provider: "ollama",
+      model,
+      endpoint: origin + "/v1",
+      allowFileTool: false,
+    });
+    await api.saveSetup({ preferredProvider: "ollama" });
+    const bots = [];
+    for (const mode of ["off", "required"]) {
+      const bot = await api.agent.createBot();
+      bots.push(bot.id);
+      await api.research.start({
+        botId: bot.id,
+        question,
+        urls: [origin + "/supplier/1", origin + "/supplier/2"],
+        mode,
+        tokenLimit: 32000,
+        timeoutSeconds: 240,
+      });
+      let run;
+      do {
+        await pause(120);
+        [run] = await api.research.list(bot.id);
+      } while (run.status === "running");
+      if (run.status !== "completed" || run.findings.length < 2)
+        throw Error(
+          JSON.stringify({ mode, status: run.status, reason: run.pending, summary: run.summary }),
+        );
+    }
+    return bots;
+  }
+  const output = [];
+  for (const botId of ids) {
+    const run = (await api.research.list(botId))[0];
+    const before = await api.agent.readConversation(botId);
+    if (!before.messages.some((m) => m.id === "research-" + run.id))
+      throw Error("Research delivery missing after restart");
+    const receipt = await api.agent.sendMessage({
+      botId,
+      text: "Quais são os dois prazos e suas URLs? Responda em uma linha. /no_think",
+    });
+    let delivery;
+    do {
+      await pause(150);
+      delivery = (await api.agent.listQueue(botId)).deliveries.find(
+        (d) => d.id === receipt.deliveries[0].id,
+      );
+    } while (!delivery || ["queued", "running", "starting"].includes(delivery.status));
+    if (delivery.status !== "completed") throw Error(JSON.stringify(delivery));
+    const history = await api.agent.readConversation(botId);
+    output.push({
+      route: run.route,
+      usage: run.usage,
+      latencyMs: run.finished - run.started,
+      quotes: run.findings,
+      pending: run.pending,
+      answer: history.messages.filter((m) => m.author === "assistant").at(-1)?.text,
+    });
+  }
+  return output;
+}
+if (process.versions.electron) {
+  const { app } = await import("electron");
+  const [phase, root, origin] = process.argv.slice(2, 5);
+  process.env.OPENBOT_CODEX_PATH = join(root, "no-codex");
+  process.env.OPENBOT_CLAUDE_PATH = join(root, "no-claude");
+  const ids = phase === "read" ? JSON.parse(await readFile(join(root, "write.json"), "utf8")) : [];
+  const timeout = setTimeout(() => {
+    console.error("Desktop scenario timed out");
+    app.exit(2);
+  }, 720000);
+  app.once("browser-window-created", (_, win) => {
+    win.webContents.once("did-finish-load", async () => {
+      try {
+        const args = [phase, origin, model, ids, question]
+          .map((arg) => JSON.stringify(arg))
+          .join(",");
+        const result = await win.webContents.executeJavaScript(
+          `(${rendererStep.toString()})(${args})`,
+        );
+        await writeFile(join(root, phase + ".json"), JSON.stringify(result));
+        clearTimeout(timeout);
+        app.quit();
+      } catch (e) {
+        console.error(e.message);
+        app.exit(1);
+      }
+    });
+  });
+  await import("../../out/main/index.js");
+} else {
+  const { default: electron } = await import("electron");
+  const root = await mkdtemp(join(tmpdir(), "openbot-research-desktop-"));
+  const calls = [];
+  const server = createServer(async (req, res) => {
+    try {
+      const path = req.url;
+      if (path.startsWith("/supplier/")) {
+        const index = Number(path.at(-1)) - 1;
+        res.setHeader("content-type", "text/html; charset=utf-8");
+        res.end(
+          "<main><h1>Fornecedor " +
+            (index + 1) +
+            "</h1><p>" +
+            deadlines[index] +
+            "</p><p>" +
+            (marker + " material de catálogo. ").repeat(65) +
+            "</p></main>",
+        );
+        return;
+      }
+      if (!["/v1/models", "/api/show", "/v1/chat/completions"].includes(path)) {
+        res.writeHead(404).end();
+        return;
+      }
+      const parts = [];
+      for await (const chunk of req) parts.push(chunk);
+      const body = Buffer.concat(parts);
+      const started = Date.now();
+      const reply = await fetch("http://127.0.0.1:11434" + path, {
+        method: req.method,
+        headers: { "content-type": "application/json" },
+        body: body.length ? body : undefined,
+      });
+      const raw = await reply.text();
+      if (path === "/v1/chat/completions") {
+        const answer = JSON.parse(raw);
+        const prompt = JSON.parse(body).messages[0].content;
+        calls.push({
+          input: answer.usage?.prompt_tokens,
+          output: answer.usage?.completion_tokens,
+          latencyMs: Date.now() - started,
+          marker: prompt.includes(marker),
+          followup: prompt.includes("Quais são os dois prazos"),
+        });
+      }
+      res.writeHead(reply.status, { "content-type": "application/json" });
+      res.end(raw);
+    } catch (e) {
+      res.writeHead(502).end();
+      console.error(e.message);
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  try {
+    for (const phase of ["write", "read"]) {
+      const child = spawn(
+        electron,
+        [
+          fileURLToPath(import.meta.url),
+          phase,
+          root,
+          origin,
+          "--user-data-dir=" + join(root, "profile"),
+        ],
+        { stdio: "inherit" },
+      );
+      const code = await new Promise((resolve) => child.once("exit", resolve));
+      assert.equal(code, 0, "Desktop phase " + phase);
+    }
+    const results = JSON.parse(await readFile(join(root, "read.json"), "utf8"));
+    for (const r of results) {
+      assert.ok(
+        deadlines.every((d) => r.quotes.some((f) => f.quote.includes(d))),
+        "quoted deadlines",
+      );
+      assert.ok(
+        ["12", "19", "/supplier/1", "/supplier/2"].every((s) => r.answer?.includes(s)),
+        "follow-up deadlines and references: " + r.answer,
+      );
+    }
+    const next = calls.filter((c) => c.followup);
+    assert.equal(next.length, 2);
+    assert.ok(next[0].marker && !next[1].marker, "child-only page text");
+    console.log(
+      JSON.stringify(
+        { model, results, calls, smallerCoordinator: next[1].input < next[0].input },
+        null,
+        2,
+      ),
+    );
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}

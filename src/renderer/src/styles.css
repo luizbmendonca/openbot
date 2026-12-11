@@ -1790,6 +1790,19 @@ textarea {
   border-radius: 6px;
 }
 
+.browser-operator-control {
+  flex: none;
+  padding: 4px 8px;
+  border-radius: 5px;
+  color: var(--text-primary, #f5f5f5);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.browser-operator-control[aria-pressed="true"] {
+  background: #284435;
+}
+
 .browser-toolbar-button:disabled {
   color: rgba(255, 255, 255, 0.2);
   cursor: default;
@@ -4747,4 +4760,98 @@ textarea {
     animation-iteration-count: 1;
     transition-duration: 0.01ms;
   }
+}
+
+.task-memory-panel form,
+.task-memory-entry {
+  display: grid;
+  gap: 6px;
+  padding: 8px 0;
+}
+.task-memory-panel textarea {
+  width: 100%;
+  resize: vertical;
+}
+.task-memory-entry p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.task-memory-entry summary {
+  cursor: pointer;
+}
+
+.operator-panel {
+  display: grid;
+  gap: 0.6rem;
+  padding-block: 0.75rem;
+  border-top: 1px solid var(--border, #5555);
+  font-size: 0.82rem;
+}
+.operator-panel summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.operator-panel label {
+  display: grid;
+  gap: 0.3rem;
+  margin-block: 0.5rem;
+}
+.operator-panel :is(textarea, select, input, button) {
+  background: var(--surface, #262629);
+  color: inherit;
+  border: 1px solid #7777;
+  border-radius: 5px;
+  padding: 0.4rem;
+  width: 100%;
+}
+.operator-panel :is(p, pre) {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.operator-panel button {
+  cursor: pointer;
+  margin-block: 0.25rem;
+}
+
+.provider-connections {
+  margin-block: 12px;
+  color: var(--text-primary);
+}
+.provider-connections summary {
+  cursor: pointer;
+}
+.provider-connections fieldset {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  border: 1px solid #424242;
+  border-radius: 8px;
+  padding: 12px;
+}
+.provider-connections label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.provider-connections input:not([type="checkbox"]),
+.provider-connections select {
+  flex: 1;
+  min-width: 0;
+  background: #181818;
+  color: inherit;
+  border: 1px solid #555;
+  padding: 5px;
+  border-radius: 4px;
+}
+.provider-connections button {
+  border: 1px solid #555;
+  padding: 5px 10px;
+  border-radius: 5px;
+}
+.provider-connections p {
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }

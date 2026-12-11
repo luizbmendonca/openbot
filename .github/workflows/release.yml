@@ -28,13 +28,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Require release commit on main
+      - name: Require release commit on the Apache integration branch
         shell: bash
         run: |
-          git fetch origin main --no-tags
+          git fetch origin codex/evolucao-apache --no-tags
           release_commit="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
-          if ! git merge-base --is-ancestor "$release_commit" origin/main; then
-            echo "Release tag $GITHUB_REF_NAME does not point to a commit on origin/main." >&2
+          if ! git merge-base --is-ancestor "$release_commit" origin/codex/evolucao-apache; then
+            echo "Release tag $GITHUB_REF_NAME does not point to a commit on origin/codex/evolucao-apache." >&2
             exit 1
           fi
 
@@ -107,7 +107,7 @@ jobs:
       - name: Verify application signature and notarization
         shell: bash
         run: |
-          app_path="dist/mac-arm64/OpenBot.app"
+          app_path="dist/mac-arm64/OpenBot Operador.app"
           test -d "$app_path"
           codesign --verify --deep --strict --verbose=2 "$app_path"
           spctl --assess --type execute --verbose=2 "$app_path"
@@ -119,14 +119,14 @@ jobs:
           shopt -s nullglob
           dmgs=(dist/*.dmg)
           zips=(dist/*.zip)
-          metadata=(dist/latest-mac.yml)
+          metadata=(dist/operador-mac.yml)
           if (( ${#dmgs[@]} != 1 || ${#zips[@]} != 1 || ${#metadata[@]} != 1 )); then
-            echo "Expected one DMG, one ZIP, and latest-mac.yml." >&2
+            echo "Expected one DMG, one ZIP, and operador-mac.yml." >&2
             find dist -maxdepth 1 -type f -print
             exit 1
           fi
-          grep -F "version: $RELEASE_VERSION" dist/latest-mac.yml
-          grep -F '.zip' dist/latest-mac.yml
+          grep -F "version: $RELEASE_VERSION" dist/operador-mac.yml
+          grep -F '.zip' dist/operador-mac.yml
 
       - name: Generate checksums
         shell: bash
@@ -139,7 +139,7 @@ jobs:
       - name: Generate macOS release SBOM
         uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
         with:
-          path: dist/mac-arm64/OpenBot.app
+          path: dist/mac-arm64/OpenBot Operador.app
           format: spdx-json
           output-file: dist/OpenBot-${{ env.RELEASE_VERSION }}-macos.spdx.json
           artifact-name: OpenBot-${{ env.RELEASE_VERSION }}-macOS-SBOM
@@ -158,7 +158,7 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.zip
-            dist/latest-mac.yml
+            dist/operador-mac.yml
             dist/*.blockmap
             dist/*.spdx.json
             dist/SHA256SUMS-macos.txt
@@ -198,15 +198,15 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $installers = @(Get-ChildItem -Path dist -File -Filter *.exe)
-          if ($installers.Count -ne 1 -or -not (Test-Path dist/latest.yml)) {
-            Write-Error "Expected one EXE installer and latest.yml."
+          if ($installers.Count -ne 1 -or -not (Test-Path dist/operador.yml)) {
+            Write-Error "Expected one EXE installer and operador.yml."
           }
           $signature = Get-AuthenticodeSignature -LiteralPath $installers[0].FullName
           if ($signature.Status -ne "NotSigned") {
             Write-Error "The unsigned release contract changed: $($signature.Status)."
           }
-          Select-String -Path dist/latest.yml -SimpleMatch "version: $env:RELEASE_VERSION"
-          Select-String -Path dist/latest.yml -SimpleMatch ".exe"
+          Select-String -Path dist/operador.yml -SimpleMatch "version: $env:RELEASE_VERSION"
+          Select-String -Path dist/operador.yml -SimpleMatch ".exe"
 
       - name: Generate checksums
         shell: pwsh
@@ -237,15 +237,80 @@ jobs:
           path: |
             dist/*.exe
             dist/*.exe.blockmap
-            dist/latest.yml
+            dist/operador.yml
             dist/*.spdx.json
             dist/SHA256SUMS-windows.txt
           if-no-files-found: error
           retention-days: 7
 
+  additional-desktops:
+    name: Build ${{ matrix.target }} desktop
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux
+            runner: ubuntu-24.04
+            output: dist/linux-x64
+          - target: darwin
+            runner: macos-15
+            output: dist/macos-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.3.11
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: matrix.target == 'darwin'
+        name: Build, sign and verify the Intel application
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          bun scripts/package-platform.ts darwin --signed
+          app="dist/macos-intel/mac/OpenBot Operador.app"
+          codesign --verify --deep --strict "$app"
+          spctl --assess --type execute "$app"
+          xcrun stapler validate "$app"
+          bun scripts/verify-macos-package.ts "$app" --x64
+          test -s dist/macos-intel/operador-intel-mac.yml
+      - if: matrix.target == 'linux'
+        name: Build and open the Linux desktop
+        run: |
+          bun scripts/package-platform.ts linux
+          xvfb-run -a bash scripts/pilot/open-linux-package.sh "dist/linux-x64/linux-unpacked/openbot-operador"
+      - name: Compute platform checksums
+        working-directory: ${{ matrix.output }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          artifacts=(*.dmg *.zip *.AppImage)
+          (( ${#artifacts[@]} > 0 ))
+          shasum -a 256 "${artifacts[@]}" > "SHA256SUMS-${{ matrix.target }}-x64.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-${{ matrix.target }}-x64
+          path: |
+            ${{ matrix.output }}/*.AppImage
+            ${{ matrix.output }}/*.zip
+            ${{ matrix.output }}/*.dmg
+            ${{ matrix.output }}/*.blockmap
+            ${{ matrix.output }}/operador-intel-mac.yml
+            ${{ matrix.output }}/SHA256SUMS-*.txt
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish GitHub Release
-    needs: [validate, macos, windows]
+    needs: [validate, macos, windows, additional-desktops]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -264,18 +329,24 @@ jobs:
           name: release-windows
           path: release-assets/windows
 
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          pattern: release-*-x64
+          path: release-assets/extra
+          merge-multiple: true
+
       - name: Generate combined checksums
         shell: bash
         run: |
           cat release-assets/macos/SHA256SUMS-macos.txt \
             release-assets/windows/SHA256SUMS-windows.txt \
-            > release-assets/SHA256SUMS.txt
+            release-assets/extra/SHA256SUMS-*.txt > release-assets/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         shell: bash
         run: |
           shopt -s nullglob
-          artifacts=(release-assets/macos/* release-assets/windows/* release-assets/SHA256SUMS.txt)
+          artifacts=(release-assets/macos/* release-assets/windows/* release-assets/extra/* release-assets/SHA256SUMS.txt)
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${artifacts[@]}" --clobber --repo "$GITHUB_REPOSITORY"
             gh release edit "$RELEASE_TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"

@@ -19,6 +19,7 @@ export const AVATAR_COLORS: BotAvatarColor[] = [...BOT_AVATAR_COLORS];
 export type MessageKind = "text" | "thinking" | "exchange";
 
 export interface BotMessage {
+  usage?: import("../../shared/ipc").ConversationMessage["usage"];
   id: string;
   turnId?: string;
   author: "you" | "bot";
@@ -38,6 +39,7 @@ export interface BotMessage {
 }
 
 export interface BotProfile {
+  fallbackModel?: AgentModelId | null;
   id: string;
   name: string;
   role: string;
