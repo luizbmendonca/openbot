@@ -55,7 +55,7 @@
     "release:minor": "bun scripts/prepare-release.ts minor",
     "release:major": "bun scripts/prepare-release.ts major",
     "check": "bun run lint && bun run typecheck && bun run test && bun run test:browser && bun run build",
-    "package": "bun run build && electron-builder --dir --mac --arm64 --config.mac.identity=null --config.mac.notarize=false",
+    "package": "bun run build && electron-builder --mac zip --arm64 --config.mac.identity=null --config.mac.notarize=false --publish never",
     "verify:package": "bun scripts/verify-macos-package.ts",
     "package:verify": "bun run package && bun run verify:package",
     "package:win": "bun run build && electron-builder --dir --win --x64 --publish never",

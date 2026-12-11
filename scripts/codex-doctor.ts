@@ -16,8 +16,9 @@ try {
   client.notify("initialized");
 
   const account = await client.request<AccountReadResult>("account/read", { refreshToken: false });
-  const plugins = await client.request<unknown>("plugin/list", { cwds: [] });
-  const computerUse = findComputerUse(plugins);
+  const computerUse = await client
+    .request<unknown>("plugin/list", { cwds: [] })
+    .then(findComputerUse, () => "unknown");
   const auth = account.account
     ? {
         type: account.account.type,

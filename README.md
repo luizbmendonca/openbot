@@ -111,7 +111,7 @@ deletes the development state. It does not change agent workspaces or CLI sessio
 | `bun run test:backend` | Run backend tests only. |
 | `bun run test:browser` | Run the local embedded-browser smoke test. |
 | `bun run test:codex` | Probe the real CLI handshake and account without starting a paid turn. |
-| `bun run package` | Build an unpacked local ARM64 application. |
+| `bun run package` | Build the local ARM64 application and the ZIP that generates its fork update metadata. |
 | `bun run package:verify` | Build and verify the real ARM64 app bundle, icon, metadata, ASAR, and fuses. |
 | `bun run package:win` | Build an unpacked local Windows x64 application on Windows. |
 | `bun run package:win:verify` | Build and verify the Windows x64 application on Windows. |

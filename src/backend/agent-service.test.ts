@@ -7,6 +7,7 @@ import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "../shared/ipc";
 import { AgentService } from "./agent-service";
+import { CodexAppServerClient } from "./app-server-client";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
 import { MailboxStore } from "./mailbox-store";
@@ -77,6 +78,67 @@ afterEach(async () => {
 });
 
 describe.sequential("AgentService", () => {
+  it("finishes persisting a completed turn before stop releases the profile", async () => {
+    const reply = "Resposta pronta para persistir.";
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = reply;
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    const write = store.updatePreview.bind(store);
+    let enterPreview!: () => void;
+    let allowWrite!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enterPreview = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      allowWrite = resolve;
+    });
+    const preview = vi.spyOn(store, "updatePreview").mockImplementation(async (id, text) => {
+      if (text === reply) {
+        enterPreview();
+        await gate;
+      }
+      await write(id, text);
+    });
+    const realStop = CodexAppServerClient.prototype.stop;
+    let finishProvider!: () => void;
+    const providerClosed = new Promise<void>((resolve) => {
+      finishProvider = resolve;
+    });
+    const clientStop = vi
+      .spyOn(CodexAppServerClient.prototype, "stop")
+      .mockImplementation(async function (this: CodexAppServerClient) {
+        await realStop.call(this);
+        finishProvider();
+      });
+    try {
+      const sent = await service.sendMessage({ botId: "chief", text: "Concluir o turno." });
+      await entered;
+      const order: string[] = [];
+      const stopping = service.stop().then(() => {
+        order.push("stopped");
+      });
+      await providerClosed;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      order.push("allow final write");
+      allowWrite();
+      await stopping;
+      expect(order).toEqual(["allow final write", "stopped"]);
+      const reopened = stores();
+      await Promise.all([reopened.store.initialize(), reopened.mailbox.initialize()]);
+      expect(reopened.store.list().find((bot) => bot.id === "chief")?.preview).toBe(reply);
+      expect(
+        reopened.mailbox.listQueue("chief").deliveries.find((d) => d.id === sent.deliveries[0].id)
+          ?.status,
+      ).toBe("completed");
+    } finally {
+      allowWrite();
+      await Promise.allSettled(preview.mock.results.map((result) => result.value));
+      clientStop.mockRestore();
+      preview.mockRestore();
+    }
+  });
+
   it("M01/M03/P01 rebuilds adapter input from the corrected local decision after restart and forgets it in a fresh native session", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Caso concluído.";
     let deps = stores();
