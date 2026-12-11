@@ -1,0 +1,28 @@
+# Parte 3 · OpenBot para várias pessoas
+
+**Planejamento futuro · 10 de dezembro de 2026**
+
+A Parte 1 — OpenBot para um operador já prevê um operador trabalhando com vários agentes, provedores, conectores e rotinas. A Parte 2 — Conexões MCP de um operador trata do uso das ferramentas já autorizadas em outros harnesses. Esta terceira parte começa quando uma segunda pessoa precisa acessar o mesmo trabalho com identidade e autoridade próprias. No primeiro piloto, duas sessões de cliente independentes, com identidades de teste distintas, se conectam ao mesmo host em ambiente controlado. O primeiro caso é um relatório que Ana prepara com seus agentes e Bruno revisa. Ambos precisam saber qual versão está em análise, quem decide sobre o envio e quem pode ler o material de origem.
+
+## Primeira entrega compartilhada
+
+| Incremento | Entrega | Sinal de conclusão | Cenários |
+|---|---|---|---|
+| Identidade e convite | Um responsável pela equipe convida uma pessoa e concede acesso pelo nome. Cada pessoa usa sua própria sessão. | Bruno aceita o convite e aparece como autor das próprias ações. Um convite cancelado já não permite a entrada. | [T01](TESTES-MULTIPESSOA.md#t01) |
+| Canal e compartilhamento | Ana cria um canal interno, escolhe participantes humanos e agentes e compartilha um relatório. Ao incluir alguém, o canal informa qual histórico ficará visível. | Bruno abre a versão compartilhada. Uma conversa direta de Ana e os documentos que ela manteve privados continuam acessíveis apenas a seus destinatários. | [T02](TESTES-MULTIPESSOA.md#t02) |
+| Revisão entre pessoas | O relatório passa de preparação para revisão. Cada etapa tem um responsável e a aprovação identifica o arquivo, sua versão e o destino. | Ana e Bruno conseguem apontar quem preparou e quem aprovou a entrega. Se o arquivo ou o destino mudar, a nova versão volta para revisão. | [T04](TESTES-MULTIPESSOA.md#t04) |
+| Revogação | O responsável pode retirar uma pessoa do canal ou da equipe. O host reaplica o acesso às sessões abertas, aos links de arquivos e às ações pendentes, inclusive de agentes em execução. A autorização vigente é conferida antes de preparar contexto ou efetivar o envio. | Após a remoção de Bruno, o host encerra novas leituras, notificações e aprovações daquele escopo. O histórico preserva a autoria das ações anteriores. Arquivos já baixados ficam sujeitos à política da empresa. | [T03](TESTES-MULTIPESSOA.md#t03) |
+
+## Expandir a operação conforme o piloto
+
+| Incremento | Entrega | Sinal de conclusão | Cenários |
+|---|---|---|---|
+| Delegação e memória compartilhadas entre pessoas | O coordenador delega a especialistas com as permissões da tarefa. Cada tarefa tem sua sessão. Decisões compartilhadas guardam autor, fonte, escopo e correções. | O coordenador retoma o relatório com o valor corrigido e aponta a decisão vigente. Se alguém perder acesso enquanto um especialista trabalha, a próxima resposta, busca ou síntese respeita a nova audiência. | [T02](TESTES-MULTIPESSOA.md#t02), [T03](TESTES-MULTIPESSOA.md#t03) |
+| Execução remota da equipe | Um host da empresa conserva a fila, as rotinas e as aprovações. Primeiro, um segundo desktop conecta pela rede interna ou VPN. Em seguida, um cliente web permite acompanhar e revisar. | Com o notebook de Ana desligado, a rotina conclui no host e Bruno revisa pelo navegador. Após uma reconexão, ambos veem o mesmo estado e a mesma entrega. | [T05](TESTES-MULTIPESSOA.md#t05) |
+| Primeiro conector com vários humanos | Escolher o serviço que a equipe já usa. Vincular a conta da pessoa e a conversa externa ao canal interno, respeitando destinatários, visibilidade e poder de aprovação. Slack, Discord, Telegram, WhatsApp e e-mail podem entrar separadamente conforme a necessidade. | Uma mensagem chega ao agente designado e a resposta volta à conversa de origem uma vez. Um participante externo só consegue consultar arquivos ou aprovar ações para os quais recebeu acesso. | [T06](TESTES-MULTIPESSOA.md#t06) |
+| Revisão pelo telefone | Disponibilizar primeiro a revisão pela web móvel. O piloto orienta a necessidade de aplicativos dedicados e notificações. | Ao abrir a notificação, Bruno vê a versão que requer sua decisão e o estado atual da tarefa. Se outra pessoa já decidiu, a decisão anterior continua identificável. | [T04](TESTES-MULTIPESSOA.md#t04) |
+| Distribuição de conhecimento | A equipe publica no catálogo interno uma habilidade criada na Parte 1 e escolhe quem pode instalar ou revisar cada versão. | Outra pessoa encontra a habilidade aprovada, identifica sua autoria e escolhe a versão. A publicação preserva a privacidade das conversas e dos arquivos usados para desenvolvê-la. | [T07](TESTES-MULTIPESSOA.md#t07) |
+
+O snapshot Apache oferece membros e conversas diretas entre duas pessoas. A execução vai avaliar esse código depois da linha de base individual. Autorizações por canal, resumos derivados e consultas em nome de outra pessoa exigem validação própria. [Contratos de equipe da revisão Apache](https://github.com/nightly-labs/openbot/blob/a6fe240209e58ffe5a5fc749d61f306a7218c326/packages/contracts/src/ipc-team-host.ts) · [Mensagens diretas](https://github.com/nightly-labs/openbot/blob/a6fe240209e58ffe5a5fc749d61f306a7218c326/src/backend/team-chat-store.ts)
+
+A decisão de iniciar esta parte depende de um fluxo do piloto que precise de pelo menos duas pessoas e de alguém responsável por definir participantes, acesso ao histórico e autoridade para aprovar. O primeiro marco é Ana e Bruno concluírem juntos uma entrega rastreável. O uso desse fluxo orienta qual canal externo ou dispositivo merece o próximo incremento.
