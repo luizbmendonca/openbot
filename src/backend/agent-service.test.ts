@@ -122,6 +122,57 @@ describe.sequential("AgentService", () => {
     ).toContain("35 mil");
   });
 
+  it("M03 erases an imported source from the live profile after interrupted cleanup and prevents recapture", async () => {
+    process.env.OPENBOT_CODEX_PATH = join(root, "offline-codex");
+    let deps = stores();
+    await Promise.all([deps.store.initialize(), deps.mailbox.initialize()]);
+    await deps.store.getOrCreate("chief");
+    const marker = "MARCADOR-ORIGEM-RESTRITA";
+    const sent = await deps.mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: ["chief"],
+      text: "Lembre que " + marker,
+    });
+    const delivery = sent.deliveries[0].id;
+    await deps.mailbox.markStarting(delivery);
+    await deps.mailbox.markRunning(delivery, "original-turn");
+    await deps.mailbox.markTerminal(delivery, "completed");
+    await deps.store.updatePreview("chief", marker);
+    service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+    await service.initialize();
+    expect(
+      (await service.readConversation("chief")).messages.find((m) => m.id === delivery)?.text,
+    ).toContain(marker);
+    const [fact] = (await service.readTaskMemory("chief")).entries;
+    expect(fact.sourceId).toBe(delivery);
+    // Simulate losing power after the task transaction and before mailbox cleanup.
+    await deps.store.taskMemory.change(
+      "chief",
+      { action: "forget", entryId: fact.id, eraseOriginal: true },
+      "old-native-session",
+    );
+    expect(await readFile(join(root, "user-data", "mailbox.json"), "utf8")).toContain(marker);
+    await service.stop();
+    deps = stores();
+    service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+    await service.initialize();
+    const reopened = await service.readConversation("chief");
+    expect(reopened.messages.find((m) => m.id === delivery)?.text).toBe(
+      "[Original text removed by the operator]",
+    );
+    expect((await service.readTaskMemory("chief")).entries).toEqual([]);
+    expect(await deps.store.taskMemory.context("chief", "query", 4096)).not.toContain(marker);
+    expect(JSON.stringify(service.listQueue("chief"))).not.toContain(marker);
+    for (const name of ["bots.json", "mailbox.json", "task-memory/chief.json"])
+      expect(await readFile(join(root, "user-data", name), "utf8")).not.toContain(marker);
+    await deps.store.taskMemory.seed(
+      "chief",
+      [{ ...reopened.messages[0], text: "Lembre que " + marker }],
+      "old-native-session",
+    );
+    expect((await service.readTaskMemory("chief")).entries).toEqual([]);
+  });
+
   it("P01 carries the current decision and its message to each of twelve directed adapter handoffs", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Registrado.";
     process.env.OPENBOT_CLAUDE_PATH = await createFakeClaude(root);

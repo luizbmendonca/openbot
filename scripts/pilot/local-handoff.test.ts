@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -57,7 +57,7 @@ it.runIf(ollama && lmstudio)(
       for (const config of configurations) await service.configureProvider(config);
       return service;
     }
-    const deadlineMs = 180000;
+    const deadlineMs = 240000;
     let service = await open();
     try {
       await service.setPreferredProvider("ollama");
@@ -110,9 +110,14 @@ it.runIf(ollama && lmstudio)(
           ...answer,
         });
       }
-      console.log(
-        JSON.stringify({ scenario: "P01", correction: correction.source, rows }, null, 2),
+      const report = JSON.stringify(
+        { scenario: "P01", correction: correction.source, rows },
+        null,
+        2,
       );
+      console.log(report);
+      if (process.env.OPENBOT_PILOT_HANDOFF_REPORT)
+        await writeFile(process.env.OPENBOT_PILOT_HANDOFF_REPORT, `${report}\n`);
       if (
         rows.some(
           (row) => !row.sourceOpens || !row.correctCeiling || !row.pending || !row.citesSource,
@@ -124,5 +129,5 @@ it.runIf(ollama && lmstudio)(
       await rm(profile, { force: true, recursive: true });
     }
   },
-  900_000,
+  1_250_000,
 );

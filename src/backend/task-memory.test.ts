@@ -139,6 +139,32 @@ describe("operator task memory", () => {
     ).rejects.toThrow("no longer current");
   });
 
+  it("erases the source chain and saved hypotheses when the operator selects local erasure", async () => {
+    await store.capture("a", message("source", "user", "Lembre que MARCADOR-ORIGINAL."), "thread");
+    await store.capture(
+      "a",
+      message("derived", "assistant", "Hipótese: MARCADOR-ORIGINAL."),
+      "thread",
+    );
+    const fact = (await store.inspect("a")).entries[0];
+    const changed = await store.change(
+      "a",
+      { action: "correct", entryId: fact.id, text: "MARCADOR-REVISADO" },
+      "thread",
+    );
+    await store.change(
+      "a",
+      { action: "forget", entryId: changed.entries[0].id, eraseOriginal: true },
+      "other",
+    );
+    const reopened = new TaskMemory(profile);
+    expect(await reopened.pendingErasure("a")).toEqual(
+      expect.arrayContaining(["source", "derived", changed.entries[0].sourceId]),
+    );
+    expect(JSON.stringify(await reopened.history("a"))).not.toContain("MARCADOR");
+    expect((await reopened.inspect("a")).entries).toEqual([]);
+  });
+
   it("serializes simultaneous edits and omits memory when disabled", async () => {
     await Promise.all(
       ["A", "B", "C"].map((text) => store.change("a", { action: "add", kind: "goal", text }, null)),

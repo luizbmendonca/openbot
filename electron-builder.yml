@@ -3,7 +3,7 @@ productName: OpenBot Operador
 asar: true
 asarUnpack:
   - node_modules/@github/copilot-sdk-*/**/*
-artifactName: ${productName}-${version}-${arch}.${ext}
+artifactName: OpenBot-Operador-${version}-${arch}.${ext}
 electronUpdaterCompatibility: ">=2.16"
 electronFuses:
   resetAdHocDarwinSignature: true

@@ -210,15 +210,21 @@ export async function probeProvider(connection: ProviderConnection): Promise<boo
   return false;
 }
 
+export interface StructuredChatOutput {
+  name: string;
+  schema: Record<string, unknown>;
+}
+
 export function runIsolatedChat(
   connection: ProviderConnection,
   prompt: string,
   signal: AbortSignal,
   maxOutputTokens: number,
+  output?: StructuredChatOutput,
 ): Promise<ChatResult> {
   if (connection.provider === "copilot")
     throw new Error("The SDK cannot enforce this output budget for a delegated call.");
-  return runProviderChat(connection, prompt, signal, maxOutputTokens);
+  return runProviderChat(connection, prompt, signal, maxOutputTokens, undefined, output);
 }
 
 export async function runProviderChat(
@@ -227,6 +233,7 @@ export async function runProviderChat(
   signal: AbortSignal,
   maxOutputTokens: number,
   file?: FileAccess,
+  outputFormat?: StructuredChatOutput,
 ): Promise<ChatResult> {
   const { provider, endpoint, model } = validateConnection(connection);
   if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1)
@@ -270,6 +277,14 @@ export async function runProviderChat(
       max_tokens: maxOutputTokens,
       stream: false,
       ...(useTool ? { tools: [READ_TOOL] } : {}),
+      ...(outputFormat
+        ? {
+            response_format: {
+              type: "json_schema",
+              json_schema: { ...outputFormat, strict: true },
+            },
+          }
+        : {}),
     })) as ChatResponse;
   }
   const canRead = () =>

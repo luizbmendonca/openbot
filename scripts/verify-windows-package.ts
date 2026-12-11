@@ -21,6 +21,16 @@ const resourcesPath = resolve(appPath, "resources");
 await Promise.all([
   access(executablePath),
   access(resolve(resourcesPath, "app.asar")),
+  access(
+    resolve(
+      resourcesPath,
+      "app.asar.unpacked",
+      "node_modules",
+      "@github",
+      "copilot-sdk-win32-x64",
+      "package.json",
+    ),
+  ),
   access(resolve(resourcesPath, "licenses/Electron-LICENSE")),
   access(resolve(resourcesPath, "licenses/LICENSES.chromium.html")),
 ]);

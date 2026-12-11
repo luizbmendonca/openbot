@@ -4855,3 +4855,12 @@ textarea {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+
+.installation-details {
+  font-size: 0.75rem;
+  padding: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.installation-details summary {
+  cursor: pointer;
+}

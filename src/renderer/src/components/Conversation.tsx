@@ -867,6 +867,7 @@ export function Conversation(props: ConversationProps) {
   const [composerError, setComposerError] = createSignal<string | null>(null);
   const [settingsSaveError, setSettingsSaveError] = createSignal<string | null>(null);
   const [submitting, setSubmitting] = createSignal(false);
+  const [selectedResearch, setSelectedResearch] = createSignal<{ botId: string; id: string }>();
   const [dropActive, setDropActive] = createSignal(false);
   const [rightPanels, setRightPanels] = createSignal<Record<string, RightPanelMode>>({});
   const [settingsName, setSettingsName] = createSignal("");
@@ -1426,7 +1427,7 @@ export function Conversation(props: ConversationProps) {
           throw new Error("Research accepts the question and the pages listed for this task.");
         const research = window.openbot.research;
         if (!research) throw new Error("Research is unavailable.");
-        await research.start({
+        const id = await research.start({
           botId,
           question: text,
           urls: draft.research.pages
@@ -1438,6 +1439,10 @@ export function Conversation(props: ConversationProps) {
           tokenLimit: 32000,
           timeoutSeconds: 180,
         });
+        if (botId === props.bot?.id) {
+          setSelectedResearch({ botId, id });
+          setActiveRightPanel("settings");
+        }
         sent = true;
       } else
         sent = await props.onSendMessage(
@@ -1980,14 +1985,19 @@ export function Conversation(props: ConversationProps) {
       <div class="composer-wrap">
         <Show when={showAttachments()}>
           <div class="attachment-menu">
-            <button
-              type="button"
-              disabled={attachmentBusy()}
-              onClick={() => void chooseAttachments()}
-            >
-              <FileIcon />
-              {attachmentBusy() ? "Importing…" : "Attach files"}
-            </button>
+            <Show when={!isChatProvider(providerForModel(settingsModel()))}>
+              <button
+                type="button"
+                disabled={attachmentBusy()}
+                onClick={() => void chooseAttachments()}
+              >
+                <FileIcon />
+                {attachmentBusy() ? "Importing…" : "Attach files"}
+              </button>
+            </Show>
+            <Show when={selectedModel()?.fileTool && props.bot?.id} keyed>
+              {(id) => <ProviderFileGrant botId={id} />}
+            </Show>
             <Show when={window.openbot.research}>
               <button
                 type="button"
@@ -1999,7 +2009,9 @@ export function Conversation(props: ConversationProps) {
                 Research web pages
               </button>
             </Show>
-            <span class="attachment-menu-hint">You can also drop files or paste an image</span>
+            <Show when={!isChatProvider(providerForModel(settingsModel()))}>
+              <span class="attachment-menu-hint">You can also drop files or paste an image</span>
+            </Show>
           </div>
         </Show>
         <Show when={currentDraft().research}>
@@ -2133,7 +2145,9 @@ export function Conversation(props: ConversationProps) {
           <button
             type="button"
             class="composer-button"
-            aria-label="Attach a file"
+            aria-label={
+              isChatProvider(providerForModel(settingsModel())) ? "Task tools" : "Attach a file"
+            }
             disabled={
               props.agentPickerOpen ||
               attachmentBusy() ||
@@ -2538,7 +2552,13 @@ export function Conversation(props: ConversationProps) {
               {(id) => (
                 <>
                   <OperatorToolsPanel botId={id} />
-                  <ResearchPanel botId={id} profiles={props.bots} />
+                  <ResearchPanel
+                    botId={id}
+                    profiles={props.bots}
+                    selectedRun={
+                      selectedResearch()?.botId === id ? selectedResearch()?.id : undefined
+                    }
+                  />
                 </>
               )}
             </Show>

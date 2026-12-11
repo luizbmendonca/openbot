@@ -64,6 +64,13 @@ export interface AppInfo {
   name: string;
   version: string;
   platform: DesktopPlatform;
+  installation?: {
+    architecture: string;
+    profile: string;
+    revision: string | null;
+    updateChannel: string;
+    repository: string;
+  };
 }
 
 export type UpdatePhase =

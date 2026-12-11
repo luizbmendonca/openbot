@@ -140,3 +140,57 @@ it("G07 fails closed for unavailable isolation, invalid citations and a restrict
   service = new ResearchService(root, { ...host, model: () => null });
   expect(() => service.start(request)).toThrow("isolated local");
 });
+
+it("G06 gives the router measured sizes without leaking page bodies, and G07 stops a disconnected specialist", async () => {
+  const completed = await finished(service.start({ ...request, mode: "auto" }));
+  const routerPrompt = ask.mock.calls[0][0];
+  expect(routerPrompt).toContain("totalPageCharacters");
+  expect(routerPrompt).not.toContain(rawMark);
+  expect(completed?.status).toBe("completed");
+  expect(service.conversationRuns("main")[0]).not.toHaveProperty("sources");
+  let resume: ((text: string) => void) | undefined;
+  service.close();
+  service = new ResearchService(root, {
+    ...host,
+    page: () =>
+      new Promise<string>((resolve) => {
+        resume = resolve;
+      }),
+  });
+  ask.mockClear();
+  const id = service.start({ ...request, profileId: "expert" });
+  await vi.waitFor(() => expect(resume).toBeTypeOf("function"));
+  service.runtimeChanged("expert");
+  resume?.("late");
+  const run = await finished(id);
+  expect(run?.route).toBe("profile");
+  expect(run?.status).toBe("cancelled");
+  expect(run?.pending).toContain("The configured executor changed or disconnected.");
+  expect(ask).not.toHaveBeenCalled();
+});
+
+it("G01/G06 validates local history citations independently of web findings", async () => {
+  service.close();
+  service = new ResearchService(root, {
+    ...host,
+    context: async () =>
+      JSON.stringify({ kind: "decision", sourceId: "source-27", text: "Teto de R$ 35 mil" }) +
+      "\n" +
+      JSON.stringify({ recent: "irrelevant", text: "PRIVATE_RECENT" }),
+  });
+  const answer = { summary: "Teto de R$ 35 mil", sourceIds: ["source-27"], pending: [] };
+  ask.mockResolvedValueOnce({ text: JSON.stringify(answer), inputTokens: 70, outputTokens: 10 });
+  const good = await finished(service.start({ ...request, urls: [] }));
+  expect(good?.status).toBe("completed");
+  expect(good?.summary).toContain("source-27");
+  expect(good?.findings).toEqual([]);
+  expect(ask.mock.calls.at(-1)?.[0]).not.toContain("PRIVATE_RECENT");
+  ask.mockResolvedValueOnce({
+    text: JSON.stringify({ ...answer, sourceIds: ["other-task"] }),
+    inputTokens: 70,
+    outputTokens: 10,
+  });
+  const bad = await finished(service.start({ ...request, urls: [], mode: "off" }));
+  expect(bad?.status).toBe("partial");
+  expect(bad?.pending).toContain("Unverified task source returned by model.");
+});

@@ -1,3 +1,4 @@
+export const REMOVED_SOURCE_TEXT = "[Original text removed by the operator]";
 export const memoryKinds = [
   "decision",
   "goal",
@@ -17,6 +18,7 @@ export interface TaskMemoryEntry {
   author: "user" | "assistant" | "agent";
   replaces?: string;
   derivedFrom?: string[];
+  previousSourceIds?: string[];
 }
 
 export interface TaskMemoryView {
@@ -26,7 +28,7 @@ export interface TaskMemoryView {
 
 export type TaskMemoryChange =
   | { action: "toggle"; enabled: boolean }
-  | { action: "forget"; entryId: string }
+  | { action: "forget"; entryId: string; eraseOriginal?: boolean }
   | { action: "correct"; entryId: string; text: string }
   | { action: "add"; kind: MemoryKind; text: string };
 
@@ -37,7 +39,11 @@ export function parseTaskMemoryChange(value: unknown): TaskMemoryChange {
     return { action: "toggle", enabled: value.enabled };
   }
   if (value.action === "forget" && "entryId" in value && typeof value.entryId === "string") {
-    return { action: "forget", entryId: value.entryId };
+    return {
+      action: "forget",
+      entryId: value.entryId,
+      eraseOriginal: "eraseOriginal" in value && value.eraseOriginal === true,
+    };
   }
   if (
     "text" in value &&

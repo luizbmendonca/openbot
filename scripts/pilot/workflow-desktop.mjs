@@ -16,9 +16,19 @@ async function renderer(phase) {
       if (found) return found;
       await new Promise((r) => setTimeout(r, 40));
     }
-    throw Error("Desktop did not show " + label);
+    throw Error(
+      "Desktop did not show " + label + ". Visible text: " + document.body.innerText.slice(0, 1000),
+    );
   }
   if (phase === "verify") {
+    const saved = await api.agent.readTaskMemory(bot.id);
+    const history = await api.agent.readConversation(bot.id);
+    if (
+      saved.entries.length !== 0 ||
+      !history.messages.some((m) => m.text === "MARCADOR-VERDE") ||
+      history.messages.some((m) => m.text === "MARCADOR-APAGAR")
+    )
+      throw Error("Forgotten memory or retained source changed after restart.");
     const board = await api.routines.list(bot.id);
     const run = board.runs[0];
     if (
@@ -34,6 +44,9 @@ async function renderer(phase) {
       runVersion: run.version,
       workflowVersion: board.routines[0].version,
       content: run.content,
+      memoryEntries: saved.entries.length,
+      retainedOriginal: true,
+      erasedOriginal: true,
     };
   }
   const title = await until(
@@ -41,6 +54,74 @@ async function renderer(phase) {
     "agent settings",
   );
   title.click();
+  function input(element, value) {
+    element.value = value;
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  if (phase === "memory") {
+    const panel = await until(
+      () => document.querySelector('[aria-label="Task memory"]'),
+      "task memory",
+    );
+    const click = async (what) =>
+      (
+        await until(
+          () =>
+            [...panel.querySelectorAll("button")].find(
+              (b) => b.textContent.trim() === what && !b.disabled,
+            ),
+          what,
+        )
+      ).click();
+    const field = await until(
+      () => panel.querySelector('[aria-label="Memory to save"]'),
+      "memory editor",
+    );
+    input(field, "MARCADOR-CINZA");
+    await click("Save memory");
+    await click("Correct");
+    input(panel.querySelector('[aria-label="Corrected memory"]'), "MARCADOR-VERDE");
+    await click("Save correction");
+    await until(
+      async () =>
+        (await api.agent.readTaskMemory(bot.id)).entries.some((e) => e.text === "MARCADOR-VERDE"),
+      "correction",
+    );
+    (
+      await until(() => panel.querySelector(".task-memory-entry summary"), "original evidence")
+    ).click();
+    await until(
+      () => panel.querySelector(".task-memory-entry details p")?.textContent === "MARCADOR-VERDE",
+      "open correction source",
+    );
+    await click("Forget");
+    await until(
+      async () => (await api.agent.readTaskMemory(bot.id)).entries.length === 0,
+      "scoped forgetting",
+    );
+    input(
+      await until(() => panel.querySelector('[aria-label="Memory to save"]'), "memory editor"),
+      "MARCADOR-APAGAR",
+    );
+    await click("Save memory");
+    const choice = await until(
+      () =>
+        [...panel.querySelectorAll("label")]
+          .find((e) => e.textContent.includes("Also erase linked original text"))
+          ?.querySelector("input"),
+      "erasure choice",
+    );
+    choice.click();
+    await click("Forget and erase original text");
+    await until(async () => {
+      const native = await api.agent.readConversation(bot.id);
+      return (
+        !(await api.agent.readTaskMemory(bot.id)).entries.length &&
+        !native.messages.some((m) => m.text === "MARCADOR-APAGAR")
+      );
+    }, "erasure of original");
+    return { corrected: true, sourceOpened: true, forgotten: true, erasedOriginal: true };
+  }
   const section = await until(
     () =>
       [...document.querySelectorAll("summary")].find(
@@ -56,10 +137,6 @@ async function renderer(phase) {
   const find = (what) =>
     [...panel.querySelectorAll("button")].find((e) => e.textContent.trim() === what && !e.disabled);
   const click = async (what) => (await until(() => find(what), what)).click();
-  function input(element, value) {
-    element.value = value;
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-  }
   input(panel.querySelector("input[maxlength='120']"), "Synthetic pilot");
   input(panel.querySelector('[aria-label="Publication text"]'), "IPÊ-27");
   await click("Add text step");
@@ -121,7 +198,7 @@ if (process.versions.electron) {
         completedAt: new Date().toISOString(),
       }),
     );
-    for (const phase of ["seed", "edit", "verify"]) {
+    for (const phase of ["seed", "edit", "memory", "verify"]) {
       const child = spawn(
         electron,
         [fileURLToPath(import.meta.url), phase, root, "--user-data-dir=" + profile],

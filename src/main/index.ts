@@ -65,6 +65,7 @@ import { handleTrusted } from "./trusted-ipc";
 import { isTrustedRendererUrl } from "./trusted-renderer";
 import { supportsInstalledUpdates, UpdateService } from "./update-service";
 
+declare const __OPENBOT_BUILD_REVISION__: string | null;
 const profile = operatorProfile(
   app.getPath("appData"),
   app.getPath("home"),
@@ -142,7 +143,23 @@ function registerIpcHandlers(
     if (platform !== "darwin" && platform !== "win32" && platform !== "linux") {
       throw new Error(`Unsupported desktop platform: ${platform}`);
     }
-    return { name: app.getName(), version: app.getVersion(), platform };
+    return {
+      name: app.getName(),
+      version: app.getVersion(),
+      platform,
+      installation: {
+        architecture: process.arch,
+        profile: profile.userData,
+        revision: __OPENBOT_BUILD_REVISION__,
+        updateChannel:
+          !app.isPackaged || !supportsInstalledUpdates(platform)
+            ? "disabled"
+            : platform === "darwin" && process.arch === "x64"
+              ? "operador-intel"
+              : "operador",
+        repository: "luizbmendonca/openbot",
+      },
+    };
   });
   handleTrusted(IPC_CHANNELS.getSetupState, () => readSetupState(setupFile));
   handleTrusted(IPC_CHANNELS.saveSetup, async (input: unknown): Promise<AppSetupState> => {
@@ -432,6 +449,7 @@ if (!hasSingleInstanceLock) {
         30_000,
         setupState.preferredProvider ?? "codex",
       );
+      await agentService.recoverMemoryErasures();
       agentService.providerSettings = new ProviderSettingsStore(
         join(app.getPath("userData"), "provider-settings.json"),
         {
@@ -488,10 +506,13 @@ if (!hasSingleInstanceLock) {
           const bot = store.list().find((b) => b.id === id);
           const connection = bot && service.providerConnection(bot.model);
           return connection && ["ollama", "lmstudio"].includes(connection.provider)
-            ? { ask: (prompt, signal, max) => runIsolatedChat(connection, prompt, signal, max) }
+            ? {
+                ask: (prompt, signal, max, output) =>
+                  runIsolatedChat(connection, prompt, signal, max, output),
+              }
             : null;
         },
-        context: (id) => store.taskMemory.context(id, "", 2400),
+        context: (id, question) => store.taskMemory.context(id, "", 2400, question),
         page: readResearchPage,
         changed: (id) => service.researchChanged(id),
       });

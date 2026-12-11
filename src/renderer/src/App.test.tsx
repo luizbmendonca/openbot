@@ -7,6 +7,7 @@ import type {
   ConversationSnapshot,
   UpdateStatus,
 } from "../../shared/ipc";
+import type { ResearchRun } from "../../shared/research";
 import { App } from "./App";
 
 let emitAgentEvent: ((event: AgentEvent) => void) | undefined;
@@ -1268,6 +1269,67 @@ describe("OpenBot connected desktop shell", () => {
       ),
     );
     expect(window.openbot.agent.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("G03/G07 shows the new composer run in an already open panel for cancellation and revocation", async () => {
+    const run: ResearchRun = {
+      id: "run-1",
+      botId: "chief",
+      question: "Compare deadlines",
+      urls: ["https://supplier.invalid/"],
+      mode: "auto",
+      route: "ephemeral",
+      reason: "Two sources",
+      status: "running",
+      tokenLimit: 32000,
+      timeoutSeconds: 180,
+      started: 1,
+      reservedTokens: 0,
+      summary: "",
+      findings: [],
+      pending: [],
+      sources: [],
+      usage: [],
+    };
+    let runs: ResearchRun[] = [];
+    const api = {
+      list: vi.fn(async () => runs),
+      start: vi.fn(async () => {
+        runs = [run];
+        return run.id;
+      }),
+      cancel: vi.fn(async () => {
+        runs = [{ ...run, status: "cancelled" }];
+      }),
+      revoke: vi.fn(async () => {
+        runs = [];
+      }),
+      revokePage: vi.fn(),
+      getCaller: vi.fn().mockResolvedValue("both"),
+      setCaller: vi.fn(),
+    };
+    window.openbot.research = api;
+    render(() => <App />);
+    await confirmOnboardingModel();
+    await fireEvent.click(screen.getByRole("button", { name: "View agent settings" }));
+    await waitFor(() => expect(api.list).toHaveBeenCalledWith("chief"));
+    await fireEvent.click(screen.getByRole("button", { name: "Attach a file" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Research web pages" }));
+    await fireEvent.input(screen.getByLabelText("Authorized pages for this question"), {
+      target: { value: run.urls[0] },
+    });
+    const composer = screen.getByRole("textbox", { name: "Message Chief" });
+    composer.textContent = run.question;
+    await fireEvent.input(composer);
+    await fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Cancel research" }));
+    expect(api.cancel).toHaveBeenCalledWith("chief", run.id);
+    await screen.findByText("cancelled · Compare deadlines");
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Revoke access and remove evidence" }),
+    );
+    expect(api.revoke).toHaveBeenCalledWith("chief", run.id);
+    await waitFor(() => expect(screen.queryByText("cancelled · Compare deadlines")).toBeNull());
   });
 
   it("queues from the composer and clears only after success", async () => {

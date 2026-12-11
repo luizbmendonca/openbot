@@ -3,8 +3,7 @@
 OpenBot updates are published through GitHub Releases and installed with `electron-updater`.
 macOS requires every auto-updatable build to be signed with a Developer ID Application certificate.
 The release workflow also notarizes and staples the application before publishing it. Windows x64
-builds use an unsigned NSIS installer for now. GitHub Actions builds both platforms; release packages
-are not built on a developer machine.
+builds use an unsigned NSIS installer. GitHub Actions builds macOS arm64 and x64, Windows x64, and Linux x64 AppImage for releases. Local pilot builds can be generated without publishing.
 
 ## One-time GitHub setup
 
@@ -52,20 +51,20 @@ git push origin vX.Y.Z
 
 Pushing the version tag runs `.github/workflows/release.yml`.
 
-The workflow:
+The workflow checks the version tag and Apache integration branch ancestry, then runs the offline repository checks. It builds four targets and publishes one GitHub Release when all required jobs pass.
 
-1. verifies the tag matches `package.json`;
-2. runs the complete offline repository check;
-3. builds signed and notarized ARM64 DMG and ZIP artifacts on a GitHub macOS runner;
-4. builds an unsigned Windows x64 NSIS installer on a GitHub Windows runner;
-5. verifies each unpacked application, update metadata, and the expected signing state;
-6. generates platform SPDX SBOMs and GitHub build-provenance attestations;
-7. publishes one non-draft GitHub Release only after both platform jobs pass.
+| Target | Downloads | Verification in CI |
+|---|---|---|
+| macOS arm64 | Signed, notarized DMG and ZIP, channel `operador` | Launch, identity, notarization, update metadata, SPDX SBOM and provenance |
+| macOS x64 | Signed, notarized DMG and ZIP, channel `operador-intel` | Architecture of bundled executables, launch, identity, notarization and metadata |
+| Windows x64 | Unsigned NSIS, channel `operador` | Native launch, unsigned state, update metadata, SPDX SBOM and provenance |
+| Linux x64 | AppImage for manual installation | Smoke launch under Xvfb |
 
-Users can verify a downloaded artifact with
-`gh attestation verify <file> --repo luizbmendonca/openbot`.
+The release includes SHA-256 checksums for all four targets. For ARM macOS and Windows the attestation can be verified with `gh attestation verify <file> --repo luizbmendonca/openbot`.
 
-Installed OpenBot builds check for updates shortly after launch and every four hours. Updates are
+For a local pilot use `bun run dist:mac`, `bun run dist:mac:intel`, `bun run dist:linux`, or `bun run dist:win` on Windows. A cross-built Windows pilot on macOS uses `bun run build` followed by `bun scripts/package-platform.ts win32`. Each cross-build installs the native Copilot SDK for its target in a temporary directory. In the installed app, the account menu shows the version, architecture, revision, profile path, repository and update channel.
+
+Installed macOS and Windows builds check for updates shortly after launch and every four hours. Updates are
 never downloaded without a user action. The account popover shows the current state and lets the user
 download an available version, then restart into it.
 

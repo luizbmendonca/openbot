@@ -13,6 +13,7 @@ export function TaskMemoryPanel(props: { botId: string; messages: BotMessage[] }
   const [editing, setEditing] = createSignal<string | null>(null);
   const [replacement, setReplacement] = createSignal("");
   const [error, setError] = createSignal("");
+  const [eraseOriginal, setEraseOriginal] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
 
   async function apply(change: TaskMemoryChange) {
@@ -60,6 +61,23 @@ export function TaskMemoryPanel(props: { botId: string; messages: BotMessage[] }
                 onInput={(e) => setSearch(e.currentTarget.value)}
               />
             </Show>
+            <Show when={memory().entries.length > 0}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={eraseOriginal()}
+                  onChange={(e) => setEraseOriginal(e.currentTarget.checked)}
+                />{" "}
+                Also erase linked original text from this conversation when forgetting
+              </label>
+              <Show when={eraseOriginal()}>
+                <small>
+                  This removes linked message text and its saved derivatives on this device.
+                  Attachments, other conversations, previous backups and provider histories may
+                  retain copies.
+                </small>
+              </Show>
+            </Show>
             <For
               each={memory().entries.filter((entry) =>
                 [entry.text, entry.sourceId, entry.kind].some((value) =>
@@ -96,9 +114,15 @@ export function TaskMemoryPanel(props: { botId: string; messages: BotMessage[] }
                         <button
                           type="button"
                           disabled={busy()}
-                          onClick={() => void apply({ action: "forget", entryId: entry.id })}
+                          onClick={() =>
+                            void apply({
+                              action: "forget",
+                              entryId: entry.id,
+                              eraseOriginal: eraseOriginal(),
+                            })
+                          }
                         >
-                          Forget
+                          {eraseOriginal() ? "Forget and erase original text" : "Forget"}
                         </button>
                       </div>
                     }
@@ -153,8 +177,8 @@ export function TaskMemoryPanel(props: { botId: string; messages: BotMessage[] }
               </button>
             </form>
             <small>
-              Forgetting excludes the item from future context. Original messages remain in the
-              conversation history.
+              Forgetting excludes the item from future context. The original stays in the local
+              history unless you select erasure.
             </small>
           </>
         )}

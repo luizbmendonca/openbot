@@ -35,7 +35,6 @@ import { AppServerError, CodexAppServerClient } from "./app-server-client";
 import type { BotStore } from "./bot-store";
 import { BROWSER_DYNAMIC_TOOLS, type BrowserHost, OPENBOT_BROWSER_NAMESPACE } from "./browser-host";
 import { ChatAgentClient } from "./chat-agent-client";
-import { ClaudeAgentClient } from "./claude-client";
 import {
   type ClaudeCliInfo,
   CodexCliError,
@@ -264,8 +263,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const client = this.#clients.get(provider);
     this.#clients.delete(provider);
     this.#accounts.delete(provider);
-    for (const bot of this.listBots().filter((bot) => providerForBot(bot) === provider))
+    for (const bot of this.listBots().filter((bot) => providerForBot(bot) === provider)) {
+      this.research?.runtimeChanged(bot.id);
       await this.#files.revoke(bot.id);
+    }
     await client?.stop();
   }
 
@@ -361,11 +362,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const fallback = input.fallbackModel ? this.providerConnection(input.fallbackModel) : null;
     if (input.fallbackModel && !fallback)
       throw new Error("Choose a connected text provider for fallback.");
+    if (input.model && previous && input.model !== previous.model)
+      this.research?.runtimeChanged(previous.id);
     const bot = await this.#store.updateBot(input, fallback?.endpoint);
     if (previous?.threadId && !bot.threadId) {
       this.#threadToBot.delete(previous.threadId);
       this.#loadedThreads.delete(previous.threadId);
-      this.#snapshots.delete(bot.id);
+      const cached = this.#snapshots.get(bot.id);
+      if (cached) {
+        cached.threadId = null;
+        cached.activeTurnId = null;
+      }
     }
     if (profileChanged && bot.threadId) {
       // Re-resume before the next turn so App Server receives the updated standing instructions.
@@ -385,6 +392,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       throw new Error("Stop the agent and cancel its queued messages before deleting it.");
     }
 
+    this.research?.runtimeChanged(botId);
     await this.#store.taskMemory.remove(botId);
     if (this.research)
       for (const run of this.research.list(botId)) this.research.revoke(botId, run.id);
@@ -405,9 +413,30 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
   }
 
+  async recoverMemoryErasures() {
+    for (const bot of this.#store.list()) await this.#applyMemoryErasure(bot.id);
+  }
+
+  async #applyMemoryErasure(botId: string) {
+    const memory = this.#store.taskMemory;
+    const ids = await memory.pendingErasure(botId);
+    if (!ids.length) return;
+    await this.#mailbox.eraseSourceTexts(botId, ids);
+    const snapshot = this.#ensureSnapshot(botId, null);
+    this.#mergeRetainedHistory(snapshot, await memory.history(botId));
+    this.#syncMailboxMessages(snapshot);
+    const preview =
+      [...snapshot.messages].reverse().find((message) => !ids.includes(message.id) && message.text)
+        ?.text ?? "No messages yet";
+    await this.#store.updatePreview(botId, preview);
+    await memory.markErasureApplied(botId, ids);
+    this.#emit({ type: "bots-changed", bots: this.#store.list() });
+  }
+
   async initialize(): Promise<void> {
     this.#stopping = false;
     await Promise.all([this.#store.initialize(), this.#mailbox.initialize()]);
+    await this.recoverMemoryErasures();
     this.#initialized = true;
     await this.#connect("starting", [
       "codex",
@@ -481,6 +510,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       throw new Error("Wait for the current turn to finish before changing memory.");
     }
     const changed = await this.#store.taskMemory.change(botId, change, bot.threadId);
+    if (change.action === "forget" && change.eraseOriginal) {
+      const cached = this.#snapshots.get(botId);
+      if (cached) cached.messages = [];
+      await this.#applyMemoryErasure(botId);
+    }
     const snapshot = this.#ensureSnapshot(botId, bot.threadId);
     this.#mergeRetainedHistory(snapshot, await this.#store.taskMemory.history(botId));
     this.#emitConversation(snapshot);
@@ -501,10 +535,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const revisionAtStart = cached?.revision ?? 0;
 
     const client = this.#clientForBot(bot);
-    if (!bot.threadId || !client || this.#status.phase !== "ready") {
+    if (
+      !bot.threadId ||
+      !client ||
+      this.#status.phase !== "ready" ||
+      (await this.#store.taskMemory.staleThread(bot.id, bot.threadId))
+    ) {
       const snapshot = this.#ensureSnapshot(botId, bot.threadId);
       this.#mergeRetainedHistory(snapshot, history);
       this.#syncMailboxMessages(snapshot);
+      if (!history.length)
+        await this.#store.taskMemory.seed(bot.id, snapshot.messages, bot.threadId);
       return structuredClone(snapshot);
     }
 
@@ -515,6 +556,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         "thread/read",
         { threadId: bot.threadId, includeTurns: true },
       );
+      if (await this.#store.taskMemory.staleThread(bot.id, bot.threadId)) {
+        const snapshot = this.#ensureSnapshot(botId, bot.threadId);
+        this.#mergeRetainedHistory(snapshot, await this.#store.taskMemory.history(botId));
+        this.#syncMailboxMessages(snapshot);
+        return structuredClone(snapshot);
+      }
       const fromThread = snapshotFromThread(botId, response.thread, (deliveryId) =>
         this.#mailbox.getDelivery(deliveryId),
       );
@@ -744,7 +791,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         client =
           provider === "codex"
             ? new CodexAppServerClient(cli.executable, this.#requestTimeoutMs)
-            : new ClaudeAgentClient(cli);
+            : new (await import("./claude-client")).ClaudeAgentClient(cli);
         this.#bindClient(client);
         client.start();
         await client.request("initialize", {
@@ -914,7 +961,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       approvalPolicy: "never",
       sandbox: "danger-full-access",
       developerInstructions: isChatProvider(client.provider)
-        ? [bot.role, bot.description].filter(Boolean).join("\n")
+        ? isolatedInstructions(bot)
         : developerInstructions(bot, this.#store.sharedRoot),
       ephemeral: false,
       serviceName: "openbot",
@@ -945,7 +992,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       approvalPolicy: "never",
       sandbox: "danger-full-access",
       developerInstructions: isChatProvider(client.provider)
-        ? [bot.role, bot.description].filter(Boolean).join("\n")
+        ? isolatedInstructions(bot)
         : developerInstructions(bot, this.#store.sharedRoot),
       dynamicTools: [...BROWSER_DYNAMIC_TOOLS, OPENBOT_DYNAMIC_TOOLS],
     };
@@ -1480,7 +1527,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #syncMailboxMessages(snapshot: ConversationSnapshot): void {
     if (this.research) {
       snapshot.messages = snapshot.messages.filter((m) => m.itemType !== "operatorResearch");
-      for (const run of this.research.list(snapshot.botId)) {
+      for (const run of this.research.conversationRuns(snapshot.botId)) {
         snapshot.messages.push({
           id: "research-question-" + run.id,
           author: "user",
@@ -1513,6 +1560,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         snapshot.messages.push(mailboxMessage);
       }
     }
+    this.#store.taskMemory.redact(snapshot.botId, snapshot.messages);
     const reactions = this.#mailbox.reactionsFor(snapshot.botId);
     for (const message of snapshot.messages) {
       message.reaction = reactions.get(message.id) ?? null;
@@ -2118,6 +2166,16 @@ const OPENBOT_DYNAMIC_TOOLS = {
     },
   ],
 } as const;
+
+function isolatedInstructions(bot: BotSummary) {
+  return [
+    bot.role,
+    bot.description,
+    "Use the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 function developerInstructions(bot: BotSummary, sharedRoot: string): string {
   const profile = JSON.stringify(

@@ -15,6 +15,7 @@ import type {
   QueueSnapshot,
 } from "../shared/ipc";
 import { isMessageReaction } from "../shared/ipc";
+import { REMOVED_SOURCE_TEXT } from "../shared/task-memory";
 import { isRecord } from "./protocol";
 
 const MAX_ATTACHMENTS = 10;
@@ -40,6 +41,7 @@ interface StoredMessage {
 }
 
 interface StoredDelivery {
+  sourceErased?: boolean;
   id: string;
   messageId: string;
   recipientBotId: string;
@@ -354,7 +356,7 @@ export class MailboxStore {
           turnId: storedDelivery.turnId ?? undefined,
           author: message.sender.kind === "bot" ? "agent" : "user",
           source: message.sender.kind === "bot" ? "agent" : "user",
-          text: message.text,
+          text: delivery.text,
           senderBotId: message.sender.kind === "bot" ? message.sender.botId : undefined,
           attachments: message.attachments.map(toAttachmentSummary),
           replyToMessageId: message.replyToMessageId,
@@ -390,6 +392,28 @@ export class MailboxStore {
       }
     }
     return messages;
+  }
+
+  async eraseSourceTexts(botId: string, sourceIds: string[]) {
+    const sources = new Set(sourceIds);
+    const changed = new Set<string>();
+    for (const delivery of this.#state.deliveries) {
+      if (delivery.recipientBotId === botId && sources.has(delivery.id)) {
+        delivery.sourceErased = true;
+        changed.add(delivery.messageId);
+      }
+    }
+    if (!changed.size) return;
+    // A bot's outbox and other recipients are independent conversation scopes.
+    for (const message of this.#state.messages) {
+      if (
+        changed.has(message.id) &&
+        message.sender.kind === "user" &&
+        this.#state.deliveries.every((d) => d.messageId !== message.id || d.sourceErased)
+      )
+        message.text = REMOVED_SOURCE_TEXT;
+    }
+    await this.#persist();
   }
 
   reactionFor(botId: string, messageId: string): MessageReaction | null {
@@ -659,7 +683,7 @@ export class MailboxStore {
     return {
       ...delivery,
       sender: structuredClone(message.sender),
-      text: message.text,
+      text: delivery.sourceErased ? REMOVED_SOURCE_TEXT : message.text,
       attachments: message.attachments.map(toAttachmentSummary),
       replyToMessageId: message.replyToMessageId,
       position: delivery.status === "queued" ? (positions.get(delivery.id) ?? null) : null,

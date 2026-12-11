@@ -8,6 +8,7 @@ import type {
   TaskMemoryEntry,
   TaskMemoryView,
 } from "../shared/task-memory";
+import { REMOVED_SOURCE_TEXT } from "../shared/task-memory";
 
 interface TaskRecord extends TaskMemoryView {
   version: 1;
@@ -16,6 +17,8 @@ interface TaskRecord extends TaskMemoryView {
   invalidatedAt?: string;
   invalidThread: string | null;
   retiredSources: string[];
+  erasedSources?: string[];
+  pendingErase?: boolean;
 }
 
 function emptyTask(): TaskRecord {
@@ -126,6 +129,7 @@ function invalidateThread(task: TaskRecord, thread: string | null) {
 
 function retireEntry(task: TaskRecord, entry: TaskMemoryEntry, thread: string | null) {
   const invalid = new Set([entry.id]);
+  const sources = new Set(entry.previousSourceIds ?? []);
   const sourcePosition = task.history.findIndex((m) => m.id === entry.sourceId);
   const laterSources = new Set(task.history.slice(Math.max(0, sourcePosition)).map((m) => m.id));
   task.entries = task.entries.filter((candidate) => {
@@ -141,12 +145,14 @@ function retireEntry(task: TaskRecord, entry: TaskMemoryEntry, thread: string | 
       legacyHypothesis
     ) {
       invalid.add(candidate.id);
+      sources.add(candidate.sourceId);
       task.retiredSources.push(candidate.sourceId);
       return false;
     }
     return true;
   });
   invalidateThread(task, thread);
+  return [...sources];
 }
 
 export class TaskMemory {
@@ -239,6 +245,23 @@ export class TaskMemory {
     });
   }
 
+  pendingErasure(id: string) {
+    return this.#run(id, async (task) =>
+      task.pendingErase ? [...(task.erasedSources ?? [])] : [],
+    );
+  }
+  markErasureApplied(id: string, applied: string[]) {
+    return this.#run(id, async (task) => {
+      if (task.pendingErase && task.erasedSources?.every((source) => applied.includes(source)))
+        await this.#save(id, { ...task, pendingErase: false });
+    });
+  }
+  redact(id: string, messages: ConversationMessage[]) {
+    const erased = this.#loaded.get(id)?.erasedSources;
+    if (!erased?.length) return;
+    const denied = new Set(erased);
+    for (const message of messages) if (denied.has(message.id)) message.text = REMOVED_SOURCE_TEXT;
+  }
   empty(id: string) {
     return this.#run(id, async (task) => task.history.length === 0 && !task.invalidatedAt);
   }
@@ -263,18 +286,24 @@ export class TaskMemory {
   }
 
   #capture(task: TaskRecord, message: ConversationMessage, activeThread: string | null) {
-    if (task.history.some((m) => m.id === message.id) || message.author === "system") return;
+    if (
+      task.erasedSources?.includes(message.id) ||
+      task.history.some((m) => m.id === message.id) ||
+      message.author === "system"
+    )
+      return;
     task.history.push(message);
     if (!task.enabled) return;
     for (const candidate of candidates(message)) {
       const previous = task.entries.find((entry) => entry.subject === candidate.subject);
-      if (previous) retireEntry(task, previous, activeThread);
+      const previousSourceIds = previous ? retireEntry(task, previous, activeThread) : undefined;
       task.entries.push({
         ...candidate,
         id: randomUUID(),
         sourceId: message.id,
         author: message.author,
         replaces: previous?.id,
+        previousSourceIds,
         derivedFrom:
           candidate.kind === "hypothesis" && message.author !== "user"
             ? task.entries.map((entry) => entry.id)
@@ -302,9 +331,22 @@ export class TaskMemory {
       } else {
         const entry =
           change.action === "add" ? undefined : task.entries.find((e) => e.id === change.entryId);
-        if (change.action !== "add" && !entry)
+        if (change.action !== "add" && !entry) {
+          if (change.action === "forget") return view(task);
           throw new Error("This memory entry is no longer current.");
-        if (entry) retireEntry(task, entry, activeThread);
+        }
+        const previousSourceIds = entry ? retireEntry(task, entry, activeThread) : [];
+        if (change.action === "forget" && change.eraseOriginal) {
+          const erased = new Set([...(task.erasedSources ?? []), ...previousSourceIds]);
+          for (const other of [...task.entries]) {
+            if (erased.has(other.sourceId))
+              for (const source of retireEntry(task, other, activeThread)) erased.add(source);
+          }
+          task.erasedSources = [...erased];
+          task.pendingErase = true;
+          for (const message of task.history)
+            if (erased.has(message.id)) message.text = REMOVED_SOURCE_TEXT;
+        }
         if (change.action !== "forget") {
           const sourceId = randomUUID();
           const kind = change.action === "add" ? change.kind : entry?.kind;
@@ -326,6 +368,7 @@ export class TaskMemory {
             author: "user",
             sourceId,
             replaces: entry?.id,
+            previousSourceIds,
           });
         }
       }

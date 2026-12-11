@@ -1,12 +1,16 @@
 import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Caller, ResearchMode } from "../../../shared/research";
 
-export function ResearchPanel(props: { botId: string; profiles: { id: string; name: string }[] }) {
+export function ResearchPanel(props: {
+  botId: string;
+  selectedRun?: string;
+  profiles: { id: string; name: string }[];
+}) {
   const api = window.openbot?.research;
   if (!api) return null;
   const [runs, { refetch }] = createResource(
-    () => (api ? props.botId : null),
-    (id) => api.list(id),
+    () => ({ botId: props.botId, selectedRun: props.selectedRun }),
+    ({ botId }) => api.list(botId),
   );
   const [caller, { refetch: readCaller }] = createResource(
     () => (api ? props.botId : null),
@@ -34,7 +38,7 @@ export function ResearchPanel(props: { botId: string; profiles: { id: string; na
   }
   return (
     <Show when={api}>
-      <details class="operator-panel">
+      <details class="operator-panel" open={Boolean(props.selectedRun)}>
         <summary>Research and delegation</summary>
         <label>
           Who can call this profile
@@ -124,7 +128,7 @@ export function ResearchPanel(props: { botId: string; profiles: { id: string; na
         </Show>
         <For each={runs()}>
           {(r) => (
-            <details>
+            <details open={r.id === props.selectedRun}>
               <summary>
                 {r.status} · {r.question}
               </summary>

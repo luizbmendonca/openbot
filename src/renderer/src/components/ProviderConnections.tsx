@@ -95,7 +95,7 @@ export function ProviderConnections() {
               type="password"
               autocomplete="off"
               value={apiKey()}
-              placeholder={entry()?.hasKey ? "Saved in system credential store" : ""}
+              placeholder={entry()?.hasKey ? "Protected by system credential storage" : ""}
               onInput={(event) => setKey(event.currentTarget.value)}
             />
           </label>

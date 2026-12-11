@@ -5,6 +5,11 @@ All notable changes to OpenBot will be documented here. The project follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-11
+
+- Load the Claude runtime when its CLI is present, and verify isolated profile initialization when launching translated Intel builds.
+- Preserve the original corrected budget in task memory, return partial research sources and stabilize browser interaction while desktop windows are occluded.
+
 ## [0.2.0] - 2026-12-11
 
 - First OpenBot Operador pilot from the Apache desktop line. The fork uses its own application ID, data directories, and update channel.

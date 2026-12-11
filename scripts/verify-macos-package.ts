@@ -3,6 +3,7 @@ import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
+import { verifyCopilotMacRuntime, verifyMachO } from "./macos-runtime-architecture";
 import { waitForPackageProfile } from "./package-profile-ready";
 
 const FUSE_DISABLED = 48;
@@ -18,6 +19,7 @@ const plistPath = resolve(contentsPath, "Info.plist");
 await Promise.all([
   access(executablePath),
   access(resolve(resourcesPath, "app.asar")),
+  verifyCopilotMacRuntime(resourcesPath, expectedArch),
   access(resolve(resourcesPath, "icon.icns")),
   access(resolve(resourcesPath, "licenses/Electron-LICENSE")),
   access(resolve(resourcesPath, "licenses/LICENSES.chromium.html")),
@@ -46,9 +48,7 @@ for (const setting of [
 ]) {
   if (!feed.split(/\r?\n/).includes(setting)) throw new Error("Unexpected fork update feed.");
 }
-const architecture = run("file", [executablePath]);
-if (!architecture.includes(expectedArch))
-  throw new Error(`Expected a ${expectedArch} executable: ${architecture}`);
+verifyMachO(executablePath, expectedArch);
 
 const fuses = await getCurrentFuseWire(executablePath);
 const expectedFuses: Array<[FuseV1Options, number]> = [
@@ -71,7 +71,7 @@ await verifyLaunch(executablePath);
 
 console.log(`Verified ${appPath}`);
 console.log(
-  `OpenBot ${String(packageJson.version)} · ${expectedArch} · icon · licenses · ASAR integrity · hardened fuses · launch`,
+  `OpenBot ${String(packageJson.version)} · ${expectedArch} · Copilot runtime · icon · licenses · ASAR integrity · hardened fuses · launch`,
 );
 
 function expectEqual(actual: unknown, expected: unknown, label: string): void {
