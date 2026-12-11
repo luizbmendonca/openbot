@@ -57,16 +57,16 @@ The workflow checks the version tag and Apache integration branch ancestry, then
 |---|---|---|
 | macOS arm64 | Signed, notarized DMG and ZIP, channel `operador` | Launch, identity, notarization, update metadata, SPDX SBOM and provenance |
 | macOS x64 | Signed, notarized DMG and ZIP, channel `operador-intel` | Architecture of bundled executables, launch, identity, notarization and metadata |
-| Windows x64 | Unsigned NSIS, channel `operador` | Native launch, unsigned state, update metadata, SPDX SBOM and provenance |
+| Windows x64 | Unsigned NSIS for manual installation. The builder emits metadata for `operador`. | Native launch, manual upgrade, unsigned state, metadata, SPDX SBOM and provenance |
 | Linux x64 | AppImage for manual installation | Smoke launch under Xvfb |
 
 The release includes SHA-256 checksums for all four targets. For ARM macOS and Windows the attestation can be verified with `gh attestation verify <file> --repo luizbmendonca/openbot`.
 
 For a local pilot use `bun run dist:mac`, `bun run dist:mac:intel`, `bun run dist:linux`, or `bun run dist:win` on Windows. A cross-built Windows pilot on macOS uses `bun run build` followed by `bun scripts/package-platform.ts win32`. Each cross-build installs the native Copilot SDK for its target in a temporary directory. In the installed app, the account menu shows the version, architecture, revision, profile path, repository and update channel.
 
-Installed macOS and Windows builds check for updates shortly after launch and every four hours. Updates are
-never downloaded without a user action. The account popover shows the current state and lets the user
-download an available version, then restart into it.
+Installed macOS builds check their GitHub Release channel after launch and every four hours. The operator starts the download from the account menu. Squirrel checks the downloaded app against the installed app’s signing requirement before the menu offers to restart.
+
+The current Windows release uses the NSIS installer for manual upgrades. The app reports the update channel as disabled. Enabling automatic updates in a future Windows release requires Authenticode signing, a pinned publisher in the updater configuration and verification on Windows before enabling that channel. Linux releases use manual AppImage replacement.
 
 If a release is bad, publish a newer patch version. Do not replace an already published version with
 different binaries.

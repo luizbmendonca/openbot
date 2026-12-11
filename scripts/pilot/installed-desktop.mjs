@@ -9,7 +9,7 @@ import { assertRecoveryCitations } from "./recovery-citations.mjs";
 
 const [phase, executable, profileArg, version] = process.argv.slice(2);
 if (
-  !["inspect", "feed", "seed", "reopen"].includes(phase) ||
+  !["inspect", "feed", "seed", "reopen", "signed-feed"].includes(phase) ||
   !executable ||
   !profileArg ||
   !version
@@ -33,6 +33,24 @@ assert(
   "The profile cannot be a symbolic link.",
 );
 const profile = await realpath(resolve(profileArg));
+const [updateCase, fixtureDir, fixturePort] = process.argv.slice(6);
+if (phase === "signed-feed") {
+  const root = await realpath(fixtureDir);
+  assert.equal(process.platform, "darwin");
+  assert.equal(profile, join(root, "home/Library/Application Support/OpenBot Operador"));
+  assert.equal(
+    await realpath(executable),
+    join(root, "previous/OpenBot Operador.app/Contents/MacOS/OpenBot Operador"),
+  );
+  assert(["bad-hash", "other-signer", "accepted", "reopened"].includes(updateCase));
+  const config = await readFile(join(executable, "../../Resources/app-update.yml"), "utf8");
+  assert(
+    Number.isInteger(Number(fixturePort)) &&
+      Number(fixturePort) > 0 &&
+      Number(fixturePort) <= 65535,
+  );
+  assert(config.split("\n").includes(`url: http://127.0.0.1:${fixturePort}/`));
+}
 const marker = join(profile, "openbot-installed-desktop-pilot.json");
 let state;
 if ((await readdir(profile)).length === 0) {
@@ -83,7 +101,7 @@ const child = spawn(
     "--remote-debugging-port=0",
   ],
   {
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["ignore", phase === "signed-feed" ? "pipe" : "ignore", "pipe"],
     env: {
       ...process.env,
       OPENBOT_CODEX_PATH: join(profile, "missing-codex"),
@@ -92,7 +110,18 @@ const child = spawn(
   },
 );
 let diagnostics = "";
+let digestRejected = false;
+let signatureRejected = false;
+function collectUpdateDiagnostic(data) {
+  digestRejected ||= /sha512 checksum mismatch|ERR_CHECKSUM_MISMATCH/i.test(data.toString());
+  signatureRejected ||=
+    /code failed to satisfy specified code requirement|SQRLCodeSignatureErrorDomain/i.test(
+      data.toString(),
+    );
+}
+if (phase === "signed-feed") child.stdout.on("data", collectUpdateDiagnostic);
 child.stderr.on("data", (data) => {
+  if (phase === "signed-feed") collectUpdateDiagnostic(data);
   diagnostics = (diagnostics + data).slice(-1200);
 });
 const closed = new Promise((resolve) => child.once("close", resolve));
@@ -171,6 +200,32 @@ try {
   const info = await api("getAppInfo");
   assert.equal(info.name, "OpenBot Operador");
   assert.equal(info.version, version);
+  if (phase === "signed-feed") {
+    const key = "openbot-signed-update-marker";
+    if (updateCase === "reopened") {
+      assert.equal(await evaluate(`localStorage.getItem("${key}")`), "preserved");
+    } else {
+      await evaluate(`localStorage.setItem("${key}", "preserved");
+        window.pilotUpdatePhases = [];
+        window.openbot.update.onEvent(s => window.pilotUpdatePhases.push(s.phase)); true`);
+      assert.equal((await api("update.check")).phase, "available");
+      await api("update.download");
+      const expected = updateCase === "accepted" ? "ready" : "error";
+      await until(async () => (await api("update.getStatus")).phase === expected, expected);
+      const phases = await evaluate("window.pilotUpdatePhases");
+      if (updateCase !== "accepted") {
+        assert(
+          !phases.includes("ready"),
+          "The installation action appeared before signature verification.",
+        );
+        assert(
+          updateCase === "bad-hash" ? digestRejected : signatureRejected,
+          "Expected the native integrity diagnostic.",
+        );
+      }
+    }
+    console.log("Signed feed", updateCase, "passed on", info.version);
+  }
   if (process.env.OPENBOT_PILOT_MANUAL_WINDOWS_UPDATE === "1") {
     assert.equal(info.platform, "win32");
     assert.equal(info.installation.updateChannel, "disabled");

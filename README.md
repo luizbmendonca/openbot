@@ -174,9 +174,7 @@ described above.
 Releases are tag-driven. `bun run release:patch`, `release:minor`, or `release:major` prepares the
 version and changelog. After review, commit, preflight, and tag the release; pushing the tag builds a
 signed and notarized macOS ARM64 release and an unsigned Windows x64 release in GitHub Actions.
-Installed builds check GitHub Releases for updates and expose download/restart controls in the account
-popover. Release signing secrets and the complete procedure are documented in
-[docs/RELEASING.md](docs/RELEASING.md).
+Installed macOS builds check the fork’s GitHub Releases channel. The account menu offers a download, then a restart after Squirrel verifies the signature. Windows uses manual NSIS upgrades and Linux uses manual AppImage replacement. [Release procedure and signing requirements](docs/RELEASING.md).
 
 ## Contributing
 
