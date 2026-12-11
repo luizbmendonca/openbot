@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, codex/evolucao-apache]
   pull_request:
-    branches: [main, codex/evolucao-apache]
+    branches: [main, codex/evolucao-apache, codex/operador-individual]
   workflow_dispatch:
 
 permissions:
@@ -40,10 +40,12 @@ jobs:
   windows:
     name: Windows x64
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -56,8 +58,32 @@ jobs:
       - name: Run Windows checks
         run: bun run lint && bun run typecheck && bunx vitest run src/backend/cli.test.ts
 
-      - name: Build and verify unsigned Windows application
-        run: bun run package:win:verify
+      - name: Build the preceding operator installer from its own source
+        shell: pwsh
+        run: |
+          $prior = Join-Path $env:RUNNER_TEMP 'operator-previous-source'
+          git worktree add --detach $prior c72ad63a797e453401cb64557da8f56afed8ba3a
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Push-Location $prior
+          try {
+            bun install --frozen-lockfile
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            bun run dist:win
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            Copy-Item 'dist/OpenBot-Operador-0.2.2-x64.exe' $env:RUNNER_TEMP -ErrorAction Stop
+          } finally {
+            Pop-Location
+            git worktree remove --force $prior
+          }
+
+      - name: Build and verify the current native Windows package
+        run: bun run dist:win && bun run verify:package:win dist/win-unpacked --require-update-metadata
+
+      - name: Install, update and reopen on Windows with a local test provider
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          node scripts/pilot/windows-installer.mjs (Join-Path $env:RUNNER_TEMP 'OpenBot-Operador-0.2.2-x64.exe') "dist/OpenBot-Operador-$version-x64.exe"
 
   compatibility:
     name: Compatibility (${{ matrix.os }})

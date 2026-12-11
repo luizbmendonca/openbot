@@ -1,0 +1,69 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
+
+// Reads only what the installed desktop supplied in this request. No model or account is used.
+function answer(prompt) {
+  const question = prompt.trim().split("\n").at(-1)?.trim();
+  if (question?.startsWith("O marcador do projeto fictício é IPÊ-27")) return "IPÊ-27";
+  if (question === "Qual foi o marcador?")
+    return /O marcador do projeto fictício é IPÊ-27/iu.test(prompt) ? "IPÊ-27" : "Falta a fonte.";
+  if (question?.startsWith("Qual é o teto vigente")) {
+    const records = prompt
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .flatMap((line) => {
+        try {
+          return [JSON.parse(line)];
+        } catch {
+          return [];
+        }
+      });
+    const decision = records.find(
+      (r) => r.author === "user" && r.kind === "decision" && /35 mil/iu.test(r.text),
+    );
+    const offer = records.find(
+      (r) => r.author === "user" && /32 mil/iu.test(r.text) && /pendente/iu.test(r.text),
+    );
+    return decision?.sourceId && offer
+      ? `Teto de R$ 35 mil. Origem: ${decision.sourceId}. Compra pendente.`
+      : "Faltam os registros da decisão ou da oferta.";
+  }
+  return "OK";
+}
+
+export async function openDesktopModelFixture() {
+  const model = "pilot-fixture";
+  const server = createServer(async (request, response) => {
+    response.setHeader("Content-Type", "application/json");
+    try {
+      let payload;
+      if (request.method === "GET" && request.url === "/v1/models") {
+        payload = { data: [{ id: model }] };
+      } else if (request.method === "POST" && request.url === "/api/show") {
+        payload = { capabilities: ["completion"] };
+      } else if (request.method === "POST" && request.url === "/v1/chat/completions") {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (body.model !== model) throw Error("Unexpected fixture model");
+        const content = answer(body.messages.at(-1).content);
+        payload = { choices: [{ message: { role: "assistant", content } }] };
+      } else {
+        response.writeHead(404).end();
+        return;
+      }
+      response.end(JSON.stringify(payload));
+    } catch {
+      response.writeHead(400).end(JSON.stringify({ error: "Invalid synthetic request" }));
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    env: {
+      OPENBOT_PILOT_OLLAMA_MODEL: model,
+      OPENBOT_PILOT_OLLAMA_ENDPOINT: `http://127.0.0.1:${server.address().port}/v1`,
+    },
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
