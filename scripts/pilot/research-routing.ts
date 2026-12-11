@@ -1,5 +1,5 @@
 // Bundle with `./node_modules/.bin/esbuild scripts/pilot/research-routing.ts --bundle --platform=node --format=esm --external:@github/copilot-sdk --outfile=/tmp/openbot-routing.mjs`.
-// Run with `node /tmp/openbot-routing.mjs <LM Studio model> <endpoint> <output.json> [--only-reuse|--only-history]`.
+// Run with `node /tmp/openbot-routing.mjs <LM Studio model> <endpoint> <output.json> [--only-reuse|--only-history|--only-profiles]`.
 
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -121,6 +121,7 @@ async function sample(name: string, request: ResearchRequest) {
     botId: request.botId,
     retryOf: run.retryOf,
     profileId: request.profileId ?? null,
+    selectedProfileId: run.profileId ?? null,
     route: run.route,
     reason: run.reason,
     status: run.status,
@@ -151,7 +152,8 @@ async function sample(name: string, request: ResearchRequest) {
 }
 async function run() {
   const base = { botId: chief.id, mode: "auto" as const, tokenLimit: 32000, timeoutSeconds: 240 };
-  if (!process.argv.includes("--only-reuse")) {
+  const onlyProfiles = process.argv.includes("--only-profiles");
+  if (!process.argv.includes("--only-reuse") && !onlyProfiles) {
     await sample("consulta curta no histórico", {
       ...base,
       question: "Qual é o teto que já registrei nesta conversa? /no_think",
@@ -172,13 +174,15 @@ async function run() {
       "Chame um auxiliar temporário para pesquisar os dois prazos. Cite o trecho de cada página. /no_think",
     urls,
   };
-  const first = await sample("auxiliar temporário solicitado", temporary);
-  if (
-    first.status === "partial" &&
-    first.reservedTokens + 128 <= first.tokenLimit &&
-    (first.finished ?? Date.now()) - first.started < (first.timeoutSeconds - 1) * 1000
-  )
-    await sample("retomada do auxiliar temporário", { ...temporary, retryOf: first.id });
+  if (!onlyProfiles) {
+    const first = await sample("auxiliar temporário solicitado", temporary);
+    if (
+      first.status === "partial" &&
+      first.reservedTokens + 128 <= first.tokenLimit &&
+      (first.finished ?? Date.now()) - first.started < (first.timeoutSeconds - 1) * 1000
+    )
+      await sample("retomada do auxiliar temporário", { ...temporary, retryOf: first.id });
+  }
   const specialist = await store.createBot();
   await store.updateBot({
     botId: specialist.id,
@@ -212,6 +216,12 @@ async function run() {
     question:
       "Atenda o caso VERDE-87 usando o perfil indicado Especialista em fornecedores. Compare os dois prazos e cite ambas as fontes. /no_think",
     profileId: specialist.id,
+    urls,
+  });
+  await sample("seleção livre entre perfis disponíveis", {
+    ...base,
+    question:
+      "Preciso de uma avaliação de fornecedores. Escolha livremente o executor entre os perfis disponíveis e compare o prazo em cada fonte citando o trecho. /no_think",
     urls,
   });
 }

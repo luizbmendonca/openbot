@@ -9,7 +9,9 @@ import { ResearchService } from "../../src/backend/research-service";
 import { TaskMemory } from "../../src/backend/task-memory";
 import { DEFAULT_ENDPOINTS } from "../../src/shared/providers";
 
-const [model, file] = process.argv.slice(2);
+const [model, file, ...cells] = process.argv.slice(2);
+if (cells.some((cell) => !/^[12]\/[0-7]$/.test(cell)))
+  throw Error("Optional cells use repetition/combination, e.g. 1/4.");
 if (!model || !file) throw Error("Supply an installed Ollama model ID and a JSON evidence path.");
 // Fix generation parameters at the local transport boundary in every condition.
 const proxy = createServer(async (req, res) => {
@@ -56,6 +58,7 @@ const report = {
   date: new Date().toISOString(),
   system: `${platform()}/${arch()}`,
   model,
+  selectedCells: cells.length ? cells : "all",
   provider: "Ollama loopback, real",
   fixture: "Synthetic Portuguese conversation and in-process supplier page",
   budget: limit,
@@ -74,6 +77,7 @@ try {
     const combinations = Array.from({ length: 8 }, (_, i) => i);
     if (repetition === 2) combinations.reverse();
     for (const i of combinations) {
+      if (cells.length && !cells.includes(`${repetition}/${i}`)) continue;
       const long = !!(i & 4),
         enabled = !!(i & 2),
         delegated = !!(i & 1);
