@@ -236,10 +236,13 @@ export class ResearchService {
     current.sources = current.sources.filter((s) => s.url !== url);
     current.findings = current.findings.filter((f) => f.url !== url);
     current.summary = "";
-    current.status = "partial";
+    const cancelled = current.status === "cancelled";
+    current.status = cancelled ? "cancelled" : "partial";
     current.finished = Date.now();
     current.pending = [
-      "Reading permission revoked. Re-evaluate the remaining authorized evidence.",
+      cancelled
+        ? "Research cancelled. Reading permission revoked."
+        : "Reading permission revoked. Re-evaluate the remaining authorized evidence.",
     ];
     this.#save(current);
   }

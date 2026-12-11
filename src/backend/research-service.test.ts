@@ -130,6 +130,10 @@ it("G03/G07 cancels partial research, rejects excess children, ignores late outp
   expect(service.context("main")).toContain("Page not examined");
   expect(service.context("main")).toContain(urls[0]);
   service.revokePage("main", id, urls[1]);
+  expect(service.list("main")[0].status).toBe("cancelled");
+  expect(service.list("main")[0].pending).toEqual([
+    "Research cancelled. Reading permission revoked.",
+  ]);
   expect(service.list("main")[0].sources.map((s) => s.url)).toEqual([urls[0]]);
   expect(service.context("main")).not.toContain(urls[1]);
   service.revoke("main", id);

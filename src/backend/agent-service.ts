@@ -784,6 +784,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
               if (isLocalProvider(provider) && !isLocalProvider(fallback.provider)) return null;
               return fallback;
             },
+            (threadId, runId) => {
+              const owner = this.#threadToBot.get(threadId);
+              const run =
+                owner && this.research?.conversationRuns(owner).find((run) => run.id === runId);
+              return run ? run.findings.map((finding) => finding.url) : [];
+            },
           );
           this.#bindClient(chatClient);
           chatClient.start();
@@ -1334,11 +1340,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           });
       }
       const research = this.research;
+      let researchRun: string | undefined;
+      let verifiedUrls: string[] = [];
       if (research && ["ollama", "lmstudio"].includes(providerForBot(bot))) {
         const latest = research.latest(bot.id);
         if (latest && (await memory.allowsReply(bot.id, new Date(latest.started).toISOString()))) {
           const evidence = research.context(bot.id);
-          if (evidence) text += "\n\n" + evidence;
+          if (evidence) {
+            text += "\n\n" + evidence;
+            researchRun = latest.id;
+            verifiedUrls = latest.findings.map((finding) => finding.url);
+          }
         }
       }
       const usage = this.#contextBudgets.get(threadId);
@@ -1397,7 +1409,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           model: bot.model,
           effort: bot.reasoningEffort,
           clientUserMessageId: delivery.id,
-          ...(selected.sources ? { memorySources: selected.sources } : {}),
+          ...(selected.sources
+            ? {
+                memorySources: selected.sources,
+                memoryExplanation: selected.allowExplanation,
+                memoryResearchRun: researchRun,
+                memoryVerifiedUrls: verifiedUrls,
+              }
+            : {}),
           input,
           cwd: bot.workspacePath,
           runtimeWorkspaceRoots: [bot.workspacePath, this.#store.sharedRoot],

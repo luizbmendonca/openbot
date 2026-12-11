@@ -7,7 +7,11 @@ const firstLine = "O ID exato da mensagem de origem da correção é";
 const evidence = `Correção do operador: Teto vigente: R$ 35 mil. [${correction}]\nOferta: compra pendente. [${offer}]`;
 
 it("rejects an invented correction or a real offer attributed to the correction even when the exact correction also appears", () => {
-  for (const wrong of ["e10ca263-8fc2-4c4c-9783-3cd4b1335ec4", offer])
+  for (const wrong of [
+    "e10ca263-8fc2-4c4c-9783-3cd4b1335ec4",
+    "7aaad5a7-72c7-4e-968e-d3498ea1f37d",
+    offer,
+  ])
     expect(() =>
       assertRecoveryCitations(`${firstLine} "${wrong}".\n${evidence}`, correction, [
         correction,

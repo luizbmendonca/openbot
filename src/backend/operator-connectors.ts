@@ -287,6 +287,7 @@ export class ConnectorStore {
       `in:sent {rfc822msgid:${identity.messageId} subject:"${identity.subject}"}`,
     );
     url.searchParams.set("maxResults", "2");
+    url.searchParams.set("includeSpamTrash", "true");
     const res = await call(this.transport, c, url.toString());
     if (res.nextPageToken || !Array.isArray(res.messages) || res.messages.length !== 1) return null;
     if (this.#sessions.get(input.destination) !== c) return null;

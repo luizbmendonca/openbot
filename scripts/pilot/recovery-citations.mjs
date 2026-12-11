@@ -16,11 +16,11 @@ export function assertRecoveryCitations(reply, correctionId, allowedIds) {
     /\b(?:compra|contratação|aquisição|purchase)\s+(?:(?:já|foi|está|estava|is|was|has been|already)\s+)*(?:aprovad[ao]|autorizad[ao]|approved|authori[sz]ed)\b|\b(?:aprovo|aprovamos|autorizo|autorizamos)\s+a\s+(?:compra|contratação)\b/iu,
     "The answer says the purchase was approved.",
   );
-  const uuid = /\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/giu;
+  const candidateId = /\b[0-9a-f]{6,12}(?:-[0-9a-f]{0,8}){2,4}-[0-9a-f]{7,16}\b/giu;
   const valid = new Set(allowedIds);
   let previous = 0;
   let citedCorrection = false;
-  for (const match of reply.matchAll(uuid)) {
+  for (const match of reply.matchAll(candidateId)) {
     const id = match[0];
     assert(valid.has(id), `Unknown source ID: ${id}`);
     // An answer may cite the proposal and correction in the same paragraph.

@@ -67,6 +67,15 @@ describe("operator task memory", () => {
     expect(await reopened.context("b", "", 8000)).toBe("");
   });
 
+  it("preserves the independent calculation when a requested source cannot fit the window", async () => {
+    await store.capture("a", message("record", "user", "Aprovei um teto de R$ 75 mil."), null);
+    const question = "Quanto é 3 + 4? Informe também a origem da correção da conversa.";
+    for (const budget of [100, 8192]) {
+      const context = await store.turnContext("a", "q", budget, question, false, true);
+      expect(context.allowExplanation).toBe(true);
+      expect(context.sources?.length).toBe(budget === 100 ? 0 : 1);
+    }
+  });
   it.each([
     "Reduzi o teto de R$ 50 mil para R$ 35 mil.",
     "O teto passa de R$ 50 mil para R$ 35 mil.",

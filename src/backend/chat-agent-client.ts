@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { chatModelId, PROVIDERS } from "../shared/providers";
 import type { AgentClient } from "./agent-client";
-import { memoryAnswerFormat, renderMemoryAnswer } from "./memory-answer";
+import { type MemoryAnswerOptions, memoryAnswerFormat, renderMemoryAnswer } from "./memory-answer";
 import {
   type AppServerNotification,
   type AppServerRequest,
@@ -32,6 +32,7 @@ export class ChatAgentClient
     readonly connection: ProviderConnection,
     private readonly file: (threadId: string) => FileAccess,
     private readonly fallback: (threadId: string) => ProviderConnection | null = () => null,
+    private readonly researchUrls: (threadId: string, runId: string) => string[] = () => [],
   ) {
     super();
     this.provider = connection.provider;
@@ -94,7 +95,20 @@ export class ChatAgentClient
             : undefined;
         const controller = new AbortController();
         const promise = new Promise<void>((resolve) => setImmediate(resolve)).then(() =>
-          this.#generate(threadId, turn, prompt, controller, sources),
+          this.#generate(
+            threadId,
+            turn,
+            prompt,
+            controller,
+            sources,
+            {
+              allowExplanation: isRecord(params) && params.memoryExplanation === true,
+              verifiedUrls: getArray(params, "memoryVerifiedUrls").filter(
+                (v): v is string => typeof v === "string",
+              ),
+            },
+            getString(params, "memoryResearchRun"),
+          ),
         );
         this.#active.set(threadId, { id: turn.id, controller, promise });
         return { turn: { id: turn.id } } as T;
@@ -108,7 +122,9 @@ export class ChatAgentClient
     turn: TurnRecord,
     prompt: string,
     controller: AbortController,
-    sources?: MemorySource[],
+    sources: MemorySource[] | undefined,
+    options: MemoryAnswerOptions,
+    researchRun: string | null,
   ) {
     const notify = (method: string, params: Record<string, unknown>) =>
       this.emit("notification", { method, params: { threadId, turnId: turn.id, ...params } });
@@ -118,9 +134,9 @@ export class ChatAgentClient
       let used = this.connection;
       const selected = this.file(threadId);
       let fileRead = false;
-      const format = sources?.length ? memoryAnswerFormat(sources) : undefined;
+      const format = sources ? memoryAnswerFormat(sources, options.allowExplanation) : undefined;
       const reply =
-        sources?.length === 0
+        sources?.length === 0 && !options.allowExplanation
           ? {
               text: '{"explanation":"","sources":[],"unresolved":[]}',
               inputTokens: 0,
@@ -156,10 +172,14 @@ export class ChatAgentClient
               return runProviderChat(backup, prompt, signal, 2048, undefined, format);
             });
       signal.throwIfAborted();
+      if (researchRun && options.verifiedUrls.length) {
+        const permitted = new Set(this.researchUrls(threadId, researchRun));
+        options.verifiedUrls = options.verifiedUrls.filter((url) => permitted.has(url));
+      } else options.verifiedUrls = [];
       const item = {
         type: "agentMessage",
         id: randomUUID(),
-        text: sources ? renderMemoryAnswer(reply.text, sources) : reply.text,
+        text: sources ? renderMemoryAnswer(reply.text, sources, options) : reply.text,
         usage: {
           provider: used.provider,
           model: used.model,

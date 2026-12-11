@@ -164,6 +164,7 @@ it.each([
     }
     if (url.pathname.endsWith("/messages")) {
       if (variant === "disconnect after search") store.disconnect(store.list()[0].id);
+      expect(url.searchParams.get("includeSpamTrash")).toBe("true");
       expect(url.searchParams.get("q")).toContain(`rfc822msgid:${gmailRfcId.slice(1, -1)}`);
       expect(url.searchParams.get("q")).toContain(`subject:"${gmailSubject}"`);
       return Response.json({

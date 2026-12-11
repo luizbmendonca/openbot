@@ -643,7 +643,80 @@
       "elapsedMs": 23070,
       "leituraDoResultado": "O modelo não inventou o valor ausente, mas generalizou a falta de informação e omitiu o prazo disponível na primeira página. A resposta não traz citações. Esta captura foi direta ao transporte com o esquema real; o host em produção classificaria uma lista vazia de citações como falha de verificação."
     },
-    "leituraDoResultado": "O Ollama informou os dois prazos em 3/3 casos. No LM Studio, a sequência original teve uma síntese completa em 3 casos; a seleção livre isolada também ficou parcial. As 4 entregas ao coordenador continham as duas citações vinculadas corretamente e omitiam o texto bruto das páginas. A instrução contrafactual resolveu a síntese em 2/3 das entradas que tinham omitido os prazos, incluindo somente 1 das 2 escolhas livres. Nessa escolha livre bem-sucedida, a primeira frase ainda relacionou a escolha do executor ao prazo. A outra ocorrência voltou a pedir perfis. O ganho foi insuficiente para incorporar a instrução ao produto."
+    "leituraDoResultado": "O Ollama informou os dois prazos em 3/3 casos. No LM Studio, a sequência original teve uma síntese completa em 3 casos; a seleção livre isolada também ficou parcial. As 4 entregas ao coordenador continham as duas citações vinculadas corretamente e omitiam o texto bruto das páginas. A instrução contrafactual resolveu a síntese em 2/3 das entradas que tinham omitido os prazos, incluindo somente 1 das 2 escolhas livres. Nessa escolha livre bem-sucedida, a primeira frase ainda relacionou a escolha do executor ao prazo. A outra ocorrência voltou a pedir perfis. O ganho foi insuficiente para incorporar a instrução ao produto.",
+    "entregaNaConversaDesktop": {
+      "dataLocal": "2026-12-11",
+      "produto": "OpenBot Electron 0.2.3, bundle de ensaio com a apresentação de pesquisa da revisão adcb2c1 e a correção de retenção de estado em revokePage. Ambos os casos usaram perfil novo e dois processos Electron consecutivos.",
+      "ambienteReal": "macOS arm64, llmster 0.1.5-1, llama.cpp-mac-arm64-apple-metal-advsimd@2.86.1, CPU, Qwen3-8B GGUF Q4_K_M, contexto 8.192. Os executáveis oficiais llmster e lms foram validados por assinatura local do distribuidor. Os pesos têm o digest já medido acima.",
+      "procedimento": "A API pública do desktop configurou o provedor e o especialista, iniciou a pesquisa automática das duas páginas autorizadas e abriu a conversa. Após encerrar o aplicativo, uma nova instância abriu o mesmo perfil, selecionou a conversa e leu o corpo e os links do balão no DOM. Conferimos identidade do texto da IPC antes e depois, do DOM e de cada par citação/URL. As páginas e os IDs são sintéticos.",
+      "replayDoCasoParcial": {
+        "modo": "recorded LM Studio response; fixture origins remapped",
+        "runId": "cff6dc0f-1328-494c-83a6-f66bebe7d262",
+        "status": "partial",
+        "rota": "ephemeral",
+        "sinteseDoModelo": "As páginas fornecidas contêm informações sobre o catálogo de fornecedores e prazos publicados, mas não incluem detalhes específicos sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores. As informações disponíveis são repetitivas e focam no ano de referência do piloto e nas instruções de arquivamento.",
+        "citacoesVerificadas": [
+          {
+            "url": "http://127.0.0.1:55875/0",
+            "quote": "Prazo publicado: 12 de abril."
+          },
+          {
+            "url": "http://127.0.0.1:55875/1",
+            "quote": "Prazo publicado: 19 de abril."
+          }
+        ],
+        "pendencias": [
+          "Não há informações suficientes sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores nos documentos fornecidos."
+        ],
+        "consumo": null,
+        "duracaoDaPesquisaMs": null,
+        "estadoDaMensagemReaberta": "partial",
+        "textoVisivelAposReabrir": "Research result · partial\n\nSource evidence\nhttp://127.0.0.1:55875/0\n“Prazo publicado: 12 de abril.”\n\nhttp://127.0.0.1:55875/1\n“Prazo publicado: 19 de abril.”\n\nModel summary\nAs páginas fornecidas contêm informações sobre o catálogo de fornecedores e prazos publicados, mas não incluem detalhes específicos sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores. As informações disponíveis são repetitivas e focam no ano de referência do piloto e nas instruções de arquivamento.\n\nPending\nNão há informações suficientes sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores nos documentos fornecidos.",
+        "linksDaConversaAposReabrir": ["http://127.0.0.1:55875/0", "http://127.0.0.1:55875/1"],
+        "hashUtf8AntesEDepois": "86efe2c45e243b1667788e38c80a59b857bf46e4e72c452d4e8daf0c89c8a498"
+      },
+      "inferenciaNova": {
+        "modo": "real LM Studio",
+        "runId": "37650c99-e50e-49a2-81be-fe47f52cc442",
+        "status": "completed",
+        "rota": "profile",
+        "sinteseDoModelo": "As duas fontes fornecem informações sobre o prazo para a publicação do catálogo de fornecedores, mas não mencionam diretamente os prazos de execução dos fornecedores. A página 0 indica que o prazo publicado é 12 de abril, enquanto a página 1 indica que o prazo publicado é 19 de abril.",
+        "citacoesVerificadas": [
+          {
+            "url": "http://127.0.0.1:57510/0",
+            "quote": "Prazo publicado: 12 de abril."
+          },
+          {
+            "url": "http://127.0.0.1:57510/1",
+            "quote": "Prazo publicado: 19 de abril."
+          }
+        ],
+        "pendencias": [],
+        "consumo": [
+          {
+            "inputTokens": 299,
+            "outputTokens": 153
+          },
+          {
+            "inputTokens": 2190,
+            "outputTokens": 198
+          }
+        ],
+        "duracaoDaPesquisaMs": 102206,
+        "estadoDaMensagemReaberta": "completed",
+        "textoVisivelAposReabrir": "Research result · completed\n\nSource evidence\nhttp://127.0.0.1:57510/0\n“Prazo publicado: 12 de abril.”\n\nhttp://127.0.0.1:57510/1\n“Prazo publicado: 19 de abril.”\n\nModel summary\nAs duas fontes fornecem informações sobre o prazo para a publicação do catálogo de fornecedores, mas não mencionam diretamente os prazos de execução dos fornecedores. A página 0 indica que o prazo publicado é 12 de abril, enquanto a página 1 indica que o prazo publicado é 19 de abril.",
+        "linksDaConversaAposReabrir": ["http://127.0.0.1:57510/0", "http://127.0.0.1:57510/1"],
+        "hashUtf8AntesEDepois": "2f420a086385f85c5506fa34e0d18bedf923ff2609bb9f94ae34d85b2c66a621"
+      },
+      "limites": "O replay devolveu a síntese, as citações e a pendência registradas anteriormente pelo LM Studio, mudando a origem de loopback para as páginas da execução. A inferência nova foi independente e a síntese do modelo incluiu os prazos. A interface atribui cada trecho verificado à sua fonte mesmo quando a síntese omite informações. Se nenhuma citação é verificável, a fonte aparece sem trecho, o estado é parcial e a razão informada pelo modelo continua disponível. A camada de apresentação não extrai por conta própria valores ausentes das citações.",
+      "regressoes": "13 testes em research-delivery.test.ts e research-service.test.ts cobriram mensagem parcial, deduplicação de trechos idênticos por URL, fonte sem trecho, retomada após reabertura, revogação, cancelamento e isolamento. O cancelamento após revogação da fonte também foi revalidado em um perfil novo por outro revisor.",
+      "comandos": [
+        "node_modules/.bin/electron-vite build",
+        "node scripts/pilot/research-answer-desktop.mjs /tmp/g06-replay.json --replay",
+        "node scripts/pilot/research-answer-desktop.mjs /tmp/g06-real.json",
+        "node_modules/.bin/vitest run src/backend/research-delivery.test.ts src/backend/research-service.test.ts"
+      ]
+    }
   },
   "I03": {
     "roteiro": "scripts/pilot/skill-revocation.test.ts",

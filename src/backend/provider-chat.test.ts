@@ -224,7 +224,12 @@ describe("operator model transports", () => {
     }
   });
 });
-async function runTurn(client: ChatAgentClient, sources?: unknown[]) {
+async function runTurn(
+  client: ChatAgentClient,
+  sources?: unknown[],
+  allowExplanation = false,
+  research?: { run: string; urls: string[] },
+) {
   const events: string[] = [];
   let complete!: () => void;
   const finished = new Promise<void>((resolve) => {
@@ -243,6 +248,9 @@ async function runTurn(client: ChatAgentClient, sources?: unknown[]) {
     model: chatModelId(client.connection),
     input: [{ type: "text", text: "synthetic task" }],
     memorySources: sources,
+    memoryExplanation: allowExplanation,
+    memoryResearchRun: research?.run,
+    memoryVerifiedUrls: research?.urls,
   });
   await finished;
   return events;
@@ -294,6 +302,25 @@ it("M01 renders each selected record with its own source and rejects a contradic
       }),
     ),
   );
+  fetch.mockResolvedValueOnce(
+    completion(
+      JSON.stringify({
+        sources: ["mem:1"],
+        explanation: "A mensagem é 7aaad5a7-72c7-4e-968e-d3498ea1f37d.",
+        unresolved: [],
+      }),
+    ),
+  );
+  const arithmetic = "Prazo 2026-12-11. Cálculo para AB-27: 35.000 - 32.000 = 3.000.";
+  fetch.mockResolvedValueOnce(
+    completion(
+      JSON.stringify({
+        sources: ["mem:1"],
+        explanation: arithmetic,
+        unresolved: ["Dia da entrega."],
+      }),
+    ),
+  );
   vi.stubGlobal("fetch", fetch);
   try {
     expect((await runTurn(client, sources))[0]).toBe(
@@ -304,11 +331,59 @@ it("M01 renders each selected record with its own source and rejects a contradic
       "mem:1",
       "mem:2",
     ]);
-    for (let i = 0; i < 4; i++) expect(await runTurn(client, sources)).toEqual(["failed"]);
+    for (let i = 0; i < 5; i++) expect(await runTurn(client, sources)).toEqual(["failed"]);
+    expect((await runTurn(client, sources, true))[0]).toContain(arithmetic);
     const history = JSON.stringify(
       await client.request("thread/read", { threadId: "isolated-task" }),
     );
-    expect(history).not.toMatch(/88959141|origem é falsa|mem:34/);
+    expect(history).not.toMatch(/88959141|7aaad5a7|origem é falsa|mem:34/);
+  } finally {
+    await client.stop();
+  }
+});
+
+it("retains an independent calculation with no available source and rechecks a research URL after inference", async () => {
+  const url = "https://source.invalid/price";
+  let authorized: string[] = [url];
+  const client = new ChatAgentClient(
+    config("ollama"),
+    none,
+    () => null,
+    () => authorized,
+  );
+  client.start();
+  const fetch = vi
+    .fn()
+    .mockImplementationOnce(async () =>
+      completion(
+        JSON.stringify({
+          explanation: "3 + 4 = 7.",
+          sources: [],
+          unresolved: ["Origem da correção."],
+        }),
+      ),
+    )
+    .mockImplementationOnce(async () => {
+      authorized = [];
+      return completion(
+        JSON.stringify({ explanation: `Consulte ${url}.`, sources: ["mem:1"], unresolved: [] }),
+      );
+    });
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const [answer] = await runTurn(client, [], true);
+    expect(answer).toContain("3 + 4 = 7.");
+    expect(answer).toContain("Sem confirmação: Origem da correção.");
+    const schema = JSON.parse(fetch.mock.calls[0][1].body).response_format.json_schema.schema;
+    expect(schema.properties.sources.maxItems).toBe(0);
+    expect(
+      await runTurn(
+        client,
+        [{ key: "mem:1", id: "a", label: "Registro do operador", text: "Valor confirmado." }],
+        true,
+        { run: "r", urls: [url] },
+      ),
+    ).toEqual(["failed"]);
   } finally {
     await client.stop();
   }

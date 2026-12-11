@@ -605,31 +605,44 @@ export class TaskMemory {
         : [];
       const terms = new Set(searchTerms(query));
       const related = (text: string) => searchTerms(text).some((word) => terms.has(word));
+      const explicitLocalReference =
+        /\b(?:mensagem|conversa|memória|correção|conversation|memory|message|correction)\b/iu.test(
+          query,
+        );
       const asksForSources =
         /\b(?:fontes?|origem|procedência|proveniência|sources?|provenance|cit(?:e|ar)|refer[eê]ncias?|references?|(?:id|identificador)\s+(?:exat[oa]\s+)?d[ao]\s+(?:mensagem|registro)|message\s+id)\b/iu.test(
           query,
-        ) && !/https?:\/\/|\b(?:web|internet|site|página|website|url)\b/iu.test(query);
+        ) &&
+        (explicitLocalReference ||
+          !/https?:\/\/|\b(?:web|internet|site|página|website|url)\b/iu.test(query));
       const sourceFocused =
         !explicitReply &&
         !asksAboutHistory(query) &&
         (/\?|^(?:informe|mostre|confirme|tell|show)\b/iu.test(query) ||
           (allowSourceSelection && asksForSources)) &&
         current.some((entry) => directSource(entry) && related(entry.text));
-      const explicitLocalReference =
-        /\b(?:mensagem|conversa|memória|correção|conversation|memory|message|correction)\b/iu.test(
-          query,
-        );
       const selectSources =
         allowSourceSelection &&
         !explicitReply &&
         asksForSources &&
         (sourceFocused || explicitLocalReference);
+      // A request to cite a recorded fact can be answered directly. Reserve generated prose
+      // for a separate reasoning, calculation, comparison or composition requested by the operator.
+      const allowExplanation =
+        selectSources &&
+        (/\b(?:calcul[\p{L}]*|expli[\p{L}]*|compar[\p{L}]*|analis[\p{L}]*|analy[sz][\p{L}]*|estim[\p{L}]*|justifi[\p{L}]*|interpre[\p{L}]*|recomend[\p{L}]*|descrev[\p{L}]*|redij[\p{L}]*|propon[\p{L}]*|dedu[\p{L}]*|explain|why|how(?!\s+(?:is|was|are)\b)|derive|reason|compute|draft|por\s+qu[êe]|como(?!\s+(?:est[áa]|foi|ficou|se chama)\b)|diferença|margem|quanto\s+(?:sobra|falta|resta|seria)|what\s+if|e\s+se)\b/iu.test(
+          query,
+        ) ||
+          /\d\s*[+*÷×=−]\s*\d|\d\s+[-/]\s+\d/u.test(query));
       const sourceAuthors = selectSources
         ? new Map(task.history.map((m) => [m.id, m.author]))
         : undefined;
       if (selectSources) {
         header =
-          "OpenBot local memory. Return JSON. In sources select every record needed to answer the question, using only its key. OpenBot will display the selected records with their real message IDs. For facts already answered by those records use an empty explanation. Use explanation for any additional requested calculation or reasoning. In unresolved list each requested detail the records cannot establish. Write prose in the user’s language. Never put source IDs, keys or URLs in explanation or unresolved.\n";
+          "Select every record needed by its key in sources. OpenBot displays each fact with its real message ID. List missing details in unresolved. Use the user’s language. Keep message IDs and keys out of prose.\n";
+        header += allowExplanation
+          ? "Give the requested calculation or reasoning in explanation. Cite only verified page URLs.\n"
+          : "This is a lookup. The explanation must be empty.\n";
         available = budget - Buffer.byteLength(header);
       }
       const humanReports = new Set(current.filter(directSource).map((entry) => entry.text));
@@ -679,6 +692,7 @@ export class TaskMemory {
       return {
         text: lines.length ? header + lines.join("\n") : "",
         sources: selectSources ? sources : undefined,
+        allowExplanation,
       };
     });
   }

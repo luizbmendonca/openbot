@@ -278,7 +278,9 @@ describe.sequential("AgentService", () => {
       const mixed = body.messages[0].content.includes("calcule a margem");
       const answer = keys
         ? JSON.stringify({
-            explanation: mixed ? "A margem é de R$ 3 mil (35 mil menos 32 mil)." : "",
+            explanation: mixed
+              ? "A margem é de R$ 3 mil (35 mil menos 32 mil). Fonte: https://old.example.invalid."
+              : "",
             unresolved: mixed ? ["O prazo de entrega."] : [],
             sources: keys,
           })
@@ -370,17 +372,32 @@ describe.sequential("AgentService", () => {
         }
       }
       current.research = {
-        latest: () => ({ started: Date.now() + 1000 }),
+        latest: () => ({
+          id: "previous-run",
+          findings: [{ url: "https://old.example.invalid", quote: "Verificado." }],
+          started: Date.now() + 1000,
+        }),
         context: () => "Earlier page: https://old.example.invalid. Prior result only.",
         caller: () => "both",
         runtimeChanged: () => {},
-        conversationRuns: () => [],
+        conversationRuns: () => [
+          {
+            id: "previous-run",
+            urls: ["https://old.example.invalid"],
+            status: "completed",
+            started: Date.now(),
+            finished: Date.now(),
+            findings: [{ url: "https://old.example.invalid", quote: "Verificado." }],
+            pending: [],
+            summary: "",
+          },
+        ],
       } as unknown as import("./research-service").ResearchService;
       const id = "task-0";
       await current.updateBot({ botId: id, model: "ollama/ollama-fixture" });
       const query = await complete(
         id,
-        "Cite a fonte da correção do teto, calcule a margem sobre a oferta e diga o prazo de entrega.",
+        "Cite a fonte da correção do teto, calcule a margem sobre a oferta com a URL da pesquisa anterior e diga o prazo de entrega.",
       );
       const turn = current.listQueue(id).deliveries.find((row) => row.id === query)?.turnId;
       const answer = (await current.readConversation(id)).messages.find(
