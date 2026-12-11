@@ -41,6 +41,8 @@ interface StoredMessage {
 }
 
 interface StoredDelivery {
+  nativeMemoryLookup?: boolean;
+  nativeMemoryThread?: string;
   sourceErased?: boolean;
   id: string;
   messageId: string;
@@ -79,6 +81,7 @@ interface EnqueueInput {
 }
 
 export interface DeliveryContext {
+  nativeMemoryLookup?: boolean;
   delivery: QueueDelivery;
   managedAttachments: Array<AttachmentSummary & { path: string }>;
 }
@@ -595,6 +598,17 @@ export class MailboxStore {
     });
   }
 
+  async markNativeMemoryLookup(deliveryId: string, threadId: string) {
+    await this.#updateDelivery(deliveryId, ["starting"], {
+      nativeMemoryLookup: true,
+      nativeMemoryThread: threadId,
+    });
+  }
+
+  nativeMemoryLookups(botId: string) {
+    return this.#state.deliveries.filter((d) => d.recipientBotId === botId && d.nativeMemoryLookup);
+  }
+
   async markStarting(deliveryId: string): Promise<void> {
     await this.#updateDelivery(deliveryId, ["queued"], { status: "starting", error: null });
   }
@@ -679,6 +693,7 @@ export class MailboxStore {
     const message = this.#requireMessage(delivery.messageId);
     return {
       delivery: this.#publicDelivery(delivery),
+      nativeMemoryLookup: delivery.nativeMemoryLookup,
       managedAttachments: message.attachments.map((attachment) => ({
         ...toAttachmentSummary(attachment),
         path: attachment.path,

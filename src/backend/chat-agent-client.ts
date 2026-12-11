@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { chatModelId, PROVIDERS } from "../shared/providers";
 import type { AgentClient } from "./agent-client";
-import { type MemoryAnswerOptions, memoryAnswerFormat, renderMemoryAnswer } from "./memory-answer";
+import {
+  MemoryAnswerError,
+  type MemoryAnswerOptions,
+  memoryAnswerFormat,
+  renderMemoryAnswer,
+} from "./memory-answer";
 import {
   type AppServerNotification,
   type AppServerRequest,
@@ -129,6 +134,7 @@ export class ChatAgentClient
     const notify = (method: string, params: Record<string, unknown>) =>
       this.emit("notification", { method, params: { threadId, turnId: turn.id, ...params } });
     notify("turn/started", { turn: { id: turn.id } });
+    let openbotFailure: string | undefined;
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(240_000)]);
       let used = this.connection;
@@ -193,13 +199,18 @@ export class ChatAgentClient
       notify("provider/usage", { itemId: item.id, ...item.usage });
     } catch (error) {
       turn.status = controller.signal.aborted ? "interrupted" : "failed";
-      if (turn.status === "failed")
+      if (turn.status === "failed") {
+        openbotFailure =
+          error instanceof MemoryAnswerError
+            ? error.message
+            : "The provider did not complete the requested turn.";
         notify("error", {
           message: error instanceof Error ? error.message : "Provider request failed.",
         });
+      }
     } finally {
       this.#active.delete(threadId);
-      notify("turn/completed", { turn: { id: turn.id, status: turn.status } });
+      notify("turn/completed", { turn: { id: turn.id, status: turn.status, openbotFailure } });
     }
   }
 }

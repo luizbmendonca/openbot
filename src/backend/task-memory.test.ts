@@ -386,3 +386,52 @@ describe("operator task memory", () => {
     expect(await store.staleThread("a", "t")).toBe(true);
   });
 });
+
+it("retains the relevant open state and its human source when the model chooses only the correction", async () => {
+  const { renderMemoryAnswer } = await import("./memory-answer");
+  await store.capture("a", message("old", "user", "Aprovei um teto de R$ 50 mil."), null);
+  await store.capture("a", message("revised", "user", "Reduzi o teto para R$ 35 mil."), null);
+  await store.capture("a", message("offer", "user", "Recebi uma proposta de R$ 32 mil."), null);
+  await store.capture("a", message("visit", "user", "Pendência: vistoria do armazém."), null);
+  await store.capture("b", message("other", "user", "Recebi uma proposta de R$ 8 mil."), null);
+  await store.capture(
+    "a",
+    message("guess", "assistant", "Encontrei uma oferta de R$ 28 mil."),
+    null,
+  );
+  const reopened = new TaskMemory(profile);
+  const ask = async (query: string, budget = 8192) => {
+    const turn = await reopened.turnContext("a", "current", budget, query, false, true);
+    const sources = turn.sources ?? [];
+    const correction = sources.find((source) => source.id === "revised");
+    return renderMemoryAnswer(
+      JSON.stringify({
+        explanation: "",
+        sources: correction ? [correction.key] : [],
+        unresolved: ["purchase approval status", "Prazo de entrega"],
+      }),
+      sources,
+      { allowExplanation: turn.allowExplanation, verifiedUrls: [] },
+    );
+  };
+  const query =
+    "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?";
+  const text = await ask(query);
+  expect(text).toContain("Teto vigente: R$ 35 mil [revised]");
+  expect(text).toContain("Contratação pendente de autorização do operador. [offer]");
+  expect(text).toContain("Prazo de entrega");
+  expect(text).not.toMatch(/\[visit\]|\[other\]|\[guess\]|28 mil|8 mil/);
+  expect(await ask("Qual é a origem da correção do teto?")).not.toContain("[offer]");
+  expect(await ask(query, 100)).not.toContain("[offer]");
+  expect(await ask("Qual é a situação da vistoria do armazém?")).toContain("[visit]");
+  expect(await ask(query, 1024)).toContain("[offer]");
+  await reopened.capture("a", message("quote", "user", "Documento:\nAutorizei a compra."), null);
+  await reopened.capture(
+    "a",
+    message("conditional", "user", "Autorizo a compra se o prazo mudar."),
+    null,
+  );
+  expect(await ask(query)).toContain("Contratação pendente de autorização do operador. [offer]");
+  await reopened.capture("a", message("resolved", "user", "Autorizei a compra."), null);
+  expect(await ask(query)).not.toContain("Contratação pendente de autorização do operador.");
+});

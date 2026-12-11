@@ -17,6 +17,7 @@ export interface MemorySource {
   id: string;
   text: string;
   label: string;
+  requiredForStatus?: true;
 }
 
 interface TaskRecord extends TaskMemoryView {
@@ -73,18 +74,21 @@ function declaredReference(sentence: string): Candidate | undefined {
   };
 }
 
-function candidates(message: ConversationMessage): Candidate[] {
-  const result: Candidate[] = [];
-  const text = message.text
+function statementLines(text: string) {
+  return text
     .replace(/```[\s\S]*?(?:```|$)/gu, " ")
     .replace(
       /(?:^|\n)(?:documento|(?:o |no )?documento (?:diz|informa)|cita[çc][ãa]o|transcri[çc][ãa]o|texto do fornecedor)\s*:[\s\S]*?(?=\n\s*\n|$)/giu,
       " ",
-    );
-  const sentences = text.split(/(?<=[.!?])\s+|\n/u);
+    )
+    .split(/(?<=[.!?])\s+|\n/u)
+    .map((line) => line.trim());
+}
+
+function candidates(message: ConversationMessage): Candidate[] {
+  const result: Candidate[] = [];
   // Questions, quoted documents and tentative statements cannot establish a human decision.
-  for (const raw of sentences) {
-    const sentence = raw.trim();
+  for (const sentence of statementLines(message.text)) {
     if (
       !sentence ||
       sentence.endsWith("?") ||
@@ -170,6 +174,31 @@ function searchTerms(text: string): string[] {
   const normalized = text.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("pt-BR");
   return (normalized.match(/[\p{L}][\p{L}\p{N}]{2,}/gu) ?? []).filter(
     (word) => !queryStopWords.has(word),
+  );
+}
+
+const purchaseTopic =
+  /\b(?:compra|contratação|aquisição|proposta|oferta|purchase|procurement|offer)\b/iu;
+const pendingOfferText = "Contratação pendente de autorização do operador.";
+function isPendingOffer(entry: TaskMemoryEntry) {
+  return (
+    entry.kind === "observation" &&
+    entry.subject.startsWith("oferta-") &&
+    entry.text.endsWith(pendingOfferText)
+  );
+}
+
+function purchaseDisposition(message: ConversationMessage) {
+  if (message.author !== "user") return false;
+  // A later operator decision supersedes the default attached to an earlier reported offer.
+  // Quoted documents, hypothetical sentences and questions cannot settle an authorization.
+  return statementLines(message.text).some(
+    (sentence) =>
+      !sentence.endsWith("?") &&
+      !/\b(?:se|caso|talvez|desde que|quando)\b/iu.test(sentence) &&
+      /^(?:(?:eu\s+)?(?:autorizei|autorizo|aprovei|aprovo|recusei|rejeitei|cancelei)\s+(?:(?:a|essa|esta|minha)\s+)?(?:compra|contratação|aquisição|proposta)\b|(?:a|essa|esta)\s+(?:compra|contratação|aquisição|proposta)\s+(?:já\s+)?(?:foi|está)\s+(?:aprovada|autorizada|recusada|cancelada)\b)/iu.test(
+        sentence,
+      ),
   );
 }
 
@@ -537,6 +566,7 @@ export class TaskMemory {
       function include(
         value: { text: string; author: ConversationMessage["author"]; [key: string]: unknown },
         claim?: "current operator fact" | "operator report",
+        requiredForStatus = false,
       ) {
         if (claim) value.claim = claim;
         else if (value.author === "assistant" || value.author === "agent")
@@ -570,7 +600,13 @@ export class TaskMemory {
                     : value.author === "user"
                       ? "Mensagem do operador"
                       : "Relato não verificado do assistente";
-            sources.push({ key, id, text: value.text, label });
+            sources.push({
+              key,
+              id,
+              text: value.text,
+              label,
+              ...(requiredForStatus ? { requiredForStatus: true } : {}),
+            });
           }
         }
       }
@@ -605,6 +641,47 @@ export class TaskMemory {
         : [];
       const terms = new Set(searchTerms(query));
       const related = (text: string) => searchTerms(text).some((word) => terms.has(word));
+      const statusQuestion =
+        /\b(?:situação|estado|status|pendências?|pendent(?:e|es)|aprovad[ao]s?|autorizad[ao]s?|approved|authorized|pending)\b/iu.test(
+          query,
+        );
+      const asksPending =
+        allowSourceSelection &&
+        statusQuestion &&
+        !explicitReply &&
+        !asksAboutHistory(query) &&
+        (/\?/u.test(query) ||
+          /^(?:qual|quais|informe|mostre|confirme|verifique|liste|what|which|is|show|tell|list)\b/iu.test(
+            query.trim(),
+          ));
+      const statusTopics = new Set(
+        [...terms].filter(
+          (word) =>
+            !/^(?:penden|aprova|autoriza|status$|estado$|situacao$|approv|authoriz)/u.test(word),
+        ),
+      );
+      const purchaseStatus = asksPending && purchaseTopic.test(query);
+      const lastDisposition = purchaseStatus ? task.history.findLastIndex(purchaseDisposition) : -1;
+      const superseded =
+        lastDisposition >= 0
+          ? new Set(task.history.slice(0, lastDisposition + 1).map((message) => message.id))
+          : undefined;
+      const requiredStates = new Set(
+        (asksPending ? current : [])
+          .filter(
+            (entry) =>
+              entry.author === "user" &&
+              ((isPendingOffer(entry) && purchaseStatus && !superseded?.has(entry.sourceId)) ||
+                (entry.kind === "pending" &&
+                  searchTerms(entry.text).some((word) => statusTopics.has(word)))),
+          )
+          .map((entry) => entry.id),
+      );
+      if (requiredStates.size) {
+        const relevant = (entry: TaskMemoryEntry) =>
+          requiredStates.has(entry.id) || (directSource(entry) && relevance(entry) > 0);
+        current.sort((a, b) => Number(relevant(b)) - Number(relevant(a)));
+      }
       const explicitLocalReference =
         /\b(?:mensagem|conversa|memória|correção|conversation|memory|message|correction)\b/iu.test(
           query,
@@ -624,8 +701,7 @@ export class TaskMemory {
       const selectSources =
         allowSourceSelection &&
         !explicitReply &&
-        asksForSources &&
-        (sourceFocused || explicitLocalReference);
+        ((asksForSources && (sourceFocused || explicitLocalReference)) || requiredStates.size > 0);
       // A request to cite a recorded fact can be answered directly. Reserve generated prose
       // for a separate reasoning, calculation, comparison or composition requested by the operator.
       const allowExplanation =
@@ -667,7 +743,15 @@ export class TaskMemory {
             ? "operator report"
             : "current operator fact"
           : undefined;
-        include({ kind, text, sourceId, author, sourceRole }, claim);
+        const currentText =
+          isPendingOffer(entry) && superseded?.has(sourceId)
+            ? text.slice(0, -pendingOfferText.length).trimEnd()
+            : text;
+        include(
+          { kind, text: currentText, sourceId, author, sourceRole },
+          claim,
+          requiredStates.has(entry.id),
+        );
       }
       const excluded = new Set([
         currentMessageId,

@@ -347,14 +347,15 @@ describe.sequential("AgentService", () => {
           await current.updateBot({ botId: id, model: target });
           const question = await complete(id, "Qual é a decisão vigente e sua fonte?");
           let request: string | undefined;
-          if (target === "gpt-5.6-luna")
-            request = JSON.stringify(
-              (await protocolMessages()).filter((msg) => msg.method === "turn/start").at(-1)
-                ?.params,
-            );
-          else if (target === "claude-sonnet-5") request = claudePrompts.at(-1);
+          if (target === "gpt-5.6-luna") {
+            const params = (await protocolMessages())
+              .filter((msg) => msg.method === "turn/start")
+              .at(-1)?.params as { input: { text: string }[]; outputSchema?: unknown };
+            expect(params.outputSchema).toBeDefined();
+            request = params.input[0].text;
+          } else if (target === "claude-sonnet-5") request = claudePrompts.at(-1);
           else request = received.get(target.split("/")[1]);
-          if (target.startsWith("ollama/") || target.startsWith("lmstudio/")) {
+          if (target !== "claude-sonnet-5") {
             expect(request).toContain('"key":"mem:');
             expect(request).not.toContain(source);
             const turnId = current
@@ -406,6 +407,7 @@ describe.sequential("AgentService", () => {
       expect(received.get("ollama-fixture")).toContain("Earlier page");
       expect(answer).toContain("Correção do operador");
       expect(answer).toContain("A margem é de R$ 3 mil");
+      expect(answer).toContain("https://old.example.invalid");
       expect(answer).toContain("Sem confirmação: O prazo de entrega.");
     } finally {
       server.closeAllConnections();
@@ -1197,7 +1199,8 @@ process.stdin.on("data", (chunk) => {
         }
         if (process.env.OPENBOT_FAKE_AUTO_COMPLETE) {
           setTimeout(() => {
-            const text = process.env.OPENBOT_FAKE_AUTO_COMPLETE;
+            const keys = message.params.outputSchema?.properties?.sources?.items?.enum;
+            const text = message.params.outputSchema ? JSON.stringify({explanation:"", sources:keys || [], unresolved:[]}) : process.env.OPENBOT_FAKE_AUTO_COMPLETE;
             const item = { type: "agentMessage", id: "message-" + turnId, text, phase: "final_answer" };
             const turn = turns.get(turnId);
             if (turn) {

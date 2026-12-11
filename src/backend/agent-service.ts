@@ -51,6 +51,7 @@ import {
   sortConversationMessages,
 } from "./conversation-snapshots";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
+import { type MemoryAnswerOptions, memoryAnswerFormat, renderMemoryAnswer } from "./memory-answer";
 import {
   type AccountRateLimitResult,
   type AccountRateLimitsReadResult,
@@ -70,6 +71,17 @@ import {
 import { type ProviderConnection, probeProvider } from "./provider-chat";
 import { ProviderFiles } from "./provider-files";
 import type { ProviderSettingsStore } from "./provider-settings";
+import type { MemorySource } from "./task-memory";
+
+interface NativeMemoryAnswer {
+  threadId: string;
+  turnId?: string;
+  deliveryId: string;
+  sources: MemorySource[];
+  options: MemoryAnswerOptions;
+  finalItem?: ThreadItem;
+  ambiguous?: boolean;
+}
 
 interface AgentServiceEvents {
   event: [event: AgentEvent];
@@ -208,6 +220,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #restartAttempts = 0;
   #restartTimer: NodeJS.Timeout | null = null;
   #models = structuredClone(FALLBACK_MODELS);
+  readonly #nativeAnswers = new Map<string, NativeMemoryAnswer>();
+  readonly #nativeAnswerTurns = new Set<string>();
   readonly #files = new ProviderFiles();
   #providerChanges = Promise.resolve();
   #connecting = Promise.resolve();
@@ -498,6 +512,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...this.#turnAssociations.values(),
       ...Array.from(this.#turnCompletions.values(), (turn) => turn.done),
     ]);
+    this.#nativeAnswers.clear();
+    this.#nativeAnswerTurns.clear();
     this.#setStatus({ phase: "stopped", message: null });
   }
 
@@ -539,7 +555,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async readConversation(botId: string): Promise<ConversationSnapshot> {
     const bot = await this.#store.getOrCreate(botId);
     const cached = this.#snapshots.get(botId);
-    if (cached?.activeTurnId) return structuredClone(cached);
+    if (cached && (cached.activeTurnId || this.#nativeAnswers.has(botId)))
+      return structuredClone(cached);
     const history = await this.#store.taskMemory.history(botId);
     const revisionAtStart = cached?.revision ?? 0;
 
@@ -570,6 +587,36 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#mergeRetainedHistory(snapshot, await this.#store.taskMemory.history(botId));
         this.#syncMailboxMessages(snapshot);
         return structuredClone(snapshot);
+      }
+      // Native storage contains the provider's wire JSON and unvalidated commentary. The
+      // retained host history is canonical for these turns, including after an interrupted save.
+      const liveLookup = this.#snapshots.get(botId);
+      if (liveLookup && this.#nativeAnswers.has(botId)) return structuredClone(liveLookup);
+      const lookups = this.#mailbox.nativeMemoryLookups(botId);
+      if (lookups.length && response.thread.turns) {
+        const deliveryIds = new Set(lookups.map((row) => row.id));
+        const turnIds = new Set(lookups.map((row) => row.turnId));
+        const unassociated = lookups.filter(
+          (row) => !row.turnId && row.nativeMemoryThread === response.thread.id,
+        );
+        response.thread.turns = response.thread.turns.filter((turn) => {
+          if (turnIds.has(turn.id)) return false;
+          const inputs =
+            turn.items?.filter((item) => item.type === "userMessage" && item.clientId) ?? [];
+          if (inputs.some((item) => deliveryIds.has(item.clientId!))) return false;
+          // If the app stopped before receiving a turn ID, older/ordinary receipts still identify
+          // themselves. An unidentifiable native output must not replace the host's saved answer.
+          if (
+            unassociated.length &&
+            !this.#mailbox.findDeliveryByTurn(turn.id) &&
+            !inputs.some((item) => this.#mailbox.getDelivery(item.clientId!))
+          ) {
+            return !unassociated.some(
+              (row) => !turn.startedAt || turn.startedAt + 1 >= Date.parse(row.createdAt) / 1000,
+            );
+          }
+          return true;
+        });
       }
       const fromThread = snapshotFromThread(botId, response.thread, (deliveryId) =>
         this.#mailbox.getDelivery(deliveryId),
@@ -1367,8 +1414,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         budget,
         delivery.text,
         Boolean(delivery.replyToMessageId),
-        client instanceof ChatAgentClient &&
-          isLocalProvider(client.provider) &&
+        (client.provider === "codex" ||
+          (client instanceof ChatAgentClient && isLocalProvider(client.provider))) &&
           delivery.sender.kind === "user" &&
           !skill &&
           !managedAttachments.length &&
@@ -1400,6 +1447,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
       this.#emitConversation(snapshot);
 
+      let outputSchema: Record<string, unknown> | undefined;
+      if (client.provider === "codex" && selected.sources) {
+        await this.#mailbox.markNativeMemoryLookup(delivery.id, threadId);
+        this.#nativeAnswers.set(bot.id, {
+          threadId,
+          deliveryId: delivery.id,
+          sources: selected.sources,
+          options: { allowExplanation: selected.allowExplanation, verifiedUrls: [] },
+        });
+        outputSchema = memoryAnswerFormat(selected.sources, selected.allowExplanation).schema;
+      }
       const response = await this.#requestWithArchivedThreadRecovery<TurnResponse>(
         bot,
         client,
@@ -1409,7 +1467,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           model: bot.model,
           effort: bot.reasoningEffort,
           clientUserMessageId: delivery.id,
-          ...(selected.sources
+          ...(outputSchema ? { outputSchema } : {}),
+          ...(client instanceof ChatAgentClient && selected.sources
             ? {
                 memorySources: selected.sources,
                 memoryExplanation: selected.allowExplanation,
@@ -1424,6 +1483,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           sandboxPolicy: { type: "dangerFullAccess" },
         },
       );
+      if (outputSchema) this.#nativeAnswerTurns.add(response.turn.id);
       await this.#mailbox.markRunning(delivery.id, response.turn.id);
       if (this.#mailbox.getDelivery(delivery.id)?.delivery.status === "running")
         snapshot.activeTurnId = response.turn.id;
@@ -1439,6 +1499,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         );
         return;
       }
+      if (this.#nativeAnswers.get(delivery.recipientBotId)?.deliveryId === delivery.id)
+        this.#nativeAnswers.delete(delivery.recipientBotId);
       await this.#mailbox.markTerminal(
         delivery.id,
         "failed",
@@ -1533,7 +1595,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           if (turn && !delivery.turnId) {
             await this.#mailbox.markRunning(delivery.id, turn.id);
           }
-          if (turn?.status === "completed") {
+          const nativeRecovered =
+            !context.nativeMemoryLookup ||
+            !!(
+              turn &&
+              (await this.#store.taskMemory.history(bot.id)).some(
+                (m) => m.turnId === turn.id && m.author === "assistant" && m.status === "completed",
+              )
+            );
+          if (turn?.status === "completed" && nativeRecovered) {
             terminal = "completed";
             reason = "Recovered completed delivery after restart.";
           } else if (turn?.status === "failed") {
@@ -1640,6 +1710,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         const snapshot = this.#ensureSnapshot(botId, threadId);
         snapshot.activeTurnId = turnId;
+        const lookup = this.#nativeAnswers.get(botId);
+        if (
+          lookup?.threadId === threadId &&
+          !lookup.turnId &&
+          this.#mailbox.startingDeliveryForBot(botId)?.delivery.id === lookup.deliveryId
+        ) {
+          lookup.turnId = turnId;
+          this.#nativeAnswerTurns.add(turnId);
+        }
         const association = this.#associateStartedTurn(botId, turnId, snapshot);
         this.#turnAssociations.set(turnId, association);
         void association.finally(() => {
@@ -1658,6 +1737,24 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const item = getRecord(params, "item");
         if (!turnId || !item) return;
         const itemId = getString(item, "id");
+        const lookup = this.#nativeAnswers.get(botId);
+        if (
+          item.type === "agentMessage" &&
+          ((lookup?.threadId === threadId && (!lookup.turnId || lookup.turnId === turnId)) ||
+            this.#nativeAnswerTurns.has(turnId))
+        ) {
+          if (
+            lookup?.threadId === threadId &&
+            (!lookup.turnId || lookup.turnId === turnId) &&
+            notification.method === "item/completed" &&
+            item.phase !== "commentary" &&
+            itemId
+          ) {
+            if (lookup.finalItem && lookup.finalItem.id !== itemId) lookup.ambiguous = true;
+            lookup.finalItem = item as ThreadItem;
+          }
+          return;
+        }
         if (itemId) this.#itemTurns.set(itemId, turnId);
         if (item.type === "contextCompaction") {
           if (notification.method === "item/completed") {
@@ -1680,6 +1777,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const itemId = getString(params, "itemId");
         const delta = getString(params, "delta");
         if (!turnId || !itemId || delta === null) return;
+        const lookup = this.#nativeAnswers.get(botId);
+        if (
+          this.#nativeAnswerTurns.has(turnId) ||
+          (lookup?.threadId === threadId && (!lookup.turnId || lookup.turnId === turnId))
+        )
+          return;
         this.#itemTurns.set(itemId, turnId);
         const snapshot = this.#ensureSnapshot(botId, threadId);
         let message = snapshot.messages.find((candidate) => candidate.id === itemId);
@@ -1713,7 +1816,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           return;
         }
         if (!this.#turnCompletions.has(turnId)) {
-          const completion = this.#completeTurn(botId, threadId, turnId, status)
+          const completion = this.#completeTurn(
+            botId,
+            threadId,
+            turnId,
+            status,
+            getString(turn, "openbotFailure"),
+          )
             .catch((error) => this.#emitError("turn_completion_failed", error, botId))
             .finally(() => this.#turnCompletions.delete(turnId));
           this.#turnCompletions.set(turnId, { botId, done: completion });
@@ -1773,8 +1882,32 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     threadId: string,
     turnId: string,
     status: string,
+    failure: string | null,
   ): Promise<void> {
     await this.#turnAssociations.get(turnId)?.catch(() => undefined);
+    const delivery = this.#mailbox.findDeliveryByTurn(turnId);
+    if (delivery?.nativeMemoryLookup) {
+      const lookup = this.#nativeAnswers.get(botId);
+      if (status === "completed") {
+        try {
+          if (
+            !lookup ||
+            lookup.deliveryId !== delivery.delivery.id ||
+            !lookup.finalItem ||
+            lookup.ambiguous
+          )
+            throw new Error("The native provider did not return one final memory answer.");
+          const item = lookup.finalItem;
+          const text = renderMemoryAnswer(item.text ?? "", lookup.sources, lookup.options);
+          this.#applyItem(botId, threadId, turnId, { ...item, text }, true);
+        } catch (error) {
+          failure = error instanceof Error ? error.message : "Unverified memory answer.";
+          status = "failed";
+          this.#emitError("memory_answer_invalid", failure, botId);
+        }
+      }
+      if (lookup?.deliveryId === delivery.delivery.id) this.#nativeAnswers.delete(botId);
+    }
     const shouldCompact = this.#reserveContextCompaction(botId, threadId);
     this.#browser.endControl(threadId, turnId);
     const snapshot = this.#ensureSnapshot(botId, threadId);
@@ -1782,7 +1915,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (this.#itemTurns.get(message.id) !== turnId || message.status !== "streaming") continue;
       message.status = normalizeCompletionStatus(status);
     }
-    const delivery = this.#mailbox.findDeliveryByTurn(turnId);
     const latestAssistant = [...snapshot.messages]
       .reverse()
       .find(
@@ -1799,7 +1931,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (delivery) {
       const terminal =
         status === "failed" ? "failed" : status === "interrupted" ? "interrupted" : "completed";
-      await this.#mailbox.markTerminal(delivery.delivery.id, terminal);
+      await this.#mailbox.markTerminal(delivery.delivery.id, terminal, failure);
       this.#syncDeliveryMessage(snapshot, delivery.delivery.id);
       this.#emitQueue(botId);
       if (terminal === "completed" && latestAssistant && delivery.delivery.sender.kind === "bot") {

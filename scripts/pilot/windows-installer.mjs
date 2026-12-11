@@ -7,7 +7,7 @@ import { createReadStream } from "node:fs";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { openDesktopModelFixture } from "./desktop-model-fixture.mjs";
+import { observeDesktopPilotModel, openDesktopModelFixture } from "./desktop-model-fixture.mjs";
 
 assert(
   process.platform === "win32" && process.env.RUNNER_ENVIRONMENT === "github-hosted",
@@ -30,7 +30,9 @@ const work = await mkdtemp(join(tmpdir(), "openbot-e01-"));
 const installed = join(work, "Installed OpenBot");
 const exe = join(installed, "OpenBot Operador.exe");
 const realModel = process.env.OPENBOT_PILOT_OLLAMA_MODEL;
-const fixture = realModel ? null : await openDesktopModelFixture();
+const fixture = realModel
+  ? await observeDesktopPilotModel(process.env.OPENBOT_PILOT_OLLAMA_ENDPOINT)
+  : await openDesktopModelFixture();
 const transport = realModel ? `real Ollama / ${realModel}` : "deterministic fixture";
 async function run(program, args, options = {}) {
   const child = spawn(program, args, {
