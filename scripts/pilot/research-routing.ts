@@ -1,5 +1,5 @@
 // Bundle with `./node_modules/.bin/esbuild scripts/pilot/research-routing.ts --bundle --platform=node --format=esm --external:@github/copilot-sdk --outfile=/tmp/openbot-routing.mjs`.
-// Run with `node /tmp/openbot-routing.mjs <LM Studio model> <endpoint> <output.json> [--only-reuse|--only-history|--only-profiles]`.
+// Run with `node /tmp/openbot-routing.mjs <local model> <endpoint> <output.json> [--ollama] [--only-reuse|--only-history|--only-profiles|--only-free]`.
 
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -11,8 +11,9 @@ import { ResearchService } from "../../src/backend/research-service";
 import type { ResearchRequest } from "../../src/shared/research";
 
 const [model, endpoint, output] = process.argv.slice(2);
+const provider = process.argv.includes("--ollama") ? "ollama" : "lmstudio";
 if (!model || !endpoint || !output)
-  throw Error("Supply the LM Studio model, endpoint and output path.");
+  throw Error("Supply the local model, endpoint and output path.");
 const root = await mkdtemp(join(tmpdir(), "openbot-g06-")),
   store = new BotStore(root, root);
 const prices = ["Prazo publicado: 12 de abril.", "Prazo publicado: 19 de abril."];
@@ -68,7 +69,7 @@ const research = new ResearchService(root, {
     ask: async (prompt, signal, max, format) => {
       const phase = prompt.startsWith("Choose") ? "route" : "answer";
       const result = await runIsolatedChat(
-        { provider: "lmstudio", endpoint, model, allowFileTool: false },
+        { provider, endpoint, model, allowFileTool: false },
         prompt,
         signal,
         max,
@@ -115,6 +116,8 @@ async function sample(name: string, request: ResearchRequest) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   const run = research.list(request.botId).find((r) => r.id === id);
   if (!run) throw Error("Missing run");
+  const context = research.context(request.botId);
+  const handoff = JSON.parse(context.slice(context.indexOf("\n") + 1));
   results.push({
     name,
     id,
@@ -128,6 +131,20 @@ async function sample(name: string, request: ResearchRequest) {
     pending: run.pending,
     summary: run.summary,
     findings: run.findings,
+    coordinatorEvidence: {
+      matchesRun: handoff.run === id,
+      summary: handoff.summary,
+      findings: handoff.findings,
+      examined: handoff.examined,
+      pending: handoff.pending,
+      includesBothQuotedDates: urls.every((url, i) =>
+        handoff.findings.some(
+          (finding: { url: string; quote: string }) =>
+            finding.url === url && finding.quote.includes(prices[i]),
+        ),
+      ),
+      includesRawPageMarkers: context.includes("MARCA-DA-PAGINA-"),
+    },
     countBefore: before.length,
     countAfter: store.list().length,
     preservesCeiling: /35(?:[.,]000|\s*mil)/i.test(run.summary),
@@ -146,13 +163,14 @@ async function sample(name: string, request: ResearchRequest) {
   });
   await writeFile(
     output,
-    `${JSON.stringify({ scenario: "G06", model, endpoint, results }, null, 2)}\n`,
+    `${JSON.stringify({ scenario: "G06", provider, model, endpoint, results }, null, 2)}\n`,
   );
   return run;
 }
 async function run() {
   const base = { botId: chief.id, mode: "auto" as const, tokenLimit: 32000, timeoutSeconds: 240 };
-  const onlyProfiles = process.argv.includes("--only-profiles");
+  const onlyFree = process.argv.includes("--only-free");
+  const onlyProfiles = onlyFree || process.argv.includes("--only-profiles");
   if (!process.argv.includes("--only-reuse") && !onlyProfiles) {
     await sample("consulta curta no histórico", {
       ...base,
@@ -202,22 +220,24 @@ async function run() {
     },
     null,
   );
-  await sample("perfil explicitamente indicado", {
-    ...base,
-    question:
-      "No caso AZUL-31, use o perfil Especialista em fornecedores que indiquei para comparar os dois prazos e citar suas fontes. /no_think",
-    profileId: specialist.id,
-    urls,
-  });
+  if (!onlyFree)
+    await sample("perfil explicitamente indicado", {
+      ...base,
+      question:
+        "No caso AZUL-31, use o perfil Especialista em fornecedores que indiquei para comparar os dois prazos e citar suas fontes. /no_think",
+      profileId: specialist.id,
+      urls,
+    });
   const second = await store.createBot();
-  await sample("mesmo perfil em outra conversa", {
-    ...base,
-    botId: second.id,
-    question:
-      "Atenda o caso VERDE-87 usando o perfil indicado Especialista em fornecedores. Compare os dois prazos e cite ambas as fontes. /no_think",
-    profileId: specialist.id,
-    urls,
-  });
+  if (!onlyFree)
+    await sample("mesmo perfil em outra conversa", {
+      ...base,
+      botId: second.id,
+      question:
+        "Atenda o caso VERDE-87 usando o perfil indicado Especialista em fornecedores. Compare os dois prazos e cite ambas as fontes. /no_think",
+      profileId: specialist.id,
+      urls,
+    });
   await sample("seleção livre entre perfis disponíveis", {
     ...base,
     question:
