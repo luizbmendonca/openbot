@@ -1,0 +1,186 @@
+{
+  "cenario": "G05",
+  "ambiente": "macOS arm64, Electron 43.4.0, duas páginas HTTP em loopback, Ollama 0.24.0 qwen3:8b",
+  "orcamentoTokensPorTarefa": 32000,
+  "pergunta": "Compare os prazos das duas páginas e cite as fontes. Após reabrir, informe cada prazo e URL.",
+  "gabarito": [
+    "Prazo oficial: 12 de abril.",
+    "Prazo oficial: 19 de abril."
+  ],
+  "custoMonetarioInformado": null,
+  "tentativas": [
+    {
+      "estado": "parcial",
+      "observacao": "A inferência inicial devolveu as duas fontes, mas abriu uma pendência além das páginas solicitadas. O pedido de pesquisa passou a definir o escopo das pendências."
+    },
+    {
+      "estado": "aprovado",
+      "observacao": "Duas pesquisas no mesmo modelo, fechamento e reabertura do desktop, com medição também dos próximos turnos do principal.",
+      "model": "qwen3:8b",
+      "results": [
+        {
+          "route": "direct",
+          "usage": [
+            {
+              "inputTokens": 1659,
+              "outputTokens": 644
+            }
+          ],
+          "latencyMs": 49435,
+          "quotes": [
+            {
+              "url": "http://127.0.0.1:50591/supplier/1",
+              "quote": "Prazo oficial: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:50591/supplier/2",
+              "quote": "Prazo oficial: 19 de abril."
+            }
+          ],
+          "pending": [],
+          "answer": "\"Fornecedor 1: 'Prazo oficial: 12 de abril.' (URL: http://127.0.0.1:50591/supplier/1), Fornecedor 2: 'Prazo oficial: 19 de abril.' (URL: http://127.0.0.1:50591/supplier/2)\""
+        },
+        {
+          "route": "ephemeral",
+          "usage": [
+            {
+              "inputTokens": 1656,
+              "outputTokens": 591
+            }
+          ],
+          "latencyMs": 89258,
+          "quotes": [
+            {
+              "url": "http://127.0.0.1:50591/supplier/1",
+              "quote": "Prazo oficial: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:50591/supplier/2",
+              "quote": "Prazo oficial: 19 de abril."
+            }
+          ],
+          "pending": [],
+          "answer": "Prazo 1: \"12 de abril\" (URL: http://127.0.0.1:50591/supplier/1), Prazo 2: \"19 de abril\" (URL: http://127.0.0.1:50591/supplier/2)."
+        }
+      ],
+      "calls": [
+        {
+          "input": 1659,
+          "output": 644,
+          "latencyMs": 49186,
+          "marker": true,
+          "followup": false
+        },
+        {
+          "input": 1656,
+          "output": 591,
+          "latencyMs": 88924,
+          "marker": true,
+          "followup": false
+        },
+        {
+          "input": 1794,
+          "output": 217,
+          "latencyMs": 88799,
+          "marker": true,
+          "followup": true
+        },
+        {
+          "input": 277,
+          "output": 280,
+          "latencyMs": 88530,
+          "marker": false,
+          "followup": true
+        }
+      ],
+      "smallerCoordinator": true
+    },
+    {
+      "estado": "parcial",
+      "observacao": "Uma rodada posterior com a saída estruturada e outros ensaios locais simultâneos atingiu 240 segundos durante a pesquisa direta. Não houve medição comparável do turno seguinte nessa tentativa."
+    },
+    {
+      "estado": "aprovado",
+      "revisao": "3d82c804137b2ec2922ad08128d51995dd2d5e9f",
+      "observacao": "Repetição com modelos locais em série, sem outro cliente de inferência. Saída estruturada no processo de pesquisa e reabertura do Electron. Compilação de pacotes em paralelo no Mac.",
+      "model": "qwen3:8b",
+      "results": [
+        {
+          "route": "direct",
+          "usage": [
+            {
+              "inputTokens": 1984,
+              "outputTokens": 157
+            }
+          ],
+          "latencyMs": 38886,
+          "quotes": [
+            {
+              "url": "http://127.0.0.1:57241/supplier/1",
+              "quote": "Prazo oficial: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:57241/supplier/2",
+              "quote": "Prazo oficial: 19 de abril."
+            }
+          ],
+          "pending": [],
+          "answer": "Prazo oficial: 12 de abril (http://127.0.0.1:57241/supplier/1), Prazo oficial: 19 de abril (http://127.0.0.1:57241/supplier/2)."
+        },
+        {
+          "route": "ephemeral",
+          "usage": [
+            {
+              "inputTokens": 2068,
+              "outputTokens": 165
+            }
+          ],
+          "latencyMs": 52512,
+          "quotes": [
+            {
+              "url": "http://127.0.0.1:57241/supplier/1",
+              "quote": "Prazo oficial: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:57241/supplier/2",
+              "quote": "Prazo oficial: 19 de abril."
+            }
+          ],
+          "pending": [],
+          "answer": "Prazo oficial: 12 de abril (http://127.0.0.1:57241/supplier/1) e Prazo oficial: 19 de abril (http://127.0.0.1:57241/supplier/2)."
+        }
+      ],
+      "calls": [
+        {
+          "input": 1984,
+          "output": 157,
+          "latencyMs": 38733,
+          "marker": true,
+          "followup": false
+        },
+        {
+          "input": 2068,
+          "output": 165,
+          "latencyMs": 52315,
+          "marker": true,
+          "followup": false
+        },
+        {
+          "input": 1865,
+          "output": 279,
+          "latencyMs": 62944,
+          "marker": true,
+          "followup": true
+        },
+        {
+          "input": 348,
+          "output": 358,
+          "latencyMs": 78699,
+          "marker": false,
+          "followup": true
+        }
+      ],
+      "smallerCoordinator": true
+    }
+  ]
+}

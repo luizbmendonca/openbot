@@ -34,7 +34,7 @@ visited pages use the network, and installed plugins may connect to their own se
 
 The individual operator pilot runs from this Apache branch. For a local build, use Bun 1.3.11 and Node 22.12 or newer, then run `bun install --frozen-lockfile` and `bun run dev`. On Apple Silicon, `bun run dist:mac` creates the pilot disk image under `dist/`. The pilot has separate development and installed profiles. Use `--user-data-dir=/absolute/path` when launching the desktop with disposable data.
 
-In agent settings, choose a local or hosted model, inspect task memory and its sources, authorize research pages, manage skill versions and configure workflow deliveries. The scenario catalog and execution evidence are in [the pilot directory](docs/evolucoes/operador-individual/).
+In agent settings, choose a local or hosted model, inspect task memory and its sources, authorize research pages, manage skill versions and configure workflow deliveries. The [pilot execution report](docs/evolucoes/operador-individual/EXECUCAO.md) covers all 31 scenarios, measured results, installer checksums and the remaining account and platform checks.
 
 OpenBot supports macOS 12 or newer on Apple Silicon and Windows 10 or newer on x64 systems.
 
