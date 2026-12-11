@@ -75,7 +75,9 @@ export function ResearchPanel(props: {
         <label>
           Specialist
           <select value={profile()} onChange={(e) => setProfile(e.currentTarget.value)}>
-            <option value="">Temporary assistant</option>
+            <option value="">
+              {mode() === "auto" ? "Let the agent choose" : "Temporary assistant"}
+            </option>
             <For each={props.profiles.filter((p) => p.id !== props.botId)}>
               {(p) => <option value={p.id}>{p.name}</option>}
             </For>

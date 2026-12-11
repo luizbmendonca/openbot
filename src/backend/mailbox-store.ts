@@ -104,6 +104,7 @@ export class MailboxStore {
   readonly #transfersRoot: string;
   #state: StoredState = structuredClone(EMPTY_STATE);
   #writeQueue: Promise<void> = Promise.resolve();
+  #initialization?: Promise<void>;
 
   constructor(userDataPath: string, sharedRoot: string) {
     this.#statePath = join(userDataPath, "mailbox.json");
@@ -111,7 +112,14 @@ export class MailboxStore {
     this.#transfersRoot = join(sharedRoot, "Transfers");
   }
 
-  async initialize(): Promise<void> {
+  initialize(): Promise<void> {
+    return (this.#initialization ??= this.#load().catch((error) => {
+      this.#initialization = undefined;
+      throw error;
+    }));
+  }
+
+  async #load(): Promise<void> {
     await Promise.all([
       mkdir(dirname(this.#statePath), { recursive: true, mode: 0o700 }),
       mkdir(this.#draftsRoot, { recursive: true, mode: 0o700 }),

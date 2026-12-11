@@ -2060,7 +2060,9 @@ export function Conversation(props: ConversationProps) {
                     })
                   }
                 >
-                  <option value="">Temporary assistant when needed</option>
+                  <option value="">
+                    {draft().mode === "auto" ? "Let the agent choose" : "Temporary assistant"}
+                  </option>
                   <For each={props.bots.filter((b) => b.id !== props.bot?.id)}>
                     {(b) => <option value={b.id}>{b.name}</option>}
                   </For>

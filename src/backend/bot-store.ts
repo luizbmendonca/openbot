@@ -38,6 +38,7 @@ export class BotStore {
   readonly #downloadsRoot: string;
   #state: StoredState = { version: 1, examplesInitialized: false, bots: [] };
   #writeQueue: Promise<void> = Promise.resolve();
+  #initialization?: Promise<void>;
 
   constructor(userDataPath: string, homePath: string, workspaceName = "OpenBot") {
     const openbotRoot = join(homePath, workspaceName);
@@ -56,7 +57,14 @@ export class BotStore {
     return this.#downloadsRoot;
   }
 
-  async initialize(): Promise<void> {
+  initialize(): Promise<void> {
+    return (this.#initialization ??= this.#load().catch((error) => {
+      this.#initialization = undefined;
+      throw error;
+    }));
+  }
+
+  async #load(): Promise<void> {
     await Promise.all([
       mkdir(this.#botsRoot, { recursive: true, mode: 0o700 }),
       mkdir(this.#sharedRoot, { recursive: true, mode: 0o700 }),

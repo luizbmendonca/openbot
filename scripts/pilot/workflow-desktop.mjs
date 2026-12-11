@@ -96,7 +96,9 @@ async function renderer(phase) {
     );
     await click("Forget");
     await until(
-      async () => (await api.agent.readTaskMemory(bot.id)).entries.length === 0,
+      () =>
+        !panel.querySelector(".task-memory-entry") &&
+        !panel.querySelector("input[type=checkbox]")?.disabled,
       "scoped forgetting",
     );
     input(

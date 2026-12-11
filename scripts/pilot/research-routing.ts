@@ -56,6 +56,10 @@ let calls: Array<{
   taskMarkers: string[];
 }> = [];
 const research = new ResearchService(root, {
+  profiles: () =>
+    store
+      .list()
+      .map((bot) => ({ id: bot.id, name: bot.name, role: bot.description.slice(0, 300) })),
   profile(id) {
     const bot = store.list().find((b) => b.id === id);
     return bot && { name: bot.name, instructions: bot.description };
@@ -115,6 +119,7 @@ async function sample(name: string, request: ResearchRequest) {
     name,
     id,
     botId: request.botId,
+    retryOf: run.retryOf,
     profileId: request.profileId ?? null,
     route: run.route,
     reason: run.reason,
@@ -132,6 +137,9 @@ async function sample(name: string, request: ResearchRequest) {
       ),
     ),
     usage: run.usage,
+    tokenLimit: run.tokenLimit,
+    reservedTokens: run.reservedTokens,
+    timeoutSeconds: run.timeoutSeconds,
     elapsedMs: (run.finished ?? Date.now()) - run.started,
     calls,
   });
@@ -139,6 +147,7 @@ async function sample(name: string, request: ResearchRequest) {
     output,
     `${JSON.stringify({ scenario: "G06", model, endpoint, results }, null, 2)}\n`,
   );
+  return run;
 }
 async function run() {
   const base = { botId: chief.id, mode: "auto" as const, tokenLimit: 32000, timeoutSeconds: 240 };
@@ -156,13 +165,20 @@ async function run() {
       urls,
     });
   }
-  await sample("auxiliar temporário solicitado", {
+  const temporary: ResearchRequest = {
     ...base,
     mode: "required",
     question:
       "Chame um auxiliar temporário para pesquisar os dois prazos. Cite o trecho de cada página. /no_think",
     urls,
-  });
+  };
+  const first = await sample("auxiliar temporário solicitado", temporary);
+  if (
+    first.status === "partial" &&
+    first.reservedTokens + 128 <= first.tokenLimit &&
+    (first.finished ?? Date.now()) - first.started < (first.timeoutSeconds - 1) * 1000
+  )
+    await sample("retomada do auxiliar temporário", { ...temporary, retryOf: first.id });
   const specialist = await store.createBot();
   await store.updateBot({
     botId: specialist.id,

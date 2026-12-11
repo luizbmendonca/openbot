@@ -37,6 +37,7 @@ export interface ResearchModel {
 }
 interface ResearchHost {
   profile(id: string): { name: string; instructions: string } | undefined;
+  profiles?(): { id: string; name: string; role: string }[];
   model(botId: string): ResearchModel | null;
   page(runId: string, url: string, signal: AbortSignal): Promise<string>;
   context?(botId: string, question: string): Promise<string>;
@@ -118,11 +119,16 @@ export class ResearchService {
     const caller = z.enum(["people", "agents", "both"]).parse(raw);
     if (!this.host.profile(botId)) throw new Error("Invalid profile or caller.");
     this.#db.prepare("INSERT OR REPLACE INTO callers VALUES (?,?)").run(botId, caller);
-    if (caller === "people")
-      for (const id of this.#active.keys()) {
-        const run = this.#current(id);
-        if (run?.profileId === botId) this.cancel(run.botId, id);
-      }
+    if (caller === "both") return;
+    for (const id of this.#active.keys()) {
+      const run = this.#current(id);
+      if (
+        run &&
+        ((caller === "people" && run.profileId === botId) ||
+          (caller === "agents" && run.botId === botId))
+      )
+        this.cancel(run.botId, id, "The profile no longer accepts this caller.");
+    }
   }
   start(input: unknown): string {
     const req = requestSchema.parse(input);
@@ -270,7 +276,7 @@ export class ResearchService {
       examined: run.sources.map((s) => s.url),
       pending: run.pending,
       pages:
-        run.route === "direct"
+        run.route === "direct" && (run.mode === "off" || Boolean(run.reason))
           ? run.sources.map((s) => ({ url: s.url, text: s.text.slice(0, 5000) }))
           : undefined,
     };
@@ -307,12 +313,14 @@ export class ResearchService {
     };
     const taskContext = (await this.host.context?.(run.botId, run.question)) ?? "";
     check();
-    if (run.mode !== "auto") {
+    if (run.mode !== "auto" || run.profileId) {
       run.route = run.mode === "off" ? "direct" : run.profileId ? "profile" : "ephemeral";
       run.reason =
         run.mode === "off"
           ? "Delegation is disabled."
-          : "The operator requires a separate executor.";
+          : run.profileId
+            ? "The operator selected this specialist."
+            : "The operator requires a separate executor.";
       this.#save(run);
     }
     // The isolated host reads only the operator's allowed pages. The router sees sizes, never page text.
@@ -324,25 +332,42 @@ export class ResearchService {
       run.sources.push({ url, text: text.slice(0, 24000) });
       this.#save(run);
     }
-    if (run.mode === "auto") {
-      const decision = routeSchema.parse(
+    if (run.mode === "auto" && !run.profileId) {
+      const candidates = (this.host.profiles?.() ?? []).filter(
+        (p) => p.id !== run.botId && this.caller(p.id) !== "people" && this.host.model(p.id),
+      );
+      const options = candidates.length
+        ? routeSchema.extend({ profileId: z.string().max(64).nullable().optional() })
+        : routeSchema.extend({
+            route: z.enum(["direct", "ephemeral"]),
+            profileId: z.null().optional(),
+          });
+      const decision = options.parse(
         await ask(
-          "Choose the executor using the measured number of characters in authorized pages and the task. Prefer the indicated specialist when the question requests that profile. A short question about known conversation facts needs a direct answer. Comparing multiple long sources requires an ephemeral researcher to keep intermediate text out of the parent conversation. Return JSON with exactly two keys: route (exactly one of direct, ephemeral, profile) and reason (explain the choice for this input). " +
+          "Choose the executor using the measured number of characters in authorized pages and the task. Use profile only when a listed specialist has a matching role, and include its exact profileId. A short question about known conversation facts needs a direct answer. Comparing multiple long sources requires an ephemeral researcher to keep intermediate text out of the parent conversation. Return JSON with route (direct, ephemeral or a listed profile), reason (explain the choice) and, for a profile, its profileId. " +
             JSON.stringify({
               question: run.question,
               pages: run.sources.map(({ url, text }) => ({ url, characters: text.length })),
               totalPageCharacters: run.sources.reduce((sum, page) => sum + page.text.length, 0),
               currentTask: taskContext,
-              profile: run.profileId ? this.host.profile(run.profileId)?.name : null,
+              availableProfiles: candidates,
             }),
           750,
-          { name: "research_route", schema: z.toJSONSchema(routeSchema, { target: "draft-7" }) },
+          { name: "research_route", schema: z.toJSONSchema(options, { target: "draft-7" }) },
         ),
       );
       run.route = decision.route;
       run.reason = decision.reason;
-      if (run.route === "profile" && !run.profileId)
-        throw new Error("The requested profile is unavailable.");
+      if (decision.route === "profile") {
+        if (
+          !decision.profileId ||
+          !candidates.some((p) => p.id === decision.profileId) ||
+          this.caller(decision.profileId) === "people" ||
+          !this.host.profile(decision.profileId)
+        )
+          throw new Error("The requested profile is unavailable.");
+        run.profileId = decision.profileId;
+      }
     }
     this.#save(run);
     const executorId = run.route === "profile" && run.profileId ? run.profileId : run.botId;

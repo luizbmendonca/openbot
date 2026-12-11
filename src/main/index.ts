@@ -498,6 +498,14 @@ if (!hasSingleInstanceLock) {
         skills.activate(existingBot(bot), id === null ? null : requireString(id, "version")),
       );
       service.research = new ResearchService(profile.userData, {
+        profiles: () =>
+          store
+            .list()
+            .map((bot) => ({
+              id: bot.id,
+              name: bot.name,
+              role: [bot.role, bot.description].join(" ").slice(0, 300),
+            })),
         profile: (id) => {
           const bot = store.list().find((b) => b.id === id);
           return bot && { name: bot.name, instructions: [bot.role, bot.description].join("\n") };

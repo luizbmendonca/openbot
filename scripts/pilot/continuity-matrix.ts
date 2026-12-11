@@ -1,10 +1,10 @@
-// bun scripts/pilot/continuity-matrix.ts qwen3:8b /tmp/g04.json
+// Bundle for Node as described in EXECUCAO.md, then run: node /tmp/openbot-matrix.mjs qwen3:8b /tmp/g04.json
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { arch, platform, tmpdir } from "node:os";
 import { join } from "node:path";
-import { runIsolatedChat } from "../../src/backend/provider-chat";
+import { runIsolatedChat, type StructuredChatOutput } from "../../src/backend/provider-chat";
 import { ResearchService } from "../../src/backend/research-service";
 import { TaskMemory } from "../../src/backend/task-memory";
 import { DEFAULT_ENDPOINTS } from "../../src/shared/providers";
@@ -109,17 +109,30 @@ try {
         durationMs: number;
         promptSha256: string;
       }> = [];
-      async function ask(role: string, prompt: string, signal: AbortSignal, max: number) {
+      async function ask(
+        role: string,
+        prompt: string,
+        signal: AbortSignal,
+        max: number,
+        output?: StructuredChatOutput,
+      ) {
         const started = Date.now();
-        const answer = await runIsolatedChat(connection, prompt, signal, max);
-        calls.push({
+        const call: (typeof calls)[number] = {
           role,
-          inputTokens: answer.inputTokens,
-          outputTokens: answer.outputTokens,
-          durationMs: Date.now() - started,
+          inputTokens: null,
+          outputTokens: null,
+          durationMs: 0,
           promptSha256: createHash("sha256").update(prompt).digest("hex"),
-        });
-        return answer;
+        };
+        calls.push(call);
+        try {
+          const answer = await runIsolatedChat(connection, prompt, signal, max, output);
+          call.inputTokens = answer.inputTokens;
+          call.outputTokens = answer.outputTokens;
+          return answer;
+        } finally {
+          call.durationMs = Date.now() - started;
+        }
       }
       const doc =
         "Proposta nº 27. Preço da oferta: R$ 32 mil. Sem informação sobre aprovação, comprador ou signatário. " +
@@ -127,8 +140,8 @@ try {
       const research = new ResearchService(root, {
         profile: () => ({ name: "Operador", instructions: "" }),
         model: () => ({
-          ask: (prompt, signal, max) =>
-            ask(delegated ? "auxiliar" : "principal-pesquisa", prompt, signal, max),
+          ask: (prompt, signal, max, output) =>
+            ask(delegated ? "auxiliar" : "principal-pesquisa", prompt, signal, max, output),
         }),
         page: async (_, requested) => {
           if (requested !== url) throw Error("Unknown fixture");

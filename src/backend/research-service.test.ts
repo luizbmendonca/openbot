@@ -194,3 +194,37 @@ it("G01/G06 validates local history citations independently of web findings", as
   expect(bad?.status).toBe("partial");
   expect(bad?.pending).toContain("Unverified task source returned by model.");
 });
+
+it("G06/G07 keeps raw pages out of the coordinator when routing ends before a decision", async () => {
+  ask.mockResolvedValueOnce({ text: "{}", inputTokens: 5, outputTokens: 2 });
+  const result = await finished(service.start({ ...request, mode: "auto" }));
+  expect(result?.status).toBe("partial");
+  expect(result?.sources.length).toBe(2);
+  expect(service.context("main")).not.toContain(rawMark);
+});
+
+it("G06 honors a chosen specialist and allows automatic selection from callable profiles only", async () => {
+  service.close();
+  service = new ResearchService(root, {
+    ...host,
+    profiles: () => [{ id: "expert", name: "Expert", role: "Suppliers" }],
+  });
+  const explicit = await finished(service.start({ ...request, mode: "auto", profileId: "expert" }));
+  expect(explicit?.route).toBe("profile");
+  expect(ask).toHaveBeenCalledTimes(1);
+  ask.mockResolvedValueOnce({
+    text: JSON.stringify({ route: "profile", profileId: "expert", reason: "Supplier expertise" }),
+    inputTokens: 30,
+    outputTokens: 10,
+  });
+  const auto = await finished(service.start({ ...request, mode: "auto" }));
+  expect(auto?.status).toBe("completed");
+  expect(auto?.profileId).toBe("expert");
+  service.setCaller("expert", "people");
+  ask.mockResolvedValueOnce({
+    text: JSON.stringify({ route: "profile", profileId: "expert", reason: "Supplier expertise" }),
+    inputTokens: 30,
+    outputTokens: 10,
+  });
+  expect((await finished(service.start({ ...request, mode: "auto" })))?.status).toBe("partial");
+});
