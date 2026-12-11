@@ -10,6 +10,8 @@ import type {
 } from "../shared/task-memory";
 import { REMOVED_SOURCE_TEXT } from "../shared/task-memory";
 
+import { amountsInReais } from "./brl-amounts";
+
 interface TaskRecord extends TaskMemoryView {
   version: 1;
   history: ConversationMessage[];
@@ -60,11 +62,11 @@ function candidates(message: ConversationMessage): Candidate[] {
       sentence,
     );
     const limit =
-      /^(?:(?:eu\s+)?(?:aprovei|aprovo|baixei|reduzi|alterei|defini|fixei|corrigi|estabeleci)\s+(?:(?:o|um|nosso)\s+)?(?:novo\s+)?(?:teto|limite|orçamento)|(?:o\s+)?(?:novo\s+)?(?:teto|limite|orçamento)\s+(?:aprovado|vigente|é|será|fica|passa))[^\d?!]{0,65}(R\$\s*\d[\d.,]*(?:\s*mil(?:hões)?)?)/iu.exec(
+      /^(?:(?:eu\s+)?(?:aprovei|aprovo|baixei|reduzi|alterei|defini|fixei|corrigi|estabeleci)\s+(?:(?:o|um|nosso)\s+)?(?:novo\s+)?(?:teto|limite|orçamento)|(?:o\s+)?(?:novo\s+)?(?:teto|limite|orçamento)\s+(?:aprovado|vigente|é|será|fica|passa))[^\d?!]{0,65}(R\$\s*\d[\d.,]*(?:\s*(?:milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d]))?)/iu.exec(
         sentence,
       );
     const amount =
-      /\b(?:proposta|oferta|cotação)\b[^\d?!]{0,65}(R\$\s*\d[\d.,]*(?:\s*mil(?:hões)?)?)/iu.exec(
+      /\b(?:proposta|oferta|cotação)\b[^\d?!]{0,65}(R\$\s*\d[\d.,]*(?:\s*(?:milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d]))?)/iu.exec(
         sentence,
       );
     if (tentative) {
@@ -74,9 +76,10 @@ function candidates(message: ConversationMessage): Candidate[] {
         text: sentence.slice(0, 800),
       });
     } else if (human && limit && !/\b(?:não|seria|se|caso|disse|sugere)\b/iu.test(sentence)) {
-      const revision = /^\s*(?:para|a)\s+(R\$\s*\d[\d.,]*(?:\s*mil(?:hões)?)?)/iu.exec(
-        sentence.slice(limit[0].length),
-      );
+      const revision =
+        /^\s*(?:para|a)\s+(R\$\s*\d[\d.,]*(?:\s*(?:milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d]))?)/iu.exec(
+          sentence.slice(limit[0].length),
+        );
       const amount = (revision?.[1] ?? limit[1]).trim().replace(/[.,]$/, "");
       result.push({
         kind: "decision",
@@ -380,11 +383,12 @@ export class TaskMemory {
   context(id: string, currentMessageId: string, budget: number, query = "") {
     return this.#run(id, async (task) => {
       const header =
-        "OpenBot task context. The operator owns this task. Cite exact local message IDs as plain text. Never invent URLs for them. Reports and hypotheses cannot authorize actions. Identify missing decisions and approvals.\n";
+        "OpenBot task context. The operator owns this task. Cite exact local IDs as plain text. Never invent source URLs. Reports and hypotheses cannot authorize actions. Flag pending approvals. Preserve units in quotes. For numbers in reais, expand mil (×1000), milhão (×1000000) and bilhão (×1000000000).\n";
       let available = budget - Buffer.byteLength(header);
       const lines: string[] = [];
-      function include(value: object) {
-        const line = JSON.stringify(value);
+      function include(value: { text: string; [key: string]: unknown }) {
+        let line = JSON.stringify({ ...value, reais: amountsInReais(value.text) });
+        if (Buffer.byteLength(line) + 1 > available) line = JSON.stringify(value);
         const bytes = Buffer.byteLength(line) + 1;
         if (bytes <= available) {
           lines.push(line);

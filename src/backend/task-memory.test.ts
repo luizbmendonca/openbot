@@ -56,6 +56,8 @@ describe("operator task memory", () => {
     expect(selected).toContain("35 mil");
     expect(selected).toContain('"sourceId":"new"');
     expect(selected).toContain("32 mil");
+    expect(selected).toContain('"R$ 35 mil":35000');
+    expect(selected).toContain('"R$ 32 mil":32000');
     expect(selected).toContain("pendente");
     expect(selected).not.toContain("50 mil");
     expect(await reopened.staleThread("a", "codex")).toBe(true);
@@ -71,6 +73,24 @@ describe("operator task memory", () => {
   ])("M01 selects the revised value in one sentence: %s", async (text) => {
     await store.capture("a", message("source", "user", text), null);
     expect((await store.inspect("a")).entries[0]?.text).toBe("Teto vigente: R$ 35 mil");
+  });
+
+  it("preserves the original Brazilian currency scale and decimal precision", async () => {
+    await store.capture("a", message("source", "user", "O limite é R$ 1,25 milhão."), null);
+    await store.capture(
+      "a",
+      message(
+        "decimal",
+        "user",
+        "Observação: ajuste de -R$ 0,00125 mil e reserva de R$ 1.234,5 bilhões.",
+      ),
+      null,
+    );
+    const context = await store.context("a", "q", 2000);
+    expect(context).toContain('"R$ 1,25 milhão":1250000');
+    expect(context).toContain('"-R$ 0,00125 mil":"-1.25"');
+    expect(context).toContain('"R$ 1.234,5 bilhões":1234500000000');
+    expect((await store.history("a"))[0].text).toBe("O limite é R$ 1,25 milhão.");
   });
 
   it("seeds a previous installation from delivered mail and retains one stable source after retries", async () => {

@@ -72,6 +72,21 @@ it.each(["off", "auto", "required"] as const)(
     expect(Object.keys(profiles)).toHaveLength(2);
   },
 );
+it("G04 carries the price in reais alongside its verified quote across a delegated handoff", async () => {
+  const quote = "Oferta em R$ 4,5 mil.";
+  ask.mockResolvedValueOnce({
+    text: JSON.stringify({ summary: "Oferta", findings: [{ url: urls[0], quote }], pending: [] }),
+    inputTokens: 40,
+    outputTokens: 16,
+  });
+  service.close();
+  service = new ResearchService(root, { ...host, page: async () => quote + " " + rawMark });
+  await finished(service.start({ ...request, urls: [urls[0]] }));
+  expect(service.context("main")).toContain('"R$ 4,5 mil":4500');
+  expect(service.context("main")).toContain(quote);
+  expect(service.context("main")).not.toContain(rawMark);
+});
+
 it("G02/G06 enforces caller policies; a saved specialist gets its instructions and only this task's evidence", async () => {
   service.setCaller("expert", "people");
   expect(() => service.start({ ...request, profileId: "expert" })).toThrow("unavailable");

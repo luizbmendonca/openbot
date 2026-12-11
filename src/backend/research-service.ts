@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { Caller, ResearchRun } from "../shared/research";
+import { amountsInReais } from "./brl-amounts";
 import type { StructuredChatOutput } from "./provider-chat";
 
 const requestSchema = z.object({
@@ -272,7 +273,10 @@ export class ResearchService {
       question: run.question,
       status: run.status,
       summary: run.summary,
-      findings: run.findings,
+      findings: run.findings.map((finding) => ({
+        ...finding,
+        reais: amountsInReais(finding.quote),
+      })),
       examined: run.sources.map((s) => s.url),
       pending: run.pending,
       pages:
