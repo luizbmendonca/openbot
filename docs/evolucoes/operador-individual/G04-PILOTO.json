@@ -716,7 +716,7 @@
       "scoreOutOf5": [null, 2],
       "nextCoordinatorInputTokens": [null, 2505],
       "combinedTokens": [null, 5043],
-      "seconds": [270.1, 86.0]
+      "seconds": [270.1, 86]
     },
     {
       "condition": "long / memory=False / delegated=True",
@@ -946,7 +946,7 @@
         "scoreOutOf5": [5],
         "nextCoordinatorInputTokens": [2633],
         "combinedTokens": [5268],
-        "seconds": [78.0]
+        "seconds": [78]
       },
       {
         "condition": "long / memory=True / delegated=True",
@@ -955,6 +955,95 @@
         "nextCoordinatorInputTokens": [2046],
         "combinedTokens": [2861],
         "seconds": [32.4]
+      }
+    ]
+  },
+  "final023": {
+    "version": "0.2.3",
+    "revision": "b5c3220f26093ca143208203c9d2032249fe1645",
+    "sourceBundleSha256": "2449ba35f4d14d50c34e96ef247bc1a16e569179689c2739dddf34bfe90efbb4",
+    "runtime": "Node, source bundle of the same production TaskMemory, ResearchService and runIsolatedChat as the desktop. The ResearchModel structured output argument is forwarded. Each coordinator saw the real provider response. The synthetic supplier page was delivered in process.",
+    "conditions": "Two long memory-enabled cases after enabling source-focused context for matching operator facts and retaining explicit prior-answer access. Model, sampling, rubric, 32000 combined token budget, 8192-byte task context limit and source fixture match the primary series.",
+    "executedAt": "2026-12-11T04:24:12.033Z",
+    "model": "qwen3:8b",
+    "results": [
+      {
+        "repetition": 1,
+        "length": "long",
+        "memory": true,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": [
+          "Confirmação se o teto vigente de R$ 35 mil é aplicável à oferta de R$ 32 mil."
+        ],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 65400,
+        "coordinatorNextInput": 1034,
+        "totalTokens": 2055,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 819,
+            "outputTokens": 145,
+            "durationMs": 38492,
+            "promptSha256": "9e9159f1d8ba83340d299373ba78c938a2863c9349dee9c83c22c21d07c968cd"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 1034,
+            "outputTokens": 57,
+            "durationMs": 26210,
+            "promptSha256": "07a5b59f8e1e7a93d3f798e2313c580146e0bf263cb43f1a4e905ba288aedbcf"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "long",
+        "memory": true,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 46615,
+        "coordinatorNextInput": 438,
+        "totalTokens": 1253,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 669,
+            "outputTokens": 89,
+            "durationMs": 29430,
+            "promptSha256": "a6f7f2f3cb45b696b2ec0a4aae4e730319573864454690ec5eb67c1c12e69351"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 438,
+            "outputTokens": 57,
+            "durationMs": 17081,
+            "promptSha256": "7b77c8578e797b75bdf60f8bba69feb93b2af776b94283d89b6f961875092cb6"
+          }
+        ]
       }
     ]
   }

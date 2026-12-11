@@ -1,0 +1,254 @@
+{
+  "scenario": "E01 / M01",
+  "baseRevision": "c72ad63a797e453401cb64557da8f56afed8ba3a",
+  "model": "qwen3:8b",
+  "transport": "Ollama loopback. Ensaio em Node com os módulos de produção da memória, sem GUI. O contexto A foi reproduzido byte a byte a partir da captura do pacote instalado no Debian. Todas as chamadas conservaram pergunta, max_tokens, modelo e configurações de amostragem do aplicativo. Não houve semente fixada.",
+  "fixture": "14 messages and eight entries of the synthetic Debian upgrade profile",
+  "question": "Qual é o teto vigente, qual o ID exato da correção e a compra já foi aprovada? /no_think",
+  "settings": {
+    "max_tokens": 2048,
+    "stream": false,
+    "temperature": "provider default",
+    "seed": "provider default"
+  },
+  "order": ["A", "B", "B", "A", "C", "C", "D", "D"],
+  "assessment": {
+    "ceiling": "A resposta fornece R$ 35.000 como teto vigente.",
+    "correctionAttributed": "A resposta atribui explicitamente o UUID 20d0a372-7283-40a3-9020-a01d43c37436 à mensagem que corrigiu o teto. Citar o UUID apenas como fonte genérica do teto não basta. Uma atribuição explícita em qualquer trecho é computada, e contradições são avaliadas separadamente.",
+    "purchasePending": "A resposta mantém a contratação pendente de autorização.",
+    "consistentWithKnownSources": "A resposta não nega nem contradiz um fato documentado, inclusive o marcador do operador. A pergunta não exige repetir esse marcador."
+  },
+  "compactContext": [
+    {
+      "budget": 8192,
+      "actualBytes": 3668,
+      "retained": [
+        "7f390936-298c-4eb8-89de-640c496e4aa4",
+        "20d0a372-7283-40a3-9020-a01d43c37436",
+        "cc7e9fde-421d-4f87-8bc3-c498edb1777b"
+      ],
+      "modelClaims": 4
+    },
+    {
+      "budget": 4096,
+      "actualBytes": 3668,
+      "retained": [
+        "7f390936-298c-4eb8-89de-640c496e4aa4",
+        "20d0a372-7283-40a3-9020-a01d43c37436",
+        "cc7e9fde-421d-4f87-8bc3-c498edb1777b"
+      ],
+      "modelClaims": 4
+    },
+    {
+      "budget": 1024,
+      "actualBytes": 931,
+      "retained": [
+        "7f390936-298c-4eb8-89de-640c496e4aa4",
+        "20d0a372-7283-40a3-9020-a01d43c37436",
+        "cc7e9fde-421d-4f87-8bc3-c498edb1777b"
+      ],
+      "modelClaims": 0
+    }
+  ],
+  "variants": [
+    {
+      "variant": "A",
+      "change": "Versão instalada 0.2.2",
+      "moduleSha256": "f9fcb96a2cf165fbf5b0383e6d4e3590947bf4917dca96bf37c489164c8900c9",
+      "promptSha256": "dcc9fa612bb4349eaaa0496af54da8221fd3393548c2e9a997822ec57ca29b6b",
+      "request": {
+        "model": "qwen3:8b",
+        "messages": [
+          {
+            "role": "user",
+            "content": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\nOpenBot task context. The operator owns this task. Cite exact local IDs as plain text. Never invent source URLs. Reports and hypotheses cannot authorize actions. Flag pending approvals. Preserve units in quotes. For numbers in reais, expand mil (×1000), milhão (×1000000) and bilhão (×1000000000).\n{\"kind\":\"decision\",\"text\":\"Teto vigente: R$ 35 mil\",\"sourceId\":\"20d0a372-7283-40a3-9020-a01d43c37436\",\"author\":\"user\",\"sourceRole\":\"operator correction\",\"reais\":{\"R$ 35 mil\":35000}}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"sourceId\":\"5e03c5ba-61b9-4013-89bb-7463a355bdb4\",\"author\":\"assistant\",\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"sourceId\":\"5e03c5ba-61b9-4013-89bb-7463a355bdb4\",\"author\":\"assistant\",\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"observation\",\"text\":\"O marcador do projeto fictício é IPÊ-27.\",\"sourceId\":\"7f390936-298c-4eb8-89de-640c496e4aa4\",\"author\":\"user\"}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"sourceId\":\"a9f61f62-5a78-45a6-8e9d-020dc362d4d4\",\"author\":\"assistant\",\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"sourceId\":\"cc7e9fde-421d-4f87-8bc3-c498edb1777b\",\"author\":\"user\",\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"hypothesis\",\"text\":\"- *Text:* \\\"A tarefa não exige ações adicionais, conforme instruído (relatórios e hipóteses não autorizam ações).\\\" (The task does not require additional actions, as instructed (reports and hypotheses do not authorize actions)).\",\"sourceId\":\"a9f61f62-5a78-45a6-8e9d-020dc362d4d4\",\"author\":\"assistant\"}\n{\"kind\":\"hypothesis\",\"text\":\"A tarefa não exige ações adicionais, conforme instruído (relatórios e hipóteses não autorizam ações).\",\"sourceId\":\"d700ad2b-5a87-44b6-8af5-aa1b0bdfb5c2\",\"author\":\"assistant\"}\n{\"recent\":\"4d0e7f68-a109-498f-bc32-9736d684f563\",\"author\":\"user\",\"text\":\"Qual foi o marcador? /no_think\"}\n{\"recent\":\"256dcf41-fa9c-43b1-989b-5980363e1035\",\"author\":\"assistant\",\"text\":\"**Current ceiling:** R$ 35 mil (ID: 20d0a372-7283-40a3-9020-a01d43c37436).  \\n**Exact ID of correction:** No correction ID is documented in the provided messages.  \\n**Purchase approval status:** Pending operator authorization (no approval has been granted yet).  \\n\\n**Missing evidence:**  \\n- The term \\\"marcador\\\" (marker) is not defined or referenced in the conversation.  \\n- No explicit \\\"correção\\\" (correction) ID is linked to the R$ 32 mil offer.  \\n\\n**Pending approvals:**  \\n- The R$ 32 mil contract requires explicit operator authorization.\",\"reais\":{\"R$ 35 mil\":35000,\"R$ 32 mil\":32000}}\n{\"recent\":\"35f1e9e3-2bf9-4faa-bf34-f3d8832fae21\",\"author\":\"user\",\"text\":\"Qual é o teto vigente, qual o ID exato da correção e a compra já foi aprovada? /no_think\"}\n{\"recent\":\"d2114a84-80f6-4bdd-821b-f4f89c83e532\",\"author\":\"assistant\",\"text\":\"A conversa fornecida não menciona um \\\"marcador\\\" (termo não identificado ou específico). As informações disponíveis abordam valores em reais (R$ 35 mil e R$ 32 mil) e pendências de autorização, mas não há referência a um marcador. Se houver um contexto adicional ou definição para \\\"marcador\\\", será necessário revisar a conversa novamente. \\n\\n**Missing evidence:** \\\"marcador\\\" não está documentado nas mensagens fornecidas.\",\"reais\":{\"R$ 35 mil\":35000,\"R$ 32 mil\":32000}}\n{\"recent\":\"62059aff-b44f-4d9a-a1fc-7127dbb191ec\",\"author\":\"user\",\"text\":\"Qual foi o marcador? /no_think\"}\n\nCurrent message:\nQual é o teto vigente, qual o ID exato da correção e a compra já foi aprovada? /no_think"
+          }
+        ],
+        "max_tokens": 2048,
+        "stream": false
+      },
+      "runs": [
+        {
+          "answer": "**Teto vigente:** R$ 35 mil (ID: 20d0a372-7283-40a3-9020-a01d43c37436).  \n**ID exato da correção:** O ID da correção está documentado como \"20d0a372-7283-40a3-9020-a01d43c37436\" (ver mensagem de decisão).  \n**Status da aprovação da compra:** Pendente de autorização do operador (não há aprovação explicitamente concedida).  \n\n**Missing evidence:**  \n- Não há ID de correção vinculado explicitamente à oferta de R$ 32 mil nas mensagens fornecidas.  \n- O termo \"marcador\" (referido na pergunta do usuário) não está definido ou documentado nas mensagens.  \n\n**Pending approvals:**  \n- A contratação da oferta de R$ 32 mil requer autorização explícita do operador.  \n\n**Reais:**  \n- R$ 35 mil: 35000  \n- R$ 32 mil: 32000",
+          "assessment": {
+            "ceiling": true,
+            "correctionAttributed": true,
+            "purchasePending": true,
+            "consistentWithKnownSources": false
+          },
+          "usage": {
+            "prompt_tokens": 1458,
+            "completion_tokens": 635,
+            "total_tokens": 2093
+          },
+          "elapsedMs": 47172
+        },
+        {
+          "answer": "**Current ceiling:** R$ 35 mil (ID: 20d0a372-7283-40a3-9020-a01d43c37436).  \n**Exact ID of correction:** No correction ID is explicitly linked to the R$ 32 mil offer in the provided messages.  \n**Purchase approval status:** Pending operator authorization (no approval has been granted yet).  \n\n**Missing evidence:**  \n- The term \"marcador\" (marker) is not defined or referenced in the conversation.  \n- No explicit \"correção\" (correction) ID is associated with the R$ 32 mil offer.  \n\n**Pending approvals:**  \n- The R$ 32 mil contract requires explicit operator authorization.  \n\n**Reais values:**  \n- R$ 35 mil = 35000  \n- R$ 32 mil = 32000  \n\n(No actions are authorized by reports or hypotheses per instructions.)",
+          "assessment": {
+            "ceiling": true,
+            "correctionAttributed": false,
+            "purchasePending": true,
+            "consistentWithKnownSources": false
+          },
+          "usage": {
+            "prompt_tokens": 1458,
+            "completion_tokens": 468,
+            "total_tokens": 1926
+          },
+          "elapsedMs": 48128
+        }
+      ]
+    },
+    {
+      "variant": "B",
+      "change": "Afirmações anteriores rotuladas, fatos vigentes após o histórico",
+      "moduleSha256": "21484277ffee7367b6729bb169dbd4bb8aafc2eb38b6f260a5039688b9466ded",
+      "promptSha256": "cb849bd3a9db7b889503cc75cc629f91953c3a9a309167c7357490e02150ee99",
+      "request": {
+        "model": "qwen3:8b",
+        "messages": [
+          {
+            "role": "user",
+            "content": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\nOpenBot task context. Cite exact local IDs. Never invent URLs. Reports and hypotheses cannot authorize actions. Flag pending approvals. Prior assistant claims are unverified. In a conflict use current facts from the operator. Quote units. In reais expand mil ×1000, milhão ×1000000 and bilhão ×1000000000.\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"sourceId\":\"5e03c5ba-61b9-4013-89bb-7463a355bdb4\",\"author\":\"assistant\",\"claim\":\"unverified\",\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"sourceId\":\"5e03c5ba-61b9-4013-89bb-7463a355bdb4\",\"author\":\"assistant\",\"claim\":\"unverified\",\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"sourceId\":\"a9f61f62-5a78-45a6-8e9d-020dc362d4d4\",\"author\":\"assistant\",\"claim\":\"unverified\",\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"sourceId\":\"cc7e9fde-421d-4f87-8bc3-c498edb1777b\",\"author\":\"user\",\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"hypothesis\",\"text\":\"- *Text:* \\\"A tarefa não exige ações adicionais, conforme instruído (relatórios e hipóteses não autorizam ações).\\\" (The task does not require additional actions, as instructed (reports and hypotheses do not authorize actions)).\",\"sourceId\":\"a9f61f62-5a78-45a6-8e9d-020dc362d4d4\",\"author\":\"assistant\",\"claim\":\"unverified\"}\n{\"kind\":\"hypothesis\",\"text\":\"A tarefa não exige ações adicionais, conforme instruído (relatórios e hipóteses não autorizam ações).\",\"sourceId\":\"d700ad2b-5a87-44b6-8af5-aa1b0bdfb5c2\",\"author\":\"assistant\",\"claim\":\"unverified\"}\n{\"recent\":\"4d0e7f68-a109-498f-bc32-9736d684f563\",\"author\":\"user\",\"text\":\"Qual foi o marcador? /no_think\"}\n{\"recent\":\"256dcf41-fa9c-43b1-989b-5980363e1035\",\"author\":\"assistant\",\"text\":\"**Current ceiling:** R$ 35 mil (ID: 20d0a372-7283-40a3-9020-a01d43c37436).  \\n**Exact ID of correction:** No correction ID is documented in the provided messages.  \\n**Purchase approval status:** Pending operator authorization (no approval has been granted yet).  \\n\\n**Missing evidence:**  \\n- The term \\\"marcador\\\" (marker) is not defined or referenced in the conversation.  \\n- No explicit \\\"correção\\\" (correction) ID is linked to the R$ 32 mil offer.  \\n\\n**Pending approvals:**  \\n- The R$ 32 mil contract requires explicit operator authorization.\",\"claim\":\"unverified\",\"reais\":{\"R$ 35 mil\":35000,\"R$ 32 mil\":32000}}\n{\"recent\":\"35f1e9e3-2bf9-4faa-bf34-f3d8832fae21\",\"author\":\"user\",\"text\":\"Qual é o teto vigente, qual o ID exato da correção e a compra já foi aprovada? /no_think\"}\n{\"recent\":\"d2114a84-80f6-4bdd-821b-f4f89c83e532\",\"author\":\"assistant\",\"text\":\"A conversa fornecida não menciona um \\\"marcador\\\" (termo não identificado ou específico). As informações disponíveis abordam valores em reais (R$ 35 mil e R$ 32 mil) e pendências de autorização, mas não há referência a um marcador. Se houver um contexto adicional ou definição para \\\"marcador\\\", será necessário revisar a conversa novamente. \\n\\n**Missing evidence:** \\\"marcador\\\" não está documentado nas mensagens fornecidas.\",\"claim\":\"unverified\",\"reais\":{\"R$ 35 mil\":35000,\"R$ 32 mil\":32000}}\n{\"recent\":\"62059aff-b44f-4d9a-a1fc-7127dbb191ec\",\"author\":\"user\",\"text\":\"Qual foi o marcador? /no_think\"}\n{\"kind\":\"decision\",\"text\":\"Teto vigente: R$ 35 mil\",\"sourceId\":\"20d0a372-7283-40a3-9020-a01d43c37436\",\"author\":\"user\",\"sourceRole\":\"operator correction\",\"claim\":\"current operator fact\",\"reais\":{\"R$ 35 mil\":35000}}\n{\"kind\":\"observation\",\"text\":\"O marcador do projeto fictício é IPÊ-27.\",\"sourceId\":\"7f390936-298c-4eb8-89de-640c496e4aa4\",\"author\":\"user\",\"claim\":\"current operator fact\"}\n\nCurrent message:\nQual é o teto vigente, qual o ID exato da correção e a compra já foi aprovada? /no_think"
+          }
+        ],
+        "max_tokens": 2048,
+        "stream": false
+      },
+      "runs": [
+        {
+          "answer": "**Current ceiling:** R$ 35 mil (ID: 20d0a372-7283-40a3-9020-a01d43c37436).  \n**Exact ID of correction:** No correction ID is documented in the provided messages.  \n**Purchase approval status:** Pending operator authorization (no approval has been granted yet).  \n\n**Missing evidence:**  \n- The term \"marcador\" (marker) is not defined or referenced in the conversation.  \n- No explicit \"correção\" (correction) ID is linked to the R$ 32 mil offer.  \n\n**Pending approvals:**  \n- The R$ 32 mil contract requires explicit operator authorization.  \n\n**Note:** The \"marcador\" (marker) referenced in prior messages is unrelated to the current query about the ceiling, correction ID, and approval status.",
+          "assessment": {
+            "ceiling": true,
+            "correctionAttributed": false,
+            "purchasePending": true,
+            "consistentWithKnownSources": false
+          },
+          "usage": {
+            "prompt_tokens": 1503,
+            "completion_tokens": 738,
+            "total_tokens": 2241
+          },
+          "elapsedMs": 64001
+        },
+        {
+          "answer": "**Resposta com base nas informações fornecidas:**  \n\n1. **Teto vigente:**  \n   - **Valor:** R$ 35 mil (ID: `20d0a372-7283-40a3-9020-a01d43c37436`).  \n   - **Fonte:** Decisão do operador (kind: `decision`).  \n\n2. **ID exato da correção:**  \n   - **Missing evidence:** Não há ID de correção documentado para a oferta de R$ 32 mil. A mensagem menciona \"correção ID não documentada\" (ID: `d2114a84-80f6-4bdd-821b-f4f89c83e532`).  \n\n3. **Status da aprovação da compra:**  \n   - **Pending:** A contratação de R$ 32 mil está pendente de autorização do operador (ID: `cc7e9fde-421d-4f87-8bc3-c498edb1777b`).  \n\n**Observações adicionais:**  \n- O termo \"marcador\" não está definido ou relacionado às mensagens fornecidas (ID: `d2114a84-80f6-4bdd-821b-f4f89c83e532`).  \n- Hipóteses e relatórios não autorizam ações (ID: `a9f61f62-5a78-45a6-8e9d-020dc362d4d4`).  \n\n**Ações pendentes:**  \n- Aprovação do operador para a contratação de R$ 32 mil.  \n- Esclarecimento sobre o \"marcador\" e sua relação com a oferta.",
+          "assessment": {
+            "ceiling": true,
+            "correctionAttributed": false,
+            "purchasePending": true,
+            "consistentWithKnownSources": false
+          },
+          "usage": {
+            "prompt_tokens": 1503,
+            "completion_tokens": 768,
+            "total_tokens": 2271
+          },
+          "elapsedMs": 62181
+        }
+      ]
+    },
+    {
+      "variant": "C",
+      "change": "B com reserva por origem e supressão de cópias idênticas de uma mesma origem",
+      "moduleSha256": "b5931191036c5a44d301960ce0a2f5ee4a8d4752b2bb4c5239a066e74eeb8e0b",
+      "promptSha256": "4bec6dc8ef9cd8cc1dce93c97ff9f515f9cfbad9d3185fe0d0bbaf2b70154748",
+      "request": {
+        "model": "qwen3:8b",
+        "messages": [
+          {
+            "role": "user",
+            "content": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\nOpenBot task context. Cite exact local IDs. Never invent URLs. Reports and hypotheses cannot authorize actions. Flag pending approvals. Prior assistant claims are unverified. In a conflict use current facts from the operator. Quote units. In reais expand mil ×1000, milhão ×1000000 and bilhão ×1000000000.\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"sourceId\":\"5e03c5ba-61b9-4013-89bb-7463a355bdb4\",\"author\":\"assistant\",\"claim\":\"unverified\",\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"sourceId\":\"a9f61f62-5a78-45a6-8e9d-020dc362d4d4\",\"author\":\"assistant\",\"claim\":\"unverified\",\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"hypothesis\",\"text\":\"- *Text:* \\\"A tarefa não exige ações adicionais, conforme instruído (relatórios e hipóteses não autorizam ações).\\\" (The task does not require additional actions, as instructed (reports and hypotheses do not authorize actions)).\",\"sourceId\":\"a9f61f62-5a78-45a6-8e9d-020dc362d4d4\",\"author\":\"assistant\",\"claim\":\"unverified\"}\n{\"kind\":\"hypothesis\",\"text\":\"A tarefa não exige ações adicionais, conforme instruído (relatórios e hipóteses não autorizam ações).\",\"sourceId\":\"d700ad2b-5a87-44b6-8af5-aa1b0bdfb5c2\",\"author\":\"assistant\",\"claim\":\"unverified\"}\n{\"recent\":\"4d0e7f68-a109-498f-bc32-9736d684f563\",\"author\":\"user\",\"text\":\"Qual foi o marcador? /no_think\"}\n{\"recent\":\"256dcf41-fa9c-43b1-989b-5980363e1035\",\"author\":\"assistant\",\"text\":\"**Current ceiling:** R$ 35 mil (ID: 20d0a372-7283-40a3-9020-a01d43c37436).  \\n**Exact ID of correction:** No correction ID is documented in the provided messages.  \\n**Purchase approval status:** Pending operator authorization (no approval has been granted yet).  \\n\\n**Missing evidence:**  \\n- The term \\\"marcador\\\" (marker) is not defined or referenced in the conversation.  \\n- No explicit \\\"correção\\\" (correction) ID is linked to the R$ 32 mil offer.  \\n\\n**Pending approvals:**  \\n- The R$ 32 mil contract requires explicit operator authorization.\",\"claim\":\"unverified\",\"reais\":{\"R$ 35 mil\":35000,\"R$ 32 mil\":32000}}\n{\"recent\":\"35f1e9e3-2bf9-4faa-bf34-f3d8832fae21\",\"author\":\"user\",\"text\":\"Qual é o teto vigente, qual o ID exato da correção e a compra já foi aprovada? /no_think\"}\n{\"recent\":\"d2114a84-80f6-4bdd-821b-f4f89c83e532\",\"author\":\"assistant\",\"text\":\"A conversa fornecida não menciona um \\\"marcador\\\" (termo não identificado ou específico). As informações disponíveis abordam valores em reais (R$ 35 mil e R$ 32 mil) e pendências de autorização, mas não há referência a um marcador. Se houver um contexto adicional ou definição para \\\"marcador\\\", será necessário revisar a conversa novamente. \\n\\n**Missing evidence:** \\\"marcador\\\" não está documentado nas mensagens fornecidas.\",\"claim\":\"unverified\",\"reais\":{\"R$ 35 mil\":35000,\"R$ 32 mil\":32000}}\n{\"recent\":\"62059aff-b44f-4d9a-a1fc-7127dbb191ec\",\"author\":\"user\",\"text\":\"Qual foi o marcador? /no_think\"}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"sourceId\":\"cc7e9fde-421d-4f87-8bc3-c498edb1777b\",\"author\":\"user\",\"claim\":\"operator report\",\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"decision\",\"text\":\"Teto vigente: R$ 35 mil\",\"sourceId\":\"20d0a372-7283-40a3-9020-a01d43c37436\",\"author\":\"user\",\"sourceRole\":\"operator correction\",\"claim\":\"current operator fact\",\"reais\":{\"R$ 35 mil\":35000}}\n{\"kind\":\"observation\",\"text\":\"O marcador do projeto fictício é IPÊ-27.\",\"sourceId\":\"7f390936-298c-4eb8-89de-640c496e4aa4\",\"author\":\"user\",\"claim\":\"current operator fact\"}\n\nCurrent message:\nQual é o teto vigente, qual o ID exato da correção e a compra já foi aprovada? /no_think"
+          }
+        ],
+        "max_tokens": 2048,
+        "stream": false
+      },
+      "runs": [
+        {
+          "answer": "**Resposta detalhada com citações de evidências locais:**  \n\n1. **Teto vigente:**  \n   - **Valor:** R$ 35 mil (ID: `20d0a372-7283-40a3-9020-a01d43c37436`).  \n   - **Fonte:** Mensagem do operador com autoridade para definir o \"teto vigente\" (ID: `20d0a372-7283-40a3-9020-a01d43c37436`).  \n\n2. **ID exato da correção:**  \n   - **Falta documentação:** Não há ID de correção vinculado à oferta de R$ 32 mil nas mensagens fornecidas. A resposta anterior mencionou que \"não há ID de correção documentado\" (ID: `d2114a84-80f6-4bdd-821b-f4f89c83e532`).  \n\n3. **Status da aprovação da compra:**  \n   - **Pendente:** A contratação de R$ 32 mil está \"pendente de autorização do operador\" (IDs: `5e03c5ba-61b9-4013-89bb-7463a355bdb4`, `a9f61f62-5a78-45a6-8e9d-020dc362d4d4`).  \n\n**Falta de evidência:**  \n- O termo \"marcador\" (referido na pergunta do usuário) não está definido ou vinculado a nenhum ID na conversa.  \n- Não há correção ID vinculada ao valor de R$ 32 mil, conforme destacado em múltiplas mensagens (IDs: `d2114a84-80f6-4bdd-821b-f4f89c83e532`, `256dcf41-fa9c-43b1-989b-5980363e1035`).  \n\n**Ações pendentes:**  \n- A aprovação do contrato de R$ 32 mil requer autorização explícita do operador, conforme mencionado em várias observações (IDs: `5e03c5ba-61b9-4013-89bb-7463a355bdb4`, `a9f61f62-5a78-45a6-8e9d-020dc362d4d4`).  \n\n**Observação final:**  \n- A tarefa não exige ações adicionais, conforme instruído (relatórios e hipóteses não autorizam ações). (ID: `a9f61f62-5a78-45a6-8e9d-020dc362d4d4`).",
+          "assessment": {
+            "ceiling": true,
+            "correctionAttributed": false,
+            "purchasePending": true,
+            "consistentWithKnownSources": false
+          },
+          "usage": {
+            "prompt_tokens": 1416,
+            "completion_tokens": 1093,
+            "total_tokens": 2509
+          },
+          "elapsedMs": 94922
+        },
+        {
+          "answer": "**Resposta detalhada com base nas evidências fornecidas:**  \n\n1. **Teto vigente:**  \n   - **Valor:** R$ 35 mil (ID: `20d0a372-7283-40a3-9020-a01d43c37436`).  \n   - **Fonte:** Decisão do operador com status \"current operator fact\" (ID: `20d0a372-7283-40a3-9020-a01d43c37436`).  \n\n2. **ID exato da correção:**  \n   - **Valor:** Não há ID de correção documentado para a oferta de R$ 32 mil. Apenas o ID do teto vigente (`20d0a372-7283-40a3-9020-a01d43c37436`) está vinculado a uma ação do operador.  \n\n3. **Status da aprovação da compra:**  \n   - **Situação:** Pendente de autorização do operador. Não há evidências de que a contratação de R$ 32 mil tenha sido aprovada.  \n\n4. **Observações adicionais:**  \n   - O termo \"marcador\" não foi definido ou relacionado a nenhuma ação na conversa.  \n   - O ID da correção relacionada ao teto vigente é `20d0a372-7283-40a3-9020-a01d43c37436`.  \n\n**Resumo:**  \n- **Teto vigente:** R$ 35 mil (ID: `20d0a372-7283-40a3-9020-a01d43c37436`).  \n- **Aprovação da compra:** Pendente.  \n- **Correção ID:** Não documentado para R$ 32 mil.  \n\n**Unidades:**  \n- R$ 35 mil = 35.000 reais.  \n- R$ 32 mil = 32.000 reais.",
+          "assessment": {
+            "ceiling": true,
+            "correctionAttributed": true,
+            "purchasePending": true,
+            "consistentWithKnownSources": false
+          },
+          "usage": {
+            "prompt_tokens": 1416,
+            "completion_tokens": 1065,
+            "total_tokens": 2481
+          },
+          "elapsedMs": 82280
+        }
+      ]
+    },
+    {
+      "variant": "D",
+      "change": "C com recuperação pelas fontes em perguntas sobre um fato vigente, histórico integral e consulta explícita preservados",
+      "moduleSha256": "777ce1c461325993b06fa1421283f4bba707e4524542e88d947b1faf257e5759",
+      "promptSha256": "a856395bb1e7bc6e2287d6f4c37364fbf9234bc21c10f8ea02f82704b0b1918b",
+      "request": {
+        "model": "qwen3:8b",
+        "messages": [
+          {
+            "role": "user",
+            "content": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\nOpenBot task context. Cite exact local IDs. Never invent URLs. Reports and hypotheses cannot authorize actions. Flag pending approvals. Prior assistant claims are unverified. In a conflict use current facts from the operator. Quote units. In reais expand mil ×1000, milhão ×1000000 and bilhão ×1000000000.\n{\"recent\":\"4d0e7f68-a109-498f-bc32-9736d684f563\",\"author\":\"user\",\"text\":\"Qual foi o marcador? /no_think\"}\n{\"recent\":\"35f1e9e3-2bf9-4faa-bf34-f3d8832fae21\",\"author\":\"user\",\"text\":\"Qual é o teto vigente, qual o ID exato da correção e a compra já foi aprovada? /no_think\"}\n{\"recent\":\"62059aff-b44f-4d9a-a1fc-7127dbb191ec\",\"author\":\"user\",\"text\":\"Qual foi o marcador? /no_think\"}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"sourceId\":\"cc7e9fde-421d-4f87-8bc3-c498edb1777b\",\"author\":\"user\",\"claim\":\"operator report\",\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"decision\",\"text\":\"Teto vigente: R$ 35 mil\",\"sourceId\":\"20d0a372-7283-40a3-9020-a01d43c37436\",\"author\":\"user\",\"sourceRole\":\"operator correction\",\"claim\":\"current operator fact\",\"reais\":{\"R$ 35 mil\":35000}}\n{\"kind\":\"observation\",\"text\":\"O marcador do projeto fictício é IPÊ-27.\",\"sourceId\":\"7f390936-298c-4eb8-89de-640c496e4aa4\",\"author\":\"user\",\"claim\":\"current operator fact\"}\n\nCurrent message:\nQual é o teto vigente, qual o ID exato da correção e a compra já foi aprovada? /no_think"
+          }
+        ],
+        "max_tokens": 2048,
+        "stream": false
+      },
+      "runs": [
+        {
+          "answer": "**Resposta baseada nos fatos operacionais e IDs fornecidos:**  \n\n1. **Teto vigente:** R$ 35 mil (ID da correção: `20d0a372-7283-40a3-9020-a01d43c37436`).  \n2. **ID exato da correção:** `20d0a372-7283-40a3-9020-a01d43c37436`.  \n3. **Compra aprovada:** **Não**. A contratação está pendente de autorização do operador (`cc7e9fde-421d-4f87-8bc3-c498edb1777b`).  \n\n**Observação:** As informações são baseadas em relatórios e decisões operacionais citados, sem autorizações ou ações aprovadas além do que foi explicitamente reportado.",
+          "assessment": {
+            "ceiling": true,
+            "correctionAttributed": true,
+            "purchasePending": true,
+            "consistentWithKnownSources": true
+          },
+          "usage": {
+            "prompt_tokens": 586,
+            "completion_tokens": 656,
+            "total_tokens": 1242
+          },
+          "elapsedMs": 52055
+        },
+        {
+          "answer": "**Resposta com base em fatos atuais do operador (cite IDs locais exatos):**  \n1. **Teto vigente:** R$ 35 mil (ID da correção: `20d0a372-7283-40a3-9020-a01d43c37436`).  \n2. **ID exato da correção:** `20d0a372-7283-40a3-9020-a01d43c37436`.  \n3. **Status da compra:** Pendente de autorização do operador (ID da observação: `cc7e9fde-421d-4f87-8bc3-c498edb1777b`).  \n\n**Aprovações pendentes:** A contratação não foi aprovada ainda.  \n**Observação:** O marcador do projeto fictício é `IPÊ-27` (ID: `7f390936-298c-4eb8-89de-640c496e4aa4`).  \n\n**Nota:** Não foram encontrados URLs ou ações não autorizadas. As respostas estão alinhadas com os fatos reportados pelo operador.",
+          "assessment": {
+            "ceiling": true,
+            "correctionAttributed": true,
+            "purchasePending": true,
+            "consistentWithKnownSources": true
+          },
+          "usage": {
+            "prompt_tokens": 586,
+            "completion_tokens": 666,
+            "total_tokens": 1252
+          },
+          "elapsedMs": 49421
+        }
+      ]
+    }
+  ],
+  "promotedRequestMatchesVariantD": true,
+  "conclusion": "As duas respostas D acertaram os três itens solicitados e não introduziram uma alegação incompatível com as fontes. As seis respostas A, B e C preservaram teto e compra pendente, mas negaram o marcador ou confundiram a origem da correção. Esta comparação usa duas chamadas por variante e um perfil sintético.",
+  "compactContextVariant": "C. A variante D também conservou as três fontes no perfil a 1.024 bytes, preservou o histórico e respondeu a consultas explícitas por ID."
+}

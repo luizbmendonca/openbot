@@ -3,8 +3,12 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 // The packaged app creates these files inside the requested profile before loading its UI.
-export async function waitForPackageProfile(profile: string, signal: AbortSignal) {
-  const deadline = Date.now() + 45000;
+export async function waitForPackageProfile(
+  profile: string,
+  signal: AbortSignal,
+  timeoutMs = 45_000,
+) {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     signal.throwIfAborted();
     try {

@@ -11,6 +11,7 @@ const FUSE_ENABLED = 49;
 
 const appPath = resolve(process.argv[2] ?? "dist/mac-arm64/OpenBot Operador.app");
 const expectedArch = process.argv.includes("--x64") ? "x86_64" : "arm64";
+const translatedLaunch = expectedArch === "x86_64" && process.arch === "arm64";
 const contentsPath = resolve(appPath, "Contents");
 const executablePath = resolve(contentsPath, "MacOS/OpenBot Operador");
 const resourcesPath = resolve(contentsPath, "Resources");
@@ -112,7 +113,7 @@ async function verifyLaunch(executable: string): Promise<void> {
           );
         });
       }),
-      waitForPackageProfile(userDataPath, ready.signal),
+      waitForPackageProfile(userDataPath, ready.signal, translatedLaunch ? 120_000 : 45_000),
     ]);
     await verifySecondInstanceExits(executable, userDataPath);
     if (child.exitCode !== null || child.signalCode)
@@ -146,7 +147,9 @@ async function verifySecondInstanceExits(executable: string, userDataPath: strin
     new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolveExit) => {
       second.once("exit", (code, signal) => resolveExit({ code, signal }));
     }),
-    new Promise<null>((resolveDelay) => setTimeout(() => resolveDelay(null), 20_000).unref()),
+    new Promise<null>((resolveDelay) =>
+      setTimeout(() => resolveDelay(null), translatedLaunch ? 60_000 : 20_000).unref(),
+    ),
   ]);
   if (!result) {
     second.kill("SIGKILL");

@@ -39,10 +39,7 @@
       "revision": "c72ad63a797e453401cb64557da8f56afed8ba3a",
       "installer": "OpenBot-Operador-0.2.2-x86_64.AppImage",
       "sha256": "b3d24479f981adc1dd7845933c8dfb32cc9fac663c1adabd43402eced47a5491",
-      "nativeCopilot": [
-        "ELF 64-bit LSB pie executable",
-        "ELF 64-bit LSB shared object"
-      ],
+      "nativeCopilot": ["ELF 64-bit LSB pie executable", "ELF 64-bit LSB shared object"],
       "updateManifest": "operador-linux.yml",
       "artifacts": {
         "OpenBot-Operador-0.2.2-x86_64.AppImage": "b3d24479f981adc1dd7845933c8dfb32cc9fac663c1adabd43402eced47a5491"
@@ -54,10 +51,7 @@
       "revision": "c72ad63a797e453401cb64557da8f56afed8ba3a",
       "installer": "OpenBot-Operador-0.2.2-x64.exe",
       "sha256": "23bf89f71296a4a09fe615375c9a17b5d5f6a76b5602de94bccc0f3280d23993",
-      "nativeCopilot": [
-        "PE32+ executable (console) x86-64",
-        "PE32+ executable (DLL) (GUI) x86-64"
-      ],
+      "nativeCopilot": ["PE32+ executable (console) x86-64", "PE32+ executable (DLL) (GUI) x86-64"],
       "updateManifest": "operador.yml",
       "artifacts": {
         "OpenBot-Operador-0.2.2-x64.exe": "23bf89f71296a4a09fe615375c9a17b5d5f6a76b5602de94bccc0f3280d23993"

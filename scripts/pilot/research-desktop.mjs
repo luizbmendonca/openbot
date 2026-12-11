@@ -12,6 +12,71 @@ const question =
 const deadlines = ["Prazo oficial: 12 de abril.", "Prazo oficial: 19 de abril."];
 const marker = "IPE_PRIVATE_PAGE_LOG";
 const model = process.env.OPENBOT_PILOT_MODEL ?? "qwen3:8b";
+function verifySources(result, origin) {
+  const urls = deadlines.map((_, i) => `${origin}/supplier/${i + 1}`);
+  for (const [i, deadline] of deadlines.entries()) {
+    const quoted = result.quotes.filter((finding) => finding.quote.includes(deadline));
+    assert.ok(
+      quoted.length && quoted.every((finding) => finding.url === urls[i]),
+      `Wrong or missing source for "${deadline}"`,
+    );
+  }
+
+  // Numbers inside a URL are never dates. Each mention identifies a fixture page or an April deadline.
+  const answer = (result.answer ?? "").replace(
+    /\b(12|19)(\s+e\s+)(12|19) de abril\b/giu,
+    "$1 de abril$2$3 de abril",
+  );
+  const mentions =
+    answer.match(
+      /https?:\/\/[^\s<>()[\]{}"'`,;“”‘’—–]+|\b(?:12|19)(?:\s+(?:de\s+)?abril\b|\/0?4\b)|\b(?:abril|April)\s+(?:12|19)(?:th)?\b/giu,
+    ) ?? [];
+  const tokens = [];
+  for (const mention of mentions) {
+    const url = /^https?:/iu.test(mention);
+    const page = url
+      ? urls.indexOf(mention.replace(/[.:!]+$/u, ""))
+      : mention.includes("12")
+        ? 0
+        : 1;
+    assert.ok(page !== -1, `Unexpected source in answer: ${mention}`);
+    const previous = tokens.at(-1);
+    if (previous?.url !== url || previous.page !== page) tokens.push({ url, page });
+  }
+  // Dates and URLs grouped separately need an explicit positional association.
+  if (
+    /\b(?:respectivamente|respectively)\b/iu.test(answer) &&
+    tokens.length === 4 &&
+    tokens[0].url === tokens[1].url &&
+    tokens[2].url === tokens[3].url &&
+    tokens[0].url !== tokens[2].url
+  ) {
+    assert.ok(
+      tokens[0].page !== tokens[1].page &&
+        tokens[0].page === tokens[2].page &&
+        tokens[1].page === tokens[3].page,
+      `Incorrect ordered associations: ${result.answer}`,
+    );
+    return;
+  }
+  const pairs = new Set();
+  let pending;
+  for (const token of tokens) {
+    if (!pending || pending.url === token.url) {
+      pending = token;
+      continue;
+    }
+    assert.equal(
+      token.page,
+      pending.page,
+      `Deadline attributed to the wrong page: ${result.answer}`,
+    );
+    pairs.add(token.page);
+    pending = undefined;
+  }
+  assert.equal(pairs.size, deadlines.length, `Missing date/source pair: ${result.answer}`);
+}
+
 async function rendererStep(phase, origin, model, ids, question) {
   const api = window.openbot;
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -77,7 +142,23 @@ async function rendererStep(phase, origin, model, ids, question) {
   }
   return output;
 }
-if (process.versions.electron) {
+if (process.argv[2] === "--check-recorded") {
+  assert.ok(
+    process.argv.length > 3,
+    "Provide recorded G05 JSON or a log containing its JSON result.",
+  );
+  for (const file of process.argv.slice(3)) {
+    const saved = JSON.parse(await readFile(file, "utf8"));
+    const results = saved.results ?? saved.tentativas.flatMap((attempt) => attempt.results ?? []);
+    assert.ok(results.length, `No G05 results in ${file}`);
+    for (const result of results) {
+      const source = new URL(result.quotes[0].url);
+      assert.equal(source.hostname, "127.0.0.1", "The G05 fixture uses a loopback server");
+      verifySources(result, source.origin);
+    }
+    console.log(`${results.length} G05 responses verified in ${file}`);
+  }
+} else if (process.versions.electron) {
   const { app } = await import("electron");
   const [phase, root, origin] = process.argv.slice(2, 5);
   process.env.OPENBOT_CODEX_PATH = join(root, "no-codex");
@@ -178,16 +259,7 @@ if (process.versions.electron) {
       assert.equal(code, 0, "Desktop phase " + phase);
     }
     const results = JSON.parse(await readFile(join(root, "read.json"), "utf8"));
-    for (const r of results) {
-      assert.ok(
-        deadlines.every((d) => r.quotes.some((f) => f.quote.includes(d))),
-        "quoted deadlines",
-      );
-      assert.ok(
-        ["12", "19", "/supplier/1", "/supplier/2"].every((s) => r.answer?.includes(s)),
-        "follow-up deadlines and references: " + r.answer,
-      );
-    }
+    for (const result of results) verifySources(result, origin);
     const next = calls.filter((c) => c.followup);
     assert.equal(next.length, 2);
     assert.ok(next[0].marker && !next[1].marker, "child-only page text");
