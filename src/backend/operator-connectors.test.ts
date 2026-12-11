@@ -94,35 +94,116 @@ it.each(cases)(
     }
   },
 );
-it("I02/R03 lost Gmail reply reconciles one send by RFC Message-ID after restart", async () => {
-  let sent = 0;
-  const transport = vi.fn(async (url: URL) => {
+const gmailTarget = "target@example.test";
+const gmailContent = "Plano aprovado.\nPrazo de amanhã.";
+const publicationId = "event-A";
+const publicationDigest = createHash("sha256").update(publicationId).digest("hex");
+const gmailRfcId = `<${publicationDigest}@openbot.invalid>`;
+const gmailSubject = `OpenBot delivery ${publicationDigest.slice(0, 24)}`;
+
+function gmailMessage() {
+  return {
+    id: "accept-once",
+    labelIds: ["SENT"],
+    payload: {
+      mimeType: "text/plain",
+      headers: [
+        { name: "To", value: gmailTarget },
+        { name: "Subject", value: gmailSubject },
+        { name: "Message-ID", value: gmailRfcId },
+      ],
+      body: { data: Buffer.from(gmailContent).toString("base64url") },
+    },
+  };
+}
+
+it.each([
+  "original",
+  "provider-assigned Message-ID",
+  "legacy subject",
+  "conflicting OpenBot ID",
+  "empty RFC ID",
+  "malformed RFC ID",
+  "disconnect after search",
+  "wrong target",
+  "additional recipient",
+  "different content",
+  "wrong publication",
+  "duplicate candidates",
+  "incomplete result set",
+  "not sent",
+])("I04/R03 checks the exact Gmail publication after a lost reply · %s", async (variant) => {
+  const mail = gmailMessage();
+  const rewritten = variant === "provider-assigned Message-ID" || variant === "wrong publication";
+  if (rewritten) mail.payload.headers[2].value = "<assigned@example.test>";
+  if (variant === "legacy subject" || variant === "wrong publication")
+    mail.payload.headers[1].value = "OpenBot delivery";
+  if (variant === "conflicting OpenBot ID")
+    mail.payload.headers[2].value = "<other@openbot.invalid>";
+  if (variant === "empty RFC ID") mail.payload.headers[2].value = "";
+  if (variant === "malformed RFC ID") mail.payload.headers[2].value = "invalid";
+  if (variant === "wrong target") mail.payload.headers[0].value = "different@example.test";
+  if (variant === "additional recipient")
+    mail.payload.headers.push({ name: "Cc", value: "extra@example.test" });
+  if (variant === "different content")
+    mail.payload.body.data = Buffer.from(gmailContent + "!").toString("base64url");
+  if (variant === "not sent") mail.labelIds = ["INBOX"];
+  const candidates = [{ id: mail.id }];
+  if (variant === "duplicate candidates") candidates.push({ id: "another" });
+  let posts = 0;
+  let reads = 0;
+  const transport = vi.fn(async (url: URL, opts: RequestInit) => {
     if (url.pathname.endsWith("/profile"))
       return Response.json({ emailAddress: "pilot@example.test" });
     if (url.pathname.endsWith("/send")) {
-      sent++;
+      posts++;
+      const mime = Buffer.from(JSON.parse(String(opts.body)).raw, "base64url").toString();
+      expect(mime).toContain(`Message-ID: ${gmailRfcId}\r\n`);
+      expect(mime).toContain(`Subject: ${gmailSubject}\r\n`);
       throw Error("lost response");
     }
-    expect(url.searchParams.get("q")).toContain("in:sent rfc822msgid:");
-    return Response.json({ messages: [{ id: "accept-once" }] });
+    if (url.pathname.endsWith("/messages")) {
+      if (variant === "disconnect after search") store.disconnect(store.list()[0].id);
+      expect(url.searchParams.get("q")).toContain(`rfc822msgid:${gmailRfcId.slice(1, -1)}`);
+      expect(url.searchParams.get("q")).toContain(`subject:"${gmailSubject}"`);
+      return Response.json({
+        messages: candidates,
+        nextPageToken: variant === "incomplete result set" ? "another-page" : undefined,
+      });
+    }
+    expect(url.pathname.endsWith("/messages/" + mail.id)).toBe(true);
+    expect(url.searchParams.get("format")).toBe("full");
+    reads++;
+    return Response.json(mail);
   });
   let store = new ConnectorStore(root, transport);
   try {
-    const config = { service: "gmail", target: "target@example.test", token: "synthetic" };
-    const c = await store.connect(config);
-    const p = {
-      id: "event-A",
-      destination: c.id,
-      content: "paper",
-      sha256: createHash("sha256").update("paper").digest("hex"),
+    const config = { service: "gmail", target: gmailTarget, token: "synthetic" };
+    const connection = await store.connect(config);
+    const publication = {
+      id: publicationId,
+      destination: connection.id,
+      content: gmailContent,
+      sha256: createHash("sha256").update(gmailContent).digest("hex"),
     };
-    await expect(store.publish(p)).rejects.toThrow("interrupted");
+    await expect(store.publish(publication)).rejects.toThrow("interrupted");
     store.close();
     store = new ConnectorStore(root, transport);
     expect(store.list()[0].connected).toBe(false);
-    expect((await store.connect(config)).id).toBe(c.id);
-    expect(await store.publish(p)).toEqual({ receipt: "accept-once" });
-    expect(sent).toBe(1);
+    expect((await store.connect(config)).id).toBe(connection.id);
+    await expect(store.reconcile({ ...publication, content: "other bytes" })).rejects.toThrow(
+      "Approved content changed",
+    );
+    const found = ["original", "provider-assigned Message-ID", "legacy subject"].includes(variant);
+    const expected = found ? { receipt: mail.id } : null;
+    expect(await store.reconcile(publication)).toEqual(expected);
+    if (found) expect(await store.publish(publication)).toEqual(expected);
+    expect(posts).toBe(1);
+    expect(reads).toBe(
+      ["incomplete result set", "duplicate candidates", "disconnect after search"].includes(variant)
+        ? 0
+        : 1,
+    );
   } finally {
     store.close();
   }

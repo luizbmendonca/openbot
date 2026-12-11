@@ -95,8 +95,51 @@ async function accountFor(c: Config, fetcher: Transport): Promise<string> {
     throw new Error("Connector did not identify the account.");
   return String(id);
 }
-function mailId(id: string) {
-  return createHash("sha256").update(id).digest("hex") + "@openbot.invalid";
+function mailIdentity(id: string) {
+  const digest = createHash("sha256").update(id).digest("hex");
+  return {
+    messageId: digest + "@openbot.invalid",
+    subject: "OpenBot delivery " + digest.slice(0, 24),
+  };
+}
+const gmailSentMessage = z.object({
+  id: z.string().min(1),
+  labelIds: z.array(z.string()),
+  payload: z.object({
+    mimeType: z.literal("text/plain"),
+    parts: z.array(z.unknown()).max(0).optional(),
+    headers: z.array(z.object({ name: z.string(), value: z.string() })),
+    body: z.object({ data: z.string().regex(/^[A-Za-z0-9_-]*={0,2}$/) }),
+  }),
+});
+function matchesSentMail(
+  result: Record<string, unknown>,
+  candidateId: string,
+  target: string,
+  identity: ReturnType<typeof mailIdentity>,
+  hash: string,
+) {
+  const parsed = gmailSentMessage.safeParse(result);
+  if (!parsed.success) return false;
+  const { id, labelIds, payload } = parsed.data;
+  if (id !== candidateId || !labelIds.includes("SENT")) return false;
+  const headers = (name: string) =>
+    payload.headers.filter((h) => h.name.toLowerCase() === name).map((h) => h.value.trim());
+  const to = headers("to");
+  if (to.length !== 1 || to[0] !== target || headers("cc").length || headers("bcc").length)
+    return false;
+  const subject = headers("subject");
+  const rfcId = headers("message-id");
+  if (subject.length !== 1 || rfcId.length !== 1) return false;
+  if (!/^<[^<>@\s]+@[^<>@\s]+>$/.test(rfcId[0])) return false;
+  const exactId = rfcId[0] === `<${identity.messageId}>`;
+  if (!exactId && /@openbot\.invalid>$/i.test(rfcId[0])) return false;
+  const expectedSubject = subject[0] === identity.subject;
+  const legacyMail = subject[0] === "OpenBot delivery" && exactId;
+  return (
+    (expectedSubject || legacyMail) &&
+    createHash("sha256").update(Buffer.from(payload.body.data, "base64url")).digest("hex") === hash
+  );
 }
 async function send(fetcher: Transport, c: Config, p: Publication): Promise<string> {
   let receipt: unknown;
@@ -140,10 +183,11 @@ async function send(fetcher: Transport, c: Config, p: Publication): Promise<stri
       break;
     }
     case "gmail": {
+      const identity = mailIdentity(p.id);
       const mime = [
         "To: " + c.target,
-        "Subject: OpenBot delivery",
-        "Message-ID: <" + mailId(p.id) + ">",
+        `Subject: ${identity.subject}`,
+        `Message-ID: <${identity.messageId}>`,
         "MIME-Version: 1.0",
         "Content-Type: text/plain; charset=UTF-8",
         "Content-Transfer-Encoding: base64",
@@ -227,6 +271,8 @@ export class ConnectorStore {
     return { receipt };
   }
   async reconcile(input: Publication) {
+    if (createHash("sha256").update(input.content).digest("hex") !== input.sha256)
+      throw new Error("Approved content changed.");
     const row = this.#db
       .prepare("SELECT receipt FROM sends WHERE id=? AND dest=? AND hash=?")
       .get(input.id, input.destination, input.sha256);
@@ -234,15 +280,22 @@ export class ConnectorStore {
     if (typeof row.receipt === "string") return { receipt: row.receipt };
     const c = this.#sessions.get(input.destination);
     if (c?.service !== "gmail") return null;
-    const res = await call(
-      this.transport,
-      c,
-      "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=" +
-        encodeURIComponent(`in:sent rfc822msgid:${mailId(input.id)}`),
+    const identity = mailIdentity(input.id);
+    const url = new URL("https://gmail.googleapis.com/gmail/v1/users/me/messages");
+    url.searchParams.set(
+      "q",
+      `in:sent {rfc822msgid:${identity.messageId} subject:"${identity.subject}"}`,
     );
-    const message =
-      Array.isArray(res.messages) && res.messages.length === 1 ? res.messages[0] : null;
-    if (!isRecord(message) || typeof message.id !== "string") return null;
+    url.searchParams.set("maxResults", "2");
+    const res = await call(this.transport, c, url.toString());
+    if (res.nextPageToken || !Array.isArray(res.messages) || res.messages.length !== 1) return null;
+    if (this.#sessions.get(input.destination) !== c) return null;
+    const message = res.messages[0];
+    if (!isRecord(message) || typeof message.id !== "string" || !message.id) return null;
+    url.search = "?format=full";
+    url.pathname += "/" + encodeURIComponent(message.id);
+    const full = await call(this.transport, c, url.toString());
+    if (!matchesSentMail(full, message.id, c.target, identity, input.sha256)) return null;
     this.#db.prepare("UPDATE sends SET receipt=? WHERE id=?").run(message.id, input.id);
     return { receipt: message.id };
   }
