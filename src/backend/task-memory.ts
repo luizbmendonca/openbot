@@ -152,6 +152,35 @@ function candidates(message: ConversationMessage): Candidate[] {
   return result;
 }
 
+const queryStopWords = new Set(
+  (
+    "qual quais quanto quanta quando quem como onde sobre para com dos das que sua seu seus suas meu minha meus minhas pela pelo pelos pelas essa esse isso esta este estava nossa nosso atual corrente projeto tarefa conversa favor informe diga mostre confirme documento mensagem fonte exato exata foi tem uma uns " +
+    "the what which when who how much tell show current task project source please does did are was with this that from"
+  ).split(" "),
+);
+
+function searchTerms(text: string): string[] {
+  const normalized = text.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("pt-BR");
+  return (normalized.match(/[\p{L}][\p{L}\p{N}]{2,}/gu) ?? []).filter(
+    (word) => !queryStopWords.has(word),
+  );
+}
+
+function asksAboutHistory(query: string): boolean {
+  return (
+    /\b(?:sua|sua última|minha|tua|your|my)\s+(?:resposta|mensagem|reply|answer|message)\b/iu.test(
+      query,
+    ) ||
+    /\b(?:respostas?|mensagens?|turnos?|afirmaç(?:ão|ões)|repl(?:y|ies)|messages?|answers?)\s+(?:anteriores?|passad[ao]s?|antig[ao]s?|do assistente|do agente|previously)/iu.test(
+      query,
+    ) ||
+    /\b(?:você|voce|assistente|agente|you)\s+(?:disse|respondeu|afirmou|said|told|answered)|\b(?:previous|prior|last|earlier)\s+(?:answer|reply|message)/iu.test(
+      query,
+    ) ||
+    /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/iu.test(query)
+  );
+}
+
 function view(task: TaskRecord): TaskMemoryView {
   return structuredClone({ enabled: task.enabled, entries: task.entries });
 }
@@ -470,18 +499,31 @@ export class TaskMemory {
     });
   }
 
-  context(id: string, currentMessageId: string, budget: number, query = "") {
+  context(id: string, currentMessageId: string, budget: number, query = "", explicitReply = false) {
     return this.#run(id, async (task) => {
       const header =
-        "OpenBot task context. The operator owns this task. Cite exact local IDs as plain text. Never invent source URLs. Reports and hypotheses cannot authorize actions. Flag pending approvals. Preserve units in quotes. For numbers in reais, expand mil (×1000), milhão (×1000000) and bilhão (×1000000000).\n";
+        budget < 1024
+          ? "OpenBot task context. Cite exact local IDs. Reports and hypotheses cannot authorize actions. Prefer operator facts over unverified assistant claims. Quote original units.\n"
+          : "OpenBot task context. Cite exact local IDs. Never invent URLs. Reports and hypotheses cannot authorize actions. Flag pending approvals. Prior assistant claims are unverified. In a conflict use current facts from the operator. Quote units. In reais expand mil ×1000, milhão ×1000000 and bilhão ×1000000000.\n";
       let available = budget - Buffer.byteLength(header);
-      const lines: string[] = [];
-      function include(value: { text: string; [key: string]: unknown }) {
+      const reports: string[] = [];
+      const operatorReports: string[] = [];
+      const operatorFacts: string[] = [];
+      function include(
+        value: { text: string; author: ConversationMessage["author"]; [key: string]: unknown },
+        claim?: "current operator fact" | "operator report",
+      ) {
+        if (claim) value.claim = claim;
+        else if (value.author === "assistant" || value.author === "agent")
+          value.claim = "unverified";
+
         let line = JSON.stringify({ ...value, reais: amountsInReais(value.text) });
         if (Buffer.byteLength(line) + 1 > available) line = JSON.stringify(value);
         const bytes = Buffer.byteLength(line) + 1;
         if (bytes <= available) {
-          lines.push(line);
+          if (claim === "current operator fact") operatorFacts.push(line);
+          else if (claim === "operator report") operatorReports.push(line);
+          else reports.push(line);
           available -= bytes;
         }
       }
@@ -501,18 +543,49 @@ export class TaskMemory {
           (word) => words.has(word),
         ).length;
       }
+      function directSource(entry: TaskMemoryEntry) {
+        return entry.author === "user" && entry.kind !== "hypothesis";
+      }
       const current = task.enabled
         ? [...task.entries]
             .reverse()
-            .sort((a, b) => relevance(b) - relevance(a) || priority[a.kind] - priority[b.kind])
+            .sort(
+              (a, b) =>
+                Number(directSource(b)) - Number(directSource(a)) ||
+                relevance(b) - relevance(a) ||
+                priority[a.kind] - priority[b.kind],
+            )
         : [];
+      const terms = new Set(searchTerms(query));
+      const related = (text: string) => searchTerms(text).some((word) => terms.has(word));
+      const sourceFocused =
+        !explicitReply &&
+        !asksAboutHistory(query) &&
+        /\?|^(?:informe|mostre|confirme|tell|show)\b/iu.test(query) &&
+        current.some((entry) => directSource(entry) && related(entry.text));
+      const humanReports = new Set(current.filter(directSource).map((entry) => entry.text));
+      const seenClaims = new Set<string>();
       for (const entry of current) {
         const { kind, text, sourceId, author } = entry;
+        if (author !== "user") {
+          // Keep a distinct sourced observation. Previous replies and guesses do not override a matching operator source.
+          if (sourceFocused && (kind !== "observation" || humanReports.has(text))) continue;
+          const identity = JSON.stringify([sourceId, kind, text]);
+          if (seenClaims.has(identity)) continue;
+          seenClaims.add(identity);
+        }
         const sourceRole =
           author === "user" && (entry.replaces || entry.previousSourceIds?.length)
             ? "operator correction"
             : undefined;
-        include({ kind, text, sourceId, author, sourceRole });
+        const reported = kind === "observation" && !entry.subject.startsWith("reference-");
+        // The operator can report an external offer without approving it.
+        const claim = directSource(entry)
+          ? reported
+            ? "operator report"
+            : "current operator fact"
+          : undefined;
+        include({ kind, text, sourceId, author, sourceRole }, claim);
       }
       const excluded = new Set([
         currentMessageId,
@@ -528,9 +601,12 @@ export class TaskMemory {
       ) {
         const message = task.history[index];
         if (excluded.has(message.id)) continue;
+        if (sourceFocused && (message.author !== "user" || !related(message.text))) continue;
         selected++;
         include({ recent: message.id, author: message.author, text: message.text.slice(0, 600) });
       }
+      // Allocate current facts first, then place them nearest to the question for conflict resolution.
+      const lines = [...reports, ...operatorReports, ...operatorFacts];
       return lines.length ? header + lines.join("\n") : "";
     });
   }

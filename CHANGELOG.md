@@ -5,6 +5,13 @@ All notable changes to OpenBot will be documented here. The project follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-11
+
+### Fixed
+
+- Ground questions about current operator facts in their authorized sources. Explicit requests for a prior answer still retrieve the relevant conversation history.
+- Reserve limited context for sourced task records before including repeated, unverified answers.
+
 ## [0.2.2] - 2026-12-11
 
 ### Fixed

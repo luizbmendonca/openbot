@@ -1340,7 +1340,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         8_192,
         Math.floor(windowSize * 0.75) - (usage?.usedTokens ?? 0) - Buffer.byteLength(text),
       );
-      const selected = await memory.context(bot.id, delivery.id, budget, delivery.text);
+      const selected = await memory.context(
+        bot.id,
+        delivery.id,
+        budget,
+        delivery.text,
+        Boolean(delivery.replyToMessageId),
+      );
       if (selected) text = `${selected}\n\nCurrent message:\n${text}`;
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {

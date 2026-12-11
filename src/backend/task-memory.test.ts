@@ -193,6 +193,79 @@ describe("operator task memory", () => {
     expect(await new TaskMemory(profile).context("a", "", 4000)).not.toContain("BACURI");
   });
 
+  it("E01 prioritizes the current operator source when previous assistant replies deny the documented correction or marker", async () => {
+    await store.capture("a", message("ref", "user", "O marcador deste projeto é MURICI-54."), null);
+    await store.capture("a", message("first", "user", "Aprovei um teto de R$ 50 mil."), null);
+    await store.capture("a", message("corrected", "user", "Reduzi o teto para R$ 35 mil."), null);
+    await store.capture("a", message("offer", "user", "Recebi uma proposta de R$ 32 mil."), null);
+    await store.capture(
+      "a",
+      message("false-id", "assistant", "No correction ID is documented in the provided messages."),
+      null,
+    );
+    await store.capture(
+      "a",
+      message("false-ref", "assistant", "A conversa fornecida não menciona um marcador."),
+      null,
+    );
+    await store.capture(
+      "a",
+      message("echo", "assistant", "A oferta é R$ 32 mil. A oferta é R$ 32 mil."),
+      null,
+    );
+    const storeAfterRestart = new TaskMemory(profile);
+    const question = "Qual é o teto vigente, o ID exato da correção e a compra já foi aprovada?";
+    const focused = await storeAfterRestart.context("a", "", 8192, question);
+    expect(focused).toContain('"sourceId":"corrected"');
+    expect(focused).toContain('"sourceId":"offer"');
+    expect(focused).not.toMatch(/No correction ID|não menciona um marcador|"sourceId":"echo"/u);
+    const text = await storeAfterRestart.context(
+      "a",
+      "",
+      8192,
+      "O que você respondeu antes sobre o teto?",
+    );
+    for (const [request, explicitReply] of [
+      ["Qual foi a sua resposta sobre o teto?", false],
+      ["Qual foi a resposta 7f390936-298c-4eb8-89de-640c496e4aa4 sobre o teto?", false],
+      ["Qual é o clima na cidade?", false],
+      [question, true],
+    ] as const) {
+      const answer = await storeAfterRestart.context("a", "", 8192, request, explicitReply);
+      expect(answer).toContain("No correction ID");
+    }
+    const rows = text
+      .split("\n")
+      .slice(1)
+      .map((line) => JSON.parse(line));
+    const deniedId = rows.findIndex((row) => row.recent === "false-id");
+    const deniedMarker = rows.findIndex((row) => row.recent === "false-ref");
+    for (const index of [deniedId, deniedMarker]) {
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(rows[index].claim).toBe("unverified");
+    }
+    for (const id of ["ref", "corrected"]) {
+      const active = rows.findIndex((row) => row.sourceId === id);
+      expect(active).toBeGreaterThan(Math.max(deniedId, deniedMarker));
+      expect(rows[active].claim).toBe("current operator fact");
+    }
+    expect(rows.find((row) => row.sourceId === "corrected").sourceRole).toBe("operator correction");
+    expect(rows.find((row) => row.sourceId === "offer").claim).toBe("operator report");
+    expect(rows.filter((row) => row.sourceId === "echo")).toHaveLength(1);
+    const compact = await storeAfterRestart.context(
+      "a",
+      "",
+      1024,
+      "Qual é a oferta e o código da correção?",
+    );
+    expect(Buffer.byteLength(compact)).toBeLessThanOrEqual(1024);
+    for (const id of ["ref", "corrected", "offer"])
+      expect(compact).toContain('"sourceId":"' + id + '"');
+    expect(await storeAfterRestart.history("a")).toContainEqual(
+      expect.objectContaining({ id: "false-id" }),
+    );
+  });
+
   it("excludes the current question before selecting eight recent source messages", async () => {
     for (let n = 0; n < 9; n++)
       await store.capture("a", message("s" + n, "user", "Trecho " + n), null);
