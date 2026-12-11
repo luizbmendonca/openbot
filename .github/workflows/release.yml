@@ -60,7 +60,7 @@ jobs:
   macos:
     name: Build signed macOS ARM64 release
     needs: validate
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
     environment: release
     env:

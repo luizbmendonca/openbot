@@ -29,25 +29,34 @@ for (const file of installers) {
 const work = await mkdtemp(join(tmpdir(), "openbot-e01-"));
 const installed = join(work, "Installed OpenBot");
 const exe = join(installed, "OpenBot Operador.exe");
-const fixture = await openDesktopModelFixture();
+const realModel = process.env.OPENBOT_PILOT_OLLAMA_MODEL;
+const fixture = realModel ? null : await openDesktopModelFixture();
+const transport = realModel ? `real Ollama / ${realModel}` : "deterministic fixture";
 async function run(program, args, options = {}) {
   const child = spawn(program, args, {
     stdio: "inherit",
-    env: { ...process.env, ...fixture.env },
     ...options,
   });
   const [code, signal] = await once(child, "exit");
   assert.equal(code, 0, `${basename(program)} ${args[0]} exited with ${code ?? signal}`);
 }
-const smoke = (phase, profile, version) =>
-  run(process.execPath, [
-    "scripts/pilot/installed-desktop.mjs",
-    phase,
-    exe,
-    join(work, profile),
-    version,
-  ]);
+const failures = [];
+async function smoke(phase, profile, version) {
+  console.log(`Testing ${transport} ${phase} on ${version} (${profile}).`);
+  try {
+    await run(
+      process.execPath,
+      ["scripts/pilot/installed-desktop.mjs", phase, exe, join(work, profile), version],
+      { env: { ...process.env, ...fixture?.env } },
+    );
+    return true;
+  } catch (error) {
+    failures.push(`${transport} ${phase} ${version} ${profile}: ${error.message}`);
+    return false;
+  }
+}
 try {
+  let seeded = false;
   for (const [i, installer] of installers.entries()) {
     // NSIS requires /D= as the unquoted final argument even when the path contains spaces.
     await run(installer, ["/S", "/currentuser", `/D=${installed}`], {
@@ -55,14 +64,15 @@ try {
     });
     await access(exe);
     if (i === 0) {
-      await smoke("seed", "upgrade-profile", versions[i]);
+      seeded = await smoke("seed", "upgrade-profile", versions[i]);
     } else {
-      await smoke("reopen", "upgrade-profile", versions[i]);
-      await smoke("seed", "clean-profile", versions[i]);
-      await smoke("reopen", "clean-profile", versions[i]);
+      if (seeded) await smoke("reopen", "upgrade-profile", versions[i]);
+      if (await smoke("seed", "clean-profile", versions[i]))
+        await smoke("reopen", "clean-profile", versions[i]);
     }
   }
+  assert.equal(failures.length, 0, failures.join("\n"));
 } finally {
-  await fixture.close();
+  await fixture?.close();
   await rm(work, { recursive: true, force: true, maxRetries: 8, retryDelay: 400 });
 }

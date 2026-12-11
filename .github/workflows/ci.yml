@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main, codex/evolucao-apache, codex/operador-individual]
   workflow_dispatch:
+    inputs:
+      windows_model:
+        description: Run the installed desktop with pinned Qwen weights on the Windows CPU
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,7 +23,7 @@ concurrency:
 jobs:
   check:
     name: Check
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -83,7 +89,48 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          node scripts/pilot/windows-installer.mjs (Join-Path $env:RUNNER_TEMP 'OpenBot-Operador-0.2.2-x64.exe') "dist/OpenBot-Operador-$version-x64.exe"
+          $previous = Join-Path $env:RUNNER_TEMP 'OpenBot-Operador-0.2.2-x64.exe'
+          $current = "dist/OpenBot-Operador-$version-x64.exe"
+          node scripts/pilot/windows-installer.mjs $previous $current
+          exit $LASTEXITCODE
+
+      - name: Stage the tested installers for optional CPU inference
+        if: inputs.windows_model
+        shell: pwsh
+        run: |
+          $stage = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'e01-installers')
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'OpenBot-Operador-0.2.2-x64.exe') $stage
+          Copy-Item 'dist/OpenBot-Operador-*-x64.exe' $stage
+
+      - name: Hand off the two tested NSIS binaries
+        if: inputs.windows_model
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-e01-installers
+          path: ${{ runner.temp }}/e01-installers/*.exe
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  windows-local-model:
+    name: Windows x64 · real local model
+    needs: windows
+    if: inputs.windows_model
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: windows-e01-installers
+          path: ${{ runner.temp }}/e01-installers
+      - name: Run B02 and M01 with a pinned model on the runner CPU
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $stage = Join-Path $env:RUNNER_TEMP 'e01-installers'
+          ./scripts/pilot/windows-local-model.ps1 (Join-Path $stage 'OpenBot-Operador-0.2.2-x64.exe') (Join-Path $stage "OpenBot-Operador-$version-x64.exe")
+          exit $LASTEXITCODE
 
   compatibility:
     name: Compatibility (${{ matrix.os }})
