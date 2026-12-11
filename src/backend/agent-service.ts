@@ -188,7 +188,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #pendingPrompts = new Map<RequestId, PendingPrompt>();
   readonly #itemTurns = new Map<string, string>();
   readonly #turnAssociations = new Map<string, Promise<void>>();
-  readonly #turnCompletions = new Map<string, Promise<void>>();
+  readonly #turnCompletions = new Map<string, { botId: string; done: Promise<void> }>();
   readonly #drainingBots = new Set<string>();
   readonly #scheduledDrains = new Set<string>();
   readonly #drainTasks = new Map<string, Promise<void>>();
@@ -495,7 +495,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // Stopping the provider may itself deliver the last turn notification.
     await Promise.allSettled([
       ...this.#turnAssociations.values(),
-      ...this.#turnCompletions.values(),
+      ...Array.from(this.#turnCompletions.values(), (turn) => turn.done),
     ]);
     this.#setStatus({ phase: "stopped", message: null });
   }
@@ -507,8 +507,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async changeTaskMemory(botId: string, change: TaskMemoryChange) {
     const bot = this.#store.list().find((candidate) => candidate.id === botId);
     if (!bot) throw new Error("Unknown conversation.");
+    // The terminal receipt is public before the last preview write. Finish that work before a
+    // correction or erasure. A late turn/start response alone does not keep a delivery active.
+    for (const turn of this.#turnCompletions.values()) if (turn.botId === botId) await turn.done;
     if (
-      this.#drainingBots.has(botId) ||
+      this.#mailbox.hasActiveDelivery(botId) ||
       this.#snapshots.get(botId)?.activeTurnId ||
       this.#compactingBots.has(botId)
     ) {
@@ -1395,7 +1398,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         },
       );
       await this.#mailbox.markRunning(delivery.id, response.turn.id);
-      snapshot.activeTurnId = response.turn.id;
+      if (this.#mailbox.getDelivery(delivery.id)?.delivery.status === "running")
+        snapshot.activeTurnId = response.turn.id;
       this.#syncDeliveryMessage(snapshot, delivery.id);
       this.#emitQueue(bot.id);
       this.#emitConversation(snapshot);
@@ -1684,7 +1688,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           const completion = this.#completeTurn(botId, threadId, turnId, status)
             .catch((error) => this.#emitError("turn_completion_failed", error, botId))
             .finally(() => this.#turnCompletions.delete(turnId));
-          this.#turnCompletions.set(turnId, completion);
+          this.#turnCompletions.set(turnId, { botId, done: completion });
         }
         return;
       }

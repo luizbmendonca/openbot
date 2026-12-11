@@ -489,17 +489,16 @@ export class MailboxStore {
     return [...result];
   }
 
+  hasActiveDelivery(botId: string): boolean {
+    return this.#state.deliveries.some(
+      (delivery) =>
+        delivery.recipientBotId === botId &&
+        (delivery.status === "starting" || delivery.status === "running"),
+    );
+  }
+
   nextQueued(botId: string): DeliveryContext | null {
-    if (this.#state.pausedBotIds.includes(botId)) return null;
-    if (
-      this.#state.deliveries.some(
-        (delivery) =>
-          delivery.recipientBotId === botId &&
-          (delivery.status === "starting" || delivery.status === "running"),
-      )
-    ) {
-      return null;
-    }
+    if (this.#state.pausedBotIds.includes(botId) || this.hasActiveDelivery(botId)) return null;
     const delivery = this.#state.deliveries.find(
       (candidate) => candidate.recipientBotId === botId && candidate.status === "queued",
     );

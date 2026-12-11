@@ -161,6 +161,8 @@ describe.sequential("AgentService", () => {
     await complete("Recebi uma proposta de R$ 32 mil.");
     await service.stop();
     deps = stores();
+    // The runtime can deliver the result and complete the turn before its start request resolves.
+    process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY = "300";
     service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
     await service.initialize();
     await complete("Até quanto podemos gastar?", projectCode);
@@ -189,6 +191,18 @@ describe.sequential("AgentService", () => {
     expect(
       (await service.readConversation("chief")).messages.find((m) => m.id === correction)?.text,
     ).toContain("35 mil");
+  });
+
+  it("keeps memory changes blocked while the runtime is working on a delivery", async () => {
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    const sent = await service.sendMessage({ botId: "chief", text: "Fique trabalhando." });
+    await waitFor(() => mailbox.getDelivery(sent.deliveries[0].id)?.delivery.status === "running");
+    await expect(
+      service.changeTaskMemory("chief", { action: "add", kind: "decision", text: "Novo teto." }),
+    ).rejects.toThrow("current turn");
+    expect(mailbox.getDelivery(sent.deliveries[0].id)?.delivery.status).toBe("running");
   });
 
   it("M03 erases an imported source from the live profile after interrupted cleanup and prevents recapture", async () => {
