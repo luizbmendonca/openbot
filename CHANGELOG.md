@@ -5,6 +5,13 @@ All notable changes to OpenBot will be documented here. The project follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-11
+
+### Fixed
+
+- Keep independently recorded project references available after correcting another decision. Existing pilot profiles recover these references from their authorized local history.
+- Identify the operator message that revised a decision when resuming a task.
+
 ## [0.2.1] - 2026-12-11
 
 - Load the Claude runtime when its CLI is present, and verify isolated profile initialization when launching translated Intel builds.

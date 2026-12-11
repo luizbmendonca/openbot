@@ -1273,9 +1273,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         text = [
           `The user is replying to message ${delivery.replyToMessageId}.`,
           "--- referenced message ---",
-          (await memory.canReference(bot.id, delivery.replyToMessageId)) && referenced?.text
-            ? referenced.text
-            : "(The referenced message is unavailable for this turn.)",
+          (await memory.referenceText(bot.id, delivery.replyToMessageId, referenced?.text)) ??
+            "(The referenced message is unavailable for this turn.)",
           "--- user reply ---",
           delivery.text || "(The reply contains attachments only.)",
         ].join("\n");

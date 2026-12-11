@@ -91,6 +91,9 @@ describe.sequential("AgentService", () => {
       );
       return id;
     }
+    const projectCode = await complete(
+      "O código deste projeto é CASTANHA-81. ADENDO-NAO-REENVIAR.",
+    );
     await complete("Aprovei um teto de R$ 50 mil.");
     const correction = await complete("Baixei o teto para R$ 35 mil.");
     await complete("Recebi uma proposta de R$ 32 mil.");
@@ -98,10 +101,14 @@ describe.sequential("AgentService", () => {
     deps = stores();
     service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
     await service.initialize();
-    await complete("Até quanto podemos gastar?");
+    await complete("Até quanto podemos gastar?", projectCode);
     const requests = (await protocolMessages()).filter((m) => m.method === "turn/start");
     const actual = JSON.stringify(requests.at(-1)?.params);
     expect(actual).toContain(correction);
+    expect(actual).toContain("operator correction");
+    expect(actual).toContain(projectCode);
+    expect(actual).toContain("CASTANHA-81");
+    expect(actual).not.toContain("ADENDO-NAO-REENVIAR");
     expect(actual).toContain("35 mil");
     expect(actual).toContain("32 mil");
     expect(actual).toContain("pendente");

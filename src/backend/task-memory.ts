@@ -21,11 +21,14 @@ interface TaskRecord extends TaskMemoryView {
   retiredSources: string[];
   erasedSources?: string[];
   pendingErase?: boolean;
+  referenceIndexVersion?: 1;
+  resetMigratedThread?: boolean;
 }
 
 function emptyTask(): TaskRecord {
   return {
     version: 1,
+    referenceIndexVersion: 1,
     enabled: true,
     entries: [],
     history: [],
@@ -36,6 +39,32 @@ function emptyTask(): TaskRecord {
 }
 
 type Candidate = Pick<TaskMemoryEntry, "kind" | "subject" | "text">;
+
+// Only an operator's explicit assignment establishes a task reference. Keep the value and its source verbatim.
+function declaredReference(sentence: string): Candidate | undefined {
+  const declaration =
+    /^(?:(?:o|a)\s+)?(marcador|código|identificador|referência)((?:\s+(?:d[aeo](?:s|sta|ste|ssa|sse)?|para)\s+[\p{L}\p{N} -]{1,60}?)?)\s*(?:\s+(?:é|será|passa a ser)|[:=])\s*(.+)$/iu.exec(
+      sentence,
+    ) ??
+    /^(?:eu\s+)?(?:defini|fixei|corrigi|alterei|troquei|atualizei)\s+(?:o|a)\s+(marcador|código|identificador|referência)((?:\s+(?:d[aeo](?:s|sta|ste|ssa|sse)?|para)\s+[\p{L}\p{N} -]{1,60}?)?)\s+(?:como|para|por)\s+(.+)$/iu.exec(
+      sentence,
+    );
+  if (!declaration) return;
+  const [, noun, qualifier, assignment] = declaration;
+  if (/\b(?:senha|acesso|autenticação|verificação|segurança|secreto|segredo)\b/iu.test(qualifier))
+    return;
+  const literal = assignment.replace(/[.!]$/u, "").trim();
+  if (
+    !/^(?:[“"][^“”"\n]{1,96}[”"]|[\p{L}\p{N}][\p{L}\p{N}_./#-]{0,95})$/u.test(literal) ||
+    /^(?:incerto|indefinido|desconhecido|pendente|nenhum)$/iu.test(literal)
+  )
+    return;
+  return {
+    kind: "observation",
+    subject: "reference-" + (noun + qualifier).toLocaleLowerCase("pt-BR").replace(/\s+/gu, " "),
+    text: sentence,
+  };
+}
 
 function candidates(message: ConversationMessage): Candidate[] {
   const result: Candidate[] = [];
@@ -69,12 +98,15 @@ function candidates(message: ConversationMessage): Candidate[] {
       /\b(?:proposta|oferta|cotação)\b[^\d?!]{0,65}(R\$\s*\d[\d.,]*(?:\s*(?:milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d]))?)/iu.exec(
         sentence,
       );
+    const reference = human ? declaredReference(sentence) : undefined;
     if (tentative) {
       result.push({
         kind: "hypothesis",
         subject: `hipótese-${message.id}-${result.length}`,
         text: sentence.slice(0, 800),
       });
+    } else if (reference) {
+      result.push(reference);
     } else if (human && limit && !/\b(?:não|seria|se|caso|disse|sugere)\b/iu.test(sentence)) {
       const revision =
         /^\s*(?:para|a)\s+(R\$\s*\d[\d.,]*(?:\s*(?:milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d]))?)/iu.exec(
@@ -158,6 +190,43 @@ function retireEntry(task: TaskRecord, entry: TaskMemoryEntry, thread: string | 
   return [...sources];
 }
 
+function upgradeReferenceIndex(task: TaskRecord) {
+  task.referenceIndexVersion = 1;
+  if (!task.enabled) return;
+  // An old format recorded a single boundary for both an operator privacy change and an automatic
+  // supersession. Cross it only when its recorded source positively identifies the latter.
+  const boundary = task.history[task.contextStart - 1]?.id;
+  const correction =
+    boundary && task.entries.some((entry) => entry.sourceId === boundary && entry.replaces);
+  const skip = new Set([
+    ...(task.erasedSources ?? []),
+    ...task.retiredSources,
+    ...task.entries.map((entry) => entry.sourceId),
+  ]);
+  for (let n = correction ? 0 : task.contextStart; n < task.history.length; n++) {
+    const message = task.history[n];
+    if (message.author !== "user" || message.itemType === "memory-edit" || skip.has(message.id))
+      continue;
+    for (const ref of candidates(message).filter((item) => item.subject.startsWith("reference-"))) {
+      const previous = task.entries.find((item) => item.subject === ref.subject);
+      const boundaryBeforeUpgrade = task.contextStart;
+      const previousSourceIds = previous && retireEntry(task, previous, task.invalidThread);
+      if (previous) {
+        task.contextStart = Math.max(boundaryBeforeUpgrade, n + 1);
+        task.resetMigratedThread = true;
+      }
+      task.entries.push({
+        ...ref,
+        sourceId: message.id,
+        author: message.author,
+        id: randomUUID(),
+        replaces: previous?.id,
+        previousSourceIds,
+      });
+    }
+  }
+}
+
 export class TaskMemory {
   readonly #directory: string;
   readonly #locks = new Map<string, Promise<unknown>>();
@@ -189,6 +258,10 @@ export class TaskMemory {
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
             task = emptyTask();
+          }
+          if (task.referenceIndexVersion !== 1) {
+            upgradeReferenceIndex(task);
+            await this.#save(id, task);
           }
           this.#loaded.set(id, task);
         }
@@ -222,16 +295,33 @@ export class TaskMemory {
     return this.#run(id, async (task) => structuredClone(task.history));
   }
   staleThread(id: string, thread: string | null) {
-    return this.#run(id, async (task) => !!thread && task.invalidThread === thread);
+    return this.#run(id, async (task) => {
+      if (task.resetMigratedThread) {
+        await this.#save(id, { ...task, resetMigratedThread: false, invalidThread: thread });
+        return !!thread;
+      }
+      return !!thread && task.invalidThread === thread;
+    });
   }
 
-  canReference(id: string, messageId: string) {
-    return this.#run(
-      id,
-      async (task) =>
-        task.contextStart === 0 ||
-        task.history.slice(task.contextStart).some((m) => m.id === messageId),
-    );
+  referenceText(id: string, messageId: string, original?: string) {
+    return this.#run(id, async (task) => {
+      if (task.erasedSources?.includes(messageId)) return null;
+      if (
+        !task.retiredSources.includes(messageId) &&
+        (task.contextStart === 0 ||
+          task.history.findLastIndex((m) => m.id === messageId) >= task.contextStart)
+      ) {
+        return original || null;
+      }
+      // The source remains openable in local history. Only retained facts may cross a privacy boundary into a model request.
+      return task.enabled
+        ? task.entries
+            .filter((e) => e.sourceId === messageId)
+            .map((e) => e.text)
+            .join("\n") || null
+        : null;
+    });
   }
 
   allowsReply(id: string, requestTime: string | undefined) {
@@ -416,16 +506,30 @@ export class TaskMemory {
             .reverse()
             .sort((a, b) => relevance(b) - relevance(a) || priority[a.kind] - priority[b.kind])
         : [];
-      for (const { kind, text, sourceId, author } of current)
-        include({ kind, text, sourceId, author });
-      for (const message of task.history.slice(task.contextStart).reverse().slice(0, 8)) {
-        if (
-          message.id !== currentMessageId &&
-          !task.retiredSources.includes(message.id) &&
-          !current.some((e) => e.sourceId === message.id)
-        ) {
-          include({ recent: message.id, author: message.author, text: message.text.slice(0, 600) });
-        }
+      for (const entry of current) {
+        const { kind, text, sourceId, author } = entry;
+        const sourceRole =
+          author === "user" && (entry.replaces || entry.previousSourceIds?.length)
+            ? "operator correction"
+            : undefined;
+        include({ kind, text, sourceId, author, sourceRole });
+      }
+      const excluded = new Set([
+        currentMessageId,
+        ...task.retiredSources,
+        ...(task.erasedSources ?? []),
+        ...current.map((entry) => entry.sourceId),
+      ]);
+      let selected = 0;
+      for (
+        let index = task.history.length - 1;
+        index >= task.contextStart && selected < 8;
+        index--
+      ) {
+        const message = task.history[index];
+        if (excluded.has(message.id)) continue;
+        selected++;
+        include({ recent: message.id, author: message.author, text: message.text.slice(0, 600) });
       }
       return lines.length ? header + lines.join("\n") : "";
     });

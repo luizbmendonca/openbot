@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -93,6 +93,115 @@ describe("operator task memory", () => {
     expect((await store.history("a"))[0].text).toBe("O limite é R$ 1,25 milhão.");
   });
 
+  it("keeps explicit independent operator references, while forgetting or correcting a marker also removes its old replies", async () => {
+    const key = "O identificador do projeto piloto é ";
+    await store.capture("a", message("original", "user", key + "PAU-BRASIL/81."), "thread");
+    await store.capture(
+      "a",
+      message("copy", "assistant", "Hipótese: usar PAU-BRASIL/81."),
+      "thread",
+    );
+    await store.capture(
+      "a",
+      message("old-limit", "user", "Aprovei um teto de R$ 12 mil."),
+      "thread",
+    );
+    await store.capture("a", message("ceiling", "user", "Reduzi o teto para R$ 8 mil."), "thread");
+    for (let i = 0; i < 14; i++)
+      await store.capture("a", message("noise-" + i, "assistant", "OK."), "thread");
+    const latest = new TaskMemory(profile);
+    const context = await latest.context("a", "", 4000, "Qual foi o identificador?");
+    expect(context).toContain("PAU-BRASIL/81");
+    expect(context).toContain('"sourceId":"original"');
+    const safeReply = await latest.referenceText(
+      "a",
+      "original",
+      key + "PAU-BRASIL/81. Adendo antigo sem relação.",
+    );
+    expect(safeReply).toBe(key + "PAU-BRASIL/81.");
+    expect(await latest.referenceText("a", "old-limit", "Teto de R$ 12 mil.")).toBeNull();
+    expect(context).toContain('"sourceRole":"operator correction"');
+    expect(context).not.toContain("12 mil");
+    expect(await latest.context("b", "", 4000)).toBe("");
+    await latest.capture(
+      "a",
+      message("changed", "user", "Corrigi o identificador do projeto piloto para ABACAXI-92."),
+      "thread",
+    );
+    await latest.capture(
+      "a",
+      message("repeat", "assistant", "Hipótese: precisamos de ABACAXI-92."),
+      "thread",
+    );
+    const replacement = (await latest.inspect("a")).entries.find((e) => e.sourceId === "changed");
+    if (!replacement) throw Error("Missing replacement");
+    expect(await latest.context("a", "", 4000)).not.toContain("PAU-BRASIL");
+    await latest.change("a", { action: "forget", entryId: replacement.id }, "thread");
+    const after = await new TaskMemory(profile).context("a", "", 4000);
+    expect(after).not.toMatch(/PAU-BRASIL|ABACAXI|Hipótese/u);
+    expect(after).toContain("8 mil");
+  });
+
+  it("rebuilds a reference across the known legacy correction, once, without reviving retired or erased sources", async () => {
+    await store.capture(
+      "a",
+      message("explicit", "user", "O marcador do projeto fictício é BACURI-71."),
+      "thread",
+    );
+    await store.capture("a", message("out", "assistant", "BACURI-71"), "thread");
+    await store.capture("a", message("old", "user", "Aprovei um teto de R$ 50 mil."), "thread");
+    await store.capture(
+      "a",
+      message("retired", "user", "O código da entrega é LARANJA-99."),
+      "thread",
+    );
+    await store.capture(
+      "a",
+      message("erased", "user", "A referência da tarefa é MANGA-11."),
+      "thread",
+    );
+    await store.capture(
+      "a",
+      message("corrected", "user", "Reduzi o teto para R$ 35 mil."),
+      "thread",
+    );
+    const file = join(profile, "task-memory", "a.json");
+    const before = JSON.parse(await readFile(file, "utf8"));
+    delete before.referenceIndexVersion;
+    delete before.invalidatedAt;
+    before.entries = before.entries.filter(
+      (entry: { subject: string }) => entry.subject === "teto",
+    );
+    delete before.entries[0].previousSourceIds;
+    before.retiredSources.push("retired");
+    before.erasedSources = ["erased"];
+    await writeFile(file, JSON.stringify(before));
+    const opened = new TaskMemory(profile);
+    const recovered = (await opened.inspect("a")).entries.find((e) => e.sourceId === "explicit");
+    expect(recovered?.text).toContain("BACURI-71");
+    const context = await opened.context("a", "", 4000, "Qual foi o marcador?");
+    expect(context).toContain('"sourceId":"explicit"');
+    expect(context).toContain('"sourceRole":"operator correction"');
+    expect(context).not.toMatch(/LARANJA|MANGA|50 mil|"recent":"out"/u);
+    const reopened = new TaskMemory(profile);
+    expect((await reopened.inspect("a")).entries.filter((e) => e.sourceId === "explicit")).toEqual([
+      recovered,
+    ]);
+    const id = recovered?.id;
+    if (!id) throw Error("Missing reference");
+    await reopened.change("a", { action: "forget", entryId: id, eraseOriginal: true }, "thread");
+    expect(await new TaskMemory(profile).context("a", "", 4000)).not.toContain("BACURI");
+  });
+
+  it("excludes the current question before selecting eight recent source messages", async () => {
+    for (let n = 0; n < 9; n++)
+      await store.capture("a", message("s" + n, "user", "Trecho " + n), null);
+    await store.capture("a", message("question", "user", "Pergunta atual?"), null);
+    const context = await store.context("a", "question", 10000);
+    expect(context).toContain('"recent":"s1"');
+    expect(context).not.toMatch(/"recent":"s0"|Pergunta atual/u);
+  });
+
   it("seeds a previous installation from delivered mail and retains one stable source after retries", async () => {
     const delivered = {
       ...message("old-source", "user", "Aprovei um teto de R$ 50 mil."),
@@ -151,7 +260,7 @@ describe("operator task memory", () => {
     await store.change("a", { action: "forget", entryId: corrected.entries[0].id }, "t2");
     const reopened = new TaskMemory(profile);
     expect(await reopened.context("a", "q", 4000)).toBe("");
-    expect(await reopened.canReference("a", "original")).toBe(false);
+    expect(await reopened.referenceText("a", "original", "MARCADOR-CINZA")).toBeNull();
     expect(await reopened.allowsReply("a", "2000-01-01T00:00:00.000Z")).toBe(false);
     expect((await reopened.history("a")).some((m) => m.text.includes("CINZA"))).toBe(true);
     await expect(

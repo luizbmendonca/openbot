@@ -1,7 +1,7 @@
 {
   "name": "openbot-operador",
   "productName": "OpenBot Operador",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "A local-first multi-agent desktop workspace for Codex and Claude.",
   "author": {
     "name": "Norbert Bodziony",

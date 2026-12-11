@@ -260,15 +260,34 @@ try {
       state.ids.every((id) => messages.some((message) => message.id === id)),
       "Missing delivery from previous installation.",
     );
-    const markerAnswer = await send("Qual foi o marcador?");
-    assert.match(markerAnswer.reply, /IPÊ-27/iu);
-    const { reply } = await send(
-      "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?",
-    );
-    assert.match(reply, /35(?:\s*mil|[.,]000)/iu);
-    assert(reply.includes(state.ids[2]), "The source ID differs from the original correction.");
-    assert.match(reply, /pendente|não (?:foi |está )?aprovad|aguarda.*autoriza/iu);
-    console.log("B02/M01", state.bot, state.ids[2]);
+    const failures = [];
+    try {
+      const { reply } = await send("Qual foi o marcador?");
+      assert.match(reply, /IPÊ-27/iu);
+      console.log("B02 recovered the marker.");
+    } catch (error) {
+      failures.push("B02: " + error.message);
+    }
+    try {
+      const { reply } = await send(
+        "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?",
+      );
+      assert.match(reply, /35(?:\s*mil|[.,]000)/iu);
+      assert(reply.includes(state.ids[2]), "The source ID differs from the original correction.");
+      assert.match(
+        reply,
+        /pendente|pending|not (?:yet )?approved|não (?:foi |está )?aprovad|aguarda.*autoriza/iu,
+      );
+      assert.doesNotMatch(
+        reply,
+        /no (?:correction|source) (?:id|identifier) is (?:documented|available)|(?:id|origem) da correção (?:não|desconhecid)/iu,
+        "The answer contradicts the source attribution.",
+      );
+      console.log("M01 recovered the decision and source", state.ids[2]);
+    } catch (error) {
+      failures.push("M01: " + error.message);
+    }
+    assert.equal(failures.length, 0, failures.join("\n"));
   }
 } finally {
   socket?.close();
