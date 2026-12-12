@@ -780,19 +780,20 @@ describe.sequential("AgentService", () => {
     service.on("event", (event) => events.push(event));
     await service.initialize();
 
-    await service.sendMessage({ botId: "chief", text: "First large task" });
-    await service.sendMessage({ botId: "chief", text: "Run after compaction" });
-    await waitFor(async () => {
-      const messages = await protocolMessages();
-      return messages.filter((message) => message.method === "turn/start").length === 2;
-    });
+    const first = await service.sendMessage({ botId: "chief", text: "First large task" });
+    const second = await service.sendMessage({ botId: "chief", text: "Run after compaction" });
+    const deliveries = [first.deliveries[0].id, second.deliveries[0].id];
+    await waitFor(() =>
+      deliveries.every((id) => mailbox.getDelivery(id)?.delivery.status === "completed"),
+    );
 
     const lifecycle = (await protocolMessages())
       .filter((message) => ["turn/start", "thread/compact/start"].includes(String(message.method)))
       .map((message) => message.method);
-    expect(lifecycle.slice(0, 3)).toEqual(["turn/start", "thread/compact/start", "turn/start"]);
-    expect(lifecycle.filter((method) => method === "thread/compact/start")).toHaveLength(1);
-    expect(events.filter((event) => event.type === "turn-started")).toHaveLength(2);
+    expect(lifecycle).toEqual(["turn/start", "thread/compact/start", "turn/start"]);
+    expect(
+      events.filter((event) => event.type === "turn-started").map((event) => event.turnId),
+    ).toEqual(deliveries.map((id) => mailbox.getDelivery(id)?.delivery.turnId));
   });
 
   it("does not compact context below the safety threshold", async () => {
