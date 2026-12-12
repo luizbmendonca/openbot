@@ -65,6 +65,10 @@ Recomeçamos com outro perfil vazio. A caixa vinculou `eec5ab24-79b0-4546-9854-2
 
 Na revisão publicada `074255b`, cinco retomadas do perfil em cada uma das duas janelas produziram o mesmo texto e o mesmo schema dos ensaios autenticados. O pedido continha 799 bytes de texto e as duas chaves verificadas. A comparação dos dez pares foi feita byte a byte.
 
+Na revisão `5998770`, o Codex autenticado recebeu três declarações sintéticas. Depois de encerrar e reabrir o processo, o limite de 1.024 bytes conservou 653 bytes de memória. O pedido completo tinha 776 bytes. A CLI selecionou as chaves 1 e 2 e devolveu uma lista vazia de lacunas. O histórico do OpenBot associou a correção para R$ 35 mil à mensagem `98dfe4f2-e286-4474-beed-7501f50b70fd` e a oferta ainda pendente à mensagem `a1289c8b-5958-4d29-a5a3-a57ade763248`. A entrega `426488d4-efc3-44ca-8307-ab5e5397f631` abriu as duas mensagens de origem.
+
+Com as duas conexões locais reais, o teste `scripts/pilot/local-handoff.test.ts` de `5998770` reabriu o perfil na passagem Ollama → LM Studio e na volta ao Ollama. Os dois mostraram a correção de R$ 35 mil com a mensagem `03f1b22e-9fd3-42a8-b6ea-9ee373de18b6` e a proposta de R$ 32 mil com a mensagem `e513cc2e-c21e-4ac9-bbbf-dfaac2e6cde2`, ainda pendente de autorização. O teste abriu a mensagem integral de cada ID e verificou a autoria. As respostas continham somente essas duas linhas. O LM Studio informou 266 tokens de entrada e 28 de saída, e o Ollama informou 577 e 32. O percurso completo levou 227 segundos.
+
 ## Repetir a linha de base
 
 Em dois worktrees separados nos SHAs acima, execute `bun install --frozen-lockfile`. Na tag execute `bun run check`. Na branch do piloto, execute o roteiro abaixo com os dois caminhos. São 10 ensaios adicionais, usando os dublês fornecidos pelas próprias revisões. O teste do vínculo ausente caracteriza a perda observada no snapshot.

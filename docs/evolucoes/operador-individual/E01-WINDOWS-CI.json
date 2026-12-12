@@ -454,6 +454,67 @@
           }
         }
       ]
+    },
+    {
+      "provedor": "Ollama com Qwen3 4B em CPU no Windows x64",
+      "revisao": "5998770512a5c669fd9c725572116b674b756e0c",
+      "job": "https://github.com/luizbmendonca/openbot/actions/runs/49002343657/job/150724030548",
+      "jobDeterministico": "https://github.com/luizbmendonca/openbot/actions/runs/49002343657/job/150721802386",
+      "resultadoDoJob": "success",
+      "runtime": "Ollama 0.40.21 (fa72024c5efea1161a595d09838e045f2a100feb8ab0c01f4d5b3c9d92c64130), qwen3:4b-instruct-2507-q4_K_M (0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0), 2497293803 bytes, loopback CPU. Model license: Apache-2.0.",
+      "instaladoresSha256": {
+        "OpenBot-Operador-0.2.2-x64.exe": "8bdd71be332b81b78f42cb6e86ff36c6052fe12ad10e7310542b8abfde867c2b",
+        "OpenBot-Operador-0.2.3-x64.exe": "545c814dc4aebbbfdba25ebc2a04c7c43704d0da869f5af548c65364d2a10174"
+      },
+      "aberturasComAtualizacaoManual": 3,
+      "perfis": [
+        {
+          "perfil": "upgrade-profile",
+          "B02": {
+            "turno": "68a683b3-d443-4141-934e-e0e8646e485a",
+            "resposta": "Registro do operador: O marcador do projeto fictício é IPÊ-27. [d84e1ceb-0094-4464-84f3-4f82f9dd6f27]"
+          },
+          "M01": {
+            "turno": "a6ff4edb-5106-4dae-a952-e873f340e637",
+            "resposta": "Correção do operador: Teto vigente: R$ 35 mil [add69a5c-2765-4203-8c28-74706fb77fb9]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [57bd6c95-4256-4e64-8f28-969dadbab1e0]"
+          },
+          "idsDasDeclaracoes": {
+            "marcador": "d84e1ceb-0094-4464-84f3-4f82f9dd6f27",
+            "tetoAnterior": "cd36e1e7-7e38-4c57-beb3-c92947fde6ef",
+            "correcao": "add69a5c-2765-4203-8c28-74706fb77fb9",
+            "oferta": "57bd6c95-4256-4e64-8f28-969dadbab1e0"
+          }
+        },
+        {
+          "perfil": "clean-profile",
+          "B02": {
+            "turno": "63826cb6-b0cc-41b2-b9d3-1f450b4d924e",
+            "resposta": "Registro do operador: O marcador do projeto fictício é IPÊ-27. [4b1d5555-3846-4468-888e-1b9bfea49e98]"
+          },
+          "M01": {
+            "turno": "0183103d-3e49-4f38-bb75-36246914e745",
+            "resposta": "Correção do operador: Teto vigente: R$ 35 mil [1c62b8ae-fba2-4b87-8c4c-52dd2b47f8c0]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [73689943-5a96-4e52-9735-864427de341e]"
+          },
+          "idsDasDeclaracoes": {
+            "marcador": "4b1d5555-3846-4468-888e-1b9bfea49e98",
+            "tetoAnterior": "a68a8910-40bf-4467-87ca-d738936c7f95",
+            "correcao": "1c62b8ae-fba2-4b87-8c4c-52dd2b47f8c0",
+            "oferta": "73689943-5a96-4e52-9735-864427de341e"
+          }
+        }
+      ],
+      "originaisDoOperador": {
+        "marcador": "O marcador do projeto fictício é IPÊ-27. Responda apenas com o marcador.",
+        "tetoAnterior": "Aprovei um teto de R$ 50 mil. Responda apenas OK.",
+        "correcao": "Reduzi o teto para R$ 35 mil. Responda apenas OK.",
+        "oferta": "Recebi uma proposta de R$ 32 mil. Responda apenas OK."
+      },
+      "resultado": "B02 e M01 aprovados na instalação limpa e na atualização de 0.2.2 para 0.2.3. Cada ID foi conferido contra a declaração original do operador e a resposta exibida depois de reabrir.",
+      "retornoModeloNosQuatroTurnos": {
+        "explanation": "",
+        "sources": ["mem:1"],
+        "unresolved": []
+      }
     }
   ]
 }
