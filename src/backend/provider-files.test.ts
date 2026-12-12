@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -54,7 +54,25 @@ it("invalidates the old bytes after an in-place edit and requires a fresh grant 
   expect(second.current()).toBe(true);
   const next = join(dir, "next.txt");
   await writeFile(next, "versão B");
+  const originalId = (await stat(path, { bigint: true })).ino;
+  const replacementId = (await stat(next, { bigint: true })).ino;
+  expect(replacementId).not.toBe(originalId);
+  if (process.platform === "win32") {
+    // Windows can refuse to overwrite an open destination. Move it aside while its grant is live.
+    try {
+      await rename(path, join(dir, "original.txt"));
+    } catch (error) {
+      if (!["EBUSY", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? ""))
+        throw error;
+      // If the filesystem also locks the rename, verify the original before releasing its handle.
+      expect((await stat(path, { bigint: true })).ino).toBe(originalId);
+      expect(second.current()).toBe(true);
+      expect(await second.read(signal)).toBe("versão B");
+      await files.revoke("a");
+    }
+  }
   await rename(next, path);
+  expect((await stat(path, { bigint: true })).ino).toBe(replacementId);
   expect(second.current()).toBe(false);
   expect(second.available()).toBe(false);
   await expect(second.read(signal)).rejects.toThrow("replaced");
