@@ -500,7 +500,7 @@ it("keeps earlier questions readable without admitting them as proof of the answ
     message(
       "mixed",
       "user",
-      "O prazo da contratação continua em cinco dias. Qual será o teto amanhã?",
+      "Como combinado, o prazo da contratação continua em cinco dias. Qual será o teto amanhã?",
     ),
     null,
   );
@@ -509,7 +509,7 @@ it("keeps earlier questions readable without admitting them as proof of the answ
   const turn = await reopened.turnContext("a", "current", 8192, query, false, true);
   expect(turn.sources?.map((source) => source.id)).not.toContain("earlier-question");
   expect(turn.sources?.find((source) => source.id === "mixed")?.text).toBe(
-    "O prazo da contratação continua em cinco dias.",
+    "Como combinado, o prazo da contratação continua em cinco dias.",
   );
   expect(turn.sources?.map((source) => source.id)).toContain("ceiling");
   expect(turn.text).not.toMatch(/Responda em português|Qual será o teto amanhã/);

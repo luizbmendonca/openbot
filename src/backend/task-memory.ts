@@ -794,11 +794,11 @@ export class TaskMemory {
         if (selectSources && !historicalQuery && message.author === "user") {
           // A previous request is evidence of what was asked, not of the requested fact.
           // Keep the related assertions in mixed messages under their original message ID.
-          const segments = text.split(/(?<=[.!?])\s+|\n/u);
+          const segments = text.split(/(?<=[.!?])\s+|\n/u).map((part) => part.trim());
           const request = (part: string) =>
             part.endsWith("?") ||
-            /^(?:\/|(?:qual|quais|quem|quanto|quando|onde|como|responda|informe|diga|descreva|explique|confirme|what|which|who|where|when|how|answer|tell|explain)\b)/iu.test(
-              part.trimStart(),
+            /^(?:\/|(?:qual|quais|responda|informe|diga|descreva|explique|confirme|answer|tell|explain)\b)/iu.test(
+              part,
             );
           if (segments.some(request)) {
             text = segments

@@ -50,6 +50,11 @@ it("resolves only the displayed record's own ID or recorded state, retaining unr
       { field: "message_id", record: "mem:3", detail: "ID da mensagem da ata distinta." },
       { field: "message_id", record: "", detail: "ID da terceira fonte, ainda sem registro." },
     ];
+    unresolved.push({
+      field: "recorded_status",
+      record: "mem:1",
+      detail: "Situação da vistoria ainda sem decisão.",
+    });
     const answer = renderMemoryAnswer(
       JSON.stringify({ explanation: "", sources: ["mem:1"], unresolved }),
       records,
