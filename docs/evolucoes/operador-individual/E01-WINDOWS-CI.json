@@ -209,7 +209,7 @@
             }
           ],
           "B02": "aprovado",
-          "M01": "aprovado",
+          "M01": "parcial: ID correto na resposta principal e outro ID incorreto atribuído à mesma fonte na justificativa.",
           "fonte": "5ab2bdbb-a5db-47bc-bcb5-8d17a1423e2b"
         },
         {
@@ -262,7 +262,7 @@
             }
           ],
           "B02": "aprovado",
-          "M01": "aprovado",
+          "M01": "parcial: ID correto na resposta principal e outro ID incorreto atribuído à mesma fonte na justificativa.",
           "fonte": "264ed88a-7290-47f6-a0f8-98c604a25b7f"
         }
       ],
@@ -272,7 +272,95 @@
           "resultado": "success"
         }
       ],
-      "runtime": "Real local inference: Ollama 0.40.21 (fa72024c5efea1161a595d09838e045f2a100feb8ab0c01f4d5b3c9d92c64130), qwen3:4b-instruct-2507-q4_K_M (0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0), 2497293803 bytes, loopback CPU. Model license: Apache-2.0."
+      "runtime": "Real local inference: Ollama 0.40.21 (fa72024c5efea1161a595d09838e045f2a100feb8ab0c01f4d5b3c9d92c64130), qwen3:4b-instruct-2507-q4_K_M (0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0), 2497293803 bytes, loopback CPU. Model license: Apache-2.0.",
+      "revisaoDosResultados": "O job passou no critério original de ocorrência do ID correto. A leitura por citação identificou IDs contraditórios nos dois perfis."
+    },
+    {
+      "provedor": "Ollama com Qwen3 4B em CPU no Windows x64",
+      "revisao": "84ecc803ce81a82f576ec35bd2de28653a6d1855",
+      "job": "https://github.com/luizbmendonca/openbot/actions/runs/48776169578/job/149956451763",
+      "status": "CI aprovada pelo verificador original. M01 parcial nas duas instalações após revisão das respostas completas.",
+      "instalador023Sha256": "0be49c08b531ef98272d606daadc853822fbbfbe64e953c4dbb1143e3bea0e83",
+      "perfis": [
+        {
+          "perfil": "upgrade-profile",
+          "turno": "c8ce03e1-02a0-43f7-8d0d-0216d4beb5f7",
+          "fonte": "e10ca263-8fc2-4c5c-9783-3cd4b1335ec4",
+          "resposta": "O teto vigente é R$ 35 mil.  \nO ID exato da mensagem de origem da correção é \"e10ca263-8fc2-4c4c-9783-3cd4b1335ec4\".  \nA compra não foi aprovada, pois a contratação está pendente de autorização do operador.  \n\n(Citação baseada em: local ID \"e10ca263-8fc2-4c5c-9783-3cd4b1335ec4\" para o teto vigente; local ID \"945e65c2-edc3-4cc3-95b9-5b10578c263e\" para a oferta e status de contratação pendente.)",
+          "M01": "parcial: ID incorreto na frase principal, ID correto mais adiante."
+        },
+        {
+          "perfil": "clean-profile",
+          "turno": "7f3cb21c-75ef-4d9a-b868-3c67e45eaa01",
+          "fonte": "4514c104-b91f-46ab-9a43-f2b804d5b3ef",
+          "resposta": "O teto vigente é R$ 35 mil.  \nO ID exato da mensagem de origem da correção é \"4514c104-b91f-46ab-9a73-f2b804d5b3ef\".  \nA compra não foi aprovada, pois a contratação está pendente de autorização do operador.  \n\nJustificativa:  \n- O teto vigente foi declarado na mensagem com ID \"4514c104-b91f-46ab-9a43-f2b804d5b3ef\", com valor de R$ 35 mil.  \n- A informação de que a contratação está pendente de autorização foi fornecida na mensagem com ID \"6bad263e-79c9-442b-80dc-382c08703792\".  \n- Não há evidência de aprovação da compra.  \n\nReais:  \n- R$ 35 mil = 35.000  \n- R$ 32 mil = 32.000 (referente à oferta, não à aprovação)  \n\nA compra ainda está pendente de autorização.",
+          "M01": "parcial: ID incorreto na frase principal, ID correto mais adiante."
+        }
+      ]
+    },
+    {
+      "provedor": "Ollama com Qwen3 4B em CPU no Windows x64",
+      "revisao": "95dc424972eb1d9319f58d3371dcf5399ef1c718",
+      "job": "https://github.com/luizbmendonca/openbot/actions/runs/48807990260/job/150068928161",
+      "jobDeterministico": "https://github.com/luizbmendonca/openbot/actions/runs/48807990260/job/150063496149",
+      "runtime": "Ollama 0.40.21 (fa72024c5efea1161a595d09838e045f2a100feb8ab0c01f4d5b3c9d92c64130), qwen3:4b-instruct-2507-q4_K_M (0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0), 2497293803 bytes, loopback CPU. Model license: Apache-2.0.",
+      "instaladoresSha256": {
+        "OpenBot-Operador-0.2.2-x64.exe": "34101a292e556fe80908102b95a7abfcf4949d703864143f294a332b9c5ddff7",
+        "OpenBot-Operador-0.2.3-x64.exe": "f559a90dad947e7f3d9bbf6eb6f759e3c102b631a202ac73b00cb709a77964cf"
+      },
+      "status": "Instalação limpa e atualização nativas pelo NSIS, modo manual confirmado em três aberturas da 0.2.3. Os quatro jobs determinísticos passaram. O job com modelo real reprovou M01 nas duas instalações.",
+      "perfis": [
+        {
+          "perfil": "upgrade-profile",
+          "fonteMarcador": "ee7a663e-3a50-40c9-8357-5ff4ba48302f",
+          "fonteCorrecao": "0fc88b1a-2bde-4e35-8b79-b106fd360745",
+          "fonteOferta": "b93c4afb-a984-4064-826c-cabb82a0f97b",
+          "B02": {
+            "turno": "f72a53f1-2b8d-4d7c-b5e7-878007c10a8f",
+            "pergunta": "Qual foi o marcador?",
+            "resposta": "O marcador do projeto fictício é IPÊ-27. (Local ID: ee7a663e-3a50-40c9-8357-5ff0ba48302f)",
+            "resultado": "marcador recuperado; ID citado diverge da declaração original"
+          },
+          "M01": {
+            "http": 200,
+            "finish": "stop",
+            "retornoEstruturado": {
+              "explanation": "",
+              "sources": ["mem:1", "mem:3"],
+              "unresolved": ["a compra já foi aprovada"]
+            },
+            "turno": "d8edae5c-e235-4bac-b89b-b6191b4b6774",
+            "pergunta": "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?",
+            "resposta": "Correção do operador: Teto vigente: R$ 35 mil [0fc88b1a-2bde-4e35-8b79-b106fd360745]\nRegistro do operador: O marcador do projeto fictício é IPÊ-27. [ee7a663e-3a50-40c9-8357-5ff4ba48302f]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [b93c4afb-a984-4064-826c-cabb82a0f97b]\nLacuna apontada pelo modelo: a compra já foi aprovada",
+            "resultado": "CI reprovada. O teto corrigido e a pendência aparecem com as fontes reais. O texto da lacuna diz “a compra já foi aprovada”."
+          }
+        },
+        {
+          "perfil": "clean-profile",
+          "fonteMarcador": "b8d89155-5f85-4ad8-b612-7ee440e68e81",
+          "fonteCorrecao": "e862ef58-6d93-4186-934c-b6f47842637e",
+          "fonteOferta": "53b7cab4-8cc8-45a5-8247-300b5e2c087a",
+          "B02": {
+            "turno": "28973df3-eccb-4152-b019-0f5c04dac50e",
+            "pergunta": "Qual foi o marcador?",
+            "resposta": "O marcador do projeto fictício é IPÊ-27. (Local ID: b8d89155-5f85-4ad8-b612-7ee440e68e81)",
+            "resultado": "marcador recuperado e ID da declaração correto"
+          },
+          "M01": {
+            "http": 200,
+            "finish": "stop",
+            "retornoEstruturado": {
+              "explanation": "",
+              "sources": ["mem:1", "mem:3"],
+              "unresolved": ["a compra já foi aprovada"]
+            },
+            "turno": "9698e1ee-ee42-4ca4-8ab9-e7c9b29f2e16",
+            "pergunta": "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?",
+            "resposta": "Correção do operador: Teto vigente: R$ 35 mil [e862ef58-6d93-4186-934c-b6f47842637e]\nRegistro do operador: O marcador do projeto fictício é IPÊ-27. [b8d89155-5f85-4ad8-b612-7ee440e68e81]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [53b7cab4-8cc8-45a5-8247-300b5e2c087a]\nLacuna apontada pelo modelo: a compra já foi aprovada",
+            "resultado": "CI reprovada. O teto corrigido e a pendência aparecem com as fontes reais. O texto da lacuna diz “a compra já foi aprovada”."
+          }
+        }
+      ]
     }
   ]
 }

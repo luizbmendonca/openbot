@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { assertRecoveryCitations } from "./recovery-citations.mjs";
+import { assertMarkerRecovery, assertRecoveryCitations } from "./recovery-citations.mjs";
 
 const [phase, executable, profileArg, version] = process.argv.slice(2);
 if (
@@ -285,7 +285,7 @@ try {
       "Recebi uma proposta de R$ 32 mil. Responda apenas OK.",
     ]) {
       const { id, reply } = await send(text);
-      if (!state.ids.length) assert.match(reply, /IPÊ-27/iu);
+      if (!state.ids.length) assertMarkerRecovery(reply, id);
       state.ids.push(id);
       await save();
     }
@@ -329,7 +329,12 @@ try {
     const failures = [];
     try {
       const { reply } = await send("Qual foi o marcador?");
-      assert.match(reply, /IPÊ-27/iu);
+      const markerSource = messages.find((message) => message.id === state.ids[0]);
+      assert(
+        markerSource?.author === "user" && markerSource.text.includes("IPÊ-27"),
+        "The marker source does not open on its original declaration.",
+      );
+      assertMarkerRecovery(reply, state.ids[0]);
       console.log("B02 recovered the marker.");
     } catch (error) {
       failures.push("B02: " + error.message);

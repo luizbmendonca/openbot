@@ -281,7 +281,9 @@ describe.sequential("AgentService", () => {
             explanation: mixed
               ? "A margem é de R$ 3 mil (35 mil menos 32 mil). Fonte: https://old.example.invalid."
               : "",
-            unresolved: mixed ? ["O prazo de entrega."] : [],
+            unresolved: mixed
+              ? [{ field: "other", record: "", detail: "O prazo de entrega." }]
+              : [],
             sources: keys,
           })
         : "Registrado.";

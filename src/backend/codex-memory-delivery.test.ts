@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -179,6 +179,39 @@ it("keeps Codex source-checked text out of live events and raw thread reads, whi
     const answers = after.messages.filter((m) => m.author === "assistant").map((m) => m.text);
     expect(answers.some((text) => text.includes(correct))).toBe(true);
     expect(answers).toContain(freeText);
+
+    // Reopen the two crash boundaries: the CLI has a completed wire answer, but the host
+    // lost its validated projection, either before or after persisting the native turn ID.
+    const lookup = active.service
+      .listQueue(bot.id)
+      .deliveries.find((row) => row.turnId === turns[0].id);
+    if (!lookup) throw Error("Missing lookup delivery.");
+    const mailboxPath = join(root, "mailbox.json");
+    const memoryPath = join(root, "task-memory", bot.id + ".json");
+    for (const persistedTurn of [turns[0].id, null]) {
+      await active.service.stop();
+      const memory = JSON.parse(await readFile(memoryPath, "utf8"));
+      memory.history = memory.history.filter(
+        (m: { turnId?: string; author: string }) =>
+          !(m.turnId === turns[0].id && m.author === "assistant"),
+      );
+      await writeFile(memoryPath, JSON.stringify(memory));
+      const mail = JSON.parse(await readFile(mailboxPath, "utf8"));
+      const row = mail.deliveries.find((d: { id: string }) => d.id === lookup.id);
+      row.status = persistedTurn ? "running" : "starting";
+      row.turnId = persistedTurn;
+      await writeFile(mailboxPath, JSON.stringify(mail));
+      active = await open();
+      const recovered = await active.service.readConversation(bot.id);
+      expectClean(recovered.messages);
+      expect(
+        recovered.messages.some((m) => m.author === "assistant" && m.turnId === turns[0].id),
+      ).toBe(false);
+      expect(recovered.messages.some((m) => m.text === freeText)).toBe(true);
+      expect(
+        active.service.listQueue(bot.id).deliveries.find((d) => d.id === lookup.id)?.status,
+      ).toBe("interrupted");
+    }
   } finally {
     await active?.service.stop();
     vi.restoreAllMocks();

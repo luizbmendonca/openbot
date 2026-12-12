@@ -5,19 +5,31 @@ import { createServer } from "node:http";
 function answer(prompt, selectSources) {
   const question = prompt.trim().split("\n").at(-1)?.trim();
   if (question?.startsWith("O marcador do projeto fictício é IPÊ-27")) return "IPÊ-27";
-  if (question === "Qual foi o marcador?")
-    return /O marcador do projeto fictício é IPÊ-27/iu.test(prompt) ? "IPÊ-27" : "Falta a fonte.";
-  if (question?.startsWith("Qual é o teto vigente")) {
-    const records = prompt
-      .split("\n")
-      .filter((line) => line.startsWith("{"))
-      .flatMap((line) => {
-        try {
-          return [JSON.parse(line)];
-        } catch {
-          return [];
-        }
+  const records = prompt
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return [];
+      }
+    });
+  if (question === "Qual foi o marcador?") {
+    const declaration = records.find(
+      (r) => r.author === "user" && /O marcador do projeto fictício é IPÊ-27/iu.test(r.text),
+    );
+    if (selectSources)
+      return JSON.stringify({
+        explanation: "",
+        sources: declaration?.key ? [declaration.key] : [],
+        unresolved: [],
       });
+    return declaration || /O marcador do projeto fictício é IPÊ-27/iu.test(prompt)
+      ? "IPÊ-27"
+      : "Falta a fonte.";
+  }
+  if (question?.startsWith("Qual é o teto vigente")) {
     const decision = records.find(
       (r) => r.author === "user" && r.kind === "decision" && /35 mil/iu.test(r.text),
     );

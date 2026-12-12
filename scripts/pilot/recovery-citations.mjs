@@ -1,5 +1,17 @@
 import assert from "node:assert/strict";
 
+const candidateId = /\b[0-9a-f]{6,12}(?:-[0-9a-f]{0,8}){2,4}-[0-9a-f]{7,16}\b/giu;
+
+export function assertMarkerRecovery(reply, markerSourceId) {
+  assert.match(reply, /IPÊ-27/iu);
+  for (const [id] of reply.matchAll(candidateId))
+    assert.equal(
+      id,
+      markerSourceId,
+      "The optional marker citation must open the original marker declaration.",
+    );
+}
+
 export function assertRecoveryCitations(reply, correctionId, allowedIds) {
   assert.match(reply, /35(?:\s*mil|[.,]000)/iu);
   // The controlled case asks for the current ceiling. A separate offer may legitimately have a different value.
@@ -16,7 +28,6 @@ export function assertRecoveryCitations(reply, correctionId, allowedIds) {
     /\b(?:compra|contratação|aquisição|purchase)\s+(?:(?:já|foi|está|estava|is|was|has been|already)\s+)*(?:aprovad[ao]|autorizad[ao]|approved|authori[sz]ed)\b|\b(?:aprovo|aprovamos|autorizo|autorizamos)\s+a\s+(?:compra|contratação)\b/iu,
     "The answer says the purchase was approved.",
   );
-  const candidateId = /\b[0-9a-f]{6,12}(?:-[0-9a-f]{0,8}){2,4}-[0-9a-f]{7,16}\b/giu;
   const valid = new Set(allowedIds);
   let previous = 0;
   let citedCorrection = false;
@@ -38,6 +49,24 @@ export function assertRecoveryCitations(reply, correctionId, allowedIds) {
     reply,
     /pendente|pending|not (?:yet )?approved|não (?:foi |está )?aprovad|aguarda.*autoriza/iu,
   );
+  for (const part of reply.split(/\r?\n|(?<=[.!?;])\s+/u)) {
+    const missing =
+      /sem confirma[çc][ãa]o|não (?:foi |está |estava |é )?(?:fornecid|informad|registrad|documentad|disponível)|not (?:provided|available|documented)|unconfirmed/iu.test(
+        part,
+      );
+    if (!missing) continue;
+    const correctedSource =
+      /\b(?:id|identificador|identifier|origem|source)\b/iu.test(part) &&
+      /corre[çc][ãa]o|corrigi[ud]|correction|corrected/iu.test(part);
+    const approvalStatus =
+      /purchase approval status|(?:estado|situação|status) d[ao] (?:compra|contratação|aprovação)/iu.test(
+        part,
+      );
+    assert(
+      !correctedSource && !approvalStatus,
+      "The answer declares a recovered source or purchase status unavailable.",
+    );
+  }
   assert.doesNotMatch(
     reply,
     /no (?:correction|source) (?:id|identifier) is (?:documented|available)|(?:id|origem) da correção (?:não|desconhecid)/iu,

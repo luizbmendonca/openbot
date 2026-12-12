@@ -5,7 +5,15 @@ const selection = z
   .object({
     explanation: z.string(),
     sources: z.array(z.string()),
-    unresolved: z.array(z.string()),
+    unresolved: z.array(
+      z
+        .object({
+          field: z.enum(["message_id", "recorded_status", "other"]),
+          record: z.string(),
+          detail: z.string(),
+        })
+        .strict(),
+    ),
   })
   .strict();
 
@@ -37,7 +45,35 @@ export function memoryAnswerFormat(sources: MemorySource[], allowExplanation: bo
             : { type: "string" },
           ...(sources.length ? {} : { maxItems: 0 }),
         },
-        unresolved: { type: "array", items: { type: "string" } },
+        unresolved: {
+          type: "array",
+          description:
+            "Only requested details still missing. Every selected record has an exact local message ID supplied by OpenBot. A pending authorization is a known state.",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["field", "record", "detail"],
+            properties: {
+              field: {
+                type: "string",
+                enum: ["message_id", "recorded_status", "other"],
+                description:
+                  "Use message_id for the local message identifier, recorded_status for the status of a matter, other for substantive missing facts such as authorship, dates or reasons.",
+              },
+              record: {
+                type: "string",
+                enum: ["", ...sources.map((source) => source.key)],
+                description:
+                  "Exact key of the record whose own field is requested. Use an empty string when the requested record is unavailable.",
+              },
+              detail: {
+                type: "string",
+                description:
+                  "Name the requested missing information in the user's language, without asserting an unverified outcome.",
+              },
+            },
+          },
+        },
       },
     },
   };
@@ -63,7 +99,7 @@ export function renderMemoryAnswer(
   // A malformed generated ID must not escape just because a group lost digits.
   // Requiring the long hexadecimal ends also keeps ordinary dates and arithmetic in prose.
   const rawReference = /\b[0-9a-f]{6,12}-(?:[0-9a-f]{0,8}-){2,4}[0-9a-f]{7,16}\b|\bmem:\d+\b/iu;
-  for (const text of [explanation, ...unresolved]) {
+  for (const text of [explanation, ...unresolved.map((gap) => gap.detail)]) {
     const prose = text.replace(/https?:\/\/[^\s<>"')\]]+/giu, (url) => {
       // A sentence may end directly after the URL.
       if (
@@ -91,7 +127,16 @@ export function renderMemoryAnswer(
   );
   // Keep other unknowns, even when the host can supplement an omitted current state.
   const uncertainty = hasSupplement ? "Lacuna apontada pelo modelo" : "Sem confirmação";
-  for (const unknown of unresolved.filter((text) => text.trim()))
-    lines.push(`${uncertainty}: ${unknown.trim()}`);
+  for (const gap of unresolved) {
+    const source = byKey.get(gap.record);
+    if (gap.record && !source) throw new MemoryAnswerError("unknown source key");
+    if (
+      source &&
+      selected.has(source.key) &&
+      (gap.field === "message_id" || (gap.field === "recorded_status" && source.requiredForStatus))
+    )
+      continue;
+    if (gap.detail.trim()) lines.push(`${uncertainty}: ${gap.detail.trim()}`);
+  }
   return lines.join("\n");
 }

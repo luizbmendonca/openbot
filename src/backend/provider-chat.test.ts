@@ -317,7 +317,7 @@ it("M01 renders each selected record with its own source and rejects a contradic
       JSON.stringify({
         sources: ["mem:1"],
         explanation: arithmetic,
-        unresolved: ["Dia da entrega."],
+        unresolved: [{ field: "other", record: "", detail: "Dia da entrega." }],
       }),
     ),
   );
@@ -359,7 +359,7 @@ it("retains an independent calculation with no available source and rechecks a r
         JSON.stringify({
           explanation: "3 + 4 = 7.",
           sources: [],
-          unresolved: ["Origem da correção."],
+          unresolved: [{ field: "message_id", record: "", detail: "Origem da correção." }],
         }),
       ),
     )

@@ -204,10 +204,10 @@ function purchaseDisposition(message: ConversationMessage) {
 
 function asksAboutHistory(query: string): boolean {
   return (
-    /\b(?:sua|sua última|minha|tua|your|my)\s+(?:resposta|mensagem|reply|answer|message)\b/iu.test(
+    /\b(?:sua|sua última|minha|tua|your|my)\s+(?:resposta|mensagem|pergunta|reply|answer|message|question)\b/iu.test(
       query,
     ) ||
-    /\b(?:respostas?|mensagens?|turnos?|afirmaç(?:ão|ões)|repl(?:y|ies)|messages?|answers?)\s+(?:anteriores?|passad[ao]s?|antig[ao]s?|do assistente|do agente|previously)/iu.test(
+    /\b(?:respostas?|mensagens?|perguntas?|turnos?|afirmaç(?:ão|ões)|repl(?:y|ies)|messages?|answers?)\s+(?:anteriores?|passad[ao]s?|antig[ao]s?|do assistente|do agente|previously)/iu.test(
       query,
     ) ||
     /\b(?:você|voce|assistente|agente|you)\s+(?:disse|respondeu|afirmou|said|told|answered)|\b(?:previous|prior|last|earlier)\s+(?:answer|reply|message)/iu.test(
@@ -580,6 +580,7 @@ export class TaskMemory {
           delete value.sourceId;
           delete value.recent;
           value.key = key;
+          if (requiredForStatus) value.knownStatus = true;
         }
         let line = JSON.stringify({ ...value, reais: amountsInReais(value.text) });
         if (Buffer.byteLength(line) + 1 > available) line = JSON.stringify(value);
@@ -640,6 +641,7 @@ export class TaskMemory {
             )
         : [];
       const terms = new Set(searchTerms(query));
+      const historicalQuery = asksAboutHistory(query);
       const related = (text: string) => searchTerms(text).some((word) => terms.has(word));
       const statusQuestion =
         /\b(?:situação|estado|status|pendências?|pendent(?:e|es)|aprovad[ao]s?|autorizad[ao]s?|approved|authorized|pending)\b/iu.test(
@@ -649,7 +651,7 @@ export class TaskMemory {
         allowSourceSelection &&
         statusQuestion &&
         !explicitReply &&
-        !asksAboutHistory(query) &&
+        !historicalQuery &&
         (/\?/u.test(query) ||
           /^(?:qual|quais|informe|mostre|confirme|verifique|liste|what|which|is|show|tell|list)\b/iu.test(
             query.trim(),
@@ -694,14 +696,33 @@ export class TaskMemory {
           !/https?:\/\/|\b(?:web|internet|site|página|website|url)\b/iu.test(query));
       const sourceFocused =
         !explicitReply &&
-        !asksAboutHistory(query) &&
+        !historicalQuery &&
         (/\?|^(?:informe|mostre|confirme|tell|show)\b/iu.test(query) ||
           (allowSourceSelection && asksForSources)) &&
         current.some((entry) => directSource(entry) && related(entry.text));
+      // Only a short lookup for an operator-declared identifier enters this route.
+      // Requests to write or analyze something using the identifier remain ordinary turns.
+      const directReference =
+        /^\s*qual\s+(?:(?:foi|é|era)\s+)?(?:[oa]\s+)?(marcador|código|identificador|referência)(?:\s+(?:d[aeo]|para)\s+([\p{L}\p{N} -]{1,60}))?\s*\??\s*$/iu.exec(
+          query,
+        );
+      const referenceRecords =
+        directReference &&
+        current.filter(
+          (entry) =>
+            entry.author === "user" &&
+            entry.subject.split(" ")[0] ===
+              `reference-${directReference[1].toLocaleLowerCase("pt-BR")}` &&
+            searchTerms(directReference[2] ?? "").every((term) =>
+              searchTerms(entry.subject).includes(term),
+            ),
+        );
       const selectSources =
         allowSourceSelection &&
         !explicitReply &&
-        ((asksForSources && (sourceFocused || explicitLocalReference)) || requiredStates.size > 0);
+        ((asksForSources && (sourceFocused || explicitLocalReference)) ||
+          requiredStates.size > 0 ||
+          Boolean(referenceRecords?.length));
       // A request to cite a recorded fact can be answered directly. Reserve generated prose
       // for a separate reasoning, calculation, comparison or composition requested by the operator.
       const allowExplanation =
@@ -715,7 +736,7 @@ export class TaskMemory {
         : undefined;
       if (selectSources) {
         header =
-          "Select every record needed by its key in sources. OpenBot displays each fact with its real message ID. List missing details in unresolved. Use the user’s language. Keep message IDs and keys out of prose.\n";
+          "Every key has an exact message ID supplied by OpenBot. Never report that ID missing. Select relevant keys. A recorded pending state answers its status. List other gaps in the user’s language. No IDs in prose.\n";
         header += allowExplanation
           ? "Give the requested calculation or reasoning in explanation. Cite only verified page URLs.\n"
           : "This is a lookup. The explanation must be empty.\n";
@@ -723,7 +744,9 @@ export class TaskMemory {
       }
       const humanReports = new Set(current.filter(directSource).map((entry) => entry.text));
       const seenClaims = new Set<string>();
-      for (const entry of current) {
+      const lookupRecords =
+        selectSources && referenceRecords?.length ? referenceRecords : undefined;
+      for (const entry of lookupRecords ?? current) {
         const { kind, text, sourceId, author } = entry;
         if (author !== "user") {
           // Keep a distinct sourced observation. Previous replies and guesses do not override a matching operator source.
@@ -762,14 +785,32 @@ export class TaskMemory {
       let selected = 0;
       for (
         let index = task.history.length - 1;
-        index >= task.contextStart && selected < 8;
+        !lookupRecords && index >= task.contextStart && selected < 8;
         index--
       ) {
         const message = task.history[index];
         if (excluded.has(message.id)) continue;
-        if (sourceFocused && (message.author !== "user" || !related(message.text))) continue;
+        let text = message.text;
+        if (selectSources && !historicalQuery && message.author === "user") {
+          // A previous request is evidence of what was asked, not of the requested fact.
+          // Keep the related assertions in mixed messages under their original message ID.
+          const segments = text.split(/(?<=[.!?])\s+|\n/u);
+          const request = (part: string) =>
+            part.endsWith("?") ||
+            /^(?:\/|(?:qual|quais|quem|quanto|quando|onde|como|responda|informe|diga|descreva|explique|confirme|what|which|who|where|when|how|answer|tell|explain)\b)/iu.test(
+              part.trimStart(),
+            );
+          if (segments.some(request)) {
+            text = segments
+              .filter((part) => !request(part) && related(part))
+              .join(" ")
+              .trim();
+            if (!text) continue;
+          }
+        }
+        if (sourceFocused && (message.author !== "user" || !related(text))) continue;
         selected++;
-        include({ recent: message.id, author: message.author, text: message.text.slice(0, 600) });
+        include({ recent: message.id, author: message.author, text: text.slice(0, 600) });
       }
       // Allocate current facts first, then place them nearest to the question for conflict resolution.
       const lines = [...reports, ...operatorReports, ...operatorFacts];

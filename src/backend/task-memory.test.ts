@@ -408,7 +408,14 @@ it("retains the relevant open state and its human source when the model chooses 
       JSON.stringify({
         explanation: "",
         sources: correction ? [correction.key] : [],
-        unresolved: ["purchase approval status", "Prazo de entrega"],
+        unresolved: [
+          {
+            field: "recorded_status",
+            record: sources.find((source) => source.id === "offer")?.key ?? "",
+            detail: "purchase approval status",
+          },
+          { field: "other", record: "", detail: "Prazo de entrega" },
+        ],
       }),
       sources,
       { allowExplanation: turn.allowExplanation, verifiedUrls: [] },
@@ -434,4 +441,85 @@ it("retains the relevant open state and its human source when the model chooses 
   expect(await ask(query)).toContain("Contratação pendente de autorização do operador. [offer]");
   await reopened.capture("a", message("resolved", "user", "Autorizei a compra."), null);
   expect(await ask(query)).not.toContain("Contratação pendente de autorização do operador.");
+});
+
+it("binds short factual marker lookups to matching human declarations without affecting ordinary requests", async () => {
+  const { renderMemoryAnswer } = await import("./memory-answer");
+  await store.capture(
+    "a",
+    message("marker", "user", "O marcador do projeto fictício é IPÊ-27."),
+    null,
+  );
+  await store.capture("a", message("noise", "user", "Aprovei um teto de R$ 18 mil."), null);
+  await store.capture("a", message("wrong", "assistant", "O marcador é ROSA-93."), null);
+  await store.capture(
+    "b",
+    message("other", "user", "O marcador do projeto fictício é MEL-8."),
+    null,
+  );
+  const reopened = new TaskMemory(profile);
+  for (const budget of [1024, 8192]) {
+    for (const query of ["Qual foi o marcador?", "Qual é o marcador do projeto fictício?"]) {
+      const turn = await reopened.turnContext("a", "q", budget, query, false, true);
+      expect(turn.sources?.map((source) => source.id)).toEqual(["marker"]);
+      expect(turn.allowExplanation).toBe(false);
+      expect(turn.text).not.toMatch(/ROSA-93|MEL-8|18 mil/);
+      const answer = renderMemoryAnswer(
+        JSON.stringify({ explanation: "", sources: ["mem:1"], unresolved: [] }),
+        turn.sources ?? [],
+        { allowExplanation: false, verifiedUrls: [] },
+      );
+      expect(answer).toContain("IPÊ-27. [marker]");
+    }
+  }
+  expect(
+    (await reopened.turnContext("a", "q", 100, "Qual foi o marcador?", false, true)).sources,
+  ).toEqual([]);
+  for (const query of [
+    "Escreva um conto sobre o marcador.",
+    "Qual foi o marcador do projeto Aurora?",
+    "Como usar o marcador?",
+    "Qual é a cor do marcador?",
+  ]) {
+    expect(
+      (await reopened.turnContext("a", "q", 8192, query, false, true)).sources,
+    ).toBeUndefined();
+  }
+  expect(
+    (await reopened.turnContext("a", "q", 8192, "Qual foi o marcador?", true, true)).sources,
+  ).toBeUndefined();
+});
+
+it("keeps earlier questions readable without admitting them as proof of the answer", async () => {
+  const prior =
+    "Qual é o teto atual, o ID exato da mensagem que corrigiu o teto e o estado da contratação? Responda em português. /no_think";
+  await store.capture("a", message("ceiling", "user", "Aprovei o teto de R$ 35 mil."), null);
+  await store.capture("a", message("earlier-question", "user", prior), null);
+  await store.capture(
+    "a",
+    message(
+      "mixed",
+      "user",
+      "O prazo da contratação continua em cinco dias. Qual será o teto amanhã?",
+    ),
+    null,
+  );
+  const reopened = new TaskMemory(profile);
+  const query = "Qual é o teto vigente, a fonte da correção e o prazo da contratação?";
+  const turn = await reopened.turnContext("a", "current", 8192, query, false, true);
+  expect(turn.sources?.map((source) => source.id)).not.toContain("earlier-question");
+  expect(turn.sources?.find((source) => source.id === "mixed")?.text).toBe(
+    "O prazo da contratação continua em cinco dias.",
+  );
+  expect(turn.sources?.map((source) => source.id)).toContain("ceiling");
+  expect(turn.text).not.toMatch(/Responda em português|Qual será o teto amanhã/);
+  expect(
+    await reopened.context(
+      "a",
+      "current",
+      8192,
+      "Qual foi a minha pergunta anterior sobre o teto?",
+    ),
+  ).toContain(prior);
+  expect(await reopened.referenceText("a", "earlier-question", prior)).toBe(prior);
 });
