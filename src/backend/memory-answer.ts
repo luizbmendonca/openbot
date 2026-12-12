@@ -20,6 +20,7 @@ const selection = z
 export interface MemoryAnswerOptions {
   allowExplanation: boolean;
   verifiedUrls: string[];
+  canonicalLookup?: boolean;
 }
 
 export class MemoryAnswerError extends Error {
@@ -84,6 +85,11 @@ export function renderMemoryAnswer(
   sources: MemorySource[],
   options: MemoryAnswerOptions,
 ) {
+  // The selector proved that these records completely answer this exact lookup within
+  // its budget. The provider turn still runs, but no model-generated field is evidence.
+  const sourceLine = (source: MemorySource) => `${source.label}: ${source.text} [${source.id}]`;
+  if (options.canonicalLookup && !options.allowExplanation && sources.length)
+    return sources.map(sourceLine).join("\n");
   let json: unknown;
   try {
     json = JSON.parse(reply);
@@ -118,7 +124,7 @@ export function renderMemoryAnswer(
   for (const key of selected) {
     const source = byKey.get(key);
     if (!source) throw new MemoryAnswerError("unknown source key");
-    lines.push(`${source.label}: ${source.text} [${source.id}]`);
+    lines.push(sourceLine(source));
   }
   if (!lines.length) lines.push("As fontes disponíveis na memória não confirmam o pedido.");
   if (explanation.trim()) lines.push(`Explicação do modelo: ${explanation.trim()}`);

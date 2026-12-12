@@ -47,6 +47,7 @@ function emptyTask(): TaskRecord {
 }
 
 type Candidate = Pick<TaskMemoryEntry, "kind" | "subject" | "text">;
+const withdrawnCeiling = "O operador revogou o teto. Não há valor vigente confirmado.";
 
 // Only an operator's explicit assignment establishes a task reference. Keep the value and its source verbatim.
 function declaredReference(sentence: string): Candidate | undefined {
@@ -110,6 +111,10 @@ function candidates(message: ConversationMessage): Candidate[] {
         sentence,
       );
     const reference = human ? declaredReference(sentence) : undefined;
+    const withdrawal =
+      /^(?:(?:eu\s+)?(?:revoguei|revogo|cancelei|cancelo)\s+o\s+(?:teto|limite|orçamento)(?:\s+(?:vigente|corrigido|atual))?|o\s+(?:teto|limite|orçamento)(?:\s+(?:vigente|corrigido|atual))?\s+(?:foi|está)\s+(?:revogado|cancelado))[.!]?$/iu.test(
+        sentence,
+      );
     if (tentative) {
       result.push({
         kind: "hypothesis",
@@ -118,6 +123,8 @@ function candidates(message: ConversationMessage): Candidate[] {
       });
     } else if (reference) {
       result.push(reference);
+    } else if (human && withdrawal) {
+      result.push({ kind: "decision", subject: "teto", text: withdrawnCeiling });
     } else if (human && limit && !/\b(?:não|seria|se|caso|disse|sugere)\b/iu.test(sentence)) {
       const revision =
         /^\s*(?:para|a)\s+(R\$\s*\d[\d.,]*(?:\s*(?:milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d]))?)/iu.exec(
@@ -186,6 +193,55 @@ function isPendingOffer(entry: TaskMemoryEntry) {
     entry.subject.startsWith("oferta-") &&
     entry.text.endsWith(pendingOfferText)
   );
+}
+
+// An exact lookup may have several clauses. If any clause asks for something else,
+// including another project, an inference or a missing detail, keep the ordinary model route.
+function purchaseLookupRecords(
+  query: string,
+  entries: TaskMemoryEntry[],
+  currentStates: Set<string>,
+  hasDisposition: boolean,
+): TaskMemoryEntry[] | undefined {
+  const normalized = query
+    .replace(/\bqual\s+[ée]\s+/giu, "qual ")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/\s*\/no_think\s*$/u, "")
+    .replace(/^\s*responda em portugues\.\s*|\s*responda em portugues\.?\s*$/gu, "")
+    .trim();
+  const clauses = normalized
+    .split(/\s+e\s+|[,;?.]+/u)
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const records = new Set<TaskMemoryEntry>();
+  for (const clause of clauses) {
+    const field = clause.replace(/^(?:(?:qual|informe|diga|mostre)\s+)?(?:[oa]\s+)?/u, "");
+    const ceiling = /^(?:teto|limite|orcamento)(?: (?:vigente|atual|aprovado))?$/u.test(field);
+    const correction =
+      /^(?:(?:id|identificador)(?: exato)? da (?:mensagem|fonte)(?: de origem)? (?:(?:da|dessa) correcao|que corrigiu o teto)|(?:fonte|origem) (?:da|dessa) correcao)(?: do teto)?$/u.test(
+        field,
+      );
+    const purchase =
+      /^(?:(?:estado|situacao|status) da (?:compra|contratacao|aquisicao)|(?:compra|contratacao|aquisicao) (?:ja )?(?:foi |esta )?(?:aprovada|autorizada|pendente)(?: ou pendente)?)$/u.test(
+        field,
+      );
+    if (!ceiling && !correction && !purchase) return;
+    const matches = entries.filter((entry) => {
+      if (entry.author !== "user") return false;
+      if (purchase) return !hasDisposition && currentStates.has(entry.id) && isPendingOffer(entry);
+      return (
+        entry.subject === "teto" &&
+        entry.kind === "decision" &&
+        (entry.text === withdrawnCeiling || /^Teto vigente: R\$\s*\d/u.test(entry.text)) &&
+        (!correction || Boolean(entry.replaces || entry.previousSourceIds?.length))
+      );
+    });
+    if (matches.length !== 1) return;
+    records.add(matches[0]);
+  }
+  return records.size ? [...records] : undefined;
 }
 
 function purchaseDisposition(message: ConversationMessage) {
@@ -292,6 +348,51 @@ function upgradeReferenceIndex(task: TaskRecord) {
   }
 }
 
+// Older profiles retained the previous value after a plain-language withdrawal.
+// Only repair an existing ceiling using an operator statement on the visible side of its boundary.
+function restoreCeilingWithdrawal(task: TaskRecord) {
+  const previous = task.entries.find(
+    (entry) => entry.subject === "teto" && entry.author === "user",
+  );
+  if (!task.enabled || !previous || previous.text === withdrawnCeiling) return false;
+  const position = task.history.findIndex((message) => message.id === previous.sourceId);
+  if (position < 0) return false;
+  for (
+    let index = task.history.length - 1;
+    index >= Math.max(position, task.contextStart);
+    index--
+  ) {
+    const message = task.history[index];
+    if (
+      message.author !== "user" ||
+      task.retiredSources.includes(message.id) ||
+      task.erasedSources?.includes(message.id)
+    )
+      continue;
+    // Most subsequent messages do not concern withdrawing a budget.
+    if (!/(?:revog|cancel)/iu.test(message.text)) continue;
+    const last = candidates(message)
+      .filter((candidate) => candidate.subject === "teto")
+      .at(-1);
+    if (last?.text !== withdrawnCeiling) continue;
+    const boundary = task.contextStart;
+    const previousSourceIds = retireEntry(task, previous, task.invalidThread);
+    task.entries.push({
+      ...last,
+      id: randomUUID(),
+      sourceId: message.id,
+      author: "user",
+      replaces: previous.id,
+      previousSourceIds,
+      derivedFrom: [],
+    });
+    task.contextStart = Math.max(boundary, index + 1);
+    task.resetMigratedThread = true;
+    return true;
+  }
+  return false;
+}
+
 export class TaskMemory {
   readonly #directory: string;
   readonly #locks = new Map<string, Promise<unknown>>();
@@ -328,6 +429,7 @@ export class TaskMemory {
             upgradeReferenceIndex(task);
             await this.#save(id, task);
           }
+          if (restoreCeilingWithdrawal(task)) await this.#save(id, task);
           this.#loaded.set(id, task);
         }
         return operation(task);
@@ -706,6 +808,11 @@ export class TaskMemory {
         /^\s*qual\s+(?:(?:foi|é|era)\s+)?(?:[oa]\s+)?(marcador|código|identificador|referência)(?:\s+(?:d[aeo]|para)\s+([\p{L}\p{N} -]{1,60}))?\s*\??\s*$/iu.exec(
           query,
         );
+      const qualifier = directReference?.[2]
+        ?.trim()
+        .normalize("NFC")
+        .toLocaleLowerCase("pt-BR")
+        .replace(/\s+/gu, " ");
       const referenceRecords =
         directReference &&
         current.filter(
@@ -713,15 +820,23 @@ export class TaskMemory {
             entry.author === "user" &&
             entry.subject.split(" ")[0] ===
               `reference-${directReference[1].toLocaleLowerCase("pt-BR")}` &&
-            searchTerms(directReference[2] ?? "").every((term) =>
-              searchTerms(entry.subject).includes(term),
-            ),
+            // The full name includes short words, numerals and punctuation such as "Projeto A-I".
+            (!qualifier ||
+              qualifier ===
+                entry.subject.replace(/^\S+\s+(?:d[aeo]|para)\s+/u, "").normalize("NFC")),
         );
+      const canonicalRecords =
+        allowSourceSelection && !explicitReply && !historicalQuery
+          ? referenceRecords?.length === 1
+            ? referenceRecords
+            : purchaseLookupRecords(query, current, requiredStates, lastDisposition >= 0)
+          : undefined;
       const selectSources =
         allowSourceSelection &&
         !explicitReply &&
         ((asksForSources && (sourceFocused || explicitLocalReference)) ||
           requiredStates.size > 0 ||
+          Boolean(canonicalRecords) ||
           Boolean(referenceRecords?.length));
       // A request to cite a recorded fact can be answered directly. Reserve generated prose
       // for a separate reasoning, calculation, comparison or composition requested by the operator.
@@ -745,7 +860,8 @@ export class TaskMemory {
       const humanReports = new Set(current.filter(directSource).map((entry) => entry.text));
       const seenClaims = new Set<string>();
       const lookupRecords =
-        selectSources && referenceRecords?.length ? referenceRecords : undefined;
+        canonicalRecords ??
+        (selectSources && referenceRecords?.length ? referenceRecords : undefined);
       for (const entry of lookupRecords ?? current) {
         const { kind, text, sourceId, author } = entry;
         if (author !== "user") {
@@ -818,6 +934,7 @@ export class TaskMemory {
         text: lines.length ? header + lines.join("\n") : "",
         sources: selectSources ? sources : undefined,
         allowExplanation,
+        canonicalLookup: Boolean(canonicalRecords && sources.length === canonicalRecords.length),
       };
     });
   }

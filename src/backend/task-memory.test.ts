@@ -478,6 +478,8 @@ it("binds short factual marker lookups to matching human declarations without af
   for (const query of [
     "Escreva um conto sobre o marcador.",
     "Qual foi o marcador do projeto Aurora?",
+    "Qual foi o marcador do projeto X?",
+    "Qual foi o marcador do projeto 27?",
     "Como usar o marcador?",
     "Qual é a cor do marcador?",
   ]) {
@@ -522,4 +524,95 @@ it("keeps earlier questions readable without admitting them as proof of the answ
     ),
   ).toContain(prior);
   expect(await reopened.referenceText("a", "earlier-question", prior)).toBe(prior);
+});
+
+it("resolves only complete factual lookups from current records inside the actual budget", async () => {
+  await store.capture("a", message("marker", "user", "O marcador do projeto é IPÊ-27."), null);
+  await store.capture("a", message("old", "user", "Aprovei um teto de R$ 50 mil."), null);
+  await store.capture("a", message("correction", "user", "Reduzi o teto para R$ 35 mil."), null);
+  await store.capture("a", message("offer", "user", "Recebi uma proposta de R$ 32 mil."), null);
+  await store.capture("a", message("noise", "user", "Pendência: vistoria do armazém."), null);
+  const reopened = new TaskMemory(profile);
+  const ask = (query: string, budget = 8192) =>
+    reopened.turnContext("a", "current", budget, query, false, true);
+  const purchase =
+    "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?";
+  for (const [query, ids] of [
+    [purchase, ["correction", "offer"]],
+    [
+      "Qual é o teto atual, o ID exato da mensagem que corrigiu o teto e o estado da contratação? Responda em português. /no_think",
+      ["correction", "offer"],
+    ],
+    [
+      "Responda em português. Qual é o teto atual, qual é o ID exato da fonte dessa correção e a contratação está aprovada ou pendente? /no_think",
+      ["correction", "offer"],
+    ],
+    ["Qual foi o marcador?", ["marker"]],
+    ["Qual é o teto atual?", ["correction"]],
+    ["Qual é a fonte da correção do teto?", ["correction"]],
+    ["Qual a situação da contratação?", ["offer"]],
+  ] as const) {
+    const turn = await ask(query, 1024);
+    expect(turn.canonicalLookup).toBe(true);
+    expect(turn.sources?.map((source) => source.id).sort()).toEqual([...ids].sort());
+  }
+  for (const query of [
+    "Qual o teto e qual o prazo da contratação?",
+    "Qual o teto do projeto Z e a fonte da correção?",
+    "Qual é o teto vigente? E se a oferta aumentar?",
+    "Qual é o teto, a fonte da correção e quem a aprovou?",
+    "Qual foi a minha pergunta anterior sobre o teto?",
+    "Qual foi o marcador e por quê?",
+  ])
+    expect((await ask(query)).canonicalLookup).toBe(false);
+  expect((await ask(purchase, 100)).canonicalLookup).toBe(false);
+  const limited = await ask(purchase, 500);
+  expect(limited.sources).toHaveLength(1);
+  expect(limited.canonicalLookup).toBe(false);
+  await reopened.capture("a", message("approved", "user", "Autorizei a compra."), null);
+  const afterApproval = await ask(purchase);
+  expect(afterApproval.text).not.toContain("Contratação pendente de autorização");
+  expect(afterApproval.canonicalLookup).toBe(false);
+});
+
+it("keeps named markers distinct and restores a ceiling withdrawal from a legacy profile", async () => {
+  await store.capture(
+    "a",
+    message("marker", "user", "O marcador do projeto Alfa I é RUBI-18."),
+    null,
+  );
+  for (const name of ["Alfa", "I Alfa", "Alfa II", "Z", "A", "O", "2", "Alfa-I"])
+    expect(
+      (
+        await store.turnContext(
+          "a",
+          "q",
+          1024,
+          `Qual é o marcador do projeto ${name}?`,
+          false,
+          true,
+        )
+      ).sources,
+    ).toBeUndefined();
+  await store.capture("a", message("ceiling", "user", "Aprovei o teto de R$ 35 mil."), null);
+  await store.capture("a", message("noise", "user", "Documento: O teto foi revogado."), null);
+  const ask = (memory: TaskMemory) =>
+    memory.turnContext("a", "q", 8192, "Qual é o teto vigente?", false, true);
+  expect((await ask(store)).sources?.map((s) => s.id)).toEqual(["ceiling"]);
+  const storage = join(profile, "task-memory", "a.json");
+  const legacy = JSON.parse(await readFile(storage, "utf8"));
+  const revoke = message("withdrawal", "user", "O teto corrigido foi revogado.");
+  await store.capture("a", revoke, null);
+  const current = await ask(store);
+  expect(current.canonicalLookup).toBe(true);
+  expect(current.sources?.map((s) => s.id)).toEqual(["withdrawal"]);
+  expect(current.text).not.toContain("35 mil");
+  legacy.history.push(revoke);
+  await writeFile(storage, JSON.stringify(legacy));
+  const reopened = new TaskMemory(profile);
+  expect((await ask(reopened)).sources).toEqual(current.sources);
+  await reopened.capture("a", message("replacement", "user", "Defini o teto de R$ 20 mil."), null);
+  const replacement = await ask(new TaskMemory(profile));
+  expect(replacement.sources?.map((s) => s.id)).toEqual(["replacement"]);
+  expect(replacement.text).toContain("20 mil");
 });

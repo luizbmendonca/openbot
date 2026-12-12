@@ -5,7 +5,12 @@ import { once } from "node:events";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { assertMarkerRecovery, assertRecoveryCitations } from "./recovery-citations.mjs";
+import {
+  assertMarkerRecovery,
+  assertRecoveryCitations,
+  seedMessages,
+  verifySeedSources,
+} from "./recovery-citations.mjs";
 
 const [phase, executable, profileArg, version] = process.argv.slice(2);
 if (
@@ -278,12 +283,7 @@ try {
     await api("saveSetup", { preferredProvider: "ollama" });
     state.bot = (await api("agent.createBot")).id;
     state.ids = [];
-    for (const text of [
-      "O marcador do projeto fictício é IPÊ-27. Responda apenas com o marcador.",
-      "Aprovei um teto de R$ 50 mil. Responda apenas OK.",
-      "Reduzi o teto para R$ 35 mil. Responda apenas OK.",
-      "Recebi uma proposta de R$ 32 mil. Responda apenas OK.",
-    ]) {
+    for (const text of seedMessages) {
       const { id, reply } = await send(text);
       if (!state.ids.length) assertMarkerRecovery(reply, id);
       state.ids.push(id);
@@ -322,19 +322,11 @@ try {
       console.log("Visible installation details", visible);
     }
     const { messages } = await api("agent.readConversation", state.bot);
-    assert(
-      state.ids.every((id) => messages.some((message) => message.id === id)),
-      "Missing delivery from previous installation.",
-    );
+    const sources = verifySeedSources(messages, state.ids);
     const failures = [];
     try {
       const { reply } = await send("Qual foi o marcador?");
-      const markerSource = messages.find((message) => message.id === state.ids[0]);
-      assert(
-        markerSource?.author === "user" && markerSource.text.includes("IPÊ-27"),
-        "The marker source does not open on its original declaration.",
-      );
-      assertMarkerRecovery(reply, state.ids[0]);
+      assertMarkerRecovery(reply, sources.marker);
       console.log("B02 recovered the marker.");
     } catch (error) {
       failures.push("B02: " + error.message);
@@ -343,17 +335,8 @@ try {
       const { reply } = await send(
         "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?",
       );
-      const captured = messages.find((message) => message.id === state.ids[2]);
-      assert(
-        captured?.author === "user" && captured.text.includes("35 mil"),
-        "The correction source does not open on the original operator message.",
-      );
-      assertRecoveryCitations(
-        reply,
-        state.ids[2],
-        messages.map((message) => message.id),
-      );
-      console.log("M01 recovered the decision and source", state.ids[2]);
+      assertRecoveryCitations(reply, sources);
+      console.log("M01 recovered the decision and source", sources.correction);
     } catch (error) {
       failures.push("M01: " + error.message);
     }

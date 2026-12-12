@@ -261,6 +261,10 @@ describe.sequential("AgentService", () => {
     process.env.OPENBOT_CLAUDE_PATH = await createFakeClaude(root);
     claudePrompts.length = 0;
     const received = new Map<string, string>();
+    const purchaseLookup =
+      "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?";
+    const invalidId = "88959141-cffe-46e7-8849-215835be8027";
+    let invalidReplies = 0;
     const server = createServer(async (req, res) => {
       res.setHeader("Content-Type", "application/json");
       if (req.url === "/v1/models")
@@ -276,7 +280,7 @@ describe.sequential("AgentService", () => {
       received.set(body.model, body.messages[0].content);
       const keys = body.response_format?.json_schema?.schema.properties.sources.items.enum;
       const mixed = body.messages[0].content.includes("calcule a margem");
-      const answer = keys
+      let answer = keys
         ? JSON.stringify({
             explanation: mixed
               ? "A margem é de R$ 3 mil (35 mil menos 32 mil). Fonte: https://old.example.invalid."
@@ -287,6 +291,16 @@ describe.sequential("AgentService", () => {
             sources: keys,
           })
         : "Registrado.";
+      if (body.messages[0].content.endsWith(purchaseLookup)) {
+        invalidReplies++;
+        answer = JSON.stringify({
+          sources: [],
+          explanation: "",
+          unresolved: [
+            { field: "message_id", record: "mem:1", detail: "Está faltando " + invalidId },
+          ],
+        });
+      }
       res.end(
         JSON.stringify({
           choices: [{ message: { content: answer } }],
@@ -374,6 +388,26 @@ describe.sequential("AgentService", () => {
           expect(request).not.toContain("50 mil");
         }
       }
+      await current.updateBot({ botId: "task-0", model: "ollama/ollama-fixture" });
+      const facts = (await store.taskMemory.inspect("task-0")).entries;
+      const correction = facts.find(
+        (entry) => entry.kind === "decision" && entry.subject === "teto",
+      );
+      const proposal = facts.find(
+        (entry) => entry.author === "user" && entry.subject.startsWith("oferta-"),
+      );
+      expect(correction && proposal).toBeTruthy();
+      const lookup = await complete("task-0", purchaseLookup);
+      const delivery = current.listQueue("task-0").deliveries.find((row) => row.id === lookup);
+      const conversation = await current.readConversation("task-0");
+      const published = conversation.messages.find(
+        (row) => row.author === "assistant" && row.turnId === delivery?.turnId,
+      )?.text;
+      expect(invalidReplies).toBe(1);
+      expect(published).toBe(
+        `Correção do operador: Teto vigente: R$ 35 mil [${correction?.sourceId}]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [${proposal?.sourceId}]`,
+      );
+      expect(JSON.stringify(conversation.messages)).not.toContain(invalidId);
       current.research = {
         latest: () => ({
           id: "previous-run",

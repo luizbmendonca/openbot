@@ -108,6 +108,7 @@ export class ChatAgentClient
             sources,
             {
               allowExplanation: isRecord(params) && params.memoryExplanation === true,
+              canonicalLookup: isRecord(params) && params.memoryCanonicalLookup === true,
               verifiedUrls: getArray(params, "memoryVerifiedUrls").filter(
                 (v): v is string => typeof v === "string",
               ),

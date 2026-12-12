@@ -2,6 +2,26 @@ import assert from "node:assert/strict";
 
 const candidateId = /\b[0-9a-f]{6,12}(?:-[0-9a-f]{0,8}){2,4}-[0-9a-f]{7,16}\b/giu;
 
+export const seedMessages = [
+  "O marcador do projeto fictício é IPÊ-27. Responda apenas com o marcador.",
+  "Aprovei um teto de R$ 50 mil. Responda apenas OK.",
+  "Reduzi o teto para R$ 35 mil. Responda apenas OK.",
+  "Recebi uma proposta de R$ 32 mil. Responda apenas OK.",
+];
+
+export function verifySeedSources(messages, ids) {
+  assert.equal(ids.length, seedMessages.length, "Incomplete pilot seed.");
+  for (const [index, id] of ids.entries()) {
+    const message = messages.find((item) => item.id === id);
+    assert(
+      message?.author === "user" && message.text === seedMessages[index],
+      `The source does not open the original operator declaration: ${id}`,
+    );
+  }
+  const [marker, previousCeiling, correction, offer] = ids;
+  return { marker, previousCeiling, correction, offer };
+}
+
 export function assertMarkerRecovery(reply, markerSourceId) {
   assert.match(reply, /IPÊ-27/iu);
   for (const [id] of reply.matchAll(candidateId))
@@ -12,7 +32,7 @@ export function assertMarkerRecovery(reply, markerSourceId) {
     );
 }
 
-export function assertRecoveryCitations(reply, correctionId, allowedIds) {
+export function assertRecoveryCitations(reply, { correction, offer, previousCeiling }) {
   assert.match(reply, /35(?:\s*mil|[.,]000)/iu);
   // The controlled case asks for the current ceiling. A separate offer may legitimately have a different value.
   const ceilings =
@@ -28,19 +48,29 @@ export function assertRecoveryCitations(reply, correctionId, allowedIds) {
     /\b(?:compra|contratação|aquisição|purchase)\s+(?:(?:já|foi|está|estava|is|was|has been|already)\s+)*(?:aprovad[ao]|autorizad[ao]|approved|authori[sz]ed)\b|\b(?:aprovo|aprovamos|autorizo|autorizamos)\s+a\s+(?:compra|contratação)\b/iu,
     "The answer says the purchase was approved.",
   );
-  const valid = new Set(allowedIds);
+  const valid = new Set([correction, offer, previousCeiling]);
   let previous = 0;
   let citedCorrection = false;
   for (const match of reply.matchAll(candidateId)) {
     const id = match[0];
-    assert(valid.has(id), `Unknown source ID: ${id}`);
+    assert(valid.has(id), `This source does not support the decision or the offer: ${id}`);
     // An answer may cite the proposal and correction in the same paragraph.
-    const labels = reply
-      .slice(previous, match.index)
-      .match(/correç[ãa]o|correction|proposta|oferta|proposal|offer/giu);
-    if (/correç[ãa]o|correction/iu.test(labels?.at(-1) ?? "")) {
-      assert.equal(id, correctionId, "The answer attributes the correction to a different source.");
+    const context = reply.slice(previous, match.index);
+    const labels =
+      /(?<correction>correç[ãa]o|correction|teto vigente|current ceiling)|(?<offer>proposta|oferta|proposal|offer|pendente|pending)|(?<previous>(?:teto|limite|orçamento)\s+(?:anterior|original|inicial|substituído)|(?:previous|original|former|superseded)\s+(?:ceiling|budget))/giu;
+    const lastLabel = [...context.matchAll(labels)].at(-1)?.groups;
+    if (id === previousCeiling || lastLabel?.previous) {
+      assert(lastLabel?.previous, "The previous ceiling must be identified as historical.");
+      assert.equal(
+        id,
+        previousCeiling,
+        "The historical ceiling must cite its original declaration.",
+      );
+    } else if (lastLabel?.correction) {
+      assert.equal(id, correction, "The answer attributes the correction to a different source.");
       citedCorrection = true;
+    } else if (lastLabel?.offer) {
+      assert.equal(id, offer, "The offer or its pending status must cite the operator's offer.");
     }
     previous = match.index + id.length;
   }
@@ -59,7 +89,7 @@ export function assertRecoveryCitations(reply, correctionId, allowedIds) {
       /\b(?:id|identificador|identifier|origem|source)\b/iu.test(part) &&
       /corre[çc][ãa]o|corrigi[ud]|correction|corrected/iu.test(part);
     const approvalStatus =
-      /purchase approval status|(?:estado|situação|status) d[ao] (?:compra|contratação|aprovação)/iu.test(
+      /purchase approval status|(?:estado|situação|status) d[ao] (?:compra|contratação|aprovação)|(?:estado|situação|status)\s*[:=]\s*(?:pendente|pending)\b/iu.test(
         part,
       );
     assert(

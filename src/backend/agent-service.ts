@@ -1454,7 +1454,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           threadId,
           deliveryId: delivery.id,
           sources: selected.sources,
-          options: { allowExplanation: selected.allowExplanation, verifiedUrls: [] },
+          options: {
+            allowExplanation: selected.allowExplanation,
+            verifiedUrls: [],
+            canonicalLookup: selected.canonicalLookup,
+          },
         });
         outputSchema = memoryAnswerFormat(selected.sources, selected.allowExplanation).schema;
       }
@@ -1472,6 +1476,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             ? {
                 memorySources: selected.sources,
                 memoryExplanation: selected.allowExplanation,
+                memoryCanonicalLookup: selected.canonicalLookup,
                 memoryResearchRun: researchRun,
                 memoryVerifiedUrls: verifiedUrls,
               }

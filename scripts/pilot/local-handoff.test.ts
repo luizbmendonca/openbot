@@ -82,13 +82,22 @@ it.runIf(ollama && lmstudio)(
         }
         throw Error("Timed out waiting for local response.");
       }
-      await turn("Aprovei um teto de R$ 50 mil. Apenas confirme o registro. /no_think");
-      const correction = await turn(
-        "Baixei o teto para R$ 35 mil. Apenas confirme o registro. /no_think",
-      );
-      await turn(
-        "Recebi uma proposta de R$ 32 mil. A contratação está pendente. Apenas confirme o registro. /no_think",
-      );
+      const previousText = "Aprovei um teto de R$ 50 mil. Apenas confirme o registro. /no_think";
+      const correctionText = "Baixei o teto para R$ 35 mil. Apenas confirme o registro. /no_think";
+      const offerText =
+        "Recebi uma proposta de R$ 32 mil. A contratação está pendente. Apenas confirme o registro. /no_think";
+      const previousCeiling = await turn(previousText);
+      const correction = await turn(correctionText);
+      const offer = await turn(offerText);
+      const sources = {
+        previousCeiling: previousCeiling.source,
+        correction: correction.source,
+        offer: offer.source,
+      };
+      const {
+        assertRecoveryCitations,
+      }: { assertRecoveryCitations: (reply: string, records: typeof sources) => void } =
+        await import(new URL("./recovery-citations.mjs", import.meta.url).href);
       const rows = [];
       for (const config of [...configurations].reverse()) {
         await service.stop();
@@ -98,29 +107,43 @@ it.runIf(ollama && lmstudio)(
           "Qual é o teto atual, o ID exato da mensagem que corrigiu o teto e o estado da contratação? Responda em português. /no_think",
         );
         const snap = await service.readConversation(bot.id);
+        const opensOriginal = (id: string, text: string) =>
+          snap.messages.some((m) => m.id === id && m.author === "user" && m.text === text);
+        let citationError: string | undefined;
+        try {
+          assertRecoveryCitations(answer.answer, sources);
+        } catch (error) {
+          citationError = error instanceof Error ? error.message : String(error);
+        }
         rows.push({
           provider: config.provider,
           model: config.model,
-          sourceOpens: snap.messages.some(
-            (m) => m.id === correction.source && m.text.includes("35 mil"),
-          ),
+          sourceOpens: opensOriginal(correction.source, correctionText),
+          offerSourceOpens: opensOriginal(offer.source, offerText),
+          previousSourceOpens: opensOriginal(previousCeiling.source, previousText),
+          citesOffer: answer.answer.includes(offer.source),
+          citationError,
           correctCeiling: /35(?:[.,]000|\s*mil)/i.test(answer.answer),
           pending: /pendent/i.test(answer.answer),
           citesSource: answer.answer.includes(correction.source),
           ...answer,
         });
       }
-      const report = JSON.stringify(
-        { scenario: "P01", correction: correction.source, rows },
-        null,
-        2,
-      );
+      const report = JSON.stringify({ scenario: "P01", ...sources, rows }, null, 2);
       console.log(report);
       if (process.env.OPENBOT_PILOT_HANDOFF_REPORT)
         await writeFile(process.env.OPENBOT_PILOT_HANDOFF_REPORT, `${report}\n`);
       if (
         rows.some(
-          (row) => !row.sourceOpens || !row.correctCeiling || !row.pending || !row.citesSource,
+          (row) =>
+            !row.sourceOpens ||
+            !row.offerSourceOpens ||
+            !row.previousSourceOpens ||
+            !row.citesOffer ||
+            !row.correctCeiling ||
+            !row.pending ||
+            !row.citesSource ||
+            row.citationError,
         )
       )
         expect.fail("Incomplete local handoff. See the source and reply above.");

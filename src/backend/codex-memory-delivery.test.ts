@@ -163,6 +163,31 @@ it("keeps Codex source-checked text out of live events and raw thread reads, whi
         .map((m) => m.text)
         .join("\n"),
     ).toContain(correct);
+    await store.taskMemory.capture(
+      bot.id,
+      {
+        id: "marker-source",
+        author: "user",
+        source: "user",
+        status: "completed",
+        text: "O marcador do projeto é IPÊ-27.",
+        createdAt: new Date().toISOString(),
+      },
+      null,
+    );
+    mode = "invalid";
+    await deliver("Qual foi o marcador?", "completed");
+    expect(requests.at(-1)?.outputSchema).toBeDefined();
+    const markerTurn = (await service.readConversation(bot.id)).messages;
+    expect(
+      markerTurn.some(
+        (message) =>
+          message.author === "assistant" &&
+          message.text === "Registro do operador: O marcador do projeto é IPÊ-27. [marker-source]",
+      ),
+    ).toBe(true);
+    expectClean(markerTurn);
+    expectClean(events);
     mode = "free";
     await deliver("Conte uma história de uma frase sobre uma luz.", "completed");
     expect(requests.at(-1)?.outputSchema).toBeUndefined();
