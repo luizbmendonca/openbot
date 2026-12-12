@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { PROVIDERS } from "../shared/providers";
 import { isRecord } from "./protocol";
 import { type ProviderConnection, validateConnection } from "./provider-settings";
+import type { FileSkillOutput } from "./skill-file-output";
 
 export type { ProviderConnection } from "./provider-settings";
 
@@ -15,6 +16,7 @@ export interface ChatResult {
 }
 export interface FileAccess {
   available(): boolean;
+  current?(): boolean;
   read(signal: AbortSignal): Promise<string>;
 }
 interface Message {
@@ -234,6 +236,7 @@ export async function runProviderChat(
   maxOutputTokens: number,
   file?: FileAccess,
   outputFormat?: StructuredChatOutput,
+  fileOutput?: FileSkillOutput,
 ): Promise<ChatResult> {
   const { provider, endpoint, model } = validateConnection(connection);
   if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1)
@@ -277,6 +280,9 @@ export async function runProviderChat(
       max_tokens: maxOutputTokens,
       stream: false,
       ...(useTool ? { tools: [READ_TOOL] } : {}),
+      ...(useTool && fileOutput
+        ? { tool_choice: { type: "function", function: { name: READ_TOOL.function.name } } }
+        : {}),
       ...(outputFormat
         ? {
             response_format: {
@@ -293,10 +299,18 @@ export async function runProviderChat(
         connection.allowFileTool &&
         file?.available(),
     );
-  let result = await complete(canRead());
+  const offered = canRead();
+  let fileContent: string | undefined;
+  let result = await complete(offered);
   const message = result?.choices?.[0]?.message;
   let inputTokens = result?.usage?.prompt_tokens ?? null,
     outputTokens = result?.usage?.completion_tokens ?? null;
+  const unavailable = () => ({
+    text: fileOutput?.unavailable ?? "Leitura atual indisponível.",
+    inputTokens,
+    outputTokens,
+  });
+  if (fileOutput && (!offered || !canRead())) return unavailable();
   if (message?.tool_calls?.length) {
     const call = message.tool_calls[0];
     if (
@@ -308,12 +322,21 @@ export async function runProviderChat(
     )
       throw new Error("This task has no authorized file read.");
     signal.throwIfAborted();
-    const content = await file.read(signal);
+    try {
+      fileContent = await file.read(signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (fileOutput) return unavailable();
+      throw error;
+    }
     signal.throwIfAborted();
-    if (!canRead()) throw new Error("File access was revoked.");
+    if (!canRead() || file.current?.() === false) {
+      if (fileOutput) return unavailable();
+      throw new Error("File access was revoked or the selected file changed.");
+    }
     messages.push(
       { role: "assistant", content: message.content ?? null, tool_calls: [call] },
-      { role: "tool", content, tool_call_id: call.id },
+      { role: "tool", content: fileContent, tool_call_id: call.id },
     );
     result = await complete(false);
     inputTokens =
@@ -324,6 +347,27 @@ export async function runProviderChat(
       outputTokens !== null && result.usage?.completion_tokens !== undefined
         ? outputTokens + result.usage.completion_tokens
         : null;
+  }
+  if (fileOutput?.literal && fileContent === undefined && file && canRead()) {
+    // A literal read was explicitly requested. A model that skipped the tool cannot
+    // supply its own transcription; obtain the result directly under the same grant.
+    try {
+      fileContent = await file.read(signal);
+    } catch {
+      signal.throwIfAborted();
+      return unavailable();
+    }
+  }
+  signal.throwIfAborted();
+  if (fileContent !== undefined && (!canRead() || file?.current?.() === false)) {
+    if (fileOutput) return unavailable();
+    throw new Error("File access was revoked or the selected file changed.");
+  }
+  if (fileOutput && fileContent === undefined) return unavailable();
+  if (fileOutput?.literal) {
+    return fileContent === undefined
+      ? unavailable()
+      : { text: fileOutput.prefix + fileContent + fileOutput.suffix, inputTokens, outputTokens };
   }
   const output = result?.choices?.[0]?.message?.content;
   if (typeof output !== "string" || !output.trim()) throw new Error("The model returned no text.");

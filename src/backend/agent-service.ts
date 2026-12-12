@@ -71,6 +71,7 @@ import {
 import { type ProviderConnection, probeProvider } from "./provider-chat";
 import { ProviderFiles } from "./provider-files";
 import type { ProviderSettingsStore } from "./provider-settings";
+import { selectedFileOutput } from "./skill-file-output";
 import type { MemorySource } from "./task-memory";
 
 interface NativeMemoryAnswer {
@@ -814,10 +815,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             connection,
             (threadId) => {
               const owner = this.#threadToBot.get(threadId) ?? "";
-              return {
-                available: () => this.#files.available(owner),
-                read: (signal) => this.#files.read(owner, signal),
-              };
+              return this.#files.access(owner);
             },
             (threadId) => {
               const bot = this.listBots().find((bot) => bot.id === this.#threadToBot.get(threadId));
@@ -1327,8 +1325,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         return;
       }
 
+      const skill = this.skills?.forTurn(bot.id, delivery.id);
+      const fileOutput =
+        skill && delivery.sender.kind === "user" && !managedAttachments.length
+          ? selectedFileOutput(skill, delivery.text)
+          : undefined;
       let text = delivery.text || "The user shared attached local files.";
-      if (delivery.sender.kind === "user" && delivery.replyToMessageId) {
+      if (delivery.sender.kind === "user" && delivery.replyToMessageId && !fileOutput) {
         const referenced = snapshot.messages.find(
           (message) => message.id === delivery.replyToMessageId,
         );
@@ -1372,7 +1375,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (managedAttachments.length) {
         text += `\n\nAttached local files:\n${managedAttachments.map((item) => `- ${item.name}: ${item.path}`).join("\n")}`;
       }
-      const skill = this.skills?.forTurn(bot.id, delivery.id);
       if (skill) {
         if (!this.providerConnection(bot.model))
           throw new Error(
@@ -1389,7 +1391,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const research = this.research;
       let researchRun: string | undefined;
       let verifiedUrls: string[] = [];
-      if (research && ["ollama", "lmstudio"].includes(providerForBot(bot))) {
+      if (!fileOutput && research && ["ollama", "lmstudio"].includes(providerForBot(bot))) {
         const latest = research.latest(bot.id);
         if (latest && (await memory.allowsReply(bot.id, new Date(latest.started).toISOString()))) {
           const evidence = research.context(bot.id);
@@ -1421,7 +1423,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           !managedAttachments.length &&
           !this.#files.available(bot.id),
       );
-      if (selected.text) text = `${selected.text}\n\nCurrent message:\n${text}`;
+      if (!fileOutput && selected.text) text = `${selected.text}\n\nCurrent message:\n${text}`;
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {
         input.push(
@@ -1472,6 +1474,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           effort: bot.reasoningEffort,
           clientUserMessageId: delivery.id,
           ...(outputSchema ? { outputSchema } : {}),
+          ...(client instanceof ChatAgentClient && fileOutput ? { fileOutput } : {}),
           ...(client instanceof ChatAgentClient && selected.sources
             ? {
                 memorySources: selected.sources,

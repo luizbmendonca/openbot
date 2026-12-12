@@ -17,6 +17,7 @@ import {
   type TurnRecord,
 } from "./protocol";
 import { type FileAccess, type ProviderConnection, runProviderChat } from "./provider-chat";
+import type { FileSkillOutput } from "./skill-file-output";
 import type { MemorySource } from "./task-memory";
 
 export class ChatAgentClient
@@ -98,6 +99,22 @@ export class ChatAgentClient
           isRecord(params) && Array.isArray(params.memorySources)
             ? (params.memorySources as MemorySource[])
             : undefined;
+        const selected = this.file(threadId);
+        const template =
+          isRecord(params) && isRecord(params.fileOutput) ? params.fileOutput : undefined;
+        const fileOutput =
+          template &&
+          typeof template.literal === "boolean" &&
+          typeof template.prefix === "string" &&
+          typeof template.suffix === "string" &&
+          typeof template.unavailable === "string"
+            ? {
+                literal: template.literal,
+                prefix: template.prefix,
+                suffix: template.suffix,
+                unavailable: template.unavailable,
+              }
+            : undefined;
         const controller = new AbortController();
         const promise = new Promise<void>((resolve) => setImmediate(resolve)).then(() =>
           this.#generate(
@@ -114,6 +131,8 @@ export class ChatAgentClient
               ),
             },
             getString(params, "memoryResearchRun"),
+            selected,
+            fileOutput,
           ),
         );
         this.#active.set(threadId, { id: turn.id, controller, promise });
@@ -131,6 +150,8 @@ export class ChatAgentClient
     sources: MemorySource[] | undefined,
     options: MemoryAnswerOptions,
     researchRun: string | null,
+    selected: FileAccess,
+    fileOutput?: FileSkillOutput,
   ) {
     const notify = (method: string, params: Record<string, unknown>) =>
       this.emit("notification", { method, params: { threadId, turnId: turn.id, ...params } });
@@ -139,7 +160,6 @@ export class ChatAgentClient
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(240_000)]);
       let used = this.connection;
-      const selected = this.file(threadId);
       let fileRead = false;
       const format = sources ? memoryAnswerFormat(sources, options.allowExplanation) : undefined;
       const reply =
@@ -158,12 +178,14 @@ export class ChatAgentClient
                 ? undefined
                 : {
                     available: () => selected.available(),
+                    current: () => selected.current?.() ?? selected.available(),
                     read: async (signal) => {
                       fileRead = true;
                       return selected.read(signal);
                     },
                   },
               format,
+              fileOutput,
             ).catch(async (error) => {
               if (
                 signal.aborted ||
@@ -176,17 +198,23 @@ export class ChatAgentClient
               // A selection reply needs a provider that can enforce the source schema.
               if (!backup || (sources && backup.provider === "copilot")) throw error;
               used = backup;
-              return runProviderChat(backup, prompt, signal, 2048, undefined, format);
+              return runProviderChat(backup, prompt, signal, 2048, undefined, format, fileOutput);
             });
       signal.throwIfAborted();
       if (researchRun && options.verifiedUrls.length) {
         const permitted = new Set(this.researchUrls(threadId, researchRun));
         options.verifiedUrls = options.verifiedUrls.filter((url) => permitted.has(url));
       } else options.verifiedUrls = [];
+      let text = sources ? renderMemoryAnswer(reply.text, sources, options) : reply.text;
+      // Recheck on the publishing side of the async boundary, before any event or history write.
+      if (fileRead && !(selected.current?.() ?? selected.available())) {
+        if (!fileOutput) throw new Error("File access was revoked or the selected file changed.");
+        text = fileOutput.unavailable;
+      } else if (fileOutput && !fileRead) text = fileOutput.unavailable;
       const item = {
         type: "agentMessage",
         id: randomUUID(),
-        text: sources ? renderMemoryAnswer(reply.text, sources, options) : reply.text,
+        text,
         usage: {
           provider: used.provider,
           model: used.model,

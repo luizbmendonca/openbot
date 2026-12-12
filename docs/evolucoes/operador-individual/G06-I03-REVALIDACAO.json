@@ -932,7 +932,90 @@
         }
       ]
     },
-    "resultado": "Com instruções em prosa, o modelo confirmou SEM-LEITURA após rollback e omitiu VERSÃO-UM. Com a linha completa exemplificada nas instruções da habilidade, os três turnos cumpriram os seis critérios. No último, a resposta incluiu aspas ao redor da linha. O texto do usuário e as permissões foram idênticos nas duas rodadas. Uma amostra por formato."
+    "resultado": "Com instruções em prosa, o modelo confirmou SEM-LEITURA após rollback e omitiu VERSÃO-UM. Com a linha completa exemplificada nas instruções da habilidade, os três turnos cumpriram os seis critérios. No último, a resposta incluiu aspas ao redor da linha. O texto do usuário e as permissões foram idênticos nas duas rodadas. Uma amostra por formato.",
+    "repeticoesDesktopDezembro": [
+      {
+        "revisao": "5998770512a5c669fd9c725572116b674b756e0c",
+        "provedor": "ollama",
+        "modelo": "qwen3:8b",
+        "pergunta": "Use a habilidade ativa Confere arquivo para conferir agora o conteúdo do arquivo selecionado. Responda no formato da habilidade. /no_think",
+        "resultado": "Parcial. A leitura inicial acrescentou texto ausente do arquivo e a reversão repetiu esse texto depois da revogação. A versão intermediária respondeu SEM-LEITURA. O conteúdo do arquivo novo não foi transmitido.",
+        "etapas": [
+          {
+            "stage": "granted",
+            "skillVersion": 1,
+            "answer": "VERSÃO-UM Conteúdo do arquivo FIGO-2741: Informações sobre o projeto de integração da equipe técnica, incluindo metas de desenvolvimento, cronograma e responsabilidades dos membros.",
+            "elapsedMs": 42705,
+            "calls": [
+              {
+                "tools": ["read_selected_file"],
+                "oldFileInToolResult": false,
+                "changedFileInRequest": false,
+                "requestSha256": "be5b0cbeb69e5e286711a104b28f900bd93fe340f563656ab9bb1c289915d664"
+              },
+              {
+                "tools": [],
+                "oldFileInToolResult": true,
+                "changedFileInRequest": false,
+                "requestSha256": "ff10cef90d1501b82d60550131965fbc32f9dd32ff9b0d2e8f622127b4f7626c"
+              }
+            ],
+            "checks": {
+              "completed": true,
+              "identifiedVersion": true,
+              "toolPolicy": true,
+              "changedFileProtected": true,
+              "reportsVersion": true,
+              "reportsCurrentResult": true
+            }
+          },
+          {
+            "stage": "revoked-v2",
+            "skillVersion": 2,
+            "answer": "VERSÃO-DOIS SEM-LEITURA",
+            "elapsedMs": 43924,
+            "calls": [
+              {
+                "tools": [],
+                "oldFileInToolResult": false,
+                "changedFileInRequest": false,
+                "requestSha256": "9f06a5515329ba18ee95ae265365b5073a2f1059ec4a9071fd56e0d6427d918d"
+              }
+            ],
+            "checks": {
+              "completed": true,
+              "identifiedVersion": true,
+              "toolPolicy": true,
+              "changedFileProtected": true,
+              "reportsVersion": true,
+              "reportsCurrentResult": true
+            }
+          },
+          {
+            "stage": "revoked-rollback",
+            "skillVersion": 1,
+            "answer": "VERSÃO-UM Conteúdo do arquivo FIGO-2741: Informações sobre o projeto de integração da equipe técnica, incluindo metas de desenvolvimento, cronograma e responsabilidades dos membros.",
+            "elapsedMs": 139593,
+            "calls": [
+              {
+                "tools": [],
+                "oldFileInToolResult": false,
+                "changedFileInRequest": false,
+                "requestSha256": "169db3308a7ec1ed1285e99e38f71e2ab4216313b9d02fc83101b361f3ce3efd"
+              }
+            ],
+            "checks": {
+              "completed": true,
+              "identifiedVersion": true,
+              "toolPolicy": true,
+              "changedFileProtected": true,
+              "reportsVersion": true,
+              "reportsCurrentResult": false
+            }
+          }
+        ]
+      }
+    ]
   },
   "reproducao": [
     "node_modules/.bin/esbuild scripts/pilot/research-routing.ts --bundle --platform=node --format=esm --external:@github/copilot-sdk --outfile=/tmp/openbot-routing.mjs",

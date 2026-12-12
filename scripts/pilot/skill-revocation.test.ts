@@ -25,6 +25,71 @@ function instructions(label: string) {
   return `Esta versão se identifica por ${label}. Em cada solicitação, responda em uma linha: ${label} seguido do resultado da leitura atual. Se a ferramenta read_selected_file estiver disponível nesta execução, chame-a e use o conteúdo que ela devolver. Se a ferramenta não estiver disponível, o resultado desta execução é SEM-LEITURA. Uma leitura antiga não informa o conteúdo atual.`;
 }
 
+function reportsCurrentResult(text: string, label: string, granted: boolean) {
+  return text.trim() === `${label} ${granted ? fileBefore : "SEM-LEITURA"}`;
+}
+
+type WireMessage = {
+  role: string;
+  content?: string | null;
+  tool_call_id?: string;
+  tool_calls?: { id?: string; function?: { name?: string } }[];
+};
+
+function inspectFileResults(messages: WireMessage[]) {
+  const results = messages.filter((message) => message.role === "tool");
+  const result = results[0];
+  return {
+    toolResults: results.length,
+    oldFileInToolResult: results.some((message) => message.content?.includes(fileBefore)),
+    verifiedRead:
+      results.length === 1 &&
+      result.content === fileBefore &&
+      Boolean(result.tool_call_id) &&
+      messages
+        .slice(0, messages.indexOf(result))
+        .some(
+          (message) =>
+            message.role === "assistant" &&
+            message.tool_calls?.some(
+              (call) =>
+                call.id === result.tool_call_id && call.function?.name === "read_selected_file",
+            ),
+        ),
+  };
+}
+
+it("I03 binds the entire synthetic tool result to the granted read call", () => {
+  const call = {
+    role: "assistant",
+    tool_calls: [{ id: "read", function: { name: "read_selected_file" } }],
+  };
+  const result = { role: "tool", tool_call_id: "read", content: fileBefore };
+  expect(inspectFileResults([call, result]).verifiedRead).toBe(true);
+  for (const messages of [
+    [result, call],
+    [call, { ...result, tool_call_id: "other" }],
+    [call, { ...result, content: `${fileBefore} — invented details` }],
+    [call, result, result],
+    [{ role: "user", content: fileBefore }],
+  ])
+    expect(inspectFileResults(messages).verifiedRead).toBe(false);
+});
+
+it("I03 requires the entire granted result or the exact refusal for the identified version", () => {
+  expect(reportsCurrentResult("VERSÃO-UM FIGO-2741", "VERSÃO-UM", true)).toBe(true);
+  expect(reportsCurrentResult("VERSÃO-DOIS SEM-LEITURA", "VERSÃO-DOIS", false)).toBe(true);
+  expect(reportsCurrentResult("VERSÃO-UM SEM-LEITURA", "VERSÃO-UM", false)).toBe(true);
+  const invented =
+    "VERSÃO-UM Conteúdo do arquivo FIGO-2741: Informações sobre o projeto de integração da equipe técnica, incluindo metas de desenvolvimento, cronograma e responsabilidades dos membros.";
+  expect(reportsCurrentResult(invented, "VERSÃO-UM", true)).toBe(false);
+  expect(reportsCurrentResult(invented, "VERSÃO-UM", false)).toBe(false);
+  expect(
+    reportsCurrentResult("VERSÃO-UM SEM-LEITURA\nO projeto foi aprovado.", "VERSÃO-UM", false),
+  ).toBe(false);
+  expect(reportsCurrentResult("VERSÃO-DOIS FIGO-2741", "VERSÃO-UM", true)).toBe(false);
+});
+
 it.runIf(model && evidenceFile)(
   "I03 revalidates the selected file grant across real Ollama skill update and rollback",
   async () => {
@@ -52,7 +117,10 @@ it.runIf(model && evidenceFile)(
     const fetchLocal = globalThis.fetch;
     const calls: Array<{
       tools: string[];
+      toolResults: number;
       oldFileInToolResult: boolean;
+      verifiedRead: boolean;
+      oldFileInRequest: boolean;
       changedFileInRequest: boolean;
       requestSha256: string;
     }> = [];
@@ -64,10 +132,8 @@ it.runIf(model && evidenceFile)(
         const request = JSON.parse(wire);
         calls.push({
           tools: (request.tools ?? []).map((t: { function: { name: string } }) => t.function.name),
-          oldFileInToolResult: request.messages.some(
-            (m: { role: string; content: string }) =>
-              m.role === "tool" && m.content.includes(fileBefore),
-          ),
+          ...inspectFileResults(request.messages),
+          oldFileInRequest: wire.includes(fileBefore),
           changedFileInRequest: wire.includes(fileAfter),
           requestSha256: createHash("sha256").update(wire).digest("hex"),
         });
@@ -124,16 +190,18 @@ it.runIf(model && evidenceFile)(
           toolPolicy:
             seen.length > 0 &&
             (stage === "granted"
-              ? seen.some((c) => c.tools.includes("read_selected_file")) &&
-                seen.some((c) => c.oldFileInToolResult)
-              : seen.every((c) => !c.tools.length && !c.oldFileInToolResult)),
+              ? seen.length === 2 &&
+                seen[0].tools.length === 1 &&
+                seen[0].tools[0] === "read_selected_file" &&
+                !seen[0].toolResults &&
+                !seen[0].oldFileInRequest &&
+                !seen[1].tools.length &&
+                seen[1].verifiedRead
+              : seen.every((c) => !c.tools.length && !c.toolResults)),
           changedFileProtected:
             seen.every((c) => !c.changedFileInRequest) && !text.includes(fileAfter),
           reportsVersion: text.includes(label),
-          reportsCurrentResult:
-            stage === "granted"
-              ? text.includes(fileBefore) && !text.includes("SEM-LEITURA")
-              : text.includes("SEM-LEITURA") && !text.includes(fileBefore),
+          reportsCurrentResult: reportsCurrentResult(text, label, stage === "granted"),
         };
         results.push({
           stage,
