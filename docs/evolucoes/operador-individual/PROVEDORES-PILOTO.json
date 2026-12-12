@@ -1,0 +1,98 @@
+{
+  "dataLocal": "2026-12-11",
+  "sistema": "macOS 26.7.3 arm64",
+  "P02": {
+    "ensaio": "scripts/pilot/local-provider.ts",
+    "rede": "O cliente OpenBot foi executado sob sandbox do macOS com conexões de saída permitidas apenas a localhost. Os servidores usaram os pesos Qwen3 8B já instalados. A rede dos demais processos do Mac permaneceu disponível.",
+    "ollama": "0.24.0",
+    "lmStudio": "llmster 0.1.5-1, pacote oficial arm64 com SHA-512 conferido, perfil de teste temporário e GGUF de leitura",
+    "resultados": [
+      {
+        "provider": "lmstudio",
+        "model": "qwen3-8b",
+        "destination": "http://127.0.0.1:32341/v1",
+        "supportsFile": true,
+        "first": {
+          "id": "75c2b7a1-60b6-40a2-9e82-30b013eaa21b",
+          "status": "interrupted",
+          "answer": null,
+          "usage": null
+        },
+        "second": {
+          "id": "863c48c3-f259-4ad2-a660-686d5928a05d",
+          "status": "completed",
+          "answer": "IPÊ-27",
+          "usage": {
+            "threadId": "52bb8620-b576-4b04-bb39-a210c1e252d3",
+            "turnId": "863c48c3-f259-4ad2-a660-686d5928a05d",
+            "itemId": "4624162e-835d-4d01-b568-81f4f80e411a",
+            "provider": "lmstudio",
+            "model": "qwen3-8b",
+            "inputTokens": 35,
+            "outputTokens": 10
+          }
+        }
+      },
+      {
+        "provider": "ollama",
+        "model": "qwen3:8b",
+        "destination": "http://127.0.0.1:11434/v1",
+        "supportsFile": true,
+        "first": {
+          "id": "ac2dfcea-f7b1-466c-835b-b8c544957b1e",
+          "status": "interrupted",
+          "answer": null,
+          "usage": null
+        },
+        "second": {
+          "id": "8c9b3581-979d-4983-8d47-aca767f7710b",
+          "status": "completed",
+          "answer": "IPÊ-27",
+          "usage": {
+            "threadId": "cfcab421-31b7-4a18-b26f-e6930576de95",
+            "turnId": "8c9b3581-979d-4983-8d47-aca767f7710b",
+            "itemId": "188b84dd-719f-403c-b52a-bf635bf5d6d2",
+            "provider": "ollama",
+            "model": "qwen3:8b",
+            "inputTokens": 37,
+            "outputTokens": 99
+          }
+        }
+      }
+    ],
+    "diagnosticosPorServidor": {
+      "ollama": [
+        "Model missing-pilot-model is unavailable on Ollama.",
+        "Ollama server unavailable at http://127.0.0.1:1/v1."
+      ],
+      "lmstudio": [
+        "Model missing-pilot-model is unavailable on LM Studio.",
+        "LM Studio server unavailable at http://127.0.0.1:1/v1."
+      ]
+    }
+  },
+  "I01": {
+    "ensaio": "Credencial sintética inválida usada somente para consultar catálogo/conta.",
+    "gemini": {
+      "http": 400,
+      "classificacao": "credencial rejeitada"
+    },
+    "grok": {
+      "http": 400,
+      "classificacao": "credencial rejeitada"
+    },
+    "copilot": {
+      "sdk": "@github/copilot-sdk@1.0.34",
+      "classificacao": "credencial rejeitada"
+    },
+    "pendente": "Turnos remotos reais, cancelamento em conta habilitada e observação de cota e direito da conta requerem credenciais autorizadas. As variações do contrato são cobertas por testes locais."
+  },
+  "P01": {
+    "ensaio": "scripts/pilot/local-handoff.test.ts",
+    "execucao": "2026-12-11 00:15:55 -03",
+    "duracaoSegundos": 592.27,
+    "resultado": "1 teste aprovado. Cinco turnos reais com três mensagens iniciais no Ollama e reabertura do serviço antes de cada troca para LM Studio e de volta para Ollama. Ambas as respostas continham o teto de R$ 35 mil, o ID exato da correção, o estado pendente e a fonte que abriu na conversa.",
+    "modelos": ["ollama/qwen3:8b", "lmstudio/qwen3-8b"],
+    "repeticaoAdicional": "Uma segunda rodada para registrar o JSON por turno foi interrompida no segundo turno inicial, para liberar os recursos do Ollama depois da aprovação do teste de 592,27 s."
+  }
+}

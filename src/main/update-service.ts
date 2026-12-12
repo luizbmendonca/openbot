@@ -20,6 +20,10 @@ interface UpdateServiceEvents {
 interface UpdateServiceOptions {
   currentVersion: string;
   enabled: boolean;
+  disabledReason?: string;
+  nativeMacUpdater?: {
+    on(event: "update-downloaded", listener: () => void): unknown;
+  };
   beforeInstall: () => Promise<void>;
   initialCheckDelayMs?: number;
   checkIntervalMs?: number;
@@ -28,13 +32,16 @@ interface UpdateServiceOptions {
 const DEFAULT_CHECK_INTERVAL = 4 * 60 * 60 * 1_000;
 
 export function supportsInstalledUpdates(platform: NodeJS.Platform): boolean {
-  return platform === "darwin" || platform === "win32";
+  // The current NSIS release has no configured Authenticode publisher.
+  return platform === "darwin";
 }
 
 export class UpdateService extends EventEmitter<UpdateServiceEvents> {
   readonly #updater: UpdateAdapter;
-  readonly #options: Required<Omit<UpdateServiceOptions, "beforeInstall">> &
-    Pick<UpdateServiceOptions, "beforeInstall">;
+  readonly #options: UpdateServiceOptions & {
+    initialCheckDelayMs: number;
+    checkIntervalMs: number;
+  };
   #status: UpdateStatus;
   #checkTimer: ReturnType<typeof setTimeout> | null = null;
   #started = false;
@@ -53,12 +60,14 @@ export class UpdateService extends EventEmitter<UpdateServiceEvents> {
       availableVersion: null,
       progress: null,
       checkedAt: null,
-      message: options.enabled ? null : "Updates are available in installed desktop builds.",
+      message: options.enabled
+        ? null
+        : (options.disabledReason ?? "Updates are available in installed desktop builds."),
     };
   }
 
   start(scheduleChecks = true): void {
-    if (this.#started) return;
+    if (this.#started || !this.#options.enabled) return;
     this.#started = true;
     this.#updater.autoDownload = false;
     this.#updater.autoInstallOnAppQuit = true;
@@ -88,14 +97,23 @@ export class UpdateService extends EventEmitter<UpdateServiceEvents> {
     this.#updater.on("download-progress", (progress: ProgressInfo) => {
       this.#setStatus({ phase: "downloading", progress: clampProgress(progress.percent) });
     });
-    this.#updater.on("update-downloaded", (info: UpdateInfo) => {
-      this.#setStatus({
-        phase: "ready",
-        availableVersion: info.version,
-        progress: 100,
-        message: null,
-      });
-    });
+    const ready = (version: string | null) => {
+      if (this.#status.phase === "downloading" && version)
+        this.#setStatus({
+          phase: "ready",
+          availableVersion: version,
+          progress: 100,
+          message: null,
+        });
+    };
+    if (this.#options.nativeMacUpdater) {
+      // electron-updater announces the ZIP before Squirrel verifies the app's signature.
+      this.#options.nativeMacUpdater.on("update-downloaded", () =>
+        ready(this.#status.availableVersion),
+      );
+    } else {
+      this.#updater.on("update-downloaded", (info: UpdateInfo) => ready(info.version));
+    }
     this.#updater.on("error", () => this.#setError());
 
     if (scheduleChecks && this.#options.enabled) {

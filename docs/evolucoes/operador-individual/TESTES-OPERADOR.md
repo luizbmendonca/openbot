@@ -1,5 +1,7 @@
 # Cenários de teste · Um operador
 
+**Execução de 10–11 de dezembro de 2026.** A branch do piloto tem resultados por cenário, limitações e roteiros de reprodução. O texto de planejamento abaixo preserva o estado na abertura da PR 1. [Relatório de execução](EXECUCAO.md)
+
 **Todos os cenários estão planejados e aguardam execução.** A primeira verificação será no código intacto da `v0.1.11`. As demais descrevem resultados a verificar quando o respectivo incremento existir. Uma falha ou função ausente na versão original também é um resultado útil. Até a linha de base ser executada, o catálogo não atesta que o aplicativo abre, que uma integração funciona ou que os modelos preservam contexto.
 
 Este catálogo acompanha o [plano de evolução para um operador](PLANO-DE-EVOLUCAO.md). Os roteiros detalhados, a implementação dos testes e a execução são entregas seguintes.

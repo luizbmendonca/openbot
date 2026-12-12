@@ -734,6 +734,7 @@ function toBotProfile(stored: BotSummary): BotProfile {
     notifications: stored.notifications,
     model: stored.model,
     reasoningEffort: stored.reasoningEffort,
+    fallbackModel: stored.fallbackModel,
     threadId: stored.threadId,
     accent:
       stored.name.toLowerCase() === "new agent"
@@ -755,6 +756,7 @@ function toBotMessage(message: ConversationMessage): BotMessage {
     turnId: message.turnId,
     author: message.author === "user" ? "you" : "bot",
     body: message.text,
+    usage: message.usage,
     time: formatTime(message.createdAt),
     streaming: message.status === "streaming",
     itemType: message.itemType,
@@ -826,6 +828,7 @@ function botMessagesEqual(left: BotMessage, right: BotMessage): boolean {
     left.turnId === right.turnId &&
     left.author === right.author &&
     left.body === right.body &&
+    JSON.stringify(left.usage) === JSON.stringify(right.usage) &&
     left.time === right.time &&
     left.kind === right.kind &&
     left.streaming === right.streaming &&

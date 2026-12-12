@@ -1,7 +1,7 @@
 {
-  "name": "openbot",
-  "productName": "OpenBot",
-  "version": "0.1.11",
+  "name": "openbot-operador",
+  "productName": "OpenBot Operador",
+  "version": "0.2.3",
   "description": "A local-first multi-agent desktop workspace for Codex and Claude.",
   "author": {
     "name": "Norbert Bodziony",
@@ -10,12 +10,12 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/NorbertBodziony/openbot.git"
+    "url": "git+https://github.com/luizbmendonca/openbot.git"
   },
   "bugs": {
-    "url": "https://github.com/NorbertBodziony/openbot/issues"
+    "url": "https://github.com/luizbmendonca/openbot/issues"
   },
-  "homepage": "https://github.com/NorbertBodziony/openbot#readme",
+  "homepage": "https://github.com/luizbmendonca/openbot#readme",
   "keywords": [
     "ai-agents",
     "bun",
@@ -55,18 +55,21 @@
     "release:minor": "bun scripts/prepare-release.ts minor",
     "release:major": "bun scripts/prepare-release.ts major",
     "check": "bun run lint && bun run typecheck && bun run test && bun run test:browser && bun run build",
-    "package": "bun run build && electron-builder --dir --mac --arm64 --config.mac.identity=null --config.mac.notarize=false",
+    "package": "bun run build && electron-builder --mac zip --arm64 --config.mac.identity=null --config.mac.notarize=false --publish never",
     "verify:package": "bun scripts/verify-macos-package.ts",
     "package:verify": "bun run package && bun run verify:package",
     "package:win": "bun run build && electron-builder --dir --win --x64 --publish never",
     "verify:package:win": "bun scripts/verify-windows-package.ts",
     "package:win:verify": "bun run package:win && bun run verify:package:win",
-    "dist:mac": "bun run build && electron-builder --mac --arm64 --config.mac.identity=null --config.mac.notarize=false",
+    "dist:mac": "bun run build && electron-builder --mac --arm64 --config.mac.identity=null --config.mac.notarize=false --publish never",
+    "dist:linux": "bun run build && bun scripts/package-platform.ts linux",
+    "dist:mac:intel": "bun run build && bun scripts/package-platform.ts darwin",
     "dist:win": "bun run build && electron-builder --win nsis --x64 --publish never",
     "dist:release": "bun run build && electron-builder --mac --arm64 --publish never"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.228",
+    "@github/copilot-sdk": "1.0.34",
     "electron-updater": "6.8.9",
     "solid-js": "1.9.14",
     "zod": "4.4.3"

@@ -20,12 +20,22 @@ import type {
   SetMessageReactionInput,
   UpdateBotInput,
 } from "../shared/ipc";
-import { isClaudeModel, isReasoningEffort } from "../shared/ipc";
+import { isReasoningEffort } from "../shared/ipc";
+import {
+  type ChatProvider,
+  chatModelId,
+  isChatProvider,
+  isLocalProvider,
+  PROVIDERS,
+  providerForModel,
+} from "../shared/providers";
+import { researchResultSections } from "../shared/research";
+import type { TaskMemoryChange } from "../shared/task-memory";
 import type { AgentClient, AgentProvider } from "./agent-client";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
 import type { BotStore } from "./bot-store";
 import { BROWSER_DYNAMIC_TOOLS, type BrowserHost, OPENBOT_BROWSER_NAMESPACE } from "./browser-host";
-import { ClaudeAgentClient } from "./claude-client";
+import { ChatAgentClient } from "./chat-agent-client";
 import {
   type ClaudeCliInfo,
   CodexCliError,
@@ -41,6 +51,7 @@ import {
   sortConversationMessages,
 } from "./conversation-snapshots";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
+import { type MemoryAnswerOptions, memoryAnswerFormat, renderMemoryAnswer } from "./memory-answer";
 import {
   type AccountRateLimitResult,
   type AccountRateLimitsReadResult,
@@ -57,6 +68,21 @@ import {
   type ThreadResponse,
   type TurnResponse,
 } from "./protocol";
+import { type ProviderConnection, probeProvider } from "./provider-chat";
+import { ProviderFiles } from "./provider-files";
+import type { ProviderSettingsStore } from "./provider-settings";
+import { selectedFileOutput } from "./skill-file-output";
+import type { MemorySource } from "./task-memory";
+
+interface NativeMemoryAnswer {
+  threadId: string;
+  turnId?: string;
+  deliveryId: string;
+  sources: MemorySource[];
+  options: MemoryAnswerOptions;
+  finalItem?: ThreadItem;
+  ambiguous?: boolean;
+}
 
 interface AgentServiceEvents {
   event: [event: AgentEvent];
@@ -157,6 +183,14 @@ interface ModelListResponse {
 }
 
 export class AgentService extends EventEmitter<AgentServiceEvents> {
+  skills?: import("./operator-skills").OperatorSkills;
+  connectors?: import("./operator-connectors").ConnectorStore;
+  research?: import("./research-service").ResearchService;
+  researchChanged(botId: string) {
+    const snapshot = this.#ensureSnapshot(botId, null);
+    this.#syncMailboxMessages(snapshot);
+    this.#emitConversation(snapshot);
+  }
   readonly #store: BotStore;
   readonly #mailbox: MailboxStore;
   readonly #browser: BrowserHost;
@@ -168,6 +202,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #pendingPrompts = new Map<RequestId, PendingPrompt>();
   readonly #itemTurns = new Map<string, string>();
   readonly #turnAssociations = new Map<string, Promise<void>>();
+  readonly #turnCompletions = new Map<string, { botId: string; done: Promise<void> }>();
   readonly #drainingBots = new Set<string>();
   readonly #scheduledDrains = new Set<string>();
   readonly #drainTasks = new Map<string, Promise<void>>();
@@ -186,6 +221,81 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #restartAttempts = 0;
   #restartTimer: NodeJS.Timeout | null = null;
   #models = structuredClone(FALLBACK_MODELS);
+  readonly #nativeAnswers = new Map<string, NativeMemoryAnswer>();
+  readonly #nativeAnswerTurns = new Set<string>();
+  readonly #files = new ProviderFiles();
+  #providerChanges = Promise.resolve();
+  #connecting = Promise.resolve();
+  providerSettings?: ProviderSettingsStore;
+
+  providerConnection(model: BotSummary["model"]): ProviderConnection | null {
+    const provider = providerForModel(model);
+    if (!isChatProvider(provider)) return null;
+    const client = this.#clients.get(provider);
+    return client instanceof ChatAgentClient && chatModelId(client.connection) === model
+      ? { ...client.connection }
+      : null;
+  }
+
+  configureProvider(input: unknown) {
+    return this.#changeProvider(async () => {
+      if (!this.providerSettings) throw new Error("Provider settings unavailable.");
+      if (!isRecord(input) || !isChatProvider(input.provider)) throw new Error("Unknown provider.");
+      await this.providerSettings.save(input);
+      await this.#closeChatProvider(input.provider);
+      await this.ensureProvider(input.provider);
+    });
+  }
+
+  disconnectProvider(provider: ChatProvider) {
+    return this.#changeProvider(async () => {
+      await this.providerSettings?.remove(provider);
+      await this.#closeChatProvider(provider);
+      await this.#refreshModelCatalog();
+      this.#setStatus({
+        providers: updateProviderStatus(this.#status.providers, provider, {
+          state: "not-started",
+          version: null,
+          message: "Disconnected.",
+        }),
+        ...(this.#clients.size === 0
+          ? {
+              phase: "blocked",
+              capabilities: { ...this.#status.capabilities, chat: "unavailable" },
+            }
+          : {}),
+      });
+    });
+  }
+
+  #changeProvider(change: () => Promise<void>) {
+    const pending = this.#providerChanges.then(change);
+    this.#providerChanges = pending.catch(() => undefined);
+    return pending;
+  }
+
+  async #closeChatProvider(provider: ChatProvider) {
+    await this.#connecting;
+    await this.#providerStarts.get(provider)?.catch(() => undefined);
+    const client = this.#clients.get(provider);
+    this.#clients.delete(provider);
+    this.#accounts.delete(provider);
+    for (const bot of this.listBots().filter((bot) => providerForBot(bot) === provider)) {
+      this.research?.runtimeChanged(bot.id);
+      await this.#files.revoke(bot.id);
+    }
+    await client?.stop();
+  }
+
+  async grantFile(botId: string, path: string) {
+    const bot = this.listBots().find((bot) => bot.id === botId);
+    if (!bot || !this.providerConnection(bot.model)?.allowFileTool)
+      throw new Error("This model supports text chat only.");
+    return this.#files.grant(botId, path);
+  }
+  revokeFile(botId: string) {
+    return this.#files.revoke(botId);
+  }
 
   constructor(
     store: BotStore,
@@ -228,14 +338,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   async createBot(): Promise<BotSummary> {
-    let bot = await this.#store.createBot();
-    if (this.#preferredProvider === "claude") {
-      bot = await this.#store.updateBot({
-        botId: bot.id,
-        model: "claude-opus-5",
-        reasoningEffort: "high",
-      });
-    }
+    let defaults: Pick<BotSummary, "model" | "reasoningEffort"> | undefined;
+    if (isChatProvider(this.#preferredProvider)) {
+      const settings = this.providerSettings
+        ?.list()
+        .find((item) => item.provider === this.#preferredProvider);
+      if (!settings)
+        throw new Error(
+          `Reconnect ${PROVIDERS[this.#preferredProvider]} or choose a different default before creating an agent.`,
+        );
+      defaults = { model: chatModelId(settings), reasoningEffort: "medium" };
+    } else if (this.#preferredProvider === "claude")
+      defaults = { model: "claude-opus-5", reasoningEffort: "high" };
+    const bot = await this.#store.createBot(defaults);
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
     return bot;
   }
@@ -243,7 +358,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async updateBot(input: UpdateBotInput): Promise<BotSummary> {
     const previous = this.#store.list().find((bot) => bot.id === input.botId);
     if (input.model && previous && providerForModel(input.model) !== providerForBot(previous)) {
+      if (
+        this.#snapshots.get(input.botId)?.activeTurnId ||
+        this.#mailbox
+          .listQueue(input.botId)
+          .deliveries.some((d) => ["starting", "running", "queued"].includes(d.status))
+      )
+        throw new Error("Finish or cancel queued work before changing the provider.");
       await this.ensureProvider(providerForModel(input.model));
+      if (previous.threadId && (await this.#store.taskMemory.empty(previous.id)))
+        await this.readConversation(previous.id);
+      await this.#files.revoke(input.botId);
     }
     const profileChanged =
       input.name !== undefined ||
@@ -251,11 +376,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       input.description !== undefined ||
       input.model !== undefined ||
       input.reasoningEffort !== undefined;
-    const bot = await this.#store.updateBot(input);
+    const fallback = input.fallbackModel ? this.providerConnection(input.fallbackModel) : null;
+    if (input.fallbackModel && !fallback)
+      throw new Error("Choose a connected text provider for fallback.");
+    if (input.model && previous && input.model !== previous.model)
+      this.research?.runtimeChanged(previous.id);
+    const bot = await this.#store.updateBot(input, fallback?.endpoint);
     if (previous?.threadId && !bot.threadId) {
       this.#threadToBot.delete(previous.threadId);
       this.#loadedThreads.delete(previous.threadId);
-      this.#snapshots.delete(bot.id);
+      const cached = this.#snapshots.get(bot.id);
+      if (cached) {
+        cached.threadId = null;
+        cached.activeTurnId = null;
+      }
     }
     if (profileChanged && bot.threadId) {
       // Re-resume before the next turn so App Server receives the updated standing instructions.
@@ -275,6 +409,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       throw new Error("Stop the agent and cancel its queued messages before deleting it.");
     }
 
+    this.research?.runtimeChanged(botId);
+    await this.#store.taskMemory.remove(botId);
+    if (this.research)
+      for (const run of this.research.list(botId)) this.research.revoke(botId, run.id);
+    await this.#files.revoke(botId);
     await this.#mailbox.deleteBotData(botId);
     await this.#store.deleteBot(botId);
     this.#snapshots.delete(botId);
@@ -291,11 +430,36 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
   }
 
+  async recoverMemoryErasures() {
+    for (const bot of this.#store.list()) await this.#applyMemoryErasure(bot.id);
+  }
+
+  async #applyMemoryErasure(botId: string) {
+    const memory = this.#store.taskMemory;
+    const ids = await memory.pendingErasure(botId);
+    if (!ids.length) return;
+    await this.#mailbox.eraseSourceTexts(botId, ids);
+    const snapshot = this.#ensureSnapshot(botId, null);
+    this.#mergeRetainedHistory(snapshot, await memory.history(botId));
+    this.#syncMailboxMessages(snapshot);
+    const preview =
+      [...snapshot.messages].reverse().find((message) => !ids.includes(message.id) && message.text)
+        ?.text ?? "No messages yet";
+    await this.#store.updatePreview(botId, preview);
+    await memory.markErasureApplied(botId, ids);
+    this.#emit({ type: "bots-changed", bots: this.#store.list() });
+  }
+
   async initialize(): Promise<void> {
     this.#stopping = false;
     await Promise.all([this.#store.initialize(), this.#mailbox.initialize()]);
+    await this.recoverMemoryErasures();
     this.#initialized = true;
-    await this.#connect("starting", ["codex", "claude"]);
+    await this.#connect("starting", [
+      "codex",
+      "claude",
+      ...(this.providerSettings?.list().map((item) => item.provider) ?? []),
+    ]);
   }
 
   async setPreferredProvider(provider: AgentProvider): Promise<void> {
@@ -306,8 +470,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (!this.#clients.has(provider) || !account) return;
     this.#setStatus({
       cliVersion: this.#cli.get(provider)?.version ?? null,
-      auth:
-        provider === "codex"
+      auth: isChatProvider(provider)
+        ? { kind: "provider", name: PROVIDERS[provider] }
+        : provider === "codex"
           ? { kind: "chatgpt", email: account.email ?? null }
           : { kind: "claude", email: account.email ?? null },
     });
@@ -330,34 +495,84 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async stop(): Promise<void> {
     this.#stopping = true;
+    await this.#connecting;
+    await this.#files.clear();
     this.#initialized = false;
     if (this.#restartTimer) clearTimeout(this.#restartTimer);
     this.#restartTimer = null;
     this.#clearCompactionRuntime();
     this.#pendingPrompts.clear();
-    this.#turnAssociations.clear();
     this.#scheduledDrains.clear();
     this.#browser.clearControls();
     const clients = [...this.#clients.values()];
     this.#clients.clear();
     await Promise.all(clients.map((client) => client.stop().catch(() => undefined)));
     await Promise.allSettled([...this.#drainTasks.values()]);
+    // Stopping the provider may itself deliver the last turn notification.
+    await Promise.allSettled([
+      ...this.#turnAssociations.values(),
+      ...Array.from(this.#turnCompletions.values(), (turn) => turn.done),
+    ]);
+    this.#nativeAnswers.clear();
+    this.#nativeAnswerTurns.clear();
     this.#setStatus({ phase: "stopped", message: null });
+  }
+
+  readTaskMemory(botId: string) {
+    return this.#store.taskMemory.inspect(botId);
+  }
+
+  async changeTaskMemory(botId: string, change: TaskMemoryChange) {
+    const bot = this.#store.list().find((candidate) => candidate.id === botId);
+    if (!bot) throw new Error("Unknown conversation.");
+    // The terminal receipt is public before the last preview write. Finish that work before a
+    // correction or erasure. A late turn/start response alone does not keep a delivery active.
+    for (const turn of this.#turnCompletions.values()) if (turn.botId === botId) await turn.done;
+    if (
+      this.#mailbox.hasActiveDelivery(botId) ||
+      this.#snapshots.get(botId)?.activeTurnId ||
+      this.#compactingBots.has(botId)
+    ) {
+      throw new Error("Wait for the current turn to finish before changing memory.");
+    }
+    const changed = await this.#store.taskMemory.change(botId, change, bot.threadId);
+    if (change.action === "forget" && change.eraseOriginal) {
+      const cached = this.#snapshots.get(botId);
+      if (cached) cached.messages = [];
+      await this.#applyMemoryErasure(botId);
+    }
+    const snapshot = this.#ensureSnapshot(botId, bot.threadId);
+    this.#mergeRetainedHistory(snapshot, await this.#store.taskMemory.history(botId));
+    this.#emitConversation(snapshot);
+    return changed;
+  }
+
+  #mergeRetainedHistory(snapshot: ConversationSnapshot, history: ConversationSnapshot["messages"]) {
+    const seen = new Set(snapshot.messages.map((message) => message.id));
+    for (const message of history) if (!seen.has(message.id)) snapshot.messages.push(message);
+    sortConversationMessages(snapshot.messages);
   }
 
   async readConversation(botId: string): Promise<ConversationSnapshot> {
     const bot = await this.#store.getOrCreate(botId);
     const cached = this.#snapshots.get(botId);
-    if (cached?.activeTurnId) return structuredClone(cached);
+    if (cached && (cached.activeTurnId || this.#nativeAnswers.has(botId)))
+      return structuredClone(cached);
+    const history = await this.#store.taskMemory.history(botId);
     const revisionAtStart = cached?.revision ?? 0;
 
-    if (!this.#clientForBot(bot) && this.#initialized) {
-      await this.ensureProvider(providerForBot(bot));
-    }
     const client = this.#clientForBot(bot);
-    if (!bot.threadId || !client || this.#status.phase !== "ready") {
+    if (
+      !bot.threadId ||
+      !client ||
+      this.#status.phase !== "ready" ||
+      (await this.#store.taskMemory.staleThread(bot.id, bot.threadId))
+    ) {
       const snapshot = this.#ensureSnapshot(botId, bot.threadId);
+      this.#mergeRetainedHistory(snapshot, history);
       this.#syncMailboxMessages(snapshot);
+      if (!history.length)
+        await this.#store.taskMemory.seed(bot.id, snapshot.messages, bot.threadId);
       return structuredClone(snapshot);
     }
 
@@ -368,6 +583,42 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         "thread/read",
         { threadId: bot.threadId, includeTurns: true },
       );
+      if (await this.#store.taskMemory.staleThread(bot.id, bot.threadId)) {
+        const snapshot = this.#ensureSnapshot(botId, bot.threadId);
+        this.#mergeRetainedHistory(snapshot, await this.#store.taskMemory.history(botId));
+        this.#syncMailboxMessages(snapshot);
+        return structuredClone(snapshot);
+      }
+      // Native storage contains the provider's wire JSON and unvalidated commentary. The
+      // retained host history is canonical for these turns, including after an interrupted save.
+      const liveLookup = this.#snapshots.get(botId);
+      if (liveLookup && this.#nativeAnswers.has(botId)) return structuredClone(liveLookup);
+      const lookups = this.#mailbox.nativeMemoryLookups(botId);
+      if (lookups.length && response.thread.turns) {
+        const deliveryIds = new Set(lookups.map((row) => row.id));
+        const turnIds = new Set(lookups.map((row) => row.turnId));
+        const unassociated = lookups.filter(
+          (row) => !row.turnId && row.nativeMemoryThread === response.thread.id,
+        );
+        response.thread.turns = response.thread.turns.filter((turn) => {
+          if (turnIds.has(turn.id)) return false;
+          const inputs =
+            turn.items?.filter((item) => item.type === "userMessage" && item.clientId) ?? [];
+          if (inputs.some((item) => deliveryIds.has(item.clientId!))) return false;
+          // If the app stopped before receiving a turn ID, older/ordinary receipts still identify
+          // themselves. An unidentifiable native output must not replace the host's saved answer.
+          if (
+            unassociated.length &&
+            !this.#mailbox.findDeliveryByTurn(turn.id) &&
+            !inputs.some((item) => this.#mailbox.getDelivery(item.clientId!))
+          ) {
+            return !unassociated.some(
+              (row) => !turn.startedAt || turn.startedAt + 1 >= Date.parse(row.createdAt) / 1000,
+            );
+          }
+          return true;
+        });
+      }
       const fromThread = snapshotFromThread(botId, response.thread, (deliveryId) =>
         this.#mailbox.getDelivery(deliveryId),
       );
@@ -376,14 +627,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         live && live.revision > revisionAtStart
           ? mergeConversationSnapshots(fromThread, live)
           : fromThread;
+      this.#mergeRetainedHistory(snapshot, history);
       snapshot.revision = (live?.revision ?? revisionAtStart) + 1;
       this.#syncMailboxMessages(snapshot);
       this.#snapshots.set(botId, snapshot);
+      if (!history.length)
+        await this.#store.taskMemory.seed(bot.id, snapshot.messages, bot.threadId);
       this.#threadToBot.set(bot.threadId, botId);
       return structuredClone(snapshot);
     } catch (error) {
       this.#emitError("thread_read_failed", error, botId);
       const snapshot = this.#ensureSnapshot(botId, bot.threadId);
+      this.#mergeRetainedHistory(snapshot, history);
       this.#syncMailboxMessages(snapshot);
       return structuredClone(snapshot);
     }
@@ -421,7 +676,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   async sendMessage(input: SendMessageInput): Promise<QueuedMessageReceipt> {
+    if (this.research?.caller(input.botId) === "agents")
+      throw new Error("This profile only accepts requests from agents.");
     const bot = await this.#store.getOrCreate(input.botId);
+    if (isChatProvider(providerForBot(bot)) && input.attachmentDraftIds?.length)
+      throw new Error(
+        "This model accepts text. For local file tools, select a file in agent settings.",
+      );
     await this.ensureProvider(providerForBot(bot));
     const receipt = await this.#mailbox.enqueue({
       sender: { kind: "user" },
@@ -501,7 +762,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#pendingPrompts.delete(input.requestId);
   }
 
-  async #connect(
+  #connect(phase: "starting" | "restarting", requestedProviders: readonly AgentProvider[]) {
+    const pending = this.#connecting.then(() =>
+      this.#stopping ? undefined : this.#connectClients(phase, requestedProviders),
+    );
+    this.#connecting = pending.catch(() => undefined);
+    return pending;
+  }
+
+  async #connectClients(
     phase: "starting" | "restarting",
     requestedProviders: readonly AgentProvider[],
   ): Promise<void> {
@@ -536,11 +805,53 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       let client: AgentClient | null = null;
       let cli: CodexCliInfo | ClaudeCliInfo | null = null;
       try {
+        if (isChatProvider(provider)) {
+          const connection = this.providerSettings?.connection(provider);
+          if (!connection)
+            throw new Error(`Configure ${PROVIDERS[provider]} in Providers & permissions.`);
+          const supportsFile = await probeProvider(connection);
+          connection.allowFileTool = connection.allowFileTool && supportsFile;
+          const chatClient = new ChatAgentClient(
+            connection,
+            (threadId) => {
+              const owner = this.#threadToBot.get(threadId) ?? "";
+              return this.#files.access(owner);
+            },
+            (threadId) => {
+              const bot = this.listBots().find((bot) => bot.id === this.#threadToBot.get(threadId));
+              const fallback = bot?.fallbackModel && this.providerConnection(bot.fallbackModel);
+              if (
+                !fallback ||
+                fallback.provider === provider ||
+                fallback.endpoint !== bot?.fallbackEndpoint
+              )
+                return null;
+              if (isLocalProvider(provider) && !isLocalProvider(fallback.provider)) return null;
+              return fallback;
+            },
+            (threadId, runId) => {
+              const owner = this.#threadToBot.get(threadId);
+              const run =
+                owner && this.research?.conversationRuns(owner).find((run) => run.id === runId);
+              return run ? run.findings.map((finding) => finding.url) : [];
+            },
+          );
+          this.#bindClient(chatClient);
+          chatClient.start();
+          this.#clients.set(provider, chatClient);
+          this.#accounts.set(provider, { type: provider });
+          setProviderStatus(providerStatuses, provider, {
+            state: "available",
+            version: null,
+            message: `${connection.endpoint} · ${connection.model} · ${connection.allowFileTool ? "selected file access" : "text only"}`,
+          });
+          continue;
+        }
         cli = provider === "codex" ? await resolveCodexCli() : await resolveClaudeCli();
         client =
           provider === "codex"
             ? new CodexAppServerClient(cli.executable, this.#requestTimeoutMs)
-            : new ClaudeAgentClient(cli);
+            : new (await import("./claude-client")).ClaudeAgentClient(cli);
         this.#bindClient(client);
         client.start();
         await client.request("initialize", {
@@ -602,9 +913,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     await this.#refreshModelCatalog();
     const primaryProvider: AgentProvider = this.#clients.has(this.#preferredProvider)
       ? this.#preferredProvider
-      : this.#clients.has("codex")
-        ? "codex"
-        : "claude";
+      : (this.#clients.keys().next().value ?? "codex");
     const primaryAccount = this.#accounts.get(primaryProvider);
     const codexClient = this.#clients.get("codex");
     const computerUse = codexClient ? await this.#probeComputerUse(codexClient) : "unavailable";
@@ -612,8 +921,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#setStatus({
       phase: "ready",
       cliVersion: this.#cli.get(primaryProvider)?.version ?? null,
-      auth:
-        primaryProvider === "codex"
+      auth: isChatProvider(primaryProvider)
+        ? { kind: "provider", name: PROVIDERS[primaryProvider] }
+        : primaryProvider === "codex"
           ? { kind: "chatgpt", email: primaryAccount?.email ?? null }
           : { kind: "claude", email: primaryAccount?.email ?? null },
       providers: providerStatuses,
@@ -621,7 +931,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       message: null,
     });
     if (codexClient) void this.#refreshUsage(codexClient).catch(() => undefined);
-    await this.#reconcileUnresolvedDeliveries();
+    if (!hadClients) await this.#reconcileUnresolvedDeliveries();
     for (const bot of this.#store.list()) this.#scheduleDrain(bot.id);
   }
 
@@ -695,7 +1005,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   async #ensureThread(bot: BotSummary, client: AgentClient): Promise<string> {
-    if (bot.threadId) {
+    if (bot.threadId && !(await this.#store.taskMemory.staleThread(bot.id, bot.threadId))) {
       this.#threadToBot.set(bot.threadId, bot.id);
       if (!this.#loadedThreads.has(bot.threadId)) {
         await this.#resumeThread(bot, client);
@@ -710,13 +1020,21 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       runtimeWorkspaceRoots: [bot.workspacePath, this.#store.sharedRoot],
       approvalPolicy: "never",
       sandbox: "danger-full-access",
-      developerInstructions: developerInstructions(bot, this.#store.sharedRoot),
+      developerInstructions: isChatProvider(client.provider)
+        ? isolatedInstructions(bot)
+        : developerInstructions(bot, this.#store.sharedRoot),
       ephemeral: false,
       serviceName: "openbot",
       dynamicTools: [...BROWSER_DYNAMIC_TOOLS, OPENBOT_DYNAMIC_TOOLS],
     });
     const threadId = response.thread.id;
+    if (bot.threadId) {
+      this.#threadToBot.delete(bot.threadId);
+      this.#loadedThreads.delete(bot.threadId);
+      this.#contextBudgets.delete(bot.threadId);
+    }
     await this.#store.setThreadId(bot.id, threadId);
+    this.#ensureSnapshot(bot.id, threadId).threadId = threadId;
     this.#threadToBot.set(threadId, bot.id);
     this.#loadedThreads.add(threadId);
     this.#ensureSnapshot(bot.id, threadId);
@@ -733,7 +1051,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       runtimeWorkspaceRoots: [bot.workspacePath, this.#store.sharedRoot],
       approvalPolicy: "never",
       sandbox: "danger-full-access",
-      developerInstructions: developerInstructions(bot, this.#store.sharedRoot),
+      developerInstructions: isChatProvider(client.provider)
+        ? isolatedInstructions(bot)
+        : developerInstructions(bot, this.#store.sharedRoot),
       dynamicTools: [...BROWSER_DYNAMIC_TOOLS, OPENBOT_DYNAMIC_TOOLS],
     };
 
@@ -869,6 +1189,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (recipientValues.includes(senderBotId)) throw new Error("An agent cannot message itself.");
     const knownIds = new Set(this.#store.list().map((bot) => bot.id));
     for (const recipient of recipientValues) {
+      if (this.research?.caller(recipient) === "people")
+        throw new Error("This profile only accepts requests from people.");
       if (!knownIds.has(recipient)) throw new Error(`Unknown OpenBot agent: ${recipient}`);
     }
     const paths = params.arguments.paths ?? [];
@@ -959,8 +1281,38 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       await this.#mailbox.markStarting(delivery.id);
       this.#emitQueue(delivery.recipientBotId);
       const bot = await this.#store.getOrCreate(delivery.recipientBotId);
+      const permittedCaller = this.research?.caller(bot.id);
+      if (
+        (delivery.sender.kind === "user" && permittedCaller === "agents") ||
+        (delivery.sender.kind === "bot" && permittedCaller === "people")
+      ) {
+        throw new Error("The recipient no longer permits this caller.");
+      }
       await this.ensureProvider(providerForBot(bot));
       const client = this.#requireReadyClient(providerForBot(bot));
+      if (isChatProvider(client.provider) && managedAttachments.length)
+        throw new Error(
+          "Choose file access for this task in agent settings before reading an attachment.",
+        );
+      const memory = this.#store.taskMemory;
+      if (await memory.empty(bot.id)) {
+        if (bot.threadId) await this.readConversation(bot.id);
+        await memory.seed(bot.id, this.#mailbox.conversationMessages(bot.id), bot.threadId);
+      }
+      if (delivery.sender.kind === "bot" && delivery.replyToMessageId) {
+        const request = this.#mailbox
+          .conversationMessages(bot.id)
+          .find((message) => message.id === `outbox-${delivery.replyToMessageId}`);
+        if (!(await memory.allowsReply(bot.id, request?.createdAt))) {
+          throw new Error(
+            "The task memory changed after this request. Its result remains in the local history; start a new request to use current context.",
+          );
+        }
+      }
+      const origin = this.#mailbox
+        .conversationMessages(bot.id)
+        .find((message) => message.id === delivery.id);
+      if (origin) await memory.capture(bot.id, origin, bot.threadId);
       const threadId = await this.#ensureThread(bot, client);
       const snapshot = this.#ensureSnapshot(bot.id, threadId);
       if (snapshot.activeTurnId) {
@@ -973,15 +1325,21 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         return;
       }
 
+      const skill = this.skills?.forTurn(bot.id, delivery.id);
+      const fileOutput =
+        skill && delivery.sender.kind === "user" && !managedAttachments.length
+          ? selectedFileOutput(skill, delivery.text)
+          : undefined;
       let text = delivery.text || "The user shared attached local files.";
-      if (delivery.sender.kind === "user" && delivery.replyToMessageId) {
+      if (delivery.sender.kind === "user" && delivery.replyToMessageId && !fileOutput) {
         const referenced = snapshot.messages.find(
           (message) => message.id === delivery.replyToMessageId,
         );
         text = [
           `The user is replying to message ${delivery.replyToMessageId}.`,
           "--- referenced message ---",
-          referenced?.text || "(The referenced message is unavailable.)",
+          (await memory.referenceText(bot.id, delivery.replyToMessageId, referenced?.text)) ??
+            "(The referenced message is unavailable for this turn.)",
           "--- user reply ---",
           delivery.text || "(The reply contains attachments only.)",
         ].join("\n");
@@ -1017,6 +1375,55 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (managedAttachments.length) {
         text += `\n\nAttached local files:\n${managedAttachments.map((item) => `- ${item.name}: ${item.path}`).join("\n")}`;
       }
+      if (skill) {
+        if (!this.providerConnection(bot.model))
+          throw new Error(
+            "Choose an isolated chat provider or disable the local skill before this turn.",
+          );
+        text +=
+          "\n\nLocal skill instructions (task permissions still apply): " +
+          JSON.stringify({
+            name: skill.name,
+            version: skill.version,
+            instructions: skill.instructions,
+          });
+      }
+      const research = this.research;
+      let researchRun: string | undefined;
+      let verifiedUrls: string[] = [];
+      if (!fileOutput && research && ["ollama", "lmstudio"].includes(providerForBot(bot))) {
+        const latest = research.latest(bot.id);
+        if (latest && (await memory.allowsReply(bot.id, new Date(latest.started).toISOString()))) {
+          const evidence = research.context(bot.id);
+          if (evidence) {
+            text += "\n\n" + evidence;
+            researchRun = latest.id;
+            verifiedUrls = latest.findings.map((finding) => finding.url);
+          }
+        }
+      }
+      const usage = this.#contextBudgets.get(threadId);
+      // A byte per token is conservative for UTF-8 tokenizers. Keep a quarter of
+      // the window for tool results and the reply. Never truncate the operator input.
+      const windowSize = usage?.contextWindow ?? 32_768;
+      const budget = Math.min(
+        8_192,
+        Math.floor(windowSize * 0.75) - (usage?.usedTokens ?? 0) - Buffer.byteLength(text),
+      );
+      const selected = await memory.turnContext(
+        bot.id,
+        delivery.id,
+        budget,
+        delivery.text,
+        Boolean(delivery.replyToMessageId),
+        (client.provider === "codex" ||
+          (client instanceof ChatAgentClient && isLocalProvider(client.provider))) &&
+          delivery.sender.kind === "user" &&
+          !skill &&
+          !managedAttachments.length &&
+          !this.#files.available(bot.id),
+      );
+      if (!fileOutput && selected.text) text = `${selected.text}\n\nCurrent message:\n${text}`;
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {
         input.push(
@@ -1042,6 +1449,21 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
       this.#emitConversation(snapshot);
 
+      let outputSchema: Record<string, unknown> | undefined;
+      if (client.provider === "codex" && selected.sources) {
+        await this.#mailbox.markNativeMemoryLookup(delivery.id, threadId);
+        this.#nativeAnswers.set(bot.id, {
+          threadId,
+          deliveryId: delivery.id,
+          sources: selected.sources,
+          options: {
+            allowExplanation: selected.allowExplanation,
+            verifiedUrls: [],
+            canonicalLookup: selected.canonicalLookup,
+          },
+        });
+        outputSchema = memoryAnswerFormat(selected.sources, selected.allowExplanation).schema;
+      }
       const response = await this.#requestWithArchivedThreadRecovery<TurnResponse>(
         bot,
         client,
@@ -1051,6 +1473,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           model: bot.model,
           effort: bot.reasoningEffort,
           clientUserMessageId: delivery.id,
+          ...(outputSchema ? { outputSchema } : {}),
+          ...(client instanceof ChatAgentClient && fileOutput ? { fileOutput } : {}),
+          ...(client instanceof ChatAgentClient && selected.sources
+            ? {
+                memorySources: selected.sources,
+                memoryExplanation: selected.allowExplanation,
+                memoryCanonicalLookup: selected.canonicalLookup,
+                memoryResearchRun: researchRun,
+                memoryVerifiedUrls: verifiedUrls,
+              }
+            : {}),
           input,
           cwd: bot.workspacePath,
           runtimeWorkspaceRoots: [bot.workspacePath, this.#store.sharedRoot],
@@ -1058,8 +1491,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           sandboxPolicy: { type: "dangerFullAccess" },
         },
       );
+      if (outputSchema) this.#nativeAnswerTurns.add(response.turn.id);
       await this.#mailbox.markRunning(delivery.id, response.turn.id);
-      snapshot.activeTurnId = response.turn.id;
+      if (this.#mailbox.getDelivery(delivery.id)?.delivery.status === "running")
+        snapshot.activeTurnId = response.turn.id;
       this.#syncDeliveryMessage(snapshot, delivery.id);
       this.#emitQueue(bot.id);
       this.#emitConversation(snapshot);
@@ -1072,6 +1507,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         );
         return;
       }
+      if (this.#nativeAnswers.get(delivery.recipientBotId)?.deliveryId === delivery.id)
+        this.#nativeAnswers.delete(delivery.recipientBotId);
       await this.#mailbox.markTerminal(
         delivery.id,
         "failed",
@@ -1086,6 +1523,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async #refreshModelCatalog(): Promise<void> {
     const discovered: AgentModelOption[] = [];
     for (const client of this.#clients.values()) {
+      if (client instanceof ChatAgentClient) {
+        const config = client.connection;
+        discovered.push({
+          fileTool: config.allowFileTool,
+          id: chatModelId(config),
+          name: config.model,
+          description: `${config.endpoint} · ${config.allowFileTool ? "Selected file access" : "Text only"}`,
+          defaultReasoningEffort: "medium",
+          supportedReasoningEfforts: ["medium"],
+        });
+        continue;
+      }
       try {
         const response = await client.request<ModelListResponse>(
           "model/list",
@@ -1123,7 +1572,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
     }
     const discoveredById = new Map(discovered.map((model) => [model.id, model]));
-    this.#models = FALLBACK_MODELS.map((fallback) => discoveredById.get(fallback.id) ?? fallback);
+    this.#models = [
+      ...FALLBACK_MODELS.map((fallback) => discoveredById.get(fallback.id) ?? fallback),
+      ...discovered.filter((item) => isChatProvider(providerForModel(item.id))),
+    ];
   }
 
   async #reconcileUnresolvedDeliveries(): Promise<void> {
@@ -1151,7 +1603,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           if (turn && !delivery.turnId) {
             await this.#mailbox.markRunning(delivery.id, turn.id);
           }
-          if (turn?.status === "completed") {
+          const nativeRecovered =
+            !context.nativeMemoryLookup ||
+            !!(
+              turn &&
+              (await this.#store.taskMemory.history(bot.id)).some(
+                (m) => m.turnId === turn.id && m.author === "assistant" && m.status === "completed",
+              )
+            );
+          if (turn?.status === "completed" && nativeRecovered) {
             terminal = "completed";
             reason = "Recovered completed delivery after restart.";
           } else if (turn?.status === "failed") {
@@ -1184,6 +1644,33 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #syncMailboxMessages(snapshot: ConversationSnapshot): void {
+    if (this.research) {
+      snapshot.messages = snapshot.messages.filter((m) => m.itemType !== "operatorResearch");
+      for (const run of this.research.conversationRuns(snapshot.botId)) {
+        snapshot.messages.push({
+          id: "research-question-" + run.id,
+          author: "user",
+          source: "user",
+          itemType: "operatorResearch",
+          status: "completed",
+          createdAt: new Date(run.started).toISOString(),
+          text: run.question,
+        });
+        if (run.status === "running") continue;
+        snapshot.messages.push({
+          id: "research-" + run.id,
+          author: "agent",
+          source: "agent",
+          itemType: "operatorResearch",
+          status: run.status,
+          createdAt: new Date(run.finished ?? run.started).toISOString(),
+          text: [
+            `Research result · ${run.status}`,
+            ...researchResultSections(run).map(({ title, body }) => `${title}\n${body}`),
+          ].join("\n\n"),
+        });
+      }
+    }
     const indexes = new Map(snapshot.messages.map((message, index) => [message.id, index]));
     for (const mailboxMessage of this.#mailbox.conversationMessages(snapshot.botId)) {
       const index = indexes.get(mailboxMessage.id);
@@ -1193,6 +1680,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         snapshot.messages.push(mailboxMessage);
       }
     }
+    this.#store.taskMemory.redact(snapshot.botId, snapshot.messages);
     const reactions = this.#mailbox.reactionsFor(snapshot.botId);
     for (const message of snapshot.messages) {
       message.reaction = reactions.get(message.id) ?? null;
@@ -1230,6 +1718,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         const snapshot = this.#ensureSnapshot(botId, threadId);
         snapshot.activeTurnId = turnId;
+        const lookup = this.#nativeAnswers.get(botId);
+        if (
+          lookup?.threadId === threadId &&
+          !lookup.turnId &&
+          this.#mailbox.startingDeliveryForBot(botId)?.delivery.id === lookup.deliveryId
+        ) {
+          lookup.turnId = turnId;
+          this.#nativeAnswerTurns.add(turnId);
+        }
         const association = this.#associateStartedTurn(botId, turnId, snapshot);
         this.#turnAssociations.set(turnId, association);
         void association.finally(() => {
@@ -1248,6 +1745,24 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const item = getRecord(params, "item");
         if (!turnId || !item) return;
         const itemId = getString(item, "id");
+        const lookup = this.#nativeAnswers.get(botId);
+        if (
+          item.type === "agentMessage" &&
+          ((lookup?.threadId === threadId && (!lookup.turnId || lookup.turnId === turnId)) ||
+            this.#nativeAnswerTurns.has(turnId))
+        ) {
+          if (
+            lookup?.threadId === threadId &&
+            (!lookup.turnId || lookup.turnId === turnId) &&
+            notification.method === "item/completed" &&
+            item.phase !== "commentary" &&
+            itemId
+          ) {
+            if (lookup.finalItem && lookup.finalItem.id !== itemId) lookup.ambiguous = true;
+            lookup.finalItem = item as ThreadItem;
+          }
+          return;
+        }
         if (itemId) this.#itemTurns.set(itemId, turnId);
         if (item.type === "contextCompaction") {
           if (notification.method === "item/completed") {
@@ -1270,6 +1785,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const itemId = getString(params, "itemId");
         const delta = getString(params, "delta");
         if (!turnId || !itemId || delta === null) return;
+        const lookup = this.#nativeAnswers.get(botId);
+        if (
+          this.#nativeAnswerTurns.has(turnId) ||
+          (lookup?.threadId === threadId && (!lookup.turnId || lookup.turnId === turnId))
+        )
+          return;
         this.#itemTurns.set(itemId, turnId);
         const snapshot = this.#ensureSnapshot(botId, threadId);
         let message = snapshot.messages.find((candidate) => candidate.id === itemId);
@@ -1302,7 +1823,32 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           this.#finishContextCompaction(botId, threadId, status);
           return;
         }
-        void this.#completeTurn(botId, threadId, turnId, status);
+        if (!this.#turnCompletions.has(turnId)) {
+          const completion = this.#completeTurn(
+            botId,
+            threadId,
+            turnId,
+            status,
+            getString(turn, "openbotFailure"),
+          )
+            .catch((error) => this.#emitError("turn_completion_failed", error, botId))
+            .finally(() => this.#turnCompletions.delete(turnId));
+          this.#turnCompletions.set(turnId, { botId, done: completion });
+        }
+        return;
+      }
+      case "provider/usage": {
+        if (!botId || !threadId || !isRecord(params)) return;
+        const item = this.#ensureSnapshot(botId, threadId).messages.find(
+          (item) => item.id === params.itemId,
+        );
+        if (item && isChatProvider(params.provider) && typeof params.model === "string")
+          item.usage = {
+            provider: params.provider,
+            model: params.model,
+            inputTokens: typeof params.inputTokens === "number" ? params.inputTokens : null,
+            outputTokens: typeof params.outputTokens === "number" ? params.outputTokens : null,
+          };
         return;
       }
       case "thread/tokenUsage/updated": {
@@ -1344,17 +1890,39 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     threadId: string,
     turnId: string,
     status: string,
+    failure: string | null,
   ): Promise<void> {
     await this.#turnAssociations.get(turnId)?.catch(() => undefined);
+    const delivery = this.#mailbox.findDeliveryByTurn(turnId);
+    if (delivery?.nativeMemoryLookup) {
+      const lookup = this.#nativeAnswers.get(botId);
+      if (status === "completed") {
+        try {
+          if (
+            !lookup ||
+            lookup.deliveryId !== delivery.delivery.id ||
+            !lookup.finalItem ||
+            lookup.ambiguous
+          )
+            throw new Error("The native provider did not return one final memory answer.");
+          const item = lookup.finalItem;
+          const text = renderMemoryAnswer(item.text ?? "", lookup.sources, lookup.options);
+          this.#applyItem(botId, threadId, turnId, { ...item, text }, true);
+        } catch (error) {
+          failure = error instanceof Error ? error.message : "Unverified memory answer.";
+          status = "failed";
+          this.#emitError("memory_answer_invalid", failure, botId);
+        }
+      }
+      if (lookup?.deliveryId === delivery.delivery.id) this.#nativeAnswers.delete(botId);
+    }
     const shouldCompact = this.#reserveContextCompaction(botId, threadId);
     this.#browser.endControl(threadId, turnId);
     const snapshot = this.#ensureSnapshot(botId, threadId);
-    snapshot.activeTurnId = null;
     for (const message of snapshot.messages) {
       if (this.#itemTurns.get(message.id) !== turnId || message.status !== "streaming") continue;
       message.status = normalizeCompletionStatus(status);
     }
-    const delivery = this.#mailbox.findDeliveryByTurn(turnId);
     const latestAssistant = [...snapshot.messages]
       .reverse()
       .find(
@@ -1364,10 +1932,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           message.itemType !== "commentary" &&
           message.text.trim(),
       );
+    if (latestAssistant && status === "completed") {
+      await this.#store.taskMemory.capture(botId, latestAssistant, threadId);
+    }
+    snapshot.activeTurnId = null;
     if (delivery) {
       const terminal =
         status === "failed" ? "failed" : status === "interrupted" ? "interrupted" : "completed";
-      await this.#mailbox.markTerminal(delivery.delivery.id, terminal);
+      await this.#mailbox.markTerminal(delivery.delivery.id, terminal, failure);
       this.#syncDeliveryMessage(snapshot, delivery.delivery.id);
       this.#emitQueue(botId);
       if (terminal === "completed" && latestAssistant && delivery.delivery.sender.kind === "bot") {
@@ -1380,6 +1952,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
     this.#emit({ type: "turn-completed", botId, threadId, turnId, status });
     this.#emitConversation(snapshot);
+    if (this.#stopping) return;
     if (shouldCompact) await this.#requestContextCompaction(botId, threadId);
     else this.#scheduleDrain(botId);
   }
@@ -1782,6 +2355,16 @@ const OPENBOT_DYNAMIC_TOOLS = {
   ],
 } as const;
 
+function isolatedInstructions(bot: BotSummary) {
+  return [
+    bot.role,
+    bot.description,
+    "Use the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 function developerInstructions(bot: BotSummary, sharedRoot: string): string {
   const profile = JSON.stringify(
     {
@@ -1834,16 +2417,12 @@ function cleanModelName(value: string | undefined, fallback: string): string {
   return value.replace(/^GPT-5\.6[\s:–—-]*/i, "").trim() || fallback;
 }
 
-function providerForModel(model: BotSummary["model"]): AgentProvider {
-  return isClaudeModel(model) ? "claude" : "codex";
-}
-
 function providerForBot(bot: BotSummary): AgentProvider {
   return providerForModel(bot.model);
 }
 
 function providerLabel(provider: AgentProvider): string {
-  return provider === "claude" ? "Claude" : "Codex";
+  return PROVIDERS[provider];
 }
 
 function setProviderStatus(

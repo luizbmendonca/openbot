@@ -1,14 +1,47 @@
 // @vitest-environment node
 
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { basename, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "../shared/ipc";
 import { AgentService } from "./agent-service";
+import { CodexAppServerClient } from "./app-server-client";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
 import { MailboxStore } from "./mailbox-store";
+import { ProviderSettingsStore } from "./provider-settings";
+
+const claudePrompts = vi.hoisted(() => [] as string[]);
+vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
+  const sdk = await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>();
+  return {
+    ...sdk,
+    query: ({ prompt }: { prompt: AsyncIterable<{ message: { content: string } }> | string }) => {
+      if (typeof prompt === "string") throw Error("Expected the Claude adapter's streaming input.");
+      const output = (async function* () {
+        for await (const item of prompt) {
+          claudePrompts.push(item.message.content);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          yield {
+            type: "result",
+            subtype: "success",
+            result: "Registrado.",
+            terminal_reason: "completed",
+            errors: [],
+          };
+        }
+      })();
+      return Object.assign(output, {
+        close: () => {},
+        setModel: async () => {},
+        setMaxThinkingTokens: async () => {},
+      });
+    },
+    getSessionMessages: async () => [],
+  };
+});
 
 let root: string;
 let logPath: string;
@@ -45,6 +78,451 @@ afterEach(async () => {
 });
 
 describe.sequential("AgentService", () => {
+  it("finishes persisting a completed turn before stop releases the profile", async () => {
+    const reply = "Resposta pronta para persistir.";
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = reply;
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    const write = store.updatePreview.bind(store);
+    let enterPreview!: () => void;
+    let allowWrite!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enterPreview = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      allowWrite = resolve;
+    });
+    const preview = vi.spyOn(store, "updatePreview").mockImplementation(async (id, text) => {
+      if (text === reply) {
+        enterPreview();
+        await gate;
+      }
+      await write(id, text);
+    });
+    const realStop = CodexAppServerClient.prototype.stop;
+    let finishProvider!: () => void;
+    const providerClosed = new Promise<void>((resolve) => {
+      finishProvider = resolve;
+    });
+    const clientStop = vi
+      .spyOn(CodexAppServerClient.prototype, "stop")
+      .mockImplementation(async function (this: CodexAppServerClient) {
+        await realStop.call(this);
+        finishProvider();
+      });
+    try {
+      const sent = await service.sendMessage({ botId: "chief", text: "Concluir o turno." });
+      await entered;
+      const order: string[] = [];
+      const stopping = service.stop().then(() => {
+        order.push("stopped");
+      });
+      await providerClosed;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      order.push("allow final write");
+      allowWrite();
+      await stopping;
+      expect(order).toEqual(["allow final write", "stopped"]);
+      const reopened = stores();
+      await Promise.all([reopened.store.initialize(), reopened.mailbox.initialize()]);
+      expect(reopened.store.list().find((bot) => bot.id === "chief")?.preview).toBe(reply);
+      expect(
+        reopened.mailbox.listQueue("chief").deliveries.find((d) => d.id === sent.deliveries[0].id)
+          ?.status,
+      ).toBe("completed");
+    } finally {
+      allowWrite();
+      await Promise.allSettled(preview.mock.results.map((result) => result.value));
+      clientStop.mockRestore();
+      preview.mockRestore();
+    }
+  });
+
+  it("M01/M03/P01 rebuilds adapter input from the corrected local decision after restart and forgets it in a fresh native session", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Caso concluído.";
+    let deps = stores();
+    service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+    await service.initialize();
+    async function complete(text: string, replyToMessageId?: string) {
+      if (!service) throw new Error("Service unavailable.");
+      const sent = await service.sendMessage({ botId: "chief", text, replyToMessageId });
+      const id = sent.deliveries[0].id;
+      await waitFor(() =>
+        service?.listQueue("chief").deliveries.some((d) => d.id === id && d.status === "completed"),
+      );
+      return id;
+    }
+    const projectCode = await complete(
+      "O código deste projeto é CASTANHA-81. ADENDO-NAO-REENVIAR.",
+    );
+    await complete("Aprovei um teto de R$ 50 mil.");
+    const correction = await complete("Baixei o teto para R$ 35 mil.");
+    await complete("Recebi uma proposta de R$ 32 mil.");
+    await service.stop();
+    deps = stores();
+    // The runtime can deliver the result and complete the turn before its start request resolves.
+    process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY = "300";
+    service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+    await service.initialize();
+    await complete("Até quanto podemos gastar?", projectCode);
+    const requests = (await protocolMessages()).filter((m) => m.method === "turn/start");
+    const actual = JSON.stringify(requests.at(-1)?.params);
+    expect(actual).toContain(correction);
+    expect(actual).toContain("operator correction");
+    expect(actual).toContain(projectCode);
+    expect(actual).toContain("CASTANHA-81");
+    expect(actual).not.toContain("ADENDO-NAO-REENVIAR");
+    expect(actual).toContain("35 mil");
+    expect(actual).toContain("32 mil");
+    expect(actual).toContain("pendente");
+    expect(actual).not.toContain("50 mil");
+    const decision = (await service.readTaskMemory("chief")).entries.find(
+      (e) => e.kind === "decision",
+    );
+    if (!decision) throw new Error("Missing decision.");
+    await service.changeTaskMemory("chief", { action: "forget", entryId: decision.id });
+    await complete("Qual foi o teto?", correction);
+    const last = (await protocolMessages()).filter((m) => m.method === "turn/start").at(-1);
+    expect(JSON.stringify(last?.params)).not.toContain("35 mil");
+    expect(last?.params).not.toMatchObject({
+      threadId: (requests.at(-1)?.params as { threadId?: string } | undefined)?.threadId,
+    });
+    expect(
+      (await service.readConversation("chief")).messages.find((m) => m.id === correction)?.text,
+    ).toContain("35 mil");
+  });
+
+  it("keeps memory changes blocked while the runtime is working on a delivery", async () => {
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    const sent = await service.sendMessage({ botId: "chief", text: "Fique trabalhando." });
+    await waitFor(() => mailbox.getDelivery(sent.deliveries[0].id)?.delivery.status === "running");
+    await expect(
+      service.changeTaskMemory("chief", { action: "add", kind: "decision", text: "Novo teto." }),
+    ).rejects.toThrow("current turn");
+    expect(mailbox.getDelivery(sent.deliveries[0].id)?.delivery.status).toBe("running");
+  });
+
+  it("M03 erases an imported source from the live profile after interrupted cleanup and prevents recapture", async () => {
+    process.env.OPENBOT_CODEX_PATH = join(root, "offline-codex");
+    let deps = stores();
+    await Promise.all([deps.store.initialize(), deps.mailbox.initialize()]);
+    await deps.store.getOrCreate("chief");
+    const marker = "MARCADOR-ORIGEM-RESTRITA";
+    const sent = await deps.mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: ["chief"],
+      text: "Lembre que " + marker,
+    });
+    const delivery = sent.deliveries[0].id;
+    await deps.mailbox.markStarting(delivery);
+    await deps.mailbox.markRunning(delivery, "original-turn");
+    await deps.mailbox.markTerminal(delivery, "completed");
+    await deps.store.updatePreview("chief", marker);
+    service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+    await service.initialize();
+    expect(
+      (await service.readConversation("chief")).messages.find((m) => m.id === delivery)?.text,
+    ).toContain(marker);
+    const [fact] = (await service.readTaskMemory("chief")).entries;
+    expect(fact.sourceId).toBe(delivery);
+    // Simulate losing power after the task transaction and before mailbox cleanup.
+    await deps.store.taskMemory.change(
+      "chief",
+      { action: "forget", entryId: fact.id, eraseOriginal: true },
+      "old-native-session",
+    );
+    expect(await readFile(join(root, "user-data", "mailbox.json"), "utf8")).toContain(marker);
+    await service.stop();
+    deps = stores();
+    service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+    await service.initialize();
+    const reopened = await service.readConversation("chief");
+    expect(reopened.messages.find((m) => m.id === delivery)?.text).toBe(
+      "[Original text removed by the operator]",
+    );
+    expect((await service.readTaskMemory("chief")).entries).toEqual([]);
+    expect(await deps.store.taskMemory.context("chief", "query", 4096)).not.toContain(marker);
+    expect(JSON.stringify(service.listQueue("chief"))).not.toContain(marker);
+    for (const name of ["bots.json", "mailbox.json", "task-memory/chief.json"])
+      expect(await readFile(join(root, "user-data", name), "utf8")).not.toContain(marker);
+    await deps.store.taskMemory.seed(
+      "chief",
+      [{ ...reopened.messages[0], text: "Lembre que " + marker }],
+      "old-native-session",
+    );
+    expect((await service.readTaskMemory("chief")).entries).toEqual([]);
+  });
+
+  it("P01 carries the current decision and its message to each of twelve directed adapter handoffs", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Registrado.";
+    process.env.OPENBOT_CLAUDE_PATH = await createFakeClaude(root);
+    claudePrompts.length = 0;
+    const received = new Map<string, string>();
+    const purchaseLookup =
+      "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?";
+    const invalidId = "88959141-cffe-46e7-8849-215835be8027";
+    let invalidReplies = 0;
+    const server = createServer(async (req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      if (req.url === "/v1/models")
+        return res.end(
+          JSON.stringify({ data: [{ id: "ollama-fixture" }, { id: "studio-fixture" }] }),
+        );
+      if (req.url === "/api/show" || req.url === "/api/v0/models")
+        return res.end(JSON.stringify({ capabilities: [], data: [] }));
+      if (req.url !== "/v1/chat/completions") return res.writeHead(404).end();
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      received.set(body.model, body.messages[0].content);
+      const keys = body.response_format?.json_schema?.schema.properties.sources.items.enum;
+      const mixed = body.messages[0].content.includes("calcule a margem");
+      let answer = keys
+        ? JSON.stringify({
+            explanation: mixed
+              ? "A margem é de R$ 3 mil (35 mil menos 32 mil). Fonte: https://old.example.invalid."
+              : "",
+            unresolved: mixed
+              ? [{ field: "other", record: "", detail: "O prazo de entrega." }]
+              : [],
+            sources: keys,
+          })
+        : "Registrado.";
+      if (body.messages[0].content.endsWith(purchaseLookup)) {
+        invalidReplies++;
+        answer = JSON.stringify({
+          sources: [],
+          explanation: "",
+          unresolved: [
+            { field: "message_id", record: "mem:1", detail: "Está faltando " + invalidId },
+          ],
+        });
+      }
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content: answer } }],
+          usage: { prompt_tokens: 100, completion_tokens: 5 },
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw Error("No test endpoint.");
+    try {
+      const settings = new ProviderSettingsStore(join(root, "providers.json"), {
+        encrypt() {
+          throw Error("No credential.");
+        },
+        decrypt() {
+          throw Error("No credential.");
+        },
+      });
+      for (const [provider, model] of [
+        ["ollama", "ollama-fixture"],
+        ["lmstudio", "studio-fixture"],
+      ])
+        await settings.save({
+          provider,
+          model,
+          endpoint: `http://127.0.0.1:${address.port}/v1`,
+          allowFileTool: false,
+        });
+      const { store, mailbox } = stores();
+      const current = new AgentService(store, mailbox, fakeBrowser());
+      service = current;
+      current.providerSettings = settings;
+      await current.initialize();
+      const models = [
+        "gpt-5.6-luna",
+        "claude-sonnet-5",
+        "ollama/ollama-fixture",
+        "lmstudio/studio-fixture",
+      ] as const;
+      async function complete(botId: string, text: string) {
+        const receipt = await current.sendMessage({ botId, text });
+        const id = receipt.deliveries[0].id;
+        await waitFor(() => {
+          const d = current.listQueue(botId).deliveries.find((item) => item.id === id);
+          if (d?.status === "failed") throw Error(d.error ?? "failed");
+          return d?.status === "completed";
+        });
+        return id;
+      }
+      for (const [i, origin] of models.entries()) {
+        const id = `task-${i}`;
+        await store.getOrCreate(id);
+        await current.updateBot({ botId: id, model: origin });
+        await complete(id, "Aprovei o teto de R$ 50 mil.");
+        const source = await complete(id, "Baixei o teto para R$ 35 mil.");
+        await complete(id, "Recebi uma proposta de R$ 32 mil.");
+        for (const target of models.filter((model) => model !== origin)) {
+          await current.updateBot({ botId: id, model: origin });
+          await current.updateBot({ botId: id, model: target });
+          const question = await complete(id, "Qual é a decisão vigente e sua fonte?");
+          let request: string | undefined;
+          if (target === "gpt-5.6-luna") {
+            const params = (await protocolMessages())
+              .filter((msg) => msg.method === "turn/start")
+              .at(-1)?.params as { input: { text: string }[]; outputSchema?: unknown };
+            expect(params.outputSchema).toBeDefined();
+            request = params.input[0].text;
+          } else if (target === "claude-sonnet-5") request = claudePrompts.at(-1);
+          else request = received.get(target.split("/")[1]);
+          if (target !== "claude-sonnet-5") {
+            expect(request).toContain('"key":"mem:');
+            expect(request).not.toContain(source);
+            const turnId = current
+              .listQueue(id)
+              .deliveries.find((row) => row.id === question)?.turnId;
+            const answer = (await current.readConversation(id)).messages.find(
+              (m) => m.author === "assistant" && m.turnId === turnId,
+            )?.text;
+            expect(answer).toContain(`Correção do operador: Teto vigente: R$ 35 mil [${source}]`);
+          } else expect(request, `${origin} → ${target}`).toContain(source);
+          expect(request).toContain("35 mil");
+          expect(request).toContain("32 mil");
+          expect(request).toContain("pendente");
+          expect(request).not.toContain("50 mil");
+        }
+      }
+      await current.updateBot({ botId: "task-0", model: "ollama/ollama-fixture" });
+      const facts = (await store.taskMemory.inspect("task-0")).entries;
+      const correction = facts.find(
+        (entry) => entry.kind === "decision" && entry.subject === "teto",
+      );
+      const proposal = facts.find(
+        (entry) => entry.author === "user" && entry.subject.startsWith("oferta-"),
+      );
+      expect(correction && proposal).toBeTruthy();
+      const lookup = await complete("task-0", purchaseLookup);
+      const delivery = current.listQueue("task-0").deliveries.find((row) => row.id === lookup);
+      const conversation = await current.readConversation("task-0");
+      const published = conversation.messages.find(
+        (row) => row.author === "assistant" && row.turnId === delivery?.turnId,
+      )?.text;
+      expect(invalidReplies).toBe(1);
+      expect(published).toBe(
+        `Correção do operador: Teto vigente: R$ 35 mil [${correction?.sourceId}]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [${proposal?.sourceId}]`,
+      );
+      expect(JSON.stringify(conversation.messages)).not.toContain(invalidId);
+      current.research = {
+        latest: () => ({
+          id: "previous-run",
+          findings: [{ url: "https://old.example.invalid", quote: "Verificado." }],
+          started: Date.now() + 1000,
+        }),
+        context: () => "Earlier page: https://old.example.invalid. Prior result only.",
+        caller: () => "both",
+        runtimeChanged: () => {},
+        conversationRuns: () => [
+          {
+            id: "previous-run",
+            urls: ["https://old.example.invalid"],
+            status: "completed",
+            started: Date.now(),
+            finished: Date.now(),
+            findings: [{ url: "https://old.example.invalid", quote: "Verificado." }],
+            pending: [],
+            summary: "",
+          },
+        ],
+      } as unknown as import("./research-service").ResearchService;
+      const id = "task-0";
+      await current.updateBot({ botId: id, model: "ollama/ollama-fixture" });
+      const query = await complete(
+        id,
+        "Cite a fonte da correção do teto, calcule a margem sobre a oferta com a URL da pesquisa anterior e diga o prazo de entrega.",
+      );
+      const turn = current.listQueue(id).deliveries.find((row) => row.id === query)?.turnId;
+      const answer = (await current.readConversation(id)).messages.find(
+        (m) => m.author === "assistant" && m.turnId === turn,
+      )?.text;
+      expect(received.get("ollama-fixture")).toContain("Earlier page");
+      expect(answer).toContain("Correção do operador");
+      expect(answer).toContain("A margem é de R$ 3 mil");
+      expect(answer).toContain("https://old.example.invalid");
+      expect(answer).toContain("Sem confirmação: O prazo de entrega.");
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 30000);
+
+  it.runIf(process.env.OPENBOT_PILOT_OLLAMA_MODEL)(
+    "P01 hands a synthetic Codex conversation to an installed Ollama model and back",
+    async () => {
+      const model = process.env.OPENBOT_PILOT_OLLAMA_MODEL;
+      if (!model) throw Error("Specify a local Ollama model.");
+      process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Registrado.";
+      const settings = new ProviderSettingsStore(join(root, "providers.json"), {
+        encrypt() {
+          throw Error("Local test needs no credentials");
+        },
+        decrypt() {
+          throw Error("Local test needs no credentials");
+        },
+      });
+      await settings.save({
+        provider: "ollama",
+        endpoint: "http://127.0.0.1:11434/v1",
+        model,
+        allowFileTool: false,
+      });
+      const open = async () => {
+        const { store, mailbox } = stores();
+        const current = new AgentService(store, mailbox, fakeBrowser());
+        current.providerSettings = settings;
+        await current.initialize();
+        service = current;
+        return current;
+      };
+      const complete = async (current: AgentService, text: string) => {
+        const receipt = await current.sendMessage({ botId: "chief", text });
+        const id = receipt.deliveries[0].id;
+        const started = Date.now();
+        while (Date.now() - started < 180000) {
+          const item = current.listQueue("chief").deliveries.find((d) => d.id === id);
+          if (item?.status === "completed") return id;
+          if (item?.status === "failed" || item?.status === "interrupted")
+            throw Error(item.error || item.status);
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        throw Error("Local model timed out");
+      };
+      let current = await open();
+      await complete(current, "Aprovei um teto de R$ 50 mil.");
+      const sourceId = await complete(current, "Baixei o teto para R$ 35 mil.");
+      await complete(current, "Recebi uma proposta de R$ 32 mil.");
+      await current.stop();
+      current = await open();
+      await current.updateBot({ botId: "chief", model: `ollama/${model}` });
+      const query =
+        "Responda em português. Qual é o teto atual, qual é o ID exato da fonte dessa correção e a contratação está aprovada ou pendente? /no_think";
+      const localDelivery = await complete(current, query);
+      const localTurn = current
+        .listQueue("chief")
+        .deliveries.find((d) => d.id === localDelivery)?.turnId;
+      const conversation = await current.readConversation("chief");
+      const actual =
+        conversation.messages.find((m) => m.author === "assistant" && m.turnId === localTurn)
+          ?.text ?? "";
+      console.log("P01 Ollama:", model, "source:", sourceId, "reply:", actual.slice(0, 700));
+      expect(actual).toMatch(/35(?:[.,]000|\s*mil)/i);
+      expect(actual).toContain(sourceId);
+      expect(actual).toMatch(/pendent/i);
+      expect(conversation.messages.find((m) => m.id === sourceId)?.text).toContain("35 mil");
+      await current.updateBot({ botId: "chief", model: "gpt-5.6-luna" });
+      await complete(current, "Retome a decisão.");
+      const last = (await protocolMessages()).filter((r) => r.method === "turn/start").at(-1);
+      expect(JSON.stringify(last?.params)).toContain(sourceId);
+      expect(JSON.stringify(last?.params)).toContain("35 mil");
+    },
+    200000,
+  );
+
   it("does not surface the skills context-budget notice as an agent error", async () => {
     process.env.OPENBOT_FAKE_WARNING =
       "Skill descriptions were shortened to fit the skills context budget.";
@@ -302,19 +780,20 @@ describe.sequential("AgentService", () => {
     service.on("event", (event) => events.push(event));
     await service.initialize();
 
-    await service.sendMessage({ botId: "chief", text: "First large task" });
-    await service.sendMessage({ botId: "chief", text: "Run after compaction" });
-    await waitFor(async () => {
-      const messages = await protocolMessages();
-      return messages.filter((message) => message.method === "turn/start").length === 2;
-    });
+    const first = await service.sendMessage({ botId: "chief", text: "First large task" });
+    const second = await service.sendMessage({ botId: "chief", text: "Run after compaction" });
+    const deliveries = [first.deliveries[0].id, second.deliveries[0].id];
+    await waitFor(() =>
+      deliveries.every((id) => mailbox.getDelivery(id)?.delivery.status === "completed"),
+    );
 
     const lifecycle = (await protocolMessages())
       .filter((message) => ["turn/start", "thread/compact/start"].includes(String(message.method)))
       .map((message) => message.method);
-    expect(lifecycle.slice(0, 3)).toEqual(["turn/start", "thread/compact/start", "turn/start"]);
-    expect(lifecycle.filter((method) => method === "thread/compact/start")).toHaveLength(1);
-    expect(events.filter((event) => event.type === "turn-started")).toHaveLength(2);
+    expect(lifecycle).toEqual(["turn/start", "thread/compact/start", "turn/start"]);
+    expect(
+      events.filter((event) => event.type === "turn-started").map((event) => event.turnId),
+    ).toEqual(deliveries.map((id) => mailbox.getDelivery(id)?.delivery.turnId));
   });
 
   it("does not compact context below the safety threshold", async () => {
@@ -417,10 +896,11 @@ describe.sequential("AgentService", () => {
       ]),
     );
 
-    const starts = (await protocolMessages()).filter((message) => message.method === "turn/start");
-    const salesStart = starts.find((message) =>
-      String((message.params as Record<string, unknown>).cwd).endsWith("/sales-outbound"),
-    );
+    const isSalesStart = (message: Record<string, unknown>) =>
+      message.method === "turn/start" &&
+      basename(String((message.params as Record<string, unknown>).cwd)) === "sales-outbound";
+    await waitFor(async () => (await protocolMessages()).some(isSalesStart));
+    const salesStart = (await protocolMessages()).find(isSalesStart);
     const salesInput = (salesStart?.params as Record<string, unknown> | undefined)?.input as
       | Array<Record<string, unknown>>
       | undefined;
@@ -717,7 +1197,7 @@ process.stdin.on("data", (chunk) => {
       ] } });
       if (message.method === "plugin/list") write({ id: message.id, result: { marketplaces: [{ plugins: [{ id: "computer-use@openai-bundled", name: "computer-use", installed: true, enabled: true }] }] } });
       if (message.method === "thread/start") {
-        const threadId = "thread-" + (++threadCounter);
+        const threadId = "thread-" + process.pid + "-" + (++threadCounter);
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
       }
       if (message.method === "thread/resume") {
@@ -736,7 +1216,7 @@ process.stdin.on("data", (chunk) => {
         else respond();
       }
       if (message.method === "turn/start") {
-        const turnId = "turn-" + (++turnCounter);
+        const turnId = "turn-" + process.pid + "-" + (++turnCounter);
         turns.set(turnId, { id: turnId, status: "inProgress", items: [] });
         const respondToStart = () => write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
         const startResponseDelay = Number(process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY || 0);
@@ -756,7 +1236,8 @@ process.stdin.on("data", (chunk) => {
         }
         if (process.env.OPENBOT_FAKE_AUTO_COMPLETE) {
           setTimeout(() => {
-            const text = process.env.OPENBOT_FAKE_AUTO_COMPLETE;
+            const keys = message.params.outputSchema?.properties?.sources?.items?.enum;
+            const text = message.params.outputSchema ? JSON.stringify({explanation:"", sources:keys || [], unresolved:[]}) : process.env.OPENBOT_FAKE_AUTO_COMPLETE;
             const item = { type: "agentMessage", id: "message-" + turnId, text, phase: "final_answer" };
             const turn = turns.get(turnId);
             if (turn) {

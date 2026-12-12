@@ -15,6 +15,7 @@ import type {
   QueueSnapshot,
 } from "../shared/ipc";
 import { isMessageReaction } from "../shared/ipc";
+import { REMOVED_SOURCE_TEXT } from "../shared/task-memory";
 import { isRecord } from "./protocol";
 
 const MAX_ATTACHMENTS = 10;
@@ -40,6 +41,9 @@ interface StoredMessage {
 }
 
 interface StoredDelivery {
+  nativeMemoryLookup?: boolean;
+  nativeMemoryThread?: string;
+  sourceErased?: boolean;
   id: string;
   messageId: string;
   recipientBotId: string;
@@ -77,6 +81,7 @@ interface EnqueueInput {
 }
 
 export interface DeliveryContext {
+  nativeMemoryLookup?: boolean;
   delivery: QueueDelivery;
   managedAttachments: Array<AttachmentSummary & { path: string }>;
 }
@@ -102,6 +107,7 @@ export class MailboxStore {
   readonly #transfersRoot: string;
   #state: StoredState = structuredClone(EMPTY_STATE);
   #writeQueue: Promise<void> = Promise.resolve();
+  #initialization?: Promise<void>;
 
   constructor(userDataPath: string, sharedRoot: string) {
     this.#statePath = join(userDataPath, "mailbox.json");
@@ -109,7 +115,15 @@ export class MailboxStore {
     this.#transfersRoot = join(sharedRoot, "Transfers");
   }
 
-  async initialize(): Promise<void> {
+  initialize(): Promise<void> {
+    this.#initialization ??= this.#load().catch((error) => {
+      this.#initialization = undefined;
+      throw error;
+    });
+    return this.#initialization;
+  }
+
+  async #load(): Promise<void> {
     await Promise.all([
       mkdir(dirname(this.#statePath), { recursive: true, mode: 0o700 }),
       mkdir(this.#draftsRoot, { recursive: true, mode: 0o700 }),
@@ -354,7 +368,7 @@ export class MailboxStore {
           turnId: storedDelivery.turnId ?? undefined,
           author: message.sender.kind === "bot" ? "agent" : "user",
           source: message.sender.kind === "bot" ? "agent" : "user",
-          text: message.text,
+          text: delivery.text,
           senderBotId: message.sender.kind === "bot" ? message.sender.botId : undefined,
           attachments: message.attachments.map(toAttachmentSummary),
           replyToMessageId: message.replyToMessageId,
@@ -390,6 +404,28 @@ export class MailboxStore {
       }
     }
     return messages;
+  }
+
+  async eraseSourceTexts(botId: string, sourceIds: string[]) {
+    const sources = new Set(sourceIds);
+    const changed = new Set<string>();
+    for (const delivery of this.#state.deliveries) {
+      if (delivery.recipientBotId === botId && sources.has(delivery.id)) {
+        delivery.sourceErased = true;
+        changed.add(delivery.messageId);
+      }
+    }
+    if (!changed.size) return;
+    // A bot's outbox and other recipients are independent conversation scopes.
+    for (const message of this.#state.messages) {
+      if (
+        changed.has(message.id) &&
+        message.sender.kind === "user" &&
+        this.#state.deliveries.every((d) => d.messageId !== message.id || d.sourceErased)
+      )
+        message.text = REMOVED_SOURCE_TEXT;
+    }
+    await this.#persist();
   }
 
   reactionFor(botId: string, messageId: string): MessageReaction | null {
@@ -456,17 +492,16 @@ export class MailboxStore {
     return [...result];
   }
 
+  hasActiveDelivery(botId: string): boolean {
+    return this.#state.deliveries.some(
+      (delivery) =>
+        delivery.recipientBotId === botId &&
+        (delivery.status === "starting" || delivery.status === "running"),
+    );
+  }
+
   nextQueued(botId: string): DeliveryContext | null {
-    if (this.#state.pausedBotIds.includes(botId)) return null;
-    if (
-      this.#state.deliveries.some(
-        (delivery) =>
-          delivery.recipientBotId === botId &&
-          (delivery.status === "starting" || delivery.status === "running"),
-      )
-    ) {
-      return null;
-    }
+    if (this.#state.pausedBotIds.includes(botId) || this.hasActiveDelivery(botId)) return null;
     const delivery = this.#state.deliveries.find(
       (candidate) => candidate.recipientBotId === botId && candidate.status === "queued",
     );
@@ -563,6 +598,17 @@ export class MailboxStore {
     });
   }
 
+  async markNativeMemoryLookup(deliveryId: string, threadId: string) {
+    await this.#updateDelivery(deliveryId, ["starting"], {
+      nativeMemoryLookup: true,
+      nativeMemoryThread: threadId,
+    });
+  }
+
+  nativeMemoryLookups(botId: string) {
+    return this.#state.deliveries.filter((d) => d.recipientBotId === botId && d.nativeMemoryLookup);
+  }
+
   async markStarting(deliveryId: string): Promise<void> {
     await this.#updateDelivery(deliveryId, ["queued"], { status: "starting", error: null });
   }
@@ -647,6 +693,7 @@ export class MailboxStore {
     const message = this.#requireMessage(delivery.messageId);
     return {
       delivery: this.#publicDelivery(delivery),
+      nativeMemoryLookup: delivery.nativeMemoryLookup,
       managedAttachments: message.attachments.map((attachment) => ({
         ...toAttachmentSummary(attachment),
         path: attachment.path,
@@ -659,7 +706,7 @@ export class MailboxStore {
     return {
       ...delivery,
       sender: structuredClone(message.sender),
-      text: message.text,
+      text: delivery.sourceErased ? REMOVED_SOURCE_TEXT : message.text,
       attachments: message.attachments.map(toAttachmentSummary),
       replyToMessageId: message.replyToMessageId,
       position: delivery.status === "queued" ? (positions.get(delivery.id) ?? null) : null,

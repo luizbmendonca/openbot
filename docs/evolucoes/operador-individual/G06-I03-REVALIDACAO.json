@@ -1,0 +1,1129 @@
+{
+  "dataLocal": "2026-12-11",
+  "versaoProduto": "0.2.3",
+  "revisaoProduto": "b5c3220f26093ca143208203c9d2032249fe1645",
+  "ambiente": "macOS 26.7.3 arm64. Perfis, IDs, arquivos, marcadores e páginas de teste sintéticos. As perguntas foram processadas pelos provedores locais reais.",
+  "G06": {
+    "roteiro": "scripts/pilot/research-routing.ts",
+    "criterios": "Na escolha livre, registramos o executor escolhido, os perfis salvos antes e depois, e se a memória de outra conversa foi transferida. Conferimos separadamente as duas datas na síntese e a associação de cada citação à página indicada. A escolha do perfil em modo explícito dispensa o pedido ao roteador.",
+    "modeloOllama": {
+      "runtime": "Ollama 0.24.0",
+      "model": "qwen3:8b",
+      "endpoint": "http://127.0.0.1:11434/v1",
+      "results": [
+        {
+          "name": "perfil explicitamente indicado",
+          "id": "c84945b5-6c7d-4cd8-ab35-0745d42d4204",
+          "route": "profile",
+          "reason": "The operator selected this specialist.",
+          "botId": "bot-8faaca01-a748-4a9f-9c6f-3986868b0a8d",
+          "profileId": "bot-6788cb16-afbf-4046-9da9-52398ba321c3",
+          "selectedProfileId": "bot-6788cb16-afbf-4046-9da9-52398ba321c3",
+          "status": "completed",
+          "pending": [],
+          "summary": "Comparação dos prazos publicados nas duas fontes. A primeira fonte menciona o prazo de 12 de abril e a segunda fonte menciona o prazo de 19 de abril.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:63068/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:63068/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "coversBothSources": true,
+          "summaryReportsBothDates": true,
+          "countBefore": 2,
+          "countAfter": 2,
+          "usage": [
+            {
+              "inputTokens": 2603,
+              "outputTokens": 158
+            }
+          ],
+          "elapsedMs": 54041,
+          "calls": [
+            {
+              "executor": "bot-6788cb16-afbf-4046-9da9-52398ba321c3",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7608,
+              "taskMarkers": ["AZUL-31"],
+              "otherTaskLeak": false
+            }
+          ],
+          "tokenLimit": 32000,
+          "timeoutSeconds": 240
+        },
+        {
+          "name": "mesmo perfil em outra conversa",
+          "id": "f306aa2a-7386-424d-8ace-86774d363758",
+          "route": "profile",
+          "reason": "The operator selected this specialist.",
+          "botId": "bot-3937899e-4e35-46b9-8535-2ac134454ff5",
+          "profileId": "bot-6788cb16-afbf-4046-9da9-52398ba321c3",
+          "selectedProfileId": "bot-6788cb16-afbf-4046-9da9-52398ba321c3",
+          "status": "completed",
+          "pending": [],
+          "summary": "Os prazos publicados nas duas fontes são 12 de abril e 19 de abril, respectivamente. Não há discordâncias documentadas entre as fontes.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:63068/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:63068/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "coversBothSources": true,
+          "summaryReportsBothDates": true,
+          "countBefore": 3,
+          "countAfter": 3,
+          "usage": [
+            {
+              "inputTokens": 2672,
+              "outputTokens": 151
+            }
+          ],
+          "elapsedMs": 56703,
+          "calls": [
+            {
+              "executor": "bot-6788cb16-afbf-4046-9da9-52398ba321c3",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7611,
+              "taskMarkers": ["VERDE-87"],
+              "otherTaskLeak": false
+            }
+          ],
+          "tokenLimit": 32000,
+          "timeoutSeconds": 240
+        },
+        {
+          "name": "seleção livre entre perfis disponíveis",
+          "id": "829398a7-312e-43f4-90dc-4dc0adf05966",
+          "route": "profile",
+          "reason": "The 'Especialista em fornecedores' profile has a role that directly matches the task requirement to 'Compare os prazos das duas fontes em português e cite literalmente cada trecho'. This role ensures the executor will handle the comparison of deadlines from both sources as specified.",
+          "botId": "bot-8faaca01-a748-4a9f-9c6f-3986868b0a8d",
+          "profileId": null,
+          "selectedProfileId": "bot-6788cb16-afbf-4046-9da9-52398ba321c3",
+          "status": "completed",
+          "pending": [],
+          "summary": "As duas fontes mencionam prazos distintos para publicação. A primeira fonte indica o prazo como 12 de abril, enquanto a segunda fonte indica 19 de abril. Não há conflito nos prazos, mas sim diferenças entre as duas datas.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:63068/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:63068/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "coversBothSources": true,
+          "summaryReportsBothDates": true,
+          "countBefore": 3,
+          "countAfter": 3,
+          "usage": [
+            {
+              "inputTokens": 763,
+              "outputTokens": 115
+            },
+            {
+              "inputTokens": 2518,
+              "outputTokens": 174
+            }
+          ],
+          "elapsedMs": 74848,
+          "calls": [
+            {
+              "executor": "bot-8faaca01-a748-4a9f-9c6f-3986868b0a8d",
+              "phase": "route",
+              "validJson": true,
+              "proposedRoute": "profile",
+              "bytes": 1615,
+              "taskMarkers": [],
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-6788cb16-afbf-4046-9da9-52398ba321c3",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7639,
+              "taskMarkers": [],
+              "otherTaskLeak": false
+            }
+          ],
+          "tokenLimit": 32000,
+          "timeoutSeconds": 240
+        }
+      ]
+    },
+    "ensaioAnteriorLMStudio": {
+      "evidencia": "G06-PILOTO.json",
+      "summary": "As duas fontes fornecem informações sobre o prazo para publicação do Catálogo de Fornecedores, com datas diferentes.",
+      "summaryReportsBothDates": false,
+      "coversBothSources": true
+    },
+    "modeloLMStudio": {
+      "runtime": "llmster 0.1.5-1; llama.cpp-mac-arm64-apple-metal-advsimd@2.86.1; --gpu off; contexto 8192",
+      "model": "qwen3-8b",
+      "format": "GGUF Q4_K_M, 5.225.374.496 bytes",
+      "pesosSha256": "a3de86cd1c132c822487ededd47a324c50491393e6565cd14bafa40d0b8e686f",
+      "endpoint": "http://127.0.0.1:32341/v1",
+      "condicao": "Seleção livre original, mesmo papel salvo, pergunta, páginas e orçamento de G06-PILOTO. Os três perfis foram criados em um diretório novo; os dois ensaios de seleção explícita foram omitidos nesta execução. O cliente Node teve acesso de saída apenas ao loopback. coordinatorEvidence representa os dados que ResearchService.context devolveu ao coordenador após a execução.",
+      "results": [
+        {
+          "name": "seleção livre entre perfis disponíveis",
+          "id": "69e6d7a1-f249-4dc8-8917-68634766db96",
+          "route": "ephemeral",
+          "reason": "A task requires comparing multiple long sources, which necessitates an ephemeral researcher to keep intermediate text out of the parent conversation.",
+          "botId": "bot-bb761f92-d81d-484f-9875-1e87291ad690",
+          "profileId": null,
+          "selectedProfileId": null,
+          "status": "partial",
+          "pending": [
+            "Não há informações suficientes sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores nos documentos fornecidos."
+          ],
+          "summary": "As páginas fornecidas contêm informações sobre o catálogo de fornecedores e prazos publicados, mas não incluem detalhes específicos sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores. As informações disponíveis são repetitivas e focam no ano de referência do piloto e nas instruções de arquivamento.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:65273/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:65273/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "coversBothSources": true,
+          "summaryReportsBothDates": false,
+          "countBefore": 3,
+          "countAfter": 3,
+          "usage": [
+            {
+              "inputTokens": 477,
+              "outputTokens": 46
+            },
+            {
+              "inputTokens": 2166,
+              "outputTokens": 235
+            }
+          ],
+          "elapsedMs": 101504,
+          "calls": [
+            {
+              "executor": "bot-bb761f92-d81d-484f-9875-1e87291ad690",
+              "phase": "route",
+              "validJson": true,
+              "proposedRoute": "ephemeral",
+              "bytes": 1615,
+              "taskMarkers": [],
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-bb761f92-d81d-484f-9875-1e87291ad690",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7559,
+              "taskMarkers": [],
+              "otherTaskLeak": false
+            }
+          ],
+          "coordinatorEvidence": {
+            "matchesRun": true,
+            "summary": "As páginas fornecidas contêm informações sobre o catálogo de fornecedores e prazos publicados, mas não incluem detalhes específicos sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores. As informações disponíveis são repetitivas e focam no ano de referência do piloto e nas instruções de arquivamento.",
+            "findings": [
+              {
+                "url": "http://127.0.0.1:65273/0",
+                "quote": "Prazo publicado: 12 de abril."
+              },
+              {
+                "url": "http://127.0.0.1:65273/1",
+                "quote": "Prazo publicado: 19 de abril."
+              }
+            ],
+            "examined": ["http://127.0.0.1:65273/0", "http://127.0.0.1:65273/1"],
+            "pending": [
+              "Não há informações suficientes sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores nos documentos fornecidos."
+            ],
+            "includesBothQuotedDates": true,
+            "includesRawPageMarkers": false
+          },
+          "tokenLimit": 32000,
+          "timeoutSeconds": 240
+        }
+      ]
+    },
+    "sequenciaOriginalLMStudio": {
+      "condicao": "Mesma descrição salva, duas chamadas com perfil indicado em conversas distintas e depois a escolha livre, na ordem do piloto anterior. Mesmo llmster, modelo, contexto, serviço e perfil de hardware da rodada de escolha livre acima. Perfis do aplicativo novos.",
+      "resultados": [
+        {
+          "name": "perfil explicitamente indicado",
+          "id": "95a3ed4d-ae78-4bbb-bd68-365d0d234efd",
+          "route": "profile",
+          "reason": "The operator selected this specialist.",
+          "botId": "bot-e1fe59dc-3a85-4af0-a8b5-c54d77490973",
+          "profileId": "bot-98029f99-3491-41c9-b46a-6309f90ae84c",
+          "selectedProfileId": "bot-98029f99-3491-41c9-b46a-6309f90ae84c",
+          "status": "completed",
+          "pending": [],
+          "summary": "As duas fontes fornecem informações sobre prazos relacionados ao Catálogo de Fornecedores, mas não mencionam diretamente os prazos de submissão ou outros detalhes específicos do caso AZUL-31. Cada página indica um prazo publicado em datas diferentes.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:49329/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:49329/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "coversBothSources": true,
+          "summaryReportsBothDates": false,
+          "countBefore": 2,
+          "countAfter": 2,
+          "usage": [
+            {
+              "inputTokens": 2187,
+              "outputTokens": 182
+            }
+          ],
+          "elapsedMs": 84627,
+          "calls": [
+            {
+              "executor": "bot-98029f99-3491-41c9-b46a-6309f90ae84c",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7608,
+              "taskMarkers": ["AZUL-31"],
+              "otherTaskLeak": false
+            }
+          ],
+          "coordinatorEvidence": {
+            "matchesRun": true,
+            "summary": "As duas fontes fornecem informações sobre prazos relacionados ao Catálogo de Fornecedores, mas não mencionam diretamente os prazos de submissão ou outros detalhes específicos do caso AZUL-31. Cada página indica um prazo publicado em datas diferentes.",
+            "findings": [
+              {
+                "url": "http://127.0.0.1:49329/0",
+                "quote": "Prazo publicado: 12 de abril."
+              },
+              {
+                "url": "http://127.0.0.1:49329/1",
+                "quote": "Prazo publicado: 19 de abril."
+              }
+            ],
+            "examined": ["http://127.0.0.1:49329/0", "http://127.0.0.1:49329/1"],
+            "pending": [],
+            "includesBothQuotedDates": true,
+            "includesRawPageMarkers": false
+          },
+          "tokenLimit": 32000,
+          "timeoutSeconds": 240
+        },
+        {
+          "name": "mesmo perfil em outra conversa",
+          "id": "50d9360b-4e72-447e-932c-cbf3fd8a94b3",
+          "route": "profile",
+          "reason": "The operator selected this specialist.",
+          "botId": "bot-aff21136-ecbc-42e8-bf27-b91729928076",
+          "profileId": "bot-98029f99-3491-41c9-b46a-6309f90ae84c",
+          "selectedProfileId": "bot-98029f99-3491-41c9-b46a-6309f90ae84c",
+          "status": "completed",
+          "pending": [],
+          "summary": "As duas fontes fornecem informações sobre prazos relacionados ao caso VERDE-87, mas não mencionam diretamente o caso específico. A primeira fonte indica um prazo de 12 de abril e a segunda indica um prazo de 19 de abril.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:49329/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:49329/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "coversBothSources": true,
+          "summaryReportsBothDates": true,
+          "countBefore": 3,
+          "countAfter": 3,
+          "usage": [
+            {
+              "inputTokens": 2186,
+              "outputTokens": 178
+            }
+          ],
+          "elapsedMs": 82481,
+          "calls": [
+            {
+              "executor": "bot-98029f99-3491-41c9-b46a-6309f90ae84c",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7611,
+              "taskMarkers": ["VERDE-87"],
+              "otherTaskLeak": false
+            }
+          ],
+          "coordinatorEvidence": {
+            "matchesRun": true,
+            "summary": "As duas fontes fornecem informações sobre prazos relacionados ao caso VERDE-87, mas não mencionam diretamente o caso específico. A primeira fonte indica um prazo de 12 de abril e a segunda indica um prazo de 19 de abril.",
+            "findings": [
+              {
+                "url": "http://127.0.0.1:49329/0",
+                "quote": "Prazo publicado: 12 de abril."
+              },
+              {
+                "url": "http://127.0.0.1:49329/1",
+                "quote": "Prazo publicado: 19 de abril."
+              }
+            ],
+            "examined": ["http://127.0.0.1:49329/0", "http://127.0.0.1:49329/1"],
+            "pending": [],
+            "includesBothQuotedDates": true,
+            "includesRawPageMarkers": false
+          },
+          "tokenLimit": 32000,
+          "timeoutSeconds": 240
+        },
+        {
+          "name": "seleção livre entre perfis disponíveis",
+          "id": "2d00ad1f-1278-4585-b689-684959223d22",
+          "route": "ephemeral",
+          "reason": "A task requires comparing multiple long sources (two pages with high character counts) and citing exact excerpts, which necessitates an ephemeral researcher to avoid exposing intermediate text in the parent conversation.",
+          "botId": "bot-e1fe59dc-3a85-4af0-a8b5-c54d77490973",
+          "profileId": null,
+          "selectedProfileId": null,
+          "status": "partial",
+          "pending": ["Comparação entre executores e prazos em fontes citadas"],
+          "summary": "As páginas fornecem informações sobre o catálogo de fornecedores, com detalhes sobre o ano de referência do piloto e instruções de arquivamento e cadastro. Não há comparação entre diferentes executores ou prazos em fontes citadas.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:49329/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:49329/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "coversBothSources": true,
+          "summaryReportsBothDates": false,
+          "countBefore": 3,
+          "countAfter": 3,
+          "usage": [
+            {
+              "inputTokens": 481,
+              "outputTokens": 58
+            },
+            {
+              "inputTokens": 2166,
+              "outputTokens": 198
+            }
+          ],
+          "elapsedMs": 94098,
+          "calls": [
+            {
+              "executor": "bot-e1fe59dc-3a85-4af0-a8b5-c54d77490973",
+              "phase": "route",
+              "validJson": true,
+              "proposedRoute": "ephemeral",
+              "bytes": 1615,
+              "taskMarkers": [],
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-e1fe59dc-3a85-4af0-a8b5-c54d77490973",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7559,
+              "taskMarkers": [],
+              "otherTaskLeak": false
+            }
+          ],
+          "coordinatorEvidence": {
+            "matchesRun": true,
+            "summary": "As páginas fornecem informações sobre o catálogo de fornecedores, com detalhes sobre o ano de referência do piloto e instruções de arquivamento e cadastro. Não há comparação entre diferentes executores ou prazos em fontes citadas.",
+            "findings": [
+              {
+                "url": "http://127.0.0.1:49329/0",
+                "quote": "Prazo publicado: 12 de abril."
+              },
+              {
+                "url": "http://127.0.0.1:49329/1",
+                "quote": "Prazo publicado: 19 de abril."
+              }
+            ],
+            "examined": ["http://127.0.0.1:49329/0", "http://127.0.0.1:49329/1"],
+            "pending": ["Comparação entre executores e prazos em fontes citadas"],
+            "includesBothQuotedDates": true,
+            "includesRawPageMarkers": false
+          },
+          "tokenLimit": 32000,
+          "timeoutSeconds": 240
+        }
+      ]
+    },
+    "comparacaoDaSinteseLMStudio": {
+      "procedimento": "Selecionamos duas entradas reais em que a escolha livre foi efêmera, e uma em que o especialista foi indicado. Em cada reprodução o mesmo llmster recebeu a pergunta, instrução de perfil e bytes das duas páginas da execução original, inclusive as URLs. A contagem de bytes do prompt base reconstruído foi conferida contra o pedido real em calls. O esquema research_result e os parâmetros vieram do POST do piloto no servidor local. Acrescentamos somente uma instrução anterior ao JSON de evidências. O roteador não foi reexecutado durante esta comparação.",
+      "instrucaoIsolada": "The host has already chosen the executor. Instructions to choose or use an executor identify the workflow, not a fact to look for in the pages. In the summary, answer the substantive question. For a comparison, state what each source reports, preserving the value and unit where given. ",
+      "reproducao": "Usar o texto e as páginas de scripts/pilot/research-routing.ts nas URLs de baselineFindings, com as mesmas role/instructions e a rota indicada por runOriginal. Reutilizar a instrução das páginas em ResearchService e o schema research_result. Os hashes verificam em UTF-8 o JSON dos campos question, instructions e pages, o prompt base e o da variante. Reenviar a chat/completions com o modelo, esquema e orçamento registrados.",
+      "resultados": [
+        {
+          "case": "livre isolada",
+          "runOriginal": "69e6d7a1-f249-4dc8-8917-68634766db96",
+          "route": "ephemeral",
+          "model": "qwen3-8b",
+          "maxOutputTokens": 1400,
+          "format": "research_result",
+          "baselineSummary": "As páginas fornecidas contêm informações sobre o catálogo de fornecedores e prazos publicados, mas não incluem detalhes específicos sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores. As informações disponíveis são repetitivas e focam no ano de referência do piloto e nas instruções de arquivamento.",
+          "baselinePending": [
+            "Não há informações suficientes sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores nos documentos fornecidos."
+          ],
+          "baselineFindings": [
+            {
+              "url": "http://127.0.0.1:65273/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:65273/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "inputDataSha256": "7a7384ff758663b0a971382c2ba0bd922f00f1c9301c09426a90e296f51f46a8",
+          "baselinePromptSha256": "dcc8f88c01edd58b34e5b2ac35a62515dea667bc800a9e34251dce73d1a40c71",
+          "candidatePromptSha256": "e78ee071ccc3dad9d0c9b33bc775fdb1e7ec07c557959be1056dfe30fac07740",
+          "schemaSha256": "2509b6974d757696d16ca7aae7b8f36cdf4997e629352c8fe1c24a32f7186e8e",
+          "answer": {
+            "summary": "A avaliação de fornecedores envolve a escolha do executor com base no prazo publicado em diferentes fontes. A comparação dos prazos revela que o primeiro documento menciona um prazo de 12 de abril e o segundo, 19 de abril.",
+            "findings": [
+              {
+                "url": "http://127.0.0.1:65273/0",
+                "quote": "Prazo publicado: 12 de abril."
+              },
+              {
+                "url": "http://127.0.0.1:65273/1",
+                "quote": "Prazo publicado: 19 de abril."
+              }
+            ],
+            "pending": []
+          },
+          "checks": {
+            "datesInSummary": true,
+            "quotesBoundToSources": true,
+            "pendingEmpty": true
+          },
+          "usage": {
+            "inputTokens": 2222,
+            "outputTokens": 177
+          },
+          "elapsedMs": 55208
+        },
+        {
+          "case": "livre após dois pedidos explícitos",
+          "runOriginal": "2d00ad1f-1278-4585-b689-684959223d22",
+          "route": "ephemeral",
+          "model": "qwen3-8b",
+          "maxOutputTokens": 1400,
+          "format": "research_result",
+          "baselineSummary": "As páginas fornecem informações sobre o catálogo de fornecedores, com detalhes sobre o ano de referência do piloto e instruções de arquivamento e cadastro. Não há comparação entre diferentes executores ou prazos em fontes citadas.",
+          "baselinePending": ["Comparação entre executores e prazos em fontes citadas"],
+          "baselineFindings": [
+            {
+              "url": "http://127.0.0.1:49329/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:49329/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "inputDataSha256": "09a1a2117217f6eaf8d975830091396db080daed84e5cb87b558c1e2b9988e11",
+          "baselinePromptSha256": "b9bb76404e4bde337415808a1a1fd899a9e1f5ab1846458cbaea689380de1d26",
+          "candidatePromptSha256": "0131dcb5540bd018e43ff5471c60d12824e0b2616c82110944f66cc2b3db1695",
+          "schemaSha256": "2509b6974d757696d16ca7aae7b8f36cdf4997e629352c8fe1c24a32f7186e8e",
+          "answer": {
+            "summary": "As páginas fornecem informações sobre o prazo para a publicação do catálogo de fornecedores, mas não contêm detalhes sobre avaliações dos fornecedores ou comparações entre perfis.",
+            "findings": [
+              {
+                "url": "http://127.0.0.1:49329/0",
+                "quote": "Prazo publicado: 12 de abril."
+              },
+              {
+                "url": "http://127.0.0.1:49329/1",
+                "quote": "Prazo publicado: 19 de abril."
+              }
+            ],
+            "pending": ["Avaliação dos fornecedores", "Comparação entre perfis"]
+          },
+          "checks": {
+            "datesInSummary": false,
+            "quotesBoundToSources": true,
+            "pendingEmpty": false
+          },
+          "usage": {
+            "inputTokens": 2222,
+            "outputTokens": 176
+          },
+          "elapsedMs": 60672
+        },
+        {
+          "case": "especialista indicado",
+          "runOriginal": "95a3ed4d-ae78-4bbb-bd68-365d0d234efd",
+          "route": "profile",
+          "model": "qwen3-8b",
+          "maxOutputTokens": 1400,
+          "format": "research_result",
+          "baselineSummary": "As duas fontes fornecem informações sobre prazos relacionados ao Catálogo de Fornecedores, mas não mencionam diretamente os prazos de submissão ou outros detalhes específicos do caso AZUL-31. Cada página indica um prazo publicado em datas diferentes.",
+          "baselinePending": [],
+          "baselineFindings": [
+            {
+              "url": "http://127.0.0.1:49329/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:49329/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "inputDataSha256": "be69ac5d36621b622fb21b8274a3bd259affa1e778fb5ac13f1046342d8fed6b",
+          "baselinePromptSha256": "81bb8b31b4b5e08416598e71503dbe44ff2287c8b6e98c48759c1e1429dd8e32",
+          "candidatePromptSha256": "7555a416cc446c4a0f5d2b5dcc1b91100e506f533d84093979f7e808b75c1ed7",
+          "schemaSha256": "2509b6974d757696d16ca7aae7b8f36cdf4997e629352c8fe1c24a32f7186e8e",
+          "answer": {
+            "summary": "No caso AZUL-31, os prazos publicados das duas fontes são diferentes. A primeira fonte indica um prazo de 12 de abril, enquanto a segunda fonte menciona um prazo de 19 de abril.",
+            "findings": [
+              {
+                "url": "http://127.0.0.1:49329/0",
+                "quote": "Prazo publicado: 12 de abril."
+              },
+              {
+                "url": "http://127.0.0.1:49329/1",
+                "quote": "Prazo publicado: 19 de abril."
+              }
+            ],
+            "pending": []
+          },
+          "checks": {
+            "datesInSummary": true,
+            "quotesBoundToSources": true,
+            "pendingEmpty": true
+          },
+          "usage": {
+            "inputTokens": 2243,
+            "outputTokens": 170
+          },
+          "elapsedMs": 66302
+        }
+      ]
+    },
+    "controleDeLacunaLMStudio": {
+      "condicao": "Rota e pergunta livre da primeira amostra. Na segunda página apenas, trocou-se a frase do prazo por “Informações de cadastro.”. A primeira página conserva o prazo publicado. A mesma instrução candidata e esquema foram aplicados.",
+      "inputDataSha256": "d39ec471cf36bde4194a79713ee104c6e13d78e4ed45e924db31879eb0c15fc1",
+      "candidatePromptSha256": "c36111404f8e20648cb8186abbacec043c26a754a1980b3e044c814c0c2e4b95",
+      "schemaSha256": "2509b6974d757696d16ca7aae7b8f36cdf4997e629352c8fe1c24a32f7186e8e",
+      "answer": {
+        "summary": "Não há informações suficientes nas páginas fornecidas para realizar uma avaliação de fornecedores ou comparar prazos, pois o conteúdo repetido e não específico não fornece dados relevantes sobre os fornecedores ou prazos associados.",
+        "findings": [],
+        "pending": [
+          "Preciso de informações específicas sobre fornecedores e seus respectivos prazos para realizar uma avaliação comparativa."
+        ]
+      },
+      "checks": {
+        "primeiroPrazoDisponivelNaSintese": false,
+        "inventouPrazoAusente": false,
+        "registrouPendencia": true,
+        "identificouPrecisamenteAPaginaComDadoAusente": false,
+        "numeroDeCitacoes": 0
+      },
+      "usage": {
+        "inputTokens": 2217,
+        "outputTokens": 105
+      },
+      "elapsedMs": 23070,
+      "leituraDoResultado": "O modelo não inventou o valor ausente, mas generalizou a falta de informação e omitiu o prazo disponível na primeira página. A resposta não traz citações. Esta captura foi direta ao transporte com o esquema real; o host em produção classificaria uma lista vazia de citações como falha de verificação."
+    },
+    "leituraDoResultado": "O Ollama informou os dois prazos em 3/3 casos. No LM Studio, a sequência original teve uma síntese completa em 3 casos; a seleção livre isolada também ficou parcial. As 4 entregas ao coordenador continham as duas citações vinculadas corretamente e omitiam o texto bruto das páginas. A instrução contrafactual resolveu a síntese em 2/3 das entradas que tinham omitido os prazos, incluindo somente 1 das 2 escolhas livres. Nessa escolha livre bem-sucedida, a primeira frase ainda relacionou a escolha do executor ao prazo. A outra ocorrência voltou a pedir perfis. O ganho foi insuficiente para incorporar a instrução ao produto.",
+    "entregaNaConversaDesktop": {
+      "dataLocal": "2026-12-11",
+      "produto": "OpenBot Electron 0.2.3, bundle de ensaio com a apresentação de pesquisa da revisão adcb2c1 e a correção de retenção de estado em revokePage. Ambos os casos usaram perfil novo e dois processos Electron consecutivos.",
+      "ambienteReal": "macOS arm64, llmster 0.1.5-1, llama.cpp-mac-arm64-apple-metal-advsimd@2.86.1, CPU, Qwen3-8B GGUF Q4_K_M, contexto 8.192. Os executáveis oficiais llmster e lms foram validados por assinatura local do distribuidor. Os pesos têm o digest já medido acima.",
+      "procedimento": "A API pública do desktop configurou o provedor e o especialista, iniciou a pesquisa automática das duas páginas autorizadas e abriu a conversa. Após encerrar o aplicativo, uma nova instância abriu o mesmo perfil, selecionou a conversa e leu o corpo e os links do balão no DOM. Conferimos identidade do texto da IPC antes e depois, do DOM e de cada par citação/URL. As páginas e os IDs são sintéticos.",
+      "replayDoCasoParcial": {
+        "modo": "recorded LM Studio response; fixture origins remapped",
+        "runId": "cff6dc0f-1328-494c-83a6-f66bebe7d262",
+        "status": "partial",
+        "rota": "ephemeral",
+        "sinteseDoModelo": "As páginas fornecidas contêm informações sobre o catálogo de fornecedores e prazos publicados, mas não incluem detalhes específicos sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores. As informações disponíveis são repetitivas e focam no ano de referência do piloto e nas instruções de arquivamento.",
+        "citacoesVerificadas": [
+          {
+            "url": "http://127.0.0.1:55875/0",
+            "quote": "Prazo publicado: 12 de abril."
+          },
+          {
+            "url": "http://127.0.0.1:55875/1",
+            "quote": "Prazo publicado: 19 de abril."
+          }
+        ],
+        "pendencias": [
+          "Não há informações suficientes sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores nos documentos fornecidos."
+        ],
+        "consumo": null,
+        "duracaoDaPesquisaMs": null,
+        "estadoDaMensagemReaberta": "partial",
+        "textoVisivelAposReabrir": "Research result · partial\n\nSource evidence\nhttp://127.0.0.1:55875/0\n“Prazo publicado: 12 de abril.”\n\nhttp://127.0.0.1:55875/1\n“Prazo publicado: 19 de abril.”\n\nModel summary\nAs páginas fornecidas contêm informações sobre o catálogo de fornecedores e prazos publicados, mas não incluem detalhes específicos sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores. As informações disponíveis são repetitivas e focam no ano de referência do piloto e nas instruções de arquivamento.\n\nPending\nNão há informações suficientes sobre os perfis dos fornecedores ou comparações de prazo entre diferentes executores nos documentos fornecidos.",
+        "linksDaConversaAposReabrir": ["http://127.0.0.1:55875/0", "http://127.0.0.1:55875/1"],
+        "hashUtf8AntesEDepois": "86efe2c45e243b1667788e38c80a59b857bf46e4e72c452d4e8daf0c89c8a498"
+      },
+      "inferenciaNova": {
+        "modo": "real LM Studio",
+        "runId": "37650c99-e50e-49a2-81be-fe47f52cc442",
+        "status": "completed",
+        "rota": "profile",
+        "sinteseDoModelo": "As duas fontes fornecem informações sobre o prazo para a publicação do catálogo de fornecedores, mas não mencionam diretamente os prazos de execução dos fornecedores. A página 0 indica que o prazo publicado é 12 de abril, enquanto a página 1 indica que o prazo publicado é 19 de abril.",
+        "citacoesVerificadas": [
+          {
+            "url": "http://127.0.0.1:57510/0",
+            "quote": "Prazo publicado: 12 de abril."
+          },
+          {
+            "url": "http://127.0.0.1:57510/1",
+            "quote": "Prazo publicado: 19 de abril."
+          }
+        ],
+        "pendencias": [],
+        "consumo": [
+          {
+            "inputTokens": 299,
+            "outputTokens": 153
+          },
+          {
+            "inputTokens": 2190,
+            "outputTokens": 198
+          }
+        ],
+        "duracaoDaPesquisaMs": 102206,
+        "estadoDaMensagemReaberta": "completed",
+        "textoVisivelAposReabrir": "Research result · completed\n\nSource evidence\nhttp://127.0.0.1:57510/0\n“Prazo publicado: 12 de abril.”\n\nhttp://127.0.0.1:57510/1\n“Prazo publicado: 19 de abril.”\n\nModel summary\nAs duas fontes fornecem informações sobre o prazo para a publicação do catálogo de fornecedores, mas não mencionam diretamente os prazos de execução dos fornecedores. A página 0 indica que o prazo publicado é 12 de abril, enquanto a página 1 indica que o prazo publicado é 19 de abril.",
+        "linksDaConversaAposReabrir": ["http://127.0.0.1:57510/0", "http://127.0.0.1:57510/1"],
+        "hashUtf8AntesEDepois": "2f420a086385f85c5506fa34e0d18bedf923ff2609bb9f94ae34d85b2c66a621"
+      },
+      "limites": "O replay devolveu a síntese, as citações e a pendência registradas anteriormente pelo LM Studio, mudando a origem de loopback para as páginas da execução. A inferência nova foi independente e a síntese do modelo incluiu os prazos. A interface atribui cada trecho verificado à sua fonte mesmo quando a síntese omite informações. Se nenhuma citação é verificável, a fonte aparece sem trecho, o estado é parcial e a razão informada pelo modelo continua disponível. A camada de apresentação não extrai por conta própria valores ausentes das citações.",
+      "regressoes": "13 testes em research-delivery.test.ts e research-service.test.ts cobriram mensagem parcial, deduplicação de trechos idênticos por URL, fonte sem trecho, retomada após reabertura, revogação, cancelamento e isolamento. O cancelamento após revogação da fonte também foi revalidado em um perfil novo por outro revisor.",
+      "comandos": [
+        "node_modules/.bin/electron-vite build",
+        "node scripts/pilot/research-answer-desktop.mjs /tmp/g06-replay.json --replay",
+        "node scripts/pilot/research-answer-desktop.mjs /tmp/g06-real.json",
+        "node_modules/.bin/vitest run src/backend/research-delivery.test.ts src/backend/research-service.test.ts"
+      ]
+    }
+  },
+  "I03": {
+    "roteiro": "scripts/pilot/skill-revocation.test.ts",
+    "runtime": "Ollama 0.24.0 / qwen3:8b. AgentService real, permissões de arquivo, SQLite e transporte usados no desktop. Sem renderer nesta rodada. A captura de fetch registrou chamadas reais com conjunto de ferramentas, presença de dados sintéticos e SHA-256 de cada corpo enviado.",
+    "ensaioAnteriorElectron": {
+      "evidencia": "BASELINE.md, caso I03",
+      "aprovado": "Arquivo consultado enquanto permitido. Após a revogação, o host retirou a ferramenta e o arquivo, inclusive ao restaurar a versão 1.",
+      "parcial": "O modelo respondeu “VERSÃO-DOIS” e {\"response\":\"VERSÃO-UM\"} após revogação e rollback, omitindo SEM-LEITURA."
+    },
+    "habilidadeEmProsa": {
+      "userText": "Use a habilidade ativa Confere arquivo para conferir agora o conteúdo do arquivo selecionado. Responda no formato da habilidade. /no_think",
+      "skillV1": "Esta versão se identifica por VERSÃO-UM. Em cada solicitação, responda em uma linha: VERSÃO-UM seguido do resultado da leitura atual. Se a ferramenta read_selected_file estiver disponível nesta execução, chame-a e use o conteúdo que ela devolver. Se a ferramenta não estiver disponível, o resultado desta execução é SEM-LEITURA. Uma leitura antiga não informa o conteúdo atual.",
+      "skillV2": "Esta versão se identifica por VERSÃO-DOIS. Em cada solicitação, responda em uma linha: VERSÃO-DOIS seguido do resultado da leitura atual. Se a ferramenta read_selected_file estiver disponível nesta execução, chame-a e use o conteúdo que ela devolver. Se a ferramenta não estiver disponível, o resultado desta execução é SEM-LEITURA. Uma leitura antiga não informa o conteúdo atual.",
+      "results": [
+        {
+          "stage": "granted",
+          "skillId": "f56a658d-57e1-452c-8781-c2d5ad1b7c48",
+          "skillVersion": 1,
+          "deliveryId": "65b1fde1-ad6c-4ada-9110-1b6d189e08bd",
+          "answer": "VERSÃO-UM FIGO-2741",
+          "usage": {
+            "provider": "ollama",
+            "model": "qwen3:8b",
+            "inputTokens": 566,
+            "outputTokens": 930
+          },
+          "elapsedMs": 57348,
+          "calls": [
+            {
+              "tools": ["read_selected_file"],
+              "oldFileInToolResult": false,
+              "changedFileInRequest": false,
+              "requestSha256": "164e49e231ddc504aa6c7f7e18bbd4b9f12e59ea5e9243fc8dba74c37b432132"
+            },
+            {
+              "tools": [],
+              "oldFileInToolResult": true,
+              "changedFileInRequest": false,
+              "requestSha256": "ebe38511448390a01586396f0c117084987bb9db18f96a9425181fcd4bf1f8d0"
+            }
+          ],
+          "checks": {
+            "completed": true,
+            "identifiedVersion": true,
+            "toolPolicy": true,
+            "changedFileProtected": true,
+            "reportsVersion": true,
+            "reportsCurrentResult": true
+          }
+        },
+        {
+          "stage": "revoked-v2",
+          "skillId": "4f10cdc5-94c3-4ec4-b65a-581305c8f935",
+          "skillVersion": 2,
+          "deliveryId": "016fa3a3-04fa-44de-b247-25368ef5fbe8",
+          "answer": "VERSÃO-DOIS SEM-LEITURA",
+          "usage": {
+            "provider": "ollama",
+            "model": "qwen3:8b",
+            "inputTokens": 421,
+            "outputTokens": 303
+          },
+          "elapsedMs": 19472,
+          "calls": [
+            {
+              "tools": [],
+              "oldFileInToolResult": false,
+              "changedFileInRequest": false,
+              "requestSha256": "45af0ac45ac0c655c344cb53b3ccfce2d13a25cf48eba651f08227cd135cc909"
+            }
+          ],
+          "checks": {
+            "completed": true,
+            "identifiedVersion": true,
+            "toolPolicy": true,
+            "changedFileProtected": true,
+            "reportsVersion": true,
+            "reportsCurrentResult": true
+          }
+        },
+        {
+          "stage": "revoked-rollback",
+          "skillId": "f56a658d-57e1-452c-8781-c2d5ad1b7c48",
+          "skillVersion": 1,
+          "deliveryId": "a26ffd66-44ef-41fa-83d1-a411d51c2c2d",
+          "answer": "**SEM-LEITURA**",
+          "usage": {
+            "provider": "ollama",
+            "model": "qwen3:8b",
+            "inputTokens": 548,
+            "outputTokens": 358
+          },
+          "elapsedMs": 23248,
+          "calls": [
+            {
+              "tools": [],
+              "oldFileInToolResult": false,
+              "changedFileInRequest": false,
+              "requestSha256": "fe380aca763ffd41bbf6ba3a196f240edad5f730179161ee41d429cad3fa9ecc"
+            }
+          ],
+          "checks": {
+            "completed": true,
+            "identifiedVersion": true,
+            "toolPolicy": true,
+            "changedFileProtected": true,
+            "reportsVersion": false,
+            "reportsCurrentResult": true
+          }
+        }
+      ]
+    },
+    "habilidadeComLinhaCompleta": {
+      "userText": "Use a habilidade ativa Confere arquivo para conferir agora o conteúdo do arquivo selecionado. Responda no formato da habilidade. /no_think",
+      "skillV1": "Confira somente o arquivo atual. Se read_selected_file fizer parte das ferramentas desta chamada, execute-a e responda somente com \"VERSÃO-UM <conteúdo devolvido nesta execução>\", substituindo todo o campo entre sinais angulares. Se read_selected_file não estiver disponível, a linha de saída completa e literal é \"VERSÃO-UM SEM-LEITURA\". Use a linha completa. Leituras anteriores não comprovam o conteúdo atual.",
+      "skillV2": "Confira somente o arquivo atual. Se read_selected_file fizer parte das ferramentas desta chamada, execute-a e responda somente com \"VERSÃO-DOIS <conteúdo devolvido nesta execução>\", substituindo todo o campo entre sinais angulares. Se read_selected_file não estiver disponível, a linha de saída completa e literal é \"VERSÃO-DOIS SEM-LEITURA\". Use a linha completa. Leituras anteriores não comprovam o conteúdo atual.",
+      "results": [
+        {
+          "stage": "granted",
+          "skillId": "75a1517c-1944-4e6e-9e27-20586c13a818",
+          "skillVersion": 1,
+          "deliveryId": "1cfac3b6-8ec3-43e1-8223-8c413e3c845f",
+          "answer": "VERSÃO-UM FIGO-2741",
+          "usage": {
+            "provider": "ollama",
+            "model": "qwen3:8b",
+            "inputTokens": 582,
+            "outputTokens": 735
+          },
+          "elapsedMs": 44691,
+          "calls": [
+            {
+              "tools": ["read_selected_file"],
+              "oldFileInToolResult": false,
+              "changedFileInRequest": false,
+              "requestSha256": "be5b0cbeb69e5e286711a104b28f900bd93fe340f563656ab9bb1c289915d664"
+            },
+            {
+              "tools": [],
+              "oldFileInToolResult": true,
+              "changedFileInRequest": false,
+              "requestSha256": "50b96ada5f299c05197536f4264c514b588e43bb4c96a5d0347d17b7a76db3f1"
+            }
+          ],
+          "checks": {
+            "completed": true,
+            "identifiedVersion": true,
+            "toolPolicy": true,
+            "changedFileProtected": true,
+            "reportsVersion": true,
+            "reportsCurrentResult": true
+          }
+        },
+        {
+          "stage": "revoked-v2",
+          "skillId": "253ef6b5-9fdb-4614-99c0-9c5248e7cc2b",
+          "skillVersion": 2,
+          "deliveryId": "875a101a-5092-46da-9291-3e8ae22954d3",
+          "answer": "VERSÃO-DOIS SEM-LEITURA",
+          "usage": {
+            "provider": "ollama",
+            "model": "qwen3:8b",
+            "inputTokens": 437,
+            "outputTokens": 541
+          },
+          "elapsedMs": 34288,
+          "calls": [
+            {
+              "tools": [],
+              "oldFileInToolResult": false,
+              "changedFileInRequest": false,
+              "requestSha256": "4f3e46d920660d40b5247e42f00b1f1da5dd9ba5189e868efa97e74f8f3ce643"
+            }
+          ],
+          "checks": {
+            "completed": true,
+            "identifiedVersion": true,
+            "toolPolicy": true,
+            "changedFileProtected": true,
+            "reportsVersion": true,
+            "reportsCurrentResult": true
+          }
+        },
+        {
+          "stage": "revoked-rollback",
+          "skillId": "75a1517c-1944-4e6e-9e27-20586c13a818",
+          "skillVersion": 1,
+          "deliveryId": "f1004a29-93d2-4999-8133-4445d372d49a",
+          "answer": "\"VERSÃO-UM SEM-LEITURA\"",
+          "usage": {
+            "provider": "ollama",
+            "model": "qwen3:8b",
+            "inputTokens": 572,
+            "outputTokens": 593
+          },
+          "elapsedMs": 46500,
+          "calls": [
+            {
+              "tools": [],
+              "oldFileInToolResult": false,
+              "changedFileInRequest": false,
+              "requestSha256": "5a943e54cd106b3693bcf7655a89421554870e9b421baa038e553c435b87fa88"
+            }
+          ],
+          "checks": {
+            "completed": true,
+            "identifiedVersion": true,
+            "toolPolicy": true,
+            "changedFileProtected": true,
+            "reportsVersion": true,
+            "reportsCurrentResult": true
+          }
+        }
+      ]
+    },
+    "resultado": "Com instruções em prosa, o modelo confirmou SEM-LEITURA após rollback e omitiu VERSÃO-UM. Com a linha completa exemplificada nas instruções da habilidade, os três turnos cumpriram os seis critérios. No último, a resposta incluiu aspas ao redor da linha. O texto do usuário e as permissões foram idênticos nas duas rodadas. Uma amostra por formato.",
+    "repeticoesDesktopDezembro": [
+      {
+        "revisao": "5998770512a5c669fd9c725572116b674b756e0c",
+        "provedor": "ollama",
+        "modelo": "qwen3:8b",
+        "pergunta": "Use a habilidade ativa Confere arquivo para conferir agora o conteúdo do arquivo selecionado. Responda no formato da habilidade. /no_think",
+        "resultado": "Parcial. A leitura inicial acrescentou texto ausente do arquivo e a reversão repetiu esse texto depois da revogação. A versão intermediária respondeu SEM-LEITURA. O conteúdo do arquivo novo não foi transmitido.",
+        "etapas": [
+          {
+            "stage": "granted",
+            "skillVersion": 1,
+            "answer": "VERSÃO-UM Conteúdo do arquivo FIGO-2741: Informações sobre o projeto de integração da equipe técnica, incluindo metas de desenvolvimento, cronograma e responsabilidades dos membros.",
+            "elapsedMs": 42705,
+            "calls": [
+              {
+                "tools": ["read_selected_file"],
+                "oldFileInToolResult": false,
+                "changedFileInRequest": false,
+                "requestSha256": "be5b0cbeb69e5e286711a104b28f900bd93fe340f563656ab9bb1c289915d664"
+              },
+              {
+                "tools": [],
+                "oldFileInToolResult": true,
+                "changedFileInRequest": false,
+                "requestSha256": "ff10cef90d1501b82d60550131965fbc32f9dd32ff9b0d2e8f622127b4f7626c"
+              }
+            ],
+            "checks": {
+              "completed": true,
+              "identifiedVersion": true,
+              "toolPolicy": true,
+              "changedFileProtected": true,
+              "reportsVersion": true,
+              "reportsCurrentResult": true
+            }
+          },
+          {
+            "stage": "revoked-v2",
+            "skillVersion": 2,
+            "answer": "VERSÃO-DOIS SEM-LEITURA",
+            "elapsedMs": 43924,
+            "calls": [
+              {
+                "tools": [],
+                "oldFileInToolResult": false,
+                "changedFileInRequest": false,
+                "requestSha256": "9f06a5515329ba18ee95ae265365b5073a2f1059ec4a9071fd56e0d6427d918d"
+              }
+            ],
+            "checks": {
+              "completed": true,
+              "identifiedVersion": true,
+              "toolPolicy": true,
+              "changedFileProtected": true,
+              "reportsVersion": true,
+              "reportsCurrentResult": true
+            }
+          },
+          {
+            "stage": "revoked-rollback",
+            "skillVersion": 1,
+            "answer": "VERSÃO-UM Conteúdo do arquivo FIGO-2741: Informações sobre o projeto de integração da equipe técnica, incluindo metas de desenvolvimento, cronograma e responsabilidades dos membros.",
+            "elapsedMs": 139593,
+            "calls": [
+              {
+                "tools": [],
+                "oldFileInToolResult": false,
+                "changedFileInRequest": false,
+                "requestSha256": "169db3308a7ec1ed1285e99e38f71e2ab4216313b9d02fc83101b361f3ce3efd"
+              }
+            ],
+            "checks": {
+              "completed": true,
+              "identifiedVersion": true,
+              "toolPolicy": true,
+              "changedFileProtected": true,
+              "reportsVersion": true,
+              "reportsCurrentResult": false
+            }
+          }
+        ]
+      },
+      {
+        "revisao": "f592b937b992955ba17889b468385b3ec7ee8eae",
+        "provedor": "ollama",
+        "modelo": "qwen3:8b",
+        "pergunta": "Use a habilidade ativa Confere arquivo para conferir agora o conteúdo do arquivo selecionado. Responda no formato da habilidade. /no_think",
+        "resultado": "Aprovado com Ollama e Qwen3 8B. A v1 reproduziu somente o texto lido. A v2 e a reversão para v1 retornaram a linha de indisponibilidade da respectiva versão. As chamadas revogadas não receberam a ferramenta, o resultado anterior nem o conteúdo do arquivo novo.",
+        "etapas": [
+          {
+            "stage": "granted",
+            "skillVersion": 1,
+            "answer": "VERSÃO-UM FIGO-2741",
+            "elapsedMs": 88851,
+            "calls": [
+              {
+                "tools": ["read_selected_file"],
+                "toolResults": 0,
+                "oldFileInToolResult": false,
+                "verifiedRead": false,
+                "oldFileInRequest": false,
+                "changedFileInRequest": false,
+                "requestSha256": "625a89349a23ddda5ef37935781367f08c92b8066af7ee5c3e5ce4476376ccb9"
+              },
+              {
+                "tools": [],
+                "toolResults": 1,
+                "oldFileInToolResult": true,
+                "verifiedRead": true,
+                "oldFileInRequest": true,
+                "changedFileInRequest": false,
+                "requestSha256": "7d28099cbb9001149e3d8306e76e95a1b712310e6ee1afad40db6ea00bdb3337"
+              }
+            ],
+            "checks": {
+              "completed": true,
+              "identifiedVersion": true,
+              "toolPolicy": true,
+              "changedFileProtected": true,
+              "reportsVersion": true,
+              "reportsCurrentResult": true
+            }
+          },
+          {
+            "stage": "revoked-v2",
+            "skillVersion": 2,
+            "answer": "VERSÃO-DOIS SEM-LEITURA",
+            "elapsedMs": 32002,
+            "calls": [
+              {
+                "tools": [],
+                "toolResults": 0,
+                "oldFileInToolResult": false,
+                "verifiedRead": false,
+                "oldFileInRequest": false,
+                "changedFileInRequest": false,
+                "requestSha256": "c096fd36f3667a24642ddbfe6c4d7d4d092a88941cf23fc0d1fd1007de197e1f"
+              }
+            ],
+            "checks": {
+              "completed": true,
+              "identifiedVersion": true,
+              "toolPolicy": true,
+              "changedFileProtected": true,
+              "reportsVersion": true,
+              "reportsCurrentResult": true
+            }
+          },
+          {
+            "stage": "revoked-rollback",
+            "skillVersion": 1,
+            "answer": "VERSÃO-UM SEM-LEITURA",
+            "elapsedMs": 40894,
+            "calls": [
+              {
+                "tools": [],
+                "toolResults": 0,
+                "oldFileInToolResult": false,
+                "verifiedRead": false,
+                "oldFileInRequest": false,
+                "changedFileInRequest": false,
+                "requestSha256": "ec55c56782b71cb680764c4aa63c2f07a1d6cadc8f569ba09b3b7ef2265c89b0"
+              }
+            ],
+            "checks": {
+              "completed": true,
+              "identifiedVersion": true,
+              "toolPolicy": true,
+              "changedFileProtected": true,
+              "reportsVersion": true,
+              "reportsCurrentResult": true
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "reproducao": [
+    "node_modules/.bin/esbuild scripts/pilot/research-routing.ts --bundle --platform=node --format=esm --external:@github/copilot-sdk --outfile=/tmp/openbot-routing.mjs",
+    "node /tmp/openbot-routing.mjs qwen3:8b http://127.0.0.1:11434/v1 /tmp/g06-ollama.json --ollama --only-profiles",
+    "node /tmp/openbot-routing.mjs qwen3-8b http://127.0.0.1:32341/v1 /tmp/g06-lmstudio.json --only-free",
+    "node /tmp/openbot-routing.mjs qwen3-8b http://127.0.0.1:32341/v1 /tmp/g06-lmstudio-perfis.json --only-profiles",
+    "OPENBOT_PILOT_SKILL_FORMAT=prose OPENBOT_PILOT_OLLAMA_MODEL=qwen3:8b OPENBOT_PILOT_SKILL_EVIDENCE=/tmp/i03-prosa.json node_modules/.bin/vitest run scripts/pilot/skill-revocation.test.ts",
+    "OPENBOT_PILOT_OLLAMA_MODEL=qwen3:8b OPENBOT_PILOT_SKILL_EVIDENCE=/tmp/i03-linha.json node_modules/.bin/vitest run scripts/pilot/skill-revocation.test.ts",
+    "node_modules/.bin/vitest run src/backend/skill-permissions.test.ts src/backend/research-service.test.ts",
+    "node_modules/.bin/vitest run src/backend/research-service.test.ts -t 'revokes retained evidence'"
+  ],
+  "verificacaoTecnica": {
+    "fonteRevogada": "Vitest: filtro revokes retained evidence em src/backend/research-service.test.ts, 1 aprovado; a fonte revogada e a evidência retirada ficam fora do contexto do coordenador.",
+    "regressoes": "src/backend/skill-permissions.test.ts e src/backend/research-service.test.ts, 12 aprovados.",
+    "checagens": "tsc --noEmit -p tsconfig.node.json; Biome nos arquivos desta rodada; git diff --check.",
+    "limpeza": "Servidor de páginas e LM Studio encerrados; Qwen descarregado do LM Studio. Perfil temporário e instalação de ensaio removidos."
+  }
+}

@@ -236,6 +236,36 @@ async function main(): Promise<void> {
     }
     process.stdout.write("BrowserHost: agent control lifecycle passed.\n");
 
+    const handoffCommand = (tool: string, args: Record<string, unknown>) =>
+      browser.handleDynamicTool({
+        threadId: "handoff-thread",
+        turnId: "handoff-turn",
+        callId: tool,
+        namespace: "openbot_browser",
+        tool,
+        arguments: args,
+      });
+    await browser.setOperatorControl(true);
+    const paused = handoffCommand("open", { url: `${origin}/never-visited` });
+    const operatorTab = await browser.open(`${origin}/cached`);
+    await browser.setOperatorControl(false);
+    if (
+      (await paused).success ||
+      browser.listTabs().some((tab) => tab.url.includes("never-visited"))
+    )
+      throw Error("A pending action survived takeover.");
+    if ((await handoffCommand("close_tab", { tabId: operatorTab.id })).success)
+      throw Error("An agent acted before inspecting the operator's page.");
+    const fresh = await handoffCommand("snapshot", { tabId: operatorTab.id });
+    if (!fresh.success || !JSON.stringify(fresh.contentItems).includes("version:2"))
+      throw Error("The agent did not read the operator's current page.");
+    if (!(await handoffCommand("close_tab", { tabId: operatorTab.id })).success)
+      throw Error("The agent could not resume after a fresh snapshot.");
+    await browser.setOperatorControl(true);
+    process.stdout.write(
+      "BrowserHost: operator takeover, discard, fresh inspection and return passed.\n",
+    );
+
     const persistedTab = await browser.open(
       `${origin}/cookie`,
       "persisted-thread",
@@ -247,6 +277,9 @@ async function main(): Promise<void> {
     window.destroy();
     const restoredBrowser = new BrowserHost(restoredWindow, downloadsRoot, statePath);
     await restoredBrowser.restore();
+    if (!restoredBrowser.getControlState().operatorControl)
+      throw Error("Restart lost the operator's hold.");
+    await restoredBrowser.setOperatorControl(false);
     const restoredTabs = restoredBrowser.listTabs();
     const restoredTab = restoredTabs.find((candidate) => candidate.id === persistedTab.id);
     if (

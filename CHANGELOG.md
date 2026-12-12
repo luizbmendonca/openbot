@@ -5,6 +5,30 @@ All notable changes to OpenBot will be documented here. The project follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-11
+
+### Fixed
+
+- Ground questions about current operator facts in their authorized sources. Explicit requests for a prior answer still retrieve the relevant conversation history.
+- Reserve limited context for sourced task records before including repeated, unverified answers.
+
+## [0.2.2] - 2026-12-11
+
+### Fixed
+
+- Keep independently recorded project references available after correcting another decision. Existing pilot profiles recover these references from their authorized local history.
+- Identify the operator message that revised a decision when resuming a task.
+
+## [0.2.1] - 2026-12-11
+
+- Load the Claude runtime when its CLI is present, and verify isolated profile initialization when launching translated Intel builds.
+- Preserve the original corrected budget in task memory, return partial research sources and stabilize browser interaction while desktop windows are occluded.
+
+## [0.2.0] - 2026-12-11
+
+- First OpenBot Operador pilot from the Apache desktop line. The fork uses its own application ID, data directories, and update channel.
+- Added sourced task memory, isolated local research sessions, configurable model providers, versioned skills and individually approved workflow deliveries.
+
 ## [0.1.11] - 2026-08-16
 
 ### Added

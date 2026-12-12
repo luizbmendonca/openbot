@@ -1,6 +1,6 @@
-# OpenBot
+# OpenBot Operador
 
-[![CI](https://github.com/NorbertBodziony/openbot/actions/workflows/ci.yml/badge.svg)](https://github.com/NorbertBodziony/openbot/actions/workflows/ci.yml)
+[![CI](https://github.com/luizbmendonca/openbot/actions/workflows/ci.yml/badge.svg)](https://github.com/luizbmendonca/openbot/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 OpenBot is a local-first desktop workspace for persistent AI teammates. It supports the local
@@ -32,17 +32,23 @@ visited pages use the network, and installed plugins may connect to their own se
 
 ## Install
 
+The individual operator pilot runs from this Apache branch. For a local build, use Bun 1.3.11 and Node 22.12 or newer, then run `bun install --frozen-lockfile` and `bun run dev`. On Apple Silicon, `bun run dist:mac` creates the pilot disk image under `dist/`. The pilot has separate development and installed profiles. Use `--user-data-dir=/absolute/path` when launching the desktop with disposable data.
+
+In agent settings, choose a local or hosted model, inspect task memory and its sources, authorize research pages, manage skill versions and configure workflow deliveries. The [pilot execution report](docs/evolucoes/operador-individual/EXECUCAO.md) covers all 31 scenarios, measured results, installer checksums and the remaining account and platform checks.
+
 OpenBot supports macOS 12 or newer on Apple Silicon and Windows 10 or newer on x64 systems.
 
 ### macOS
 
-1. Download the latest `OpenBot-*.dmg` from [GitHub Releases](https://github.com/NorbertBodziony/openbot/releases).
+1. Download the signed `OpenBot-Operador-*.dmg` when available from [fork releases](https://github.com/luizbmendonca/openbot/releases).
 2. Drag OpenBot to Applications and open it.
 
 ### Windows
 
-1. Download the latest `OpenBot-*-x64.exe` from [GitHub Releases](https://github.com/NorbertBodziony/openbot/releases).
+1. Download the `OpenBot-Operador-*-x64.exe` when available from [fork releases](https://github.com/luizbmendonca/openbot/releases).
 2. Run the installer and open OpenBot.
+
+Install subsequent Windows versions with the NSIS installer. Automatic updates on Windows require a signed publisher for this channel.
 
 > [!IMPORTANT]
 > The Windows preview is not code-signed. Windows can show an `Unknown publisher` or SmartScreen
@@ -50,7 +56,7 @@ OpenBot supports macOS 12 or newer on Apple Silicon and Windows 10 or newer on x
 
 ### Agent setup
 
-Install at least one supported CLI. You can install both.
+Choose an installed local model or configure a provider. For the original Codex or Claude runtimes, install the corresponding CLI.
 
 Codex CLI on macOS:
 
@@ -107,7 +113,7 @@ deletes the development state. It does not change agent workspaces or CLI sessio
 | `bun run test:backend` | Run backend tests only. |
 | `bun run test:browser` | Run the local embedded-browser smoke test. |
 | `bun run test:codex` | Probe the real CLI handshake and account without starting a paid turn. |
-| `bun run package` | Build an unpacked local ARM64 application. |
+| `bun run package` | Build the local ARM64 application and the ZIP that generates its fork update metadata. |
 | `bun run package:verify` | Build and verify the real ARM64 app bundle, icon, metadata, ASAR, and fuses. |
 | `bun run package:win` | Build an unpacked local Windows x64 application on Windows. |
 | `bun run package:win:verify` | Build and verify the Windows x64 application on Windows. |
@@ -168,9 +174,7 @@ described above.
 Releases are tag-driven. `bun run release:patch`, `release:minor`, or `release:major` prepares the
 version and changelog. After review, commit, preflight, and tag the release; pushing the tag builds a
 signed and notarized macOS ARM64 release and an unsigned Windows x64 release in GitHub Actions.
-Installed builds check GitHub Releases for updates and expose download/restart controls in the account
-popover. Release signing secrets and the complete procedure are documented in
-[docs/RELEASING.md](docs/RELEASING.md).
+Installed macOS builds check the fork’s GitHub Releases channel. The account menu offers a download, then a restart after Squirrel verifies the signature. Windows uses manual NSIS upgrades and Linux uses manual AppImage replacement. [Release procedure and signing requirements](docs/RELEASING.md).
 
 ## Contributing
 

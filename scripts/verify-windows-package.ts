@@ -3,6 +3,7 @@ import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
+import { waitForPackageProfile } from "./package-profile-ready";
 
 const FUSE_DISABLED = 48;
 const FUSE_ENABLED = 49;
@@ -14,12 +15,22 @@ if (process.platform !== "win32") {
 const requireUpdateMetadata = process.argv.includes("--require-update-metadata");
 const appPathArgument = process.argv.slice(2).find((argument) => !argument.startsWith("--"));
 const appPath = resolve(appPathArgument ?? "dist/win-unpacked");
-const executablePath = resolve(appPath, "OpenBot.exe");
+const executablePath = resolve(appPath, "OpenBot Operador.exe");
 const resourcesPath = resolve(appPath, "resources");
 
 await Promise.all([
   access(executablePath),
   access(resolve(resourcesPath, "app.asar")),
+  access(
+    resolve(
+      resourcesPath,
+      "app.asar.unpacked",
+      "node_modules",
+      "@github",
+      "copilot-sdk-win32-x64",
+      "package.json",
+    ),
+  ),
   access(resolve(resourcesPath, "licenses/Electron-LICENSE")),
   access(resolve(resourcesPath, "licenses/LICENSES.chromium.html")),
 ]);
@@ -50,8 +61,8 @@ const versionInfo = JSON.parse(
       "[pscustomobject]@{ ProductName = $value.ProductName; FileDescription = $value.FileDescription; ProductVersion = $value.ProductVersion } | ConvertTo-Json -Compress",
   ]),
 ) as Record<string, unknown>;
-expectEqual(versionInfo.ProductName, "OpenBot", "product name");
-expectEqual(versionInfo.FileDescription, "OpenBot", "file description");
+expectEqual(versionInfo.ProductName, "OpenBot Operador", "product name");
+expectEqual(versionInfo.FileDescription, "OpenBot Operador", "file description");
 if (!String(versionInfo.ProductVersion).startsWith(packageJson.version)) {
   throw new Error(
     `Unexpected product version: ${String(versionInfo.ProductVersion)} (expected ${packageJson.version})`,
@@ -65,7 +76,13 @@ try {
 } catch (error) {
   if (requireUpdateMetadata) throw error;
 }
-if (updateMetadata !== null && !updateMetadata.includes("provider: github")) {
+if (
+  updateMetadata !== null &&
+  (!updateMetadata.includes("provider: github") ||
+    !/^owner: luizbmendonca\r?$/m.test(updateMetadata) ||
+    !/^repo: openbot\r?$/m.test(updateMetadata) ||
+    !/^channel: operador\r?$/m.test(updateMetadata))
+) {
   throw new Error("The packaged update provider is not GitHub.");
 }
 
@@ -124,6 +141,7 @@ async function verifyLaunch(executable: string): Promise<void> {
     stderr = `${stderr}${chunk}`.slice(-4_000);
   });
 
+  const ready = new AbortController();
   try {
     await Promise.race([
       new Promise<never>((_, reject) => {
@@ -135,10 +153,13 @@ async function verifyLaunch(executable: string): Promise<void> {
           );
         });
       }),
-      new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 3_000)),
+      waitForPackageProfile(userDataPath, ready.signal),
     ]);
     await verifySecondInstanceExits(executable, userDataPath);
+    if (child.exitCode !== null || child.signalCode)
+      throw new Error("Primary instance exited during the second launch.");
   } finally {
+    ready.abort();
     terminateProcessTree(child.pid);
     await Promise.race([
       new Promise<void>((resolveExit) => child.once("exit", () => resolveExit())),
@@ -175,7 +196,7 @@ async function verifySecondInstanceExits(executable: string, userDataPath: strin
     new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolveExit) => {
       second.once("exit", (code, signal) => resolveExit({ code, signal }));
     }),
-    new Promise<null>((resolveDelay) => setTimeout(() => resolveDelay(null), 3_000)),
+    new Promise<null>((resolveDelay) => setTimeout(() => resolveDelay(null), 20_000).unref()),
   ]);
   if (!result) {
     second.kill();

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import {
   app,
@@ -40,6 +40,8 @@ interface InternalTab {
 
 interface StoredBrowserState {
   version: 1;
+  operatorControl?: boolean;
+  requiresInspection?: boolean;
   activeTabId: string | null;
   tabs: Array<{
     id: string;
@@ -147,6 +149,13 @@ export class BrowserHost {
   readonly #controlSessions = new Map<string, BrowserControlSession>();
   readonly #controlTimers = new Map<string, NodeJS.Timeout>();
   readonly #reservedDownloadPaths = new Set<string>();
+  #handoffQueue: Promise<void> = Promise.resolve();
+  #operatorControl = false;
+  #requiresInspection = false;
+  readonly #inspectedBy = new Set<string>();
+  readonly #activeRequests = new Set<Promise<DynamicToolResult>>();
+  #releaseControl: (() => void) | null = null;
+  #operatorWait: Promise<void> | null = null;
   #activeTabId: string | null = null;
   #visible = false;
   #bounds: BrowserBounds | null = null;
@@ -164,6 +173,8 @@ export class BrowserHost {
 
   async restore(): Promise<void> {
     const state = await readBrowserState(this.#statePath);
+    this.#requiresInspection = Boolean(state.requiresInspection);
+    if (state.operatorControl) this.#holdForOperator();
     if (state.tabs.length === 0) return;
 
     const tabs = state.tabs.map((stored) => {
@@ -197,10 +208,54 @@ export class BrowserHost {
 
   getControlState(): BrowserControlState {
     return {
+      operatorControl: this.#operatorControl,
+      draining: this.#operatorControl && this.#activeRequests.size > 0,
       sessions: [...this.#controlSessions.values()]
         .sort((left, right) => left.startedAt.localeCompare(right.startedAt))
         .map((session) => ({ ...session })),
     };
+  }
+
+  #holdForOperator() {
+    this.#operatorControl = true;
+    this.#operatorWait = new Promise<void>((resolve) => {
+      this.#releaseControl = resolve;
+    });
+  }
+
+  setOperatorControl(hold: boolean): Promise<void> {
+    const transition = this.#handoffQueue.then(() => this.#transferControl(hold));
+    this.#handoffQueue = transition.catch(() => undefined);
+    return transition;
+  }
+
+  async #transferControl(hold: boolean): Promise<void> {
+    if (hold === this.#operatorControl) return;
+    this.#inspectedBy.clear();
+    this.#requiresInspection = true;
+    if (hold) {
+      this.#holdForOperator();
+      this.#emitControlChanged();
+      // Finish actions already dispatched before acknowledging the transfer.
+      await Promise.allSettled(this.#activeRequests);
+      this.clearControls();
+    } else {
+      for (const tab of this.#tabs.values()) tab.revision++;
+      this.#operatorControl = false;
+    }
+    try {
+      await this.#persistState();
+    } catch (error) {
+      this.#operatorControl = true;
+      throw error;
+    } finally {
+      this.#emitControlChanged();
+    }
+    if (!hold) {
+      this.#releaseControl?.();
+      this.#operatorWait = null;
+      this.#releaseControl = null;
+    }
   }
 
   endControl(threadId: string, turnId: string): void {
@@ -305,6 +360,7 @@ export class BrowserHost {
       }
 
       const wasVisible = tab.view.getVisible();
+      const wasThrottled = tab.view.webContents.getBackgroundThrottling();
       if (!wasVisible) {
         tab.view.setVisible(true);
         tab.view.webContents.invalidate();
@@ -312,6 +368,9 @@ export class BrowserHost {
       tab.view.webContents.focus();
       try {
         if (!wasVisible) await delay(250);
+        // Chromium may suppress native mouse presses in an occluded WebContentsView.
+        // Keep the compositor active only for the duration of this action.
+        if (wasThrottled) tab.view.webContents.setBackgroundThrottling(false);
         await withTimeout(
           performAction(tab.view.webContents, action),
           10_000,
@@ -319,6 +378,8 @@ export class BrowserHost {
         );
         await delay(50);
       } finally {
+        if (wasThrottled && !tab.view.webContents.isDestroyed())
+          tab.view.webContents.setBackgroundThrottling(true);
         if (!wasVisible) tab.view.setVisible(false);
       }
       await delay(250);
@@ -339,7 +400,46 @@ export class BrowserHost {
   }
 
   async handleDynamicTool(params: DynamicToolCallParams): Promise<DynamicToolResult> {
+    if (this.#operatorWait) {
+      await this.#operatorWait;
+      return {
+        success: false,
+        contentItems: [
+          {
+            type: "inputText",
+            text: "The operator took control. Your pending action was discarded. List tabs and inspect the current page before continuing.",
+          },
+        ],
+      };
+    }
+    const request = this.#runTool(params);
+    this.#activeRequests.add(request);
+    try {
+      return await request;
+    } finally {
+      this.#activeRequests.delete(request);
+    }
+  }
+
+  async #runTool(params: DynamicToolCallParams): Promise<DynamicToolResult> {
     const args = isRecord(params.arguments) ? params.arguments : {};
+    const active = this.#activeTabId;
+    if (
+      this.#requiresInspection &&
+      active &&
+      !this.#inspectedBy.has(params.threadId) &&
+      !(params.tool === "list_tabs" || (params.tool === "snapshot" && args.tabId === active))
+    ) {
+      return {
+        success: false,
+        contentItems: [
+          {
+            type: "inputText",
+            text: `Read the current tab with snapshot(tabId=${active}) before continuing after the operator handoff.`,
+          },
+        ],
+      };
+    }
     this.#beginControl(params, args);
     try {
       switch (params.tool) {
@@ -353,6 +453,8 @@ export class BrowserHost {
           return textResult({ tabs: this.listTabs(), activeTabId: this.#activeTabId });
         case "snapshot": {
           const snapshot = await this.snapshot(requiredString(args, "tabId"));
+          if (snapshot.tabId === this.#activeTabId && !this.#operatorControl)
+            this.#inspectedBy.add(params.threadId);
           return textResult(snapshot);
         }
         case "act": {
@@ -383,6 +485,7 @@ export class BrowserHost {
   }
 
   async destroy(): Promise<void> {
+    this.#releaseControl?.();
     try {
       await this.#persistState();
     } finally {
@@ -627,6 +730,8 @@ export class BrowserHost {
     const state: StoredBrowserState = {
       version: 1,
       activeTabId: this.#activeTabId,
+      operatorControl: this.#operatorControl,
+      requiresInspection: this.#requiresInspection,
       tabs: [...this.#tabs.values()].map((tab) => ({
         id: tab.id,
         url: persistentBrowserUrl(currentTabUrl(tab)),
@@ -636,12 +741,14 @@ export class BrowserHost {
     };
     this.#persistQueue = this.#persistQueue
       .catch(() => undefined)
-      .then(() =>
-        writeFile(this.#statePath, `${JSON.stringify(state)}\n`, {
+      .then(async () => {
+        const stage = `${this.#statePath}.tmp`;
+        await writeFile(stage, `${JSON.stringify(state)}\n`, {
           encoding: "utf8",
           mode: 0o600,
-        }),
-      );
+        });
+        await rename(stage, this.#statePath);
+      });
     return this.#persistQueue;
   }
 }
@@ -767,6 +874,8 @@ async function readBrowserState(path: string): Promise<StoredBrowserState> {
       : [];
     return {
       version: 1,
+      operatorControl: parsed.operatorControl === true,
+      requiresInspection: parsed.requiresInspection === true,
       activeTabId: typeof parsed.activeTabId === "string" ? parsed.activeTabId : null,
       tabs: tabs.filter(
         (tab, index) => tabs.findIndex((candidate) => candidate.id === tab.id) === index,

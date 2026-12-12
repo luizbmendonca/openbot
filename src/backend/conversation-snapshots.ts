@@ -1,6 +1,7 @@
 import type { ConversationMessage, ConversationSnapshot } from "../shared/ipc";
+import { isChatProvider } from "../shared/providers";
 import type { DeliveryContext } from "./mailbox-store";
-import type { ThreadResponse } from "./protocol";
+import { isRecord, type ThreadResponse } from "./protocol";
 
 export function snapshotFromThread(
   botId: string,
@@ -57,6 +58,20 @@ export function snapshotFromThread(
           id: item.id,
           turnId: turn.id,
           author: "assistant",
+          ...(isRecord(item.usage) &&
+          isChatProvider(item.usage.provider) &&
+          typeof item.usage.model === "string"
+            ? {
+                usage: {
+                  provider: item.usage.provider,
+                  model: item.usage.model,
+                  inputTokens:
+                    typeof item.usage.inputTokens === "number" ? item.usage.inputTokens : null,
+                  outputTokens:
+                    typeof item.usage.outputTokens === "number" ? item.usage.outputTokens : null,
+                },
+              }
+            : {}),
           text: item.text,
           createdAt,
           status: normalizeCompletionStatus(turn.status ?? "completed"),

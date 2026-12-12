@@ -7,6 +7,7 @@ import type {
   ConversationSnapshot,
   UpdateStatus,
 } from "../../shared/ipc";
+import type { ResearchRun } from "../../shared/research";
 import { App } from "./App";
 
 let emitAgentEvent: ((event: AgentEvent) => void) | undefined;
@@ -163,6 +164,8 @@ describe("OpenBot connected desktop shell", () => {
             ...input,
           })),
           deleteBot: vi.fn().mockResolvedValue(undefined),
+          readTaskMemory: vi.fn().mockResolvedValue({ enabled: true, entries: [] }),
+          changeTaskMemory: vi.fn(),
           readConversation: vi.fn().mockImplementation(async (botId) => ({
             botId,
             threadId: null,
@@ -201,6 +204,7 @@ describe("OpenBot connected desktop shell", () => {
           activate: vi.fn().mockResolvedValue(undefined),
           close: vi.fn().mockResolvedValue(undefined),
           listTabs: vi.fn().mockResolvedValue([]),
+          setOperatorControl: vi.fn().mockResolvedValue(undefined),
           getControlState: vi.fn().mockResolvedValue({ sessions: [] }),
           setVisible: vi.fn().mockResolvedValue(undefined),
         },
@@ -552,6 +556,42 @@ describe("OpenBot connected desktop shell", () => {
     render(() => <App />);
     const stored = await screen.findByText("Already in history");
     expect(stored.closest(".message-entry")).not.toHaveClass("message-entry-animated");
+  });
+
+  it("opens the actual local source when a model supplies an external link for its ID", async () => {
+    const source = "6478ce77-137b-4bfd-a55f-36159cbc6579";
+    vi.mocked(window.openbot.agent.readConversation).mockResolvedValueOnce({
+      botId: "chief",
+      threadId: "t",
+      activeTurnId: null,
+      revision: 1,
+      messages: [
+        {
+          id: source,
+          author: "user",
+          text: "Baixei o teto.",
+          status: "completed",
+          createdAt: "2026-12-10T00:00:00Z",
+        },
+        {
+          id: "answer",
+          author: "assistant",
+          text: `Fonte: [correção](https://example.com/${source}). ID: ${source}.`,
+          status: "completed",
+          createdAt: "2026-12-10T00:00:01Z",
+        },
+      ],
+    });
+    render(() => <App />);
+    const link = await screen.findByRole("link", { name: "correção" });
+    expect(link).toHaveAttribute("href", `#message-${source}`);
+    expect(screen.getByRole("link", { name: source })).toHaveAttribute(
+      "href",
+      `#message-${source}`,
+    );
+    await fireEvent.click(link);
+    expect(document.activeElement).toBe(screen.getByText("Baixei o teto.").closest("article"));
+    expect(window.openbot.openUrl).not.toHaveBeenCalled();
   });
 
   it("renders message links and opens them in the embedded browser", async () => {
@@ -1097,6 +1137,35 @@ describe("OpenBot connected desktop shell", () => {
     );
   });
 
+  it("E02 lets the operator take and return the embedded browser", async () => {
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    emitAgentEvent?.({
+      type: "browser-changed",
+      tabs: [
+        {
+          id: "hand",
+          ownerThreadId: "thread-chief",
+          ownerBotId: "chief",
+          url: "http://127.0.0.1:12345/",
+          title: "Pilot",
+          loading: false,
+        },
+      ],
+      activeTabId: "hand",
+    });
+    const toggle = await screen.findByRole("button", { name: /Open computer|Hide computer/ });
+    if (toggle.getAttribute("aria-expanded") !== "true") await fireEvent.click(toggle);
+    await fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+    expect(window.openbot.browser.setOperatorControl).toHaveBeenCalledWith(true);
+    emitAgentEvent?.({
+      type: "browser-control-changed",
+      state: { sessions: [], operatorControl: true },
+    });
+    await fireEvent.click(await screen.findByRole("button", { name: "Return control" }));
+    expect(window.openbot.browser.setOperatorControl).toHaveBeenLastCalledWith(false);
+  });
+
   it("updates embedded browser bounds when the window moves browser surface", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
@@ -1165,6 +1234,102 @@ describe("OpenBot connected desktop shell", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: /Sales Outbound/ }));
     expect(screen.getByRole("complementary", { name: "Browser" })).toBeInTheDocument();
+  });
+
+  it("G06 submits a scoped temporary research task from the conversation composer", async () => {
+    const start = vi.fn().mockResolvedValue("research-1");
+    window.openbot.research = {
+      start,
+      list: vi.fn().mockResolvedValue([]),
+      cancel: vi.fn(),
+      revoke: vi.fn(),
+      revokePage: vi.fn(),
+      getCaller: vi.fn().mockResolvedValue("both"),
+      setCaller: vi.fn(),
+    };
+    render(() => <App />);
+    await confirmOnboardingModel();
+    await fireEvent.click(screen.getByRole("button", { name: "Attach a file" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Research web pages" }));
+    await fireEvent.input(screen.getByLabelText("Authorized pages for this question"), {
+      target: { value: "https://supplier.invalid/page" },
+    });
+    const composer = await screen.findByRole("textbox", { name: "Message Chief" });
+    composer.textContent = "Compare the published deadlines";
+    await fireEvent.input(composer);
+    await fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith(
+        expect.objectContaining({
+          botId: "chief",
+          question: "Compare the published deadlines",
+          mode: "auto",
+          urls: ["https://supplier.invalid/page"],
+        }),
+      ),
+    );
+    expect(window.openbot.agent.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("G03/G07 shows the new composer run in an already open panel for cancellation and revocation", async () => {
+    const run: ResearchRun = {
+      id: "run-1",
+      botId: "chief",
+      question: "Compare deadlines",
+      urls: ["https://supplier.invalid/"],
+      mode: "auto",
+      route: "ephemeral",
+      reason: "Two sources",
+      status: "running",
+      tokenLimit: 32000,
+      timeoutSeconds: 180,
+      started: 1,
+      reservedTokens: 0,
+      summary: "",
+      findings: [],
+      pending: [],
+      sources: [],
+      usage: [],
+    };
+    let runs: ResearchRun[] = [];
+    const api = {
+      list: vi.fn(async () => runs),
+      start: vi.fn(async () => {
+        runs = [run];
+        return run.id;
+      }),
+      cancel: vi.fn(async () => {
+        runs = [{ ...run, status: "cancelled" }];
+      }),
+      revoke: vi.fn(async () => {
+        runs = [];
+      }),
+      revokePage: vi.fn(),
+      getCaller: vi.fn().mockResolvedValue("both"),
+      setCaller: vi.fn(),
+    };
+    window.openbot.research = api;
+    render(() => <App />);
+    await confirmOnboardingModel();
+    await fireEvent.click(screen.getByRole("button", { name: "View agent settings" }));
+    await waitFor(() => expect(api.list).toHaveBeenCalledWith("chief"));
+    await fireEvent.click(screen.getByRole("button", { name: "Attach a file" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Research web pages" }));
+    await fireEvent.input(screen.getByLabelText("Authorized pages for this question"), {
+      target: { value: run.urls[0] },
+    });
+    const composer = screen.getByRole("textbox", { name: "Message Chief" });
+    composer.textContent = run.question;
+    await fireEvent.input(composer);
+    await fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Cancel research" }));
+    expect(api.cancel).toHaveBeenCalledWith("chief", run.id);
+    await screen.findByText("cancelled · Compare deadlines");
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Revoke access and remove evidence" }),
+    );
+    expect(api.revoke).toHaveBeenCalledWith("chief", run.id);
+    await waitFor(() => expect(screen.queryByText("cancelled · Compare deadlines")).toBeNull());
   });
 
   it("queues from the composer and clears only after success", async () => {

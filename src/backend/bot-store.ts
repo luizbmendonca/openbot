@@ -12,11 +12,12 @@ import {
   isAgentModel,
   isAvatarColor,
   isAvatarShape,
-  isClaudeModel,
   isReasoningEffort,
   type UpdateBotInput,
 } from "../shared/ipc";
+import { providerForModel } from "../shared/providers";
 import { isRecord } from "./protocol";
+import { TaskMemory } from "./task-memory";
 
 type StoredBot = BotSummary;
 
@@ -30,15 +31,18 @@ export const DEFAULT_AGENT_MODEL: AgentModelId = "gpt-5.6-luna";
 export const DEFAULT_REASONING_EFFORT: AgentReasoningEffort = "medium";
 
 export class BotStore {
+  readonly taskMemory: TaskMemory;
   readonly #statePath: string;
   readonly #botsRoot: string;
   readonly #sharedRoot: string;
   readonly #downloadsRoot: string;
   #state: StoredState = { version: 1, examplesInitialized: false, bots: [] };
   #writeQueue: Promise<void> = Promise.resolve();
+  #initialization?: Promise<void>;
 
-  constructor(userDataPath: string, homePath: string) {
-    const openbotRoot = join(homePath, "OpenBot");
+  constructor(userDataPath: string, homePath: string, workspaceName = "OpenBot") {
+    const openbotRoot = join(homePath, workspaceName);
+    this.taskMemory = new TaskMemory(userDataPath);
     this.#statePath = join(userDataPath, "bots.json");
     this.#botsRoot = join(openbotRoot, "Bots");
     this.#sharedRoot = join(openbotRoot, "Shared");
@@ -53,7 +57,15 @@ export class BotStore {
     return this.#downloadsRoot;
   }
 
-  async initialize(): Promise<void> {
+  initialize(): Promise<void> {
+    this.#initialization ??= this.#load().catch((error) => {
+      this.#initialization = undefined;
+      throw error;
+    });
+    return this.#initialization;
+  }
+
+  async #load(): Promise<void> {
     await Promise.all([
       mkdir(this.#botsRoot, { recursive: true, mode: 0o700 }),
       mkdir(this.#sharedRoot, { recursive: true, mode: 0o700 }),
@@ -72,22 +84,27 @@ export class BotStore {
     return this.#state.bots.map((bot) => ({ ...bot }));
   }
 
-  async createBot(): Promise<BotSummary> {
+  async createBot(defaults?: Pick<BotSummary, "model" | "reasoningEffort">): Promise<BotSummary> {
     const record = this.#createRecord(`bot-${randomUUID()}`, "New agent", "New teammate");
+    if (defaults) Object.assign(record, defaults);
     this.#state.bots.unshift(record);
     await mkdir(record.workspacePath, { recursive: true, mode: 0o700 });
     await this.#persist();
     return { ...record };
   }
 
-  async updateBot(input: UpdateBotInput): Promise<BotSummary> {
+  async updateBot(input: UpdateBotInput, fallbackEndpoint?: string): Promise<BotSummary> {
     const bot = this.#requireBot(input.botId);
     if (input.name !== undefined) bot.name = requiredText(input.name, "Agent name", 80);
     if (input.role !== undefined) bot.role = input.role.trim().slice(0, 120);
     if (input.description !== undefined) bot.description = input.description.trim().slice(0, 2_000);
     if (input.notifications !== undefined) bot.notifications = input.notifications;
+    if (input.fallbackModel !== undefined) {
+      bot.fallbackModel = input.fallbackModel;
+      bot.fallbackEndpoint = fallbackEndpoint ?? null;
+    }
     if (input.model !== undefined) {
-      if (isClaudeModel(input.model) !== isClaudeModel(bot.model)) bot.threadId = null;
+      if (providerForModel(input.model) !== providerForModel(bot.model)) bot.threadId = null;
       bot.model = input.model;
     }
     if (input.reasoningEffort !== undefined) bot.reasoningEffort = input.reasoningEffort;

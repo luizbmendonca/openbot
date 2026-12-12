@@ -1,5 +1,7 @@
 # Parte 1 · Um operador, memória contínua e agentes que delegam
 
+**Execução de 10–11 de dezembro de 2026.** A branch do piloto tem resultados por cenário, limitações e roteiros de reprodução. O texto de planejamento abaixo preserva o estado na abertura da PR 1. [Relatório de execução](EXECUCAO.md)
+
 **Plano de execução do fork Apache · 10 de dezembro de 2026**
 
 O primeiro objetivo é que uma pessoa consiga baixar o fork, abri-lo, conversar e verificar quais funções já trabalham nessa instalação. O primeiro ganho de produto será retomar uma tarefa longa com a decisão correta depois de compactar, fechar o aplicativo ou trocar de modelo. O agente com quem a pessoa já conversa poderá abrir uma sessão filha para uma pesquisa pontual ou chamar um perfil que ela já criou. O operador pode começar apenas com seu agente principal.
