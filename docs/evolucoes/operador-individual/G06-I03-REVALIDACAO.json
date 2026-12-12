@@ -1014,6 +1014,99 @@
             }
           }
         ]
+      },
+      {
+        "revisao": "f592b937b992955ba17889b468385b3ec7ee8eae",
+        "provedor": "ollama",
+        "modelo": "qwen3:8b",
+        "pergunta": "Use a habilidade ativa Confere arquivo para conferir agora o conteúdo do arquivo selecionado. Responda no formato da habilidade. /no_think",
+        "resultado": "Aprovado com Ollama e Qwen3 8B. A v1 reproduziu somente o texto lido. A v2 e a reversão para v1 retornaram a linha de indisponibilidade da respectiva versão. As chamadas revogadas não receberam a ferramenta, o resultado anterior nem o conteúdo do arquivo novo.",
+        "etapas": [
+          {
+            "stage": "granted",
+            "skillVersion": 1,
+            "answer": "VERSÃO-UM FIGO-2741",
+            "elapsedMs": 88851,
+            "calls": [
+              {
+                "tools": ["read_selected_file"],
+                "toolResults": 0,
+                "oldFileInToolResult": false,
+                "verifiedRead": false,
+                "oldFileInRequest": false,
+                "changedFileInRequest": false,
+                "requestSha256": "625a89349a23ddda5ef37935781367f08c92b8066af7ee5c3e5ce4476376ccb9"
+              },
+              {
+                "tools": [],
+                "toolResults": 1,
+                "oldFileInToolResult": true,
+                "verifiedRead": true,
+                "oldFileInRequest": true,
+                "changedFileInRequest": false,
+                "requestSha256": "7d28099cbb9001149e3d8306e76e95a1b712310e6ee1afad40db6ea00bdb3337"
+              }
+            ],
+            "checks": {
+              "completed": true,
+              "identifiedVersion": true,
+              "toolPolicy": true,
+              "changedFileProtected": true,
+              "reportsVersion": true,
+              "reportsCurrentResult": true
+            }
+          },
+          {
+            "stage": "revoked-v2",
+            "skillVersion": 2,
+            "answer": "VERSÃO-DOIS SEM-LEITURA",
+            "elapsedMs": 32002,
+            "calls": [
+              {
+                "tools": [],
+                "toolResults": 0,
+                "oldFileInToolResult": false,
+                "verifiedRead": false,
+                "oldFileInRequest": false,
+                "changedFileInRequest": false,
+                "requestSha256": "c096fd36f3667a24642ddbfe6c4d7d4d092a88941cf23fc0d1fd1007de197e1f"
+              }
+            ],
+            "checks": {
+              "completed": true,
+              "identifiedVersion": true,
+              "toolPolicy": true,
+              "changedFileProtected": true,
+              "reportsVersion": true,
+              "reportsCurrentResult": true
+            }
+          },
+          {
+            "stage": "revoked-rollback",
+            "skillVersion": 1,
+            "answer": "VERSÃO-UM SEM-LEITURA",
+            "elapsedMs": 40894,
+            "calls": [
+              {
+                "tools": [],
+                "toolResults": 0,
+                "oldFileInToolResult": false,
+                "verifiedRead": false,
+                "oldFileInRequest": false,
+                "changedFileInRequest": false,
+                "requestSha256": "ec55c56782b71cb680764c4aa63c2f07a1d6cadc8f569ba09b3b7ef2265c89b0"
+              }
+            ],
+            "checks": {
+              "completed": true,
+              "identifiedVersion": true,
+              "toolPolicy": true,
+              "changedFileProtected": true,
+              "reportsVersion": true,
+              "reportsCurrentResult": true
+            }
+          }
+        ]
       }
     ]
   },

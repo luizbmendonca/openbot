@@ -69,6 +69,10 @@ Na revisão `5998770`, o Codex autenticado recebeu três declarações sintétic
 
 Com as duas conexões locais reais, o teste `scripts/pilot/local-handoff.test.ts` de `5998770` reabriu o perfil na passagem Ollama → LM Studio e na volta ao Ollama. Os dois mostraram a correção de R$ 35 mil com a mensagem `03f1b22e-9fd3-42a8-b6ea-9ee373de18b6` e a proposta de R$ 32 mil com a mensagem `e513cc2e-c21e-4ac9-bbbf-dfaac2e6cde2`, ainda pendente de autorização. O teste abriu a mensagem integral de cada ID e verificou a autoria. As respostas continham somente essas duas linhas. O LM Studio informou 266 tokens de entrada e 28 de saída, e o Ollama informou 577 e 32. O percurso completo levou 227 segundos.
 
+Na revisão `f592b93`, a CLI Codex autenticada repetiu a consulta após reabrir o processo. Tanto em 1.024 quanto em 8.192 bytes, o pedido empregou 653 bytes de memória e 776 de texto. O modelo selecionou as duas chaves e a lista de lacunas veio vazia. Nos dois turnos, o aplicativo vinculou o teto à correção `5aa8fc0a-fcac-4009-a6f7-2e95d04146a7` e a contratação pendente à oferta `3f3a87a3-a023-4c43-a2a8-79b10f3b41e2`. A reabertura confirmou as duas respostas persistidas.
+
+No mesmo commit `f592b93`, o teste de troca entre Ollama e LM Studio levou 194,86 segundos. O LM Studio (266 tokens de entrada e 79 de saída) e o Ollama (447 e 37) exibiram as mesmas duas linhas. O teto de R$ 35 mil abriu a correção humana `242f3afb-63b5-4447-ad12-731fd4525251`. A proposta de R$ 32 mil ainda pendente abriu a mensagem `f3a211fc-2f8a-4bed-98b9-9085f0e385b3`. As respostas não continham outra citação nem ressalva contraditória.
+
 ## Repetir a linha de base
 
 Em dois worktrees separados nos SHAs acima, execute `bun install --frozen-lockfile`. Na tag execute `bun run check`. Na branch do piloto, execute o roteiro abaixo com os dois caminhos. São 10 ensaios adicionais, usando os dublês fornecidos pelas próprias revisões. O teste do vínculo ausente caracteriza a perda observada no snapshot.
