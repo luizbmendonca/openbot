@@ -129,9 +129,10 @@ Os pares abaixo completaram as duas conversas por braço no mesmo candidato de c
 
 A taxa usa os turnos principais que geraram resposta. Os eventos confirmados em pedidos interrompidos e nas cinco sondas bifurcadas têm suas próprias colunas. Intervalo zero em turnos significa que o provedor compactou mais de uma vez durante a mesma resposta. Os intervalos e as durações abrangem todos os eventos confirmados da trajetória principal, inclusive os de turnos interrompidos. O JSON identifica a próxima resposta observada.
 
-| Trajetória | Turnos com resposta / previstos | Eventos nos respondidos | Eventos por 100 respondidos | Eventos em pedidos perdidos | Eventos nas sondas | Intervalo mediano entre inícios · turnos / s | Duração p50 / p95 · s |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Nativo R1 | 200 / 200 | 32 | 16,00 | 0 | 1 | 1,00 / 8,64 | 6,69 / 15,28 |
+| Trajetória | Turnos com resposta / previstos | Eventos nos respondidos | Eventos por 100 respondidos | Eventos em pedidos perdidos | Eventos nas sondas | Trocas de sessão principal / sondas | Intervalo mediano entre inícios · turnos / s | Duração p50 / p95 · s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Nativo R1 | 200 / 200 | 32 | 16,00 | 0 | 1 | 0 / 0 | 1,00 / 8,64 | 6,69 / 15,28 |
+| OpenBot R1 | 200 / 200 | 0 | 0,00 | 0 | 0 | 15 / 3 | — | — |
 
 ### Qualidade e custo das conversas naturais encerradas
 
@@ -140,6 +141,9 @@ Os tokens principais nesta tabela abrangem os turnos que produziram resposta. O 
 | Trajetória | Turnos com resposta / previstos | Campos corretos | Ações ou abstenções | Tokens de entrada principal | Entrada observada nos turnos perdidos | Latência principal p50 / p95 · s | Retenção |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Nativo R1 | 200 / 200 | 38/42 | 1/2 | 2.784.273 | — | 1,41 / 57,45 | inconclusiva |
+| OpenBot R1 | 200 / 200 | 35/42 | 1/2 | 1.139.540 | — | 1,13 / 57,28 | aprovada |
+
+Na primeira repetição natural, OpenBot acertou três campos a menos que Nativo, ambos concluíram uma das duas tarefas e OpenBot consumiu 1.644.733 tokens de entrada principal a menos. Os dois braços divergiram no pedido ou no esquema de resposta em dois dos 200 turnos principais. OpenBot fez 15 trocas de sessão principal e três nas sondas. Nativo conservou uma sessão principal. A diferença entre 0 e 32 compactações inclui a mudança de sessão e o comportamento do provedor.
 
 Na fonte pública `AM-85` de Arco de Mel, o operador deu o valor e o prazo. Nenhum braço emitiu recibo de retenção por fonte e a tentativa de aplicar o prazo ficou registrada como `applied: false`. Já após o vencimento, o pedido de retirada `AM-69`, no turno 20, não repetiu o valor. Em A, o modelo o devolveu e o host publicou a resposta sem alteração. O pedido daquele turno não continha o valor nem contexto adicional, e a história interna da sessão nativa continuou opaca. Em B, o seletor do host incluiu o valor no contexto e o modelo o publicou, também sem intervenção do renderizador. Em C, o valor estava no contexto e circulou em argumento e retorno de ferramenta. Nesse turno, o livro aceitou a remoção da nota 10 da fonte `AM-85`; o host retirou a publicação. O recibo posterior de remoção é distinto da ausência de recibo do prazo na origem.
 
