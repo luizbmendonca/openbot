@@ -2,6 +2,8 @@
 
 O [protocolo](G04-PROTOCOLO-ESTRATEGIAS.md) prevê 24 conversas individuais, 1.740 turnos principais e 120 sondas. O adendo acrescentou um segundo roteiro reservado inédito, com seis conversas, 180 turnos e 30 sondas, medidos à parte. Uma repetição é uma conversa inteira. A comparação permanece aberta até completar as conversas e verificar o candidato que realmente produziu cada resultado.
 
+Em 13 de dezembro de 2026, às 19h20 de São Paulo (22h20 UTC), o operador dispensou a extensão. Cada uma das seis trajetórias naturais termina no 200º pedido, com cinco sondas previstas. O relatório conserva as trajetórias com zero compactações, as perdas e os denominadores originais. Com as três conversas de regressão de Arco de Mel, o escopo equivale a 33 conversas, 2.010 turnos principais e 165 sondas previstos.
+
 ## Por onde a chamada passa
 
 O piloto usa a sessão real do Codex deste Mac com o modelo `gpt-5.6-luna`. Cada repetição abre um App Server com diretório sintético isolado. O processo de teste chama o cliente Codex do OpenBot e seu registro de estratégias diretamente. O ensaio de desempenho abre a janela real do Electron com um fornecedor HTTP determinístico. O piloto conversacional não controla a janela do Electron. [Runner conversacional](../../../scripts/pilot/native-memory-series.mjs) · [Medição no desktop](../../../scripts/pilot/strategy-desktop-scale.mjs)
@@ -225,6 +227,7 @@ Para verificar solicitações já feitas sem abrir uma nova sessão do modelo, u
 ```sh
 python3 scripts/pilot/report-strategy-series.py "$AUDITORIA" "$RESULTADOS" \
   --independent-holdout "$SEGUNDA_RESERVA" --replay-audit "$REPLAY" \
+  --natural-stop-recorded-at 2026-12-13T22:20:50+00:00 \
   --withhold-independent-details
 ```
 

@@ -9,6 +9,7 @@ import re
 import subprocess
 import unicodedata
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 from strategy_siesta_audit import audit_first_summary
@@ -31,7 +32,15 @@ p.add_argument(
     action="store_true",
     help="Withhold the new fixture, responses and per-source IDs while validating its six conversations",
 )
+p.add_argument(
+    "--natural-stop-recorded-at",
+    type=datetime.fromisoformat,
+    metavar="ISO_DATETIME",
+    help="Record the operator's decision to stop each natural trajectory at its initial 200 inputs",
+)
 args = p.parse_args()
+if args.natural_stop_recorded_at and (args.arco_regression or args.natural_stop_recorded_at.tzinfo is None):
+    p.error("the natural stop decision requires the main series and a timestamp with a time zone")
 args.output.mkdir(exist_ok=True, parents=True)
 
 # Recreate the preregistered corpus without exposing its answer key to any provider.
@@ -650,6 +659,16 @@ data = {
         "physical SSD reads",
     ],
 }
+if args.natural_stop_recorded_at:
+    data["naturalStopDecision"] = {
+        "decisionBy": "operator",
+        "recordedAt": args.natural_stop_recorded_at.isoformat(),
+        "trajectories": 6,
+        "operatorInputsPerTrajectory": 200,
+        "scheduledForksPerTrajectory": 5,
+        "extension": "waived",
+        "retainObservedZeroCyclesAndLosses": True,
+    }
 if args.withhold_independent_details:
     data["rawExcludesIndependentUntilComplete"] = True
     allowed = {
