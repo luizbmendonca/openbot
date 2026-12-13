@@ -11,9 +11,11 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
+from strategy_siesta_audit import audit_first_summary
 from strategy_retention_audit import audit_retention
 from strategy_series_metrics import (
-    PAIRS, TOKEN_METRICS, compare_replicates, finished_conversation, natural_cycles, outcome, scenario_outcomes, usage,
+    TOKEN_METRICS, finished_conversation, forced_compaction_answers, natural_cycles, outcome, paired_results, replay_qualification,
+    scenario_outcomes, usage,
 )
 
 p = argparse.ArgumentParser(description=__doc__)
@@ -410,6 +412,8 @@ def summarize(rows):
             r.get("answerProducer") == "openbot-renderer" for r in app
         ),
         **({"naturalCycles": natural_cycles(main, probes)} if header["series"] == "natural" else {}),
+        **({"forcedCompactionAnswers": forced_compaction_answers(main, probes, compact)}
+           if header["series"] == "forced" else {}),
         "nativeCompact": [
             {"kind": r["kind"], "n": r["n"], "ms": c["ms"]}
             for r in main + compact
@@ -422,6 +426,7 @@ def summarize(rows):
             r["sourceId"] for r in app if r.get("hostWithdrewOutput")
         ],
         "probeSessions": [r["nativeThread"] for r in probes],
+        **({"firstSiestaSummary": audit_first_summary(rows)} if effective == "siesta" else {}),
         "toolOperations": [
             {"command": c, "ok": ok, "count": n}
             for (c, ok), n in operation_types.items()
@@ -467,7 +472,7 @@ def summarize(rows):
 
 report_name = "G04-REGRESSAO-ARCO" if args.arco_regression else "G04-ESTRATEGIAS"
 bundle = args.output / f"{report_name}-CHAMADAS.jsonl.gz"
-runs, calibrations, retired, interrupted, old_catalog, paired = {}, {}, {}, {}, {}, {}
+runs, calibrations, retired, interrupted, old_catalog, pair_traces = {}, {}, {}, {}, {}, {}
 audit_hashes = {}
 with bundle.open("wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0) as out:
     files = list(args.raw.glob("*.jsonl")) + list(args.raw.glob("historical-*/*.jsonl"))
@@ -510,7 +515,7 @@ with bundle.open("wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0) as out
         )[label] = summarize(rows)
         if not (is_calibration or is_retired) and rows[0].get("strategyState"):
             scenario, arm = path.stem.rsplit("-", 1)
-            paired.setdefault(scenario, {})[arm] = rows
+            pair_traces.setdefault(scenario, {})[arm] = rows
         if args.withhold_independent_details and rows[0].get("variant") == 5:
             continue
         for line in original_lines:
@@ -530,35 +535,6 @@ replay = (
 )
 
 
-def qualification(name):
-    run = runs[name]
-    if not replay:
-        return None
-    if run["revision"] == replay["gitRevision"]:
-        return "direct"
-    for item in replay["results"]:
-        if (
-            item["attempt"] == name + ".jsonl"
-            and item["sourceSha256"] == audit_hashes[name]
-            and item["completeSource"]
-            and not item["differences"]
-        ):
-            return "replayed-" + item["mode"]
-    return None
-
-
-comparisons = {}
-for k, arms in paired.items():
-    for base, arm in PAIRS:
-        if base not in arms or arm not in arms:
-            continue
-        # Keep existing B-A/C-A keys. C-B is also meaningful when A is unavailable.
-        key = k + "-" + arm if base == "A" else k + "-" + arm + "-vs-" + base
-        left, right = k + "-" + base, k + "-" + arm
-        comparisons[key] = compare_replicates(
-            base, arm, arms[base], arms[arm], runs[left], runs[right],
-            {base: qualification(left), arm: qualification(right)}, replay is not None,
-        )
 expected = {
     f"{scenario}-r{rep}-{arm}"
     for scenario in ("forced-1", "forced-2", "forced-4", "natural-1")
@@ -567,6 +543,19 @@ expected = {
 }
 independent_keys = {f"forced-5-r{rep}-{arm}" for rep in (1, 2) for arm in "ABC"}
 assert set(runs).issubset(expected | independent_keys)
+
+arco_keys = {f"forced-4-r1-{arm}" for arm in "ABC"}
+if args.arco_regression and (
+    not runs or not set(runs).issubset(arco_keys) or any((retired, interrupted, old_catalog, calibrations))
+):
+    p.error("--arco-regression requires a separate directory for the public Arco de Mel A/B/C repetition")
+
+replay_candidate = replay["gitRevision"] if replay else None
+pairs = paired_results(
+    pair_traces, runs, arco_keys if args.arco_regression else expected | independent_keys,
+    {name: replay_qualification(name, run.get("revision"), audit_hashes[name], replay)
+     for name, run in runs.items()} if replay else {}, replay_candidate,
+)
 
 
 def coverage_for(keys, planned_turns):
@@ -641,7 +630,7 @@ data = {
         "physicallyInterrupted": cost_of(interrupted),
         "calibration": cost_of(calibrations),
     },
-    "replayCandidate": replay["gitRevision"] if replay else None,
+    "replayCandidate": replay_candidate,
     "replaySha256": hashlib.sha256(args.replay_audit.read_bytes()).hexdigest()
     if args.replay_audit
     else None,
@@ -652,7 +641,7 @@ data = {
     "retiredHeldoutPurpose": "Original held-out attempts exposed a missing deadline and model confirmations without a receipt. No original attempt is reclassified as calibration. Runtime replays identified changed source exposure and commands. The original raw data remain independently identifiable.",
     "preRegistration": "G04-PROTOCOLO-ESTRATEGIAS.md",
     "runs": runs,
-    "paired": comparisons,
+    **pairs,
     "calibrations": calibrations,
     "retentionAssessment": {
         "boundary": "OpenBot requests and tool-result continuations at the Codex App Server, provider answers and public output. Provider-internal history after compaction is opaque.",
@@ -711,6 +700,7 @@ if args.withhold_independent_details:
         "outcome",
         "passes",
         "outputBudgetSummary",
+        "siestaSummaryCoverage",
     }
     for group in (runs, old_catalog, retired, interrupted):
         for name, run in list(group.items()):
@@ -730,6 +720,11 @@ if args.withhold_independent_details:
                 "exceededCalls": len(budget.get("over", [])),
                 "unknownCalls": len(budget.get("unknown", [])),
             }
+            if "firstSiestaSummary" in run:
+                summary = run["firstSiestaSummary"]
+                run["siestaSummaryCoverage"] = {k: summary[k] for k in (
+                    "acceptedNaps", "postNapReadAttempts", "postNapWakes", "priorEntryRetrievalObserved", "firstBlockEntryRetrievalObserved"
+                )}
             run["sourcePolicyReceiptCount"] = len(run.get("sourcePolicyReceipts", []))
             run["hostAdmissionRefusalCount"] = len(run.get("hostAdmissionRefusals", []))
             run["appliedMarkerPolicies"] = sum(
@@ -743,16 +738,13 @@ if args.withhold_independent_details:
             )
             group[name] = {key: value for key, value in run.items() if key in allowed}
 if args.arco_regression:
-    subset = {f"forced-4-r1-{arm}" for arm in "ABC"}
-    if not runs or not set(runs).issubset(subset) or any((retired, interrupted, old_catalog, calibrations)):
-        p.error("--arco-regression requires a separate directory for the public Arco de Mel A/B/C repetition")
     data = {
         "cohort": "Contemporary post-fix regression of the previously observed public Arco de Mel scenario",
-        "coverage": coverage_for(subset, 90),
+        "coverage": coverage_for(arco_keys, 90),
         "consumption": cost_of(runs),
         "retentionAssessment": data["retentionAssessment"],
         "replayCandidate": data["replayCandidate"], "replaySha256": data["replaySha256"],
-        "rawSha256": data["rawSha256"], "runs": runs, "paired": comparisons,
+        "rawSha256": data["rawSha256"], "runs": runs, **pairs,
     }
 (args.output / f"{report_name}.json").write_text(
     json.dumps(data, ensure_ascii=False, indent=2) + "\n"

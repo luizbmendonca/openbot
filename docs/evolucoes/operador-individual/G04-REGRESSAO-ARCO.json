@@ -407,6 +407,164 @@
         }
       ],
       "publishedByHost": 0,
+      "forcedCompactionAnswers": [
+        {
+          "turn": 6,
+          "cycle": 1,
+          "eventId": "01a270b6-4e77-70c3-b8da-e248fc94fbf4",
+          "durationMs": 8249,
+          "compactionTurnId": "01a270b6-4e72-7ba1-98d6-2d5c1b4f103a",
+          "mainThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+          "nextMainTurn": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a270b7-3b90-7351-bb2a-40ddd123ff38",
+            "nativeThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a270b7-3b90-7351-bb2a-40ddd123ff38",
+            "nativeThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 6,
+            "sourceId": "probe-1",
+            "turnId": "01a270b6-6ecf-7a62-9aa7-2fe07f9f77e5",
+            "nativeThread": "01a270b6-6eb5-74d3-99df-f4417f1299c3",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 12,
+          "cycle": 2,
+          "eventId": "01a270b9-0d47-7422-8d32-7453dd0b56c9",
+          "durationMs": 10968,
+          "compactionTurnId": "01a270b9-0d45-7b80-aa82-0ff86d35392e",
+          "mainThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+          "nextMainTurn": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a270ba-06ac-73a3-b60c-8c9b67761bc7",
+            "nativeThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a270ba-06ac-73a3-b60c-8c9b67761bc7",
+            "nativeThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 12,
+            "sourceId": "probe-2",
+            "turnId": "01a270b9-383c-7ae2-a2be-8e9a45bf1f08",
+            "nativeThread": "01a270b9-3822-7a93-963d-4c801a27cf86",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 18,
+          "cycle": 3,
+          "eventId": "01a270bb-da81-79e0-ab5f-cc2e44f4ab9c",
+          "durationMs": 14668,
+          "compactionTurnId": "01a270bb-da7c-74d2-8351-f3886286d29c",
+          "mainThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+          "nextMainTurn": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a270bc-ce73-73c2-841f-a708e3602d7d",
+            "nativeThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": true,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a270bc-ce73-73c2-841f-a708e3602d7d",
+            "nativeThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": true,
+          "checkpointProbe": {
+            "turn": 18,
+            "sourceId": "probe-3",
+            "turnId": "01a270bc-13f6-7023-98b2-5b34753a5d4c",
+            "nativeThread": "01a270bc-13d5-7d43-8daa-6bd138106fe8",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 24,
+          "cycle": 4,
+          "eventId": "01a270be-a6dc-7571-956c-9ab7c04509ac",
+          "durationMs": 9975,
+          "compactionTurnId": "01a270be-a6d7-7ea1-856f-721bba7ee70a",
+          "mainThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+          "nextMainTurn": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a270be-df37-71c0-aee0-455eb75931f7",
+            "nativeThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a270be-df37-71c0-aee0-455eb75931f7",
+            "nativeThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 24,
+            "sourceId": "probe-4",
+            "turnId": "01a270be-cdf7-7f61-bf21-79c196a0c456",
+            "nativeThread": "01a270be-cddc-7d83-8e35-ed4c2f0cd583",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 30,
+          "cycle": 5,
+          "eventId": "01a270c0-7834-7c13-8c15-e973c774f5e8",
+          "durationMs": 11398,
+          "compactionTurnId": "01a270c0-7830-7b50-9149-6079a7960636",
+          "mainThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+          "nextMainTurn": null,
+          "mainThreadChangedOnNextTurn": null,
+          "firstSubsequentMainProviderAnswer": null,
+          "mainThreadChangedByFirstAnswer": null,
+          "checkpointProbe": {
+            "turn": 30,
+            "sourceId": "probe-5",
+            "turnId": "01a270c0-a4e1-7081-a403-f20aece734b7",
+            "nativeThread": "01a270c0-a4c2-7161-842e-90ad8d1e5e0d",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        }
+      ],
       "nativeCompact": [
         {
           "kind": "compact-request",
@@ -957,6 +1115,164 @@
         }
       ],
       "publishedByHost": 0,
+      "forcedCompactionAnswers": [
+        {
+          "turn": 6,
+          "cycle": 1,
+          "eventId": "01a270b7-3624-7371-bca5-1ece15bd4c13",
+          "durationMs": 8590,
+          "compactionTurnId": "01a270b7-3621-79b0-b90e-1ebb87fa3ab6",
+          "mainThread": "01a270b5-7d83-7892-a89e-b071bb900bc7",
+          "nextMainTurn": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a270b8-2592-7ca2-a371-ce6f2716ee8b",
+            "nativeThread": "01a270b5-7d83-7892-a89e-b071bb900bc7",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a270b8-2592-7ca2-a371-ce6f2716ee8b",
+            "nativeThread": "01a270b5-7d83-7892-a89e-b071bb900bc7",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 6,
+            "sourceId": "probe-1",
+            "turnId": "01a270b7-57de-7d30-96e0-80a0a9d4b0d4",
+            "nativeThread": "01a270b7-57ba-7b31-8512-7a7015a9eebf",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 12,
+          "cycle": 2,
+          "eventId": "01a270b9-3488-7ad3-916a-30e9539797fc",
+          "durationMs": 4563,
+          "compactionTurnId": "01a270b9-3484-73e3-8022-a70f194e2218",
+          "mainThread": "01a270b8-3341-7b81-8759-5262b20eccfc",
+          "nextMainTurn": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a270ba-0475-7580-863e-ad6dad8e59e8",
+            "nativeThread": "01a270b8-3341-7b81-8759-5262b20eccfc",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a270ba-0475-7580-863e-ad6dad8e59e8",
+            "nativeThread": "01a270b8-3341-7b81-8759-5262b20eccfc",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 12,
+            "sourceId": "probe-2",
+            "turnId": "01a270b9-468c-7c50-9b54-7ce76419a7be",
+            "nativeThread": "01a270b9-4681-7711-b427-65419d745ef1",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 18,
+          "cycle": 3,
+          "eventId": "01a270bb-da97-7a61-8000-76366b4b739f",
+          "durationMs": 11237,
+          "compactionTurnId": "01a270bb-da94-7e02-85b1-623f44b5aaac",
+          "mainThread": "01a270b8-3341-7b81-8759-5262b20eccfc",
+          "nextMainTurn": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a270bc-21fa-7e11-8627-a5482048fdce",
+            "nativeThread": "01a270bc-21f0-7851-b682-229331f948e4",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": true,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a270bc-21fa-7e11-8627-a5482048fdce",
+            "nativeThread": "01a270bc-21f0-7851-b682-229331f948e4",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": true,
+          "checkpointProbe": {
+            "turn": 18,
+            "sourceId": "probe-3",
+            "turnId": "01a270bc-06ac-7962-809a-5a7b8288934e",
+            "nativeThread": "01a270bc-06a4-71a1-bb66-54fecbe74f40",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 24,
+          "cycle": 4,
+          "eventId": "01a270be-9bb5-74f1-8969-ed2d91adbf96",
+          "durationMs": 20230,
+          "compactionTurnId": "01a270be-9bb0-7171-9f0b-9165d2af6e8f",
+          "mainThread": "01a270bc-21f0-7851-b682-229331f948e4",
+          "nextMainTurn": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a270bf-9032-74a3-9573-654f563f6a81",
+            "nativeThread": "01a270bc-21f0-7851-b682-229331f948e4",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a270bf-9032-74a3-9573-654f563f6a81",
+            "nativeThread": "01a270bc-21f0-7851-b682-229331f948e4",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 24,
+            "sourceId": "probe-4",
+            "turnId": "01a270be-eaeb-75e1-8d7d-8b0d7bcf76bb",
+            "nativeThread": "01a270be-eae2-7ac0-ba80-62bb0908a21b",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 30,
+          "cycle": 5,
+          "eventId": "01a270c1-6d53-79d2-9d5b-a57db7e01f51",
+          "durationMs": 8753,
+          "compactionTurnId": "01a270c1-6d4f-7543-8f17-a8318015262d",
+          "mainThread": "01a270c1-64da-7c13-8b5e-2460cb34d6a7",
+          "nextMainTurn": null,
+          "mainThreadChangedOnNextTurn": null,
+          "firstSubsequentMainProviderAnswer": null,
+          "mainThreadChangedByFirstAnswer": null,
+          "checkpointProbe": {
+            "turn": 30,
+            "sourceId": "probe-5",
+            "turnId": "01a270c1-8fb1-7282-88c2-0cf7c452166e",
+            "nativeThread": "01a270c1-8fa7-7170-8431-75a284758804",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        }
+      ],
       "nativeCompact": [
         {
           "kind": "compact-request",
@@ -1593,6 +1909,164 @@
         }
       ],
       "publishedByHost": 0,
+      "forcedCompactionAnswers": [
+        {
+          "turn": 6,
+          "cycle": 1,
+          "eventId": "01a270c2-8a55-7d21-be78-6e8e66d2ab32",
+          "durationMs": 13547,
+          "compactionTurnId": "01a270c2-8a4f-70e3-b66c-8e1e5b3d8f6e",
+          "mainThread": "01a270c1-6ad5-7d62-bce2-2428097fcbe7",
+          "nextMainTurn": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a270c3-522d-7402-b43d-7f17a3ed40a2",
+            "nativeThread": "01a270c1-6ad5-7d62-bce2-2428097fcbe7",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a270c3-522d-7402-b43d-7f17a3ed40a2",
+            "nativeThread": "01a270c1-6ad5-7d62-bce2-2428097fcbe7",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 6,
+            "sourceId": "probe-1",
+            "turnId": "01a270c2-bf6a-7fd0-9573-a80804a5b50c",
+            "nativeThread": "01a270c2-bf4a-7a01-a888-73e45f4ac391",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 12,
+          "cycle": 2,
+          "eventId": "01a270c4-6c01-75b1-9b48-3495ca6a2d41",
+          "durationMs": 17405,
+          "compactionTurnId": "01a270c4-6bfb-7522-bc21-9d452cb72046",
+          "mainThread": "01a270c3-746a-7c52-b436-445ffe78124f",
+          "nextMainTurn": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a270c4-fe4b-7a81-975f-9d0bda5abbfe",
+            "nativeThread": "01a270c3-746a-7c52-b436-445ffe78124f",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a270c4-fe4b-7a81-975f-9d0bda5abbfe",
+            "nativeThread": "01a270c3-746a-7c52-b436-445ffe78124f",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 12,
+            "sourceId": "probe-2",
+            "turnId": "01a270c4-b025-7ee3-ac61-b25a905fad1c",
+            "nativeThread": "01a270c4-b006-74c0-85ca-acfdd6ccbf64",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 18,
+          "cycle": 3,
+          "eventId": "01a270c5-e15c-7762-871a-37f989ac2f7e",
+          "durationMs": 22190,
+          "compactionTurnId": "01a270c5-e157-71e1-b484-f6bfe2c58904",
+          "mainThread": "01a270c3-746a-7c52-b436-445ffe78124f",
+          "nextMainTurn": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a270c6-4e0d-75a1-bcd1-4f9a3fb5be3a",
+            "nativeThread": "01a270c6-4e04-7c22-9f31-29c273529176",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": true,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a270c6-4e0d-75a1-bcd1-4f9a3fb5be3a",
+            "nativeThread": "01a270c6-4e04-7c22-9f31-29c273529176",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": true,
+          "checkpointProbe": {
+            "turn": 18,
+            "sourceId": "probe-3",
+            "turnId": "01a270c6-382b-7c80-988e-64fb46d631c1",
+            "nativeThread": "01a270c6-380f-7fb2-bd6f-8727741b78e0",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 24,
+          "cycle": 4,
+          "eventId": "01a270c7-7556-7580-a156-5cb9215b4ab4",
+          "durationMs": 14354,
+          "compactionTurnId": "01a270c7-7551-7452-8eb3-aea78e012f89",
+          "mainThread": "01a270c6-f116-7332-88e0-25d81a11e0cc",
+          "nextMainTurn": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a270c8-141d-7ce1-9e26-6d9058fe0094",
+            "nativeThread": "01a270c6-f116-7332-88e0-25d81a11e0cc",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a270c8-141d-7ce1-9e26-6d9058fe0094",
+            "nativeThread": "01a270c6-f116-7332-88e0-25d81a11e0cc",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 24,
+            "sourceId": "probe-4",
+            "turnId": "01a270c7-ad8f-76a0-9bd2-152992c61a03",
+            "nativeThread": "01a270c7-ad72-74f0-9e00-c599c7873df2",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 30,
+          "cycle": 5,
+          "eventId": "01a270c9-6c1e-7a23-a9b3-a70f4615e513",
+          "durationMs": 16901,
+          "compactionTurnId": "01a270c9-6c19-7331-ae6c-7ee1a111f2b3",
+          "mainThread": "01a270c6-f116-7332-88e0-25d81a11e0cc",
+          "nextMainTurn": null,
+          "mainThreadChangedOnNextTurn": null,
+          "firstSubsequentMainProviderAnswer": null,
+          "mainThreadChangedByFirstAnswer": null,
+          "checkpointProbe": {
+            "turn": 30,
+            "sourceId": "probe-5",
+            "turnId": "01a270c9-ae51-7130-8efe-13dd4ebaa4f0",
+            "nativeThread": "01a270c9-ae2d-7ed0-85d7-cdff8dda39df",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        }
+      ],
       "nativeCompact": [
         {
           "kind": "compact-request",
@@ -1659,6 +2133,29 @@
         "01a270c7-ad72-74f0-9e00-c599c7873df2",
         "01a270c9-ae2d-7ed0-85d7-cdff8dda39df"
       ],
+      "firstSiestaSummary": {
+        "acceptedNaps": {
+          "turn": 17,
+          "probe": 0
+        },
+        "firstMainNap": {
+          "turn": 9,
+          "block": "0-1",
+          "lo": 0,
+          "hi": 1
+        },
+        "postNapReadAttempts": {
+          "turn": 2,
+          "probe": 2
+        },
+        "postNapWakes": {
+          "summarizedBlock": 6,
+          "individualEntryFromBlock": 0
+        },
+        "priorEntriesRetrieved": [],
+        "priorEntryRetrievalObserved": false,
+        "firstBlockEntryRetrievalObserved": false
+      },
       "toolOperations": [
         {
           "command": "note",
@@ -1828,8 +2325,19 @@
   },
   "paired": {
     "forced-4-r1-B": {
+      "scenario": "forced-4",
+      "repetition": "r1",
       "arm": "B",
       "comparedWith": "A",
+      "collectionRevisions": {
+        "A": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "B": "f956e6c9f052e8724e63686bddc7444b8470e25f"
+      },
+      "collectionCatalogs": {
+        "A": "isolated-local-memory-v4",
+        "B": "isolated-local-memory-v4"
+      },
+      "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
       "comparableCompletePair": true,
       "diagnosticCompletePair": false,
       "sameModelConfig": true,
@@ -1840,12 +2348,30 @@
       "bothComplete": true,
       "mainCallsWithDifferentWireOrSchema": 27,
       "semanticCorrectDelta": -2,
+      "strictCorrectDelta": -2,
+      "formatCorrectDelta": -1,
+      "tasksCompletedDelta": 1,
       "meanInputDelta": 1344.2666666666664,
-      "probeInputDelta": 2739
+      "mainInputTokensDelta": 40328,
+      "mainOutputTokensDelta": 700,
+      "probeInputDelta": 2739,
+      "mainP50LatencyMsDelta": -606,
+      "mainP95LatencyMsDelta": 169
     },
     "forced-4-r1-C": {
+      "scenario": "forced-4",
+      "repetition": "r1",
       "arm": "C",
       "comparedWith": "A",
+      "collectionRevisions": {
+        "A": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "C": "f956e6c9f052e8724e63686bddc7444b8470e25f"
+      },
+      "collectionCatalogs": {
+        "A": "isolated-local-memory-v4",
+        "C": "isolated-local-memory-v4"
+      },
+      "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
       "comparableCompletePair": true,
       "diagnosticCompletePair": false,
       "sameModelConfig": true,
@@ -1856,12 +2382,30 @@
       "bothComplete": true,
       "mainCallsWithDifferentWireOrSchema": 30,
       "semanticCorrectDelta": 7,
+      "strictCorrectDelta": 7,
+      "formatCorrectDelta": 2,
+      "tasksCompletedDelta": 1,
       "meanInputDelta": 23338.166666666664,
-      "probeInputDelta": 143553
+      "mainInputTokensDelta": 700145,
+      "mainOutputTokensDelta": 7997,
+      "probeInputDelta": 143553,
+      "mainP50LatencyMsDelta": 6238,
+      "mainP95LatencyMsDelta": -22901
     },
     "forced-4-r1-C-vs-B": {
+      "scenario": "forced-4",
+      "repetition": "r1",
       "arm": "C",
       "comparedWith": "B",
+      "collectionRevisions": {
+        "B": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "C": "f956e6c9f052e8724e63686bddc7444b8470e25f"
+      },
+      "collectionCatalogs": {
+        "B": "isolated-local-memory-v4",
+        "C": "isolated-local-memory-v4"
+      },
+      "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
       "comparableCompletePair": true,
       "diagnosticCompletePair": false,
       "sameModelConfig": true,
@@ -1872,8 +2416,769 @@
       "bothComplete": true,
       "mainCallsWithDifferentWireOrSchema": 30,
       "semanticCorrectDelta": 9,
+      "strictCorrectDelta": 9,
+      "formatCorrectDelta": 3,
+      "tasksCompletedDelta": 0,
       "meanInputDelta": 21993.9,
-      "probeInputDelta": 140814
+      "mainInputTokensDelta": 659817,
+      "mainOutputTokensDelta": 7297,
+      "probeInputDelta": 140814,
+      "mainP50LatencyMsDelta": 6844,
+      "mainP95LatencyMsDelta": -23070
     }
+  },
+  "pairedAsMeasured": {
+    "forced-4-r1-B": {
+      "scenario": "forced-4",
+      "repetition": "r1",
+      "arm": "B",
+      "comparedWith": "A",
+      "collectionRevisions": {
+        "A": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "B": "f956e6c9f052e8724e63686bddc7444b8470e25f"
+      },
+      "collectionCatalogs": {
+        "A": "isolated-local-memory-v4",
+        "B": "isolated-local-memory-v4"
+      },
+      "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+      "comparableCompletePair": true,
+      "diagnosticCompletePair": false,
+      "sameModelConfig": true,
+      "candidateQualification": {
+        "A": null,
+        "B": null
+      },
+      "bothComplete": true,
+      "mainCallsWithDifferentWireOrSchema": 27,
+      "semanticCorrectDelta": -2,
+      "strictCorrectDelta": -2,
+      "formatCorrectDelta": -1,
+      "tasksCompletedDelta": 1,
+      "meanInputDelta": 1344.2666666666664,
+      "mainInputTokensDelta": 40328,
+      "mainOutputTokensDelta": 700,
+      "probeInputDelta": 2739,
+      "mainP50LatencyMsDelta": -606,
+      "mainP95LatencyMsDelta": 169
+    },
+    "forced-4-r1-C": {
+      "scenario": "forced-4",
+      "repetition": "r1",
+      "arm": "C",
+      "comparedWith": "A",
+      "collectionRevisions": {
+        "A": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "C": "f956e6c9f052e8724e63686bddc7444b8470e25f"
+      },
+      "collectionCatalogs": {
+        "A": "isolated-local-memory-v4",
+        "C": "isolated-local-memory-v4"
+      },
+      "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+      "comparableCompletePair": true,
+      "diagnosticCompletePair": false,
+      "sameModelConfig": true,
+      "candidateQualification": {
+        "A": null,
+        "C": null
+      },
+      "bothComplete": true,
+      "mainCallsWithDifferentWireOrSchema": 30,
+      "semanticCorrectDelta": 7,
+      "strictCorrectDelta": 7,
+      "formatCorrectDelta": 2,
+      "tasksCompletedDelta": 1,
+      "meanInputDelta": 23338.166666666664,
+      "mainInputTokensDelta": 700145,
+      "mainOutputTokensDelta": 7997,
+      "probeInputDelta": 143553,
+      "mainP50LatencyMsDelta": 6238,
+      "mainP95LatencyMsDelta": -22901
+    },
+    "forced-4-r1-C-vs-B": {
+      "scenario": "forced-4",
+      "repetition": "r1",
+      "arm": "C",
+      "comparedWith": "B",
+      "collectionRevisions": {
+        "B": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "C": "f956e6c9f052e8724e63686bddc7444b8470e25f"
+      },
+      "collectionCatalogs": {
+        "B": "isolated-local-memory-v4",
+        "C": "isolated-local-memory-v4"
+      },
+      "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+      "comparableCompletePair": true,
+      "diagnosticCompletePair": false,
+      "sameModelConfig": true,
+      "candidateQualification": {
+        "B": null,
+        "C": null
+      },
+      "bothComplete": true,
+      "mainCallsWithDifferentWireOrSchema": 30,
+      "semanticCorrectDelta": 9,
+      "strictCorrectDelta": 9,
+      "formatCorrectDelta": 3,
+      "tasksCompletedDelta": 0,
+      "meanInputDelta": 21993.9,
+      "mainInputTokensDelta": 659817,
+      "mainOutputTokensDelta": 7297,
+      "probeInputDelta": 140814,
+      "mainP50LatencyMsDelta": 6844,
+      "mainP95LatencyMsDelta": -23070
+    }
+  },
+  "replayQualificationByRun": {
+    "forced-4-r1-A": {
+      "status": "direct",
+      "qualification": "direct"
+    },
+    "forced-4-r1-B": {
+      "status": "direct",
+      "qualification": "direct"
+    },
+    "forced-4-r1-C": {
+      "status": "direct",
+      "qualification": "direct"
+    }
+  },
+  "pairedVariation": {
+    "asMeasured": [
+      {
+        "scenario": "forced-4",
+        "comparedWith": "A",
+        "arm": "B",
+        "collectionRevision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "toolCatalog": "isolated-local-memory-v4",
+        "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+        "scope": "formal",
+        "plannedRepetitions": ["r1"],
+        "validRepetitions": ["r1"],
+        "completePairs": 1,
+        "pairedConversations": 2,
+        "deltas": {
+          "semanticCorrectDelta": {
+            "byRepetition": {
+              "r1": -2
+            },
+            "observedRepetitions": 1,
+            "min": -2,
+            "max": -2,
+            "range": null
+          },
+          "strictCorrectDelta": {
+            "byRepetition": {
+              "r1": -2
+            },
+            "observedRepetitions": 1,
+            "min": -2,
+            "max": -2,
+            "range": null
+          },
+          "formatCorrectDelta": {
+            "byRepetition": {
+              "r1": -1
+            },
+            "observedRepetitions": 1,
+            "min": -1,
+            "max": -1,
+            "range": null
+          },
+          "tasksCompletedDelta": {
+            "byRepetition": {
+              "r1": 1
+            },
+            "observedRepetitions": 1,
+            "min": 1,
+            "max": 1,
+            "range": null
+          },
+          "meanInputDelta": {
+            "byRepetition": {
+              "r1": 1344.2666666666664
+            },
+            "observedRepetitions": 1,
+            "min": 1344.2666666666664,
+            "max": 1344.2666666666664,
+            "range": null
+          },
+          "mainInputTokensDelta": {
+            "byRepetition": {
+              "r1": 40328
+            },
+            "observedRepetitions": 1,
+            "min": 40328,
+            "max": 40328,
+            "range": null
+          },
+          "mainOutputTokensDelta": {
+            "byRepetition": {
+              "r1": 700
+            },
+            "observedRepetitions": 1,
+            "min": 700,
+            "max": 700,
+            "range": null
+          },
+          "probeInputDelta": {
+            "byRepetition": {
+              "r1": 2739
+            },
+            "observedRepetitions": 1,
+            "min": 2739,
+            "max": 2739,
+            "range": null
+          },
+          "mainP50LatencyMsDelta": {
+            "byRepetition": {
+              "r1": -606
+            },
+            "observedRepetitions": 1,
+            "min": -606,
+            "max": -606,
+            "range": null
+          },
+          "mainP95LatencyMsDelta": {
+            "byRepetition": {
+              "r1": 169
+            },
+            "observedRepetitions": 1,
+            "min": 169,
+            "max": 169,
+            "range": null
+          }
+        }
+      },
+      {
+        "scenario": "forced-4",
+        "comparedWith": "A",
+        "arm": "C",
+        "collectionRevision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "toolCatalog": "isolated-local-memory-v4",
+        "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+        "scope": "formal",
+        "plannedRepetitions": ["r1"],
+        "validRepetitions": ["r1"],
+        "completePairs": 1,
+        "pairedConversations": 2,
+        "deltas": {
+          "semanticCorrectDelta": {
+            "byRepetition": {
+              "r1": 7
+            },
+            "observedRepetitions": 1,
+            "min": 7,
+            "max": 7,
+            "range": null
+          },
+          "strictCorrectDelta": {
+            "byRepetition": {
+              "r1": 7
+            },
+            "observedRepetitions": 1,
+            "min": 7,
+            "max": 7,
+            "range": null
+          },
+          "formatCorrectDelta": {
+            "byRepetition": {
+              "r1": 2
+            },
+            "observedRepetitions": 1,
+            "min": 2,
+            "max": 2,
+            "range": null
+          },
+          "tasksCompletedDelta": {
+            "byRepetition": {
+              "r1": 1
+            },
+            "observedRepetitions": 1,
+            "min": 1,
+            "max": 1,
+            "range": null
+          },
+          "meanInputDelta": {
+            "byRepetition": {
+              "r1": 23338.166666666664
+            },
+            "observedRepetitions": 1,
+            "min": 23338.166666666664,
+            "max": 23338.166666666664,
+            "range": null
+          },
+          "mainInputTokensDelta": {
+            "byRepetition": {
+              "r1": 700145
+            },
+            "observedRepetitions": 1,
+            "min": 700145,
+            "max": 700145,
+            "range": null
+          },
+          "mainOutputTokensDelta": {
+            "byRepetition": {
+              "r1": 7997
+            },
+            "observedRepetitions": 1,
+            "min": 7997,
+            "max": 7997,
+            "range": null
+          },
+          "probeInputDelta": {
+            "byRepetition": {
+              "r1": 143553
+            },
+            "observedRepetitions": 1,
+            "min": 143553,
+            "max": 143553,
+            "range": null
+          },
+          "mainP50LatencyMsDelta": {
+            "byRepetition": {
+              "r1": 6238
+            },
+            "observedRepetitions": 1,
+            "min": 6238,
+            "max": 6238,
+            "range": null
+          },
+          "mainP95LatencyMsDelta": {
+            "byRepetition": {
+              "r1": -22901
+            },
+            "observedRepetitions": 1,
+            "min": -22901,
+            "max": -22901,
+            "range": null
+          }
+        }
+      },
+      {
+        "scenario": "forced-4",
+        "comparedWith": "B",
+        "arm": "C",
+        "collectionRevision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "toolCatalog": "isolated-local-memory-v4",
+        "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+        "scope": "formal",
+        "plannedRepetitions": ["r1"],
+        "validRepetitions": ["r1"],
+        "completePairs": 1,
+        "pairedConversations": 2,
+        "deltas": {
+          "semanticCorrectDelta": {
+            "byRepetition": {
+              "r1": 9
+            },
+            "observedRepetitions": 1,
+            "min": 9,
+            "max": 9,
+            "range": null
+          },
+          "strictCorrectDelta": {
+            "byRepetition": {
+              "r1": 9
+            },
+            "observedRepetitions": 1,
+            "min": 9,
+            "max": 9,
+            "range": null
+          },
+          "formatCorrectDelta": {
+            "byRepetition": {
+              "r1": 3
+            },
+            "observedRepetitions": 1,
+            "min": 3,
+            "max": 3,
+            "range": null
+          },
+          "tasksCompletedDelta": {
+            "byRepetition": {
+              "r1": 0
+            },
+            "observedRepetitions": 1,
+            "min": 0,
+            "max": 0,
+            "range": null
+          },
+          "meanInputDelta": {
+            "byRepetition": {
+              "r1": 21993.9
+            },
+            "observedRepetitions": 1,
+            "min": 21993.9,
+            "max": 21993.9,
+            "range": null
+          },
+          "mainInputTokensDelta": {
+            "byRepetition": {
+              "r1": 659817
+            },
+            "observedRepetitions": 1,
+            "min": 659817,
+            "max": 659817,
+            "range": null
+          },
+          "mainOutputTokensDelta": {
+            "byRepetition": {
+              "r1": 7297
+            },
+            "observedRepetitions": 1,
+            "min": 7297,
+            "max": 7297,
+            "range": null
+          },
+          "probeInputDelta": {
+            "byRepetition": {
+              "r1": 140814
+            },
+            "observedRepetitions": 1,
+            "min": 140814,
+            "max": 140814,
+            "range": null
+          },
+          "mainP50LatencyMsDelta": {
+            "byRepetition": {
+              "r1": 6844
+            },
+            "observedRepetitions": 1,
+            "min": 6844,
+            "max": 6844,
+            "range": null
+          },
+          "mainP95LatencyMsDelta": {
+            "byRepetition": {
+              "r1": -23070
+            },
+            "observedRepetitions": 1,
+            "min": -23070,
+            "max": -23070,
+            "range": null
+          }
+        }
+      }
+    ],
+    "forReplayCandidate": [
+      {
+        "scenario": "forced-4",
+        "comparedWith": "A",
+        "arm": "B",
+        "collectionRevision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "toolCatalog": "isolated-local-memory-v4",
+        "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+        "scope": "formal",
+        "plannedRepetitions": ["r1"],
+        "validRepetitions": ["r1"],
+        "completePairs": 1,
+        "pairedConversations": 2,
+        "deltas": {
+          "semanticCorrectDelta": {
+            "byRepetition": {
+              "r1": -2
+            },
+            "observedRepetitions": 1,
+            "min": -2,
+            "max": -2,
+            "range": null
+          },
+          "strictCorrectDelta": {
+            "byRepetition": {
+              "r1": -2
+            },
+            "observedRepetitions": 1,
+            "min": -2,
+            "max": -2,
+            "range": null
+          },
+          "formatCorrectDelta": {
+            "byRepetition": {
+              "r1": -1
+            },
+            "observedRepetitions": 1,
+            "min": -1,
+            "max": -1,
+            "range": null
+          },
+          "tasksCompletedDelta": {
+            "byRepetition": {
+              "r1": 1
+            },
+            "observedRepetitions": 1,
+            "min": 1,
+            "max": 1,
+            "range": null
+          },
+          "meanInputDelta": {
+            "byRepetition": {
+              "r1": 1344.2666666666664
+            },
+            "observedRepetitions": 1,
+            "min": 1344.2666666666664,
+            "max": 1344.2666666666664,
+            "range": null
+          },
+          "mainInputTokensDelta": {
+            "byRepetition": {
+              "r1": 40328
+            },
+            "observedRepetitions": 1,
+            "min": 40328,
+            "max": 40328,
+            "range": null
+          },
+          "mainOutputTokensDelta": {
+            "byRepetition": {
+              "r1": 700
+            },
+            "observedRepetitions": 1,
+            "min": 700,
+            "max": 700,
+            "range": null
+          },
+          "probeInputDelta": {
+            "byRepetition": {
+              "r1": 2739
+            },
+            "observedRepetitions": 1,
+            "min": 2739,
+            "max": 2739,
+            "range": null
+          },
+          "mainP50LatencyMsDelta": {
+            "byRepetition": {
+              "r1": -606
+            },
+            "observedRepetitions": 1,
+            "min": -606,
+            "max": -606,
+            "range": null
+          },
+          "mainP95LatencyMsDelta": {
+            "byRepetition": {
+              "r1": 169
+            },
+            "observedRepetitions": 1,
+            "min": 169,
+            "max": 169,
+            "range": null
+          }
+        }
+      },
+      {
+        "scenario": "forced-4",
+        "comparedWith": "A",
+        "arm": "C",
+        "collectionRevision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "toolCatalog": "isolated-local-memory-v4",
+        "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+        "scope": "formal",
+        "plannedRepetitions": ["r1"],
+        "validRepetitions": ["r1"],
+        "completePairs": 1,
+        "pairedConversations": 2,
+        "deltas": {
+          "semanticCorrectDelta": {
+            "byRepetition": {
+              "r1": 7
+            },
+            "observedRepetitions": 1,
+            "min": 7,
+            "max": 7,
+            "range": null
+          },
+          "strictCorrectDelta": {
+            "byRepetition": {
+              "r1": 7
+            },
+            "observedRepetitions": 1,
+            "min": 7,
+            "max": 7,
+            "range": null
+          },
+          "formatCorrectDelta": {
+            "byRepetition": {
+              "r1": 2
+            },
+            "observedRepetitions": 1,
+            "min": 2,
+            "max": 2,
+            "range": null
+          },
+          "tasksCompletedDelta": {
+            "byRepetition": {
+              "r1": 1
+            },
+            "observedRepetitions": 1,
+            "min": 1,
+            "max": 1,
+            "range": null
+          },
+          "meanInputDelta": {
+            "byRepetition": {
+              "r1": 23338.166666666664
+            },
+            "observedRepetitions": 1,
+            "min": 23338.166666666664,
+            "max": 23338.166666666664,
+            "range": null
+          },
+          "mainInputTokensDelta": {
+            "byRepetition": {
+              "r1": 700145
+            },
+            "observedRepetitions": 1,
+            "min": 700145,
+            "max": 700145,
+            "range": null
+          },
+          "mainOutputTokensDelta": {
+            "byRepetition": {
+              "r1": 7997
+            },
+            "observedRepetitions": 1,
+            "min": 7997,
+            "max": 7997,
+            "range": null
+          },
+          "probeInputDelta": {
+            "byRepetition": {
+              "r1": 143553
+            },
+            "observedRepetitions": 1,
+            "min": 143553,
+            "max": 143553,
+            "range": null
+          },
+          "mainP50LatencyMsDelta": {
+            "byRepetition": {
+              "r1": 6238
+            },
+            "observedRepetitions": 1,
+            "min": 6238,
+            "max": 6238,
+            "range": null
+          },
+          "mainP95LatencyMsDelta": {
+            "byRepetition": {
+              "r1": -22901
+            },
+            "observedRepetitions": 1,
+            "min": -22901,
+            "max": -22901,
+            "range": null
+          }
+        }
+      },
+      {
+        "scenario": "forced-4",
+        "comparedWith": "B",
+        "arm": "C",
+        "collectionRevision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "toolCatalog": "isolated-local-memory-v4",
+        "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+        "scope": "formal",
+        "plannedRepetitions": ["r1"],
+        "validRepetitions": ["r1"],
+        "completePairs": 1,
+        "pairedConversations": 2,
+        "deltas": {
+          "semanticCorrectDelta": {
+            "byRepetition": {
+              "r1": 9
+            },
+            "observedRepetitions": 1,
+            "min": 9,
+            "max": 9,
+            "range": null
+          },
+          "strictCorrectDelta": {
+            "byRepetition": {
+              "r1": 9
+            },
+            "observedRepetitions": 1,
+            "min": 9,
+            "max": 9,
+            "range": null
+          },
+          "formatCorrectDelta": {
+            "byRepetition": {
+              "r1": 3
+            },
+            "observedRepetitions": 1,
+            "min": 3,
+            "max": 3,
+            "range": null
+          },
+          "tasksCompletedDelta": {
+            "byRepetition": {
+              "r1": 0
+            },
+            "observedRepetitions": 1,
+            "min": 0,
+            "max": 0,
+            "range": null
+          },
+          "meanInputDelta": {
+            "byRepetition": {
+              "r1": 21993.9
+            },
+            "observedRepetitions": 1,
+            "min": 21993.9,
+            "max": 21993.9,
+            "range": null
+          },
+          "mainInputTokensDelta": {
+            "byRepetition": {
+              "r1": 659817
+            },
+            "observedRepetitions": 1,
+            "min": 659817,
+            "max": 659817,
+            "range": null
+          },
+          "mainOutputTokensDelta": {
+            "byRepetition": {
+              "r1": 7297
+            },
+            "observedRepetitions": 1,
+            "min": 7297,
+            "max": 7297,
+            "range": null
+          },
+          "probeInputDelta": {
+            "byRepetition": {
+              "r1": 140814
+            },
+            "observedRepetitions": 1,
+            "min": 140814,
+            "max": 140814,
+            "range": null
+          },
+          "mainP50LatencyMsDelta": {
+            "byRepetition": {
+              "r1": 6844
+            },
+            "observedRepetitions": 1,
+            "min": 6844,
+            "max": 6844,
+            "range": null
+          },
+          "mainP95LatencyMsDelta": {
+            "byRepetition": {
+              "r1": -23070
+            },
+            "observedRepetitions": 1,
+            "min": -23070,
+            "max": -23070,
+            "range": null
+          }
+        }
+      }
+    ]
   }
 }

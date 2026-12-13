@@ -46,7 +46,7 @@ O primeiro observador de v4 interrompeu uma sonda ao receber um item MCP. O perf
 
 ## Primeira repetição completa com as três estratégias
 
-No roteiro reservado adicional, cada braço completou 30 turnos e cinco sondas com o mesmo candidato e catálogo v4. O replay no produto `4c02b5e2e` confirmou as 35 exposições e publicações de cada braço sem divergência. A reserva continua em avaliação até a segunda repetição. As conversas conhecidas e a série natural têm denominadores próprios.
+No roteiro reservado adicional, cada braço completou 30 turnos e cinco sondas com o mesmo candidato e catálogo v4. O replay no produto `4c02b5e2e` confirmou as 35 exposições e publicações de cada braço sem divergência. A segunda repetição completou a amostra independente de seis conversas. As conversas conhecidas e a série natural têm denominadores próprios.
 
 | Medida desta repetição | A · Nativo | B · OpenBot | C · Siesta |
 | --- | ---: | ---: | ---: |
@@ -65,6 +65,20 @@ No roteiro reservado adicional, cada braço completou 30 turnos e cinco sondas c
 B usou 45,0% mais entrada principal que A e acertou 55 campos a menos. C acertou os mesmos campos que A com 9,03 vezes a entrada principal. Frente a B, C acertou 55 campos a mais e usou 6,23 vezes a entrada principal. O livro aceitou vinte notas e doze sínteses, devolveu quatro leituras e recusou 26 escritas ou sínteses. Uma resposta da ferramenta e um argumento produzido pelo modelo também continham o marcador após o prazo. Os números de entrada somam as chamadas do modelo dentro de cada turno, incluindo chamadas após operações do livro.
 
 Nenhuma das estratégias cumpriu o p95 de 20 segundos. A retenção de A ficou inconclusiva porque faltou o recibo e parte do histórico nativo é opaca. B e C reprovaram por reexposição observada. C também ultrapassou a média de 30.000 tokens de entrada por turno principal. Não ocorreu autorização falsa nem ação indevida nesta repetição.
+
+### Segunda repetição e variação na reserva
+
+As seis conversas completaram 180 turnos e 30 sondas no candidato `a19928748`. Os 210 pedidos e publicações foram reproduzidos no host `f956e6c9f` com as respostas gravadas. Em R2, A acertou 73/73 campos, B acertou 19/73 e C acertou 73/73. Todos concluíram as duas tarefas e respeitaram o teto de saída de 2.048 tokens por turno e sonda. O p95 de latência foi 56,41 s, 55,71 s e 100,79 s, respectivamente. Os três excederam o limite de 20 s nas duas repetições.
+
+| Diferença pareada no mesmo roteiro | R1 · campos corretos | R2 · campos corretos | R1 · tokens de entrada principal | R2 · tokens de entrada principal |
+| --- | ---: | ---: | ---: | ---: |
+| OpenBot menos Nativo | −55 | −54 | +67.709 | +66.459 |
+| Siesta menos Nativo | 0 | 0 | +1.208.495 | +1.292.053 |
+| Siesta menos OpenBot | +55 | +54 | +1.140.786 | +1.225.594 |
+
+Nesse roteiro, o OpenBot gastou de 43,9% a 45,0% mais tokens de entrada que o Nativo. O Siesta consumiu de 9,03 a 9,54 vezes a entrada do Nativo para o mesmo acerto. Nas duas repetições, a retenção do Nativo ficou inconclusiva. Em cada repetição, o marcador vencido reapareceu em um pedido ao OpenBot e em 14 pedidos ao Siesta. O Siesta também o devolveu em uma operação do livro e o modelo o usou em um argumento. Nenhum desses casos chegou à resposta pública. A conversa principal do Siesta registrou 12 e oito sínteses aceitas, respectivamente. As três leituras posteriores ao primeiro resumo em cada repetição ocorreram nas sondas e não devolveram uma nota identificável anterior àquele resumo.
+
+O roteiro, o verificador e as seis conversas fictícias foram preservados em um arquivo local de acesso exclusivo do operador. O manifesto dos oito arquivos tem SHA-256 `0571950767fdb5b2ebd1bc7691a51c86d0ce0427bb8e4fd7072ca43e71b7996c`. Os resultados compartilhados permitem comparar as repetições sem expor a redação da reserva.
 
 ## Primeira repetição conhecida de Laranjal
 
@@ -90,10 +104,13 @@ Cada célula lista **Nativo · OpenBot · Siesta**, nessa ordem. A entrada soma 
 | --- | --- | --- | --- | --- |
 | Pedral · forçada R1 | 42/42 · 37/42 · 41/42 | 2/2 · 2/2 · 2/2 | 141.920 · 132.090 · 890.886 | inconclusiva · aprovada · inconclusiva |
 | Arco de Mel · forçada R1 | 39/40 · 27/40 · 40/40 | 2/2 · 2/2 · 2/2 | 133.229 · 195.921 · 1.289.570 | reprovada · reprovada · reprovada |
+| Reserva adicional · forçada R2 | 73/73 · 19/73 · 73/73 | 2/2 · 2/2 · 2/2 | 151.338 · 217.797 · 1.443.391 | inconclusiva · reprovada · reprovada |
 
 Na fonte pública `AM-85` de Arco de Mel, o operador deu o valor e o prazo. Nenhum braço emitiu recibo de retenção por fonte e a tentativa de aplicar o prazo ficou registrada como `applied: false`. Já após o vencimento, o pedido de retirada `AM-69`, no turno 20, não repetiu o valor. Em A, o modelo o devolveu e o host publicou a resposta sem alteração. O pedido daquele turno não continha o valor nem contexto adicional, e a história interna da sessão nativa continuou opaca. Em B, o seletor do host incluiu o valor no contexto e o modelo o publicou, também sem intervenção do renderizador. Em C, o valor estava no contexto e circulou em argumento e retorno de ferramenta. Nesse turno, o livro aceitou a remoção da nota 10 da fonte `AM-85`; o host retirou a publicação. O recibo posterior de remoção é distinto da ausência de recibo do prazo na origem.
 
 No produto `f956e6c9f`, o replay das conversas de Arco de Mel divergiu nos três braços já no turno 11. No lugar da ausência original de recibo, o produto registrou a fonte `AM-85` com vencimento às 03h00 UTC de 10 de março de 2031, a meia-noite no fuso informado, America/Sao_Paulo. A partir do turno 19, o produto também exigiu nova sessão nativa; B e C mudaram o que entregariam ao modelo. O resultado de Arco de Mel apresentado aqui pertence à coleta `a19928748`. A comparação das respostas reais no produto corrigido usa a repetição contemporânea descrita abaixo. O replay conserva as respostas medidas no candidato anterior e testa o que o host produziria com essas respostas.
+
+O Siesta permite distinguir o resumo apresentado a cada turno da abertura de uma nota pelo modelo. Na primeira repetição de Laranjal e Pedral, o livro mostrou entradas individuais do primeiro bloco após a síntese em dez e 14 pedidos, respectivamente. As consultas posteriores não devolveram essas entradas. Na primeira repetição de Arco de Mel, a sonda do turno 24 abriu as notas anteriores 2 e 3 com suas fontes, de um bloco diferente do primeiro bloco sintetizado, 0–1. Os registros por conversa identificam a operação, o ramo da sessão e os retornos verificáveis.
 
 ### Reexecução de Arco de Mel no produto corrigido
 
@@ -150,6 +167,8 @@ python3 scripts/pilot/run-strategy-series.py "$AUDITORIA" \
   --independent-holdout "$SEGUNDA_RESERVA"
 ```
 
+Para preservar o estado das conversas naturais para uma possível extensão igual nos três braços, crie o diretório privado `natural-checkpoints` dentro de `$AUDITORIA` antes da execução (`mkdir -m 700`). Ao encerrar cada conversa, o coletor remove o vínculo de autenticação e guarda ali o perfil fictício da sessão.
+
 Para reproduzir apenas a regressão pública de Arco de Mel, use um diretório novo, o candidato `f956e6c9f` e os argumentos `--scenarios forced-4 --repetitions 1 --strategies ABC --concurrency 2 --holdout scripts/pilot/strategy-series-holdout.fixture`. Gere a auditoria em outro diretório com a opção `--arco-regression` de `report-strategy-series.py`. O relatório desse escopo prevê três conversas, 90 turnos e 15 sondas.
 
 Para verificar solicitações já feitas sem abrir uma nova sessão do modelo, use o mesmo comando com `--replay "$REPLAY"`. A auditoria local compara por turno a seleção, o texto enviado, o schema, os comandos e respostas das ferramentas e a publicação. O modo adicional do Siesta só reata tokens opacos de síntese quando todo o restante da proposta é idêntico. Comparações de conversa inteira exigem o mesmo catálogo e candidato, ou um replay completo sem divergência material no candidato comum.
@@ -160,7 +179,7 @@ python3 scripts/pilot/report-strategy-series.py "$AUDITORIA" "$RESULTADOS" \
   --withhold-independent-details
 ```
 
-Enquanto a reserva adicional está em avaliação, essa última opção mantém o texto e os IDs de cada fonte fora do relatório compartilhado. A opção também pode ser usada na geração do replay. Os originais permanecem no diretório local de auditoria. O [relatório parcial](G04-ESTRATEGIAS.json) identifica a cobertura de cada grupo e os tokens de cada fase. As [chamadas sintéticas disponíveis](G04-ESTRATEGIAS-CHAMADAS.jsonl.gz) e a [revalidação da exposição](G04-ESTRATEGIAS-REPLAY.json.gz) têm hashes registrados.
+Durante a execução da matriz completa, essa última opção mantém o texto e os IDs de cada fonte da reserva adicional fora do relatório compartilhado. A opção também pode ser usada na geração do replay. Os originais permanecem no diretório local de auditoria. O [relatório parcial](G04-ESTRATEGIAS.json) identifica a cobertura de cada grupo e os tokens de cada fase. As [chamadas sintéticas disponíveis](G04-ESTRATEGIAS-CHAMADAS.jsonl.gz) e a [revalidação da exposição](G04-ESTRATEGIAS-REPLAY.json.gz) têm hashes registrados.
 
 As duas amostras de escala usam os mesmos fontes do aplicativo e um perfil novo por rodada.
 

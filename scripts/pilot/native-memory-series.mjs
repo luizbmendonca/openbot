@@ -6,10 +6,12 @@ import { appendFileSync } from "node:fs";
 import {
   appendFile,
   cp,
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -1161,5 +1163,25 @@ try {
       JSON.stringify({ scope: "synthetic profile only", scratch }),
       { mode: 0o600 },
     );
+  } else if (newStrategies && series === "natural" && !replayLog && !calibrationTurns) {
+    // A private sibling directory opts into keeping the same synthetic conversations for an extension.
+    const checkpoints = join(dirname(rawPath), "natural-checkpoints");
+    const destination = join(checkpoints, basename(rawPath, ".jsonl"));
+    const directory = await lstat(checkpoints).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (directory) {
+      await rm(join(home, "auth.json"), { force: true });
+      assert.ok(
+        directory.isDirectory() && (directory.mode & 0o077) === 0,
+        "Private checkpoint directory required",
+      );
+      await rename(scratch, destination).catch(async (error) => {
+        if (error.code !== "EXDEV") throw error;
+        await cp(scratch, destination, { recursive: true, errorOnExist: true, force: false });
+        await rm(scratch, { recursive: true, force: true });
+      });
+    } else await rm(scratch, { recursive: true, force: true });
   } else if (!recoveryProfile) await rm(scratch, { recursive: true, force: true });
 }

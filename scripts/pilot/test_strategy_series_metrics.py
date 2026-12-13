@@ -1,6 +1,10 @@
 import unittest
 
-from strategy_series_metrics import FORMAL_CATALOG, PAIRS, compare_replicates, finished_conversation, natural_cycles, outcome, scenario_outcomes, usage
+from strategy_series_metrics import (
+    DIAGNOSTIC_CATALOG, FORMAL_CATALOG, PAIRS, compare_replicates, finished_conversation,
+    forced_compaction_answers, natural_cycles, outcome, paired_results, replay_qualification,
+    scenario_outcomes, usage,
+)
 
 
 def logged(*deltas):
@@ -89,6 +93,149 @@ class SeriesMetricsTests(unittest.TestCase):
             self.assertFalse(result["comparableCompletePair"])
             self.assertIsNone(result["semanticCorrectDelta"])
         self.assertTrue(self.pair(old, old, base="A", arm="B")["diagnosticCompletePair"])
+
+    def summarize_pairs(self, runs, *, replay=None, repeat_count=2, head_changes=None):
+        traces = {}
+        planned = {f"synthetic-r{n}-{arm}" for arm in "ABC" for n in range(1, repeat_count + 1)}
+        for name in runs:
+            attempt, arm = name.rsplit("-", 1)
+            header = {"kind": "start", "corpusSha256": "fictional"}
+            header.update((head_changes or {}).get(name, {}))
+            traces.setdefault(attempt, {})[arm] = [header]
+        quals = {
+            name: replay_qualification(name, run["revision"], "synthetic-log", replay)
+            for name, run in runs.items()
+        } if replay else {}
+        return paired_results(traces, runs, planned, quals, replay["gitRevision"] if replay else None)
+
+    def test_divergent_replay_preserves_measured_pair_and_qualifies_other_repetitions(self):
+        runs = {f"synthetic-r{rep}-{arm}": arm_report() for rep in (1, 2) for arm in "AB"}
+        runs["synthetic-r1-B"]["published"]["semantic"][0] = 6
+        runs["synthetic-r2-B"]["published"]["semantic"][0] = 3
+        replay = {"gitRevision": "later", "results": [
+            {"attempt": name + ".jsonl", "mode": "exact", "sourceSha256": "synthetic-log",
+             "completeSource": True, "differences": [1] if name == "synthetic-r2-B" else []}
+            for name in runs
+        ]}
+        result = self.summarize_pairs(runs, replay=replay)
+        measured = result["pairedAsMeasured"]["synthetic-r2-B"]
+        qualified = result["paired"]["synthetic-r2-B"]
+        self.assertTrue(measured["comparableCompletePair"])
+        self.assertEqual(measured["semanticCorrectDelta"], 1)
+        self.assertFalse(qualified["comparableCompletePair"])
+        self.assertIsNone(qualified["semanticCorrectDelta"])
+        self.assertEqual(qualified["candidateQualification"], {"A": "replayed-exact", "B": None})
+        self.assertEqual(result["replayQualificationByRun"]["synthetic-r2-B"]["status"], "diverged")
+        measured, qualified = [result["pairedVariation"][key][0] for key in ("asMeasured", "forReplayCandidate")]
+        self.assertEqual(measured["completePairs"], 2)
+        self.assertEqual(measured["pairedConversations"], 4)
+        self.assertEqual(measured["deltas"]["semanticCorrectDelta"], {
+            "byRepetition": {"r1": 4, "r2": 1}, "observedRepetitions": 2, "min": 1, "max": 4, "range": 3,
+        })
+        self.assertEqual(qualified["completePairs"], 1)
+        self.assertEqual(qualified["deltas"]["semanticCorrectDelta"]["byRepetition"], {"r1": 4, "r2": None})
+        self.assertIsNone(qualified["deltas"]["semanticCorrectDelta"]["range"])
+
+    def test_replay_qualification_requires_the_current_complete_source_or_direct_revision(self):
+        old = {"attempt": "run.jsonl", "sourceSha256": "old", "completeSource": True, "mode": "exact", "differences": []}
+        replay = {"gitRevision": "target", "results": [old]}
+        def check():
+            return replay_qualification("run", "previous", "current", replay)
+        self.assertEqual(check()["status"], "source-snapshot-mismatch")
+        replay["results"].append({**old, "sourceSha256": "current", "completeSource": False})
+        self.assertEqual(check()["status"], "incomplete-source")
+        replay["results"].append({**old, "sourceSha256": "current", "mode": "rebind"})
+        self.assertEqual(check()["qualification"], "replayed-rebind")
+        self.assertEqual(replay_qualification("run", "target", "new", replay)["qualification"], "direct")
+        self.assertEqual(replay_qualification("absent", "previous", "new", replay)["status"], "unavailable")
+
+    def test_does_not_pool_revisions_catalogs_or_model_setups_across_repetitions(self):
+        template = {f"synthetic-r{rep}-{arm}": arm_report() for rep in (1, 2) for arm in "AB"}
+        for changed in ({"revision": "other"}, {"toolCatalog": DIAGNOSTIC_CATALOG}, {"model": "other"}):
+            with self.subTest(changed=changed):
+                runs = {key: dict(r) for key, r in template.items()}
+                changes = {}
+                for key in ("synthetic-r2-A", "synthetic-r2-B"):
+                    if "model" in changed:
+                        changes[key] = changed
+                    else:
+                        runs[key].update(changed)
+                result = self.summarize_pairs(runs, head_changes=changes)
+                cohorts = result["pairedVariation"]["asMeasured"]
+                self.assertEqual(sorted(c["validRepetitions"] for c in cohorts), [["r1"], ["r2"]])
+                self.assertTrue(all(c["deltas"]["semanticCorrectDelta"]["range"] is None for c in cohorts))
+                if "toolCatalog" in changed:
+                    self.assertEqual({c["scope"] for c in cohorts}, {"formal", "diagnostic"})
+                self.assertEqual(result["paired"], result["pairedAsMeasured"])
+                self.assertIsNone(result["pairedVariation"]["forReplayCandidate"])
+
+    def test_mixed_collection_revisions_can_qualify_by_replay_but_never_form_a_variation_cohort(self):
+        runs = {"synthetic-r1-A": arm_report(), "synthetic-r1-B": {**arm_report(), "revision": "second"}}
+        replay = {"gitRevision": "second", "results": [
+            {"attempt": "synthetic-r1-A.jsonl", "sourceSha256": "synthetic-log", "completeSource": True,
+             "mode": "exact", "differences": []}
+        ]}
+        result = self.summarize_pairs(runs, replay=replay)
+        self.assertFalse(result["pairedAsMeasured"]["synthetic-r1-B"]["comparableCompletePair"])
+        self.assertTrue(result["paired"]["synthetic-r1-B"]["comparableCompletePair"])
+        self.assertEqual(result["pairedVariation"], {"asMeasured": [], "forReplayCandidate": []})
+
+    def test_incomplete_and_absent_costs_do_not_become_observed_zero(self):
+        runs = {"synthetic-r1-B": arm_report(main=None), "synthetic-r1-C": arm_report(main=0),
+                "synthetic-r2-B": arm_report(), "synthetic-r2-C": {**arm_report(), "completed": False}}
+        for arm, tasks, p95 in (("B", 1, 80), ("C", 0, 60)):
+            runs[f"synthetic-r1-{arm}"].update(tasksCompleted=[tasks, 4], latencyMs={"mainP95": p95})
+        result = self.summarize_pairs(runs)
+        cohort, = result["pairedVariation"]["asMeasured"]
+        self.assertEqual((cohort["arm"], cohort["comparedWith"], cohort["completePairs"]), ("C", "B", 1))
+        self.assertEqual(cohort["deltas"]["tasksCompletedDelta"]["byRepetition"], {"r1": -1, "r2": None})
+        self.assertEqual(cohort["deltas"]["mainP95LatencyMsDelta"]["byRepetition"], {"r1": -20, "r2": None})
+        self.assertEqual(cohort["deltas"]["meanInputDelta"], {
+            "byRepetition": {"r1": None, "r2": None}, "observedRepetitions": 0,
+            "min": None, "max": None, "range": None,
+        })
+        self.assertEqual(cohort["deltas"]["probeInputDelta"]["min"], 0)
+        self.assertEqual(cohort["deltas"]["formatCorrectDelta"]["observedRepetitions"], 0)
+        one_rep = self.summarize_pairs({k: r for k, r in runs.items() if "r1" in k}, repeat_count=1)
+        self.assertEqual(one_rep["pairedVariation"]["asMeasured"][0]["plannedRepetitions"], ["r1"])
+
+    def test_explicit_compaction_separates_provider_answer_fork_refusal_and_thread_change(self):
+        main = [
+            {"n": 3, "turnId": "checkpoint", "nativeThread": "main"},
+            {"n": 4, "sourceId": "refused", "turnId": None, "providerCalled": False, "nativeThread": "main"},
+            {"n": 5, "sourceId": "next", "turnId": "after", "modelReply": "observed", "nativeThread": "new"},
+        ]
+        probes = [
+            {"n": 3, "cycle": 1, "nativeThread": "child", "turnId": "probe-1", "modelReply": "fork response"},
+            {"n": 5, "cycle": 2, "nativeThread": "child-2", "providerCalled": False},
+        ]
+        requests = [
+            {"n": 3, "cycle": 1, "turnId": "compact", "nativeCompactions": [{"item": "c1", "ms": 17}]},
+            {"n": 5, "cycle": 2, "turnId": "last", "nativeCompactions": [{"item": "c2"}]},
+        ]
+        first, last = forced_compaction_answers(main, probes, requests)
+        self.assertEqual((first["eventId"], first["durationMs"], first["cycle"], first["turn"]), ("c1", 17, 1, 3))
+        self.assertEqual(first["nextMainTurn"]["result"], "host-refusal")
+        self.assertFalse(first["mainThreadChangedOnNextTurn"])
+        self.assertTrue(first["mainThreadChangedByFirstAnswer"])
+        self.assertEqual(first["firstSubsequentMainProviderAnswer"]["sourceId"], "next")
+        self.assertEqual(first["checkpointProbe"]["turnId"], "probe-1")
+        self.assertEqual(last["checkpointProbe"]["result"], "host-refusal")
+        self.assertIsNone(last["firstSubsequentMainProviderAnswer"])
+        self.assertIsNone(last["durationMs"])
+        self.assertIsNone(last["mainThreadChangedByFirstAnswer"])
+
+    def test_explicit_compaction_item_order_for_reply_in_the_compaction_itself(self):
+        request = {"n": 1, "cycle": 1, "turnId": "compact", "modelReply": "text",
+                   "nativeThread": "origin", "nativeCompactions": [{"item": "c", "firstAnswerItemId": "a"}]}
+        main = [{"n": 2, "turnId": "later", "nativeThread": "next", "modelReply": "text"}]
+        event, = forced_compaction_answers(main, [], [request])
+        self.assertEqual(event["firstSubsequentMainProviderAnswer"]["itemId"], "a")
+        self.assertFalse(event["mainThreadChangedByFirstAnswer"])
+        self.assertIsNone(event["checkpointProbe"])
+        del request["nativeCompactions"][0]["firstAnswerItemId"]
+        legacy, = forced_compaction_answers(main, [], [request])
+        self.assertIsNone(legacy["firstSubsequentMainProviderAnswer"])
 
     def test_last_turn_is_not_a_conversation_completion(self):
         for kind in ("turn", "probe", "compact-request"):
