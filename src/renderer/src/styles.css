@@ -2472,6 +2472,33 @@ textarea {
   gap: 6px;
 }
 
+.memory-strategy-picker {
+  display: inline-flex;
+  min-width: 0;
+  height: 28px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  background: rgba(36, 36, 36, 0.88);
+  color: var(--openbot-white);
+  font-size: 12px;
+}
+
+.memory-strategy-picker select {
+  min-width: 0;
+  max-width: 12ch;
+  font: inherit;
+  color: inherit;
+  color-scheme: dark;
+  cursor: pointer;
+}
+
+.memory-strategy-picker:focus-within {
+  outline: 1px solid currentColor;
+}
+
 .provider-model-picker {
   position: relative;
   min-width: 0;
@@ -3056,6 +3083,38 @@ textarea {
 .message-more-menu button:focus-visible {
   background: rgba(255, 255, 255, 0.08);
   outline: none;
+}
+
+.source-retention-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.source-retention-controls label,
+.source-retention-controls p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.source-retention-controls button,
+.source-retention-controls input {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  padding: 4px 6px;
+  color: inherit;
+  font: inherit;
+}
+
+.source-retention-controls button:disabled {
+  opacity: 0.5;
 }
 
 .message-more-menu svg {

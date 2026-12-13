@@ -247,6 +247,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (action === "backup" && args.length === 3) {
     console.log(await backupLegacyProfile(args[0], args[1], args[2]));
   } else if ((action === "restore" || action === "migrate") && args.length === 2) {
+    console.error(
+      "This legacy snapshot ends at backup time. Later corrections, deletions, revocations and receipts are outside the copy. Reconcile them before opening the restored profile or resuming linked provider sessions.",
+    );
     await installProfile(args[0], args[1], action);
     console.log(resolve(args[1]));
   } else

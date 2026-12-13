@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ChatProvider, chatModelId, DEFAULT_ENDPOINTS } from "../shared/providers";
 import { ChatAgentClient } from "./chat-agent-client";
 import { type AppServerNotification, getRecord, getString } from "./protocol";
-import { probeProvider, runIsolatedChat, runProviderChat } from "./provider-chat";
+import { localModelWindow, probeProvider, runIsolatedChat, runProviderChat } from "./provider-chat";
 import { ProviderFiles } from "./provider-files";
 import { ProviderSettingsStore, validateConnection } from "./provider-settings";
 
@@ -50,6 +50,187 @@ afterEach(() => {
 });
 
 describe("operator model transports", () => {
+  it("retains permitted final text on strategy switch and interrupts withdrawn evidence or a new tool", async () => {
+    for (const kind of ["text", "withdrawn", "tool"]) {
+      let active = true;
+      const memory = {
+        description: "fixture",
+        schema: {},
+        current: () => active,
+        outputCurrent: () => kind !== "withdrawn",
+        operate: vi.fn(),
+      };
+      const fetch = vi.fn(async () => {
+        active = false;
+        return kind === "tool" ? requestedFile() : completion("A resposta do turno original.");
+      });
+      vi.stubGlobal("fetch", fetch);
+      const reply = runProviderChat(
+        config("ollama"),
+        "Traduza a frase.",
+        new AbortController().signal,
+        1024,
+        undefined,
+        undefined,
+        undefined,
+        memory,
+      );
+      if (kind === "text") expect((await reply).text).toBe("A resposta do turno original.");
+      else
+        await expect(reply).rejects.toThrow(
+          kind === "tool" ? "before the requested tool" : "withdrawn",
+        );
+      expect(memory.operate).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("stops a native file continuation if its original source expired during the first request", async () => {
+    let permitted = true;
+    const transport = vi.fn(async () => {
+      permitted = false;
+      return requestedFile();
+    });
+    const file = { available: () => true, read: vi.fn() };
+    vi.stubGlobal("fetch", transport);
+    await expect(
+      runProviderChat(
+        config("ollama"),
+        "Inspect the permitted source.",
+        new AbortController().signal,
+        1024,
+        file,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        () => permitted,
+      ),
+    ).rejects.toThrow(/withdrawn/);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(file.read).not.toHaveBeenCalled();
+  });
+
+  it("revalidates a previously disclosed file before a memory tool continuation", async () => {
+    let shared = true;
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(requestedFile())
+      .mockResolvedValueOnce(
+        Response.json({
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: "memory",
+                    function: {
+                      name: "memory_operate",
+                      arguments: JSON.stringify({ command: "recall", args: { query: "arquivo" } }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    const file = {
+      available: () => shared,
+      current: () => shared,
+      read: async () => "FILE-MARKER-66",
+    };
+    const memory = {
+      description: "active book",
+      schema: { type: "object" },
+      current: () => true,
+      operate: async () => {
+        shared = false;
+        return "Arquivo fora de escopo.";
+      },
+    };
+    await expect(
+      runProviderChat(
+        config("ollama"),
+        "Consultar",
+        new AbortController().signal,
+        64,
+        file,
+        undefined,
+        undefined,
+        memory,
+      ),
+    ).rejects.toThrow("revoked");
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][1].body).toContain("FILE-MARKER-66");
+  });
+
+  it.each(["ollama", "lmstudio"] as const)(
+    "executes only the active memory tool and counts both calls on %s",
+    async (provider) => {
+      const requested = () =>
+        Response.json({
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: "m-1",
+                    type: "function",
+                    function: {
+                      name: "memory_operate",
+                      arguments: JSON.stringify({ command: "recall", args: { query: "decisão" } }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 7, completion_tokens: 3 },
+        });
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(requested())
+        .mockResolvedValueOnce(completion("Recebido."));
+      vi.stubGlobal("fetch", fetch);
+      let allowed = true;
+      const memory = {
+        description: "Active book",
+        schema: { type: "object" },
+        current: () => allowed,
+        operate: vi.fn(async () => "[#source-30] Piqui"),
+      };
+      const ask = () =>
+        runProviderChat(
+          config(provider),
+          "Consultar",
+          new AbortController().signal,
+          64,
+          undefined,
+          undefined,
+          undefined,
+          memory,
+        );
+      expect(await ask()).toEqual({ text: "Recebido.", inputTokens: 10, outputTokens: 5 });
+      expect(memory.operate.mock.calls).toHaveLength(1);
+      expect(JSON.parse(fetch.mock.calls[1][1].body).messages.at(-1)).toMatchObject({
+        role: "tool",
+        content: "[#source-30] Piqui",
+        tool_call_id: "m-1",
+      });
+      fetch.mockClear().mockResolvedValueOnce(requested());
+      memory.operate.mockImplementationOnce(async () => {
+        allowed = false;
+        return "dado revogado";
+      });
+      await expect(ask()).rejects.toThrow("changed");
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each(["ollama", "lmstudio"] as const)(
     "P02 %s distinguishes stopped server and missing model; plain text works without tools",
     async (provider) => {
@@ -66,6 +247,7 @@ describe("operator model transports", () => {
               : { models: [{ key: "demo", capabilities: { trained_for_tool_use: false } }] },
           ),
         )
+        .mockResolvedValueOnce(Response.json({ models: [] }))
         .mockResolvedValueOnce(completion("IPÊ-27"));
       vi.stubGlobal("fetch", fetch);
       await expect(probeProvider(c)).rejects.toThrow("server unavailable");
@@ -96,7 +278,9 @@ describe("operator model transports", () => {
   });
   it("keeps verified Ollama purchase records available when the output budget expires", async () => {
     const fetch = vi.fn();
-    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("fetch", (url: string, opts: RequestInit) =>
+      url.endsWith("/api/ps") ? Promise.resolve(Response.json({ models: [] })) : fetch(url, opts),
+    );
     const c = config("ollama");
     const report = { name: "purchase_report", schema: { type: "object" } };
     const signal = new AbortController().signal;
@@ -128,6 +312,84 @@ describe("operator model transports", () => {
     await expect(runIsolatedChat(c, "Converse", signal, 1024)).rejects.toThrow("no text");
     expect(JSON.parse(fetch.mock.calls.at(-1)?.[1].body)).not.toHaveProperty("reasoning_effort");
   });
+  it("bounds local requests by the loaded model and keeps configured estimates for older servers", async () => {
+    const signal = new AbortController().signal;
+    const ollama = { ...config("ollama"), model: "demo", contextWindow: 8192 };
+    const studio = { ...config("lmstudio"), model: "studio-one", contextWindow: 8192 };
+    const send = vi.fn(async () => completion("ok"));
+    let limit = 4096,
+      hasMetadata = true;
+    vi.stubGlobal("fetch", (url: string) => {
+      if (url.endsWith("/api/ps"))
+        return hasMetadata
+          ? Promise.resolve(
+              Response.json({
+                models: [
+                  { name: "other", context_length: 64000 },
+                  { model: "demo:latest", context_length: limit },
+                ],
+              }),
+            )
+          : Promise.resolve(new Response(null, { status: 404 }));
+      if (url.endsWith("/api/v1/models"))
+        return Promise.resolve(
+          Response.json({
+            models: [
+              {
+                key: "demo",
+                max_context_length: 65536,
+                loaded_instances: [
+                  { id: "other", config: { context_length: 1024 } },
+                  { id: "studio-one", config: { context_length: 2048 } },
+                ],
+              },
+            ],
+          }),
+        );
+      return send();
+    });
+    expect(await localModelWindow(studio, signal)).toEqual({ source: "loaded", tokens: 2048 });
+    expect(await localModelWindow({ ...studio, model: "demo" }, signal)).toEqual({
+      source: "loaded",
+      tokens: 1024,
+    });
+    expect(await localModelWindow(ollama, signal)).toEqual({ source: "loaded", tokens: 4096 });
+    expect(await localModelWindow({ ...ollama, contextWindow: 1024 }, signal)).toEqual({
+      source: "loaded",
+      tokens: 1024,
+    });
+    await expect(runIsolatedChat(ollama, "x".repeat(6000), signal, 100)).rejects.toThrow("4096");
+    expect(send).not.toHaveBeenCalled();
+    limit = 8192;
+    await expect(runIsolatedChat(ollama, "x".repeat(6000), signal, 100)).resolves.toMatchObject({
+      text: "ok",
+    });
+    hasMetadata = false;
+    expect(await localModelWindow(ollama, signal)).toEqual({ source: "configured", tokens: 8192 });
+    await expect(runIsolatedChat(ollama, "x".repeat(6000), signal, 100)).resolves.toMatchObject({
+      text: "ok",
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+  it("rechecks a loaded model after a tool runs, before disclosing the next prompt", async () => {
+    const c = { ...config("ollama"), contextWindow: 8192 },
+      signal = new AbortController().signal;
+    const send = vi.fn(async () => requestedFile());
+    vi.stubGlobal("fetch", (url: string) =>
+      url.endsWith("/api/ps")
+        ? Promise.resolve(Response.json({ models: [{ name: "demo", context_length: 1500 }] }))
+        : send(),
+    );
+    const file = { available: () => true, read: async () => "a".repeat(2400) };
+    await expect(
+      runProviderChat(c, "Use a seleção.", signal, 128, file, undefined, undefined, undefined, {
+        tokens: 4096,
+        source: "loaded",
+      }),
+    ).rejects.toThrow("1500");
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("P01 budgets the serialized first call and rechecks the complete tool continuation", async () => {
     const send = vi.fn().mockImplementation(async () => completion("ok"));
     vi.stubGlobal("fetch", send);

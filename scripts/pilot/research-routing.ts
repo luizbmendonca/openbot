@@ -35,6 +35,7 @@ if (!address || typeof address === "string") throw Error("Missing local listener
 const urls = pages.map((_, i) => `http://127.0.0.1:${address.port}/${i}`);
 await store.initialize();
 const chief = await store.createBot();
+store.taskMemory.setStrategy(chief.id, "openbot", null);
 await store.taskMemory.capture(
   chief.id,
   {
@@ -202,6 +203,7 @@ async function run() {
       await sample("retomada do auxiliar temporário", { ...temporary, retryOf: first.id });
   }
   const specialist = await store.createBot();
+  store.taskMemory.setStrategy(specialist.id, "openbot", null);
   await store.updateBot({
     botId: specialist.id,
     name: "Especialista em fornecedores",

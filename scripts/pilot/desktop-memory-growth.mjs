@@ -5,10 +5,11 @@ import { createHash } from "node:crypto";
 import { cp, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { basename, join, relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { build } from "esbuild";
+import { rssTree } from "./desktop-rss.mjs";
 
 const exec = promisify(execFile);
 const script = fileURLToPath(import.meta.url);
@@ -35,6 +36,8 @@ async function renderer(id, count, question, response) {
       ),
     "conversation row",
   );
+  // Profiles may have been seeded by a build without an explicit strategy setting.
+  if (api.setMemoryStrategy) await api.setMemoryStrategy(id, "openbot");
   const sidebar = Date.now();
   row.click();
   const snapshot = await api.readConversation(id);
@@ -87,29 +90,6 @@ async function electronMain() {
   await import(pathToFileURL(main).href);
 }
 
-async function rssTree(root) {
-  const { stdout } = await exec("ps", ["-axo", "pid=,ppid=,rss=,comm="], {
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  const rows = stdout.split("\n").flatMap((line) => {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/.exec(line);
-    return m
-      ? [{ pid: Number(m[1]), parent: Number(m[2]), kib: Number(m[3]), command: basename(m[4]) }]
-      : [];
-  });
-  const tree = [],
-    ids = new Set([root]);
-  for (let i = ids.size; ; i = ids.size) {
-    for (const r of rows) if (ids.has(r.parent)) ids.add(r.pid);
-    if (i === ids.size) break;
-  }
-  for (const r of rows) if (ids.has(r.pid)) tree.push(r);
-  return {
-    time: Date.now(),
-    kib: tree.reduce((v, r) => v + r.kib, 0),
-    processes: tree.map((r) => ({ nome: r.command, rssKiB: r.kib })),
-  };
-}
 async function launch(binary, main, dir, count, outputPath) {
   const start = Date.now();
   const child = spawn(binary, [script, main, outputPath, String(count), "--user-data-dir=" + dir], {
@@ -244,6 +224,7 @@ async function benchmark() {
       const store = new BotStore(original, original, "Workspace");
       await store.initialize();
       await store.getOrCreate(bot, "Memória do piloto", "Validação");
+      await store.taskMemory.change(bot, { action: "toggle", enabled: true }, null);
       await store.updateBot({ botId: bot, model: "ollama/" + model });
       for (let j = 1; j <= count; j++) {
         const n = String(j).padStart(3, "0");

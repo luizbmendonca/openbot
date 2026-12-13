@@ -238,6 +238,12 @@ function registerIpcHandlers(
     await service.deleteBot(id);
     routines?.revokeOwner(id);
   });
+  handleTrusted(IPC_CHANNELS.agentReadMemoryStrategy, (botId: unknown) =>
+    service.readMemoryStrategy(requireString(botId, "botId")),
+  );
+  handleTrusted(IPC_CHANNELS.agentSetMemoryStrategy, (botId: unknown, id: unknown) =>
+    service.setMemoryStrategy(requireString(botId, "botId"), requireString(id, "strategy")),
+  );
   handleTrusted(IPC_CHANNELS.agentReadTaskMemory, (botId: unknown) =>
     service.readTaskMemory(requireString(botId, "botId")),
   );

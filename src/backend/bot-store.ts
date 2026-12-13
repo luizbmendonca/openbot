@@ -16,7 +16,9 @@ import {
   type UpdateBotInput,
 } from "../shared/ipc";
 import { providerForModel } from "../shared/providers";
+import { MemoryStrategyRegistry } from "./memory-strategies";
 import { isRecord } from "./protocol";
+import { createSiestaStrategy } from "./siesta-strategy";
 import { TaskMemory } from "./task-memory";
 
 type StoredBot = BotSummary;
@@ -40,9 +42,14 @@ export class BotStore {
   #writeQueue: Promise<void> = Promise.resolve();
   #initialization?: Promise<void>;
 
-  constructor(userDataPath: string, homePath: string, workspaceName = "OpenBot") {
+  constructor(
+    userDataPath: string,
+    homePath: string,
+    workspaceName = "OpenBot",
+    strategies = new MemoryStrategyRegistry([createSiestaStrategy(userDataPath)]),
+  ) {
     const openbotRoot = join(homePath, workspaceName);
-    this.taskMemory = new TaskMemory(userDataPath);
+    this.taskMemory = new TaskMemory(userDataPath, strategies);
     this.#statePath = join(userDataPath, "bots.json");
     this.#botsRoot = join(openbotRoot, "Bots");
     this.#sharedRoot = join(openbotRoot, "Shared");

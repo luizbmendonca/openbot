@@ -53,6 +53,7 @@ import {
 } from "./conversation-snapshots";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import { type MemoryAnswerOptions, memoryAnswerFormat, renderMemoryAnswer } from "./memory-answer";
+import { MemoryCommandInputError, memoryStrategyTools } from "./memory-strategies";
 import {
   type AccountRateLimitResult,
   type AccountRateLimitsReadResult,
@@ -69,7 +70,13 @@ import {
   type ThreadResponse,
   type TurnResponse,
 } from "./protocol";
-import { estimatedChatWindow, type ProviderConnection, probeProvider } from "./provider-chat";
+import {
+  estimatedChatWindow,
+  localModelWindow,
+  MemoryTurnInterrupted,
+  type ProviderConnection,
+  probeProvider,
+} from "./provider-chat";
 import { ProviderFiles } from "./provider-files";
 import type { ProviderSettingsStore } from "./provider-settings";
 import { selectedFileOutput } from "./skill-file-output";
@@ -225,9 +232,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #restartTimer: NodeJS.Timeout | null = null;
   #retentionTimers = new Map<string, NodeJS.Timeout>();
   #models = structuredClone(FALLBACK_MODELS);
+  readonly #memoryOutputPolicies = new Map<string, { turn?: string; current: () => boolean }>();
   readonly #nativeAnswers = new Map<string, NativeMemoryAnswer>();
   readonly #nativeAnswerTurns = new Set<string>();
   readonly #files = new ProviderFiles();
+  readonly #memoryToolCapability = new Map<string, boolean>();
   #providerChanges = Promise.resolve();
   #connecting = Promise.resolve();
   providerSettings?: ProviderSettingsStore;
@@ -248,6 +257,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       let verified: ProviderConnection | undefined;
       await this.providerSettings.save(input, async (candidate) => {
         const supportsFile = await probeProvider(candidate);
+        this.#memoryToolCapability.set(chatModelId(candidate), supportsFile);
         verified = { ...candidate, allowFileTool: candidate.allowFileTool && supportsFile };
       });
       await this.#closeChatProvider(input.provider);
@@ -479,6 +489,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const version = memory.erasureVersion(botId);
     const ids = await memory.pendingErasure(botId);
     if (!ids.length) return;
+    this.research?.runtimeChanged(botId);
     const excerpts = new Map<string, string>();
     for (const source of ids) {
       const excerpt = await memory.referenceText(botId, source);
@@ -508,6 +519,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       "claude",
       ...(this.providerSettings?.list().map((item) => item.provider) ?? []),
     ]);
+    for (const bot of this.#store.list()) {
+      await this.#store.taskMemory
+        .retryPendingCaptures(bot.id, bot.threadId, this.#memoryTarget(bot), (id) =>
+          this.#mailbox.conversationMessages(bot.id).find((msg) => msg.id === id),
+        )
+        .catch((error) => this.#emitError("memory_save_pending", error, bot.id));
+    }
   }
 
   async setPreferredProvider(provider: AgentProvider): Promise<void> {
@@ -564,9 +582,45 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...Array.from(this.#turnCompletions.values(), (turn) => turn.done),
     ]);
     this.#store.taskMemory.close();
+    this.#memoryOutputPolicies.clear();
     this.#nativeAnswers.clear();
     this.#nativeAnswerTurns.clear();
     this.#setStatus({ phase: "stopped", message: null });
+  }
+
+  #memoryTarget(bot: BotSummary) {
+    const connection = this.providerConnection(bot.model);
+    return {
+      provider: providerForBot(bot),
+      destination: connection?.endpoint ?? providerForBot(bot),
+      window: connection ? providerWindow(connection) : 32768,
+      tools:
+        !isChatProvider(providerForBot(bot)) ||
+        (this.#memoryToolCapability.get(bot.model) ?? false),
+    };
+  }
+
+  readMemoryStrategy(botId: string) {
+    const bot = this.#store.list().find((candidate) => candidate.id === botId);
+    if (!bot) throw new Error("Unknown conversation.");
+    return this.#store.taskMemory.readStrategy(botId, this.#memoryTarget(bot));
+  }
+
+  async setMemoryStrategy(botId: string, id: string) {
+    const bot = await this.#store.getOrCreate(botId);
+    const target = this.#memoryTarget(bot);
+    const before = this.#store.taskMemory.readStrategy(botId, target);
+    const state = this.#store.taskMemory.setStrategy(botId, id, bot.threadId, target);
+    if (before.revision !== state.revision) this.research?.runtimeChanged(botId);
+    return state;
+  }
+
+  #strategyTools(bot: BotSummary) {
+    const state = this.readMemoryStrategy(bot.id);
+    const engine = state.effective
+      ? this.#store.taskMemory.strategies?.engine(state.effective)
+      : undefined;
+    return memoryStrategyTools(engine);
   }
 
   readTaskMemory(botId: string) {
@@ -587,7 +641,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       throw new Error("Wait for the current turn to finish before changing memory.");
     }
     const changed = await this.#store.taskMemory.change(botId, change, bot.threadId);
-    if (change.action === "retention" || (change.action === "forget" && change.eraseOriginal)) {
+    this.research?.runtimeChanged(botId);
+    if (
+      change.action === "source-retention" ||
+      change.action === "retention" ||
+      (change.action === "forget" && change.eraseOriginal)
+    ) {
       this.#scheduleRetention(botId);
       const cached = this.#snapshots.get(botId);
       if (cached) cached.messages = [];
@@ -740,6 +799,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         "This model accepts text. For local file tools, select a file in agent settings.",
       );
     await this.ensureProvider(providerForBot(bot));
+    const selected = this.readMemoryStrategy(bot.id);
+    if (!selected.effective)
+      throw new Error(
+        selected.choices.find((choice) => choice.id === selected.selected)?.reason ||
+          "The selected memory strategy is unavailable.",
+      );
     const receipt = await this.#mailbox.enqueue({
       sender: { kind: "user" },
       recipientBotIds: [bot.id],
@@ -875,6 +940,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             throw new Error(`Configure ${PROVIDERS[provider]} in Providers & permissions.`);
           if (connection !== verified) {
             const supportsFile = await probeProvider(connection);
+            this.#memoryToolCapability.set(chatModelId(connection), supportsFile);
             connection.allowFileTool = connection.allowFileTool && supportsFile;
           }
           const chatClient = new ChatAgentClient(
@@ -893,7 +959,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
               )
                 return null;
               if (isLocalProvider(provider) && !isLocalProvider(fallback.provider)) return null;
-              return fallback;
+              if (!bot) return null;
+              const choice = this.#store.taskMemory.readStrategy(bot.id, {
+                provider: fallback.provider,
+                destination: fallback.endpoint,
+                window: providerWindow(fallback),
+                tools: this.#memoryToolCapability.get(chatModelId(fallback)) ?? false,
+              });
+              return choice.effective &&
+                !this.#store.taskMemory.strategies?.engine(choice.effective)?.execute
+                ? fallback
+                : null;
             },
             (threadId, runId) => {
               const owner = this.#threadToBot.get(threadId);
@@ -1083,6 +1159,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
     }
 
+    const startingStrategy = this.readMemoryStrategy(bot.id).revision;
     const response = await client.request<ThreadResponse>("thread/start", {
       model: bot.model,
       effort: bot.reasoningEffort,
@@ -1095,9 +1172,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         : developerInstructions(bot, this.#store.sharedRoot),
       ephemeral: false,
       serviceName: "openbot",
-      dynamicTools: [...BROWSER_DYNAMIC_TOOLS, OPENBOT_DYNAMIC_TOOLS],
+      dynamicTools: [...BROWSER_DYNAMIC_TOOLS, OPENBOT_DYNAMIC_TOOLS, ...this.#strategyTools(bot)],
     });
     const threadId = response.thread.id;
+    if (this.readMemoryStrategy(bot.id).revision !== startingStrategy)
+      throw new MemoryTurnInterrupted(
+        "The memory strategy changed while starting the provider session. Retry the message.",
+      );
     if (bot.threadId) {
       this.#threadToBot.delete(bot.threadId);
       this.#loadedThreads.delete(bot.threadId);
@@ -1124,7 +1205,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       developerInstructions: isChatProvider(client.provider)
         ? isolatedInstructions(bot)
         : developerInstructions(bot, this.#store.sharedRoot),
-      dynamicTools: [...BROWSER_DYNAMIC_TOOLS, OPENBOT_DYNAMIC_TOOLS],
+      dynamicTools: [...BROWSER_DYNAMIC_TOOLS, OPENBOT_DYNAMIC_TOOLS, ...this.#strategyTools(bot)],
     };
 
     try {
@@ -1175,8 +1256,52 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         case "item/tool/call": {
           if (!isDynamicToolCall(request.params)) throw new Error("Invalid dynamic tool request.");
+          const policy = this.#memoryOutputPolicies.get(request.params.threadId);
+          if (policy && !policy.current())
+            throw new Error("This turn's memory context was withdrawn.");
           if (request.params.namespace === OPENBOT_BROWSER_NAMESPACE) {
             client.respond(request.id, await this.#browser.handleDynamicTool(request.params));
+            return;
+          }
+          if (request.params.namespace === "memory" && request.params.tool === "operate") {
+            const { threadId, turnId, arguments: input } = request.params;
+            const id = this.#threadToBot.get(threadId);
+            const delivery =
+              this.#mailbox.findDeliveryByTurn(turnId) ??
+              (id ? this.#mailbox.startingDeliveryForBot(id) : null);
+            const bot = this.#store.list().find((candidate) => candidate.id === id);
+            if (
+              !bot ||
+              !delivery ||
+              this.#snapshots.get(bot.id)?.activeTurnId !== turnId ||
+              delivery.delivery.recipientBotId !== id
+            )
+              throw new Error("Memory tool requires the active conversation and turn.");
+            try {
+              if (!isRecord(input) || typeof input.command !== "string")
+                throw new MemoryCommandInputError(
+                  "Supply command and args for this memory operation.",
+                );
+              const output = await this.#store.taskMemory.executeStrategy(
+                bot.id,
+                delivery.delivery.id,
+                input.command,
+                input.args,
+                this.#memoryTarget(bot),
+                8192,
+              );
+              client.respond(request.id, {
+                success: true,
+                contentItems: [{ type: "inputText", text: output }],
+              });
+            } catch (error) {
+              if (!(error instanceof MemoryCommandInputError) || (policy && !policy.current()))
+                throw error;
+              client.respond(request.id, {
+                success: false,
+                contentItems: [{ type: "inputText", text: error.result() }],
+              });
+            }
             return;
           }
           if (request.params.namespace === "openbot") {
@@ -1365,6 +1490,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           "Choose file access for this task in agent settings before reading an attachment.",
         );
       const memory = this.#store.taskMemory;
+      const local = client instanceof ChatAgentClient ? client.connection : null;
+      const localWindow = local
+        ? await localModelWindow(local, AbortSignal.timeout(8000))
+        : undefined;
+      const target = this.#memoryTarget(bot);
+      if (localWindow) target.window = localWindow.tokens;
+      const turnStrategy = memory.bindTurn(bot.id, delivery.id, target);
       if (await memory.empty(bot.id)) {
         if (bot.threadId) await this.readConversation(bot.id);
         await memory.seed(bot.id, this.#mailbox.conversationMessages(bot.id), bot.threadId);
@@ -1383,9 +1515,24 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         .conversationMessages(bot.id)
         .find((message) => message.id === delivery.id);
       if (origin) {
-        await memory.capture(bot.id, origin, bot.threadId);
+        const policy = await memory.capture(bot.id, origin, bot.threadId, undefined, target);
+        if (policy) {
+          const conversation = this.#ensureSnapshot(bot.id, bot.threadId);
+          this.#mergeRetainedHistory(conversation, [policy.receipt]);
+          this.#emitConversation(conversation);
+        }
         this.#scheduleRetention(bot.id);
+        if (policy && Date.parse(policy.deadline) <= Date.now()) {
+          await this.#applyMemoryErasure(bot.id);
+          await this.#mailbox.markRunning(delivery.id, "retention-" + delivery.id);
+          await this.#mailbox.markTerminal(delivery.id, "completed");
+          await this.readConversation(bot.id);
+          this.#emitQueue(bot.id);
+          return;
+        }
       }
+      // A user can withdraw an original during any turn, including one without memory tools.
+      const sourcePolicyCurrent = memory.guardPolicy(bot.id);
       const threadId = await this.#ensureThread(bot, client);
       const snapshot = this.#ensureSnapshot(bot.id, threadId);
       if (snapshot.activeTurnId) {
@@ -1404,7 +1551,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           ? selectedFileOutput(skill, delivery.text)
           : undefined;
       let text = delivery.text || "The user shared attached local files.";
-      const local = client instanceof ChatAgentClient ? client.connection : null;
       // Research receipts are resolved again under current permissions below.
       // Their older transcript projection may contain duplicate or withdrawn evidence.
       const replyToResearch =
@@ -1474,7 +1620,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           });
       }
       const usage = this.#contextBudgets.get(threadId);
-      const windowSize = local ? providerWindow(local) : (usage?.contextWindow ?? 32_768);
+      const windowSize = local
+        ? (localWindow?.tokens ?? providerWindow(local))
+        : (usage?.contextWindow ?? 32_768);
       const reserve = local
         ? Math.min(2048, Math.floor(windowSize / 4))
         : Math.min(8192, Math.ceil(windowSize / 4));
@@ -1537,11 +1685,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             ? { urls: verifiedUrls, text: suppliedResearchText, findings: supplierFindings }
             : undefined,
           delivery.sender.kind === "user",
+          target,
         );
+      const memoryTool = this.#strategyTools(bot)[0];
+      const operation = memoryTool?.tools?.[0];
       let selected = await selectMemory(budget);
       const original = text;
       const compose = () =>
-        selected.text && !fileOutput
+        selected.text && (!fileOutput || turnStrategy.effective !== "openbot")
           ? `${selected.text}\n\nCurrent message:\n${original}`
           : original;
       text = compose();
@@ -1557,6 +1708,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
               ? memoryAnswerFormat(selected.sources, selected.allowExplanation)
               : undefined,
             Boolean(fileOutput),
+            operation
+              ? { description: operation.description, schema: operation.inputSchema }
+              : undefined,
           );
         let excess = estimate() - windowSize;
         while (excess > 0 && budget > 0 && selected.text) {
@@ -1568,7 +1722,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         if (excess > 0 || (initialSources > 0 && !selected.sources?.length))
           throw new Error(
-            "The complete request exceeds the configured context window. Use a smaller excerpt or increase the window and retry.",
+            `The complete request exceeds the ${localWindow?.source === "loaded" ? "loaded model's" : "configured"} context window (${windowSize} tokens). Use a smaller excerpt or increase the window and retry.`,
           );
       }
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
@@ -1628,6 +1782,22 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           },
         });
       }
+      const dispatch = memory.readStrategy(bot.id, target);
+      if (
+        dispatch.effective !== turnStrategy.effective ||
+        dispatch.revision !== turnStrategy.revision
+      )
+        throw new MemoryTurnInterrupted(
+          "The memory strategy changed before the request was sent. Retry the message.",
+        );
+      if (!sourcePolicyCurrent())
+        throw new MemoryTurnInterrupted(
+          "The source changed before the request was sent. Retry the message.",
+        );
+      const memoryCurrent = memory.guardTurn(bot.id, target);
+      const enriched = Boolean((selected.text && !fileOutput) || memoryTool);
+      if (enriched) memory.markEnriched(bot.id, threadId);
+      this.#memoryOutputPolicies.set(threadId, { current: sourcePolicyCurrent });
       const response = await this.#requestWithArchivedThreadRecovery<TurnResponse>(
         bot,
         client,
@@ -1637,7 +1807,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           model: bot.model,
           effort: bot.reasoningEffort,
           clientUserMessageId: delivery.id,
+          ...(localWindow ? { localWindow } : {}),
+          ...(client instanceof ChatAgentClient ? { sourcePolicyCurrent } : {}),
           ...(outputSchema ? { outputSchema } : {}),
+          ...(client instanceof ChatAgentClient && memoryTool
+            ? { memoryTool, memoryCurrent, memoryOutputCurrent: sourcePolicyCurrent }
+            : {}),
           ...(client instanceof ChatAgentClient && fileOutput ? { fileOutput } : {}),
           ...(client instanceof ChatAgentClient && selected.sources
             ? {
@@ -1678,7 +1853,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#nativeAnswers.delete(delivery.recipientBotId);
       await this.#mailbox.markTerminal(
         delivery.id,
-        "failed",
+        error instanceof MemoryTurnInterrupted ? "interrupted" : "failed",
         error instanceof Error ? error.message : String(error),
       );
       this.#emitQueue(delivery.recipientBotId);
@@ -1871,6 +2046,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const threadId = getString(params, "threadId");
     const botId = threadId ? this.#threadToBot.get(threadId) : undefined;
 
+    if (
+      threadId &&
+      botId &&
+      (notification.method === "item/started" ||
+        notification.method === "item/completed" ||
+        notification.method === "item/agentMessage/delta")
+    ) {
+      const policy = this.#memoryOutputPolicies.get(threadId);
+      if (policy && policy.turn === getString(params, "turnId") && !policy.current()) {
+        this.#discardWithdrawnOutput(botId, threadId, policy.turn!);
+        return;
+      }
+    }
     switch (notification.method) {
       case "turn/started": {
         if (!threadId || !botId) return;
@@ -1883,6 +2071,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           contextBudget.compactionTurnId = turnId;
           return;
         }
+        const policy = this.#memoryOutputPolicies.get(threadId);
+        if (policy) policy.turn = turnId;
         const snapshot = this.#ensureSnapshot(botId, threadId);
         snapshot.activeTurnId = turnId;
         const lookup = this.#nativeAnswers.get(botId);
@@ -2052,6 +2242,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
   }
 
+  #discardWithdrawnOutput(botId: string, threadId: string, turnId: string) {
+    const snapshot = this.#ensureSnapshot(botId, threadId);
+    const kept = snapshot.messages.filter(
+      (message) => message.turnId !== turnId || message.author === "user",
+    );
+    if (kept.length !== snapshot.messages.length) {
+      snapshot.messages = kept;
+      this.#emitConversation(snapshot);
+    }
+  }
+
   async #completeTurn(
     botId: string,
     threadId: string,
@@ -2060,6 +2261,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     failure: string | null,
   ): Promise<void> {
     await this.#turnAssociations.get(turnId)?.catch(() => undefined);
+    const policy = this.#memoryOutputPolicies.get(threadId);
+    if (policy?.turn === turnId) {
+      if (!policy.current()) {
+        this.#discardWithdrawnOutput(botId, threadId, turnId);
+        status = "interrupted";
+        failure = "Memory changed during this turn. Continue in a fresh provider session.";
+        this.#emitError("memory_context_withdrawn", failure, botId);
+      }
+      this.#memoryOutputPolicies.delete(threadId);
+    }
     const delivery = this.#mailbox.findDeliveryByTurn(turnId);
     if (delivery?.nativeMemoryLookup) {
       const lookup = this.#nativeAnswers.get(botId);
@@ -2100,7 +2311,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           message.text.trim(),
       );
     if (latestAssistant && status === "completed") {
-      await this.#store.taskMemory.capture(botId, latestAssistant, threadId, delivery?.delivery.id);
+      const bot = this.#store.list().find((candidate) => candidate.id === botId);
+      await this.#store.taskMemory.capture(
+        botId,
+        latestAssistant,
+        threadId,
+        delivery?.delivery.id,
+        bot && this.#memoryTarget(bot),
+      );
     }
     snapshot.activeTurnId = null;
     if (delivery) {

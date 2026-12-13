@@ -3,9 +3,12 @@
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { ClaudeAgentClient } from "./claude-client";
+import { memoryStrategyTools } from "./memory-strategies";
 
 let root: string | null = null;
 
@@ -15,6 +18,86 @@ afterEach(async () => {
 });
 
 describe("ClaudeAgentClient", () => {
+  it.each(["start", "resume"])(
+    "isolates %s from global Claude settings, hooks, memory and MCP",
+    async (operation) => {
+      const { client, options } = await createHarness([], operation);
+      try {
+        expect(options).toMatchObject({
+          systemPrompt: "Be concise.",
+          settingSources: [],
+          strictMcpConfig: true,
+          settings: { autoMemoryEnabled: false, disableAllHooks: true },
+        });
+        expect(Object.keys(options.mcpServers ?? {}).sort()).toEqual([
+          "openbot",
+          "openbot_browser",
+        ]);
+      } finally {
+        await client.stop();
+      }
+    },
+  );
+
+  it("routes only the declared memory server's commands to the active Claude turn", async () => {
+    const { client, options, threadId } = await createHarness(
+      memoryStrategyTools({
+        id: "demo",
+        version: "1",
+        label: "Demo",
+        requirements: [],
+        operations: ["recall"],
+        reads: [],
+        writes: [],
+        prepare: async () => ({ text: "", sourceIds: [] }),
+        execute: async () => "",
+      }),
+    );
+    const server = options.mcpServers?.memory;
+    if (!server || server.type !== "sdk") throw Error("Missing declared SDK MCP server");
+    const [local, remote] = InMemoryTransport.createLinkedPair();
+    const mcp = new Client({ name: "isolated-memory-test", version: "1" });
+    const requests: unknown[] = [];
+    client.on("request", (event) => {
+      requests.push(event.params);
+      client.respond(event.id, {
+        success: true,
+        contentItems: [{ type: "inputText", text: "Authorized local note" }],
+      });
+    });
+    try {
+      await Promise.all([server.instance.connect(remote), mcp.connect(local)]);
+      const { tools } = await mcp.listTools();
+      expect(tools).toHaveLength(1);
+      expect(tools[0]).toMatchObject({
+        name: "operate",
+        description: expect.stringContaining("recall"),
+      });
+      const operation = {
+        name: "operate",
+        arguments: { command: "recall", args: { query: "note" } },
+      };
+      expect(await mcp.callTool(operation)).toMatchObject({ isError: true });
+      expect(requests).toHaveLength(0);
+      const turnId = "8bf58506-96a8-4d96-837c-3ab807b79d1f";
+      await startTurn(client, threadId, turnId);
+      expect(await mcp.callTool(operation)).toMatchObject({
+        content: [{ type: "text", text: "Authorized local note" }],
+      });
+      expect(requests).toEqual([
+        expect.objectContaining({
+          namespace: "memory",
+          tool: "operate",
+          threadId,
+          turnId,
+          arguments: operation.arguments,
+        }),
+      ]);
+    } finally {
+      await Promise.allSettled([mcp.close(), server.instance.close(), client.stop()]);
+    }
+  });
+
   it("streams a Claude SDK turn through the App Server event contract", async () => {
     root = await mkdtemp(join(tmpdir(), "openbot-claude-client-"));
     const executable = join(root, "claude");
@@ -149,7 +232,11 @@ fi
   });
 });
 
-async function createHarness(): Promise<{
+async function createHarness(
+  dynamicTools: unknown[] = [],
+  operation = "start",
+): Promise<{
+  options: Options;
   client: ClaudeAgentClient;
   notifications: Array<{ method: string; params: unknown }>;
   output: TestQueue<SDKMessage>;
@@ -165,20 +252,26 @@ async function createHarness(): Promise<{
     setMaxThinkingTokens: async () => undefined,
     close: () => output.close(),
   });
+  let options: Options = {};
   const client = new ClaudeAgentClient(
     { executable: "/bin/true", version: "2.1.231" },
-    () => generator,
+    (params) => {
+      options = params.options ?? {};
+      return generator;
+    },
   );
   const notifications: Array<{ method: string; params: unknown }> = [];
   client.on("notification", (notification) => notifications.push(notification));
   client.start();
-  const thread = await client.request<{ thread: { id: string } }>("thread/start", {
+  const thread = await client.request<{ thread: { id: string } }>(`thread/${operation}`, {
+    dynamicTools,
+    threadId: "d44ecfc5-70fb-4c6e-92b5-c8473ad9a323",
     cwd: root,
     model: "claude-sonnet-5",
     developerInstructions: "Be concise.",
     runtimeWorkspaceRoots: [root],
   });
-  return { client, notifications, output, threadId: thread.thread.id };
+  return { client, notifications, options, output, threadId: thread.thread.id };
 }
 
 function startTurn(client: ClaudeAgentClient, threadId: string, turnId: string): Promise<unknown> {

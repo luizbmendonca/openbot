@@ -171,6 +171,7 @@ it("renders a verified supplier price as JSON without granting a purchase the mo
     contextWindow: 8192,
   });
   await service.updateBot({ botId, model: "ollama/fixture" });
+  await service.setMemoryStrategy(botId, "openbot");
   // A relevant human observation makes the provider run without supplying financial authority.
   await service.changeTaskMemory(botId, {
     action: "add",

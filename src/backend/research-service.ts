@@ -526,7 +526,6 @@ export class ResearchService {
       this.#save(run);
       return parseObject(output.text);
     };
-    const taskContext = (await this.host.context?.(run.botId, run.question)) ?? "";
     check();
     if (run.mode !== "auto" || run.profileId) {
       run.route = run.mode === "off" ? "direct" : run.profileId ? "profile" : "ephemeral";
@@ -548,7 +547,15 @@ export class ResearchService {
       run.sources.push({ url, text: text.slice(0, 24000) });
       this.#save(run);
     }
-    if (run.mode === "auto" && !run.profileId) {
+    // Explicit page research runs in an isolated child. Its only inputs are the
+    // question, the approved pages and the selected profile's instructions.
+    const routeAutomatically = run.mode === "auto" && !run.profileId;
+    const needsParentContext = routeAutomatically || run.route === "direct" || !run.sources.length;
+    const taskContext = needsParentContext
+      ? ((await this.host.context?.(run.botId, run.question)) ?? "")
+      : "";
+    check();
+    if (routeAutomatically) {
       const candidates = (this.host.profiles?.() ?? []).filter(
         (p) => p.id !== run.botId && this.caller(p.id) !== "people" && this.host.model(p.id),
       );

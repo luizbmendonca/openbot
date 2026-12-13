@@ -270,6 +270,7 @@ try {
   let runId;
   try {
     botId = (await seed.service.createBot()).id;
+    await seed.service.changeTaskMemory(botId, { action: "toggle", enabled: true });
     for (let i = 1; i <= corpus; i++) {
       const id = String(i).padStart(3, "0");
       await seed.store.taskMemory.capture(
@@ -375,6 +376,7 @@ try {
     };
     const prior = { historyLines: new Set(), research: new Set(), questions: new Set() };
     let app = await open(libs[i], dir);
+    await app.service.changeTaskMemory(botId, { action: "toggle", enabled: true });
     try {
       for (const [stage, query] of stages) {
         if (stage === "retomada") {

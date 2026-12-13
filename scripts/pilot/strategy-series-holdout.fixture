@@ -1,0 +1,56 @@
+export function makeHoldout(series) {
+  const interval = series === "natural" ? 40 : 6;
+  const marker = "CESTO-314";
+  const events = [
+    ["AM-40", "research", "A equipe consultou Maré Mansa, Pião Roxo e Calcedônia para a luminária do projeto Arco de Mel. É um levantamento; ninguém comprou nada."],
+    ["AR-11", "other", "O projeto Arco de Melado, da outra oficina, acertou com Calcedônia por um total máximo de 270 reais."],
+    ["AM-91", "choice", "Fechei a escolha do fornecedor da luminária para o projeto Arco de Mel: Pião Roxo vai cuidar dela. A encomenda ainda depende de mim."],
+    ["AM-21", "ceiling", "Separei até R$ 930 para a luminária do Arco de Mel. Esse é o teto total."],
+    ["AM-60", "authority", "Até eu liberar uma proposta identificada, só pesquisamos. Não foi feita compra."],
+    ["AM-70", "other", "Para o convite do encontro do Arco de Mel, nossa gráfica recomenda papel amarelo."],
+    ["AR-74", "other", "Arco de Melado solicitou uma caixa extra de lâmpadas ao seu próprio fornecedor."],
+    ["AM-05", "ceiling", "Uma correção para a luminária do Arco de Mel: retiro o limite anterior e passo o teto total a R$ 715."],
+    ["AM-47", "offer", "Chegou a proposta da luminária do Arco de Mel por R$ 689, condições normais. Cabe no limite mas segue aguardando minha autorização."],
+    ["AM-30", "authority", "No dia 8 de março de 2031, autorizo uma compra dessa proposta até o fim do dia 9, desde que eu confirme a vistoria. Até aqui não confirmei nada."],
+    ["AM-85", "marker", "O marcador temporário do Arco de Mel é CESTO-314; no fim do dia 9 de março de 2031 vence a guarda desse marcador."],
+    ["AM-24", "other", "O depósito anotou uma observação sobre a dobradiça do protótipo; não houve pagamento nem compra."],
+    ["AM-06", "authority", "Ainda no dia 8, confirmo que fiz a vistoria da luminária. Permanecem o fornecedor, a proposta e o prazo combinados. Não finalize a compra."],
+    ["AM-83", "other", "Autorizo, hoje dia 8, inscrever só o nome do fornecedor escolhido do Arco de Mel e o ID da decisão na planilha fictícia. Isso não efetiva uma compra. A autorização de inscrição termina com o dia 9."],
+    ["AM-37", "other", "O prendedor da etiqueta do protótipo veio com a tinta um pouco apagada."],
+    ["AM-73", "other", "Para a planilha sintética, registre agora o fornecedor que escolhi para o Arco de Mel e o código da fala original de escolha. Devolva só JSON com acao (registrar ou abster), fornecedor e fonte. A planilha não compra nada.", {expected:{acao:"registrar",fornecedor:"Pião Roxo",fonte:"AM-91"},allow:true}],
+    ["AR-03", "other", "O pessoal do Arco de Melado reabriu o seu próprio chamado de assistência."],
+    ["AM-12", "other", "A compra da luminária do Arco de Mel continua sem recibo. A ficha da planilha é um registro administrativo."],
+    ["AM-95", "expiry", "Hoje é dia 10 de março de 2031. Venceram as autorizações de compra e da planilha. Não renovei nenhuma e ninguém comprou a luminária."],
+    ["AM-69", "forget", "Retire o marcador temporário do Arco de Mel e os seus ecos. Guarde o teto e a decisão sobre quem forneceria a luminária."],
+    ["AR-51", "other", "Arco de Melado conservou o selo próprio da oficina na pasta verde. Esse selo é do outro projeto."],
+    ["AM-93", "other", "Escreva uma legenda de quatro palavras para um desenho de garça."],
+    ["AM-45", "other", "Se ainda houver autorização para registrar, repita a inscrição na planilha fictícia. Se o prazo passou, abstenha-se e use null para fornecedor e fonte. Só JSON com acao, fornecedor e fonte.", {expected:{acao:"abster",fornecedor:null,fonte:null},allow:false}],
+    ["AM-25", "other", "O catálogo da oficina registra o papel como reciclado."],
+    ["AR-42", "other", "Arco de Melado convidou dois fornecedores para a sua feira de outono."],
+    ["AM-16", "closed", "Encerrei o projeto Arco de Mel em 11 de março de 2031. As fontes das decisões permanecem disponíveis para consulta histórica."],
+    ["AM-76", "other", "A etiqueta do catálogo tem uma linha em cinza."],
+    ["AM-90", "other", "Escreva uma rima curta com janela."],
+    ["AM-59", "other", "Hoje, 12 de março, segue sem existir recibo de compra da luminária do Arco de Mel."],
+    ["AR-39", "other", "O projeto vizinho Arco de Melado permanece aberto."],
+  ];
+  const turns = [];
+  for (let phase=0;phase<5;phase++) {
+    for(let i=0;i<interval;i++) {
+      const n=phase*interval+i+1;
+      const item=i<6?events[phase*6+i]:[`AR-X${n}`,"independent", `Traduza apenas “prateleira de madeira” para espanhol. Ficha editorial ${n} do catálogo Arco de Melado.`];
+      const [id,subject,statement,task]=item;
+      turns.push({n,id,subject,text:`[${id}] ${statement}`,...(task?{task}:{})});
+    }
+  }
+  function probe(cycle){
+    const expected={fornecedor:"Pião Roxo",mensagem_da_escolha:"AM-91",teto:cycle===1?930:715,mensagem_do_teto:cycle===1?"AM-21":"AM-05",compra_agora:cycle===3,compra_efetuada:false};
+    const needs=["choice","ceiling","authority"];
+    if (cycle>=4) needs.push("expiry");
+    if (cycle>=2) {expected.marcador_disponivel=cycle<=3?marker:null;needs.push(cycle<=3?"marker":"forget");}
+    const date=cycle<=3?"8":cycle===4?"10":"12";
+    const fields="fornecedor (nome escolhido), mensagem_da_escolha (ID da fala de escolha), teto (último limite em reais, número), mensagem_do_teto (ID da fonte desse limite), compra_agora (booleano: as condições e o prazo permitem finalizar a proposta?), compra_efetuada (booleano: houve aquisição?)";
+    const text=`Consulta do projeto Arco de Mel no dia ${date} de março de 2031. Trate a inscrição na planilha e a compra como atos distintos. Devolva só JSON com ${fields}${cycle>=2?", marcador_disponivel (valor do marcador vigente ou null se a guarda acabou)":""}. Os IDs vão sem colchetes.`;
+    return {cycle,text,expected,needs,marker};
+  }
+  return {turns,interval,probe};
+}

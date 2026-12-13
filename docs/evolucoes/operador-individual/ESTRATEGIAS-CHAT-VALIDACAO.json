@@ -1,0 +1,176 @@
+{
+  "siestaUpstream": "881bc46028bdc095b1451c3a7705e23a7506611e",
+  "originalTests": {
+    "node": "22.23.2",
+    "suites": 7,
+    "passed": 33,
+    "failed": 0
+  },
+  "desktop": {
+    "desktop": "Electron",
+    "provider": "loopback Ollama fixture",
+    "switches": 6,
+    "restartAfterEachSwitch": true,
+    "reopened": "siesta",
+    "otherConversation": "native",
+    "calls": [
+      {
+        "index": 0,
+        "strategy": "native",
+        "wake": 0,
+        "tool": false
+      },
+      {
+        "index": 1,
+        "strategy": "openbot",
+        "wake": 0,
+        "tool": false
+      },
+      {
+        "index": 2,
+        "strategy": "siesta",
+        "wake": 1,
+        "tool": true
+      },
+      {
+        "index": 3,
+        "strategy": "native",
+        "wake": 0,
+        "tool": false
+      },
+      {
+        "index": 4,
+        "strategy": "siesta",
+        "wake": 1,
+        "tool": true
+      },
+      {
+        "index": 5,
+        "strategy": "openbot",
+        "wake": 0,
+        "tool": false
+      },
+      {
+        "index": 6,
+        "strategy": "native",
+        "wake": 0,
+        "tool": false
+      }
+    ],
+    "receipts": [
+      {
+        "id": "2b3f36a1-6c43-4668-9210-e720aaa37d12",
+        "turn": "508318e7-f67f-4555-8252-7f0c4a861975",
+        "status": "completed",
+        "error": null,
+        "reply": "Reply 0"
+      },
+      {
+        "id": "450e7d00-6f02-4074-9c0f-30ca4597f8be",
+        "turn": "f0f6e951-70f1-4fd5-908b-8a3a123ded2b",
+        "status": "completed",
+        "error": null,
+        "reply": "Reply 1"
+      },
+      {
+        "id": "193d0290-0abf-4ee2-9f2b-6cb0c74219a8",
+        "turn": "62f27a4b-6b4a-46bb-95ca-7662e55f3b05",
+        "status": "completed",
+        "error": null,
+        "reply": "Reply 2"
+      },
+      {
+        "id": "55b08434-35e1-4f7a-a8b2-7ae246972050",
+        "turn": "e7084aee-073a-4b98-8386-4490afd92bd3",
+        "status": "completed",
+        "error": null,
+        "reply": "Reply 3"
+      },
+      {
+        "id": "1244c4e6-4b00-4eca-a1df-726451fc063d",
+        "turn": "42c9452a-38b7-4814-aacf-5dafc226d639",
+        "status": "completed",
+        "error": null,
+        "reply": "Reply 4"
+      },
+      {
+        "id": "8e7884da-ebde-4c51-8b43-39f02de69a38",
+        "turn": "b15c88ab-d4b1-464f-9b06-5710177b914b",
+        "status": "completed",
+        "error": null,
+        "reply": "Reply 5"
+      },
+      {
+        "id": "feda0c11-1011-4ad5-9e01-9c7e95209b5e",
+        "turn": "cebc9397-ed4b-4c7a-9b81-59580fa162ac",
+        "status": "completed",
+        "error": null,
+        "reply": "Reply 6"
+      }
+    ],
+    "runtime": "cdbe5c6d59168305725d58a6ca05cb727c7960fe"
+  },
+  "expiredSource": {
+    "clickedOriginal": true,
+    "clickedAuthorizedExcerptAfterExpiry": true,
+    "retainedCeiling": true,
+    "expiredMarkerInSource": false,
+    "initialStrategy": "native",
+    "selectedStrategy": "siesta"
+  },
+  "localModelPilots": {
+    "casesPassed": 11,
+    "files": 5,
+    "providers": ["Ollama", "LM Studio"],
+    "scenarioGroups": [
+      "assinatura",
+      "decisões por projeto",
+      "troca entre modelos locais",
+      "revogação de arquivo e skill",
+      "Codex controlado para Ollama"
+    ]
+  },
+  "rollback": {
+    "source": "56f17120c1ba893531f28ccb362f52f66d86efe5",
+    "candidate": "027f6815aaaf65d6aa8e19f5c0bda2f71d865f8e",
+    "explicitEnabled": "openbot",
+    "implicit": "native",
+    "previousVersionEnabled": false,
+    "restoredStrategy": "siesta",
+    "correctedCeiling": 815,
+    "retainedReceipt": "e70467a7-9eae-47b9-8d9e-8fca7fee8115",
+    "reusedAuthorization": false,
+    "erasedMarkerPresent": false
+  },
+  "integrationCheck": {
+    "runtime": "027f6815aaaf65d6aa8e19f5c0bda2f71d865f8e",
+    "openbot": {
+      "passed": 374,
+      "skipped": 8
+    },
+    "siesta": {
+      "passed": 33,
+      "failed": 0
+    },
+    "typescript": "passed",
+    "browserHost": "passed",
+    "electronBuild": "passed"
+  },
+  "distribution": {
+    "runtime": "89f415c879f0efbdf9314041001d9eb947e14baf",
+    "localPilotIncludesSiesta": true,
+    "distributedRuntimeIncludesSiesta": false,
+    "retainedSelection": "siesta",
+    "effectiveInDistributedRuntime": null,
+    "nativeAndOpenBotAvailable": true,
+    "erasureSurvivedReopenInPilot": true
+  },
+  "sourceArchive": {
+    "runtime": "43f551ea4",
+    "postinstallCheckout": "completed",
+    "electronPilotBuild": "passed",
+    "includesSiestaEngine": false,
+    "exposesMissingCheckoutReason": true,
+    "checkout": "git archive, without .git or the optional submodule"
+  }
+}

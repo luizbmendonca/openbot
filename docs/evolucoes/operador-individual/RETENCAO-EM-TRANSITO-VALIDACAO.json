@@ -1,0 +1,45 @@
+{
+  "revision": "10566dcfcf511bf6970903934a465dff982134a2",
+  "result": "2/2",
+  "scope": "AgentService e transportes de produção com HTTP local e app-server Codex controlados. O ensaio usa relógio simulado e arquivos, conversa e processos isolados. Os endpoints de modelos reais foram validados à parte em P01.",
+  "clock": "O teste avançou somente Date depois de receber a primeira chamada; passou do prazo sem esperar o timer de retenção.",
+  "assertions": {
+    "local": {
+      "publicAfter": [],
+      "strategy": "native",
+      "provider": "ollama HTTP fixture",
+      "source": "547ffd90-ca78-46c2-8d9d-5128ad31ef7a",
+      "before": "2037-10-10T12:00:00.000Z",
+      "due": "2037-10-10T12:01:00.000Z",
+      "after": "2037-10-10T12:02:00.000Z",
+      "requests": 1,
+      "beforeExpiryContainsMarker": true,
+      "continuationContainsMarker": false,
+      "authorizedFileWasRead": 1,
+      "status": "interrupted",
+      "reason": "Memory changed during this turn. Continue in a fresh provider session.",
+      "visibleAfterExpiry": false,
+      "independentColor": true
+    },
+    "native": {
+      "publicAfter": [],
+      "strategy": "native",
+      "provider": "Codex app-server fixture with per-session memory",
+      "before": "2037-10-10T12:00:00.000Z",
+      "due": "2037-10-10T12:01:00.000Z",
+      "after": "2037-10-10T12:02:00.000Z",
+      "oldId": "thread-75621-1",
+      "newId": "thread-75621-2",
+      "firstContained": true,
+      "secondContained": false,
+      "earlyLeaks": [],
+      "lateLeaks": [],
+      "firstStatus": "interrupted",
+      "firstReason": "Memory changed during this turn. Continue in a fresh provider session.",
+      "secondStatus": "completed",
+      "visibleAfterExpiry": false,
+      "freshAnswer": true,
+      "independentFinish": true
+    }
+  }
+}

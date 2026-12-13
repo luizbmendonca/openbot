@@ -73,6 +73,30 @@ it.each(["off", "auto", "required"] as const)(
     expect(Object.keys(profiles)).toHaveLength(2);
   },
 );
+it("G04 reads parent memory only for routes that consume it", async () => {
+  service.close();
+  const context = vi.fn(async () => {
+    throw Error("Parent context unavailable");
+  });
+  service = new ResearchService(root, { ...host, context });
+  for (const profileId of [undefined, "expert"]) {
+    const run = await finished(service.start({ ...request, profileId }));
+    expect(run?.status).toBe("completed");
+    expect(run?.findings).toEqual(reply.findings);
+  }
+  expect(context).not.toHaveBeenCalled();
+  for (const input of [
+    { ...request, mode: "off" },
+    { ...request, mode: "auto" },
+    { ...request, urls: [] },
+  ]) {
+    const run = await finished(service.start(input));
+    expect(run?.status).toBe("partial");
+    expect(run?.pending).toContain("Parent context unavailable");
+  }
+  expect(context).toHaveBeenCalledTimes(3);
+});
+
 it("G04 carries the price in reais alongside its verified quote across a delegated handoff", async () => {
   const quote = "Oferta em R$ 4,5 mil.";
   ask.mockResolvedValueOnce({

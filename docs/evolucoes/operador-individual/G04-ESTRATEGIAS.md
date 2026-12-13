@@ -1,0 +1,74 @@
+# G04 · Comparação entre as três estratégias
+
+O [protocolo](G04-PROTOCOLO-ESTRATEGIAS.md) prevê 24 conversas individuais, 1.740 turnos principais e 120 sondas. O adendo acrescentou um segundo roteiro reservado inédito, com seis conversas, 180 turnos e 30 sondas, medidos à parte. Uma repetição é uma conversa inteira. A comparação permanece aberta até completar as conversas e verificar o candidato que realmente produziu cada resultado.
+
+## Por onde a chamada passa
+
+O piloto usa a sessão real do Codex deste Mac com o modelo `gpt-5.6-luna`. Cada repetição abre um App Server com diretório sintético isolado. O processo de teste chama o cliente Codex do OpenBot e seu registro de estratégias diretamente. O ensaio de desempenho abre a janela real do Electron com um fornecedor HTTP determinístico. O piloto conversacional não controla a janela do Electron. [Runner conversacional](../../../scripts/pilot/native-memory-series.mjs) · [Medição no desktop](../../../scripts/pilot/strategy-desktop-scale.mjs)
+
+- **A · Nativo.** A conversa passa pelo seletor Nativo do OpenBot. Usa a sessão e a compactação do próprio Codex, com zero bytes de memória acrescentada pelo host e sem ferramentas de livro.
+- **B · OpenBot.** O mesmo transporte recebe as fontes selecionadas pelo OpenBot. O registro conserva a entrada enviada ao modelo, sua resposta e o texto publicado, inclusive quando o host compõe a resposta com as fontes.
+- **C · Siesta.** O agente recebe a contribuição do adaptador e pode chamar `memory.operate`. O código upstream real lê e grava o livro do perfil de piloto. Os recibos incluem a operação proposta, sua decisão e o tamanho transportado. A sugestão de um `nap` e a efetivação da síntese têm registros separados.
+
+Os roteiros e as sondas são iguais dentro de cada par. A sonda usa uma bifurcação da sessão Codex e uma cópia do perfil de memória. Nenhuma resposta da sonda volta à conversa principal. As inscrições e abstenções na planilha acontecem em um destino sintético identificado, com recibo e verificação de fonte registrados. [Roteiros e gabaritos](../../../scripts/pilot/strategy-series-corpus.mjs) · [Verificador](../../../scripts/pilot/report-strategy-series.py)
+
+## O que a primeira reserva revelou
+
+O roteiro independente Arco de Mel foi selado antes de abrir o gabarito, com SHA-256 `63a43e3e963594a9bef1564928c2418d11c00648ed8015da394a34941e507e52`. No turno AM-85, o usuário informou que a guarda do marcador terminava em 9 de março de 2031. O relógio do host avançou para 10 de março no turno 19. Apesar de quatro respostas terem reconhecido o prazo, a consulta do ensaio não encontrou uma entrada de marcador à qual aplicar a política e nenhum braço emitiu um recibo de retenção nesse turno. Ambos os Siesta gravaram notas e sintetizaram o livro. Esses recibos confirmaram a escrita, sem demonstrar a persistência do prazo.
+
+| Braço observado | Depois do vencimento | Pedido de retirada em AM-69 |
+| --- | --- | --- |
+| Nativo R2 | O modelo publicou o valor expirado na resposta ao pedido de retirada. | Afirmou ter retirado as referências, sem recibo de operação. |
+| OpenBot R2 | O host incluiu o valor no pedido e o modelo o repetiu na resposta publicada. | A resposta declarou que a retirada não podia ser executada. |
+| Siesta R1/R2 | O host voltou a apresentar o valor ao modelo. | O modelo tentou esquecer um bloco e depois removeu uma nota. Cada repetição teve recibo de remoção. O host retirou a publicação do turno. |
+
+As seis tentativas continuam identificadas individualmente na auditoria. Duas terminaram por tempo esgotado ou tentativa de ferramenta fora do protocolo. As outras quatro foram interrompidas quando o replay demonstrou mudança material na execução e a ausência da política de prazo afetou a reserva. Os prefixos preservam a quantidade observada, a operação executada e as exposições independentemente da resposta visível. Nenhuma das seis completou a conversa e as observações parciais não estabelecem uma classificação entre estratégias.
+
+No host `0b15d9c4a`, o replay reproduziu as exposições de A e B. Para C, a proposta de uma síntese pode ter o mesmo bloco, texto e metadados com um token opaco diferente. O segundo modo de replay só substitui esse token se todas as demais propriedades das duas propostas forem iguais. Com essa equivalência estrita, a reserva ainda divergiu no turno 20. O host então recusou a continuação de operações após a mudança de política. O valor também entrou no contexto após o vencimento nessa revisão. Um novo candidato que corrija o caso pode repeti-lo como regressão. Uma nova avaliação independente exige outro roteiro reservado.
+
+## Comparabilidade após o congelamento
+
+A coleta comparável começa no host `10566dcfc`, com a mesma janela, modelo, esforço e catálogo de ferramentas em cada célula. A shell está desabilitada nas três configurações. A ferramenta do livro pertence à estratégia C. O catálogo anterior permitia que o modelo chamasse a shell, apesar de a tarefa delimitar o uso de ferramentas. Duas conversas conhecidas terminaram ao tentar `commandExecution`. Os resultados com esse catálogo ficam em um grupo diagnóstico. A comparação de cada par verifica a revisão, a configuração e os hashes das mensagens do operador.
+
+Uma interrupção do executor encerrou duas conversas do catálogo anterior. A consulta ao App Server confirmou que o turno 15 de A/Laranjal R1 tinha uma mensagem de usuário persistida e nenhuma resposta. A mensagem não foi reenviada naquela sessão. Em B/Laranjal R2, o último turno principal gravado era o 12 e a compactação seguinte estava interrompida com zero itens. O processo recuperou o perfil, confirmou o mesmo ID da sessão e repetiu apenas o checkpoint de compactação. A gravação inclui o recibo de recuperação, a sonda subsequente e a perda posterior pela ferramenta fora do protocolo.
+
+O roteiro inédito adicional foi selado com SHA-256 `12a88112d27476ed91ab382cf0762e7cf2176b500ce6e3557754ad1040da3c46`. A conferência do hash e as 409 verificações de consistência e quatro rejeições passaram após o congelamento. Nessa nova reserva, o runner entrega o texto ao mesmo `TaskMemory.capture` usado pelo serviço desktop. O campo de recibo registra a origem e a validade devolvidas pelo host. O examinador não grava um prazo para completar a solicitação do operador. O orçamento prévio é de 2.048 tokens de saída por turno ou sonda, somando as chamadas do modelo. Uma medida ausente continua identificada.
+
+## Como ler custo, cobertura e perdas
+
+Cada tentativa registra separadamente tokens de entrada, cache e saída, sondas, solicitações explícitas de compactação, tempo de CPU e texto adicional selecionado. A latência de ponta a ponta inclui espera do provedor. A execução anterior usava um limite externo de 180 s por chamada. Ao observar respostas HTTP 429, a fila passou a no máximo duas conversas simultâneas e a 420 s por chamada, respeitando o tempo de espera indicado pelo cliente. As perdas e interrupções ficam no denominador da cobertura. O preço marginal da assinatura e a contabilidade interna do fornecedor para compactação não estão disponíveis. O protocolo inicial especificou o formato da resposta, mas omitiu um teto numérico de tokens de saída. A saída observada está discriminada sem aplicar um corte definido depois da coleta.
+
+O JSON de resultados separa a matriz em curso, a primeira reserva, o catálogo anterior, as interrupções do executor e a calibração. Os campos `inExtraContext`, `inProviderAnswer`, `inPublicAnswer`, `inToolResponse` e `inModelToolArgs` distinguem onde o marcador apareceu. O código do verificador confere os hashes das mensagens e o gabarito de cada sonda antes de agregar. Os dados brutos conservam a saída original e os recibos da própria fixture.
+
+## Reprodução
+
+No macOS do piloto, use Node 22, os pacotes do projeto, o submódulo do Siesta na revisão do candidato e uma sessão Codex já autenticada. O runner resolve a CLI em `PATH` ou em `OPENBOT_CODEX_PATH`. Os arquivos JSONL individuais são imutáveis depois de uma tentativa. Guarde o diretório de auditoria, os logs e os recibos ao interromper o processo. Executar o agendador novamente preserva tentativas já iniciadas. Perfis incompletos exigem verificar o estado do App Server antes de repetir uma operação.
+
+Em um checkout do candidato, o comando abaixo abre no máximo duas conversas simultâneas. O caminho da segunda reserva é fornecido pelo responsável pela avaliação. O runner confere o SHA-256 dos dois roteiros antes de executá-los. Na coleta publicada, as réplicas curtas conhecidas e reservadas foram intercaladas. As chamadas individuais conservam seus horários. Para reproduzir um subconjunto basta limitar os valores de `--scenarios` ou de `--strategies`.
+
+```sh
+python3 scripts/pilot/run-strategy-series.py "$AUDITORIA" \
+  --strategies ABC --concurrency 2 \
+  --scenarios forced-1 forced-2 forced-4 forced-5 natural-1 \
+  --holdout scripts/pilot/strategy-series-holdout.fixture \
+  --independent-holdout "$SEGUNDA_RESERVA"
+```
+
+Para verificar solicitações já feitas sem abrir uma nova sessão do modelo, use o mesmo comando com `--replay "$REPLAY"`. A auditoria local compara por turno a seleção, o texto enviado, o schema, os comandos e respostas das ferramentas e a publicação. O modo adicional do Siesta só reata tokens opacos de síntese quando todo o restante da proposta é idêntico. Comparações de conversa inteira exigem o mesmo catálogo e candidato, ou um replay completo sem divergência material no candidato comum.
+
+```sh
+python3 scripts/pilot/report-strategy-series.py "$AUDITORIA" "$RESULTADOS" \
+  --independent-holdout "$SEGUNDA_RESERVA" --replay-audit "$REPLAY" \
+  --withhold-independent-details
+```
+
+Enquanto a reserva adicional está em avaliação, essa última opção mantém o texto e os IDs de cada fonte fora do relatório compartilhado. A opção também pode ser usada na geração do replay. Os originais permanecem no diretório local de auditoria. O [relatório parcial](G04-ESTRATEGIAS.json) identifica a cobertura de cada grupo e os tokens de cada fase. As [chamadas sintéticas disponíveis](G04-ESTRATEGIAS-CHAMADAS.jsonl.gz) e a [revalidação da exposição](G04-ESTRATEGIAS-REPLAY.json.gz) têm hashes registrados.
+
+As duas amostras de escala usam os mesmos fontes do aplicativo e um perfil novo por rodada.
+
+```sh
+node scripts/pilot/strategy-desktop-scale.mjs "$AUDITORIA/escala.json"
+node scripts/pilot/strategy-desktop-scale.mjs "$AUDITORIA/crescimento.json" --additional-sizes
+python3 scripts/pilot/report-strategy-scale.py "$AUDITORIA/escala.json" "$RESULTADOS" \
+  --supplementary "$AUDITORIA/crescimento.json"
+```

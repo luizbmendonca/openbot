@@ -1,13 +1,4 @@
-import {
-  createEffect,
-  createMemo,
-  createResource,
-  createSignal,
-  For,
-  onCleanup,
-  onMount,
-  Show,
-} from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import type {
   AgentEvent,
   AgentModelId,
@@ -32,6 +23,7 @@ import { AVATAR_COLORS, AVATAR_SHAPES } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
 import { ChoiceCard, PromptCard } from "./ConversationPrompts";
+import { createConversationMemory, MemoryStrategyPicker } from "./MemoryStrategyPicker";
 import { OperatorToolsPanel } from "./OperatorToolsPanel";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
 import { ProviderFileGrant } from "./ProviderConnections";
@@ -559,6 +551,7 @@ function MessageActions(props: {
   onReact: (emoji: MessageReaction | null) => void;
   onReply: () => void;
   onCopy: () => void;
+  onRetention: () => void;
 }) {
   return (
     <div
@@ -647,6 +640,11 @@ function MessageActions(props: {
               {props.copied ? <CheckIcon /> : <CopyIcon />}
               <span>{props.copied ? "Copied" : "Copy"}</span>
             </button>
+            <Show when={props.message.author === "you"}>
+              <button type="button" role="menuitem" onClick={props.onRetention}>
+                Source retention
+              </button>
+            </Show>
           </div>
         </Show>
       </div>
@@ -892,38 +890,24 @@ function ThinkingDisclosure(props: { message: BotMessage }) {
 }
 
 export function Conversation(props: ConversationProps) {
-  const localSourceIds = createMemo(() => new Set(props.messages.map((message) => message.id)));
-  const [sharedIds] = createResource(
-    () => {
-      const id = props.bot?.id;
-      if (
-        !id ||
-        !props.messages.some(
-          (message) =>
-            message.author === "bot" &&
-            [...message.body.matchAll(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/giu)].some(
-              (match) => !localSourceIds().has(match[0]),
-            ),
-        )
-      )
-        return false;
-      return { id, count: props.messages.length };
-    },
-    async ({ id }) => ({
-      id,
-      sources:
-        (await window.openbot.agent.readTaskMemory(id)).sharedReferences?.map(
-          (source) => source.sourceId,
-        ) ?? [],
-    }),
+  const memory = createConversationMemory(
+    () => props.bot,
+    () => props.agentStatus,
   );
-  const sourceIds = createMemo(
-    () =>
-      new Set([
-        ...localSourceIds(),
-        ...(sharedIds()?.id === props.bot?.id ? (sharedIds()?.sources ?? []) : []),
-      ]),
-  );
+  const sourceIds = createMemo(() => {
+    const ids = new Set(props.messages.map((message) => message.id));
+    // Resolve references from prior turns only when clicked, under the host's current access policy.
+    for (const message of props.messages) {
+      if (message.author !== "bot") continue;
+      for (const part of linkedMessageParts(message.body)) {
+        if (part.url && part.text === part.url) continue;
+        for (const match of part.text.matchAll(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/giu)) {
+          ids.add(match[0]);
+        }
+      }
+    }
+    return ids;
+  });
   const [sharedSource, setSharedSource] = createSignal<{ owner: string; source: string }>();
 
   const agentReady = () => props.agentStatus.phase === "ready";
@@ -955,6 +939,33 @@ export function Conversation(props: ConversationProps) {
   const [pickerQuery, setPickerQuery] = createSignal("");
   const [activePickerOption, setActivePickerOption] = createSignal(0);
   const [openReactionMessageId, setOpenReactionMessageId] = createSignal<string | null>(null);
+  const [retainedSource, setRetainedSource] = createSignal<{ botId: string; source: string }>();
+  const [sourceDeadline, setSourceDeadline] = createSignal("");
+  const [sourceReceipt, setSourceReceipt] = createSignal("");
+  const [savingRetention, setSavingRetention] = createSignal(false);
+  async function scheduleSourceRetention(now: boolean) {
+    const target = retainedSource();
+    if (!target || savingRetention()) return;
+    setSavingRetention(true);
+    try {
+      const date = now ? new Date() : new Date(sourceDeadline());
+      if (!Number.isFinite(date.getTime())) throw Error("Choose a date and time.");
+      await window.openbot.agent.changeTaskMemory(target.botId, {
+        action: "source-retention",
+        sourceId: target.source,
+        retainUntil: date.toISOString(),
+      });
+      if (retainedSource() === target)
+        setSourceReceipt(
+          now ? "Original source removed." : "Removal scheduled for " + date.toLocaleString() + ".",
+        );
+    } catch (err) {
+      if (retainedSource() === target)
+        setSourceReceipt(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingRetention(false);
+    }
+  }
   const [openMoreMessageId, setOpenMoreMessageId] = createSignal<string | null>(null);
   const [expandedEmojiMessageId, setExpandedEmojiMessageId] = createSignal<string | null>(null);
   const [copiedMessageId, setCopiedMessageId] = createSignal<string | null>(null);
@@ -1479,6 +1490,7 @@ export function Conversation(props: ConversationProps) {
     if (
       !botId ||
       submitting() ||
+      memory.blocked() ||
       onboardingModelRequired() ||
       (!text.trim() && attachments.length === 0)
     )
@@ -1749,6 +1761,11 @@ export function Conversation(props: ConversationProps) {
               </Show>
               <div class="conversation-header-actions no-drag">
                 <Show when={props.bot}>
+                  <MemoryStrategyPicker
+                    view={memory.view()}
+                    busy={memory.busy()}
+                    onChoose={(id) => void memory.choose(id)}
+                  />
                   <ProviderModelPicker
                     value={settingsModel()}
                     modelOptions={props.modelOptions}
@@ -2009,8 +2026,55 @@ export function Conversation(props: ConversationProps) {
                               onReact={(emoji) => void reactToMessage(message, emoji)}
                               onReply={() => replyToMessage(message)}
                               onCopy={() => void copyMessage(message)}
+                              onRetention={() => {
+                                if (!props.bot) return;
+                                setRetainedSource({ botId: props.bot.id, source: message.id });
+                                setSourceDeadline("");
+                                setSourceReceipt("");
+                                setOpenMoreMessageId(null);
+                              }}
                             />
                           </div>
+                          <Show
+                            when={
+                              retainedSource()?.botId === props.bot?.id &&
+                              retainedSource()?.source === message.id
+                            }
+                          >
+                            <fieldset
+                              class="source-retention-controls"
+                              aria-label="Original source retention"
+                            >
+                              <label>
+                                Remove original at (local time){" "}
+                                <input
+                                  type="datetime-local"
+                                  value={sourceDeadline()}
+                                  onInput={(e) => setSourceDeadline(e.currentTarget.value)}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                disabled={!sourceDeadline() || savingRetention()}
+                                onClick={() => void scheduleSourceRetention(false)}
+                              >
+                                Schedule removal
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingRetention()}
+                                onClick={() => void scheduleSourceRetention(true)}
+                              >
+                                Remove original now
+                              </button>
+                              <button type="button" onClick={() => setRetainedSource(undefined)}>
+                                Close
+                              </button>
+                              <Show when={sourceReceipt()}>
+                                <p role="status">{sourceReceipt()}</p>
+                              </Show>
+                            </fieldset>
+                          </Show>
                           <Show when={message.reaction}>
                             {(reaction) => (
                               <button
@@ -2210,6 +2274,25 @@ export function Conversation(props: ConversationProps) {
             </div>
           )}
         </Show>
+        <Show when={memory.error()}>
+          <div class="composer-error" role="alert">
+            {memory.error()}
+            <Show when={!memory.view()}>
+              {" "}
+              <button type="button" onClick={() => void memory.reload()}>
+                Retry
+              </button>
+            </Show>
+          </div>
+        </Show>
+        <Show when={memory.view() && !memory.view()?.effective}>
+          <div class="composer-error" role="status">
+            {memory.view()?.choices.find((choice) => choice.id === memory.view()?.selected)
+              ?.reason ??
+              `Memory strategy ${memory.view()?.selected} is unavailable in this version.`}{" "}
+            Choose another memory strategy to send a message.
+          </div>
+        </Show>
         <Show when={composerError()}>
           <div class="composer-error" role="alert">
             {composerError()}
@@ -2286,7 +2369,9 @@ export function Conversation(props: ConversationProps) {
                 type="button"
                 class="voice-button"
                 aria-label={currentDraft().research ? "Start research" : "Send message"}
-                disabled={submitting() || !agentReady() || onboardingModelRequired()}
+                disabled={
+                  submitting() || memory.blocked() || !agentReady() || onboardingModelRequired()
+                }
                 onClick={() => void submitMessage()}
               >
                 {submitting() ? "…" : "↑"}
@@ -2742,6 +2827,7 @@ export function Conversation(props: ConversationProps) {
               {(botId) => (
                 <TaskMemoryPanel
                   botId={botId}
+                  activeStrategy={memory.view()?.effective}
                   messages={props.messages}
                   openSourceId={
                     sharedSource()?.owner === botId ? sharedSource()?.source : undefined

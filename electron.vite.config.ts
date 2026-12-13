@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, externalizeDepsPlugin } from "electron-vite";
 import solidPlugin from "vite-plugin-solid";
@@ -28,24 +29,58 @@ function buildRevision(): string | null {
   }
 }
 
-export default defineConfig({
-  main: {
-    define: { __OPENBOT_BUILD_REVISION__: JSON.stringify(buildRevision()) },
-    plugins: [externalizeDepsPlugin()],
-  },
-  preload: {
-    plugins: [externalizeDepsPlugin()],
-    build: {
-      rollupOptions: {
-        output: {
-          format: "cjs",
-          entryFileNames: "[name].cjs",
+export default defineConfig(({ command, mode }) => {
+  const distribution = command === "build" && mode !== "pilot";
+  const missingEngine = !existsSync(new URL("./vendor/siesta/src/index.ts", import.meta.url));
+  return {
+    main: {
+      define: {
+        __OPENBOT_BUILD_REVISION__: JSON.stringify(buildRevision()),
+        __OPENBOT_SIESTA_CHECKOUT_MISSING__: !distribution && missingEngine,
+      },
+      resolve: {
+        alias:
+          distribution || missingEngine
+            ? [
+                {
+                  find: /^\.\/siesta-strategy$/,
+                  replacement: fileURLToPath(
+                    new URL("./src/backend/siesta-distribution.ts", import.meta.url),
+                  ),
+                },
+              ]
+            : [],
+      },
+      plugins: [
+        externalizeDepsPlugin(),
+        {
+          name: "verify-siesta-distribution",
+          generateBundle() {
+            if (
+              distribution &&
+              Array.from(this.getModuleIds()).some((id) =>
+                id.replaceAll("\\", "/").includes("/vendor/siesta/"),
+              )
+            )
+              this.error("The distributed bundle contains the local Siesta engine.");
+          },
+        },
+      ],
+    },
+    preload: {
+      plugins: [externalizeDepsPlugin()],
+      build: {
+        rollupOptions: {
+          output: {
+            format: "cjs",
+            entryFileNames: "[name].cjs",
+          },
         },
       },
     },
-  },
-  renderer: {
-    publicDir: resolve("build/bastion/renderer"),
-    plugins: [solidPlugin(), tailwindcss()],
-  },
+    renderer: {
+      publicDir: fileURLToPath(new URL("./build/bastion/renderer", import.meta.url)),
+      plugins: [solidPlugin(), tailwindcss()],
+    },
+  };
 });

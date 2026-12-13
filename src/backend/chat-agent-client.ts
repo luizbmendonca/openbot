@@ -14,10 +14,16 @@ import {
   getArray,
   getString,
   isRecord,
+  type RequestId,
+  type RpcError,
   type TurnRecord,
 } from "./protocol";
 import {
+  type ChatMemoryTool,
   type FileAccess,
+  type LocalModelWindow,
+  localModelWindow,
+  MemoryTurnInterrupted,
   type ProviderConnection,
   ProviderWindowError,
   runProviderChat,
@@ -36,6 +42,10 @@ export class ChatAgentClient
 {
   readonly provider;
   running = false;
+  #memoryCalls = new Map<
+    RequestId,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >();
   #instructions = new Map<string, string>();
   #turns = new Map<string, TurnRecord[]>();
   #active = new Map<string, { id: string; controller: AbortController; promise: Promise<void> }>();
@@ -58,8 +68,76 @@ export class ChatAgentClient
     this.#turns.clear();
   }
   notify() {}
-  respond() {}
-  respondError() {}
+  respond(id: RequestId, value: unknown) {
+    this.#memoryCalls.get(id)?.resolve(value);
+  }
+  respondError(id: RequestId, error: RpcError) {
+    this.#memoryCalls.get(id)?.reject(Error(error.message));
+  }
+  #memoryTool(params: unknown, threadId: string, turnId: string): ChatMemoryTool | undefined {
+    if (!isRecord(params) || !isRecord(params.memoryTool)) return;
+    const description = getArray(params.memoryTool, "tools").find(
+      (tool) => getString(tool, "name") === "operate",
+    );
+    if (
+      !isRecord(description) ||
+      !isRecord(description.inputSchema) ||
+      typeof params.memoryCurrent !== "function"
+    )
+      throw Error("Memory tools require a live strategy and capability.");
+    const current = params.memoryCurrent as () => boolean;
+    return {
+      schema: description.inputSchema,
+      description: String(description.description),
+      current,
+      outputCurrent:
+        typeof params.memoryOutputCurrent === "function"
+          ? (params.memoryOutputCurrent as () => boolean)
+          : current,
+      operate: async (args, signal) => {
+        signal.throwIfAborted();
+        const id = randomUUID();
+        const response = new Promise<unknown>((resolve, reject) =>
+          this.#memoryCalls.set(id, { resolve, reject }),
+        );
+        const abort = () => this.#memoryCalls.get(id)?.reject(Error("Memory request interrupted."));
+        signal.addEventListener("abort", abort, { once: true });
+        try {
+          this.emit("request", {
+            id,
+            method: "item/tool/call",
+            params: {
+              threadId,
+              turnId,
+              callId: id,
+              namespace: "memory",
+              tool: "operate",
+              arguments: args,
+            },
+          });
+          const result = await response;
+          if (!isRecord(result)) throw Error("Invalid memory tool response.");
+          const text = getArray(result, "contentItems")
+            .map((item) => getString(item, "text") ?? "")
+            .join("\n");
+          if (result.success === true) return text;
+          if (result.success === false) {
+            const body = JSON.parse(text);
+            if (
+              isRecord(body) &&
+              body.error === "invalid_memory_arguments" &&
+              body.applied === false
+            )
+              return text;
+          }
+          throw Error("The memory operation was refused.");
+        } finally {
+          this.#memoryCalls.delete(id);
+          signal.removeEventListener("abort", abort);
+        }
+      },
+    };
+  }
   async request<T>(method: string, params: unknown): Promise<T> {
     if (!this.running) throw new Error("Provider disconnected.");
     const threadId = getString(params, "threadId") ?? randomUUID();
@@ -150,6 +228,18 @@ export class ChatAgentClient
             getString(params, "memoryResearchRun"),
             selected,
             fileOutput,
+            this.#memoryTool(params, threadId, turn.id),
+            isRecord(params) &&
+              isRecord(params.localWindow) &&
+              typeof params.localWindow.tokens === "number" &&
+              Number.isSafeInteger(params.localWindow.tokens) &&
+              params.localWindow.tokens > 0 &&
+              (params.localWindow.source === "loaded" || params.localWindow.source === "configured")
+              ? { tokens: params.localWindow.tokens, source: params.localWindow.source }
+              : undefined,
+            isRecord(params) && typeof params.sourcePolicyCurrent === "function"
+              ? (params.sourcePolicyCurrent as () => boolean)
+              : undefined,
           ),
         );
         this.#active.set(threadId, { id: turn.id, controller, promise });
@@ -169,6 +259,9 @@ export class ChatAgentClient
     researchRun: string | null,
     selected: FileAccess,
     fileOutput?: FileSkillOutput,
+    memory?: ChatMemoryTool,
+    window?: LocalModelWindow,
+    sourcePolicyCurrent?: () => boolean,
   ) {
     const notify = (method: string, params: Record<string, unknown>) =>
       this.emit("notification", { method, params: { threadId, turnId: turn.id, ...params } });
@@ -190,7 +283,7 @@ export class ChatAgentClient
               used,
               prompt,
               signal,
-              Math.min(2048, Math.floor(providerWindow(used) / 4)),
+              Math.min(2048, Math.floor((window?.tokens ?? providerWindow(used)) / 4)),
               sources
                 ? undefined
                 : {
@@ -203,9 +296,13 @@ export class ChatAgentClient
                   },
               format,
               fileOutput,
+              memory,
+              window,
+              sourcePolicyCurrent,
             ).catch(async (error) => {
               if (
                 signal.aborted ||
+                memory ||
                 fileRead ||
                 !(error instanceof Error) ||
                 !/quota|rate limit/i.test(error.message)
@@ -215,14 +312,18 @@ export class ChatAgentClient
               // A selection reply needs a provider that can enforce the source schema.
               if (!backup || (sources && backup.provider === "copilot")) throw error;
               used = backup;
+              const backupWindow = await localModelWindow(backup, signal);
               return runProviderChat(
                 backup,
                 prompt,
                 signal,
-                Math.min(2048, Math.floor(providerWindow(backup) / 4)),
+                Math.min(2048, Math.floor((backupWindow?.tokens ?? providerWindow(backup)) / 4)),
                 undefined,
                 format,
                 fileOutput,
+                undefined,
+                backupWindow,
+                sourcePolicyCurrent,
               );
             });
       signal.throwIfAborted();
@@ -252,7 +353,11 @@ export class ChatAgentClient
       notify("item/completed", { item });
       notify("provider/usage", { itemId: item.id, ...item.usage });
     } catch (error) {
-      turn.status = controller.signal.aborted ? "interrupted" : "failed";
+      turn.status =
+        controller.signal.aborted || error instanceof MemoryTurnInterrupted
+          ? "interrupted"
+          : "failed";
+      if (error instanceof MemoryTurnInterrupted) openbotFailure = error.message;
       if (turn.status === "failed") {
         openbotFailure =
           error instanceof MemoryAnswerError || error instanceof ProviderWindowError

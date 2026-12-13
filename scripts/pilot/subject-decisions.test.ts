@@ -33,6 +33,7 @@ it.runIf(provider === "ollama" || provider === "lmstudio")(
     const previous = new BotStore(profile, profile);
     await previous.initialize();
     const bot = await previous.createBot();
+    previous.taskMemory.setStrategy(bot.id, "openbot", null);
     async function capture(text: string, author: "user" | "assistant" = "user"): Promise<string> {
       const id = randomUUID();
       await previous.taskMemory.capture(

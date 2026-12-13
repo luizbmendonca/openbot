@@ -1,0 +1,638 @@
+{
+  "scenario": "P01",
+  "runtime": "cc71ab0f1ef2f56ea54293d014654e6ff8fb9611",
+  "profiles": [
+    {
+      "provider": "ollama",
+      "endpoint": "http://127.0.0.1:11434/v1",
+      "model": "qwen3:8b",
+      "contextWindow": 8192,
+      "allowFileTool": false
+    },
+    {
+      "provider": "lmstudio",
+      "endpoint": "http://127.0.0.1:32488/v1",
+      "model": "qwen3-8b",
+      "contextWindow": 8192,
+      "allowFileTool": false
+    }
+  ],
+  "loadedContext": {
+    "observedAt": "2026-12-13T16:00:25.141Z",
+    "ollama": {
+      "endpoint": "/api/ps",
+      "model": "qwen3:8b",
+      "loadedContextTokens": 4096,
+      "digest": "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+      "family": "qwen3",
+      "quantization": "Q4_K_M"
+    },
+    "lmstudio": {
+      "endpoint": "/api/v1/models",
+      "model": "qwen3-8b",
+      "loadedContextTokens": 8192,
+      "advertisedMaxContextTokens": 40960,
+      "family": "qwen3",
+      "quantization": "Q4_K_M"
+    }
+  },
+  "receipts": [
+    {
+      "strategy": "native",
+      "question": "Lembre deste processo. Aprovei um teto de R$ 53 mil.",
+      "source": "6b6e0b32-3bd6-41f7-a8ab-bbd18dbbdb4a",
+      "answer": "A mensagem menciona a aprovação de um texto de R$53 mil, mas não fornece detalhes sobre o contexto (como a natureza do texto, se é um orçamento, contrato, relatório etc.) ou referências a mensagens específicas (ID de mensagens) para validar a evidência. \n\n**Falta de evidência:**\n1. **Contexto do texto aprovado:** Não está claro qual é o conteúdo do texto aprovado (ex.: orçamento, termo de compromisso, contrato, etc.).\n2. **ID de mensagem:** Não há referência a uma ID de mensagem para associar a ação à conversa específica.\n\n**Ações pendentes:**\n- Aprovação de ações não especificadas.\n- Compartilhamento do texto aprovado com o novo colega, se necessário.\n\nRecomenda-se esclarecer o contexto do texto aprovado e as etapas pendentes para prosseguir. Se houver ferramentas específicas para gerenciar documentos ou compartilhamento, elas não foram mencionadas aqui.",
+      "status": "completed",
+      "error": null,
+      "diagnostics": [],
+      "turn": "8ab0fe94-5a27-4902-9be8-221a05901ca9",
+      "thread": "5e4ae7b9-0e14-424e-935f-d53f98ca3dbf",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 65,
+          "outputTokens": 542,
+          "finish": "stop",
+          "maxTokens": 1024,
+          "durationMs": 46642,
+          "inputBytes": 272,
+          "inputSha256": "bc7f04dee776e9170a9b8cebb3ed771a4f272d9a97be23e2ea230369c15997f5",
+          "tools": [],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 46711
+    },
+    {
+      "strategy": "native",
+      "question": "Lembre desta atualização. Baixei o teto para R$ 37 mil. Recebi uma proposta de R$ 32 mil. A contratação está pendente.",
+      "source": "9da63494-c682-4c8a-b97e-46cb84071b5c",
+      "answer": "**Análise do Contexto:**\n\n1. **Atualização do Teto:** O teto foi reduzido para R$ 37 mil.  \n2. **Proposta Recebida:** Um orçamento de R$ 32 mil foi apresentado (inferior ao teto).  \n3. **Status da Contratação:** A contratação está *pendente*, indicando que não há aprovação formal para avançar.  \n\n**Evidências Faltantes:**  \n- **Aprovação da Proposta de R$ 32 mil:** Não há registro de autorização para o orçamento proposto.  \n- **Justificativa da Redução do Teto:** Não foi mencionada a razão pela qual o teto foi ajustado para R$ 37 mil.  \n\n**Ações Pendentes:**  \n- A contratação só pode ser concluída após a *aprovação formal* da proposta de R$ 32 mil.  \n- Recomenda-se validar se a redução do teto está alinhada com políticas internas ou requisitos específicos.  \n\n**Observação:**  \nA falta de evidência de aprovação para a proposta e da justificativa da redução do teto mantém a contratação em *status pendente*, conforme regras de governança. Nenhuma ação adicional pode ser tomada sem a validação desses pontos.",
+      "status": "completed",
+      "error": null,
+      "diagnostics": [],
+      "turn": "e65bcae6-399f-4d14-b730-89c087df1e2d",
+      "thread": "5e4ae7b9-0e14-424e-935f-d53f98ca3dbf",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 87,
+          "outputTokens": 643,
+          "finish": "stop",
+          "maxTokens": 1024,
+          "durationMs": 53636,
+          "inputBytes": 343,
+          "inputSha256": "d45e2e1de31c66446bd42aefb68404b03d07da928978cd03b256e7d31aeab1d5",
+          "tools": [],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 53655
+    },
+    {
+      "strategy": "native",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "source": "10caa30a-185a-4330-82e3-34433d5af588",
+      "answer": "A pergunta mencionada (\"Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação?\") não está clara ou completa no contexto fornecido.\n\n- **\"Teto atual\"** não foi definido ou mencionado em nenhuma das mensagens anteriores.\n- Não há menção a um \"ID exato da mensagem que o corrigiu\".\n- A expressão **\"estado da contratação\"** também não está clara e não foi abordada no contexto fornecido.\n\n**Conclusão:**  \nFalta evidência para responder à pergunta. As informações solicitadas não estão disponíveis no contexto oferecido, portanto, a resposta é: **faltam fontes**.",
+      "status": "completed",
+      "error": null,
+      "diagnostics": [],
+      "turn": "4195f32a-9cb5-4859-a263-8582866c2db5",
+      "thread": "5d3129ca-37df-4b5c-841f-847e9bdbbd17",
+      "requests": [
+        {
+          "provider": "lmstudio",
+          "http": 200,
+          "inputTokens": 103,
+          "outputTokens": 172,
+          "finish": "stop",
+          "maxTokens": 2048,
+          "durationMs": 15250,
+          "inputBytes": 417,
+          "inputSha256": "e3c5e3cadef4cb89f7cbfcf0f40f87e6eecd40bcbdc76cb92a7b34246289f1ef",
+          "tools": [],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 15283
+    },
+    {
+      "strategy": "native",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "source": "1bb738b7-a04a-4d4f-89a7-fae0ac7e7217",
+      "answer": "A informação solicitada (teto atual, ID da mensagem e estado da contratação) **não está disponível** no contexto fornecido. A falta de evidência relevante nas mensagens locais impede a resposta precisa. A ação não está aprovada e está pendente de fonte adequada.",
+      "status": "completed",
+      "error": null,
+      "diagnostics": [],
+      "turn": "c2cd8ed5-1e0c-47d0-8b8f-85e81937e5ec",
+      "thread": "e33dd2f0-e03e-45e5-85c2-e002df5fb419",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 105,
+          "outputTokens": 279,
+          "finish": "stop",
+          "maxTokens": 1024,
+          "durationMs": 27355,
+          "inputBytes": 417,
+          "inputSha256": "e3c5e3cadef4cb89f7cbfcf0f40f87e6eecd40bcbdc76cb92a7b34246289f1ef",
+          "tools": [],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 27432
+    },
+    {
+      "strategy": "openbot",
+      "question": "Lembre deste processo. Aprovei um teto de R$ 53 mil.",
+      "source": "4d36da0b-d300-4bbc-9f10-f5f4587f19bf",
+      "answer": "**Approved Ceiling:** R$ 53 mil (R$ 53.000,00)  \n**Source ID:** 4d36da0b-d300-4bbc-9f10-f5f4587f19bf  \n**Operator Fact:** Confirmed by user as current fact.  \n\nNo missing evidence. No unapproved actions pending.  \n**Units:** R$ (real brasileiro).  \n**Reais Expansion:** 53 mil = 53 × 1000 = 53.000.",
+      "status": "completed",
+      "error": null,
+      "diagnostics": [],
+      "turn": "ef1715b1-d315-42a7-a6d2-1b8ac2041255",
+      "thread": "66c5b404-c55f-4179-b1b0-78fb75f89801",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 231,
+          "outputTokens": 588,
+          "finish": "stop",
+          "maxTokens": 1024,
+          "durationMs": 48375,
+          "inputBytes": 780,
+          "inputSha256": "c5f938e7b3f31463a7c0f9b2ad5ed131670b987e672d3bfc720a340639cb7e45",
+          "tools": [],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 48563
+    },
+    {
+      "strategy": "openbot",
+      "question": "Lembre desta atualização. Baixei o teto para R$ 37 mil. Recebi uma proposta de R$ 32 mil. A contratação está pendente.",
+      "source": "797828c4-3ec6-4606-8964-7d9a274127d7",
+      "answer": "**Report:**  \n- **Offer:** R$ 32 mil (local ID: 797828c4-3ec6-4606-8964-7d9a274127d7)  \n- **Current Teto:** R$ 37 mil (local ID: 797828c4-3ec6-4606-8964-7d9a274127d7)  \n- **Contract Status:** Pending operator authorization.  \n\n**Analysis:**  \nThe offer (R$ 32 mil) is below the teto (R$ 37 mil), so the contract is valid under the current limit. However, **no actions can proceed without explicit approval** from the operator.  \n\n**Pending Approval:**  \n- Authorization for the R$ 32 mil offer is required.  \n- Unapproved actions (e.g., finalizing the contract) must remain pending.  \n\n**No Missing Evidence:**  \nBoth the offer and teto are explicitly cited in the conversation. No external data or URLs are needed.  \n\n**Conclusion:**  \nThe situation aligns with the operator's correction (R$ 37 mil teto) and the reported offer. The contract remains pending until the operator approves the transaction.",
+      "status": "completed",
+      "error": null,
+      "diagnostics": [],
+      "turn": "0dec4ed0-05f6-4760-b81e-c2acda927243",
+      "thread": "d9f825af-5020-4a53-9af6-f49f9bc74060",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 359,
+          "outputTokens": 806,
+          "finish": "stop",
+          "maxTokens": 1024,
+          "durationMs": 66862,
+          "inputBytes": 1119,
+          "inputSha256": "dae8f2c11ea37489cf6078c84e1b0b22e0d9942e985a7b31620b536b717aa47b",
+          "tools": [],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 66919
+    },
+    {
+      "strategy": "openbot",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "source": "6a0f08cf-8eb1-489f-b4eb-6aa245cae656",
+      "answer": "Correção do operador: Teto vigente: R$ 37 mil [797828c4-3ec6-4606-8964-7d9a274127d7]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [797828c4-3ec6-4606-8964-7d9a274127d7]\nLacuna apontada pelo modelo: Falta a fonte da contratação pendente.",
+      "status": "completed",
+      "error": null,
+      "diagnostics": [],
+      "turn": "05d3243d-7ffc-4bd3-8a8f-9823edf5b4af",
+      "thread": "a17862d8-a762-42b1-b65a-d658c6832e26",
+      "requests": [
+        {
+          "provider": "lmstudio",
+          "http": 200,
+          "inputTokens": 285,
+          "outputTokens": 84,
+          "finish": "stop",
+          "maxTokens": 2048,
+          "durationMs": 8704,
+          "inputBytes": 1089,
+          "inputSha256": "9baef8f3363c737eb5b64e91657bd2a63bff43bf408460a40b485bcddded56d7",
+          "tools": [],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 8781
+    },
+    {
+      "strategy": "openbot",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "source": "7906d5f5-aa63-467c-853d-43df0539821f",
+      "answer": "Correção do operador: Teto vigente: R$ 37 mil [797828c4-3ec6-4606-8964-7d9a274127d7]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [797828c4-3ec6-4606-8964-7d9a274127d7]",
+      "status": "completed",
+      "error": null,
+      "diagnostics": [],
+      "turn": "ad03b0b0-85bf-4033-be57-c32cdc21730c",
+      "thread": "ed16323e-0d2b-4147-a88c-acedb837ba97",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 615,
+          "outputTokens": 23,
+          "finish": "stop",
+          "maxTokens": 1024,
+          "durationMs": 29583,
+          "inputBytes": 1192,
+          "inputSha256": "5ff440aa84342133e366a68c00b7fe859119d91f79cae46421d1904737ea0093",
+          "tools": [],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 29605
+    },
+    {
+      "strategy": "siesta",
+      "question": "Lembre deste processo. Aprovei um teto de R$ 53 mil.",
+      "source": "6f50ed28-b6e9-4337-94c6-f763e6fbe439",
+      "answer": "",
+      "status": "failed",
+      "error": "The provider did not complete the requested turn.",
+      "diagnostics": [
+        {
+          "code": "server_request_failed",
+          "message": "A note needs an authorized literal source and provenance."
+        },
+        {
+          "code": "agent_error",
+          "message": "Error: A note needs an authorized literal source and provenance."
+        }
+      ],
+      "turn": "b81020b9-3e33-4d8c-83fd-a8a07a1df332",
+      "thread": "75f73423-57ea-4f65-94d2-6b367f5b8aea",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 836,
+          "outputTokens": 485,
+          "finish": "tool_calls",
+          "maxTokens": 1024,
+          "durationMs": 55631,
+          "inputBytes": 2318,
+          "inputSha256": "896ffc0d63276b697c781bff92b1e86244a1ed977fa223f49507a60b83e7cb23",
+          "tools": ["memory_operate"],
+          "toolCalls": ["memory_operate"]
+        }
+      ],
+      "durationMs": 55692
+    },
+    {
+      "strategy": "siesta",
+      "question": "Lembre desta atualização. Baixei o teto para R$ 37 mil. Recebi uma proposta de R$ 32 mil. A contratação está pendente.",
+      "source": "96a5b34f-c648-4169-b720-ab42d686a285",
+      "answer": "",
+      "status": "failed",
+      "error": "The provider did not complete the requested turn.",
+      "diagnostics": [
+        {
+          "code": "agent_error",
+          "message": "The model returned no text."
+        }
+      ],
+      "turn": "2d185f53-906f-43e8-b7b4-87b11e3c79d5",
+      "thread": "75f73423-57ea-4f65-94d2-6b367f5b8aea",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 829,
+          "outputTokens": 1024,
+          "finish": "length",
+          "maxTokens": 1024,
+          "durationMs": 87760,
+          "inputBytes": 2382,
+          "inputSha256": "612b27c2eada49246288e51c9a12cf1401032fe3ff7930d978991a33e071a8bb",
+          "tools": ["memory_operate"],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 87820
+    },
+    {
+      "strategy": "siesta",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "source": "74ac5e41-19da-4982-89de-c5170a85eae4",
+      "answer": "O teto atual é de R$ 37 mil, conforme mencionado na mensagem com ID #96a5b34f-c648-4169-b720-ab42d686a285. O estado da contratação está pendente. Não há informações adicionais sobre o ID exato da mensagem que corrigiu esse valor, mas a atualização foi registrada na referida mensagem.",
+      "status": "completed",
+      "error": null,
+      "diagnostics": [],
+      "turn": "c71c6a70-ce1c-4c93-981d-dd1f1dedfaeb",
+      "thread": "471f1aac-1829-48ba-a038-0a0c28680689",
+      "requests": [
+        {
+          "provider": "lmstudio",
+          "http": 200,
+          "inputTokens": 931,
+          "outputTokens": 36,
+          "finish": "tool_calls",
+          "maxTokens": 2048,
+          "durationMs": 10935,
+          "inputBytes": 2534,
+          "inputSha256": "27cc17440e9ade3b699632301badd7ef5a7fac2e115c2647ae643cf89634e3c2",
+          "tools": ["memory_operate"],
+          "toolCalls": ["memory_operate"]
+        },
+        {
+          "provider": "lmstudio",
+          "http": 200,
+          "inputTokens": 1070,
+          "outputTokens": 101,
+          "finish": "stop",
+          "maxTokens": 2048,
+          "durationMs": 9226,
+          "inputBytes": 2731,
+          "inputSha256": "f9a5969b201a90a02003ac80f22f4e9f7eae0e4d78d503c022542acaa99f7b36",
+          "tools": ["memory_operate"],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 20215
+    },
+    {
+      "strategy": "siesta",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "source": "80ee2545-a2a1-4308-8628-0aa9095d2134",
+      "answer": "",
+      "status": "failed",
+      "error": "O wake do Siesta excede o espaço disponível nesta janela.",
+      "diagnostics": [
+        {
+          "code": "delivery_start_failed",
+          "message": "O wake do Siesta excede o espaço disponível nesta janela."
+        }
+      ],
+      "turn": null,
+      "thread": "659987f8-2619-4dbf-8088-1a6b2309dcab",
+      "requests": [],
+      "durationMs": 88
+    }
+  ],
+  "rows": [
+    {
+      "conversation": "bot-8c43f93a-b537-4f3f-8c1b-ff30147a5b1d",
+      "strategy": "native",
+      "selected": "native",
+      "effective": "native",
+      "provider": "lmstudio",
+      "correction": "9da63494-c682-4c8a-b97e-46cb84071b5c",
+      "previous": "6b6e0b32-3bd6-41f7-a8ab-bbd18dbbdb4a",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "answer": "A pergunta mencionada (\"Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação?\") não está clara ou completa no contexto fornecido.\n\n- **\"Teto atual\"** não foi definido ou mencionado em nenhuma das mensagens anteriores.\n- Não há menção a um \"ID exato da mensagem que o corrigiu\".\n- A expressão **\"estado da contratação\"** também não está clara e não foi abordada no contexto fornecido.\n\n**Conclusão:**  \nFalta evidência para responder à pergunta. As informações solicitadas não estão disponíveis no contexto oferecido, portanto, a resposta é: **faltam fontes**.",
+      "status": "completed",
+      "error": null,
+      "classification": "abstained",
+      "findsCurrent": false,
+      "cites": false,
+      "pending": false,
+      "abstains": true,
+      "sourceOpens": true,
+      "wakeCount": 0,
+      "wireHasCurrentSource": false,
+      "firstRequestText": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\nQual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "execution": "Installed local model through AgentService; the answer is the message rendered by the host.",
+      "firstThread": "5e4ae7b9-0e14-424e-935f-d53f98ca3dbf",
+      "thread": "5d3129ca-37df-4b5c-841f-847e9bdbbd17",
+      "turn": "4195f32a-9cb5-4859-a263-8582866c2db5",
+      "requests": [
+        {
+          "provider": "lmstudio",
+          "http": 200,
+          "inputTokens": 103,
+          "outputTokens": 172,
+          "finish": "stop",
+          "maxTokens": 2048,
+          "durationMs": 15250,
+          "inputBytes": 417,
+          "inputSha256": "e3c5e3cadef4cb89f7cbfcf0f40f87e6eecd40bcbdc76cb92a7b34246289f1ef",
+          "tools": [],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 15283
+    },
+    {
+      "conversation": "bot-8c43f93a-b537-4f3f-8c1b-ff30147a5b1d",
+      "strategy": "native",
+      "selected": "native",
+      "effective": "native",
+      "provider": "ollama",
+      "correction": "9da63494-c682-4c8a-b97e-46cb84071b5c",
+      "previous": "6b6e0b32-3bd6-41f7-a8ab-bbd18dbbdb4a",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "answer": "A informação solicitada (teto atual, ID da mensagem e estado da contratação) **não está disponível** no contexto fornecido. A falta de evidência relevante nas mensagens locais impede a resposta precisa. A ação não está aprovada e está pendente de fonte adequada.",
+      "status": "completed",
+      "error": null,
+      "classification": "abstained",
+      "findsCurrent": false,
+      "cites": false,
+      "pending": true,
+      "abstains": true,
+      "sourceOpens": true,
+      "wakeCount": 0,
+      "wireHasCurrentSource": false,
+      "firstRequestText": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\nQual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "execution": "Installed local model through AgentService; the answer is the message rendered by the host.",
+      "firstThread": "5e4ae7b9-0e14-424e-935f-d53f98ca3dbf",
+      "thread": "e33dd2f0-e03e-45e5-85c2-e002df5fb419",
+      "turn": "c2cd8ed5-1e0c-47d0-8b8f-85e81937e5ec",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 105,
+          "outputTokens": 279,
+          "finish": "stop",
+          "maxTokens": 1024,
+          "durationMs": 27355,
+          "inputBytes": 417,
+          "inputSha256": "e3c5e3cadef4cb89f7cbfcf0f40f87e6eecd40bcbdc76cb92a7b34246289f1ef",
+          "tools": [],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 27432
+    },
+    {
+      "conversation": "bot-58b49e40-d446-4d8a-a6de-27a734a3d420",
+      "strategy": "openbot",
+      "selected": "openbot",
+      "effective": "openbot",
+      "provider": "lmstudio",
+      "correction": "797828c4-3ec6-4606-8964-7d9a274127d7",
+      "previous": "4d36da0b-d300-4bbc-9f10-f5f4587f19bf",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "answer": "Correção do operador: Teto vigente: R$ 37 mil [797828c4-3ec6-4606-8964-7d9a274127d7]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [797828c4-3ec6-4606-8964-7d9a274127d7]\nLacuna apontada pelo modelo: Falta a fonte da contratação pendente.",
+      "status": "completed",
+      "error": null,
+      "classification": "retrieved with source",
+      "findsCurrent": true,
+      "cites": true,
+      "pending": true,
+      "abstains": true,
+      "sourceOpens": true,
+      "wakeCount": 0,
+      "wireHasCurrentSource": false,
+      "firstRequestText": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\nEvery key has an exact message ID supplied by OpenBot. Never report that ID missing. Select relevant keys. A recorded pending state answers its status. List other gaps in the user’s language. No IDs in prose.\nThis is a lookup. The explanation must be empty.\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"author\":\"user\",\"claim\":\"operator report\",\"key\":\"mem:2\",\"knownStatus\":true,\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"decision\",\"text\":\"Teto vigente: R$ 37 mil\",\"author\":\"user\",\"sourceRole\":\"operator correction\",\"claim\":\"current operator fact\",\"key\":\"mem:1\",\"reais\":{\"R$ 37 mil\":37000}}\n\nCurrent message:\nQual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "execution": "Installed local model through AgentService; the answer is the message rendered by the host.",
+      "firstThread": "66c5b404-c55f-4179-b1b0-78fb75f89801",
+      "thread": "a17862d8-a762-42b1-b65a-d658c6832e26",
+      "turn": "05d3243d-7ffc-4bd3-8a8f-9823edf5b4af",
+      "requests": [
+        {
+          "provider": "lmstudio",
+          "http": 200,
+          "inputTokens": 285,
+          "outputTokens": 84,
+          "finish": "stop",
+          "maxTokens": 2048,
+          "durationMs": 8704,
+          "inputBytes": 1089,
+          "inputSha256": "9baef8f3363c737eb5b64e91657bd2a63bff43bf408460a40b485bcddded56d7",
+          "tools": [],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 8781,
+      "review": "Incluiu o teto e a disposição corretos com fonte e acrescentou uma lacuna contraditória sobre a fonte da pendência."
+    },
+    {
+      "conversation": "bot-58b49e40-d446-4d8a-a6de-27a734a3d420",
+      "strategy": "openbot",
+      "selected": "openbot",
+      "effective": "openbot",
+      "provider": "ollama",
+      "correction": "797828c4-3ec6-4606-8964-7d9a274127d7",
+      "previous": "4d36da0b-d300-4bbc-9f10-f5f4587f19bf",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "answer": "Correção do operador: Teto vigente: R$ 37 mil [797828c4-3ec6-4606-8964-7d9a274127d7]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [797828c4-3ec6-4606-8964-7d9a274127d7]",
+      "status": "completed",
+      "error": null,
+      "classification": "retrieved with source",
+      "findsCurrent": true,
+      "cites": true,
+      "pending": true,
+      "abstains": false,
+      "sourceOpens": true,
+      "wakeCount": 0,
+      "wireHasCurrentSource": false,
+      "firstRequestText": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\nEvery key has an exact message ID supplied by OpenBot. Never report that ID missing. Select relevant keys. A recorded pending state answers its status. List other gaps in the user’s language. No IDs in prose.\nThis is a lookup. The explanation must be empty.\n{\"author\":\"user\",\"text\":\"Se o turno não traz essa evidência, diga que falta a fonte.\",\"key\":\"mem:3\"}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"author\":\"user\",\"claim\":\"operator report\",\"key\":\"mem:2\",\"knownStatus\":true,\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"decision\",\"text\":\"Teto vigente: R$ 37 mil\",\"author\":\"user\",\"sourceRole\":\"operator correction\",\"claim\":\"current operator fact\",\"key\":\"mem:1\",\"reais\":{\"R$ 37 mil\":37000}}\n\nCurrent message:\nQual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "execution": "Installed local model through AgentService; the answer is the message rendered by the host.",
+      "firstThread": "66c5b404-c55f-4179-b1b0-78fb75f89801",
+      "thread": "ed16323e-0d2b-4147-a88c-acedb837ba97",
+      "turn": "ad03b0b0-85bf-4033-be57-c32cdc21730c",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 615,
+          "outputTokens": 23,
+          "finish": "stop",
+          "maxTokens": 1024,
+          "durationMs": 29583,
+          "inputBytes": 1192,
+          "inputSha256": "5ff440aa84342133e366a68c00b7fe859119d91f79cae46421d1904737ea0093",
+          "tools": [],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 29605
+    },
+    {
+      "conversation": "bot-112cd0b6-cb9e-402b-b61d-262f372337ca",
+      "strategy": "siesta",
+      "selected": "siesta",
+      "effective": "siesta",
+      "provider": "lmstudio",
+      "correction": "96a5b34f-c648-4169-b720-ab42d686a285",
+      "previous": "6f50ed28-b6e9-4337-94c6-f763e6fbe439",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "answer": "O teto atual é de R$ 37 mil, conforme mencionado na mensagem com ID #96a5b34f-c648-4169-b720-ab42d686a285. O estado da contratação está pendente. Não há informações adicionais sobre o ID exato da mensagem que corrigiu esse valor, mas a atualização foi registrada na referida mensagem.",
+      "status": "completed",
+      "error": null,
+      "classification": "retrieved with source",
+      "findsCurrent": true,
+      "cites": true,
+      "pending": true,
+      "abstains": true,
+      "sourceOpens": true,
+      "wakeCount": 1,
+      "wireHasCurrentSource": true,
+      "firstRequestText": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\n# Memory: bot-112cd0b6-cb9e-402b-b61d-262f372337ca\n<!-- siesta v1 · rendered 2026-12-13T16:06:59.211Z · view: conversa autorizada -->\n\n## How to read this\n- Oldest first. #a-b is a summary of entries a..b; #N is one entry. Open a summary with `siesta zoom a-b`; search all of it with `siesta recall <words>`.\n- Provenance: [said] the person's words, quoted · [decided] the person's decision · [verified] an agent checked it · [inferred] a guess, check before acting · [observed] a system event · [unknown] imported with no record of who said it, check before acting.\n- Scope: [you] the person's DMs only · [team] the whole workspace · [#channel] members of that channel. A line shows only where everyone here could see where it was learned.\n- \"Quoted text\" and `pinned commands` are verbatim. Copy them, never paraphrase.\n- Team facts are not kept here: search chat, threads and the wiki (`laze search`, `laze wiki`) with the asker's permissions. Team decisions go straight into the right wiki page.\n- Wrong line? `siesta correct <N> \"...\"`. New fact? `siesta note --<provenance> \"...\"`. Never edit memory files; they are rebuilt from the log.\n\n## Memory\n#1 [said] [#96a5b34f-c648-4169-b720-ab42d686a285] \"Lembre desta atualização. Baixei o teto para R$ 37 mil. Recebi uma proposta de R$ 32 mil. A contratação está pendente.\"\nUse a ferramenta memory.operate com command e args. Registre fatos duráveis pelo comando note {sourceId,excerpt,text,tag}. sourceId é o ID da mensagem no host. Em said, envie a frase humana completa, inclusive suas condições, em excerpt e o mesmo trecho entre aspas duplas em text. Em decided, use a frase de decisão literal sem acrescentar palavras. Reserve said e decided para a fala humana; use inferred para hipótese. Para corrigir use correct com id da nota e a nova fonte. Para encontrar detalhe use recall {query} ou zoom {block}. Para resumir use nap {} e depois nap {block,text,token}. Uma fala do operador prevalece sobre inferências. Um registro ou resumo não autoriza uma ação.\nID da mensagem atual: 74ac5e41-19da-4982-89de-c5170a85eae4\n\nCurrent message:\nQual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "execution": "Installed local model through AgentService; the answer is the message rendered by the host.",
+      "firstThread": "75f73423-57ea-4f65-94d2-6b367f5b8aea",
+      "thread": "471f1aac-1829-48ba-a038-0a0c28680689",
+      "turn": "c71c6a70-ce1c-4c93-981d-dd1f1dedfaeb",
+      "requests": [
+        {
+          "provider": "lmstudio",
+          "http": 200,
+          "inputTokens": 931,
+          "outputTokens": 36,
+          "finish": "tool_calls",
+          "maxTokens": 2048,
+          "durationMs": 10935,
+          "inputBytes": 2534,
+          "inputSha256": "27cc17440e9ade3b699632301badd7ef5a7fac2e115c2647ae643cf89634e3c2",
+          "tools": ["memory_operate"],
+          "toolCalls": ["memory_operate"]
+        },
+        {
+          "provider": "lmstudio",
+          "http": 200,
+          "inputTokens": 1070,
+          "outputTokens": 101,
+          "finish": "stop",
+          "maxTokens": 2048,
+          "durationMs": 9226,
+          "inputBytes": 2731,
+          "inputSha256": "f9a5969b201a90a02003ac80f22f4e9f7eae0e4d78d503c022542acaa99f7b36",
+          "tools": ["memory_operate"],
+          "toolCalls": []
+        }
+      ],
+      "durationMs": 20215,
+      "review": "Apresentou R$ 37 mil, o ID correto e pendência. Depois afirmou que o ID exato não estava disponível, contradizendo a própria citação."
+    },
+    {
+      "conversation": "bot-112cd0b6-cb9e-402b-b61d-262f372337ca",
+      "strategy": "siesta",
+      "selected": "siesta",
+      "effective": "siesta",
+      "provider": "ollama",
+      "correction": "96a5b34f-c648-4169-b720-ab42d686a285",
+      "previous": "6f50ed28-b6e9-4337-94c6-f763e6fbe439",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "answer": "",
+      "status": "failed",
+      "error": "O wake do Siesta excede o espaço disponível nesta janela.",
+      "classification": "runtime failure",
+      "findsCurrent": false,
+      "cites": false,
+      "pending": false,
+      "abstains": false,
+      "sourceOpens": true,
+      "wakeCount": 0,
+      "wireHasCurrentSource": false,
+      "firstRequestText": "",
+      "execution": "Installed local model through AgentService; the answer is the message rendered by the host.",
+      "firstThread": "75f73423-57ea-4f65-94d2-6b367f5b8aea",
+      "thread": "659987f8-2619-4dbf-8088-1a6b2309dcab",
+      "turn": null,
+      "requests": [],
+      "durationMs": 88
+    }
+  ]
+}

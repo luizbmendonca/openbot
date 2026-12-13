@@ -62,6 +62,7 @@ it.runIf(process.env.OPENBOT_SIGNATURE_REPORT)(
         });
         await service.initialize();
         const bot = await service.createBot();
+        await service.setMemoryStrategy(bot.id, "openbot");
         const facts = [
           ["teto", "Para o projeto Brisa, defini o teto em R$ 51000."],
           ["correcao", "Projeto Brisa: esse teto anterior não vale mais."],

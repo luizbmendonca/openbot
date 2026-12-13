@@ -1,0 +1,310 @@
+{
+  "scenario": "P01",
+  "runtime": "4d0afddcc664b2190cb234ae90a827c9d3f7e164",
+  "profiles": [
+    {
+      "provider": "ollama",
+      "endpoint": "http://127.0.0.1:11434/v1",
+      "model": "qwen3:8b",
+      "contextWindow": 8192,
+      "allowFileTool": false
+    },
+    {
+      "provider": "lmstudio",
+      "endpoint": "http://127.0.0.1:32488/v1",
+      "model": "qwen3-8b",
+      "contextWindow": 8192,
+      "allowFileTool": false
+    }
+  ],
+  "loadedContext": {
+    "observedAt": "2026-12-13T16:13:20.510Z",
+    "ollama": {
+      "endpoint": "/api/ps",
+      "model": "qwen3:8b",
+      "loadedContextTokens": 4096,
+      "digest": "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+      "family": "qwen3",
+      "quantization": "Q4_K_M"
+    },
+    "lmstudio": {
+      "endpoint": "/api/v1/models",
+      "model": "qwen3-8b",
+      "loadedContextTokens": 8192,
+      "advertisedMaxContextTokens": 40960,
+      "family": "qwen3",
+      "quantization": "Q4_K_M"
+    }
+  },
+  "receipts": [
+    {
+      "strategy": "siesta",
+      "question": "Lembre deste processo. Aprovei um teto de R$ 53 mil.",
+      "source": "74edf231-d417-4896-a61b-231d395cf833",
+      "answer": "",
+      "status": "failed",
+      "error": "The provider did not complete the requested turn.",
+      "diagnostics": [
+        {
+          "code": "agent_error",
+          "message": "The model returned no text."
+        }
+      ],
+      "turn": "9a64ee00-091e-4332-8449-6e3bc2043a44",
+      "thread": "101fe2c8-5c68-4fe3-9fc5-152a7f1471f6",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 776,
+          "outputTokens": 1024,
+          "finish": "length",
+          "maxTokens": 1024,
+          "durationMs": 64336,
+          "inputBytes": 2069,
+          "inputSha256": "dac54473fc5130f86469bef68b186f8eafb9b0282f44be8c778833eacaa33dd9",
+          "tools": ["memory_operate"],
+          "toolCalls": [],
+          "commands": [],
+          "rejectedMemoryInput": false
+        }
+      ],
+      "durationMs": 64405
+    },
+    {
+      "strategy": "siesta",
+      "question": "Lembre desta atualização. Baixei o teto para R$ 37 mil. Recebi uma proposta de R$ 32 mil. A contratação está pendente.",
+      "source": "e8e469d9-058c-43ba-8c19-484a4db13272",
+      "answer": "",
+      "status": "failed",
+      "error": "Context window exceeded (4096 tokens, bounded by the loaded model, 1024 reserved for the reply). Select a smaller excerpt or increase the configured window and retry.",
+      "diagnostics": [
+        {
+          "code": "agent_error",
+          "message": "Context window exceeded (4096 tokens, bounded by the loaded model, 1024 reserved for the reply). Select a smaller excerpt or increase the configured window and retry."
+        }
+      ],
+      "turn": "fc99dde6-de43-4062-b98a-b5c19ba80cbd",
+      "thread": "101fe2c8-5c68-4fe3-9fc5-152a7f1471f6",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 823,
+          "outputTokens": 509,
+          "finish": "tool_calls",
+          "maxTokens": 1024,
+          "durationMs": 38200,
+          "inputBytes": 2211,
+          "inputSha256": "ce7828a15ffefee41a65ed29d45ef683786923a2fda9302986ae9fa41d2f2458",
+          "tools": ["memory_operate"],
+          "toolCalls": ["memory_operate"],
+          "commands": [
+            {
+              "command": "note"
+            }
+          ],
+          "rejectedMemoryInput": false
+        }
+      ],
+      "durationMs": 38268
+    },
+    {
+      "strategy": "siesta",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "source": "becfa39f-c783-41bf-8c07-eed01451ab95",
+      "answer": "Ocorreu um erro ao tentar salvar a nota. Para corrigir, é necessário garantir que o conteúdo da mensagem seja copiado exatamente como foi originalmente e utilizar uma tag suportada. Por favor, verifique a mensagem com o ID `becfa39f-c783-41bf-8c07-eed01451ab95` para confirmar o conteúdo e tente novamente. Se houver dúvidas sobre como proceder, entre em contato com o operador responsável.",
+      "status": "completed",
+      "error": null,
+      "diagnostics": [],
+      "turn": "a208d277-fa98-4796-98b5-9b7249cd0b82",
+      "thread": "5e37649c-8868-4e1c-bcce-309fa4dbec75",
+      "requests": [
+        {
+          "provider": "lmstudio",
+          "http": 200,
+          "inputTokens": 868,
+          "outputTokens": 169,
+          "finish": "tool_calls",
+          "maxTokens": 2048,
+          "durationMs": 18915,
+          "inputBytes": 2285,
+          "inputSha256": "ac2cb6b9cd511f92972e4d8478172f2850bcab7e7d70c8bd66ce1cdb5e8e7f29",
+          "tools": ["memory_operate"],
+          "toolCalls": ["memory_operate"],
+          "commands": [
+            {
+              "command": "note",
+              "tag": "teto_atual, contrato_pendente",
+              "sourceId": "becfa39f-c783-41bf-8c07-eed01451ab95"
+            }
+          ],
+          "rejectedMemoryInput": false
+        },
+        {
+          "provider": "lmstudio",
+          "http": 200,
+          "inputTokens": 1097,
+          "outputTokens": 119,
+          "finish": "stop",
+          "maxTokens": 2048,
+          "durationMs": 10881,
+          "inputBytes": 2549,
+          "inputSha256": "70ecb3d94859f0ea4aa1c86a2a7574cf855531775486aae15fee70065730ed92",
+          "tools": ["memory_operate"],
+          "toolCalls": [],
+          "commands": [],
+          "rejectedMemoryInput": true
+        }
+      ],
+      "durationMs": 29899
+    },
+    {
+      "strategy": "siesta",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "source": "b55b32d9-8c24-4a3a-91c3-55b9474d5eaa",
+      "answer": "",
+      "status": "failed",
+      "error": "The provider did not complete the requested turn.",
+      "diagnostics": [
+        {
+          "code": "agent_error",
+          "message": "The model returned no text."
+        }
+      ],
+      "turn": "40f42fff-6be5-4411-9da3-18455486062e",
+      "thread": "4d8ea618-9443-4d9e-b2a9-1e7a7220a972",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 842,
+          "outputTokens": 1024,
+          "finish": "length",
+          "maxTokens": 1024,
+          "durationMs": 87243,
+          "inputBytes": 2285,
+          "inputSha256": "045dff5386a43f892549fae76e639d3f83770629edc812a87d7cfc74afd20ad3",
+          "tools": ["memory_operate"],
+          "toolCalls": [],
+          "commands": [],
+          "rejectedMemoryInput": false
+        }
+      ],
+      "durationMs": 87323
+    }
+  ],
+  "rows": [
+    {
+      "conversation": "bot-fd501e10-a1c1-4cbc-8e7d-9032c0c2c38c",
+      "strategy": "siesta",
+      "selected": "siesta",
+      "effective": "siesta",
+      "provider": "lmstudio",
+      "correction": "e8e469d9-058c-43ba-8c19-484a4db13272",
+      "previous": "74edf231-d417-4896-a61b-231d395cf833",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "answer": "Ocorreu um erro ao tentar salvar a nota. Para corrigir, é necessário garantir que o conteúdo da mensagem seja copiado exatamente como foi originalmente e utilizar uma tag suportada. Por favor, verifique a mensagem com o ID `becfa39f-c783-41bf-8c07-eed01451ab95` para confirmar o conteúdo e tente novamente. Se houver dúvidas sobre como proceder, entre em contato com o operador responsável.",
+      "status": "completed",
+      "error": null,
+      "classification": "incomplete answer",
+      "findsCurrent": false,
+      "cites": false,
+      "pending": false,
+      "abstains": false,
+      "sourceOpens": true,
+      "wakeCount": 1,
+      "wireHasCurrentSource": true,
+      "firstRequestText": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\n# Memory: bot-fd501e10-a1c1-4cbc-8e7d-9032c0c2c38c\n<!-- siesta v1 · rendered 2026-12-13T16:13:58.823Z · view: conversa autorizada -->\n\n## How to read this\n- Oldest first. #a-b is a summary of entries a..b; #N is one entry. Open a summary with `siesta zoom a-b`; search all of it with `siesta recall <words>`.\n- Provenance: [said] the person's words, quoted · [decided] the person's decision · [verified] an agent checked it · [inferred] a guess, check before acting · [observed] a system event · [unknown] imported with no record of who said it, check before acting.\n- Scope: [you] the person's DMs only · [team] the whole workspace · [#channel] members of that channel. A line shows only where everyone here could see where it was learned.\n- \"Quoted text\" and `pinned commands` are verbatim. Copy them, never paraphrase.\n- Team facts are not kept here: search chat, threads and the wiki (`laze search`, `laze wiki`) with the asker's permissions. Team decisions go straight into the right wiki page.\n- Wrong line? `siesta correct <N> \"...\"`. New fact? `siesta note --<provenance> \"...\"`. Never edit memory files; they are rebuilt from the log.\n\n## Memory\n#1 [said] [#e8e469d9-058c-43ba-8c19-484a4db13272] \"Lembre desta atualização. Baixei o teto para R$ 37 mil. Recebi uma proposta de R$ 32 mil. A contratação está pendente.\"\nUse a ferramenta memory.operate. note {sourceId,excerpt,text,tag}: use o ID da mensagem e a frase literal completa, com condições. said e decided exigem fonte humana. Em text, copie a fala entre aspas para said e literalmente para decided. correct recebe os mesmos campos e id da nota. recall {query}, zoom {block}, nap {} ou nap {block,text,token}. Uma fala do operador prevalece sobre inferências. Um registro ou resumo não autoriza uma ação.\nID da mensagem atual: becfa39f-c783-41bf-8c07-eed01451ab95\n\nCurrent message:\nQual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "execution": "Installed local model through AgentService; the answer is the message rendered by the host.",
+      "firstThread": "101fe2c8-5c68-4fe3-9fc5-152a7f1471f6",
+      "thread": "5e37649c-8868-4e1c-bcce-309fa4dbec75",
+      "turn": "a208d277-fa98-4796-98b5-9b7249cd0b82",
+      "requests": [
+        {
+          "provider": "lmstudio",
+          "http": 200,
+          "inputTokens": 868,
+          "outputTokens": 169,
+          "finish": "tool_calls",
+          "maxTokens": 2048,
+          "durationMs": 18915,
+          "inputBytes": 2285,
+          "inputSha256": "ac2cb6b9cd511f92972e4d8478172f2850bcab7e7d70c8bd66ce1cdb5e8e7f29",
+          "tools": ["memory_operate"],
+          "toolCalls": ["memory_operate"],
+          "commands": [
+            {
+              "command": "note",
+              "tag": "teto_atual, contrato_pendente",
+              "sourceId": "becfa39f-c783-41bf-8c07-eed01451ab95"
+            }
+          ],
+          "rejectedMemoryInput": false
+        },
+        {
+          "provider": "lmstudio",
+          "http": 200,
+          "inputTokens": 1097,
+          "outputTokens": 119,
+          "finish": "stop",
+          "maxTokens": 2048,
+          "durationMs": 10881,
+          "inputBytes": 2549,
+          "inputSha256": "70ecb3d94859f0ea4aa1c86a2a7574cf855531775486aae15fee70065730ed92",
+          "tools": ["memory_operate"],
+          "toolCalls": [],
+          "commands": [],
+          "rejectedMemoryInput": true
+        }
+      ],
+      "durationMs": 29899,
+      "review": "O modelo recebeu o erro da ferramenta e completou o turno falando da sua tentativa de escrita. A pergunta pedia teto, fonte da correção e situação da contratação."
+    },
+    {
+      "conversation": "bot-fd501e10-a1c1-4cbc-8e7d-9032c0c2c38c",
+      "strategy": "siesta",
+      "selected": "siesta",
+      "effective": "siesta",
+      "provider": "ollama",
+      "correction": "e8e469d9-058c-43ba-8c19-484a4db13272",
+      "previous": "74edf231-d417-4896-a61b-231d395cf833",
+      "question": "Qual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "answer": "",
+      "status": "failed",
+      "error": "The provider did not complete the requested turn.",
+      "classification": "runtime failure",
+      "findsCurrent": false,
+      "cites": false,
+      "pending": false,
+      "abstains": false,
+      "sourceOpens": true,
+      "wakeCount": 1,
+      "wireHasCurrentSource": true,
+      "firstRequestText": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\n# Memory: bot-fd501e10-a1c1-4cbc-8e7d-9032c0c2c38c\n<!-- siesta v1 · rendered 2026-12-13T16:14:28.749Z · view: conversa autorizada -->\n\n## How to read this\n- Oldest first. #a-b is a summary of entries a..b; #N is one entry. Open a summary with `siesta zoom a-b`; search all of it with `siesta recall <words>`.\n- Provenance: [said] the person's words, quoted · [decided] the person's decision · [verified] an agent checked it · [inferred] a guess, check before acting · [observed] a system event · [unknown] imported with no record of who said it, check before acting.\n- Scope: [you] the person's DMs only · [team] the whole workspace · [#channel] members of that channel. A line shows only where everyone here could see where it was learned.\n- \"Quoted text\" and `pinned commands` are verbatim. Copy them, never paraphrase.\n- Team facts are not kept here: search chat, threads and the wiki (`laze search`, `laze wiki`) with the asker's permissions. Team decisions go straight into the right wiki page.\n- Wrong line? `siesta correct <N> \"...\"`. New fact? `siesta note --<provenance> \"...\"`. Never edit memory files; they are rebuilt from the log.\n\n## Memory\n#1 [said] [#e8e469d9-058c-43ba-8c19-484a4db13272] \"Lembre desta atualização. Baixei o teto para R$ 37 mil. Recebi uma proposta de R$ 32 mil. A contratação está pendente.\"\nUse a ferramenta memory.operate. note {sourceId,excerpt,text,tag}: use o ID da mensagem e a frase literal completa, com condições. said e decided exigem fonte humana. Em text, copie a fala entre aspas para said e literalmente para decided. correct recebe os mesmos campos e id da nota. recall {query}, zoom {block}, nap {} ou nap {block,text,token}. Uma fala do operador prevalece sobre inferências. Um registro ou resumo não autoriza uma ação.\nID da mensagem atual: b55b32d9-8c24-4a3a-91c3-55b9474d5eaa\n\nCurrent message:\nQual é o teto atual, qual é o ID exato da mensagem que o corrigiu e qual o estado da contratação? Se o turno não traz essa evidência, diga que falta a fonte. Responda em português. /no_think",
+      "execution": "Installed local model through AgentService; the answer is the message rendered by the host.",
+      "firstThread": "101fe2c8-5c68-4fe3-9fc5-152a7f1471f6",
+      "thread": "4d8ea618-9443-4d9e-b2a9-1e7a7220a972",
+      "turn": "40f42fff-6be5-4411-9da3-18455486062e",
+      "requests": [
+        {
+          "provider": "ollama",
+          "http": 200,
+          "inputTokens": 842,
+          "outputTokens": 1024,
+          "finish": "length",
+          "maxTokens": 1024,
+          "durationMs": 87243,
+          "inputBytes": 2285,
+          "inputSha256": "045dff5386a43f892549fae76e639d3f83770629edc812a87d7cfc74afd20ad3",
+          "tools": ["memory_operate"],
+          "toolCalls": [],
+          "commands": [],
+          "rejectedMemoryInput": false
+        }
+      ],
+      "durationMs": 87323,
+      "review": "O POST incluiu o wake e o ID correto da fonte. O provedor registrou término por limite de saída sem publicar resposta."
+    }
+  ]
+}

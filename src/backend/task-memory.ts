@@ -8,8 +8,14 @@ import type {
   TaskMemoryEntry,
   TaskMemoryView,
 } from "../shared/task-memory";
-import { REMOVED_SOURCE_TEXT, retentionDeadline } from "../shared/task-memory";
+import { REMOVED_SOURCE_TEXT, rememberedStatement, retentionDeadline } from "../shared/task-memory";
 import { amountsInReais } from "./brl-amounts";
+import {
+  MemoryCommandInputError,
+  MemoryStrategyRegistry,
+  type MemoryTarget,
+  type MemoryTurn,
+} from "./memory-strategies";
 import {
   confirmsInspection,
   matchesOfferSupplier,
@@ -18,6 +24,13 @@ import {
 } from "./purchase-authority";
 import { contractSigner, withdrawsCeiling } from "./purchase-statements";
 import { researchPassages } from "./research-passages";
+import {
+  operatorRetentionSegments,
+  retentionSegments,
+  type SourceRetentionRequest,
+  segmentDigest,
+  sourceRetentionRequest,
+} from "./source-retention";
 import { TaskMemoryIndex } from "./task-memory-index";
 
 const purchaseFields = ["teto", "fonte", "oferta", "compra", "signatario"] as const;
@@ -82,8 +95,8 @@ type Candidate = Pick<
 function projectScope(sentence: string): string | undefined {
   const named =
     /\bprojeto\s+([\p{L}\p{N}_-]+(?:(?:\s+(?:de|d[oa]s?|e))?\s+[\p{Lu}\p{N}][\p{L}\p{N}_-]*){0,7})/u
-      .exec(sentence.replace(/\bProjeto\b/gu, "projeto"))?.[1]
-      ?.replace(/(?:\s+(?:de|d[oa]s?))?\s+R$/u, "")
+      .exec(sentence.replace(/\bprojeto\b/giu, "projeto"))?.[1]
+      ?.replace(/(?:\s+(?:é|será|fica|passa))?(?:\s+(?:de|d[oa]s?))?\s+R$/iu, "")
       .trim();
   if (named && !/^(?:é|será|foi|tem|em|de|a|o|para|precisa|pode)$/iu.test(named)) return named;
   const qualified =
@@ -261,7 +274,11 @@ function declaredReference(sentence: string): Candidate | undefined {
   };
 }
 
-function retentionInstructions(index: TaskMemoryIndex, message: ConversationMessage) {
+function retentionInstructions(
+  index: TaskMemoryIndex,
+  message: ConversationMessage,
+  openbot = true,
+) {
   const match =
     /^(?:guarde|retenha|mantenha|conserve)\s+(?:o\s+)?(marcador|código|identificador|teto|limite|orçamento)\s+(?:temporário\s+)?(?:do projeto ([\p{L}\p{N}_ -]+?)\s+)?por\s+(\d{1,6})\s+(segundos?|minutos?|horas?|dias?)[.!]?$/iu;
   for (const clause of message.text.split(
@@ -271,19 +288,23 @@ function retentionInstructions(index: TaskMemoryIndex, message: ConversationMess
     if (!instruction) continue;
     const [, noun, project, count, unit] = instruction;
     const family = /teto|limite|orçamento/iu.test(noun) ? "teto" : "reference-" + scopeKey(noun);
-    const applicable = index
-      .search(matchExpression(noun))
-      .filter(
-        (item) =>
-          item.author === "user" &&
-          (item.subject === family ||
-            item.subject.startsWith(family + ":") ||
-            item.subject.startsWith(family + " ")) &&
-          (!project ||
-            item.subject.split(":")[1] === scopeKey(project) ||
-            item.project === scopeKey(project)),
-      );
-    if (applicable.length !== 1) continue;
+    const applicable = (openbot ? index.search(matchExpression(noun)) : []).filter(
+      (item) =>
+        item.author === "user" &&
+        (item.subject === family ||
+          item.subject.startsWith(family + ":") ||
+          item.subject.startsWith(family + " ")) &&
+        (!project ||
+          item.subject.split(":")[1] === scopeKey(project) ||
+          item.project === scopeKey(project)),
+    );
+    const policies = index.db
+      .prepare(
+        "SELECT source,subject FROM strategy_claims WHERE active=1 AND (subject=? OR subject LIKE ? OR subject LIKE ?)",
+      )
+      .all(family, family + ":%", family + " %")
+      .filter((row) => !project || String(row.subject).endsWith(":" + scopeKey(project)));
+    if (applicable.length + policies.length !== 1) continue;
     const duration =
       Number(count) *
       (/^dia/iu.test(unit)
@@ -293,11 +314,22 @@ function retentionInstructions(index: TaskMemoryIndex, message: ConversationMess
           : /^min/iu.test(unit)
             ? 60000
             : 1000);
-    index.setDeadline(
-      applicable[0],
-      new Date(Date.parse(message.createdAt) + duration).toISOString(),
-    );
+    const deadline = new Date(Date.parse(message.createdAt) + duration).toISOString();
+    if (policies.length)
+      index.db
+        .prepare("UPDATE strategy_claims SET deadline=? WHERE source=? AND subject=?")
+        .run(deadline, policies[0].source, policies[0].subject);
+    else index.setDeadline(applicable[0], deadline);
   }
+}
+
+function permittedBookText(text: string, removed: string[]) {
+  if (!removed.length) return text;
+  return (
+    statementLines(text)
+      .filter((line) => !removed.some((excerpt) => line.includes(excerpt)))
+      .join("\n") || null
+  );
 }
 
 function statementLines(text: string) {
@@ -481,12 +513,17 @@ function candidates(message: ConversationMessage): Candidate[] {
       });
       continue;
     }
+    // The operator may explicitly ask to remember a ceiling. Keep the full human
+    // excerpt for provenance; a request to store a statement never grants a purchase.
+    const remembered = rememberedStatement(statement);
+    const ceilingStatement =
+      remembered === undefined ? statement : withoutProjectPrefix(remembered);
     const tentative = /(?:hipótese|talvez|possivelmente|acho que|suponho|pode ser que)/iu.test(
       sentence,
     );
     const limit =
       /^(?:(?:eu\s+)?(?:aprovei|aprovo|baixei|reduzi|alterei|defini|fixei|corrigi|estabeleci)\s+(?:(?:o|um|nosso)\s+)?(?:novo\s+)?(?:teto|limite|orçamento)|(?:o\s+)?(?:novo\s+)?(?:teto|limite|orçamento)(?:\s+(?:d[oa]|para)\s+[^?!,:]{1,45}?)?\s+(?:aprovado|vigente|é|será|fica|passa))[^\d?!]{0,65}(R\$\s*\d[\d.,]*(?:\s*(?:milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d]))?)/iu.exec(
-        statement,
+        ceilingStatement,
       );
     const amount =
       /\b(?:proposta|oferta|cotação)\b[^\d?!]{0,65}(R\$\s*\d[\d.,]*(?:\s*(?:milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d]))?)/iu.exec(
@@ -512,10 +549,15 @@ function candidates(message: ConversationMessage): Candidate[] {
           ? `Teto revogado (${scope}). Não há valor vigente confirmado.`
           : withdrawnCeiling,
       });
-    } else if (human && limit && !/\b(?:não|seria|se|caso|disse|sugere)\b/iu.test(sentence)) {
+    } else if (
+      human &&
+      limit &&
+      !/\b(?:não|seria|se|caso|disse|sugere)\b/iu.test(ceilingStatement) &&
+      (ceilingStatement === statement || !tentativeDecision(ceilingStatement))
+    ) {
       const revision =
         /^\s*(?:para|a)\s+(R\$\s*\d[\d.,]*(?:\s*(?:milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d]))?)/iu.exec(
-          statement.slice(limit[0].length),
+          ceilingStatement.slice(limit[0].length),
         );
       const amount = (revision?.[1] ?? limit[1]).trim().replace(/[.,]$/, "");
       record({
@@ -984,7 +1026,10 @@ export class TaskMemory {
   readonly #directory: string;
   readonly #loaded = new Map<string, TaskMemoryIndex>();
 
-  constructor(userDataPath: string) {
+  constructor(
+    userDataPath: string,
+    readonly strategies?: MemoryStrategyRegistry,
+  ) {
     this.#directory = join(userDataPath, "task-memory");
   }
 
@@ -1050,6 +1095,22 @@ export class TaskMemory {
           index.set("imported", true);
         });
         unlinkSync(old);
+      }
+      if (this.strategies && !index.get<string | null>("strategy", null)) {
+        // SQLite in PR 5 only persisted an enabled=true setting after the user
+        // toggled back on. JSON imports also wrote the inherited default.
+        index.transaction(() => {
+          const explicit =
+            index.get("enabled", null) === true &&
+            !index.get("imported", false) &&
+            index.get("privacyFloor", null) !== null &&
+            !!index.get("invalidatedAt", null);
+          index.set("strategy", explicit ? "openbot" : "native");
+          index.set("strategyRevision", 1);
+          if (!explicit && (index.end || index.get("enabled", null) === true))
+            index.set("resetMigratedThread", true);
+          index.set("enabled", explicit);
+        });
       }
       if (index.get("imported", false) && !index.get("legacyDependenciesV1", false))
         index.transaction(() => restoreLegacyDependencies(index, index.history()));
@@ -1180,6 +1241,8 @@ export class TaskMemory {
             }
           index.set("projectClosureSourceV1", true);
         });
+      if (!index.get("rememberedCeilingsV1", false))
+        index.transaction(() => this.#upgradeRememberedCeilings(index));
       this.#expire(index);
       this.#loaded.set(id, index);
       return index;
@@ -1187,6 +1250,539 @@ export class TaskMemory {
       index.db.close();
       throw error;
     }
+  }
+
+  #upgradeRememberedCeilings(index: TaskMemoryIndex) {
+    // Previous pilots indexed "Lembre que..." as an observation and saved other
+    // explicit notes in the book without a ceiling claim. Reclassify only saved
+    // sources. An intervening correction supersedes a note without being imported.
+    const observations = index.db
+      .prepare(`
+      SELECT DISTINCT source,0 AS book FROM entries WHERE subject LIKE 'lembre que-%'
+      UNION SELECT s.source,1 AS book FROM strategy_sources s
+      JOIN messages m ON m.id=s.source WHERE s.captured=1 AND json_extract(m.data,'$.author')='user'`)
+      .all();
+    const last = new Map<string, string>();
+    const records = observations.flatMap((row) => {
+      const msg = index.getMessage(String(row.source));
+      if (!msg || index.isBlocked(msg.id)) return [];
+      return candidates(msg).flatMap((claim) => {
+        if (
+          claim.subject.split(":")[0] !== "teto" ||
+          !claim.sourceExcerpt ||
+          rememberedStatement(withoutProjectPrefix(claim.sourceExcerpt), msg.id) === undefined
+        )
+          return [];
+        const entry = index
+          .bySource(msg.id)
+          .find(
+            (item) =>
+              /^lembre que-/iu.test(item.subject) && item.sourceExcerpt === claim.sourceExcerpt,
+          );
+        if (!entry && !row.book) return [];
+        last.set(claim.subject, msg.id);
+        return [{ msg, book: Boolean(row.book), entry, claim, excerpt: claim.sourceExcerpt }];
+      });
+    });
+    if (records.length) {
+      for (const row of index.db
+        .prepare(
+          "SELECT data FROM messages WHERE json_extract(data,'$.author')='user' ORDER BY seq",
+        )
+        .iterate()) {
+        const msg: ConversationMessage = JSON.parse(String(row.data));
+        for (const c of candidates(msg)) if (last.has(c.subject)) last.set(c.subject, msg.id);
+      }
+      const withdrawn = new Set<string>();
+      const previousBoundary = index.get("contextStart", 0);
+      let firstCorrection = index.end + 1;
+      for (const { msg, book, entry, claim, excerpt } of records) {
+        const current = last.get(claim.subject) === msg.id;
+        if (entry) {
+          if (current) {
+            index.deleteEntry(entry.id);
+            index.addEntry({ ...entry, ...claim });
+          } else this.#retire(index, entry, null);
+        }
+        if (book) {
+          const prior = index.db
+            .prepare(
+              "SELECT active,deadline FROM strategy_claims WHERE source=? AND excerpt=? ORDER BY active ASC LIMIT 1",
+            )
+            .get(msg.id, excerpt);
+          index.db
+            .prepare(`
+            INSERT INTO strategy_claims(source,subject,excerpt,active,deadline) VALUES(?,?,?,?,?)
+            ON CONFLICT(source,subject) DO UPDATE SET active=min(active,excluded.active)
+          `)
+            .run(
+              msg.id,
+              claim.subject,
+              excerpt,
+              Number(current && prior?.active !== 0),
+              prior?.deadline ?? null,
+            );
+          index.db
+            .prepare(
+              "DELETE FROM strategy_claims WHERE source=? AND excerpt=? AND subject LIKE 'lembre que-%'",
+            )
+            .run(msg.id, excerpt);
+        }
+        if (!current) {
+          withdrawn.add(msg.id);
+          firstCorrection = Math.min(firstCorrection, index.indexOf(last.get(claim.subject)!));
+        }
+      }
+      if (withdrawn.size) {
+        this.#withdraw(index, [...withdrawn], "withdraw");
+        this.#invalidate(index, null);
+        index.set("contextStart", Math.max(previousBoundary, firstCorrection - 1));
+        index.set("resetMigratedThread", true);
+      }
+    }
+    index.set("rememberedCeilingsV1", true);
+  }
+
+  readStrategy(id: string, target: MemoryTarget = {}) {
+    const index = this.#open(id);
+    return (this.strategies ?? new MemoryStrategyRegistry()).describe(
+      index.get("strategy", this.strategies ? "native" : "openbot"),
+      index.get("strategyRevision", 1),
+      target,
+    );
+  }
+
+  setStrategy(id: string, selected: string, thread: string | null, target: MemoryTarget = {}) {
+    const index = this.#open(id);
+    const previous = this.readStrategy(id, target);
+    const choice = previous.choices.find((item) => item.id === selected);
+    if (!choice?.available)
+      throw new Error(choice?.reason || "This memory strategy is unavailable.");
+    if (previous.selected === selected) return previous;
+    index.transaction(() => {
+      index.set("strategy", selected);
+      index.set("strategyRevision", previous.revision + 1);
+      // Keep older applications on their own compatible on/off setting.
+      index.set("enabled", selected === "openbot");
+      // Preserve compatible provider history. Namespaced tools and injected memory are session-bound.
+      if (
+        thread &&
+        (index.get("enrichedThread", null) === thread ||
+          this.strategies?.engine(previous.selected)?.execute ||
+          this.strategies?.engine(selected)?.execute)
+      ) {
+        index.set("invalidThread", thread);
+      }
+    });
+    return this.readStrategy(id, target);
+  }
+
+  guardPolicy(id: string) {
+    const index = this.#open(id);
+    const revision = index.get("memoryPolicyRevision", 0);
+    return () => this.#open(id).get("memoryPolicyRevision", 0) === revision;
+  }
+
+  guardTurn(id: string, target: MemoryTarget) {
+    const state = this.readStrategy(id, target);
+    const policy = this.#open(id).get("memoryPolicyRevision", 0);
+    return () => {
+      const current = this.readStrategy(id, target);
+      return (
+        current.effective === state.effective &&
+        current.revision === state.revision &&
+        this.#open(id).get("memoryPolicyRevision", 0) === policy
+      );
+    };
+  }
+
+  markEnriched(id: string, thread: string) {
+    this.#open(id).set("enrichedThread", thread);
+  }
+
+  bindTurn(id: string, delivery: string, target: MemoryTarget) {
+    const state = this.readStrategy(id, target);
+    if (!state.effective)
+      throw new Error(state.choices.find((item) => item.id === state.selected)?.reason);
+    this.#open(id)
+      .db.prepare("INSERT OR IGNORE INTO strategy_turns VALUES(?,?,?)")
+      .run(delivery, state.selected, state.revision);
+    return state;
+  }
+
+  #bookSource(index: TaskMemoryIndex, id: string) {
+    if (index.isBlocked(id)) return null;
+    const text = index.getMessage(id)?.text;
+    if (!text) return null;
+    const invalid = new Set(
+      index.db
+        .prepare("SELECT excerpt FROM strategy_claims WHERE source=? AND active=0")
+        .all(id)
+        .map((row) => String(row.excerpt)),
+    );
+    return permittedBookText(text, [...invalid]);
+  }
+
+  #observeSourcePolicy(index: TaskMemoryIndex, msg: ConversationMessage, record: boolean) {
+    if (msg.author !== "user") return;
+    if (!record && !index.db.prepare("SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1").get())
+      return;
+    const updated = new Set<string>();
+    for (const claim of candidates(msg)) {
+      if (!claim.sourceExcerpt) continue;
+      for (const old of index.db
+        .prepare("SELECT source FROM strategy_claims WHERE active=1 AND subject=? AND source!=?")
+        .all(claim.subject, msg.id))
+        updated.add(String(old.source));
+      index.db
+        .prepare("UPDATE strategy_claims SET active=0 WHERE active=1 AND subject=? AND source!=?")
+        .run(claim.subject, msg.id);
+      if (record)
+        index.db
+          .prepare("INSERT OR IGNORE INTO strategy_claims(source,subject,excerpt) VALUES(?,?,?)")
+          .run(msg.id, claim.subject, claim.sourceExcerpt);
+    }
+    if (updated.size) {
+      index.set("memoryPolicyRevision", index.get("memoryPolicyRevision", 0) + 1);
+      this.#withdraw(index, [...updated], "withdraw");
+    }
+    if (record || !index.get("enabled", true))
+      retentionInstructions(index, { ...msg, text: statementBody(msg) }, false);
+  }
+
+  #sourcePolicy(index: TaskMemoryIndex, msg: ConversationMessage, request: SourceRetentionRequest) {
+    const source = msg.replyToMessageId ? index.getMessage(msg.replyToMessageId) : msg;
+    if (!source || source.author !== "user" || index.isBlocked(source.id))
+      throw Error("Prazo não registrado. Use Responder na mensagem original disponível.");
+    let segment = "*";
+    const parts = operatorRetentionSegments(statementBody(source));
+    if (!request.whole) {
+      const noun = request.noun?.toLocaleLowerCase("pt-BR");
+      const matches = parts.filter(
+        (line) =>
+          (!request.commands.includes(line.trim()) ||
+            (rememberedStatement(line) !== undefined && /\s(?:é|vale)\s/iu.test(line))) &&
+          noun &&
+          line.toLocaleLowerCase("pt-BR").includes(noun),
+      );
+      if (matches.length !== 1)
+        throw Error(
+          "Prazo não registrado. Use Responder na fonte e indique o trecho ou peça a retirada de toda a mensagem.",
+        );
+      segment = segmentDigest(matches[0]);
+    } else if (source.id === msg.id && parts.every((line) => request.commands.includes(line)))
+      throw Error("Prazo não registrado. Use Responder para identificar a fonte original.");
+    const terms =
+      source.id === msg.id && !request.whole
+        ? request.commands.filter((line) => parts.includes(line)).map(segmentDigest)
+        : [];
+    return {
+      source: source.id,
+      segment,
+      deadline: request.deadline,
+      calendarZone: request.calendarZone,
+      terms,
+    };
+  }
+
+  #persistSourcePolicy(
+    index: TaskMemoryIndex,
+    msg: ConversationMessage,
+    policy: {
+      source: string;
+      segment: string;
+      deadline: string;
+      terms?: string[];
+      calendarZone?: string;
+    },
+  ) {
+    const scope = policy.segment === "*" ? "da fonte" : "do trecho solicitado da fonte";
+    const calendar = policy.calendarZone ? ` (fim do dia no fuso ${policy.calendarZone})` : "";
+    const receipt: ConversationMessage = {
+      id: `retention-${msg.id}`,
+      author: "system",
+      source: "system",
+      status: "completed",
+      itemType: "retention-receipt",
+      createdAt: new Date(Date.parse(msg.createdAt) + 1).toISOString(),
+      replyToMessageId: policy.source,
+      text: `OpenBot registrou a retirada ${scope} [${policy.source}] em ${policy.deadline}${calendar}.`,
+    };
+    index.transaction(() => {
+      const write = index.db
+        .prepare(`INSERT INTO source_retention(source,segment,deadline,request) VALUES(?,?,?,?)
+        ON CONFLICT(source,segment) DO UPDATE SET deadline=excluded.deadline,request=excluded.request,expired=0
+        WHERE source_retention.expired=0 AND source_retention.request!=excluded.request`)
+        .run(policy.source, policy.segment, policy.deadline, msg.id);
+      if (!write.changes) {
+        const existing = index.db
+          .prepare(
+            "SELECT request, deadline, expired FROM source_retention WHERE source=? AND segment=?",
+          )
+          .get(policy.source, policy.segment);
+        if (
+          existing?.request === msg.id &&
+          existing.deadline === policy.deadline &&
+          !existing.expired
+        )
+          return;
+        throw Error("O prazo de guarda não foi registrado. A fonte foi retirada.");
+      }
+      for (const term of policy.terms ?? [])
+        index.db
+          .prepare("INSERT OR IGNORE INTO source_retention_terms VALUES(?,?,?)")
+          .run(policy.source, policy.segment, term);
+      index.addMessage(receipt, false);
+    });
+    return receipt;
+  }
+
+  #expireSourcePolicy(index: TaskMemoryIndex, source: string, segment: string) {
+    const original = index.getMessage(source);
+    const whole = segment === "*";
+    const excerpt = whole
+      ? ""
+      : original &&
+        retentionSegments(statementBody(original)).find((line) => segmentDigest(line) === segment);
+    if (original && excerpt !== undefined) {
+      const entries = index
+        .bySource(source)
+        .filter(
+          (entry) =>
+            whole ||
+            entry.sourceExcerpt === excerpt ||
+            statementLines(entry.sourceExcerpt ?? "").some(
+              (line) => segmentDigest(line) === segment,
+            ),
+        );
+      const pieces = retentionSegments(statementBody(original));
+      const terms = new Set(
+        index.db
+          .prepare("SELECT term FROM source_retention_terms WHERE source=? AND segment=?")
+          .all(source, segment)
+          .map((row) => String(row.term)),
+      );
+      const permittedPieces = pieces.filter(
+        (piece) => piece === excerpt || !terms.has(segmentDigest(piece)),
+      );
+      for (const entry of entries)
+        if (index.readEntry(entry.id))
+          this.#eraseClaim(index, entry, whole ? undefined : { pieces: permittedPieces, excerpt });
+      if (whole || !entries.length)
+        this.#expireBookClaim(index, source, "source-retention", excerpt, permittedPieces);
+      if (whole) index.db.prepare("DELETE FROM strategy_claims WHERE source=?").run(source);
+      else
+        index.db
+          .prepare("DELETE FROM strategy_claims WHERE source=? AND excerpt=?")
+          .run(source, excerpt);
+    }
+    index.db
+      .prepare("UPDATE source_retention SET expired=1 WHERE source=? AND segment=?")
+      .run(source, segment);
+  }
+
+  #expireBookClaim(
+    index: TaskMemoryIndex,
+    source: string,
+    subject: string,
+    excerpt: string,
+    segments?: string[],
+  ) {
+    const original = index.getMessage(source);
+    if (!original) return;
+    const pieces = segments ?? statementLines(statementBody(original));
+    const retained = pieces.filter((line) => !line.includes(excerpt));
+    if (retained.length && retained.length < pieces.length)
+      index.restrictSource(source, retained.join("\n"), false);
+    else index.redact(source, REMOVED_SOURCE_TEXT);
+    index.db
+      .prepare("DELETE FROM strategy_claims WHERE source=? AND subject=?")
+      .run(source, subject);
+    const affected = new Set(index.children(source));
+    for (const id of affected) {
+      for (const child of index.children(id)) affected.add(child);
+      index.db.prepare("DELETE FROM strategy_claims WHERE source=?").run(id);
+      for (const entry of index.bySource(id)) {
+        if (entry.scope) index.revokeShared(entry.sourceId, true);
+        index.deleteEntry(entry.id);
+      }
+      index.redact(id, REMOVED_SOURCE_TEXT);
+    }
+    index.set("hasErasures", true);
+    index.pendingScrub();
+    this.#withdraw(index, [source, ...affected], "erase");
+  }
+
+  #turn(
+    index: TaskMemoryIndex,
+    id: string,
+    strategy: string,
+    messageId: string,
+    query: string,
+    budget: number,
+    target: MemoryTarget,
+  ): MemoryTurn & Required<Pick<MemoryTurn, "readSources">> {
+    const revision = index.get("strategyRevision", 1);
+    const policy = index.get("memoryPolicyRevision", 0);
+    const isCurrent = () => {
+      const live = this.#open(id);
+      return (
+        live.get("strategy", "openbot") === strategy &&
+        live.get("strategyRevision", 1) === revision &&
+        live.get("memoryPolicyRevision", 0) === policy &&
+        !this.strategies?.engine(strategy)?.unavailable?.(target)
+      );
+    };
+    return {
+      conversationId: id,
+      messageId,
+      query,
+      budget,
+      revision,
+      target,
+      isCurrent,
+      readSources: (ids) => {
+        const allowed = new Map<string, string>();
+        if (!ids.length || !isCurrent()) return allowed;
+        // Drive the query from the requested identities. Every join uses its conversation's
+        // indexed keys, including inactive fragments of an otherwise permitted message.
+        const rows = index.db
+          .prepare(`
+          SELECT s.source, json_extract(m.data, '$.text') AS text, c.excerpt
+          FROM json_each(?) AS requested
+          CROSS JOIN strategy_sources AS s ON s.source=requested.value AND s.strategy=?
+          CROSS JOIN messages AS m ON m.id=s.source
+          LEFT JOIN blocked AS b ON b.source=s.source
+          LEFT JOIN strategy_claims AS c ON c.source=s.source AND c.active=0
+          WHERE b.source IS NULL
+        `)
+          .all(JSON.stringify([...new Set(ids)]), strategy);
+        const excluded = new Map<string, string[]>();
+        for (const row of rows) {
+          const id = String(row.source);
+          if (typeof row.text !== "string" || !row.text) continue;
+          allowed.set(id, row.text);
+          if (typeof row.excerpt === "string") {
+            const items = excluded.get(id) ?? [];
+            items.push(row.excerpt);
+            excluded.set(id, items);
+          }
+        }
+        for (const [id, fragments] of excluded) {
+          const text = permittedBookText(allowed.get(id)!, fragments);
+          if (text) allowed.set(id, text);
+          else allowed.delete(id);
+        }
+        return allowed;
+      },
+      sourceAuthor: (source) =>
+        isCurrent() &&
+        !index.isBlocked(source) &&
+        index.db
+          .prepare("SELECT 1 FROM strategy_sources WHERE source=? AND strategy=?")
+          .get(source, strategy)
+          ? index.getMessage(source)?.author
+          : undefined,
+      source: (source) => {
+        if (
+          !isCurrent() ||
+          index.isBlocked(source) ||
+          !index.db
+            .prepare("SELECT 1 FROM strategy_sources WHERE source=? AND strategy=?")
+            .get(source, strategy)
+        )
+          return null;
+        return this.#bookSource(index, source);
+      },
+    };
+  }
+
+  async executeStrategy(
+    id: string,
+    delivery: string,
+    command: string,
+    args: unknown,
+    target: MemoryTarget,
+    budget: number,
+  ) {
+    const state = this.readStrategy(id, target);
+    const engine = state.effective && this.strategies?.engine(state.effective);
+    const index = this.#open(id);
+    const bound = index.db.prepare("SELECT * FROM strategy_turns WHERE delivery=?").get(delivery);
+    if (
+      !engine ||
+      !engine.execute ||
+      !bound ||
+      bound.strategy !== engine.id ||
+      bound.revision !== state.revision
+    )
+      throw new Error("The current turn cannot use this memory strategy.");
+    const turn = this.#turn(
+      index,
+      id,
+      engine.id,
+      delivery,
+      index.getMessage(delivery)?.text ?? "",
+      budget,
+      target,
+    );
+    const read = new Set(index.selected(delivery));
+    const source = turn.source;
+    let rejectedBeforeWrite = false;
+    try {
+      const result = await engine.execute(
+        {
+          ...turn,
+          readSources: (ids) => {
+            const values = turn.readSources(ids);
+            for (const id of values.keys()) read.add(id);
+            return values;
+          },
+          source: (id) => {
+            const text = source(id);
+            if (text !== null) read.add(id);
+            return text;
+          },
+        },
+        command,
+        args,
+      );
+      if (!turn.isCurrent()) throw new Error("The memory selection or source policy changed.");
+      if (Buffer.byteLength(result) > budget)
+        throw new Error("The memory tool result exceeds this turn's budget.");
+      index.transaction(() => index.select(delivery, [...read]));
+      return result;
+    } catch (error) {
+      if (error instanceof MemoryCommandInputError) {
+        rejectedBeforeWrite = true;
+        if (!turn.isCurrent()) throw new Error("The memory selection or source policy changed.");
+      }
+      throw error;
+    } finally {
+      // A book may commit an edit and fail while preparing the acknowledgement. The old
+      // provider context is unsafe in either case. The original operation is never replayed here.
+      if (!rejectedBeforeWrite && engine.revisesContext?.includes(command))
+        index.transaction(() => {
+          index.set("memoryPolicyRevision", index.get("memoryPolicyRevision", 0) + 1);
+          index.set("resetMigratedThread", true);
+        });
+    }
+  }
+
+  #withdraw(index: TaskMemoryIndex, ids: string[], reason: "withdraw" | "erase" | "delete") {
+    if (!this.strategies || !index.owner || !ids.length) return;
+    const owners = new Set<string>();
+    for (const id of ids) {
+      const row = index.db.prepare("SELECT strategy FROM strategy_sources WHERE source=?").get(id);
+      if (row) owners.add(String(row.strategy));
+    }
+    for (const owner of owners)
+      this.strategies.engine(owner)?.withdraw?.({
+        conversationId: index.owner.id,
+        sourceIds: ids,
+        reason,
+        source: (id) => this.#bookSource(index, id),
+      });
   }
 
   #invalidatePurchaseClaims(index: TaskMemoryIndex, grant: TaskMemoryEntry, thread: string | null) {
@@ -1231,6 +1827,14 @@ export class TaskMemory {
     const now = new Date().toISOString();
     if (!until || until > now) return;
     index.transaction(() => {
+      for (const row of index.db
+        .prepare("SELECT source,segment FROM source_retention WHERE expired=0 AND deadline<=?")
+        .all(now))
+        this.#expireSourcePolicy(index, String(row.source), String(row.segment));
+      for (const row of index.db
+        .prepare("SELECT source,subject,excerpt FROM strategy_claims WHERE deadline<=?")
+        .all(now))
+        this.#expireBookClaim(index, String(row.source), String(row.subject), String(row.excerpt));
       for (const due of index.expired(now)) {
         if (!index.readEntry(due.id)) continue;
         this.#eraseClaim(index, due);
@@ -1240,7 +1844,11 @@ export class TaskMemory {
     });
   }
 
-  #eraseClaim(index: TaskMemoryIndex, item: TaskMemoryEntry) {
+  #eraseClaim(
+    index: TaskMemoryIndex,
+    item: TaskMemoryEntry,
+    requested?: { pieces: string[]; excerpt: string },
+  ) {
     if (item.scope) index.revokeShared(item.sourceId, true);
     index.deleteEntry(item.id);
     const lineage = new Set([item.sourceId]);
@@ -1249,8 +1857,14 @@ export class TaskMemory {
       for (const predecessor of index.predecessors(source)) lineage.add(predecessor);
       for (const child of index.children(source)) derivatives.add(child);
       const original = index.getMessage(source);
-      const segments = original ? statementLines(original.text) : [];
+      const segments =
+        source === item.sourceId && requested
+          ? requested.pieces
+          : original
+            ? statementLines(original.text)
+            : [];
       const excerpts = new Set<string>();
+      if (source === item.sourceId && requested) excerpts.add(requested.excerpt);
       if (source === item.sourceId && item.sourceExcerpt) excerpts.add(item.sourceExcerpt);
       for (const text of segments) {
         if (
@@ -1306,7 +1920,9 @@ export class TaskMemory {
     }
     index.set("hasErasures", true);
     index.pendingScrub();
+    this.#withdraw(index, [...lineage, ...derivatives], "erase");
   }
+
   nextRetention(id: string) {
     const index = this.#open(id);
     return index.get("pendingErase", false) ? new Date().toISOString() : index.nextDeadline();
@@ -1379,6 +1995,7 @@ export class TaskMemory {
     };
   }
   close() {
+    this.strategies?.close();
     for (const index of this.#loaded.values()) index.db.close();
     this.#loaded.clear();
   }
@@ -1427,6 +2044,8 @@ export class TaskMemory {
     const blocked = index.isBlocked(messageId);
     if (blocked?.erased) return null;
     if (index.excerpt(messageId)) return index.getMessage(messageId)?.text ?? null;
+    if (this.strategies && !index.get("enabled", true) && !blocked)
+      return index.getMessage(messageId)?.text ?? original ?? null;
     const boundary = index.get("contextStart", 0);
     if (!blocked && (!boundary || index.indexOf(messageId) > boundary))
       return original || index.getMessage(messageId)?.text || null;
@@ -1460,6 +2079,14 @@ export class TaskMemory {
           index.deleteEntry(item.id);
         }
     });
+    this.#withdraw(
+      index,
+      index.db
+        .prepare("SELECT source FROM strategy_sources")
+        .all()
+        .map((r) => String(r.source)),
+      "delete",
+    );
     index.db.close();
     this.#loaded.delete(id);
     const path = join(this.#directory, id + ".sqlite");
@@ -1507,6 +2134,7 @@ export class TaskMemory {
     return !index.end && !index.get("invalidatedAt", null);
   }
   #invalidate(index: TaskMemoryIndex, thread: string | null) {
+    index.set("memoryPolicyRevision", index.get("memoryPolicyRevision", 0) + 1);
     index.set("contextStart", index.end);
     index.set("invalidatedAt", new Date().toISOString());
     index.set("invalidThread", thread);
@@ -1527,6 +2155,7 @@ export class TaskMemory {
       }
     }
     this.#invalidate(index, thread);
+    this.#withdraw(index, [...sources], "withdraw");
     return [...sources];
   }
   #matchesSupplier(index: TaskMemoryIndex, offer: TaskMemoryEntry, supplier: string) {
@@ -1653,17 +2282,187 @@ export class TaskMemory {
             msg.status === "completed" &&
             msg.itemType !== "commentary")
         )
-          this.#capture(index, msg, thread);
+          if (this.strategies) index.addMessage(msg, false);
+          else this.#capture(index, msg, thread);
       }
     });
   }
-  async capture(id: string, msg: ConversationMessage, thread: string | null, deliveryId?: string) {
+  async capture(
+    id: string,
+    msg: ConversationMessage,
+    thread: string | null,
+    deliveryId?: string,
+    target: MemoryTarget = {},
+  ) {
+    const request =
+      msg.author === "user" && sourceRetentionRequest(statementBody(msg), msg.createdAt);
     const index = this.#open(id);
-    index.transaction(() => this.#capture(index, msg, thread, deliveryId));
+    const policy = request ? this.#sourcePolicy(index, msg, request) : undefined;
+    await this.#captureMessage(index, id, msg, thread, deliveryId, target);
+    if (policy) return { ...policy, receipt: this.#persistSourcePolicy(index, msg, policy) };
+  }
+
+  async #captureMessage(
+    index: TaskMemoryIndex,
+    id: string,
+    msg: ConversationMessage,
+    thread: string | null,
+    deliveryId: string | undefined,
+    target: MemoryTarget,
+  ) {
+    if (!this.strategies) {
+      index.transaction(() => this.#capture(index, msg, thread, deliveryId));
+      return;
+    }
+    const state = this.readStrategy(id, target);
+    const bound = index.db
+      .prepare("SELECT strategy,revision FROM strategy_turns WHERE delivery=?")
+      .get(deliveryId ?? msg.id);
+    const current =
+      !bound || (bound.strategy === state.selected && bound.revision === state.revision);
+    const requested =
+      current &&
+      state.effective &&
+      state.effective !== "native" &&
+      msg.author === "user" &&
+      rememberedStatement(msg.text, msg.id) !== undefined;
+    if (requested)
+      index.db
+        .prepare("INSERT OR IGNORE INTO pending_strategy_capture VALUES(?,?,?)")
+        .run(msg.id, state.effective!, state.revision);
+    if (state.effective === "openbot" && current) {
+      index.transaction(() => {
+        if (!index.getMessage(msg.id)) this.#observeSourcePolicy(index, msg, false);
+        try {
+          this.#capture(index, msg, thread, deliveryId);
+        } catch (error) {
+          if (requested)
+            throw new Error(
+              "Memory save pending. The original request will be retried when the conversation reopens.",
+              { cause: error },
+            );
+          throw error;
+        }
+        if (requested)
+          index.db.prepare("DELETE FROM pending_strategy_capture WHERE source=?").run(msg.id);
+      });
+      return;
+    }
+    const engine = state.effective && current ? this.strategies.engine(state.effective) : undefined;
+    const capture = index.transaction(() => {
+      if (msg.author === "system" || index.isBlocked(msg.id)) return false;
+      const added = index.addMessage(msg, false);
+      if (added) {
+        if (deliveryId) {
+          index.depend(deliveryId, msg.id);
+          for (const source of index.selected(deliveryId)) index.depend(source, msg.id);
+          index.select(deliveryId, []);
+        }
+        if (msg.replyToMessageId) index.depend(msg.replyToMessageId, msg.id);
+        if (msg.author === "user") {
+          this.#observeSourcePolicy(index, msg, Boolean(engine));
+          this.#withdrawPausedClaims(index, msg, thread);
+        }
+      }
+      if (!engine) return false;
+      if (added)
+        index.db
+          .prepare("INSERT OR IGNORE INTO strategy_sources VALUES(?,?,?,0)")
+          .run(msg.id, engine.id, state.revision);
+      const row = index.db.prepare("SELECT * FROM strategy_sources WHERE source=?").get(msg.id);
+      return row?.strategy === engine.id && row.revision === state.revision && !row.captured;
+    });
+    if (!capture || !engine?.capture) return;
+    const input = this.#turn(index, id, engine.id, msg.id, msg.text, 8192, target);
+    try {
+      await engine.capture({ ...input, message: msg });
+    } catch (error) {
+      if (requested)
+        throw new Error(
+          "Memory save pending. The original request will be retried when the conversation reopens.",
+          { cause: error },
+        );
+      throw error;
+    }
+    if (input.isCurrent())
+      index.transaction(() => {
+        index.db.prepare("UPDATE strategy_sources SET captured=1 WHERE source=?").run(msg.id);
+        if (requested)
+          index.db.prepare("DELETE FROM pending_strategy_capture WHERE source=?").run(msg.id);
+      });
+  }
+
+  async retryPendingCaptures(
+    id: string,
+    thread: string | null,
+    target: MemoryTarget,
+    original: (source: string) => ConversationMessage | undefined,
+  ) {
+    const state = this.readStrategy(id, target);
+    if (!state.effective || state.effective === "native") return;
+    const index = this.#open(id);
+    for (const row of index.db
+      .prepare(
+        "SELECT source FROM pending_strategy_capture WHERE strategy=? AND revision=? ORDER BY rowid",
+      )
+      .all(state.effective, state.revision)) {
+      const source = String(row.source);
+      const msg = index.getMessage(source) ?? original(source);
+      if (msg && !index.isBlocked(source)) await this.capture(id, msg, thread, undefined, target);
+    }
+  }
+
+  #withdrawPausedClaims(index: TaskMemoryIndex, msg: ConversationMessage, thread: string | null) {
+    if (!index.db.prepare("SELECT 1 FROM entries LIMIT 1").get()) return;
+    for (const candidate of candidates(msg)) {
+      if (candidate.project && candidate.subject.startsWith("encerramento:"))
+        index.closeProject(candidate.project);
+      const [kind, scope] = candidate.subject.split(":");
+      const affected =
+        kind === "compra"
+          ? index.offers(scope).flatMap((offer) => {
+              const grant = index.disposition(offer);
+              return grant ? [grant] : [];
+            })
+          : [index.bySubject(candidate.subject)];
+      for (const old of affected)
+        if (old) {
+          // The native session may itself contain the operator's correction.
+          const previous = index.get<string | null>("invalidThread", null);
+          this.#retire(index, old, thread);
+          // This correction was just appended. The withdrawn records precede it;
+          // an explicit reply can still cite its text without indexing a paused turn.
+          index.set("contextStart", index.indexOf(msg.id) - 1);
+          if (index.get("enrichedThread", null) !== thread) index.set("invalidThread", previous);
+        }
+    }
   }
   async change(id: string, change: TaskMemoryChange, thread: string | null) {
     const index = this.#open(id);
+    if (change.action === "source-retention") {
+      const original = index.getMessage(change.sourceId);
+      const until = retentionDeadline(change.retainUntil);
+      if (!original || original.author !== "user" || index.isBlocked(change.sourceId) || !until)
+        throw Error("Esta fonte original não está disponível nesta conversa.");
+      this.#persistSourcePolicy(
+        index,
+        { ...original, id: randomUUID(), createdAt: new Date().toISOString() },
+        { source: original.id, segment: "*", deadline: until },
+      );
+      this.#expire(index);
+      return this.#view(index);
+    }
+    if (this.strategies && change.action === "toggle") {
+      this.setStrategy(id, change.enabled ? "openbot" : "native", thread);
+      return this.#view(index);
+    }
     return index.transaction(() => {
+      if (
+        this.strategies &&
+        (change.action === "add" || change.action === "correct") &&
+        !index.get("enabled", true)
+      )
+        throw new Error("Select OpenBot memory before saving an OpenBot note.");
       if (change.action === "toggle") {
         if (change.enabled !== index.get("enabled", true)) {
           index.set("enabled", change.enabled);
@@ -1690,7 +2489,7 @@ export class TaskMemory {
         if (change.action === "consume-purchase") {
           const offer = old?.relatesToOfferId && index.readEntry(old.relatesToOfferId);
           if (
-            !index.get("enabled", true) ||
+            (!this.strategies && !index.get("enabled", true)) ||
             !old ||
             old.author !== "user" ||
             !offer ||
@@ -1798,7 +2597,39 @@ export class TaskMemory {
       findings?: readonly { quote: string }[];
     },
     operatorRequest = true,
+    target: MemoryTarget = {},
   ) {
+    if (this.strategies) {
+      const state = this.readStrategy(id, target);
+      if (!state.effective)
+        throw new Error(state.choices.find((item) => item.id === state.selected)?.reason);
+      if (state.effective !== "openbot") {
+        const empty = {
+          text: "",
+          selectedSourceIds: [] as string[],
+          sources: undefined,
+          canonicalGaps: undefined,
+          canonicalLookup: false,
+          allowExplanation: false,
+          factualPurchase: undefined,
+        };
+        const engine = this.strategies.engine(state.effective);
+        if (!engine) return empty;
+        const index = this.#open(id);
+        const turn = this.#turn(index, id, engine.id, currentMessageId, query, budget, target);
+        const contribution = await engine.prepare(turn);
+        if (
+          !turn.isCurrent() ||
+          turn.readSources(contribution.sourceIds).size !== new Set(contribution.sourceIds).size
+        )
+          throw new Error("The memory selection or source policy changed.");
+        if (Buffer.byteLength(contribution.text) > budget)
+          throw new Error("The selected memory strategy exceeds the available context budget.");
+        if (currentMessageId && index.indexOf(currentMessageId))
+          index.transaction(() => index.select(currentMessageId, contribution.sourceIds));
+        return { ...empty, text: contribution.text, selectedSourceIds: contribution.sourceIds };
+      }
+    }
     // An internal lookup schema cannot publish extra keys requested by the operator.
     const allowSourceSelection = sourceSelectionEnabled && !requestsCustomJson(query);
     const index = this.#open(id);

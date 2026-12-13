@@ -93,6 +93,8 @@ bun scripts/operator-profile.ts migrate /copias/piloto /perfis/operador
 bun scripts/operator-profile.ts restore /copias/piloto /recuperados/piloto
 ```
 
+**Alcance da cópia.** O backup da tag reflete o momento da cópia. Uma correção, uma revogação, um apagamento ou um recibo posterior fica fora dessa restauração. Antes de abrir a cópia ou retomar uma sessão de provedor vinculada a ela, reconcilie essas mudanças com o perfil vigente. Para reverter a versão do piloto mantendo essas operações, use o perfil vigente, conforme o ensaio de reversão em [Execução](EXECUCAO.md).
+
 O fork pode abrir o perfil migrado com `--user-data-dir=/perfis/operador`. A restauração prepara `metadata/` e `OpenBot/` para a versão de origem. A cópia mantém os IDs e reescreve as referências de caminho dos agentes e anexos para o destino. Cada destino só fica disponível quando a cópia inteira foi conferida e renomeada. Repetir uma importação reconhece o recibo e preserva o trabalho posterior. Os testes do fork exercitam restauração com a origem removida, duas importações concorrentes e falhas de integridade.
 
 ```sh

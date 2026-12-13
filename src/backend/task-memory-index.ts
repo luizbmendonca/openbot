@@ -30,6 +30,15 @@ export class TaskMemoryIndex {
       this.transaction(() =>
         this.db.exec(`
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS strategy_claims (source TEXT NOT NULL, subject TEXT NOT NULL, excerpt TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, deadline TEXT, PRIMARY KEY(source,subject));
+      CREATE INDEX IF NOT EXISTS strategy_subject ON strategy_claims(subject) WHERE active=1;
+      CREATE INDEX IF NOT EXISTS strategy_deadline ON strategy_claims(deadline) WHERE deadline IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS source_retention(source TEXT NOT NULL,segment TEXT NOT NULL,deadline TEXT NOT NULL,request TEXT NOT NULL,expired INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source,segment));
+      CREATE TABLE IF NOT EXISTS source_retention_terms(source TEXT NOT NULL,segment TEXT NOT NULL,term TEXT NOT NULL,PRIMARY KEY(source,segment,term));
+      CREATE INDEX IF NOT EXISTS retained_source_due ON source_retention(deadline) WHERE expired=0;
+      CREATE TABLE IF NOT EXISTS strategy_sources (source TEXT PRIMARY KEY, strategy TEXT NOT NULL, revision INTEGER NOT NULL, captured INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS pending_strategy_capture (source TEXT PRIMARY KEY, strategy TEXT NOT NULL, revision INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS strategy_turns (delivery TEXT PRIMARY KEY, strategy TEXT NOT NULL, revision INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, source TEXT NOT NULL, subject TEXT NOT NULL, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS entry_subject ON entries(subject);
@@ -207,11 +216,11 @@ export class TaskMemoryIndex {
     const row = this.db.prepare("SELECT data FROM messages WHERE id=?").get(id);
     return row && message(row);
   }
-  addMessage(value: ConversationMessage) {
+  addMessage(value: ConversationMessage, indexForOpenBot = true) {
     const result = this.db
       .prepare("INSERT OR IGNORE INTO messages(id,data) VALUES(?,?)")
       .run(value.id, JSON.stringify(value));
-    if (result.changes)
+    if (result.changes && indexForOpenBot)
       this.db
         .prepare("INSERT INTO history_search(rowid,terms) VALUES(?,?)")
         .run(result.lastInsertRowid, value.id + " " + value.text);
@@ -291,7 +300,7 @@ export class TaskMemoryIndex {
   nextDeadline() {
     return this.db
       .prepare(
-        "SELECT MIN(json_extract(data,'$.retainUntil')) AS deadline FROM entries WHERE json_extract(data,'$.retainUntil') IS NOT NULL",
+        "SELECT MIN(deadline) AS deadline FROM (SELECT MIN(json_extract(data,'$.retainUntil')) AS deadline FROM entries WHERE json_extract(data,'$.retainUntil') IS NOT NULL UNION ALL SELECT MIN(deadline) FROM strategy_claims WHERE deadline IS NOT NULL UNION ALL SELECT MIN(deadline) FROM source_retention WHERE expired=0)",
       )
       .get()?.deadline as string | null;
   }
@@ -310,7 +319,7 @@ export class TaskMemoryIndex {
       .all()
       .map((row) => String(row.source));
   }
-  restrictSource(source: string, text: string) {
+  restrictSource(source: string, text: string, indexForOpenBot = true) {
     const original = this.getMessage(source);
     if (!original) return;
     this.db.prepare("INSERT OR IGNORE INTO excerpts VALUES(?)").run(source);
@@ -319,7 +328,7 @@ export class TaskMemoryIndex {
       .run(JSON.stringify({ ...original, text }), source);
     const position = this.indexOf(source);
     this.db.prepare("DELETE FROM history_search WHERE rowid=?").run(position);
-    if (!this.isBlocked(source))
+    if (indexForOpenBot && !this.isBlocked(source))
       this.db
         .prepare("INSERT INTO history_search(rowid,terms) VALUES(?,?)")
         .run(position, source + " " + text);
@@ -415,7 +424,7 @@ export class TaskMemoryIndex {
   recent(after: number, current: string) {
     return this.db
       .prepare(
-        "SELECT data FROM messages WHERE seq>? AND id!=? AND NOT EXISTS(SELECT 1 FROM blocked WHERE source=messages.id) ORDER BY seq DESC LIMIT 12",
+        "SELECT data FROM messages WHERE seq>? AND id!=? AND EXISTS(SELECT 1 FROM history_search WHERE rowid=messages.seq) AND NOT EXISTS(SELECT 1 FROM blocked WHERE source=messages.id) ORDER BY seq DESC LIMIT 12",
       )
       .all(after, current)
       .reverse()
