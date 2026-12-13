@@ -229,6 +229,67 @@ export async function probeProvider(connection: ProviderConnection): Promise<boo
   return false;
 }
 
+/** Cap the operator's window by the actual loaded instance when the server exposes it. */
+export type LocalModelWindow = { tokens: number; source: "loaded" | "configured" };
+
+export async function localModelWindow(
+  connection: ProviderConnection,
+  signal: AbortSignal,
+): Promise<LocalModelWindow | undefined> {
+  const { provider, endpoint, model } = validateConnection(connection);
+  if (provider !== "ollama" && provider !== "lmstudio") return;
+  const configured = providerWindow(connection);
+  const fallback = { tokens: configured, source: "configured" as const };
+  const positive = (n: unknown): n is number =>
+    typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+  try {
+    const api = provider === "ollama" ? "/api/ps" : "/api/v1/models";
+    const data = await request(
+      connection,
+      new URL(api, endpoint).href,
+      AbortSignal.any([signal, AbortSignal.timeout(2000)]),
+    );
+    if (!isRecord(data) || !Array.isArray(data.models)) return fallback;
+    let limits: number[] = [];
+    if (provider === "ollama") {
+      // Ollama expands an unqualified model to :latest. A port in the registry is not a tag.
+      const canonical = (id: string) => (id.split("/").at(-1)!.includes(":") ? id : id + ":latest");
+      for (const item of data.models) {
+        if (!isRecord(item)) continue;
+        if (
+          [item.name, item.model].some(
+            (id) => typeof id === "string" && canonical(id) === canonical(model),
+          ) &&
+          positive(item.context_length)
+        )
+          limits.push(item.context_length);
+      }
+    } else {
+      const matching: number[] = [],
+        byModelKey: number[] = [];
+      for (const item of data.models) {
+        if (!isRecord(item) || !Array.isArray(item.loaded_instances)) continue;
+        for (const instance of item.loaded_instances) {
+          if (
+            !isRecord(instance) ||
+            !isRecord(instance.config) ||
+            !positive(instance.config.context_length)
+          )
+            continue;
+          if (instance.id === model) matching.push(instance.config.context_length);
+          if (item.key === model) byModelKey.push(instance.config.context_length);
+        }
+      }
+      limits = matching.length ? matching : byModelKey;
+    }
+    return limits.length ? { tokens: Math.min(configured, ...limits), source: "loaded" } : fallback;
+  } catch {
+    signal.throwIfAborted();
+    // Older compatible servers need only /v1/models and /v1/chat/completions.
+    return fallback;
+  }
+}
+
 export interface StructuredChatOutput {
   name: string;
   schema: Record<string, unknown>;
@@ -241,7 +302,7 @@ function chatRequest(
   useTool: boolean,
   outputFormat?: StructuredChatOutput,
   forceRead = false,
-  memory?: ChatMemoryTool,
+  memory?: Pick<ChatMemoryTool, "description" | "schema">,
 ) {
   return {
     model: connection.model,
@@ -297,6 +358,7 @@ export function estimatedChatWindow(
   useTool: boolean,
   outputFormat?: StructuredChatOutput,
   forceRead = false,
+  memory?: Pick<ChatMemoryTool, "description" | "schema">,
 ): number {
   return (
     estimatedInput(
@@ -307,6 +369,7 @@ export function estimatedChatWindow(
         useTool,
         outputFormat,
         forceRead,
+        memory,
       ),
     ) + maxOutputTokens
   );
@@ -321,7 +384,19 @@ export function runIsolatedChat(
 ): Promise<ChatResult> {
   if (connection.provider === "copilot")
     throw new Error("The SDK cannot enforce this output budget for a delegated call.");
-  return runProviderChat(connection, prompt, signal, maxOutputTokens, undefined, output);
+  return localModelWindow(connection, signal).then((window) =>
+    runProviderChat(
+      connection,
+      prompt,
+      signal,
+      maxOutputTokens,
+      undefined,
+      output,
+      undefined,
+      undefined,
+      window,
+    ),
+  );
 }
 
 export async function runProviderChat(
@@ -333,6 +408,7 @@ export async function runProviderChat(
   outputFormat?: StructuredChatOutput,
   fileOutput?: FileSkillOutput,
   memory?: ChatMemoryTool,
+  window?: LocalModelWindow,
 ): Promise<ChatResult> {
   const { provider, endpoint, model } = validateConnection(connection);
   if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1)
@@ -397,7 +473,12 @@ export async function runProviderChat(
     if (fileContent !== undefined && (!canRead() || file?.current?.() === false))
       throw Error("File access was revoked or the selected file changed.");
   }
+  let submitted = false;
   async function complete(useTool: boolean): Promise<ChatResponse> {
+    if (submitted && window) {
+      const next = await localModelWindow(connection, signal);
+      if (next?.source === "loaded") window = next;
+    }
     assertFileStillShared();
     signal.throwIfAborted();
     if (memory && !memory.current())
@@ -414,11 +495,12 @@ export async function runProviderChat(
       memory,
     );
     const estimated = estimatedInput(body);
-    const limit = providerWindow(connection);
+    const limit = window?.tokens ?? providerWindow(connection);
     if (estimated + maxOutputTokens > limit)
       throw new ProviderWindowError(
-        `Context window exceeded (${limit} tokens, ${maxOutputTokens} reserved for the reply). Select a smaller excerpt or increase the configured window and retry.`,
+        `Context window exceeded (${limit} tokens, ${window?.source === "loaded" ? "bounded by the loaded model" : "configured estimate"}, ${maxOutputTokens} reserved for the reply). Select a smaller excerpt or increase the configured window and retry.`,
       );
+    submitted = true;
     const response = (await request(
       connection,
       `${endpoint}/chat/completions`,

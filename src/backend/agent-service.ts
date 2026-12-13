@@ -72,6 +72,7 @@ import {
 } from "./protocol";
 import {
   estimatedChatWindow,
+  localModelWindow,
   MemoryTurnInterrupted,
   type ProviderConnection,
   probeProvider,
@@ -1474,7 +1475,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           "Choose file access for this task in agent settings before reading an attachment.",
         );
       const memory = this.#store.taskMemory;
+      const local = client instanceof ChatAgentClient ? client.connection : null;
+      const localWindow = local
+        ? await localModelWindow(local, AbortSignal.timeout(8000))
+        : undefined;
       const target = this.#memoryTarget(bot);
+      if (localWindow) target.window = localWindow.tokens;
       const turnStrategy = memory.bindTurn(bot.id, delivery.id, target);
       if (await memory.empty(bot.id)) {
         if (bot.threadId) await this.readConversation(bot.id);
@@ -1515,7 +1521,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           ? selectedFileOutput(skill, delivery.text)
           : undefined;
       let text = delivery.text || "The user shared attached local files.";
-      const local = client instanceof ChatAgentClient ? client.connection : null;
       // Research receipts are resolved again under current permissions below.
       // Their older transcript projection may contain duplicate or withdrawn evidence.
       const replyToResearch =
@@ -1585,7 +1590,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           });
       }
       const usage = this.#contextBudgets.get(threadId);
-      const windowSize = local ? providerWindow(local) : (usage?.contextWindow ?? 32_768);
+      const windowSize = local
+        ? (localWindow?.tokens ?? providerWindow(local))
+        : (usage?.contextWindow ?? 32_768);
       const reserve = local
         ? Math.min(2048, Math.floor(windowSize / 4))
         : Math.min(8192, Math.ceil(windowSize / 4));
@@ -1650,6 +1657,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           delivery.sender.kind === "user",
           target,
         );
+      const memoryTool = this.#strategyTools(bot)[0];
+      const operation = memoryTool?.tools?.[0];
       let selected = await selectMemory(budget);
       const original = text;
       const compose = () =>
@@ -1669,6 +1678,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
               ? memoryAnswerFormat(selected.sources, selected.allowExplanation)
               : undefined,
             Boolean(fileOutput),
+            operation
+              ? { description: operation.description, schema: operation.inputSchema }
+              : undefined,
           );
         let excess = estimate() - windowSize;
         while (excess > 0 && budget > 0 && selected.text) {
@@ -1680,7 +1692,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         if (excess > 0 || (initialSources > 0 && !selected.sources?.length))
           throw new Error(
-            "The complete request exceeds the configured context window. Use a smaller excerpt or increase the window and retry.",
+            `The complete request exceeds the ${localWindow?.source === "loaded" ? "loaded model's" : "configured"} context window (${windowSize} tokens). Use a smaller excerpt or increase the window and retry.`,
           );
       }
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
@@ -1748,7 +1760,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         throw new MemoryTurnInterrupted(
           "The memory strategy changed before the request was sent. Retry the message.",
         );
-      const memoryTool = this.#strategyTools(bot)[0];
       const memoryCurrent = memory.guardTurn(bot.id, target);
       const memoryOutputCurrent = memory.guardPolicy(bot.id);
       if ((selected.text && !fileOutput) || memoryTool) {
@@ -1764,6 +1775,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           model: bot.model,
           effort: bot.reasoningEffort,
           clientUserMessageId: delivery.id,
+          ...(localWindow ? { localWindow } : {}),
           ...(outputSchema ? { outputSchema } : {}),
           ...(client instanceof ChatAgentClient && memoryTool
             ? { memoryTool, memoryCurrent, memoryOutputCurrent }

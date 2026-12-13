@@ -21,6 +21,8 @@ import {
 import {
   type ChatMemoryTool,
   type FileAccess,
+  type LocalModelWindow,
+  localModelWindow,
   MemoryTurnInterrupted,
   type ProviderConnection,
   ProviderWindowError,
@@ -217,6 +219,14 @@ export class ChatAgentClient
             selected,
             fileOutput,
             this.#memoryTool(params, threadId, turn.id),
+            isRecord(params) &&
+              isRecord(params.localWindow) &&
+              typeof params.localWindow.tokens === "number" &&
+              Number.isSafeInteger(params.localWindow.tokens) &&
+              params.localWindow.tokens > 0 &&
+              (params.localWindow.source === "loaded" || params.localWindow.source === "configured")
+              ? { tokens: params.localWindow.tokens, source: params.localWindow.source }
+              : undefined,
           ),
         );
         this.#active.set(threadId, { id: turn.id, controller, promise });
@@ -237,6 +247,7 @@ export class ChatAgentClient
     selected: FileAccess,
     fileOutput?: FileSkillOutput,
     memory?: ChatMemoryTool,
+    window?: LocalModelWindow,
   ) {
     const notify = (method: string, params: Record<string, unknown>) =>
       this.emit("notification", { method, params: { threadId, turnId: turn.id, ...params } });
@@ -258,7 +269,7 @@ export class ChatAgentClient
               used,
               prompt,
               signal,
-              Math.min(2048, Math.floor(providerWindow(used) / 4)),
+              Math.min(2048, Math.floor((window?.tokens ?? providerWindow(used)) / 4)),
               sources
                 ? undefined
                 : {
@@ -272,6 +283,7 @@ export class ChatAgentClient
               format,
               fileOutput,
               memory,
+              window,
             ).catch(async (error) => {
               if (
                 signal.aborted ||
@@ -285,14 +297,17 @@ export class ChatAgentClient
               // A selection reply needs a provider that can enforce the source schema.
               if (!backup || (sources && backup.provider === "copilot")) throw error;
               used = backup;
+              const backupWindow = await localModelWindow(backup, signal);
               return runProviderChat(
                 backup,
                 prompt,
                 signal,
-                Math.min(2048, Math.floor(providerWindow(backup) / 4)),
+                Math.min(2048, Math.floor((backupWindow?.tokens ?? providerWindow(backup)) / 4)),
                 undefined,
                 format,
                 fileOutput,
+                undefined,
+                backupWindow,
               );
             });
       signal.throwIfAborted();

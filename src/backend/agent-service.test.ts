@@ -669,18 +669,37 @@ O documento descreve variações sazonais.`);
   it.each(["ollama", "lmstudio"] as const)(
     "P02 %s keeps the connected provider after two rejected candidates and sends after restart",
     async (provider) => {
-      const received: string[] = [];
+      const received: string[] = [],
+        reserves: number[] = [];
+      let loaded = 3200;
       const server = createServer(async (req, res) => {
         res.setHeader("Content-Type", "application/json");
         if (req.url === "/v1/models")
           return void res.end(JSON.stringify({ data: [{ id: "installed" }] }));
         if (req.url === "/api/show")
           return void res.end(JSON.stringify({ capabilities: ["completion"] }));
+        if (req.url === "/api/ps")
+          return void res.end(
+            JSON.stringify({ models: [{ name: "installed:latest", context_length: loaded }] }),
+          );
+        if (req.url === "/api/v1/models")
+          return void res.end(
+            JSON.stringify({
+              models: [
+                {
+                  key: "installed",
+                  max_context_length: 32000,
+                  loaded_instances: [{ id: "installed", config: { context_length: loaded } }],
+                },
+              ],
+            }),
+          );
         if (req.url === "/v1/chat/completions") {
           const body = [];
           for await (const part of req) body.push(part);
           const request = JSON.parse(Buffer.concat(body).toString());
           received.push(request.model);
+          reserves.push(request.max_tokens);
           return void res.end(
             JSON.stringify({
               choices: [{ message: { content: "Recebido no modelo instalado." } }],
@@ -753,6 +772,15 @@ O documento descreve variações sazonais.`);
             (m) => m.text === "Recebido no modelo instalado.",
           ),
         ).toBe(true);
+        expect(received).toEqual(["installed"]);
+        expect(reserves).toEqual([800]);
+        loaded = 1800;
+        const oversized = await current.sendMessage({ botId: bot.id, text: "a".repeat(2400) });
+        await vi.waitFor(() =>
+          expect(
+            current.listQueue(bot.id).deliveries.find((d) => d.id === oversized.deliveries[0].id),
+          ).toMatchObject({ status: "failed", error: expect.stringMatching(/context/i) }),
+        );
         expect(received).toEqual(["installed"]);
       } finally {
         server.closeAllConnections();
