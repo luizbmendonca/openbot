@@ -1,4 +1,4 @@
-# Propósito do produto
+# Propósito do Bastion
 
 > Dar a uma pessoa a capacidade de agir como uma equipe, na vida e no trabalho.
 
