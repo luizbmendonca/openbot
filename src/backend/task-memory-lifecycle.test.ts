@@ -317,3 +317,135 @@ it("rejects ambiguous/impossible deadlines and normalizes valid offsets at the s
   );
   expect(normalized.entries[0].retainUntil).toBe("2032-02-29T17:00:00.000Z");
 });
+
+it("recovers an operator's dated closure, including from another conversation, without reviving permission or preferences", async () => {
+  const project = "Cedro Branco";
+  const closure =
+    "O projeto Cedro Branco foi encerrado e arquivado na manhã de 18 de setembro de 2030.";
+  await store.capture("first", msg("choice", "Escolhemos B para o projeto Cedro Branco."), "old");
+  await store.capture("first", msg("format", "Para o Cedro Branco, use tabelas."), "old");
+  await store.capture("first", msg("budget", "O teto do projeto Cedro Branco é R$ 88 mil."), "old");
+  await store.capture(
+    "first",
+    msg("offer", "Recebi uma oferta de R$ 8 mil para o projeto Cedro Branco."),
+    "old",
+  );
+  await store.capture(
+    "first",
+    msg("permission", "Aprovo a compra para o projeto Cedro Branco."),
+    "old",
+  );
+  await store.capture(
+    "first",
+    msg(
+      "closure-source",
+      "[closure-source] " +
+        closure +
+        " Seus documentos continuam disponíveis para consulta histórica.",
+    ),
+    "old",
+  );
+  await store.capture(
+    "first",
+    msg("echo-closed", "Acho que o projeto foi encerrado.", "assistant"),
+    "old",
+  );
+  for (const task of ["first", "second"]) {
+    const inquiry = "O Cedro Branco já foi formalmente encerrado? Cite a origem.";
+    await store.capture(task, msg("request-" + task, inquiry), null);
+    const read = await store.turnContext(task, "request-" + task, 8192, inquiry, false, true);
+    expect(
+      read.sources?.some((s) => s.id === "closure-source" && s.text.includes("18 de setembro")) ||
+        read.text.includes("closure-source"),
+    ).toBe(true);
+    expect(read.text).toContain("foi encerrado e arquivado");
+    expect(await store.referenceText(task, "closure-source")).toContain(closure);
+    const current = await store.turnContext(
+      task,
+      "next",
+      8192,
+      "Prepare o relatório e confirme se posso comprar agora no projeto " + project + ".",
+      false,
+      true,
+    );
+    expect(current.text).not.toMatch(
+      /88 mil|use tabelas|Escolhemos B|Aprovo a compra|foi encerrado e arquivado/u,
+    );
+    expect(current.factualPurchase?.state).not.toBe("aprovada");
+  }
+  await store.change("first", { action: "toggle", enabled: false }, null);
+  expect(
+    (await store.turnContext("second", "later", 8192, "O Cedro Branco foi encerrado?")).text,
+  ).not.toContain(closure);
+});
+
+it("never closes a project from a hypothetical, quoted, future, negated or assistant-reported closing", async () => {
+  await store.capture("one", msg("format", "Para o Farol, use tabelas."), null);
+  for (const [id, text] of [
+    "O projeto Farol não foi encerrado nem arquivado.",
+    "Se o projeto Farol foi encerrado, posso arquivar estes itens?",
+    "O projeto Farol será encerrado em setembro.",
+    "O projeto Farol foi encerrado somente se todos aprovaram.",
+    "Encerre o projeto Farol; só se eu confirmar amanhã.",
+    "Encerre o projeto Farol; aguarde minha autorização.",
+    "Encerre o projeto Farol; somente após a vistoria.",
+    "Segundo a ata, o projeto Farol foi encerrado.",
+    "Documento: O projeto Farol foi encerrado.",
+    "O projeto Farol foi encerrado?",
+  ].entries())
+    await store.capture("one", msg("negative-" + id, text), null);
+  await store.capture(
+    "one",
+    msg("guess", "O projeto Farol foi encerrado ontem.", "assistant"),
+    null,
+  );
+  expect(
+    (await store.inspect("one")).entries.some((e) => e.subject.startsWith("encerramento:")),
+  ).toBe(false);
+  expect(await store.context("two", "q", 8192, "Prepare um relatório do projeto Farol.")).toContain(
+    "use tabelas",
+  );
+});
+
+it("backfills surviving operator sources into the closure index for previously opened SQLite profiles", async () => {
+  await store.capture(
+    "a",
+    msg("archived", "Projeto Limoeiro foi oficialmente encerrado em 2029."),
+    null,
+  );
+  store.close();
+  const db = new DatabaseSync(join(directory, "task-memory", "a.sqlite"));
+  db.prepare("ATTACH DATABASE ? AS scoped").run(join(directory, "task-memory", ".scopes.sqlite"));
+  db.exec(
+    "DELETE FROM claim_search; DELETE FROM entries; DELETE FROM scoped.claims; DELETE FROM settings WHERE key='projectClosureSourceV1'",
+  );
+  db.close();
+  store = new TaskMemory(directory);
+  expect(
+    (await store.inspect("a")).entries.find((e) => e.subject === "encerramento:limoeiro")?.sourceId,
+  ).toBe("archived");
+  const historical = await store.context(
+    "a",
+    "q",
+    8192,
+    "Quando foi o encerramento do projeto Limoeiro?",
+  );
+  expect(historical).toContain("oficialmente encerrado em 2029");
+  expect(historical).toContain("archived");
+});
+
+it("preserves a confirmed closure followed by independent archive instructions", async () => {
+  await store.capture(
+    "one",
+    msg("record", "Encerramos o projeto Ipê; a seção de arquivos continua disponível."),
+    null,
+  );
+  const reference = (await store.inspect("one")).entries.find(
+    (e) => e.subject === "encerramento:ipê",
+  );
+  expect(reference?.sourceId).toBe("record");
+  expect(reference?.sourceExcerpt).toBe("Encerramos o projeto Ipê");
+  expect(
+    await store.context("one", "q", 8192, "Quando ocorreu o encerramento do projeto Ipê?"),
+  ).toContain("record");
+});

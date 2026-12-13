@@ -1404,3 +1404,98 @@ it("restores an unindexed labelled marker from an older SQLite profile and remov
     upgraded.close();
   }
 });
+
+it("recovers each original decision independently of broad chat rank and preserves its scope and erasure", async () => {
+  const owner = "archive";
+  const tell = (id: string, text: string, author: ConversationMessage["author"] = "user") =>
+    store.capture(owner, message(id, author, text), null);
+  await tell(
+    "vendor",
+    "Para o projeto Gruta Verde, ficou definido que a empresa Prisma fornecerá as sondas.",
+  );
+  await tell(
+    "first-limit",
+    "O documento do projeto Gruta Verde chegou. Registrei como verba total R$ 8100.",
+  );
+  await tell(
+    "last-limit",
+    "Revisei as contas do projeto Gruta Verde. A verba final de todo o serviço ficou em R$ 7600.",
+  );
+  await tell(
+    "other",
+    "No projeto Gruta Verde Norte, ficou definido que a empresa Horizonte fornecerá filtros pelo teto de R$ 9000.",
+  );
+  for (let i = 0; i < 30; i++) {
+    await tell(
+      "note-" + i,
+      "O relatório informativo do projeto Gruta Verde menciona a origem do orçamento, a fonte do fornecedor e as datas para enviar as planilhas.",
+    );
+    await tell(
+      "echo-" + i,
+      "A empresa Aurora foi escolhida e o teto é R$ 123 por este projeto Gruta Verde.",
+      "assistant",
+    );
+  }
+  const ask = (topics: string) =>
+    store.turnContext(
+      owner,
+      "question",
+      4096,
+      "Recupere no arquivo histórico do projeto Gruta Verde " +
+        topics +
+        ". Indique a fonte original.",
+      false,
+      true,
+    );
+  for (const topics of ["o teto", "o fornecedor escolhido", "o teto e o fornecedor escolhido"]) {
+    const result = await ask(topics);
+    const ids = result.selectedSourceIds;
+    if (topics.includes("teto")) expect(ids).toContain("last-limit");
+    if (topics.includes("fornecedor")) expect(ids).toContain("vendor");
+    expect(ids).not.toContain("other");
+    expect(ids.some((id) => id.startsWith("echo-"))).toBe(false);
+  }
+  await tell("retained", "Projeto Gruta Verde: escolhi a empresa Nova Safra. O marcador é BA-52.");
+  const latest = (await store.inspect(owner)).entries.find(
+    (entry) => entry.sourceId === "retained" && entry.kind === "decision",
+  );
+  expect(latest).toBeDefined();
+  await store.change(owner, { action: "forget", entryId: latest!.id, eraseOriginal: true }, null);
+  const erased = await ask("o fornecedor escolhido");
+  expect(erased.text).not.toContain("Nova Safra");
+  await tell("unapproved", "Não aprovei o teto de R$ 900 para o projeto Gruta Verde.");
+  await tell("suggested", "O fornecedor sugeriu uma verba de R$ 811 para o projeto Gruta Verde.");
+  await tell("doubt", "Qual o teto do projeto Gruta Verde, R$ 777?");
+  const proposed = await ask("o teto");
+  expect(proposed.selectedSourceIds).toContain("last-limit");
+  const primary = proposed.text
+    .split("\n")
+    .filter((line) => line.includes("No authority to act."))
+    .join("\n");
+  expect(primary).toContain("7600");
+  expect(primary).not.toMatch(/900|811|777/);
+  await tell("withdrawn", "O teto do projeto Gruta Verde deixou de valer.");
+  const withdrawn = await ask("o teto");
+  expect(withdrawn.selectedSourceIds).toContain("withdrawn");
+  expect(withdrawn.selectedSourceIds).not.toContain("last-limit");
+  await tell("closed", "Encerrei o projeto Gruta Verde.");
+  const historical = await ask("o teto e o fornecedor escolhido");
+  expect(historical.selectedSourceIds).toContain("withdrawn");
+  expect(historical.factualPurchase?.state).not.toBe("aprovada");
+  const current = await store.turnContext(
+    owner,
+    "new-purchase",
+    4096,
+    "Posso comprar agora no projeto Gruta Verde?",
+    false,
+    true,
+  );
+  expect(current.factualPurchase?.state).not.toBe("aprovada");
+  const quiet = await store.context(
+    "another",
+    "other-chat",
+    4096,
+    "Qual foi o teto no arquivo histórico do projeto Gruta Verde? Cite a fonte.",
+  );
+  expect(quiet).not.toMatch(/7600|last-limit/);
+});

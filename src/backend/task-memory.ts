@@ -116,6 +116,59 @@ function mentionedProjects(query: string, names: Iterable<string>) {
   return matched;
 }
 
+function projectClosure(sentence: string): Candidate | undefined {
+  // Recognize the completed action or an unconditional operator instruction. A report,
+  // negation, condition, or planned closing cannot end the project's active authority.
+  const [statement, ...qualifiers] = sentence.split(";");
+  const clause = statement.trim().replace(/[.!]$/u, "");
+  const conditional =
+    /(?<![\p{L}\p{M}])(?:se|caso|quando|exceto|desde que|a menos que|aguarde|depende|condicionad[oa]|sujeit[oa] a|(?:só|somente|apenas) (?:após|depois)|não (?:encerre|finalize|feche|arquive))(?![\p{L}\p{M}])/iu;
+  if (qualifiers.some((qualifier) => conditional.test(qualifier))) return;
+  if (
+    /\?|\b(?:não|nem|nunca|se|caso|talvez|parece|fosse|seria|quando|segundo|supostamente|possivelmente|somente|exceto|parcialmente|hipótese|simulação|teoria|desde que)\b/iu.test(
+      clause,
+    )
+  )
+    return;
+  const name = projectScope(clause);
+  if (!name) return;
+  const normalized = scopeKey(clause);
+  const named = "projeto " + scopeKey(name);
+  const at = normalized.indexOf(named);
+  if (at < 0) return;
+  const prefix = normalized.slice(0, at).trim();
+  const suffix = normalized.slice(at + named.length).trim();
+  const status =
+    /^(?:já\s+)?(?:foi|está|ficou|encontra-se)\s+(?:formalmente\s+|oficialmente\s+)?(?:encerrado|fechado|finalizado|concluído|arquivado)\b/iu;
+  const active =
+    /^(?:(?:eu|nós)\s+)?(?:encerramos|encerrei|encerre|fechamos|finalizamos|arquivei|arquivamos)(?:\s+o)?$/iu.test(
+      prefix,
+    );
+  const passive = /^(?:o|este|esse)?$/u.test(prefix) && status.exec(suffix);
+  if (!active && !passive) return;
+  const details = (passive ? suffix.slice(passive[0].length) : suffix).trim();
+  if (
+    details &&
+    !/^(?:(?:e\s+)?(?:arquivado|encerrado|fechado|finalizado|concluído|formalmente|oficialmente)\b|(?:no|na|em|aos?|às|dia|hoje|ontem)\b)/iu.test(
+      details,
+    )
+  )
+    return;
+  return {
+    subject: scopedSubject("encerramento", name),
+    kind: "observation",
+    scope: "project",
+    project: scopeKey(name),
+    text: clause,
+  };
+}
+
+function asksProjectClosure(query: string) {
+  return /\b(?:encerramento|encerrad[oa]s?|arquivamento|arquivad[oa]s?|fechad[oa]s?|finalizad[oa]s?|históric[oa]s?)\b/iu.test(
+    query,
+  );
+}
+
 function scopeStatement(sentence: string, project?: string): Candidate | undefined {
   const statement = withoutProjectPrefix(sentence);
   const selected = /^(?:eu\s+|nós\s+)?(?:escolhemos|escolhi|selecionamos|selecionei)\s+\S/iu.test(
@@ -285,6 +338,102 @@ function statementBody(message: ConversationMessage) {
     : message.text;
 }
 
+// A composite request can exhaust the general FTS shortlist on a single topic.
+// Search each requested decision under the named project before admitting recent
+// chat. These are attributed excerpts of operator statements, never executable grants.
+function namedDecisionSubjects(text: string) {
+  return new Set(
+    [
+      ...text.matchAll(
+        /(?:^|\s)(?:[Pp]rojeto|d[oa]|n[oa])\s+([\p{Lu}][\p{L}\p{N}_-]*(?:(?:\s+(?:de|d[oa]s?|e))?\s+[\p{Lu}\p{N}][\p{L}\p{N}_-]*){0,7})/gu,
+      ),
+    ].map((match) => scopeKey(match[1])),
+  );
+}
+type DecisionTopic = "ceiling" | "supplier";
+function requestedDecisionSources(query: string, closed: Set<string>) {
+  if (!/\b(?:fontes?|origem|identificador(?:es)?|mensage(?:m|ns)|registros?)\b/iu.test(query))
+    return;
+  const ceiling = /\b(?:teto|limite|orçamento|verba)\b/iu.test(query);
+  const supplier =
+    /\b(?:fornecedor[\p{L}]*|fornecimento|empresa (?:escolhida|selecionada|contratada))\b/iu.test(
+      query,
+    );
+  const topics: DecisionTopic[] = [];
+  if (ceiling) topics.push("ceiling");
+  if (supplier) topics.push("supplier");
+  if (!topics.length) return;
+  const historical = /\b(?:históric[\p{L}]*|arquivad[\p{L}]*|antes do encerramento)\b/iu.test(
+    query,
+  );
+  const names = namedDecisionSubjects(query);
+  if (names.size !== 1) return;
+  const [project] = names;
+  if (closed.has(project) && !historical) return;
+  return { project, topics };
+}
+
+function tentativeDecision(line: string) {
+  return /[?]|^[>“"]|\b(?:não|nem|nunca|sem|talvez|caso|se|hipótese|sugestão|segundo|proponho|propôs|proposto|proposta de teto|sugeriu|sugerido|sugiro|pendente|seria|teria|poderia|preliminar|estimativa|aguardando|a confirmar|em aberto)\b/iu.test(
+    line,
+  );
+}
+
+function recordedDecisionSources(
+  index: TaskMemoryIndex,
+  request: { project: string; topics: DecisionTopic[] },
+  requestId: string,
+) {
+  const { project, topics } = request;
+  const after = index.get("privacyFloor", 0);
+  const results: (ConversationMessage & { topic: DecisionTopic })[] = [];
+  for (const topic of topics) {
+    const terms =
+      topic === "supplier"
+        ? "(fornec* OR empresa OR prestador*) AND (escolh* OR selecion* OR decidid* OR decidimos OR definid*)"
+        : "teto OR limite OR orçamento OR verba";
+    for (const msg of index.operatorSources(`"${project}" AND (${terms})`, after, requestId)) {
+      const body = statementBody(msg);
+      const names = namedDecisionSubjects(body);
+      if (!names.has(project)) continue;
+      const pieces = statementLines(body).map(
+        (line) =>
+          line.split(
+            /(?:,|;|\s+e|\s+mas)\s*(?=(?:eu\s+)?(?:aprovo|aprovei|autorizo|autorizei|revogo|revoguei)\s+(?:a|esta|essa)\s+(?:compra|contratação|aquisição|autorização))/iu,
+          )[0],
+      );
+      const excerpt = pieces.findLast((line) => {
+        if (topic === "ceiling" && withdrawsCeiling(withoutProjectPrefix(line))) return true;
+        if (
+          tentativeDecision(line) ||
+          /\b(?:autoriz[\p{L}]*|aprov[\p{L}]*)\s+(?:a|esta|essa)\s+(?:compra|contratação|aquisição)\b/iu.test(
+            line,
+          )
+        )
+          return false;
+        if (topic === "ceiling")
+          return (
+            /\b(?:teto|limite|orçamento|verba)\b/iu.test(line) &&
+            /R\$\s*\d/u.test(line) &&
+            !/\b(?:antig[oa]|anterior)\b/iu.test(line)
+          );
+        return (
+          /\b(?:escolh[\p{L}]*|selecion[\p{L}]*|decidid[oa]|decidimos|definid[oa])\b/iu.test(
+            line,
+          ) && /\b(?:fornec[\p{L}]*|empresa|prestador[\p{L}]*)\b/iu.test(line)
+        );
+      });
+      if (!excerpt) continue;
+      // The original may mention two projects. In that case require the statement
+      // itself to identify the project so an adjacent clause cannot cross scopes.
+      if (names.size > 1 && !namedDecisionSubjects(excerpt).has(project)) continue;
+      results.push({ ...msg, text: excerpt, topic });
+      break;
+    }
+  }
+  return results;
+}
+
 function candidates(message: ConversationMessage): Candidate[] {
   const result: Candidate[] = [];
   // Questions, quoted documents and tentative statements cannot establish a human decision.
@@ -305,9 +454,16 @@ function candidates(message: ConversationMessage): Candidate[] {
     const human = message.author === "user";
     const scope: string | undefined = projectScope(sentence) ?? priorScope;
     priorScope = scope;
-    const scoped = human && scopeStatement(sentence, scope);
+    const scoped = human && (projectClosure(sentence) ?? scopeStatement(sentence, scope));
     if (scoped) {
-      record(scoped);
+      if (scoped.subject.startsWith("encerramento:")) {
+        const exact = sentence.split(";", 1)[0];
+        result.push({
+          ...scoped,
+          text: exact,
+          sourceExcerpt: sourceExcerpt.slice(0, sourceExcerpt.length - sentence.length) + exact,
+        });
+      } else record(scoped);
       continue;
     }
     const statement = withoutProjectPrefix(sentence);
@@ -1003,6 +1159,27 @@ export class TaskMemory {
             }
           index.set("scopedClaimsV1", true);
         });
+      if (!index.get("projectClosureSourceV1", false))
+        index.transaction(() => {
+          if (index.get("enabled", true))
+            for (const message of index.history()) {
+              if (
+                message.author !== "user" ||
+                index.isBlocked(message.id) ||
+                index.indexOf(message.id) <= index.get("privacyFloor", 0)
+              )
+                continue;
+              for (const claim of candidates(message).filter((item) =>
+                item.subject.startsWith("encerramento:"),
+              )) {
+                if (index.bySource(message.id).some((item) => item.subject === claim.subject))
+                  continue;
+                this.#put(index, claim, message, null, []);
+                index.set("resetMigratedThread", true);
+              }
+            }
+          index.set("projectClosureSourceV1", true);
+        });
       this.#expire(index);
       this.#loaded.set(id, index);
       return index;
@@ -1135,7 +1312,7 @@ export class TaskMemory {
     return index.get("pendingErase", false) ? new Date().toISOString() : index.nextDeadline();
   }
 
-  #scopeEntries(index: TaskMemoryIndex, query: string) {
+  #scopeEntries(index: TaskMemoryIndex, query: string, inspecting = false) {
     const shared = index.shared();
     const named = mentionedProjects(
       query,
@@ -1165,7 +1342,18 @@ export class TaskMemory {
     const result: TaskMemoryEntry[] = [];
     if (!index.get("enabled", true)) return result;
     for (const pointer of shared) {
-      if (pointer.project && !named.has(pointer.project)) continue;
+      if (pointer.subject.startsWith("encerramento:") && !inspecting && !asksProjectClosure(query))
+        continue;
+      if (
+        pointer.project &&
+        !named.has(pointer.project) &&
+        !(
+          inspecting &&
+          pointer.subject.startsWith("encerramento:") &&
+          index.hasReferencedSource(pointer.source)
+        )
+      )
+        continue;
       if (pointer.subject.startsWith("preferencia-") && !/\bpreferências?\b/iu.test(query)) {
         const topic = pointer.subject.split(":")[0].slice("preferencia-".length);
         if (topic === "formato" ? !asksFormat : !memoryTerms(query).has(topic)) continue;
@@ -1198,7 +1386,7 @@ export class TaskMemory {
     const index = this.#open(id);
     return {
       ...this.#view(index),
-      sharedReferences: this.#scopeEntries(index, "preferências")
+      sharedReferences: this.#scopeEntries(index, "preferências", true)
         .filter((entry) => !index.readEntry(entry.id))
         .map((entry) => ({
           sourceId: entry.sourceId,
@@ -1224,7 +1412,7 @@ export class TaskMemory {
   async referenceText(id: string, messageId: string, original?: string) {
     const index = this.#open(id);
     if (!index.getMessage(messageId)) {
-      const shared = this.#scopeEntries(index, "preferências").find(
+      const shared = this.#scopeEntries(index, "preferências", true).find(
         (item) => item.sourceId === messageId,
       );
       if (shared) return shared.sourceExcerpt ?? shared.text;
@@ -1357,6 +1545,10 @@ export class TaskMemory {
     at?: number,
   ) {
     if (msg.author === "system") return;
+    if (c.project && c.subject.startsWith("encerramento:")) {
+      index.closeProject(c.project);
+      this.#invalidate(index, thread);
+    }
     let relatesToSourceId: string | undefined;
     let relatesToOfferId: string | undefined;
     let previousDisposition: TaskMemoryEntry | undefined;
@@ -1418,18 +1610,6 @@ export class TaskMemory {
       if (stated && index.get<string | null>("activeProject", null) !== scopeKey(stated)) {
         if (index.get("activeProject", null)) index.set("invalidThread", thread);
         index.set("activeProject", scopeKey(stated));
-      }
-      const firstClause = body.split(/[.!?;\n]/u, 1)[0].trim();
-      const closed =
-        /^(?:encerramos|encerrei|encerre|fechamos|finalizamos)\s+(?:o\s+)?projeto\s+(.+?)[.!]?$/iu.exec(
-          firstClause,
-        ) ??
-        /^(?:o\s+)?projeto\s+(.+?)\s+(?:foi|está)\s+(?:encerrado|finalizado|fechado)[.!]?$/iu.exec(
-          firstClause,
-        );
-      if (closed) {
-        index.closeProject(scopeKey(closed[1]));
-        this.#invalidate(index, thread);
       }
     }
     if (msg.author === "user")
@@ -1853,15 +2033,16 @@ export class TaskMemory {
       });
       entries = entries.filter(
         (entry) =>
-          (!entry.scope || activeEntries.has(entry.id)) &&
-          (entry.author === "user" || !usesOtherScope(entry.sourceId)) &&
-          !(entry.project && closed.has(entry.project)) &&
-          !(
-            closed.size &&
-            entry.relatesToOfferId &&
-            closed.has(index.readEntry(entry.relatesToOfferId)?.subject.split(":")[1] ?? "")
-          ) &&
-          !(entry.subject.includes(":") && closed.has(entry.subject.split(":")[1])),
+          (entry.subject.startsWith("encerramento:") && activeEntries.has(entry.id)) ||
+          ((!entry.scope || activeEntries.has(entry.id)) &&
+            (entry.author === "user" || !usesOtherScope(entry.sourceId)) &&
+            !(entry.project && closed.has(entry.project)) &&
+            !(
+              closed.size &&
+              entry.relatesToOfferId &&
+              closed.has(index.readEntry(entry.relatesToOfferId)?.subject.split(":")[1] ?? "")
+            ) &&
+            !(entry.subject.includes(":") && closed.has(entry.subject.split(":")[1]))),
       );
       for (let pos = history.length - 1; pos >= 0; pos--) {
         const message = history[pos];
@@ -2220,9 +2401,17 @@ export class TaskMemory {
       // A request to cite a recorded fact can be answered directly. Reserve generated prose
       // for a separate reasoning, calculation, comparison or composition requested by the operator.
       const allowExplanation = purchaseReport || (selectSources && reasoningRequested);
+      const requestedProject =
+        enabled && operatorRequest && needsConversation && !explicitReply
+          ? requestedDecisionSources(query, closed)
+          : undefined;
+      const decisionSources = requestedProject
+        ? recordedDecisionSources(index, requestedProject, currentMessageId)
+        : [];
       const sourceAuthors = selectSources
         ? new Map([
             ...history.map((m) => [m.id, m.author] as const),
+            ...decisionSources.map((m) => [m.id, m.author] as const),
             ...current.map((e) => [e.sourceId, e.author] as const),
           ])
         : undefined;
@@ -2236,6 +2425,21 @@ export class TaskMemory {
           header =
             "Compose the requested purchasing report in the user's language. Select the exact record keys per project. A ceiling is spending capacity. Only an operator disposition linked to that offer supports its approval or refusal. Report gaps in authority.\n";
         available = budget - Buffer.byteLength(header);
+      }
+      for (const source of decisionSources) {
+        const family = source.topic === "supplier" ? "fornecedor" : "teto";
+        if (
+          current.some(
+            (item) => item.sourceId === source.id && item.subject.split(":")[0] === family,
+          )
+        )
+          continue;
+        include({
+          recent: source.id,
+          author: source.author,
+          text: source.text,
+          evidence: "Recorded operator statement. No authority to act.",
+        });
       }
       const humanReports = new Set(current.filter(directSource).map((entry) => entry.text));
       const seenClaims = new Set<string>();
@@ -2298,7 +2502,11 @@ export class TaskMemory {
         if (proofId && selectedIds.has(entry.sourceId)) selectedIds.add(proofId);
         if (key && asksPurchaseFact) selectedEntryKeys.set(entry.id, key);
       }
-      const excluded = new Set([currentMessageId, ...current.map((entry) => entry.sourceId)]);
+      const excluded = new Set([
+        currentMessageId,
+        ...current.map((entry) => entry.sourceId),
+        ...decisionSources.map((m) => m.id),
+      ]);
       let selected = 0;
       for (
         let position = history.length - 1;
@@ -2307,6 +2515,11 @@ export class TaskMemory {
       ) {
         const message = history[position];
         if (excluded.has(message.id)) continue;
+        if (requestedProject && !historicalQuery) {
+          const names = namedDecisionSubjects(message.text);
+          if (message.author !== "user" || (names.size && !names.has(requestedProject.project)))
+            continue;
+        }
         if (
           deduplicateResearch &&
           (earlierResearchAnswer(message) ||

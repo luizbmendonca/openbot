@@ -92,7 +92,7 @@ export class TaskMemoryIndex {
     if (!this.owner) return [];
     return this.db
       .prepare(
-        "SELECT * FROM scoped.claims WHERE project IS NULL OR project NOT IN (SELECT project FROM scoped.closed)",
+        "SELECT * FROM scoped.claims WHERE subject GLOB 'encerramento:*' OR project IS NULL OR project NOT IN (SELECT project FROM scoped.closed)",
       )
       .all() as {
       subject: string;
@@ -115,9 +115,16 @@ export class TaskMemoryIndex {
     this.db.prepare("INSERT OR IGNORE INTO scoped.closed VALUES(?)").run(project);
     this.db
       .prepare(
-        "INSERT OR IGNORE INTO scoped.revoked SELECT source,0 FROM scoped.project_sources WHERE project=?",
+        "INSERT OR IGNORE INTO scoped.revoked SELECT source,0 FROM scoped.project_sources WHERE project=? AND source NOT IN (SELECT source FROM scoped.claims WHERE subject GLOB 'encerramento:*')",
       )
       .run(project);
+  }
+  hasReferencedSource(source: string) {
+    return !!this.db
+      .prepare(
+        "SELECT 1 FROM dependencies WHERE parent=? UNION ALL SELECT 1 FROM selection WHERE source=? LIMIT 1",
+      )
+      .get(source, source);
   }
   scopedAncestors(source: string) {
     if (!this.owner) return [];
@@ -413,6 +420,14 @@ export class TaskMemoryIndex {
       .all(after, current)
       .reverse()
       .map(message);
+  }
+  *operatorSources(query: string, after: number, current: string) {
+    const statement = this.db.prepare(
+      "SELECT m.data FROM history_search s JOIN messages m ON m.seq=s.rowid " +
+        "WHERE history_search MATCH ? AND m.seq>? AND m.id!=? AND json_extract(m.data,'$.author')='user' " +
+        "AND NOT EXISTS (SELECT 1 FROM blocked WHERE source=m.id) ORDER BY m.seq DESC",
+    );
+    for (const row of statement.iterate(query, after, current)) yield message(row);
   }
   relatedHistory(query: string, after: number, current: string) {
     if (!query) return [];
