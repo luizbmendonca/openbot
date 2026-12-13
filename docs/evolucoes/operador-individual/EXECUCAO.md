@@ -26,6 +26,8 @@ Na troca Ollama → LM Studio → Ollama com Qwen3 8B, a instância do Ollama in
 
 Em `10566dcfc`, o pedido de guarda ganha um recibo com a fonte e o instante de vencimento, inclusive em Nativo, onde pode não existir uma entrada de memória. Uma data ambígua solicita esclarecimento antes do envio ao modelo. Na verificação independente, a fonte venceu entre a leitura de um arquivo e o segundo envio ao Ollama. O transporte local fez um único POST. No Codex controlado, a resposta tardia da sessão antiga foi descartada. O turno seguinte abriu uma sessão nova. O marcador apareceu em zero eventos públicos depois do vencimento e a informação independente continuou disponível. [Recibos dos dois transportes](RETENCAO-EM-TRANSITO-VALIDACAO.json) · [Regressões de retenção](../../../src/backend/source-retention.test.ts)
 
+No Electron em `1db4abdbd`, o chat aberto mostrou o recibo da fonte e o prazo logo após o pedido nas três estratégias. A verificação observou o elemento renderizado pelo ID do recibo antes de fazer qualquer releitura. Após abrir o desktop em um segundo processo, o marcador e seus ecos continuaram ausentes. O teto independente continuou visível. [Recibos do renderer](RETENCAO-POR-FONTE-ELECTRON.json)
+
 ## Avaliação da PR 8
 
 A implementação em `a390bedb2` incorpora os critérios da revisão `989d4e448`. Os ensaios usam arquivos, projetos, autorizações e fornecedores fictícios. O ponto de comparação imediato é a PR 5 em `3ea1c9e92`. [Avaliação](https://github.com/luizbmendonca/openbot/pull/8) · [Código avaliado](https://github.com/luizbmendonca/openbot/commit/a390bedb2d6a3d24684be2f6a88ae9e7b98e315e)
