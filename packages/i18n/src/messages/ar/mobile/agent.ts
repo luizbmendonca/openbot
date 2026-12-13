@@ -23,6 +23,7 @@ export const messages = {
   "mobile.agent.appearance.newAgent": "وكيل جديد",
   "mobile.agent.appearance.style": "نمط الصورة الرمزية",
   "mobile.agent.appearance.stylePlush": "قطيفة",
+  "mobile.agent.appearance.styleVolume": "مجسّم",
   "mobile.agent.appearance.styleFlat": "مسطّح",
   "mobile.agent.appearance.styleHeading": "النمط",
   "mobile.agent.appearance.shape": "الشكل",

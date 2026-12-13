@@ -24,6 +24,7 @@ export const messages = {
   "mobile.agent.appearance.newAgent": "Nowy agent",
   "mobile.agent.appearance.style": "Styl awatara",
   "mobile.agent.appearance.stylePlush": "Pluszowy",
+  "mobile.agent.appearance.styleVolume": "Przestrzenny",
   "mobile.agent.appearance.styleFlat": "Płaski",
   "mobile.agent.appearance.styleHeading": "Styl",
   "mobile.agent.appearance.shape": "Kształt",

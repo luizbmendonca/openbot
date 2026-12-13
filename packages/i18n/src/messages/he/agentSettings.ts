@@ -154,6 +154,7 @@ export const messages = {
   "agentSettings.avatar.shuffle": "פנים אקראיות",
   "agentSettings.avatar.style": "סגנון אווטאר",
   "agentSettings.avatar.stylePlush": "פרווה",
+  "agentSettings.avatar.styleVolume": "עם נפח",
   "agentSettings.avatar.styleFlat": "שטוח",
   "agentSettings.avatar.shapes": "צורות אווטאר",
   "agentSettings.avatar.shapeOption": "צורה {number}",

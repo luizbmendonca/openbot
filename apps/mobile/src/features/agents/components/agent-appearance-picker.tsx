@@ -1,4 +1,5 @@
 import type { ExpressionId } from "@norbert_bodziony/bloub";
+import { bastionAvatarHeadColor, hasBastionAvatarArt } from "@openbot/brand/bastion-avatar";
 import {
   AVATAR_COLOR_CHOICES,
   AVATAR_EXPRESSIONS,
@@ -103,19 +104,22 @@ export function AgentAppearancePicker({
   const { t } = useText();
   const [firstSeed] = useState(seed);
   const faceKey = agentId ?? firstSeed;
-  const targetColor = avatarHeadColor(seed, hue, color);
   const style = avatarStyleForSeed(seed);
   const { shape, expression } = bloubAvatarProfile(seed, null);
+  const targetColor =
+    (hue === null && color === null ? bastionAvatarHeadColor(shape) : null) ?? avatarHeadColor(seed, hue, color);
   const resetSeed = useMemo(() => avatarDefaultSeed(faceKey, style), [faceKey, style]);
 
   const selectSeed = useCallback(
     (next: string) => {
       if (next === seed) return;
-      const nextColor = avatarHeadColor(next, null);
-      if (color === null && hue === null && nextColor !== targetColor) {
-        onColorChange({ hue: avatarHueForColor(targetColor), color: null });
-      } else if (color === null && next === faceKey && hue === avatarHueForColor(nextColor)) {
-        onColorChange({ hue: null, color: null });
+      if (!hasBastionAvatarArt()) {
+        const nextColor = avatarHeadColor(next, null);
+        if (color === null && hue === null && nextColor !== targetColor) {
+          onColorChange({ hue: avatarHueForColor(targetColor), color: null });
+        } else if (color === null && next === faceKey && hue === avatarHueForColor(nextColor)) {
+          onColorChange({ hue: null, color: null });
+        }
       }
       onSeedChange(next);
     },
@@ -263,7 +267,10 @@ const AvatarStyleOptions = memo(function AvatarStyleOptions({
   const { t } = useText();
   const options = useMemo(
     () => [
-      { value: "plush" as const, label: t("mobile.agent.appearance.stylePlush") },
+      {
+        value: "plush" as const,
+        label: t(hasBastionAvatarArt() ? "mobile.agent.appearance.styleVolume" : "mobile.agent.appearance.stylePlush"),
+      },
       { value: "flat" as const, label: t("mobile.agent.appearance.styleFlat") },
     ],
     [t],
@@ -335,7 +342,7 @@ interface FaceOptionsProps {
 }
 
 function choiceHue(hue: AvatarHue | null, color: AvatarColor | null, shownColor: string): AvatarHue | null {
-  return color === null && hue === null ? avatarHueForColor(shownColor) : hue;
+  return !hasBastionAvatarArt() && color === null && hue === null ? avatarHueForColor(shownColor) : hue;
 }
 
 const AvatarShapeOptions = memo(function AvatarShapeOptions({

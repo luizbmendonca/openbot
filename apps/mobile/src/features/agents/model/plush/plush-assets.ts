@@ -165,6 +165,18 @@ const art = new Map<string, Promise<PlushArt>>();
 const ready = new Map<string, PlushArt>();
 const artKey = (shape: ShapeId, color: string, pixels: number) => `${shape}|${color}|${pixels}`;
 
+const thinkingDots = new Map<string, Promise<SkImage>>();
+
+export function loadPlushThinkingDot(color: string, pixels: number): Promise<SkImage> {
+  const size = Math.max(16, Math.ceil(pixels * BALL_PART));
+  const key = `${color}|${size}`;
+  const cached = thinkingDots.get(key);
+  if (cached) return remember(thinkingDots, key, cached, MAX_ART);
+  const loading = source(BALL, "thinking-dot").then((ball) => tinted(ball, color, size));
+  loading.catch(() => thinkingDots.delete(key));
+  return remember(thinkingDots, key, loading, MAX_ART);
+}
+
 export function loadPlushArt(shape: ShapeId, color: string, pixels: number): Promise<PlushArt> {
   const key = artKey(shape, color, pixels);
   const cached = art.get(key);

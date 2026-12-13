@@ -148,6 +148,7 @@ export const messages = {
   "agentSettings.avatar.shuffle": "Volto casuale",
   "agentSettings.avatar.style": "Stile dell'avatar",
   "agentSettings.avatar.stylePlush": "Peluche",
+  "agentSettings.avatar.styleVolume": "Con volume",
   "agentSettings.avatar.styleFlat": "Piatto",
   "agentSettings.avatar.shapes": "Forme dell’avatar",
   "agentSettings.avatar.shapeOption": "Forma {number}",

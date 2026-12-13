@@ -22,6 +22,7 @@ export const messages = defineMessages("mobile.agent", {
   "mobile.agent.appearance.newAgent": "New agent",
   "mobile.agent.appearance.style": "Avatar style",
   "mobile.agent.appearance.stylePlush": "Plush",
+  "mobile.agent.appearance.styleVolume": "With volume",
   "mobile.agent.appearance.styleFlat": "Flat",
   "mobile.agent.appearance.styleHeading": "Style",
   "mobile.agent.appearance.shape": "Shape",

@@ -20,6 +20,7 @@ import {
   CLOSED_EYE_STROKE,
   HALF_VIEW_BOX,
   type Matrix,
+  type PlushBall,
   type PlushEye,
   VIEW_BOX,
 } from "./plush-felt";
@@ -242,6 +243,21 @@ export function saturationMatrix(s: number): number[] {
   ];
 }
 
+function drawThinkingDots(canvas: SkCanvas, kit: PlushDrawKit, dots: readonly PlushBall[], image: SkImage) {
+  "worklet";
+  for (const dot of dots)
+    drawPicture(canvas, kit, image, dot.x, dot.y, dot.size, dot.size, alphaPaint(kit, dot.opacity), 0, 0, 1, 1);
+}
+
+export function drawPlushThinkingDots(canvas: SkCanvas, dots: readonly PlushBall[], image: SkImage, size: number) {
+  const scale = size / VIEW_BOX;
+  canvas.save();
+  canvas.translate(size / 2, size / 2);
+  canvas.scale(scale, scale);
+  drawThinkingDots(canvas, drawKit(), dots, image);
+  canvas.restore();
+}
+
 export function drawPlush(canvas: SkCanvas, frame: PlushFrame, art: PlushArt, size: number, saturation = 1) {
   "worklet";
   const kit = drawKit();
@@ -262,8 +278,7 @@ export function drawPlush(canvas: SkCanvas, frame: PlushFrame, art: PlushArt, si
   drawPicture(canvas, kit, art.body, -HALF_VIEW_BOX, -HALF_VIEW_BOX, VIEW_BOX, VIEW_BOX, kit.plain, 0, 0, 1, 1);
   for (const eye of frame.eyes) drawEye(canvas, kit, eye, art);
   if (faded) canvas.restore();
-  for (const dot of frame.dots)
-    drawPicture(canvas, kit, art.dot, dot.x, dot.y, dot.size, dot.size, alphaPaint(kit, dot.opacity), 0, 0, 1, 1);
+  drawThinkingDots(canvas, kit, frame.dots, art.dot);
   if (frame.notif) {
     const { x, y, size: ball } = frame.notif;
     drawPicture(canvas, kit, art.notif, x, y, ball, ball, kit.plain, 0, 0, 1, 1);

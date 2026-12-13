@@ -1,14 +1,17 @@
-import { avatarHeadColor, avatarStyleForSeed } from "@openbot/brand/bloub-avatar";
-import type { AvatarMood } from "@openbot/brand/bloub-avatar-motion";
+import { bastionAvatarHeadColor, hasBastionAvatarArt, renderBastionAvatarSvg } from "@openbot/brand/bastion-avatar";
+import { avatarHeadColor, avatarStyleForSeed, bloubAvatarProfile } from "@openbot/brand/bloub-avatar";
+import { type AvatarMood, avatarMoodPresentation } from "@openbot/brand/bloub-avatar-motion";
 import type { AvatarColor, AvatarHue } from "@openbot/contracts/ipc";
 import { ImageFormat, Skia } from "@shopify/react-native-skia";
 import { Directory, File, Paths } from "expo-file-system";
 import { drawFlat, flatGeometryKey, flatRestFrame } from "./flat-draw";
-import { loadPlushArt } from "./plush-assets";
-import { drawPlush } from "./plush-draw";
+import { loadPlushArt, loadPlushThinkingDot } from "./plush-assets";
+import { drawPlush, drawPlushThinkingDots, saturationMatrix } from "./plush-draw";
+import { plushMood, SHOWN_DECOR, thinkingDots } from "./plush-felt";
 import { plushGeometry, plushRestFrame } from "./plush-frames";
 
-export const PLUSH_STYLE = "plush-2";
+const HAS_BASTION_ART = hasBastionAvatarArt();
+export const PLUSH_STYLE = HAS_BASTION_ART ? "bastion-1" : "plush-2";
 const FOLDER = "plush-avatars-v1";
 const MAX_FILES = 400;
 const EVICT_EVERY = 50;
@@ -34,20 +37,53 @@ export function plushPictureName(spec: PlushPictureSpec): string {
     avatarStyleForSeed(spec.seed) === "flat"
       ? flatGeometryKey(spec.seed, spec.mood)
       : plushGeometry(spec.seed, spec.mood, spec.thinkingDots).key;
-  const color = avatarHeadColor(spec.seed, spec.hue, spec.color);
+  const color =
+    HAS_BASTION_ART && spec.hue === null && spec.color === null
+      ? "auto"
+      : avatarHeadColor(spec.seed, spec.hue, spec.color);
   return `${nameHash(`${PLUSH_STYLE}|${key}|${color}|${spec.pixels}|${spec.saturation}`)}.png`;
 }
 
 export async function renderPlushPicture(spec: PlushPictureSpec): Promise<string> {
-  const color = avatarHeadColor(spec.seed, spec.hue, spec.color);
   const surface = Skia.Surface.Make(spec.pixels, spec.pixels);
   if (!surface) throw new Error("The plush surface is unavailable.");
-  if (avatarStyleForSeed(spec.seed) === "flat") {
-    drawFlat(surface.getCanvas(), flatRestFrame(spec.seed, spec.mood), color, spec.pixels, spec.saturation);
+  const style = avatarStyleForSeed(spec.seed);
+  const canvas = surface.getCanvas();
+  const profile = bloubAvatarProfile(spec.seed, spec.hue, spec.color);
+  const color = profile.color;
+  const artColor = spec.hue === null && spec.color === null ? null : color;
+  const artwork = renderBastionAvatarSvg({
+    shape: profile.shape,
+    expression: avatarMoodPresentation(spec.mood).expression ?? profile.expression,
+    style,
+    color: artColor,
+  });
+  const svg = artwork ? Skia.SVG.MakeFromString(artwork) : null;
+  const width = svg?.width() ?? 0;
+  const height = svg?.height() ?? 0;
+  if (svg && width > 0 && height > 0) {
+    const grey = spec.saturation < 1;
+    if (grey) {
+      const layer = Skia.Paint();
+      layer.setColorFilter(Skia.ColorFilter.MakeMatrix(saturationMatrix(spec.saturation)));
+      canvas.saveLayer(layer);
+    }
+    canvas.save();
+    canvas.scale(spec.pixels / width, spec.pixels / height);
+    canvas.drawSvg(svg, width, height);
+    canvas.restore();
+    if (style === "plush" && plushMood(spec.mood, spec.thinkingDots).state === "thinking") {
+      const dotColor = artColor ?? bastionAvatarHeadColor(profile.shape) ?? color;
+      const dot = await loadPlushThinkingDot(dotColor, spec.pixels).catch(() => null);
+      if (dot) drawPlushThinkingDots(canvas, thinkingDots(SHOWN_DECOR, 0), dot, spec.pixels);
+    }
+    if (grey) canvas.restore();
+  } else if (style === "flat") {
+    drawFlat(canvas, flatRestFrame(spec.seed, spec.mood), color, spec.pixels, spec.saturation);
   } else {
     const geometry = plushGeometry(spec.seed, spec.mood, spec.thinkingDots);
     const art = await loadPlushArt(geometry.shape, color, spec.pixels);
-    drawPlush(surface.getCanvas(), plushRestFrame(geometry), art, spec.pixels, spec.saturation);
+    drawPlush(canvas, plushRestFrame(geometry), art, spec.pixels, spec.saturation);
   }
   surface.flush();
   return surface.makeImageSnapshot().encodeToBase64(ImageFormat.PNG);

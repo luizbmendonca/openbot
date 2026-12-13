@@ -148,6 +148,7 @@ export const messages = {
   "agentSettings.avatar.shuffle": "Rastgele yüz",
   "agentSettings.avatar.style": "Avatar stili",
   "agentSettings.avatar.stylePlush": "Peluş",
+  "agentSettings.avatar.styleVolume": "Hacimli",
   "agentSettings.avatar.styleFlat": "Düz",
   "agentSettings.avatar.shapes": "Avatar şekilleri",
   "agentSettings.avatar.shapeOption": "Şekil {number}",

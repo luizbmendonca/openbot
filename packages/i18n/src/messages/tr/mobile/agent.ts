@@ -23,6 +23,7 @@ export const messages = {
   "mobile.agent.appearance.newAgent": "Yeni ajan",
   "mobile.agent.appearance.style": "Avatar stili",
   "mobile.agent.appearance.stylePlush": "Peluş",
+  "mobile.agent.appearance.styleVolume": "Hacimli",
   "mobile.agent.appearance.styleFlat": "Düz",
   "mobile.agent.appearance.styleHeading": "Stil",
   "mobile.agent.appearance.shape": "Şekil",

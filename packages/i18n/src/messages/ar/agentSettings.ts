@@ -179,6 +179,7 @@ export const messages = {
   "agentSettings.avatar.shuffle": "وجه عشوائي",
   "agentSettings.avatar.style": "نمط الصورة الرمزية",
   "agentSettings.avatar.stylePlush": "قطيفة",
+  "agentSettings.avatar.styleVolume": "مجسّم",
   "agentSettings.avatar.styleFlat": "مسطّح",
   "agentSettings.avatar.shapes": "أشكال الصورة الرمزية",
   "agentSettings.avatar.shapeOption": "الشكل {number}",

@@ -24,6 +24,7 @@ export const messages = {
   "mobile.agent.appearance.newAgent": "Neuer Agent",
   "mobile.agent.appearance.style": "Avatar-Stil",
   "mobile.agent.appearance.stylePlush": "Plüsch",
+  "mobile.agent.appearance.styleVolume": "Räumlich",
   "mobile.agent.appearance.styleFlat": "Flach",
   "mobile.agent.appearance.styleHeading": "Stil",
   "mobile.agent.appearance.shape": "Form",

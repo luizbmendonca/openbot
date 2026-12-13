@@ -146,6 +146,7 @@ export const messages = defineMessages("agentSettings", {
   "agentSettings.avatar.shuffle": "Random face",
   "agentSettings.avatar.style": "Avatar style",
   "agentSettings.avatar.stylePlush": "Plush",
+  "agentSettings.avatar.styleVolume": "With volume",
   "agentSettings.avatar.styleFlat": "Flat",
   "agentSettings.avatar.shapes": "Avatar shapes",
   "agentSettings.avatar.shapeOption": "Shape {number}",

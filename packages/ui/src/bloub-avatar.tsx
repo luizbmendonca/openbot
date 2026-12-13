@@ -1,5 +1,6 @@
 import { BloubBot } from "@norbert_bodziony/bloub";
-import { bloubAvatarProfile } from "@openbot/brand/bloub-avatar";
+import { renderBastionAvatarSvg } from "@openbot/brand/bastion-avatar";
+import { avatarStyleForSeed, bloubAvatarProfile } from "@openbot/brand/bloub-avatar";
 import type { AvatarColor, AvatarHue } from "@openbot/contracts/ipc";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
@@ -37,8 +38,27 @@ export function createStaticAvatarSvg(
   hue: AvatarHue | null,
   color: AvatarColor | null = null,
 ): SVGSVGElement {
+  const profile = bloubAvatarProfile(seed, hue, color);
+  const art = renderBastionAvatarSvg({
+    ...profile,
+    color: hue === null && color === null ? null : profile.color,
+    style: avatarStyleForSeed(seed),
+  });
+  if (art) {
+    const namespace = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(namespace, "svg");
+    svg.setAttribute("viewBox", "-12 -12 144 144");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    const image = document.createElementNS(namespace, "image");
+    image.setAttribute("href", bastionAvatarImageUrl(art));
+    image.setAttribute("width", "120");
+    image.setAttribute("height", "120");
+    svg.appendChild(image);
+    return svg;
+  }
   const host = document.createElement("span");
-  const dispose = mountStaticAvatar(host, seed, hue, color);
+  const dispose = mountStaticAvatar(host, profile);
   const svg = host.querySelector("svg");
   if (!svg) {
     dispose();
@@ -53,13 +73,11 @@ export function createStaticAvatarSvg(
   return result;
 }
 
-function mountStaticAvatar(
-  host: HTMLElement,
-  seed: string,
-  hue: AvatarHue | null,
-  color: AvatarColor | null,
-): () => void {
-  const profile = bloubAvatarProfile(seed, hue, color);
+export function bastionAvatarImageUrl(svg: string): string {
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+function mountStaticAvatar(host: HTMLElement, profile: ReturnType<typeof bloubAvatarProfile>): () => void {
   const dispose = render(
     () => (
       <BloubBot
