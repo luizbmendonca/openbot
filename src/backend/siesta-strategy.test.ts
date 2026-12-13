@@ -282,3 +282,125 @@ it("compares the host against the upstream book on an identical authorized trans
     vi.useRealTimers();
   }
 });
+
+it("withdraws indirect notes and an out-of-range nap but preserves a literal sibling of the expired claim", async () => {
+  const cap = "O teto autorizado é de R$ 8000.";
+  const marker = "O marcador reservado é ARIRAMBA-481.";
+  for (let n = 0; n < 34; n++) await note("note-" + n, "Etiqueta azul número " + n + ".");
+  sources.set("mixed", cap + " " + marker);
+  for (const line of [cap, marker])
+    await run("note", { sourceId: "mixed", excerpt: line, text: line, tag: "decided" });
+  sources.set("current", "Avalie os fatos disponíveis.");
+  await run("note", {
+    sourceId: "note-0",
+    excerpt: sources.get("note-0"),
+    text: "Talvez o caso dependa de ARIRAMBA-481.",
+    tag: "inferred",
+  });
+  await run("note", {
+    sourceId: "note-1",
+    excerpt: sources.get("note-1"),
+    text: "O passo seguinte usa ARIRAMBA-481.",
+    tag: "observed",
+  });
+  const proposal = JSON.parse(await run("nap"));
+  expect(proposal.prompt).not.toContain(marker);
+  await run("nap", { ...proposal, text: "A opção estudada menciona ARIRAMBA-481." });
+  expect(await run("zoom", { block: proposal.block })).toContain("ARIRAMBA-481");
+  sources.set("mixed", cap);
+  for (const phase of ["before sweep", "after restart", "after sweep"]) {
+    if (phase === "after restart") {
+      engine.close?.();
+      engine = createSiestaStrategy(path);
+    }
+    if (phase === "after sweep")
+      engine.withdraw!({
+        conversationId: "first",
+        sourceIds: ["mixed"],
+        reason: "erase",
+        source: turn.source,
+      });
+    expect((await engine.prepare(turn)).text).not.toContain("ARIRAMBA-481");
+    expect(await run("recall", { query: "ARIRAMBA" })).not.toContain("ARIRAMBA-481");
+    expect(await run("zoom", { block: proposal.block })).not.toContain("ARIRAMBA-481");
+    expect(await run("recall", { query: "8000" })).toContain(cap);
+  }
+  engine.close?.();
+  expect(readFileSync(join(path, "siesta.sqlite")).includes(Buffer.from("ARIRAMBA-481"))).toBe(
+    false,
+  );
+});
+
+it("binds free nap proposals and derivative notes to the current authorized input, including an unnoted source", async () => {
+  for (let n = 0; n < 32; n++) await note("plain-" + n, "Ficha de arquivo número " + n + ".");
+  const input = "A chave temporária é MARRECA-410.";
+  sources.set("current", input);
+  const proposal = JSON.parse(await run("nap"));
+  await run("note", {
+    sourceId: "plain-0",
+    excerpt: sources.get("plain-0"),
+    text: "A ficha pode conter MARRECA-410.",
+    tag: "inferred",
+  });
+  const fresh = JSON.parse(await run("nap"));
+  sources.set("current", "Só a parte pública está autorizada.");
+  await expect(run("nap", { ...fresh, text: "A ficha menciona MARRECA-410." })).rejects.toThrow(
+    "venceu",
+  );
+  expect(await run("recall", { query: "MARRECA" })).not.toContain("MARRECA-410");
+  engine.withdraw!({
+    conversationId: "first",
+    sourceIds: ["current"],
+    reason: "erase",
+    source: turn.source,
+  });
+  engine.close?.();
+  expect(readFileSync(join(path, "siesta.sqlite")).includes(Buffer.from("MARRECA-410"))).toBe(
+    false,
+  );
+  expect(proposal.prompt).not.toContain(input);
+});
+
+it("removes free-form descendants transitively and retains independently attested quotations", async () => {
+  const signal = "Acompanhamento por SABIÁ-402.";
+  const source = await note("label", signal, "said");
+  const cap = "O teto vigente é R$ 851.";
+  await note("cap", cap);
+  await run("note", {
+    sourceId: "cap",
+    excerpt: cap,
+    text: "Talvez use SABIÁ-402.",
+    tag: "inferred",
+  });
+  await run("note", {
+    sourceId: "cap",
+    excerpt: cap,
+    text: "Considerar SABIÁ-402 no plano.",
+    tag: "unknown",
+  });
+  await run("remove", { id: source.id });
+  expect(await run("recall", { query: "SABIÁ" })).not.toContain("SABIÁ-402");
+  expect(await run("recall", { query: "851" })).toContain(cap);
+  engine.close?.();
+  expect(readFileSync(join(path, "siesta.sqlite")).includes(Buffer.from("SABIÁ-402"))).toBe(false);
+});
+
+it("confirms an idempotent write even if the complete next nap does not fit in the response", async () => {
+  for (let n = 0; n < 32; n++) await note("ficha-" + n, "Ficha de biblioteca número " + n + ".");
+  const t = { ...turn, budget: 400 };
+  const text = "Livro disponível no balcão.";
+  sources.set("short", text);
+  const args = { sourceId: "short", excerpt: text, text, tag: "decided" };
+  const saved = JSON.parse(await run("note", args, t));
+  expect(saved).toMatchObject({
+    saved: true,
+    sourceId: "short",
+    nextNap: { block: expect.any(String), bytes: expect.any(Number), reason: expect.any(String) },
+  });
+  expect(saved.nextNap.bytes).toBeGreaterThan(t.budget);
+  expect(Buffer.byteLength(JSON.stringify(saved))).toBeLessThanOrEqual(t.budget);
+  const replay = JSON.parse(await run("note", args, t));
+  expect(replay.id).toBe(saved.id);
+  await expect(run("nap", {}, t)).rejects.toThrow("available tool budget");
+  expect(JSON.parse(await run("nap")).prompt).toContain("Compress memories");
+});
