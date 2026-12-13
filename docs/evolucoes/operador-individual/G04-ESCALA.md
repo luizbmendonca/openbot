@@ -1,6 +1,26 @@
 # G04 · Custo de corrigir um fato no desktop
 
-No candidato `0b15d9c4a`, consultar um livro Siesta de 500 registros em processo frio levou até 218 ms, frente a 24.932 ms no candidato anterior. A consulta ainda entregou 9,82 MiB de dados do SQLite ao processo do Electron. O limite registrado era de 128 KiB por rodada. Uma mensagem pequena enviada ao modelo, por si só, não demonstra que a leitura e a escrita do livro ficaram limitadas à alteração.
+O candidato `05305e981` completou 72 rodadas do protocolo e 45 de crescimento. Em 500 registros, o Siesta confirmou as seis correções e recuperou o novo teto nas seis consultas seguintes. O limite de latência foi atendido, mas o trabalho local ficou acima dos limites de leitura e escrita. Em 1.000 registros, corrigir e retomar com Siesta leu até 41,45 MiB, alterou 36,99 MiB de páginas SQLite e levou o RSS a 1.161 MiB. Os limites registrados eram de 128 KiB lidos, 128 KiB alterados e 900 MiB. [Resultados por condição](G04-ESCALA.json) · [Rodadas do protocolo](G04-ESCALA-CHAMADAS.json.gz) · [Perfis crescentes](G04-ESCALA-ADICIONAL.json.gz)
+
+## Resultado atual
+
+| Estratégia | Respostas com o teto vigente nas 24 rodadas | Respostas com o teto vigente nas 15 rodadas de crescimento | Células dentro dos 128 KiB lidos | Células dentro dos 128 KiB alterados |
+| --- | ---: | ---: | ---: | ---: |
+| Nativo | 0/24 | 0/15 | 7/8 | 8/8 |
+| OpenBot | 24/24 | 15/15 | 7/8 | 4/8 |
+| Siesta | 18/24 | 15/15 | 4/8 | 6/8 |
+
+Cada célula corresponde a um tamanho, estado do processo e presença de edição, com três repetições. As oito células de cada estratégia atenderam aos limites de latência e RSS do protocolo (20 e 500 registros). O Nativo pediu a fonte na retomada com o transporte HTTP deste ensaio. As seis perdas de Siesta foram no controle de 500 registros, em que o valor original já não constava do pedido recebido pelo fornecedor. A comparação de qualidade com o Codex real está na [série conversacional](G04-ESTRATEGIAS.md).
+
+| Registros | Estratégia | Corrigir p95 | Abrir fonte p95 | Retomar p95 | RSS máximo | Leitura lógica p95 | Páginas alteradas p95 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | Siesta | 97 ms | 0,97 ms | 31 ms | 502 MiB | 642 KiB | 404 KiB |
+| 500 | Siesta | 227 ms | 11,94 ms | 149 ms | 746 MiB | 11,13 MiB | 9,36 MiB |
+| 1.000 | Siesta | 714 ms | 2,40 ms | 384 ms | 1.161 MiB | 41,45 MiB | 36,99 MiB |
+| 1.000 | OpenBot | 438 ms | 3,31 ms | 347 ms | 836 MiB | 261 KiB | 224 KiB |
+| 1.000 | Nativo | 407 ms | 40,06 ms | 342 ms | 857 MiB | 2,5 KiB | 36 KiB |
+
+As 45 aberturas de fonte chegaram à mensagem original. No Siesta, multiplicar o acervo de 100 para 1.000 elevou a leitura lógica em 66,2 vezes, os bytes de páginas alteradas em 93,8 vezes, o pico de RAM em 2,3 vezes e a CPU principal da edição em 4,8 vezes. A criação inicial dos livros de 500 e 1.000 registros levou 20,2 s e 167,4 s. O motor aplicou 463 e 963 `naps`, cujas chamadas explícitas ocuparam 10,0 s e 84,5 s. Esses custos de preparo são medidos separadamente das operações recorrentes.
 
 ## Condições medidas
 
@@ -10,7 +30,13 @@ A série registrada contém 72 execuções. São dois tamanhos (20 e 500 observa
 
 O provedor determinístico da primeira coleta `0b15d9c4a` reconhecia a frase original do teto, mas não reconhecia a apresentação normalizada pelo OpenBot. O pedido efetivamente continha o texto `Teto vigente (Arara): R$ 7300`. Essa falha do instrumento invalidou o numerador de respostas úteis de B naquela coleta. Os seus números de leitura, escrita, RSS e tempo até uma resposta visível permanecem identificáveis nos dados anteriores. [Coleta preservada](G04-ESCALA-0b15d9c4a.json.gz)
 
-## Mudança observada na consulta sem edição
+O intérprete corrigido foi aplicado às 39 observações afetadas. Com o mesmo binário do aplicativo e a mesma revisão, B publicou o valor vigente em 24/24 rodadas do protocolo e em 15/15 rodadas do complemento. C recuperou o valor em 18/24 rodadas do protocolo e 15/15 no complemento; suas seis perdas foram consultas de controle ao livro de 500 entradas. Nativo, com este transporte HTTP, devolveu um pedido de fonte em 24/24 rodadas do protocolo e 15/15 do complemento. A comparação de modelos reais usa os ensaios conversacionais. O resultado discrimina por estratégia a versão do intérprete utilizada. [Medições por condição](G04-ESCALA.json) · [72 rodadas do protocolo](G04-ESCALA-CHAMADAS.json.gz) · [45 rodadas adicionais](G04-ESCALA-ADICIONAL.json.gz)
+
+A partir de `10566dcfc`, a automação identifica a nova mensagem final diretamente no DOM. Ela não chama `readConversation` para descobrir o ID da resposta nem consulta a fila a cada 25 ms. Isso evita gerar uma leitura completa apenas para verificar que a resposta apareceu. A medição termina quando o texto fica visível, portanto operações assíncronas executadas depois desse marco ficam fora da contagem de leitura. Em três observações não se deve presumir que toda medida aumenta monotonamente com o acervo.
+
+A rodada `10566dcfc` também manteve as recusas reais. Nas seis correções do caso de 500 registros do Siesta, a primeira representação excedia os 8.192 bytes disponíveis e tanto a correção quanto a retomada podiam ser recusadas. O candidato `05305e981` pediu ao upstream que representasse novamente o livro inteiro dentro desse orçamento. Todas as seis correções e retomadas passaram. [Rodada anterior com as recusas](G04-ESCALA-10566dcfc.json.gz)
+
+## Histórico da consulta sem edição
 
 | Candidato | Registros | Estratégia | Linhas retornadas | KiB lidos por consulta | p95 até resposta visível | Pico de RSS |
 | --- | ---: | --- | ---: | ---: | ---: | ---: |
@@ -21,7 +47,7 @@ O provedor determinístico da primeira coleta `0b15d9c4a` reconhecia a frase ori
 
 A tabela usa a primeira amostra para linhas e bytes, e as três repetições frias para calcular latência e RSS. O candidato `0b15d9c4a` passou a buscar em lote as fontes que precisava conferir e preservou uma nova checagem no momento de concluir a operação. [Amostra anterior](G04-ESCALA-027f6815a.json.gz) · [Amostra seguinte](G04-ESCALA-0b15d9c4a.json.gz)
 
-## Crescimento com edição
+## Histórico do crescimento com edição
 
 Na construção inicial do acervo, o Siesta aplicou 463 sínteses em 500 registros e 963 em 1.000. O preparo levou 31,8 s e 183,8 s, respectivamente. As chamadas explícitas de `nap` ocuparam 15,6 s e 92,8 s desses totais. O preparo usou o próprio motor e seu validador de sínteses com orçamento de 16.384 bytes. Foi executado antes de abrir os perfis medidos. O custo de construir o acervo não integra a latência recorrente abaixo.
 

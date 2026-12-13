@@ -59,11 +59,29 @@ async function inRenderer(action, param) {
     }, "effective model and strategy");
     return;
   }
+  const visibleAssistant =
+    ".message-entry-bot[id] .bot-bubble:not(.bot-bubble-streaming) .message-copy";
+  const visibleBefore = param.snapshotProbe
+    ? null
+    : document.querySelectorAll(visibleAssistant).length;
   const errors = [];
   const unsubscribe = api.onEvent((e) => {
     if (e.type === "error") errors.push(e.message);
   });
   const sent = await api.sendMessage({ botId: param.bot, text: param.text });
+  if (!sent.deliveries?.length) throw Error("Missing delivery");
+  if (!param.snapshotProbe) {
+    try {
+      return await wait(() => {
+        if (errors.length) throw Error(errors.join(" / "));
+        const replies = document.querySelectorAll(visibleAssistant);
+        const latest = replies[replies.length - 1];
+        return replies.length > visibleBefore && latest?.textContent?.trim();
+      }, "published reply");
+    } finally {
+      unsubscribe();
+    }
+  }
   const delivery = await wait(async () => {
     const d = (await api.listQueue(param.bot)).deliveries.find(
       (d) => d.id === sent.deliveries[0].id,
@@ -109,17 +127,37 @@ async function electronWorker() {
               ")(" +
               JSON.stringify(action) +
               "," +
-              JSON.stringify({ bot, label, strategy: cfg.strategy, ...args }) +
+              JSON.stringify({
+                bot,
+                label,
+                strategy: cfg.strategy,
+                snapshotProbe: cfg.snapshotProbe,
+                ...args,
+              }) +
               ")",
           );
+        const send = async (text) => {
+          try {
+            return { text: await call("send", { text }), error: null };
+          } catch (error) {
+            if (
+              !String(error.message).includes(
+                "O wake do Siesta excede o espaço disponível nesta janela.",
+              )
+            )
+              throw error;
+            return { text: null, error: String(error.message) };
+          }
+        };
         await call("open", {});
-        if (cfg.warm) await call("send", { text: question });
+        const warmup = cfg.warm ? await send(question) : null;
         const before = await memoryPages(cfg.profile);
         const beforeEdit = diskIO();
         const cpuEditStart = process.cpuUsage();
         sql.start("edit");
         const started = Date.now();
-        const ack = cfg.edited ? await call("send", { text: edit }) : null;
+        const correction = cfg.edited ? await send(edit) : null;
+        const ack = correction?.text ?? null;
         const acknowledged = Date.now();
         const cpuEdit = process.cpuUsage(cpuEditStart);
         sql.stop();
@@ -129,7 +167,7 @@ async function electronWorker() {
           sourceId = null,
           cpuSource = null,
           sourceDisk = null;
-        if (cfg.supplementary) {
+        if (cfg.supplementary && ack !== null) {
           const beforeSourceDisk = diskIO();
           sql.start("source");
           const startSource = performance.now(),
@@ -144,7 +182,8 @@ async function electronWorker() {
         const beforeLookupCpu = process.cpuUsage();
         sql.start("lookup");
         const requested = Date.now();
-        const publicAnswer = await call("send", { text: question });
+        const query = await send(question);
+        const publicAnswer = query.text;
         const visible = Date.now();
         const cpuLookup = process.cpuUsage(beforeLookupCpu);
         sql.stop();
@@ -157,6 +196,10 @@ async function electronWorker() {
             visible,
             ack,
             publicAnswer,
+            warmupError: warmup?.error ?? null,
+            editError: correction?.error ?? null,
+            resumeError: query.error,
+            sourceUnavailable: cfg.supplementary && !ack,
             sourceId,
             sourceOpenMs,
             cpu: { edit: cpuEdit, source: cpuSource, lookup: cpuLookup },
@@ -328,6 +371,7 @@ async function benchmark() {
   const target = resolve(process.argv[2]);
   const smoke = process.argv.includes("--smoke");
   const supplementary = process.argv.includes("--additional-sizes");
+  const snapshotProbe = process.argv.includes("--read-snapshot");
   const temp = await mkdtemp(join(tmpdir(), "openbot-strategy-scale-"));
   const wire = [];
   const server = createServer(async (req, res) => {
@@ -452,6 +496,9 @@ async function benchmark() {
       revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
       smoke,
       supplementary,
+      visibleResponseMethod: snapshotProbe
+        ? "legacy queue and conversation snapshot"
+        : "visible final DOM; no queue or conversation read by observer",
       seedCosts: [],
       measurements: [],
     };
@@ -484,6 +531,7 @@ async function benchmark() {
                   warm,
                   edited,
                   supplementary,
+                  snapshotProbe,
                   result: join(temp, "obs.json"),
                 },
                 join(temp, "cfg.json"),

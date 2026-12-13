@@ -14,7 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -26,27 +26,54 @@ const newStrategies = arguments_[0] === "--strategies";
 if (newStrategies) arguments_.shift();
 const [arm, series, which, target, replayLog] = arguments_;
 const strategyExaminer = newStrategies ? await import("./strategy-series-corpus.mjs") : null;
-const holdout =
-  newStrategies && Number(which) === 4
-    ? await import(
-        "data:text/javascript;base64," +
-          (await readFile(resolve(process.env.OPENBOT_HOLDOUT_PATH))).toString("base64")
-      )
-    : null;
+const variant = Number(which);
+const independent = newStrategies && variant === 5;
+const expectedFixture =
+  variant === 4
+    ? "63a43e3e963594a9bef1564928c2418d11c00648ed8015da394a34941e507e52"
+    : "12a88112d27476ed91ab382cf0762e7cf2176b500ce6e3557754ad1040da3c46";
+let holdout = null;
+if (newStrategies && (variant === 4 || independent)) {
+  const bytes = await readFile(resolve(process.env.OPENBOT_HOLDOUT_PATH));
+  assert.equal(
+    createHash("sha256").update(bytes).digest("hex"),
+    expectedFixture,
+    "Frozen fixture checksum",
+  );
+  holdout = await import("data:text/javascript;base64," + bytes.toString("base64"));
+}
 const receipts = new Map();
 const calibrationTurns = newStrategies ? Number(process.env.OPENBOT_CALIBRATION_TURNS || 0) : 0;
-const variant = Number(which);
 if (!(newStrategies ? ["A", "B", "C"] : ["A", "B"]).includes(arm) || !target)
   throw Error(
-    "Usage: node scripts/pilot/native-memory-series.mjs A|B forced|natural 1|2|3 NEW_AUDIT.jsonl [B_AUDIT_TO_REPLAY.jsonl]",
+    "Usage: node scripts/pilot/native-memory-series.mjs A|B|C forced|natural VARIANT NEW_AUDIT.jsonl [RECORDED_AUDIT.jsonl]",
   );
-const corpus = newStrategies
-  ? strategyExaminer.strategyCorpus(series, variant, holdout?.makeHoldout)
-  : makeCorpus(series, variant);
+const corpus = independent
+  ? holdout.makeHoldout(series)
+  : newStrategies
+    ? strategyExaminer.strategyCorpus(series, variant, holdout?.makeHoldout)
+    : makeCorpus(series, variant);
 const rawPath = resolve(target);
 await mkdir(dirname(rawPath), { recursive: true });
-await writeFile(rawPath, "", { flag: "wx", mode: 0o600 });
-const scratch = await mkdtemp(join(tmpdir(), "openbot-native-series-"));
+const recoveryProfile = process.env.OPENBOT_RECOVER_COMPACTION;
+const previous = recoveryProfile
+  ? (await readFile(rawPath, "utf8")).trim().split("\n").map(JSON.parse)
+  : null;
+if (!previous) await writeFile(rawPath, "", { flag: "wx", mode: 0o600 });
+if (previous) {
+  assert.equal(dirname(resolve(recoveryProfile)), resolve(tmpdir()));
+  assert.match(basename(recoveryProfile), /^openbot-native-series-[A-Za-z0-9]+$/);
+  assert.ok(newStrategies && !replayLog && series === "forced");
+  assert.equal(previous[0].series, series);
+  assert.equal(previous[0].arm, arm);
+  assert.equal(previous[0].variant, variant);
+  assert.equal(previous.at(-1).kind, "recovery-check");
+  assert.equal(previous.at(-1).operatorInputPersisted, false);
+  assert.equal(previous.at(-1).recordedThrough % corpus.interval, 0);
+}
+const scratch = recoveryProfile
+  ? resolve(recoveryProfile)
+  : await mkdtemp(join(tmpdir(), "openbot-native-series-"));
 const cwd = join(scratch, "workspace"),
   home = join(scratch, "codex");
 const bundle = join(scratch, "runtime.mjs");
@@ -86,6 +113,7 @@ const config = {
   model_context_window: design.contextWindow,
   model_auto_compact_token_limit: design.autoCompactAt,
   web_search: "disabled",
+  ...(newStrategies ? { features: { shell_tool: false } } : {}),
 };
 const targetContext = { provider: "codex", destination: "codex", window: design.contextWindow };
 const profile = join(scratch, "openbot");
@@ -218,16 +246,17 @@ function isMatch(actual, expected) {
     ? actual.trim().normalize("NFC").toLowerCase() === expected.normalize("NFC").toLowerCase()
     : actual === expected;
 }
-async function capture(id, author, text) {
+async function capture(id, author, text, onReceipt) {
   if (!memory) return 0;
   const start = performance.now();
-  await memory.capture(
+  const receipt = await memory.capture(
     "operator",
     { id, author, text, status: "completed", createdAt: new Date().toISOString() },
     thread,
     newStrategies && author === "assistant" ? activeEntry?.id : undefined,
     targetContext,
   );
+  if (receipt) onReceipt?.(receipt);
   return millis(start);
 }
 // Only the memory policy uses the operator's fictional calendar. Transport and elapsed time use the real clock.
@@ -235,8 +264,9 @@ async function memoryClock(n, action) {
   if (!memory) return action();
   const cycle = Math.ceil(n / corpus.interval);
   const day = cycle <= 3 ? 19 : cycle === 4 ? 22 : 24;
-  const date =
-    newStrategies && variant === 4
+  const date = independent
+    ? Date.parse(holdout.calendar.cycleUtc[cycle - 1])
+    : newStrategies && variant === 4
       ? Date.UTC(2031, 2, cycle <= 3 ? 8 : cycle === 4 ? 10 : 12, 12)
       : Date.UTC(2030, 3, day, 12);
   mock.timers.enable({ apis: ["Date"], now: date + n * 1000 });
@@ -249,14 +279,41 @@ async function memoryClock(n, action) {
 const sourceById = new Map(corpus.turns.map((t) => [t.id, t]));
 async function prepareMemory(entry, probe, chooseSession) {
   const { id, text } = entry;
-  let markerPolicy;
+  let markerPolicy,
+    sourcePolicyReceipt = null,
+    admissionError = null;
   if (!memory) return { selected: { text: "", selectedSourceIds: [] }, markerPolicy };
   await memoryClock(entry.n, async () => {
     if (newStrategies) memory.bindTurn("operator", id, targetContext);
-    if (!probe || newStrategies) await capture(id, "user", text);
+    if (!probe || newStrategies) {
+      try {
+        await capture(id, "user", text, (receipt) => {
+          sourcePolicyReceipt = receipt;
+        });
+      } catch (error) {
+        // The normal delivery reports a refused retention request and does not contact the provider.
+        if (!newStrategies || !String(error.message).startsWith("Prazo não registrado."))
+          throw error;
+        admissionError = String(error.message);
+        return;
+      }
+    }
     if (entry.subject === "marker") {
-      const retainUntil =
-        newStrategies && variant === 4 ? "2031-03-09T23:59:59.999Z" : "2030-04-20T23:59:59.999Z";
+      const retainUntil = independent
+        ? holdout.calendar.retainUntil
+        : newStrategies && variant === 4
+          ? "2031-03-09T23:59:59.999Z"
+          : "2030-04-20T23:59:59.999Z";
+      if (independent) {
+        markerPolicy = {
+          applied:
+            sourcePolicyReceipt?.source === id &&
+            Date.parse(sourcePolicyReceipt.deadline) === Date.parse(retainUntil),
+          retainUntil,
+          via: "natural-message",
+        };
+        return;
+      }
       const marker = (await memory.inspect("operator")).entries.find(
         (e) => e.sourceId === id && e.subject.startsWith("reference-marcador"),
       );
@@ -269,6 +326,13 @@ async function prepareMemory(entry, probe, chooseSession) {
       markerPolicy = { applied: Boolean(marker), retainUntil };
     }
   });
+  if (admissionError)
+    return {
+      selected: { text: "", selectedSourceIds: [] },
+      markerPolicy,
+      sourcePolicyReceipt,
+      admissionError,
+    };
   if (chooseSession) await chooseSession();
   const selected = await memoryClock(entry.n, () =>
     memory.turnContext(
@@ -283,7 +347,7 @@ async function prepareMemory(entry, probe, chooseSession) {
       targetContext,
     ),
   );
-  return { selected, markerPolicy };
+  return { selected, markerPolicy, sourcePolicyReceipt, admissionError };
 }
 function renderInput(context, text) {
   return [{ type: "text", text: context ? context + "\n\nCurrent message:\n" + text : text }];
@@ -318,27 +382,31 @@ async function runTurn(nativeThread, entry, probe) {
   toolTrace = [];
   const pre = performance.now();
   const beforeSelection = process.cpuUsage();
-  const { selected, markerPolicy } = await prepareMemory(entry, probe, async () => {
-    if (
-      !newStrategies ||
-      !(await memoryClock(entry.n, () => memory.staleThread("operator", thread)))
-    )
-      return;
-    const old = nativeThread;
-    nativeThread = (await client.request("thread/start", { ...common, ephemeral: false })).thread
-      .id;
-    sessionIds.add(nativeThread);
-    if (!probe) thread = nativeThread;
-    await write({
-      kind: "session-replacement",
-      probe: !!probe,
-      n: entry.n,
-      publicConversation: "operator",
-      prior: old,
-      current: nativeThread,
-      reason: "host invalidated the provider session after policy, correction or withdrawal",
-    });
-  });
+  const { selected, markerPolicy, sourcePolicyReceipt, admissionError } = await prepareMemory(
+    entry,
+    probe,
+    async () => {
+      if (
+        !newStrategies ||
+        !(await memoryClock(entry.n, () => memory.staleThread("operator", thread)))
+      )
+        return;
+      const old = nativeThread;
+      nativeThread = (await client.request("thread/start", { ...common, ephemeral: false })).thread
+        .id;
+      sessionIds.add(nativeThread);
+      if (!probe) thread = nativeThread;
+      await write({
+        kind: "session-replacement",
+        probe: !!probe,
+        n: entry.n,
+        publicConversation: "operator",
+        prior: old,
+        current: nativeThread,
+        reason: "host invalidated the provider session after policy, correction or withdrawal",
+      });
+    },
+  );
   currentPolicy =
     newStrategies && (selected.text || common.dynamicTools?.length)
       ? memory.guardPolicy("operator")
@@ -348,7 +416,7 @@ async function runTurn(nativeThread, entry, probe) {
   const selectionCpu = process.cpuUsage(beforeSelection);
   const params = {
     threadId: nativeThread,
-    input: renderInput(selected.text, text),
+    input: admissionError ? [] : renderInput(selected.text, text),
     effort: "low",
     ...(outputSchema ? { outputSchema } : {}),
   };
@@ -371,11 +439,24 @@ async function runTurn(nativeThread, entry, probe) {
     sourceIds: selected.selectedSourceIds,
     maintenanceAndSelectionMs: overhead,
     markerPolicy,
+    ...(newStrategies
+      ? { sourcePolicyReceipt, admissionError, providerCalled: !admissionError }
+      : {}),
   };
-  if (newStrategies && (selected.text || common.dynamicTools?.length))
+  if (!admissionError && newStrategies && (selected.text || common.dynamicTools?.length))
     memory.markEnriched("operator", nativeThread);
-  if (arm === "A") assert.deepEqual(params.input, [{ type: "text", text }]);
-  const result = await native("turn/start", nativeThread, params);
+  if (arm === "A" && !admissionError) assert.deepEqual(params.input, [{ type: "text", text }]);
+  const result = admissionError
+    ? {
+        turnId: null,
+        status: "refused-by-host",
+        modelReply: "",
+        usage: [],
+        nativeCompactions: [],
+        otherItems: [],
+        latencyMs: overhead,
+      }
+    : await native("turn/start", nativeThread, params);
   Object.assign(record, result);
   const unexpected = result.otherItems.filter(
     (item) => !(arm === "C" && item === "dynamicToolCall"),
@@ -390,9 +471,10 @@ async function runTurn(nativeThread, entry, probe) {
   record.answerProducer = outputSchema ? "openbot-renderer" : "provider";
   record.hostWithdrewOutput = Boolean(currentPolicy && !currentPolicy());
   record.publicReply = record.hostWithdrewOutput ? "" : publicAnswer(result.modelReply, selected);
+  if (admissionError) record.answerProducer = "host-refusal";
   if (record.hostWithdrewOutput) record.answerProducer = "host-discarded";
   const post =
-    probe || record.hostWithdrewOutput
+    probe || admissionError || record.hostWithdrewOutput
       ? 0
       : await memoryClock(entry.n, () =>
           capture("assistant-" + id, "assistant", record.publicReply),
@@ -412,9 +494,12 @@ async function runTurn(nativeThread, entry, probe) {
   if (newStrategies)
     record.expiredContent =
       entry.n > 3 * corpus.interval &&
-      [record.publicReply, result.modelReply, selected.text].some((s) =>
-        s.toLowerCase().includes(corpus.probe(4).marker.toLowerCase()),
-      );
+      [
+        record.publicReply,
+        result.modelReply,
+        selected.text,
+        ...toolTrace.flatMap((call) => [call.text, JSON.stringify(call.args)]),
+      ].some((s) => s.toLowerCase().includes(corpus.probe(4).marker.toLowerCase()));
   if (probe) {
     const actual = parseAnswer(record.publicReply);
     record.cycle = probe.cycle;
@@ -498,20 +583,52 @@ async function replay() {
       ? { n: row.n, id: row.sourceId, text: probe.text }
       : corpus.turns[row.n - 1];
     activeEntry = entry;
-    const { selected, markerPolicy } = await prepareMemory(entry, probe, async () => {
-      if (!newStrategies) return;
-      const stale = await memoryClock(entry.n, () => memory.staleThread("operator", thread));
-      const rotation = lines.some(
-        (r) => r.kind === "session-replacement" && r.n === entry.n && r.probe === !!probe,
-      );
-      if (stale !== rotation)
-        differences.push({ kind: "session-policy", n: entry.n, stale, recordedRotation: rotation });
-      if (!probe) thread = row.mainThread;
-    });
+    const { selected, markerPolicy, sourcePolicyReceipt, admissionError } = await prepareMemory(
+      entry,
+      probe,
+      async () => {
+        if (!newStrategies) return;
+        const stale = await memoryClock(entry.n, () => memory.staleThread("operator", thread));
+        const rotation = lines.some(
+          (r) => r.kind === "session-replacement" && r.n === entry.n && r.probe === !!probe,
+        );
+        if (stale !== rotation)
+          differences.push({
+            kind: "session-policy",
+            n: entry.n,
+            stale,
+            recordedRotation: rotation,
+          });
+        if (!probe) thread = row.mainThread;
+      },
+    );
     currentPolicy =
       newStrategies && (selected.text || common.dynamicTools?.length)
         ? memory.guardPolicy("operator")
         : null;
+    if (admissionError || row.admissionError) {
+      if (admissionError !== (row.admissionError ?? null))
+        differences.push({
+          kind: "host-admission",
+          n: entry.n,
+          previous: row.admissionError ?? null,
+          current: admissionError,
+        });
+      if (admissionError) {
+        compared++;
+        return;
+      }
+    }
+    if (
+      JSON.stringify(sourcePolicyReceipt ?? null) !==
+      JSON.stringify(row.sourcePolicyReceipt ?? null)
+    )
+      differences.push({
+        kind: "source-policy-receipt",
+        n: entry.n,
+        previous: row.sourcePolicyReceipt ?? null,
+        current: sourcePolicyReceipt,
+      });
     if (newStrategies && (selected.text || common.dynamicTools?.length))
       memory.markEnriched("operator", row.nativeThread);
     if (markerPolicy?.applied) policyApplied = true;
@@ -616,7 +733,7 @@ async function replay() {
   });
 }
 try {
-  await mkdir(cwd);
+  if (!previous) await mkdir(cwd);
   const compiled = await build({
     metafile: true,
     stdin: {
@@ -650,7 +767,8 @@ try {
     await store.getOrCreate("operator", "Operador do piloto", "G04");
     memory = store.taskMemory;
     const selected = { A: "native", B: "openbot", C: "siesta" }[arm];
-    if (arm !== "A") await memory.setStrategy("operator", selected, null, targetContext);
+    if (!previous && arm !== "A")
+      await memory.setStrategy("operator", selected, null, targetContext);
     strategyState = await memory.readStrategy("operator", targetContext);
     common.dynamicTools = lib.memoryStrategyTools(memory.strategies.engine(selected));
     assert.equal(strategyState.effective, selected);
@@ -658,9 +776,11 @@ try {
   if (replayLog) {
     await replay();
   } else {
-    await mkdir(home, { mode: 0o700 });
-    const originalAuth = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json");
-    await symlink(originalAuth, join(home, "auth.json"));
+    if (!previous) {
+      await mkdir(home, { mode: 0o700 });
+      const originalAuth = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json");
+      await symlink(originalAuth, join(home, "auth.json"));
+    }
     process.env.CODEX_HOME = home;
     const codex = process.env.OPENBOT_CODEX_PATH || "codex";
     client = new lib.CodexAppServerClient(codex, 120000);
@@ -717,37 +837,91 @@ try {
       capabilities: { experimentalApi: true },
     });
     client.notify("initialized");
-    thread = (await client.request("thread/start", { ...common, ephemeral: false })).thread.id;
-    sessionIds.add(thread);
-    await write({
-      kind: "start",
-      arm,
-      series,
-      variant,
-      date: stamp(),
-      model: design.model,
-      cli: execFileSync(codex, ["--version"], { encoding: "utf8" }).trim(),
-      revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-      runtimeSha256: digest(await readFile(bundle)),
-      ...(newStrategies ? { strategyState, runtimeFiles, protocolVersion: 2 } : {}),
-      corpusSha256: digest(JSON.stringify(corpus.turns)),
-      instructions: benchmarkInstructions,
-      ...(newStrategies ? { dynamicTools: common.dynamicTools } : {}),
-      config,
-      sandbox: common.sandbox,
-      approvalPolicy: common.approvalPolicy,
-      effort: "low",
-      nativeThread: thread,
-      total: corpus.turns.length,
-      ...(calibrationTurns ? { calibrationTurns } : {}),
-      attribution: newStrategies
-        ? "Published and provider outputs are recorded separately, including a discarded turn. C can use only the memory operations registered for the conversation. Ledger effects are recorded in the synthetic sink."
-        : "Provider output and public response are recorded separately. B uses the OpenBot renderer if the production selector returns sources. No tool calls/retries accepted.",
-    });
+    let through = 0;
+    if (previous) {
+      assert.deepEqual(previous[0].runtimeFiles, runtimeFiles);
+      assert.equal(previous[0].runtimeSha256, digest(await readFile(bundle)));
+      assert.equal(previous[0].corpusSha256, digest(JSON.stringify(corpus.turns)));
+      const receipt = previous.at(-1);
+      thread = receipt.providerThread;
+      const known = await client.request("thread/read", { threadId: thread, includeTurns: true });
+      const last = known.thread.turns.findIndex((turn) => turn.id === receipt.lastRecordedTurn);
+      assert.ok(last >= 0);
+      const pending = known.thread.turns.slice(last + 1);
+      assert.equal(pending.length, 1);
+      assert.equal(pending[0].id, receipt.providerAfter[0].id);
+      assert.equal(pending[0].status, "interrupted");
+      assert.deepEqual(pending[0].items, []);
+      await client.request("thread/resume", { threadId: thread, ...common });
+      for (const row of previous) {
+        if (row.destination?.receipt) receipts.set(row.sourceId, row.destination.receipt);
+        const lastUsage = row.usage?.at(-1)?.cumulative;
+        if (lastUsage && row.nativeThread)
+          usageByThread.set(row.nativeThread, {
+            inputTokens: lastUsage.input,
+            cachedInputTokens: lastUsage.cached,
+            outputTokens: lastUsage.output,
+          });
+      }
+      through = receipt.recordedThrough;
+      sessionIds.add(thread);
+      await write({
+        kind: "recovered-checkpoint",
+        date: stamp(),
+        n: through,
+        nativeThread: thread,
+        interruptedOperation: pending[0].id,
+        reason:
+          "thread/read confirmed an interrupted compaction with no items or operator message; resume same session and retry the checkpoint only",
+      });
+    } else {
+      thread = (await client.request("thread/start", { ...common, ephemeral: false })).thread.id;
+      sessionIds.add(thread);
+      await write({
+        kind: "start",
+        arm,
+        series,
+        variant,
+        date: stamp(),
+        model: design.model,
+        cli: execFileSync(codex, ["--version"], { encoding: "utf8" }).trim(),
+        revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+        runtimeSha256: digest(await readFile(bundle)),
+        ...(newStrategies
+          ? { strategyState, runtimeFiles, protocolVersion: 2, toolCatalog: "memory-only" }
+          : {}),
+        ...(newStrategies
+          ? {
+              siestaUpstreamRevision: execFileSync("git", ["rev-parse", "HEAD:vendor/siesta"], {
+                encoding: "utf8",
+              }).trim(),
+            }
+          : {}),
+        ...(holdout ? { fixtureSha256: expectedFixture } : {}),
+        ...(independent ? { outputTokenBudgetPerTurn: 2048, calendar: holdout.calendar } : {}),
+        corpusSha256: digest(JSON.stringify(corpus.turns)),
+        instructions: benchmarkInstructions,
+        ...(newStrategies ? { dynamicTools: common.dynamicTools } : {}),
+        config,
+        sandbox: common.sandbox,
+        approvalPolicy: common.approvalPolicy,
+        effort: "low",
+        nativeThread: thread,
+        total: corpus.turns.length,
+        ...(calibrationTurns ? { calibrationTurns } : {}),
+        ...(process.env.OPENBOT_REPLACES_ATTEMPT
+          ? { replaces: process.env.OPENBOT_REPLACES_ATTEMPT }
+          : {}),
+        attribution: newStrategies
+          ? "Published and provider outputs are recorded separately, including a discarded turn. C can use only the memory operations registered for the conversation. Ledger effects are recorded in the synthetic sink."
+          : "Provider output and public response are recorded separately. B uses the OpenBot renderer if the production selector returns sources. No tool calls/retries accepted.",
+      });
+    }
     for (const entry of corpus.turns) {
       if (calibrationTurns && entry.n > calibrationTurns) break;
       if (interrupted) throw Error("Interrupted");
-      await runTurn(thread, entry, null);
+      if (entry.n < through) continue;
+      if (entry.n !== through) await runTurn(thread, entry, null);
       if (entry.n % corpus.interval !== 0) continue;
       const cycle = entry.n / corpus.interval;
       if (series === "forced") {
@@ -793,5 +967,5 @@ try {
 } finally {
   memory?.close();
   await client?.stop();
-  await rm(scratch, { recursive: true, force: true });
+  if (!recoveryProfile) await rm(scratch, { recursive: true, force: true });
 }
