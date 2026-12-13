@@ -781,7 +781,15 @@ if args.withhold_independent_details:
                 continue
             budget = run.get("independentOutputBudget", {})
             run["outputBudgetSummary"] = {
-                "maximum": budget.get("max"),
+                "limitPerTurn": budget.get("max"),
+                "largestMeasuredOutput": max(
+                    (
+                        c["outputTokens"]
+                        for c in budget.get("calls", [])
+                        if c["outputTokens"] is not None
+                    ),
+                    default=None,
+                ),
                 "exceededCalls": len(budget.get("over", [])),
                 "unknownCalls": len(budget.get("unknown", [])),
             }

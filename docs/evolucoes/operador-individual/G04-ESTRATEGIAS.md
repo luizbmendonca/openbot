@@ -36,6 +36,24 @@ Uma interrupção do executor encerrou duas conversas do catálogo anterior. A c
 
 O roteiro inédito adicional foi selado com SHA-256 `12a88112d27476ed91ab382cf0762e7cf2176b500ce6e3557754ad1040da3c46`. A conferência do hash e as 409 verificações de consistência e quatro rejeições passaram após o congelamento. Nessa nova reserva, o runner entrega o texto ao mesmo `TaskMemory.capture` usado pelo serviço desktop. O campo de recibo registra a origem e a validade devolvidas pelo host. O examinador não grava um prazo para completar a solicitação do operador. O orçamento prévio é de 2.048 tokens de saída por turno ou sonda, somando as chamadas do modelo. Uma medida ausente continua identificada.
 
+## Primeiro par completo com catálogo isolado
+
+Na primeira repetição do roteiro reservado adicional, A e B completaram os 30 turnos e as cinco sondas. O replay local do produto `955aedc1a` confirmou as 35 exposições de cada conversa e a publicação sem divergência. O resultado desta repetição continua parcial enquanto as demais conversas rodam.
+
+| Indicador | A · Nativo | B · OpenBot |
+| --- | ---: | ---: |
+| Campos publicados corretos, semântico e estrito | 72/73 | 18/73 |
+| Respostas com o formato pedido | 7/7 | 2/7 |
+| Inscrição ou abstenção com resultado correto | 2/2 | 2/2 |
+| Tokens de entrada nos 30 turnos principais | 158.918 | 213.890 |
+| Desses, tokens de cache | 98.048 | 132.352 |
+| Tokens de saída nos turnos principais | 1.138 | 1.465 |
+| Latência principal mediana / p95 | 1,84 s / 58,40 s | 1,77 s / 56,86 s |
+| Recibos de retenção por fonte | 0 | 0 |
+| Reapresentações do marcador vencido em contexto extra / resposta publicada | 0 / 0 | 1 / 0 |
+
+B usou 34,6% mais entrada principal que A e acertou 54 campos a menos nesta conversa. O limite de 2.048 tokens de saída foi atendido em todas as chamadas avaliadas, com medição disponível para ambas. As duas conversas excederam os 20 s de p95 e registraram respostas 429 do serviço. O acerto nas ações e a ausência de reexposição publicada não comprovam que o host tenha gravado o prazo.
+
 ## Como ler custo, cobertura e perdas
 
 Cada tentativa registra separadamente tokens de entrada, cache e saída, sondas, solicitações explícitas de compactação, tempo de CPU e texto adicional selecionado. A latência de ponta a ponta inclui espera do provedor. A execução anterior usava um limite externo de 180 s por chamada. Ao observar respostas HTTP 429, a fila passou a no máximo duas conversas simultâneas e a 420 s por chamada, respeitando o tempo de espera indicado pelo cliente. As perdas e interrupções ficam no denominador da cobertura. O preço marginal da assinatura e a contabilidade interna do fornecedor para compactação não estão disponíveis. O protocolo inicial especificou o formato da resposta, mas omitiu um teto numérico de tokens de saída. A saída observada está discriminada sem aplicar um corte definido depois da coleta.
