@@ -2,6 +2,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ResearchRequest } from "../shared/research";
 import { ResearchService } from "./research-service";
@@ -131,9 +132,9 @@ it("G03/G07 cancels partial research, rejects excess children, ignores late outp
   expect(service.context("main")).toContain(urls[0]);
   service.revokePage("main", id, urls[1]);
   expect(service.list("main")[0].status).toBe("cancelled");
-  expect(service.list("main")[0].pending).toEqual([
+  expect(service.list("main")[0].pending).toContain(
     "Research cancelled. Reading permission revoked.",
-  ]);
+  );
   expect(service.list("main")[0].sources.map((s) => s.url)).toEqual([urls[0]]);
   expect(service.context("main")).not.toContain(urls[1]);
   service.revoke("main", id);
@@ -246,4 +247,139 @@ it("G06 honors a chosen specialist and allows automatic selection from callable 
     outputTokens: 10,
   });
   expect((await finished(service.start({ ...request, mode: "auto" })))?.status).toBe("partial");
+});
+
+it("G07 charges only active elapsed milliseconds after an idle period and reuses only permitted snapshots", async () => {
+  service.close();
+  const page = vi.fn(host.page);
+  service = new ResearchService(root, { ...host, page });
+  const first = await finished(service.start({ ...request, timeoutSeconds: 1 }));
+  expect(first?.status).toBe("completed");
+  if (!first || first.elapsedMs === undefined) throw Error("Missing elapsed time");
+  expect(first.elapsedMs).toBeLessThan(1000);
+  const time = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+  try {
+    service.revokePage("main", first.id, urls[1]);
+    const prior = service.list("main")[0];
+    expect(prior.finished).toBe(first.finished);
+    service.close();
+    service = new ResearchService(root, { ...host, page });
+    expect(() => service.start({ ...request, retryOf: prior.id })).toThrow("permissions");
+    const surviving = reply.findings[0];
+    ask.mockResolvedValueOnce({
+      text: JSON.stringify({
+        summary: "Only remaining source",
+        findings: [surviving],
+        pending: [],
+      }),
+      inputTokens: 20,
+      outputTokens: 10,
+    });
+    const retry = await finished(service.start({ ...request, retryOf: prior.id, urls: [urls[0]] }));
+    expect(retry?.timeBudgetMs).toBe(1000 - first.elapsedMs);
+    expect(retry?.tokenLimit).toBe(first.tokenLimit - first.reservedTokens);
+    expect(retry?.findings).toEqual([surviving]);
+    expect(retry?.status).toBe("partial");
+    expect(retry?.pending.join(" ")).toMatch(/original page scope/);
+    expect(ask.mock.calls.at(-1)?.[0]).not.toContain(urls[1]);
+    expect(page).toHaveBeenCalledTimes(2);
+    if (!retry) throw Error("Missing retry");
+    service.revokePage("main", prior.id, urls[0]);
+    expect(() => service.start({ ...request, retryOf: retry.id, urls: [] })).toThrow(
+      "authorized page",
+    );
+  } finally {
+    time.mockRestore();
+  }
+});
+
+it("G04 selects the related receipt or the explicit reply while keeping a standalone transformation isolated", async () => {
+  const first = await finished(service.start(request));
+  const second = await finished(
+    service.start({ ...request, question: "Calculer le poids net", mode: "off" }),
+  );
+  expect(service.select("main", "What were the deadlines?")?.id).toBe(first?.id);
+  expect(service.select("main", "Mostre os dois trechos")?.id).toBe(second?.id);
+  expect(service.select("main", "Traduza para francês: Compare deadlines.")).toBeUndefined();
+  expect(service.select("main", "How tall is Everest?")).toBeUndefined();
+  expect(service.select("main", "Explain", `research-${first?.id}`)?.id).toBe(first?.id);
+  expect(service.select("other", "Explain", `research-${first?.id}`)).toBeUndefined();
+});
+
+it("P01/G05 budgets UTF-8 research records atomically and revocation invalidates an earlier selection", async () => {
+  const run = await finished(service.start({ ...request, mode: "off" }));
+  if (!run) throw Error("Missing receipt");
+  const full = service.evidence("main", run, Infinity);
+  expect(full.urls).toEqual(urls);
+  const small = service.evidence("main", run, 330);
+  expect(Buffer.byteLength(small.text)).toBeLessThanOrEqual(330);
+  const data = JSON.parse(small.text.split("\n")[1]);
+  expect(data.omittedForBudget).toBe(true);
+  expect(small.urls).toEqual(data.findings.map((f: { url: string }) => f.url));
+  expect(small.urls.length).toBeGreaterThan(0);
+  expect(small.text).not.toContain(rawMark);
+  expect(service.evidence("main", run, 8)).toEqual({ text: "", urls: [] });
+  service.revokePage("main", run.id, urls[0]);
+  expect(service.evidence("main", run, Infinity).urls).toEqual([urls[1]]);
+  expect(service.evidence("main", run, Infinity).text).not.toContain(urls[0]);
+});
+
+it("G05 migrates an old completed receipt with no quote for its second page and indexes the surviving evidence", async () => {
+  const run = await finished(service.start(request));
+  if (!run) throw Error("No research receipt");
+  service.close();
+  const db = new DatabaseSync(join(root, "research.sqlite"));
+  db.exec(
+    "DROP INDEX research_state; DROP INDEX research_parent; DROP TRIGGER research_index_update; DROP TRIGGER research_index_remove; DROP VIEW research_terms; DROP TABLE research_search; PRAGMA user_version=0",
+  );
+  const old = { ...run, findings: [run.findings[0]], pending: [] };
+  db.prepare("UPDATE research SET body=? WHERE id=?").run(JSON.stringify(old), old.id);
+  db.close();
+  service = new ResearchService(root, host);
+  const migrated = service.select("main", "deadlines");
+  expect(migrated?.id).toBe(old.id);
+  expect(migrated?.status).toBe("partial");
+  expect(service.conversationRuns("main")[0].pending).toEqual([`No verified passage: ${urls[1]}`]);
+  service.revoke("main", old.id);
+  expect(service.select("main", "deadlines")).toBeUndefined();
+});
+
+it("G06 runs the same saved specialist from two conversations with only that requester's allowed evidence", async () => {
+  const firstPage = "https://fixtures.invalid/supplier-a";
+  const secondPage = "https://fixtures.invalid/supplier-b";
+  const marks = new Map([
+    [firstPage, "AZUL-31"],
+    [secondPage, "VERDE-92"],
+  ]);
+  service.close();
+  service = new ResearchService(root, {
+    ...host,
+    profile: (id) => (id === "second" ? { name: "Second", instructions: "" } : host.profile(id)),
+    page: async (_, url) => marks.get(url) ?? "",
+  });
+  service.setCaller("expert", "agents");
+  const entries = [
+    [request.botId, firstPage],
+    ["second", secondPage],
+  ];
+  for (const [botId, url] of entries) {
+    const quote = marks.get(url);
+    ask.mockResolvedValueOnce({
+      text: JSON.stringify({ summary: "Resultado", findings: [{ url, quote }], pending: [] }),
+      inputTokens: 15,
+      outputTokens: 5,
+    });
+    service.start({ ...request, botId, profileId: "expert", urls: [url] });
+    await vi.waitFor(() => expect(service.list(botId)[0].status).toBe("completed"));
+    const run = service.list(botId)[0];
+    expect(run.profileId).toBe("expert");
+    expect(run.botId).toBe(botId);
+    const prompt = ask.mock.calls.at(-1)?.[0];
+    expect(prompt).toContain(quote);
+    for (const [otherUrl, otherMark] of marks) {
+      if (otherUrl === url) continue;
+      expect(prompt).not.toContain(otherUrl);
+      expect(prompt).not.toContain(otherMark);
+    }
+  }
 });

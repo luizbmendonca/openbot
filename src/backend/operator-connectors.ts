@@ -8,6 +8,7 @@ import {
   type OperatorConnection,
 } from "../shared/operator-tools";
 import { isRecord } from "./protocol";
+import { PublicationFailure } from "./routine-publisher";
 
 interface Publication {
   id: string;
@@ -56,8 +57,23 @@ async function call(
   } catch {
     throw new Error("Connection interrupted. Check the destination receipt.");
   }
+  if (body !== undefined && [401, 403].includes(response.status))
+    throw new PublicationFailure(
+      "rejected",
+      `${config.service} denied delivery (HTTP ${response.status}).`,
+    );
   if (!response.ok) throw new Error(`${config.service} returned HTTP ${response.status}.`);
   const result: unknown = await response.json().catch(() => null);
+  if (
+    body !== undefined &&
+    config.service === "slack" &&
+    isRecord(result) &&
+    result.ok === false &&
+    ["invalid_auth", "channel_not_found", "not_in_channel", "missing_scope"].includes(
+      String(result.error),
+    )
+  )
+    throw new PublicationFailure("rejected", `slack denied delivery (${result.error}).`);
   if (!isRecord(result) || result.ok === false)
     throw new Error(`${config.service} did not confirm the request.`);
   return result;
@@ -221,6 +237,15 @@ export class ConnectorStore {
     this.#db.exec(
       "CREATE TABLE IF NOT EXISTS connections (id TEXT PRIMARY KEY,service TEXT NOT NULL,account TEXT NOT NULL,target TEXT NOT NULL,UNIQUE(service,account,target)); CREATE TABLE IF NOT EXISTS sends (id TEXT PRIMARY KEY,dest TEXT NOT NULL,hash TEXT NOT NULL,receipt TEXT)",
     );
+    if (
+      !this.#db
+        .prepare("PRAGMA table_info(sends)")
+        .all()
+        .some((col) => col.name === "outcome")
+    )
+      this.#db.exec(
+        "BEGIN IMMEDIATE; ALTER TABLE sends ADD COLUMN outcome TEXT; ALTER TABLE sends ADD COLUMN reason TEXT; COMMIT",
+      );
   }
   list(): OperatorConnection[] {
     return this.#db
@@ -256,28 +281,60 @@ export class ConnectorStore {
     const hash = createHash("sha256").update(input.content).digest("hex");
     if (hash !== input.sha256) throw new Error("Approved content changed.");
     const previous = this.#db.prepare("SELECT * FROM sends WHERE id=?").get(input.id);
-    if (previous) {
-      if (previous.dest !== input.destination || previous.hash !== hash)
-        throw new Error("Publication identity already belongs to another version or destination.");
+    if (
+      previous &&
+      previous.outcome !== "not-sent" &&
+      (previous.dest !== input.destination || previous.hash !== hash)
+    )
+      throw new Error("Publication identity already belongs to another version or destination.");
+    if (previous && previous.outcome !== "not-sent") {
       const result = await this.reconcile(input);
       if (result) return result;
       throw new Error("Publication outcome is uncertain. Check the destination.");
     }
     const session = this.#sessions.get(input.destination);
-    if (!session) throw new Error("Reconnect the authorized account and destination.");
-    this.#db.prepare("INSERT INTO sends VALUES(?,?,?,NULL)").run(input.id, input.destination, hash);
-    const receipt = await send(this.transport, session, input);
-    this.#db.prepare("UPDATE sends SET receipt=? WHERE id=?").run(receipt, input.id);
+    const reason = "Reconnect the authorized account and destination.";
+    if (!session) {
+      this.#db
+        .prepare(
+          `INSERT INTO sends(id,dest,hash,outcome,reason) VALUES(?,?,?,'not-sent',?)
+             ON CONFLICT(id) DO UPDATE SET dest=excluded.dest,hash=excluded.hash WHERE sends.outcome='not-sent'`,
+        )
+        .run(input.id, input.destination, hash, reason);
+      throw new PublicationFailure("not-sent", reason);
+    }
+    // Commit the boundary before dispatch. A missing response or crash is never evidence of zero sends.
+    const claimed = this.#db
+      .prepare(`INSERT INTO sends(id,dest,hash,outcome) VALUES(?,?,?,'sending')
+      ON CONFLICT(id) DO UPDATE SET outcome='sending', dest=excluded.dest, hash=excluded.hash, reason=NULL
+      WHERE sends.outcome='not-sent'`)
+      .run(input.id, input.destination, hash);
+    if (!claimed.changes) throw new Error("Publication is already in progress.");
+    let receipt: string;
+    try {
+      receipt = await send(this.transport, session, input);
+    } catch (error) {
+      if (error instanceof PublicationFailure && error.outcome === "rejected")
+        this.#db
+          .prepare("UPDATE sends SET outcome='rejected',reason=? WHERE id=?")
+          .run(error.message, input.id);
+      throw error;
+    }
+    this.#db
+      .prepare("UPDATE sends SET receipt=?,outcome='delivered' WHERE id=?")
+      .run(receipt, input.id);
     return { receipt };
   }
   async reconcile(input: Publication) {
     if (createHash("sha256").update(input.content).digest("hex") !== input.sha256)
       throw new Error("Approved content changed.");
     const row = this.#db
-      .prepare("SELECT receipt FROM sends WHERE id=? AND dest=? AND hash=?")
+      .prepare("SELECT receipt,outcome,reason FROM sends WHERE id=? AND dest=? AND hash=?")
       .get(input.id, input.destination, input.sha256);
     if (!row) return null;
     if (typeof row.receipt === "string") return { receipt: row.receipt };
+    if (row.outcome === "not-sent" || row.outcome === "rejected")
+      throw new PublicationFailure(row.outcome, String(row.reason));
     const c = this.#sessions.get(input.destination);
     if (c?.service !== "gmail") return null;
     const identity = mailIdentity(input.id);

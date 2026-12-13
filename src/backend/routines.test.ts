@@ -1,13 +1,20 @@
 // @vitest-environment node
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { readSync } from "node:fs";
 import { mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoutineDraft } from "../shared/routines";
+import { ConnectorStore } from "./operator-connectors";
 import type { RoutinePublication, RoutinePublisher } from "./routine-publisher";
 import { RoutineService } from "./routines";
 
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, readSync: vi.fn(fs.readSync) };
+});
 let root: string;
 let service: RoutineService;
 let now: number;
@@ -64,6 +71,81 @@ describe("individual workflows", () => {
     expect(service.list(owner).runs.filter((r) => r.routineId === skip.id)).toHaveLength(0);
     expect(service.list(owner).runs.filter((r) => r.routineId === flow.id)).toHaveLength(3);
     expect(service.list("other").runs).toEqual([]);
+  });
+  it("R01 commits an already due v1 occurrence with an edit, then schedules only v2", async () => {
+    now = Date.parse("2026-09-10T08:59:40Z");
+    const before = { ...draft, schedule: { time: "09:00", zone: "UTC", missed: "skip" as const } };
+    const flow = service.save(owner, null, 0, before);
+    now += 30_000;
+    service.save(owner, flow.id, 1, { ...before, name: "New name" });
+    service.tick();
+    await service.close();
+    service = new RoutineService(root, undefined, () => now);
+    now += 86_400_000;
+    service.tick();
+    service.tick();
+    expect(service.list(owner).runs.map((r) => [r.occurrence, r.name, r.version])).toEqual([
+      ["daily:UTC:2026-09-11 09:00", "New name", 2],
+      ["daily:UTC:2026-09-10 09:00", draft.name, 1],
+    ]);
+  });
+  it.each(["skip", "latest"] as const)(
+    "R01 persists the %s policy across both a short and a long shutdown",
+    async (missed) => {
+      now = Date.parse("2026-09-10T08:59:00Z");
+      service.save(owner, null, 0, { ...draft, schedule: { time: "09:00", zone: "UTC", missed } });
+      for (const day of ["10", "15"]) {
+        await service.close();
+        now = Date.parse(`2026-09-${day}T09:05:00Z`);
+        service = new RoutineService(root, undefined, () => now);
+        service.tick();
+      }
+      expect(service.list(owner).runs.map((r) => r.occurrence)).toEqual(
+        missed === "latest" ? ["daily:UTC:2026-09-15 09:00", "daily:UTC:2026-09-10 09:00"] : [],
+      );
+    },
+  );
+  it("R01/R02 blocks file reads, signed events and scheduled runs as soon as the owner disappears, including legacy grants on restart", async () => {
+    await service.close();
+    let active = true;
+    const options = { ownerExists: () => active };
+    service = new RoutineService(root, undefined, () => now, options);
+    const source = join(root, "source");
+    await writeFile(source, "Document");
+    const grant = service.selectFile(owner, source);
+    const flow = service.save(owner, null, 0, {
+      ...draft,
+      fileId: grant.id,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    const keys = generateKeyPairSync("ed25519");
+    await service.configureWebhook(
+      owner,
+      flow.id,
+      keys.publicKey.export({ format: "pem", type: "spki" }).toString(),
+    );
+    const body = Buffer.from(
+      JSON.stringify({ routineId: flow.id, id: randomUUID(), destination: flow.destination }),
+    );
+    const signature = sign(null, body, keys.privateKey).toString("hex");
+    active = false;
+    vi.mocked(readSync).mockClear();
+    now += 86_400_000;
+    service.tick();
+    expect(() => service.acceptWebhook(flow.id, body, signature)).toThrow();
+    await service.close();
+    service = new RoutineService(root, undefined, () => now, options);
+    service.tick();
+    expect(() => service.acceptWebhook(flow.id, body, signature)).toThrow();
+    expect(readSync).toHaveBeenCalledTimes(0);
+    const db = new DatabaseSync(join(root, "routines.sqlite"));
+    try {
+      for (const table of ["inputs", "run_log", "webhook_events"])
+        expect(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n).toBe(0);
+      expect(db.prepare("SELECT pubkey FROM routines").get()?.pubkey).toBeNull();
+    } finally {
+      db.close();
+    }
   });
   it("R02 accepts the real loopback HTTP callback once, checks signatures and destination, and rejects revoked keys", async () => {
     const flow = service.save(owner, null, 0, draft);
@@ -189,6 +271,117 @@ describe("individual workflows", () => {
     });
     expect(await service.publish(owner, run.id)).toMatchObject({ state: "delivered" });
     expect({ writes, lookups }).toEqual({ writes: 1, lookups: 1 });
+  });
+  it("R03 persists proof across restart and binds retry to a fresh exact approval after a file change", async () => {
+    await service.close();
+    const cfg = { service: "discord", target: "1234", token: "synthetic" };
+    let attempts = 0,
+      effects = 0;
+    let outcome: "success" | "reject" | "ambiguous" = "success";
+    const store = new ConnectorStore(root, async (_url, opts) => {
+      if (opts.method === "GET") return Response.json({ id: "fake-account" });
+      attempts++;
+      if (outcome === "reject") return new Response("private server details", { status: 403 });
+      if (outcome === "ambiguous") return new Response("private server details", { status: 503 });
+      effects++;
+      return Response.json({ id: "delivery-" + effects });
+    });
+    try {
+      service = new RoutineService(root, store, () => now);
+      const target = await store.connect(cfg);
+      const path = join(root, "publication.txt");
+      await writeFile(path, "Before");
+      const file = service.selectFile(owner, path);
+      const flow = service.save(owner, null, 0, {
+        ...draft,
+        fileId: file.id,
+        destination: target.id,
+      });
+      const approve = () => {
+        const run = service.trigger(owner, flow.id, randomUUID());
+        return service.approve(owner, run.id, run.sha256);
+      };
+      const first = approve();
+      store.disconnect(target.id);
+      expect(await service.publish(owner, first.id)).toMatchObject({
+        state: "approved",
+        approval: { actor: "operator", sha256: first.sha256, version: 1, destination: target.id },
+      });
+      expect({ attempts, effects }).toEqual({ attempts: 0, effects: 0 });
+      await service.close();
+      service = new RoutineService(root, store, () => now);
+      await store.connect(cfg);
+      await writeFile(path, "Changed");
+      const changed = await service.publish(owner, first.id);
+      expect(changed.state).toBe("awaiting-approval");
+      expect(attempts).toBe(0);
+      service.approve(owner, first.id, changed.sha256);
+      expect(await service.publish(owner, first.id)).toMatchObject({
+        id: first.id,
+        occurrence: first.occurrence,
+        state: "delivered",
+        receipt: "delivery-1",
+      });
+      outcome = "reject";
+      const rejected = approve();
+      expect(await service.publish(owner, rejected.id)).toMatchObject({
+        state: "rejected",
+        detail: "discord denied delivery (HTTP 403).",
+      });
+      outcome = "ambiguous";
+      const ambiguous = approve();
+      expect((await service.publish(owner, ambiguous.id)).state).toBe("uncertain");
+      await service.close();
+      service = new RoutineService(root, store, () => now);
+      expect(await service.publish(owner, ambiguous.id)).toMatchObject({
+        id: ambiguous.id,
+        state: "uncertain",
+        receipt: null,
+      });
+      expect(service.list(owner).runs.find((r) => r.id === rejected.id)?.detail).toBe(
+        "discord denied delivery (HTTP 403).",
+      );
+      expect({ attempts, effects }).toEqual({ attempts: 3, effects: 1 });
+    } finally {
+      store.close();
+    }
+  });
+  it("R03 reopens an old uncertain occurrence only with durable zero-send evidence", async () => {
+    await service.close();
+    // Null receipts in the original four-column table do not distinguish dispatch from a crash.
+    const db = new DatabaseSync(join(root, "operator-connections.sqlite"));
+    db.exec(
+      "CREATE TABLE sends(id TEXT PRIMARY KEY,dest TEXT NOT NULL,hash TEXT NOT NULL,receipt TEXT)",
+    );
+    const store = new ConnectorStore(root, async () => {
+      throw new Error("No destination call expected");
+    });
+    const runsDb = new DatabaseSync(join(root, "routines.sqlite"));
+    try {
+      service = new RoutineService(root, store, () => now);
+      const dest = "connector:" + randomUUID();
+      const flow = service.save(owner, null, 0, { ...draft, destination: dest });
+      for (const evidence of ["legacy", "absent", "not-sent"]) {
+        const run = service.trigger(owner, flow.id, randomUUID());
+        const hash = createHash("sha256").update(run.content).digest("hex");
+        if (evidence === "legacy")
+          db.prepare("INSERT INTO sends(id,dest,hash) VALUES(?,?,?)").run(run.id, dest, hash);
+        if (evidence === "not-sent")
+          await expect(store.publish({ ...run, sha256: hash })).rejects.toMatchObject({
+            outcome: "not-sent",
+          });
+        runsDb
+          .prepare("UPDATE run_log SET body=? WHERE id=?")
+          .run(JSON.stringify({ ...run, state: "uncertain" }), run.id);
+        const resumed = await service.reconcile(owner, run.id);
+        expect(resumed.state).toBe(evidence === "not-sent" ? "awaiting-approval" : "uncertain");
+        expect(resumed.id).toBe(run.id);
+      }
+    } finally {
+      runsDb.close();
+      store.close();
+      db.close();
+    }
   });
   it("E02 executes the pinned order of visual content steps while the operator edits a newer version", () => {
     const flow = service.save(owner, null, 0, {

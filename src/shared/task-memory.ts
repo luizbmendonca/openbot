@@ -17,6 +17,8 @@ export interface TaskMemoryEntry {
   sourceId: string;
   author: "user" | "assistant" | "agent";
   replaces?: string;
+  /** Operator disposition for this particular reported offer. */
+  relatesToSourceId?: string;
   derivedFrom?: string[];
   previousSourceIds?: string[];
 }

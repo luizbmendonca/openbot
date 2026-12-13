@@ -32,7 +32,7 @@ visited pages use the network, and installed plugins may connect to their own se
 
 ## Install
 
-The individual operator pilot runs from this Apache branch. For a local build, use Bun 1.3.11 and Node 22.12 or newer, then run `bun install --frozen-lockfile` and `bun run dev`. On Apple Silicon, `bun run dist:mac` creates the pilot disk image under `dist/`. The pilot has separate development and installed profiles. Use `--user-data-dir=/absolute/path` when launching the desktop with disposable data.
+PR #5 builds the individual operator pilot from the fork’s Apache-2.0 baseline at upstream v0.1.11 (`e9cae2a`). The implementation targets `codex/operador-individual`; `a6fe240` is a separate Apache snapshot used for comparison and migration. For a local build, use Bun 1.3.11 and Node 22.12 or newer, then run `bun install --frozen-lockfile` and `bun run dev`. On Apple Silicon, `bun run dist:mac` creates the pilot disk image under `dist/`. The pilot has separate development and installed profiles. Use `--user-data-dir=/absolute/path` when launching the desktop with disposable data. For a pilot build, use the fork branch in [Development](#development) or the artifact from the matching PR workflow run. Verify its SHA-256 against that build’s manifest. Release signing and notarization are tracked separately in the execution report.
 
 In agent settings, choose a local or hosted model, inspect task memory and its sources, authorize research pages, manage skill versions and configure workflow deliveries. The [pilot execution report](docs/evolucoes/operador-individual/EXECUCAO.md) covers all 31 scenarios, measured results, installer checksums and the remaining account and platform checks.
 
@@ -90,7 +90,7 @@ Development requires [Bun](https://bun.sh/) 1.3.11, Node.js 22.12 or newer, and 
 supported agent CLI.
 
 ```bash
-git clone https://github.com/NorbertBodziony/openbot.git
+git clone --branch codex/implementacao-operador-individual https://github.com/luizbmendonca/openbot.git
 cd openbot
 bun install --frozen-lockfile
 bun run codex:doctor
@@ -148,15 +148,14 @@ SolidJS renderer
 
 ## Local data and network boundaries
 
-- `~/OpenBot/Bots/<bot-id>` — one working directory per agent.
-- `~/OpenBot/Shared` — files intentionally shared between agents.
-- `~/OpenBot/Downloads` — embedded-browser downloads.
-- Electron `userData` — bot metadata, queues, drafts, and attachment indexes.
+- `~/OpenBot Operador/Bots/<bot-id>` — one working directory per agent.
+- `~/OpenBot Operador/Shared` — files intentionally shared between agents.
+- `~/OpenBot Operador/Downloads` — embedded-browser downloads.
+- Electron `userData` — on macOS, `~/Library/Application Support/OpenBot Operador`; on Windows, `%APPDATA%\OpenBot Operador`. Includes bot metadata, mailbox, per-task databases in `task-memory/`, research and workflow receipts. Development uses `OpenBot Operador Dev` in both profile and workspace paths. With `--user-data-dir=/absolute/path`, the profile lives there and workspaces are in its `Workspace/` subdirectory.
 - `~/.codex` — login and thread history managed exclusively by Codex CLI.
 - `~/.claude` — login and session history managed exclusively by Claude CLI.
 
-OpenBot does not open an application HTTP port. Electron communicates with local CLI processes over
-stdio. The embedded browser uses a separate sandboxed Electron session and cannot access
+Electron communicates with local CLI processes over stdio. Enabling a workflow webhook starts an HTTP listener on IPv4 loopback (`127.0.0.1`). The first activation selects an available port and stores it for the next launch. Copy the origin from workflow settings. The listener accepts signed workflow events while the desktop is running. The embedded browser uses a separate sandboxed Electron session and cannot access
 `window.openbot` or managed local attachments.
 
 ## Security

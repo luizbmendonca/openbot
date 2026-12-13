@@ -4,7 +4,8 @@ import { createServer, type Server } from "node:http";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Routine, RoutineBoard, RoutineDraft, RoutineRun } from "../shared/routines";
-import { PilotInbox, type RoutinePublisher } from "./routine-publisher";
+import type { BrowserHost } from "./browser-host";
+import { PilotInbox, PublicationFailure, type RoutinePublisher } from "./routine-publisher";
 import { lastDailyOccurrence } from "./routine-schedule";
 
 const MAX_BYTES = 100_000;
@@ -40,7 +41,12 @@ function validate(draft: RoutineDraft) {
       if (step?.kind === "append-text") required(step.text, MAX_BYTES, "step text");
       else if (step?.kind === "append-file" && uuid.test(step.fileId))
         required(step.name, 500, "file name");
-      else throw new Error("Unknown content step.");
+      else if (step?.kind === "browser-click") {
+        const url = new URL(required(step.url, 2048, "browser URL"));
+        if (!["https:", "http:"].includes(url.protocol) || url.username || url.password)
+          throw new Error("Select an HTTP or HTTPS page without credentials.");
+        required(step.button, 500, "browser button");
+      } else throw new Error("Unknown content step.");
     }
   }
   if (draft.fileId !== null && !uuid.test(draft.fileId)) throw new Error("Invalid file selection.");
@@ -66,7 +72,25 @@ export class RoutineService {
   #closed = false;
   readonly #inFlight = new Set<Promise<RoutineRun>>();
 
-  constructor(profile: string, external?: RoutinePublisher, clock = Date.now) {
+  readonly #browserBusy = new Set<string>();
+  constructor(
+    profile: string,
+    external?: RoutinePublisher,
+    clock = Date.now,
+    private readonly options: {
+      ownerExists?: (owner: string) => boolean;
+      browser?: Pick<
+        BrowserHost,
+        | "open"
+        | "listTabs"
+        | "activeTabId"
+        | "getControlState"
+        | "withWorkflowControl"
+        | "snapshot"
+        | "act"
+      >;
+    } = {},
+  ) {
     mkdirSync(profile, { recursive: true, mode: 0o700 });
     this.#db = new DatabaseSync(join(profile, "routines.sqlite"));
     this.#db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
@@ -94,6 +118,10 @@ export class RoutineService {
         state: "uncertain",
         detail: "The app restarted during delivery. Reconcile the destination receipt.",
       });
+    for (const row of this.#db
+      .prepare("SELECT owner FROM routines UNION SELECT owner FROM inputs")
+      .all())
+      if (!this.#active(String(row.owner))) this.revokeOwner(String(row.owner));
   }
 
   #tx<T>(operation: () => T) {
@@ -107,7 +135,20 @@ export class RoutineService {
       throw error;
     }
   }
+  #active(owner: string) {
+    return this.options.ownerExists?.(owner) ?? true;
+  }
+  #requireOwner(owner: string) {
+    if (!this.#active(owner)) throw new Error("Unknown workflow owner.");
+  }
+  revokeOwner(owner: string) {
+    this.#tx(() => {
+      this.#db.prepare("DELETE FROM inputs WHERE owner=?").run(owner);
+      this.#db.prepare("UPDATE routines SET pubkey=NULL WHERE owner=?").run(owner);
+    });
+  }
   #routine(owner: string, id: string): Routine {
+    this.#requireOwner(owner);
     const row = this.#db
       .prepare(
         "SELECT r.id,r.owner,r.version,r.pubkey,v.body FROM routines r JOIN flow_versions v ON v.routine=r.id AND v.version=r.version WHERE r.owner=? AND r.id=?",
@@ -123,6 +164,7 @@ export class RoutineService {
     };
   }
   #run(owner: string, id: string) {
+    this.#requireOwner(owner);
     const row = this.#db.prepare("SELECT body FROM run_log WHERE owner=? AND id=?").get(owner, id);
     if (!row) throw new Error("Unknown run.");
     return parsed<RoutineRun>(row.body);
@@ -132,6 +174,7 @@ export class RoutineService {
     return run;
   }
   list(owner: string): RoutineBoard {
+    this.#requireOwner(owner);
     return {
       routines: this.#db
         .prepare("SELECT id FROM routines WHERE owner=? ORDER BY rowid DESC")
@@ -149,6 +192,7 @@ export class RoutineService {
     return openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   }
   selectFile(owner: string, path: string) {
+    this.#requireOwner(owner);
     const fd = this.#openFile(path);
     try {
       const stat = fstatSync(fd, { bigint: true });
@@ -167,6 +211,7 @@ export class RoutineService {
     this.#db.prepare("DELETE FROM inputs WHERE owner=? AND id=?").run(owner, id);
   }
   #fileText(owner: string, fileId: string) {
+    this.#requireOwner(owner);
     const grant = this.#db
       .prepare("SELECT path,device,inode FROM inputs WHERE owner=? AND id=?")
       .get(owner, fileId);
@@ -204,24 +249,32 @@ export class RoutineService {
   #content(owner: string, draft: RoutineDraft) {
     const sections = [draft.content];
     if (draft.fileId) sections.push(this.#fileText(owner, draft.fileId));
-    for (const step of draft.steps ?? [])
-      sections.push(step.kind === "append-text" ? step.text : this.#fileText(owner, step.fileId));
+    for (const step of draft.steps ?? []) {
+      if (step.kind === "append-text") sections.push(step.text);
+      if (step.kind === "append-file") sections.push(this.#fileText(owner, step.fileId));
+    }
     const content = sections.filter(Boolean).join("\n\n");
     if (Buffer.byteLength(content) > MAX_BYTES) throw new Error("The publication exceeds 100 KB.");
     return content;
   }
   save(owner: string, id: string | null, version: number, draft: RoutineDraft) {
+    this.#requireOwner(owner);
     required(owner, 64, "owner");
     validate(draft);
     this.#content(owner, draft);
     return this.#tx(() => {
       const routineId = id ?? randomUUID();
       if (id) {
-        if (this.#routine(owner, id).version !== version)
+        const previous = this.#routine(owner, id);
+        if (previous.version !== version)
           throw new Error("This workflow has a newer version. Reload before saving.");
+        const now = this.#clock();
+        const row = this.#db.prepare("SELECT checked FROM routines WHERE id=?").get(id);
+        if (!row) throw new Error("Unknown workflow.");
+        this.#collectDue(previous, Number(row.checked), now);
         this.#db
           .prepare("UPDATE routines SET version=?, checked=? WHERE id=?")
-          .run(version + 1, this.#clock(), id);
+          .run(version + 1, now, id);
       } else {
         if (version !== 0) throw new Error("Invalid initial version.");
         this.#db
@@ -241,7 +294,9 @@ export class RoutineService {
     if (existing) return parsed<RoutineRun>(existing.body);
     let content = "",
       detail = null,
-      state: RoutineRun["state"] = "awaiting-approval";
+      state: RoutineRun["state"] = flow.steps?.some((step) => step.kind === "browser-click")
+        ? "browser"
+        : "awaiting-approval";
     try {
       content = this.#content(flow.owner, flow);
     } catch {
@@ -275,17 +330,128 @@ export class RoutineService {
       this.#materialize(this.#routine(owner, id), "manual", `manual:${requestId}`),
     );
   }
+  #collectDue(flow: Routine, checked: number, now: number) {
+    if (!flow.schedule || now <= checked) return;
+    const due = lastDailyOccurrence(flow.schedule, checked, now);
+    if (due) this.#materialize(flow, "schedule", `daily:${flow.schedule.zone}:${due.identity}`);
+  }
   tick() {
     const now = this.#clock();
     this.#tx(() => {
       for (const row of this.#db.prepare("SELECT id,owner,checked FROM routines").all()) {
+        if (!this.#active(String(row.owner))) continue;
         const flow = this.#routine(String(row.owner), String(row.id));
         if (!flow.schedule || now <= Number(row.checked)) continue;
-        const due = lastDailyOccurrence(flow.schedule, Number(row.checked), now);
-        if (due) this.#materialize(flow, "schedule", `daily:${flow.schedule.zone}:${due.identity}`);
+        this.#collectDue(flow, Number(row.checked), now);
         this.#db.prepare("UPDATE routines SET checked=? WHERE id=?").run(now, flow.id);
       }
     });
+  }
+  recordBrowserHold() {
+    if (this.#closed) return;
+    const rows = this.#db
+      .prepare("SELECT body FROM run_log WHERE json_extract(body,'$.state')='browser'")
+      .all();
+    for (const row of rows) {
+      const run = parsed<RoutineRun>(row.body);
+      const last = run.browserEvents?.at(-1);
+      if (!last || last.kind === "clicked" || last.kind === "paused") continue;
+      this.#write({
+        ...run,
+        browserEvents: [
+          ...(run.browserEvents ?? []),
+          { kind: "paused", at: this.#clock(), step: last.step, tabId: last.tabId },
+        ],
+        detail: "Operator controls the browser. Return control to continue.",
+      });
+    }
+  }
+  advanceBrowser(owner: string, id: string) {
+    return this.#track(() => this.#advanceBrowser(owner, id));
+  }
+  async #advanceBrowser(owner: string, id: string) {
+    const run = this.#run(owner, id);
+    if (run.state !== "browser" || this.#browserBusy.has(id))
+      throw new Error("Browser step is not ready.");
+    const browser = this.options.browser;
+    if (!browser) throw new Error("Desktop browser unavailable.");
+    const row = this.#db
+      .prepare("SELECT body FROM flow_versions WHERE routine=? AND version=?")
+      .get(run.routineId, run.version);
+    if (!row) throw new Error("Workflow version unavailable.");
+    const steps = parsed<RoutineDraft>(row.body).steps ?? [];
+    const stepIndex = steps.findIndex(
+      (step, index) =>
+        step.kind === "browser-click" &&
+        !run.browserEvents?.some((e) => e.step === index && e.kind === "clicked"),
+    );
+    const step = steps[stepIndex];
+    if (step?.kind !== "browser-click") throw new Error("Unknown browser step.");
+    const started = run.browserEvents?.find((e) => e.step === stepIndex && e.kind === "opened");
+    this.#browserBusy.add(id);
+    try {
+      return await browser.withWorkflowControl(async () => {
+        const tabId = started?.tabId ?? (await browser.open(step.url, run.id, owner)).id;
+        const tab = browser.listTabs().find((t) => t.id === tabId);
+        if (tab?.ownerThreadId !== id || tab.ownerBotId !== owner || browser.activeTabId !== tabId)
+          throw new Error("Select the original workflow tab before continuing.");
+        const snapshot = await browser.snapshot(tabId);
+        this.#requireOwner(owner);
+        const append = (
+          kind: NonNullable<RoutineRun["browserEvents"]>[number]["kind"],
+          snapshot?: { revision: number; text: string },
+        ) => {
+          const current = this.#run(owner, id);
+          const event = {
+            kind,
+            step: stepIndex,
+            tabId,
+            at: this.#clock(),
+            ...(snapshot && {
+              revision: snapshot.revision,
+              pageHash: createHash("sha256").update(snapshot.text).digest("hex"),
+            }),
+          };
+          return { ...current, browserEvents: [...(current.browserEvents ?? []), event] };
+        };
+        if (!started) {
+          const opened = this.#write({
+            ...append("opened", snapshot),
+            detail: `Review the page before clicking “${step.button}”.`,
+          });
+          if (browser.getControlState().operatorControl) this.recordBrowserHold();
+          return this.#run(owner, opened.id);
+        }
+        if (browser.getControlState().operatorControl)
+          throw new Error("Return control to continue the workflow.");
+        if (snapshot.url !== new URL(step.url).href || browser.activeTabId !== tabId)
+          throw new Error("Return to the configured workflow page before continuing.");
+        const buttons = snapshot.elements.filter(
+          (e) =>
+            (e.tag === "button" || e.role === "button") && !e.disabled && e.name === step.button,
+        );
+        if (buttons.length !== 1)
+          throw new Error("The page needs one enabled button matching the configured name.");
+        // Once dispatch starts, an interrupted browser click must never be replayed implicitly.
+        this.#write({
+          ...append("reread", snapshot),
+          state: "browser-action-pending",
+          detail: "Browser action dispatched. If interrupted, verify its result on the page.",
+        });
+        const after = await browser.act(tabId, snapshot.revision, {
+          type: "click",
+          ref: buttons[0].ref,
+        });
+        const more = steps.slice(stepIndex + 1).some((s) => s.kind === "browser-click");
+        return this.#write({
+          ...append("clicked", after),
+          state: more ? "browser" : "awaiting-approval",
+          detail: null,
+        });
+      });
+    } finally {
+      this.#browserBusy.delete(id);
+    }
   }
   #snapshot(run: RoutineRun, latest: boolean) {
     const flow = this.#routine(run.owner, run.routineId);
@@ -306,12 +472,22 @@ export class RoutineService {
           destination: draft.destination,
           content,
           sha256,
-          state: "awaiting-approval",
+          approval: undefined,
+          browserEvents: latest && version !== run.version ? undefined : run.browserEvents,
+          state: draft.steps?.some(
+            (step, index) =>
+              step.kind === "browser-click" &&
+              (version !== run.version ||
+                !run.browserEvents?.some((evt) => evt.step === index && evt.kind === "clicked")),
+          )
+            ? "browser"
+            : "awaiting-approval",
           detail: "Review the updated content and destination.",
         });
     } catch {
       return this.#write({
         ...run,
+        approval: undefined,
         state: "blocked",
         detail: "The selected source is unavailable.",
       });
@@ -331,7 +507,18 @@ export class RoutineService {
     const checked = this.#snapshot(run, false);
     if (checked.state === "blocked" || checked.sha256 !== seen)
       throw new Error("Source or destination changed. Review the current publication.");
-    return this.#write({ ...checked, state: "approved", detail: null });
+    return this.#write({
+      ...checked,
+      state: "approved",
+      approval: {
+        actor: "operator",
+        at: this.#clock(),
+        version: checked.version,
+        destination: checked.destination,
+        sha256: checked.sha256,
+      },
+      detail: null,
+    });
   }
   #publication(run: RoutineRun) {
     return { ...run, sha256: createHash("sha256").update(run.content).digest("hex") };
@@ -367,13 +554,28 @@ export class RoutineService {
     try {
       const { receipt } = await publisher.publish(this.#publication(run));
       return this.#write({ ...run, state: "delivered", receipt, detail: null });
-    } catch {
+    } catch (error) {
+      if (error instanceof PublicationFailure) return this.#failure(run, error);
       return this.#write({
         ...run,
         state: "uncertain",
         detail: "Delivery could not be confirmed. Check the receipt before another publication.",
       });
     }
+  }
+  #failure(run: RoutineRun, failure: PublicationFailure) {
+    if (failure.outcome === "rejected")
+      return this.#write({ ...run, state: "rejected", detail: failure.message });
+    const approval = run.approval;
+    const stillApproved =
+      approval?.version === run.version &&
+      approval.destination === run.destination &&
+      approval.sha256 === run.sha256;
+    return this.#write({
+      ...run,
+      state: stillApproved ? "approved" : "awaiting-approval",
+      detail: failure.message,
+    });
   }
   reconcile(owner: string, id: string) {
     return this.#track(() => this.#reconcile(owner, id));
@@ -383,7 +585,14 @@ export class RoutineService {
     if (run.state === "delivered") return run;
     if (run.state !== "uncertain")
       throw new Error("Only an uncertain publication can be reconciled.");
-    const receipt = await this.#publisher(run.destination).reconcile(this.#publication(run));
+    let receipt: { receipt: string } | null;
+    try {
+      receipt = await this.#publisher(run.destination).reconcile(this.#publication(run));
+    } catch (error) {
+      if (error instanceof PublicationFailure && this.#run(owner, id).state === "uncertain")
+        return this.#failure(run, error);
+      throw error;
+    }
     return receipt
       ? this.#write({ ...run, state: "delivered", receipt: receipt.receipt, detail: null })
       : this.#run(owner, id);
@@ -417,6 +626,7 @@ export class RoutineService {
     const row = this.#db.prepare("SELECT owner,pubkey FROM routines WHERE id=?").get(id);
     if (
       !row?.pubkey ||
+      !this.#active(String(row.owner)) ||
       body.length > 16_384 ||
       !/^[\da-f]{128}$/i.test(signature) ||
       !verify(null, body, String(row.pubkey), Buffer.from(signature, "hex"))

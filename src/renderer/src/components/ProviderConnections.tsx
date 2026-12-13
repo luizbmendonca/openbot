@@ -15,6 +15,7 @@ export function ProviderConnections() {
   const [model, setModel] = createSignal(""),
     [endpoint, setEndpoint] = createSignal(""),
     [apiKey, setKey] = createSignal(""),
+    [contextWindow, setContextWindow] = createSignal(""),
     [file, setFile] = createSignal(false),
     [busy, setBusy] = createSignal(false),
     [notice, setNotice] = createSignal("");
@@ -29,6 +30,7 @@ export function ProviderConnections() {
     const settings = entry();
     setModel(settings?.model ?? "");
     setEndpoint(settings?.endpoint ?? DEFAULT_ENDPOINTS[provider()]);
+    setContextWindow(settings?.contextWindow?.toString() ?? "");
     setFile(settings?.allowFileTool ?? false);
     setKey("");
   });
@@ -43,6 +45,7 @@ export function ProviderConnections() {
           endpoint: endpoint(),
           model: model().trim(),
           allowFileTool: file(),
+          contextWindow: contextWindow() ? Number(contextWindow()) : undefined,
           apiKey: apiKey() || undefined,
         });
       setNotice(
@@ -100,6 +103,17 @@ export function ProviderConnections() {
             />
           </label>
           <Show when={isLocalProvider(provider())}>
+            <label>
+              Loaded context window (tokens)
+              <input
+                type="number"
+                min="512"
+                max="4194304"
+                placeholder="4096 estimated"
+                value={contextWindow()}
+                onInput={(event) => setContextWindow(event.currentTarget.value)}
+              />
+            </label>
             <label>
               <input
                 type="checkbox"

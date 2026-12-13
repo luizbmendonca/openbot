@@ -228,9 +228,11 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.agentUpdateBot, (input: unknown) =>
     service.updateBot(parseUpdateBot(input)),
   );
-  handleTrusted(IPC_CHANNELS.agentDeleteBot, (botId: unknown) =>
-    service.deleteBot(requireString(botId, "botId")),
-  );
+  handleTrusted(IPC_CHANNELS.agentDeleteBot, async (raw: unknown) => {
+    const id = requireString(raw, "botId");
+    await service.deleteBot(id);
+    routines?.revokeOwner(id);
+  });
   handleTrusted(IPC_CHANNELS.agentReadTaskMemory, (botId: unknown) =>
     service.readTaskMemory(requireString(botId, "botId")),
   );
@@ -479,7 +481,13 @@ if (!hasSingleInstanceLock) {
         if (!store.list().some((b) => b.id === id)) throw new Error("Unknown agent.");
         return id;
       };
-      routines = new RoutineService(profile.userData, connectors);
+      routines = new RoutineService(profile.userData, connectors, Date.now, {
+        ownerExists: (id) => store.list().some((bot) => bot.id === id),
+        browser: browserHost,
+      });
+      browserHost.onControlChanged((state) => {
+        if (state.operatorControl) routines?.recordBrowserHold();
+      });
       registerRoutineIpc(routines, existingBot, () => mainWindow);
       routines.start();
       handleTrusted("operator:connections", () => connectors.list());

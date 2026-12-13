@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PROVIDERS } from "../shared/providers";
+import { PROVIDERS, providerWindow } from "../shared/providers";
 import { isRecord } from "./protocol";
 import { type ProviderConnection, validateConnection } from "./provider-settings";
 import type { FileSkillOutput } from "./skill-file-output";
@@ -217,6 +217,61 @@ export interface StructuredChatOutput {
   schema: Record<string, unknown>;
 }
 
+function chatRequest(
+  model: string,
+  messages: Message[],
+  maxOutputTokens: number,
+  useTool: boolean,
+  outputFormat?: StructuredChatOutput,
+  forceRead = false,
+) {
+  return {
+    model,
+    messages,
+    max_tokens: maxOutputTokens,
+    stream: false,
+    ...(useTool ? { tools: [READ_TOOL] } : {}),
+    ...(useTool && forceRead
+      ? { tool_choice: { type: "function", function: { name: READ_TOOL.function.name } } }
+      : {}),
+    ...(outputFormat
+      ? {
+          response_format: {
+            type: "json_schema",
+            json_schema: { ...outputFormat, strict: true },
+          },
+        }
+      : {}),
+  };
+}
+
+function estimatedInput(body: ReturnType<typeof chatRequest>): number {
+  // Include model-visible schemas, tool results, roles and a margin for hidden chat templates.
+  return Buffer.byteLength(JSON.stringify(body)) + 128;
+}
+
+export function estimatedChatWindow(
+  connection: ProviderConnection,
+  prompt: string,
+  maxOutputTokens: number,
+  useTool: boolean,
+  outputFormat?: StructuredChatOutput,
+  forceRead = false,
+): number {
+  return (
+    estimatedInput(
+      chatRequest(
+        connection.model,
+        [{ role: "user", content: prompt }],
+        maxOutputTokens,
+        useTool,
+        outputFormat,
+        forceRead,
+      ),
+    ) + maxOutputTokens
+  );
+}
+
 export function runIsolatedChat(
   connection: ProviderConnection,
   prompt: string,
@@ -257,6 +312,21 @@ export async function runProviderChat(
         infiniteSessions: { enabled: false },
         onPermissionRequest: () => ({ kind: "reject" }),
       });
+      const totals = { inputTokens: 0 as number | null, outputTokens: 0 as number | null };
+      let metered = false;
+      const unsubscribe = session.on("assistant.usage", ({ data }) => {
+        metered = true;
+        for (const field of ["inputTokens", "outputTokens"] as const) {
+          const value = data[field];
+          totals[field] =
+            totals[field] !== null &&
+            typeof value === "number" &&
+            Number.isFinite(value) &&
+            value >= 0
+              ? totals[field] + value
+              : null;
+        }
+      });
       const abort = () => {
         void session.abort().catch(() => undefined);
       };
@@ -266,32 +336,38 @@ export async function runProviderChat(
         const answer = await session.sendAndWait(prompt, 180_000);
         signal.throwIfAborted();
         if (!answer?.data.content) throw new Error("Empty response");
-        return { text: answer.data.content, inputTokens: null, outputTokens: null };
+        return {
+          text: answer.data.content,
+          ...(metered ? totals : { inputTokens: null, outputTokens: null }),
+        };
       } finally {
+        unsubscribe();
         signal.removeEventListener("abort", abort);
         await session.disconnect();
       }
     });
   const messages: Message[] = [{ role: "user", content: prompt }];
   async function complete(useTool: boolean) {
-    return (await request(connection, `${endpoint}/chat/completions`, signal, {
+    const body = chatRequest(
       model,
       messages,
-      max_tokens: maxOutputTokens,
-      stream: false,
-      ...(useTool ? { tools: [READ_TOOL] } : {}),
-      ...(useTool && fileOutput
-        ? { tool_choice: { type: "function", function: { name: READ_TOOL.function.name } } }
-        : {}),
-      ...(outputFormat
-        ? {
-            response_format: {
-              type: "json_schema",
-              json_schema: { ...outputFormat, strict: true },
-            },
-          }
-        : {}),
-    })) as ChatResponse;
+      maxOutputTokens,
+      useTool,
+      outputFormat,
+      Boolean(fileOutput),
+    );
+    const estimated = estimatedInput(body);
+    const limit = providerWindow(connection);
+    if (estimated + maxOutputTokens > limit)
+      throw new Error(
+        `Context window exceeded (${limit} tokens, ${maxOutputTokens} reserved for the reply). Select a smaller excerpt or increase the configured window and retry.`,
+      );
+    return (await request(
+      connection,
+      `${endpoint}/chat/completions`,
+      signal,
+      body,
+    )) as ChatResponse;
   }
   const canRead = () =>
     Boolean(

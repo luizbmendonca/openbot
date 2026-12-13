@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chatModelId, PROVIDERS } from "../shared/providers";
+import { chatModelId, PROVIDERS, providerWindow } from "../shared/providers";
 import type { AgentClient } from "./agent-client";
 import {
   MemoryAnswerError,
@@ -173,7 +173,7 @@ export class ChatAgentClient
               used,
               prompt,
               signal,
-              2048,
+              Math.min(2048, Math.floor(providerWindow(used) / 4)),
               sources
                 ? undefined
                 : {
@@ -198,7 +198,15 @@ export class ChatAgentClient
               // A selection reply needs a provider that can enforce the source schema.
               if (!backup || (sources && backup.provider === "copilot")) throw error;
               used = backup;
-              return runProviderChat(backup, prompt, signal, 2048, undefined, format, fileOutput);
+              return runProviderChat(
+                backup,
+                prompt,
+                signal,
+                Math.min(2048, Math.floor(providerWindow(backup) / 4)),
+                undefined,
+                format,
+                fileOutput,
+              );
             });
       signal.throwIfAborted();
       if (researchRun && options.verifiedUrls.length) {

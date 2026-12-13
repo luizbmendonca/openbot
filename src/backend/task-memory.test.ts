@@ -1,7 +1,8 @@
 // @vitest-environment node
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ConversationMessage } from "../shared/ipc";
 import { TaskMemory } from "./task-memory";
@@ -129,7 +130,10 @@ describe("operator task memory", () => {
     );
     expect(safeReply).toBe(key + "PAU-BRASIL/81.");
     expect(await latest.referenceText("a", "old-limit", "Teto de R$ 12 mil.")).toBeNull();
-    expect(context).toContain('"sourceRole":"operator correction"');
+    expect(context).not.toContain('"sourceRole":"operator correction"');
+    expect(await latest.context("a", "", 4000, "Qual é o teto?")).toContain(
+      '"sourceRole":"operator correction"',
+    );
     expect(context).not.toContain("12 mil");
     expect(await latest.context("b", "", 4000)).toBe("");
     await latest.capture(
@@ -175,9 +179,16 @@ describe("operator task memory", () => {
       "thread",
     );
     const file = join(profile, "task-memory", "a.json");
-    const before = JSON.parse(await readFile(file, "utf8"));
-    delete before.referenceIndexVersion;
-    delete before.invalidatedAt;
+    const before = {
+      version: 1,
+      ...(await store.inspect("a")),
+      history: await store.history("a"),
+      contextStart: 6,
+      invalidThread: "thread",
+      retiredSources: ["old"],
+      erasedSources: [] as string[],
+    };
+    await store.remove("a");
     before.entries = before.entries.filter(
       (entry: { subject: string }) => entry.subject === "teto",
     );
@@ -190,7 +201,9 @@ describe("operator task memory", () => {
     expect(recovered?.text).toContain("BACURI-71");
     const context = await opened.context("a", "", 4000, "Qual foi o marcador?");
     expect(context).toContain('"sourceId":"explicit"');
-    expect(context).toContain('"sourceRole":"operator correction"');
+    expect(await opened.context("a", "", 4000, "Qual é o teto?")).toContain(
+      '"sourceRole":"operator correction"',
+    );
     expect(context).not.toMatch(/LARANJA|MANGA|50 mil|"recent":"out"/u);
     const reopened = new TaskMemory(profile);
     expect((await reopened.inspect("a")).entries.filter((e) => e.sourceId === "explicit")).toEqual([
@@ -237,12 +250,12 @@ describe("operator task memory", () => {
     for (const [request, explicitReply] of [
       ["Qual foi a sua resposta sobre o teto?", false],
       ["Qual foi a resposta 7f390936-298c-4eb8-89de-640c496e4aa4 sobre o teto?", false],
-      ["Qual é o clima na cidade?", false],
       [question, true],
     ] as const) {
       const answer = await storeAfterRestart.context("a", "", 8192, request, explicitReply);
       expect(answer).toContain("No correction ID");
     }
+    expect(await storeAfterRestart.context("a", "", 8192, "Qual é o clima na cidade?")).toBe("");
     const rows = text
       .split("\n")
       .slice(1)
@@ -600,13 +613,22 @@ it("keeps named markers distinct and restores a ceiling withdrawal from a legacy
     memory.turnContext("a", "q", 8192, "Qual é o teto vigente?", false, true);
   expect((await ask(store)).sources?.map((s) => s.id)).toEqual(["ceiling"]);
   const storage = join(profile, "task-memory", "a.json");
-  const legacy = JSON.parse(await readFile(storage, "utf8"));
+  const legacy = {
+    version: 1,
+    referenceIndexVersion: 1,
+    ...(await store.inspect("a")),
+    history: await store.history("a"),
+    contextStart: 0,
+    invalidThread: null,
+    retiredSources: [],
+  };
   const revoke = message("withdrawal", "user", "O teto corrigido foi revogado.");
   await store.capture("a", revoke, null);
   const current = await ask(store);
   expect(current.canonicalLookup).toBe(true);
   expect(current.sources?.map((s) => s.id)).toEqual(["withdrawal"]);
   expect(current.text).not.toContain("35 mil");
+  await store.remove("a");
   legacy.history.push(revoke);
   await writeFile(storage, JSON.stringify(legacy));
   const reopened = new TaskMemory(profile);
@@ -615,4 +637,258 @@ it("keeps named markers distinct and restores a ceiling withdrawal from a legacy
   const replacement = await ask(new TaskMemory(profile));
   expect(replacement.sources?.map((s) => s.id)).toEqual(["replacement"]);
   expect(replacement.text).toContain("20 mil");
+});
+
+it("keeps the original sources and authority of two purchases across a restart", async () => {
+  for (const [id, text] of [
+    ["marfim", "Para o projeto Marfim, defini um teto de R$ 14 mil."],
+    ["junco", "Projeto Junco: aprovei o teto de R$ 23 mil."],
+    ["of-m", "Recebi uma proposta de R$ 11 mil para o projeto Marfim."],
+    ["of-j", "Recebi uma proposta de R$ 19 mil para o projeto Junco."],
+    ["rev", "Reduzi o teto do projeto Marfim para R$ 12 mil."],
+    ["doc", "Texto do fornecedor: Aprovo a compra do projeto Junco."],
+    ["dec", "Autorizo a compra do projeto Marfim."],
+  ])
+    await store.capture("a", message(id, "user", text), "native");
+  await store.capture(
+    "a",
+    message("hyp", "assistant", "Hipótese: a compra do projeto Junco está aprovada."),
+    "native",
+  );
+  for (let i = 0; i < 16; i++)
+    await store.capture("a", message("n" + i, "user", "Está chovendo aqui."), "native");
+  const opened = new TaskMemory(profile);
+  const view = await opened.inspect("a");
+  expect(
+    view.entries
+      .filter((e) => e.kind === "decision")
+      .map((e) => e.sourceId)
+      .sort(),
+  ).toEqual(["dec", "junco", "rev"]);
+  expect(view.entries.find((e) => e.sourceId === "dec")?.relatesToSourceId).toBe("of-m");
+  const both = await opened.turnContext(
+    "a",
+    "q",
+    8192,
+    "Compare as propostas, os tetos e as decisões dos dois projetos.",
+  );
+  for (const id of ["dec", "junco", "rev", "of-j", "of-m"])
+    expect(both.selectedSourceIds).toContain(id);
+  expect(both.text.match(/Contratação pendente/g)).toHaveLength(1);
+  expect(both.text).not.toContain("14 mil");
+  const one = await opened.turnContext(
+    "a",
+    "q",
+    8192,
+    "Redija uma nota com a verba do projeto Junco.",
+  );
+  expect(one.sources).toBeUndefined();
+  expect(one.text).toContain("23 mil");
+  expect(one.text).not.toMatch(/Marfim|12 mil/);
+  expect(
+    (
+      await opened.turnContext(
+        "a",
+        "q",
+        8192,
+        "Traduza “O projeto Junco está em andamento” para inglês.",
+      )
+    ).text,
+  ).toBe("");
+});
+
+it("keeps ambiguous assent away from the status of two offers with no subject", async () => {
+  for (const [id, text] of [
+    ["first", "Recebi uma oferta de R$ 22."],
+    ["second", "Recebi uma proposta de R$ 44."],
+    ["decision", "Autorizei a compra."],
+  ])
+    await store.capture("a", message(id, "user", text), null);
+  const all = await store.context("a", "q", 8192, "Qual a decisão sobre as ofertas?");
+  expect(all.match(/Contratação pendente/g)).toHaveLength(2);
+  expect(
+    (await store.inspect("a")).entries.find((e) => e.sourceId === "decision")?.relatesToSourceId,
+  ).toBeUndefined();
+});
+
+it.each([true, false])(
+  "tracks a mixed reply and a later paraphrase transitively, eraseOriginal=%s",
+  async (eraseOriginal) => {
+    await store.capture(
+      "a",
+      message("code", "user", "O código do projeto Esperança é EF-39."),
+      "native",
+    );
+    await store.capture(
+      "a",
+      message("limit", "user", "Aprovei o teto do projeto Buriti de R$ 81 mil."),
+      "native",
+    );
+    await store.capture(
+      "a",
+      message("q1", "user", "Reúna o limite e o código dos dois projetos."),
+      "native",
+    );
+    const selected = await store.turnContext(
+      "a",
+      "q1",
+      8192,
+      "Reúna o limite e o código dos dois projetos.",
+    );
+    expect(selected.selectedSourceIds).toEqual(expect.arrayContaining(["code", "limit"]));
+    await store.capture(
+      "a",
+      message(
+        "mixed",
+        "assistant",
+        "São oitenta e um mil e o identificador finaliza em trinta e nove.",
+      ),
+      "native",
+      "q1",
+    );
+    await store.capture(
+      "a",
+      { ...message("q2", "user", "Pode resumir a resposta anterior?"), replyToMessageId: "mixed" },
+      "native",
+    );
+    await store.turnContext("a", "q2", 8192, "Pode resumir a resposta anterior?", true);
+    await store.capture(
+      "a",
+      message("summary", "assistant", "Hipótese: são três dezenas e nove unidades."),
+      "native",
+      "q2",
+    );
+    const original = (await store.inspect("a")).entries.find((e) => e.sourceId === "code");
+    if (!original) throw Error("Missing code source.");
+    const changed = await store.change(
+      "a",
+      { action: "correct", entryId: original.id, text: "Código do projeto Esperança: EF-52." },
+      "native",
+    );
+    const corrected = changed.entries.find((e) => e.replaces === original.id);
+    if (!corrected) throw Error("Missing correction.");
+    await store.change("a", { action: "forget", entryId: corrected.id, eraseOriginal }, "native");
+    const opened = new TaskMemory(profile);
+    const next = await opened.context(
+      "a",
+      "next",
+      8192,
+      "Retome o que combinamos sobre os dois projetos.",
+    );
+    expect(next).not.toMatch(/trinta e nove|três dezenas|EF-39|EF-52/);
+    expect(next).toContain("81 mil");
+    expect(await opened.referenceText("a", "summary", "três dezenas")).toBeNull();
+    expect(await opened.referenceText("a", "limit")).toContain("81 mil");
+    const history = await opened.history("a");
+    expect(history.find((m) => m.id === "mixed")?.text.includes("trinta e nove")).toBe(
+      !eraseOriginal,
+    );
+    expect(history.find((m) => m.id === "limit")?.text).toContain("81 mil");
+  },
+);
+
+it("migrates a legacy correction chain across projects and keeps their erasures independent", async () => {
+  const history = [
+    message("old", "user", "Aprovei o teto do projeto Cedro de R$ 26 mil."),
+    message("other", "user", "Aprovei o teto do projeto Abeto de R$ 40 mil."),
+    message("latest", "user", "Reduzi o teto do projeto Cedro para R$ 20 mil."),
+  ];
+  await store.inspect("a");
+  await store.remove("a");
+  const file = join(profile, "task-memory", "a.json");
+  await writeFile(
+    file,
+    JSON.stringify({
+      version: 1,
+      enabled: true,
+      history,
+      entries: [
+        {
+          id: "latest-id",
+          subject: "teto",
+          kind: "decision",
+          text: "Teto vigente: R$ 20 mil",
+          sourceId: "latest",
+          author: "user",
+          previousSourceIds: ["old", "other"],
+          replaces: "other-id",
+        },
+      ],
+      contextStart: 3,
+      invalidThread: "native",
+      retiredSources: ["old", "other"],
+      referenceIndexVersion: 1,
+    }),
+  );
+  const opened = new TaskMemory(profile);
+  expect((await opened.inspect("a")).entries.map((e) => e.sourceId).sort()).toEqual([
+    "latest",
+    "other",
+  ]);
+  await opened.change(
+    "a",
+    { action: "forget", entryId: "latest-id", eraseOriginal: true },
+    "native",
+  );
+  expect((await opened.history("a")).find((m) => m.id === "other")?.text).toContain("40 mil");
+  expect(await opened.context("a", "q", 8192, "Qual a verba do projeto Abeto?")).toContain(
+    "40 mil",
+  );
+  expect(await opened.pendingErasure("a")).not.toContain("other");
+});
+
+it("rolls a capture back when its index write fails and permits one retry on reopen", async () => {
+  await store.inspect("a");
+  const probe = new DatabaseSync(join(profile, "task-memory", "a.sqlite"));
+  probe.exec(
+    "CREATE TRIGGER fail_index BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT,'index unavailable'); END;",
+  );
+  const msg = message("origin", "user", "O marcador do projeto é PITANGA-82.");
+  await expect(store.capture("a", msg, null)).rejects.toThrow("index unavailable");
+  expect(await store.empty("a")).toBe(true);
+  probe.exec("DROP TRIGGER fail_index");
+  probe.close();
+  store.close();
+  const opened = new TaskMemory(profile);
+  await opened.capture("a", msg, null);
+  await opened.capture("a", msg, null);
+  expect((await opened.inspect("a")).entries).toHaveLength(1);
+  expect(await opened.history("a")).toHaveLength(1);
+  expect(await opened.context("a", "q", 8192, "Qual era o marcador?")).toContain("PITANGA-82");
+});
+
+it("keeps recent chat after disabling durable memory, respecting the boundary and the recent window", async () => {
+  await store.capture("a", message("before", "user", "Aprovei o teto de R$ 98 mil."), "native");
+  await store.change("a", { action: "toggle", enabled: false }, "native");
+  await store.capture("a", message("msg", "user", "Reduzi o teto para R$ 49 mil."), "native");
+  const query = await store.turnContext("a", "q", 8192, "Retome o teto da conversa.", false, true);
+  expect(query.text).toContain('"recent":"msg"');
+  expect(query.text).not.toMatch(/98 mil|"sourceId"/u);
+  expect(query.selectedSourceIds).toEqual(["msg"]);
+  expect(await store.context("a", "tr", 8192, "Traduza “retome o teto” para inglês.")).toBe("");
+  for (let i = 0; i < 12; i++)
+    await store.capture("a", message("n" + i, "user", "Assunto de hoje."), null);
+  const reopened = new TaskMemory(profile);
+  expect(await reopened.context("a", "q", 8192, "Retome o teto da conversa.")).not.toMatch(
+    /98 mil|49 mil/u,
+  );
+  expect(await reopened.history("a")).toHaveLength(14);
+});
+
+it("locates an old numerical message ID directly outside the retrieval window", async () => {
+  const id = "10203040-1234-4321-8765-001234567890";
+  await store.capture(
+    "a",
+    message(id, "user", "Observação: a etiqueta da remessa é AZEVINHO."),
+    null,
+  );
+  for (let n = 0; n < 60; n++)
+    await store.capture(
+      "a",
+      message("msg" + n, "user", "Observação: lote " + n + " em trânsito."),
+      null,
+    );
+  const query = await store.turnContext("a", "q", 2048, "O que dizia a mensagem " + id + "?");
+  expect(query.text).toContain("AZEVINHO");
+  expect(query.selectedSourceIds).toContain(id);
 });

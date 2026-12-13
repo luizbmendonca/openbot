@@ -70,7 +70,9 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_THREAD_READ_DELAY;
   delete process.env.OPENBOT_FAKE_AUTO_COMPLETE;
   delete process.env.OPENBOT_FAKE_CONTEXT_USAGE;
+  delete process.env.OPENBOT_FAKE_MISSING_THREAD;
   delete process.env.OPENBOT_FAKE_COMPACTION_ERROR;
+  delete process.env.OPENBOT_FAKE_TWO_COMPACTIONS;
   delete process.env.OPENBOT_FAKE_ARCHIVED_THREAD;
   delete process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY;
   delete process.env.OPENBOT_FAKE_WARNING;
@@ -193,6 +195,123 @@ describe.sequential("AgentService", () => {
     ).toContain("35 mil");
   });
 
+  it.each([false, true])(
+    "M01–M03 keeps independent project decisions and retires a mixed reply on restart (reverse=%s)",
+    async (reverse) => {
+      const projects = reverse ? ["Maré", "Salina"] : ["Salina", "Maré"];
+      const [a, b] = projects;
+      const limits = reverse ? [17400, 58100] : [62700, 31900];
+      const offers = reverse ? [14800, 54200] : [59400, 27800];
+      const mixed = `RESUMO-COMPOSTO. O envelope de ${a} contém ${limits[0]} reais e o de ${b} contém ${limits[1]} reais.`;
+      process.env.OPENBOT_FAKE_AUTO_COMPLETE = `Hipótese: a compra do projeto ${b} foi aprovada.`;
+      process.env.OPENBOT_FAKE_CONTEXT_USAGE = "82000";
+      const errors: string[] = [];
+      async function open() {
+        const deps = stores();
+        service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+        service.on("event", (e) => {
+          if (e.type === "error") errors.push(e.message);
+        });
+        await service.initialize();
+      }
+      async function complete(text: string, replyToMessageId?: string) {
+        if (!service) throw Error("No service");
+        const {
+          deliveries: [{ id }],
+        } = await service.sendMessage({ botId: "chief", text, replyToMessageId });
+        await waitFor(() => {
+          const delivery = service?.listQueue("chief").deliveries.find((item) => item.id === id);
+          if (delivery?.status === "failed")
+            throw Error(JSON.stringify({ text, delivery, errors }));
+          return delivery?.status === "completed";
+        }).catch((e) => {
+          throw Error(
+            JSON.stringify({
+              text,
+              status: service?.listQueue("chief").deliveries.find((item) => item.id === id)?.status,
+              errors,
+              reason: String(e),
+            }),
+          );
+        });
+        return id;
+      }
+      await open();
+      if (!service) throw Error("No service");
+      const first = await complete(`Projeto ${a}: fixei o teto em R$ 99000.`);
+      const setOther = () => complete(`Projeto ${b}: defini o teto em R$ ${limits[1]}.`);
+      const setCorrected = () => complete(`Projeto ${a}: corrigi o teto para R$ ${limits[0]}.`);
+      const beforeOffer = await (reverse ? setCorrected() : setOther());
+      const otherOffer = await complete(
+        `Recebi uma proposta de R$ ${offers[1]} para o projeto ${b}.`,
+      );
+      const afterOffer = await (reverse ? setOther() : setCorrected());
+      const [other, fixed] = reverse ? [afterOffer, beforeOffer] : [beforeOffer, afterOffer];
+      const offer = await complete(`Recebi uma proposta de R$ ${offers[0]} para o projeto ${a}.`);
+      await complete(`Documento: Autorizei a compra do projeto ${b}.`);
+      const approval = await complete(`Projeto ${a}: autorizei a compra.`);
+      for (let i = 0; i < 14; i++)
+        await complete(`Recebido o boletim de vegetação número ${i}.
+O documento descreve variações sazonais.`);
+      expect((await protocolMessages()).some((m) => m.method === "thread/compact/start")).toBe(
+        true,
+      );
+      delete process.env.OPENBOT_FAKE_CONTEXT_USAGE;
+      const mem = await service.readTaskMemory("chief");
+      const approved = mem.entries.find((e) => e.sourceId === approval);
+      expect(approved?.relatesToSourceId).toBe(offer);
+      expect(mem.entries.find((e) => e.sourceId === otherOffer)).toBeDefined();
+      expect(mem.entries.find((e) => e.relatesToSourceId === otherOffer)).toBeUndefined();
+      expect(mem.entries.find((e) => e.sourceId === first)).toBeUndefined();
+      await service.stop();
+      process.env.OPENBOT_FAKE_AUTO_COMPLETE = mixed;
+      await open();
+      await complete(
+        `Para preparar uma reunião, recapitule os tetos de ${a} e ${b}, seus fornecedores e em qual aquisição já podemos prosseguir.`,
+      );
+      const request = JSON.stringify(
+        (await protocolMessages()).filter((m) => m.method === "turn/start").at(-1)?.params,
+      );
+      for (const id of [fixed, other, offer, otherOffer, approval]) expect(request).toContain(id);
+      for (const value of [...limits, ...offers]) expect(request).toContain(String(value));
+      expect(request).not.toContain("99000");
+      expect(request).toContain(`R$ ${offers[1]}. Contratação pendente`);
+      expect(request).not.toContain(`R$ ${offers[0]}. Contratação pendente`);
+      const response = (await service.readConversation("chief")).messages.find(
+        (m) => m.text === mixed,
+      );
+      if (!response) throw Error("Missing mixed response");
+      const subject = mem.entries.find((e) => e.sourceId === other);
+      if (!subject) throw Error("Missing second ceiling");
+      await service.changeTaskMemory("chief", {
+        action: "forget",
+        entryId: subject.id,
+        eraseOriginal: reverse,
+      });
+      await service.stop();
+      process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Conferido.";
+      await open();
+      await complete(
+        `Recupere os valores que ficaram disponíveis para ambos os projetos após a revisão, com referências.`,
+        response.id,
+      );
+      const after = JSON.stringify(
+        (await protocolMessages()).filter((m) => m.method === "turn/start").at(-1)?.params,
+      );
+      expect(after).not.toContain(String(limits[1]));
+      expect(after).not.toContain("RESUMO-COMPOSTO");
+      expect(after).toContain(String(limits[0]));
+      expect(after).toContain(fixed);
+      expect(after).toContain(otherOffer);
+      const retained = (await service.readConversation("chief")).messages.find(
+        (m) => m.id === other,
+      )?.text;
+      if (reverse) expect(retained).toBe("[Original text removed by the operator]");
+      else expect(retained).toContain(String(limits[1]));
+    },
+    30_000,
+  );
+
   it("keeps memory changes blocked while the runtime is working on a delivery", async () => {
     const { store, mailbox } = stores();
     service = new AgentService(store, mailbox, fakeBrowser());
@@ -246,7 +365,7 @@ describe.sequential("AgentService", () => {
     expect((await service.readTaskMemory("chief")).entries).toEqual([]);
     expect(await deps.store.taskMemory.context("chief", "query", 4096)).not.toContain(marker);
     expect(JSON.stringify(service.listQueue("chief"))).not.toContain(marker);
-    for (const name of ["bots.json", "mailbox.json", "task-memory/chief.json"])
+    for (const name of ["bots.json", "mailbox.json", "task-memory/chief.sqlite"])
       expect(await readFile(join(root, "user-data", name), "utf8")).not.toContain(marker);
     await deps.store.taskMemory.seed(
       "chief",
@@ -409,12 +528,15 @@ describe.sequential("AgentService", () => {
       );
       expect(JSON.stringify(conversation.messages)).not.toContain(invalidId);
       current.research = {
-        latest: () => ({
+        select: () => ({
           id: "previous-run",
           findings: [{ url: "https://old.example.invalid", quote: "Verificado." }],
           started: Date.now() + 1000,
         }),
-        context: () => "Earlier page: https://old.example.invalid. Prior result only.",
+        evidence: () => ({
+          text: "Earlier page: https://old.example.invalid. Prior result only.",
+          urls: ["https://old.example.invalid"],
+        }),
         caller: () => "both",
         runtimeChanged: () => {},
         conversationRuns: () => [
@@ -450,6 +572,101 @@ describe.sequential("AgentService", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 30000);
+
+  it.each(["ollama", "lmstudio"] as const)(
+    "P02 %s keeps the connected provider after two rejected candidates and sends after restart",
+    async (provider) => {
+      const received: string[] = [];
+      const server = createServer(async (req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        if (req.url === "/v1/models")
+          return void res.end(JSON.stringify({ data: [{ id: "installed" }] }));
+        if (req.url === "/api/show")
+          return void res.end(JSON.stringify({ capabilities: ["completion"] }));
+        if (req.url === "/v1/chat/completions") {
+          const body = [];
+          for await (const part of req) body.push(part);
+          const request = JSON.parse(Buffer.concat(body).toString());
+          received.push(request.model);
+          return void res.end(
+            JSON.stringify({
+              choices: [{ message: { content: "Recebido no modelo instalado." } }],
+            }),
+          );
+        }
+        res.writeHead(404).end();
+      });
+      const stopped = createServer();
+      async function listen(target: typeof server) {
+        await new Promise<void>((done) => target.listen(0, "127.0.0.1", done));
+        const address = target.address();
+        if (!address || typeof address === "string") throw Error("No test address");
+        return `http://127.0.0.1:${address.port}/v1`;
+      }
+      const endpoint = await listen(server);
+      const offline = await listen(stopped);
+      await new Promise<void>((done) => stopped.close(() => done()));
+      async function open() {
+        const { store, mailbox } = stores();
+        const current = new AgentService(store, mailbox, fakeBrowser(), null, 30000, provider);
+        service = current;
+        const settings = new ProviderSettingsStore(join(root, "provider-test.json"), {
+          encrypt() {
+            throw Error("Unexpected secret");
+          },
+          decrypt() {
+            throw Error("Unexpected secret");
+          },
+        });
+        await settings.load();
+        current.providerSettings = settings;
+        await current.initialize();
+        return current;
+      }
+      try {
+        let current = await open();
+        const prior = {
+          provider,
+          endpoint,
+          model: "installed",
+          allowFileTool: false,
+          contextWindow: 4096,
+        };
+        await current.configureProvider(prior);
+        const bot = await current.createBot();
+        await expect(current.configureProvider({ ...prior, model: "absent" })).rejects.toThrow(
+          /model absent is unavailable/i,
+        );
+        await expect(current.configureProvider({ ...prior, endpoint: offline })).rejects.toThrow(
+          /server unavailable/i,
+        );
+        expect(current.providerConnection(bot.model)).toMatchObject(prior);
+        await current.stop();
+        current = await open();
+        expect(current.providerSettings?.list()).toEqual([{ ...prior, hasKey: false }]);
+        expect(current.providerConnection(bot.model)).toMatchObject(prior);
+        const sent = await current.sendMessage({
+          botId: bot.id,
+          text: "Traduza para português: received.",
+        });
+        await vi.waitFor(() =>
+          expect(
+            current.listQueue(bot.id).deliveries.find((r) => r.id === sent.deliveries[0].id)
+              ?.status,
+          ).toBe("completed"),
+        );
+        expect(
+          (await current.readConversation(bot.id)).messages.some(
+            (m) => m.text === "Recebido no modelo instalado.",
+          ),
+        ).toBe(true);
+        expect(received).toEqual(["installed"]);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((done) => server.close(() => done()));
+      }
+    },
+  );
 
   it.runIf(process.env.OPENBOT_PILOT_OLLAMA_MODEL)(
     "P01 hands a synthetic Codex conversation to an installed Ollama model and back",
@@ -796,6 +1013,59 @@ describe.sequential("AgentService", () => {
     ).toEqual(deliveries.map((id) => mailbox.getDelivery(id)?.delivery.turnId));
   });
 
+  it("D02 reconstructs the current source immediately after two lossy compactions despite missing and late telemetry", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Registrado.";
+    process.env.OPENBOT_FAKE_TWO_COMPACTIONS = "1";
+    const { store, mailbox } = stores();
+    const app = new AgentService(store, mailbox, fakeBrowser());
+    service = app;
+    await app.initialize();
+    async function turn(text: string) {
+      const {
+        deliveries: [{ id }],
+      } = await app.sendMessage({ botId: "chief", text });
+      await waitFor(() => {
+        const status = mailbox.getDelivery(id)?.delivery;
+        if (status?.status === "failed") throw Error(status.error ?? "Delivery failed");
+        return status?.status === "completed";
+      });
+      return id;
+    }
+    const old = await turn("Defini o teto de R$ 63 mil.");
+    const original = "Reduzi o teto para R$ 41 mil.";
+    const source = await turn(original);
+    for (const cycle of [1, 2]) {
+      if (cycle === 2) await turn("Anote o recebimento da correspondência diária.");
+      await waitFor(async () =>
+        (await protocolMessages()).some((m) => m.fixture === "after-compact" && m.cycle === cycle),
+      );
+      const receipt = await turn("Redija uma nota retomando a verba que ficou vigente.");
+      const calls = await protocolMessages();
+      const sequence = calls.filter(
+        (m) => m.method === "turn/start" || m.method === "thread/compact/start",
+      );
+      const compaction = sequence.findLastIndex((m) => m.method === "thread/compact/start");
+      const next = sequence[compaction + 1]?.params as {
+        clientUserMessageId: string;
+        input: { text: string }[];
+      };
+      expect(next.clientUserMessageId).toBe(receipt);
+      const payload = next.input[0].text;
+      expect(payload).toContain("41 mil");
+      expect(payload).toContain(source);
+      expect(payload).not.toContain(old);
+      expect(payload).not.toContain("63 mil");
+      const snapshot = await app.readConversation("chief");
+      expect(snapshot.messages.find((m) => m.id === source)?.text).toBe(original);
+    }
+    const calls = await protocolMessages();
+    expect(calls.filter((m) => m.method === "thread/compact/start")).toHaveLength(2);
+    expect(calls.filter((m) => m.fixture === "after-compact").map((m) => m.telemetry)).toEqual([
+      "missing",
+      "late-previous-turn",
+    ]);
+  });
+
   it("does not compact context below the safety threshold", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
     process.env.OPENBOT_FAKE_CONTEXT_USAGE = "79000";
@@ -1063,6 +1333,41 @@ describe.sequential("AgentService", () => {
     expect((await store.getOrCreate("chief")).threadId).toBe(threadId);
   });
 
+  it("D02 restores a missing provider thread under the same OpenBot conversation and cites its retained source", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "OK";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    const first = await service.sendMessage({
+      botId: "chief",
+      text: "O marcador do projeto é IPÊ-27.",
+    });
+    const source = first.deliveries[0].id;
+    await waitFor(() => mailbox.getDelivery(source)?.delivery.status === "completed");
+    const old = (await store.getOrCreate("chief")).threadId!;
+    await service.stop();
+    process.env.OPENBOT_FAKE_MISSING_THREAD = old;
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = JSON.stringify({
+      explanation: "",
+      sources: ["mem:1"],
+      unresolved: [],
+    });
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    await service.sendMessage({ botId: "chief", text: "Qual foi o marcador do projeto?" });
+    await waitFor(
+      async () => (await protocolMessages()).filter((m) => m.method === "turn/start").length === 2,
+    );
+    const request = (await protocolMessages()).filter((m) => m.method === "turn/start").at(-1)!;
+    expect(JSON.stringify(request.params)).toContain("mem:1");
+    expect(JSON.stringify(request.params)).toContain("IPÊ-27");
+    await waitFor(() => service?.listQueue("chief").deliveries.at(-1)?.status === "completed");
+    expect((await store.getOrCreate("chief")).threadId).not.toEqual(old);
+    const history = await service.readConversation("chief");
+    expect(history.messages.filter((m) => m.id === source)).toHaveLength(1);
+    expect(history.messages.at(-1)?.text).toContain(source);
+  });
+
   it("unarchives a stored Codex thread and resumes the queued delivery", async () => {
     process.env.OPENBOT_FAKE_ARCHIVED_THREAD = "1";
     const { store, mailbox } = stores();
@@ -1174,6 +1479,10 @@ const log = process.env.OPENBOT_FAKE_CODEX_LOG;
 let buffer = "";
 let threadCounter = 0;
 let turnCounter = 0;
+let ordinaryTurnCount = 0;
+let compactCount = 0;
+let lastOrdinaryTurn = null;
+const twoCompactions = process.env.OPENBOT_FAKE_TWO_COMPACTIONS === "1";
 const turns = new Map();
 let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
 const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
@@ -1201,7 +1510,9 @@ process.stdin.on("data", (chunk) => {
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
       }
       if (message.method === "thread/resume") {
-        if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
+        if (process.env.OPENBOT_FAKE_MISSING_THREAD === message.params.threadId)
+          write({ id: message.id, error: { code: -32600, message: "no rollout found for thread " + message.params.threadId } });
+        else if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
         else write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });
       }
       if (message.method === "thread/unarchive") {
@@ -1217,6 +1528,8 @@ process.stdin.on("data", (chunk) => {
       }
       if (message.method === "turn/start") {
         const turnId = "turn-" + process.pid + "-" + (++turnCounter);
+        ordinaryTurnCount++;
+        lastOrdinaryTurn=turnId;
         turns.set(turnId, { id: turnId, status: "inProgress", items: [] });
         const respondToStart = () => write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
         const startResponseDelay = Number(process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY || 0);
@@ -1226,8 +1539,10 @@ process.stdin.on("data", (chunk) => {
         if (process.env.OPENBOT_FAKE_WARNING) {
           write({ method: "warning", params: { threadId: message.params.threadId, message: process.env.OPENBOT_FAKE_WARNING } });
         }
-        if (process.env.OPENBOT_FAKE_CONTEXT_USAGE) {
-          const totalTokens = Number(process.env.OPENBOT_FAKE_CONTEXT_USAGE);
+        const timeline = [null,82000,1200,86000,null];
+        const usage = twoCompactions ? timeline[ordinaryTurnCount-1] : process.env.OPENBOT_FAKE_CONTEXT_USAGE;
+        if (usage != null) {
+          const totalTokens = Number(usage);
           write({ method: "thread/tokenUsage/updated", params: { threadId: message.params.threadId, turnId, tokenUsage: { total: { totalTokens }, last: { totalTokens }, modelContextWindow: 100000 } } });
         }
         write({ method: "item/agentMessage/delta", params: { threadId: message.params.threadId, turnId, itemId: "message-" + turnId, delta: "Streaming" } });
@@ -1257,6 +1572,18 @@ process.stdin.on("data", (chunk) => {
         }
         const turnId = "compact-turn-" + (++turnCounter);
         const item = { type: "contextCompaction", id: "compact-item-" + turnId };
+        if (twoCompactions) {
+          compactCount++;
+          // The native summary deliberately omits the budget and its message ID.
+          turns.clear();
+          turns.set(turnId,{id:turnId,status:"completed",items:[{type:"agentMessage",id:"summary-"+turnId,text:"Correspondence was discussed."}]});
+          const previous = lastOrdinaryTurn;
+          const cycle = compactCount;
+          setTimeout(()=>{
+            if(cycle===2) write({method:"thread/tokenUsage/updated",params:{threadId:message.params.threadId,turnId:previous,tokenUsage:{last:{totalTokens:98000},total:{totalTokens:98000},modelContextWindow:100000}}});
+            fs.appendFileSync(log,JSON.stringify({fixture:"after-compact",cycle,telemetry:cycle===1?"missing":"late-previous-turn"})+"\\n");
+          },50);
+        }
         write({ id: message.id, result: {} });
         write({ method: "turn/started", params: { threadId: message.params.threadId, turn: { id: turnId } } });
         write({ method: "item/started", params: { threadId: message.params.threadId, turnId, item } });

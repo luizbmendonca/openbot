@@ -152,11 +152,53 @@ export function RoutinePanel(props: { owner: string; api: RoutinesApi }) {
             {(step, index) => {
               const label = () => {
                 const current = step();
-                return current.kind === "append-file" ? current.name : current.text;
+                return current.kind === "append-file"
+                  ? current.name
+                  : current.kind === "append-text"
+                    ? current.text
+                    : current.button;
               };
+              const browserStep = () => {
+                const current = step();
+                return current.kind === "browser-click" ? current : undefined;
+              };
+              const updateBrowserStep = (change: { url?: string; button?: string }) =>
+                patch({
+                  steps: draft().steps?.map((s, n) =>
+                    n === index && s.kind === "browser-click" ? { ...s, ...change } : s,
+                  ),
+                });
               return (
                 <div class="workflow-step">
-                  <Show when={step().kind === "append-text"} fallback={<span>{label()}</span>}>
+                  <Show when={browserStep()}>
+                    {(current) => (
+                      <>
+                        <label>
+                          Page URL{" "}
+                          <input
+                            type="url"
+                            required
+                            aria-label={`Browser page ${index + 1}`}
+                            value={current().url}
+                            onInput={(e) => updateBrowserStep({ url: e.currentTarget.value })}
+                          />
+                        </label>
+                        <label>
+                          Button name{" "}
+                          <input
+                            required
+                            aria-label={`Browser button ${index + 1}`}
+                            value={current().button}
+                            onInput={(e) => updateBrowserStep({ button: e.currentTarget.value })}
+                          />
+                        </label>
+                      </>
+                    )}
+                  </Show>
+                  <Show when={step().kind === "append-file"}>
+                    <span>{label()}</span>
+                  </Show>
+                  <Show when={step().kind === "append-text"}>
                     <textarea
                       aria-label={`Text step ${index + 1}`}
                       value={label()}
@@ -203,6 +245,16 @@ export function RoutinePanel(props: { owner: string; api: RoutinesApi }) {
             }
           >
             Add text step
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              patch({
+                steps: [...(draft().steps ?? []), { kind: "browser-click", url: "", button: "" }],
+              })
+            }
+          >
+            Add browser step
           </button>
           <button
             type="button"
@@ -375,6 +427,17 @@ export function RoutinePanel(props: { owner: string; api: RoutinesApi }) {
               <p>{run.detail}</p>
               <Show when={run.receipt}>
                 <p>Receipt {run.receipt}</p>
+              </Show>
+              <Show when={run.state === "browser"}>
+                <button
+                  type="button"
+                  disabled={busy()}
+                  onClick={() => void act(() => props.api.advanceBrowser(props.owner, run.id))}
+                >
+                  {["opened", "paused"].includes(run.browserEvents?.at(-1)?.kind ?? "")
+                    ? "Read page and click configured button"
+                    : "Open workflow page"}
+                </button>
               </Show>
               <Show when={run.state === "awaiting-approval"}>
                 <button

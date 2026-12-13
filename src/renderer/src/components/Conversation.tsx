@@ -75,6 +75,7 @@ interface ConversationProps {
 }
 
 interface ComposerDraft {
+  dismissedResearchFor?: string;
   research?: {
     mode: import("../../../shared/research").ResearchMode;
     pages: string;
@@ -83,6 +84,25 @@ interface ComposerDraft {
   text: string;
   attachments: DraftAttachment[];
   replyToMessageId: string | null;
+}
+
+// A draft suggestion never opens a URL. The operator reviews the exact list in the composer.
+function suggestedResearch(text: string): ComposerDraft["research"] {
+  const delegate =
+    /\b(?:use|ask|delegate to|call|chame|peça|delegue|quero que) (?:(?:a |para )?(?:um(?:a)? |an? |the |o |ao )?)?(?:subagente?|auxiliar|assistente|helper|assistant|especialista|specialist)\b/iu.test(
+      text,
+    );
+  const urls = [
+    ...new Set(
+      (text.match(/https?:\/\/[^\s<>"`]+/giu) ?? []).map((url) => url.replace(/[.,;!?)\]]+$/u, "")),
+    ),
+  ];
+  const request =
+    /\b(?:pesquise|investigue|consulte|compare|verifique|research|investigate|consult|check)\b/iu.test(
+      text,
+    );
+  if (!delegate && !(urls.length && request)) return;
+  return { mode: delegate ? "required" : "auto", pages: urls.join("\n") };
 }
 
 interface MediaPreview {
@@ -1417,6 +1437,20 @@ export function Conversation(props: ConversationProps) {
       (!text.trim() && attachments.length === 0)
     )
       return;
+    if (
+      !override &&
+      !draft.research &&
+      window.openbot.research &&
+      !attachments.length &&
+      !draft.replyToMessageId &&
+      draft.dismissedResearchFor !== text
+    ) {
+      const suggestion = suggestedResearch(text);
+      if (suggestion) {
+        updateCurrentDraft({ research: suggestion });
+        return;
+      }
+    }
     stickToLatest = true;
     setSubmitting(true);
     setComposerError(null);
@@ -2068,7 +2102,15 @@ export function Conversation(props: ConversationProps) {
                   </For>
                 </select>
               </label>
-              <button type="button" onClick={() => updateCurrentDraft({ research: undefined })}>
+              <button
+                type="button"
+                onClick={() =>
+                  updateCurrentDraft({
+                    research: undefined,
+                    dismissedResearchFor: expandComposerMentions(currentDraft().text),
+                  })
+                }
+              >
                 Return to chat
               </button>
             </section>
@@ -2188,7 +2230,7 @@ export function Conversation(props: ConversationProps) {
               <button
                 type="button"
                 class="voice-button"
-                aria-label="Send message"
+                aria-label={currentDraft().research ? "Start research" : "Send message"}
                 disabled={submitting() || !agentReady() || onboardingModelRequired()}
                 onClick={() => void submitMessage()}
               >

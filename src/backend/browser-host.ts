@@ -153,7 +153,7 @@ export class BrowserHost {
   #operatorControl = false;
   #requiresInspection = false;
   readonly #inspectedBy = new Set<string>();
-  readonly #activeRequests = new Set<Promise<DynamicToolResult>>();
+  readonly #activeRequests = new Set<Promise<unknown>>();
   #releaseControl: (() => void) | null = null;
   #operatorWait: Promise<void> | null = null;
   #activeTabId: string | null = null;
@@ -397,6 +397,17 @@ export class BrowserHost {
       );
       return image.toDataURL();
     });
+  }
+
+  async withWorkflowControl<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.#operatorControl) throw new Error("Return control to continue the workflow.");
+    const request = operation();
+    this.#activeRequests.add(request);
+    try {
+      return await request;
+    } finally {
+      this.#activeRequests.delete(request);
+    }
   }
 
   async handleDynamicTool(params: DynamicToolCallParams): Promise<DynamicToolResult> {

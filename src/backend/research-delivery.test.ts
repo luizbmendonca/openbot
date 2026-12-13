@@ -94,7 +94,7 @@ it("delivers verified passages, the model's separate summary and missing sources
         urls[1] +
         "\nNo verified passage.",
       `Model summary\n${reply.summary}`,
-      `Pending\n${reply.pending[0]}`,
+      `Pending\n${reply.pending[0]}\nNo verified passage: ${urls[1]}`,
     ].join("\n\n"),
   );
   expect(first.text).not.toContain(pages[1]);
@@ -122,4 +122,19 @@ it("keeps the stated gap when the model returns no verified passage", async () =
   expect(message.text).toContain(reply.pending[0]);
   expect(message.text).toContain("No verifiable citations returned.");
   for (const url of urls) expect(message.text).toContain(`${url}\nNo verified passage.`);
+});
+
+it("G05 keeps the second page pending after reopening when the model claims completion with only one source", async () => {
+  reply = {
+    summary: "Comparação completa segundo o modelo",
+    findings: [{ url: urls[0], quote: pages[0] }],
+    pending: [],
+  };
+  const id = await submit();
+  await close();
+  await open();
+  const message = await result(id);
+  expect(message.status).toBe("partial");
+  expect(message.text).toContain(`${urls[0]}\n“${pages[0]}”`);
+  expect(message.text).toContain(`Pending\nNo verified passage: ${urls[1]}`);
 });

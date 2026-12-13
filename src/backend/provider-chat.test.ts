@@ -94,6 +94,46 @@ describe("operator model transports", () => {
     );
     await expect(probeProvider(config("ollama"))).rejects.toThrow("locally installed");
   });
+  it("P01 budgets the serialized first call and rechecks the complete tool continuation", async () => {
+    const send = vi.fn().mockImplementation(async () => completion("ok"));
+    vi.stubGlobal("fetch", send);
+    const controller = new AbortController();
+    const base = { ...config("ollama"), contextWindow: 4096 };
+    const prompt = "palavra ".repeat(90);
+    await runProviderChat(base, prompt, controller.signal, 96);
+    const onWire = send.mock.calls[0][1].body;
+    const exact = Buffer.byteLength(onWire) + 128 + 96;
+    await runProviderChat({ ...base, contextWindow: exact }, prompt, controller.signal, 96);
+    await expect(
+      runProviderChat({ ...base, contextWindow: exact - 1 }, prompt, controller.signal, 96),
+    ).rejects.toThrow("Context window");
+    expect(send).toHaveBeenCalledTimes(2);
+    send.mockReset().mockResolvedValueOnce(requestedFile()).mockResolvedValueOnce(completion("ok"));
+    const file = { available: () => true, read: async () => "é".repeat(600) };
+    await runProviderChat(base, "Read the entire file", controller.signal, 96, file);
+    const second = send.mock.calls[1][1].body;
+    const boundary = Buffer.byteLength(second) + 128 + 96;
+    for (const [window, expectedCalls] of [
+      [boundary, 2],
+      [boundary - 1, 1],
+    ] as const) {
+      send
+        .mockReset()
+        .mockResolvedValueOnce(requestedFile())
+        .mockResolvedValueOnce(completion("ok"));
+      const reply = runProviderChat(
+        { ...base, contextWindow: window },
+        "Read the entire file",
+        controller.signal,
+        96,
+        file,
+      );
+      if (expectedCalls === 2) expect((await reply).text).toBe("ok");
+      else await expect(reply).rejects.toThrow("reserved for the reply");
+      expect(send).toHaveBeenCalledTimes(expectedCalls);
+      expect(JSON.parse(send.mock.calls[0][1].body).tools).toHaveLength(1);
+    }
+  });
   it("P03 reads a single authorized handle, blocks revocation and cancellation just before the tool call", async () => {
     const dir = await mkdtemp(join(tmpdir(), "openbot-read-")),
       files = new ProviderFiles();

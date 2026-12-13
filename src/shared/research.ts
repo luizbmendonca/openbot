@@ -27,6 +27,11 @@ export interface ResearchRun extends ResearchRequest {
   findings: ResearchFinding[];
   pending: string[];
   sources: ResearchSource[];
+  /** Millisecond balance for this attempt, also when below one second on retry. */
+  timeBudgetMs?: number;
+  /** A retry cannot answer for pages omitted or revoked from the original question. */
+  reducedPageScope?: boolean;
+  elapsedMs?: number;
   started: number;
   finished?: number;
   reservedTokens: number;

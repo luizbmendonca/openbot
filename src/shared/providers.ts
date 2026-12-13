@@ -41,10 +41,16 @@ export interface ProviderSettings {
   endpoint: string;
   model: string;
   allowFileTool: boolean;
+  contextWindow?: number;
 }
 export interface ProviderSettingsInput extends ProviderSettings {
   apiKey?: string;
 }
 export interface ProviderSettingsView extends ProviderSettings {
   hasKey: boolean;
+}
+
+// Configurations created before a window was supplied use a conservative estimate.
+export function providerWindow(connection: ProviderSettings): number {
+  return connection.contextWindow ?? (isLocalProvider(connection.provider) ? 4096 : 32768);
 }

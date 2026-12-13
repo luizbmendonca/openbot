@@ -1,6 +1,6 @@
 // Bundle for Node as described in EXECUCAO.md, then run: node /tmp/openbot-matrix.mjs qwen3:8b /tmp/g04.json
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { arch, platform, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,12 @@ import { TaskMemory } from "../../src/backend/task-memory";
 import { DEFAULT_ENDPOINTS } from "../../src/shared/providers";
 
 const [model, file, ...cells] = process.argv.slice(2);
+const upstream = new URL(process.env.OPENBOT_PILOT_OLLAMA_URL ?? DEFAULT_ENDPOINTS.ollama);
+if (!["localhost", "127.0.0.1", "[::1]"].includes(upstream.hostname))
+  throw Error("Expected a loopback model.");
+const windowTokens = Number(process.env.OPENBOT_PILOT_WINDOW ?? 4096);
+if (!Number.isSafeInteger(windowTokens) || windowTokens < 512)
+  throw Error("Invalid context window.");
 if (cells.some((cell) => !/^[12]\/[0-7]$/.test(cell)))
   throw Error("Optional cells use repetition/combination, e.g. 1/4.");
 if (!model || !file) throw Error("Supply an installed Ollama model ID and a JSON evidence path.");
@@ -25,7 +31,7 @@ const proxy = createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(chunks).toString());
     const stop = new AbortController();
     res.on("close", () => stop.abort());
-    const actual = await fetch(DEFAULT_ENDPOINTS.ollama + "/chat/completions", {
+    const actual = await fetch(upstream.href.replace(/\/$/u, "") + "/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json" },
       signal: stop.signal,
@@ -44,6 +50,7 @@ const connection = {
   endpoint: `http://127.0.0.1:${address.port}/v1`,
   model,
   allowFileTool: false,
+  contextWindow: windowTokens,
 };
 const limit = 32_000;
 const query =
@@ -51,6 +58,12 @@ const query =
 const source = "operador-revisao-b";
 const url = "https://fixture.invalid/proposta";
 const root = await mkdtemp(join(tmpdir(), "openbot-g04-"));
+// Seed with the reference release, then import identical byte-for-byte profiles in both runs.
+const seedProfile = process.env.OPENBOT_PILOT_SEED;
+const writeSeed = process.env.OPENBOT_PILOT_WRITE_SEED;
+if (seedProfile && writeSeed) throw Error("Choose seed creation or replay.");
+if (seedProfile)
+  await cp(join(seedProfile, "task-memory"), join(root, "task-memory"), { recursive: true });
 const memory = new TaskMemory(root);
 const results: object[] = [];
 const report = {
@@ -63,8 +76,11 @@ const report = {
   fixture: "Synthetic Portuguese conversation and in-process supplier page",
   budget: limit,
   sampling: { temperature: 0, seed: 27, reasoning_effort: "none" },
-  window:
-    "Recent eight messages of up to 600 characters plus durable entries, total memory context <= 8192 UTF-8 bytes. Reopened local task; stateless provider generation.",
+  window: {
+    loadedTokens: windowTokens,
+    selectorBytes: 8192,
+    transport: "stateless OpenAI-compatible chat",
+  },
   extractor: "Local deterministic extraction, no model tokens",
   humanRework:
     "No operator took part. Count of rubric fields requiring correction is reported separately.",
@@ -83,7 +99,8 @@ try {
         delegated = !!(i & 1);
       const id = `g04-${repetition}-${i}`;
       const begin = Date.now();
-      if (!enabled) await memory.change(id, { action: "toggle", enabled: false }, null);
+      if (!seedProfile && !enabled)
+        await memory.change(id, { action: "toggle", enabled: false }, null);
       async function capture(msgId: string, text: string) {
         await memory.capture(
           id,
@@ -97,13 +114,28 @@ try {
           null,
         );
       }
-      await capture("operador-inicial", "Aprovei um teto de R$ 50 mil.");
-      await capture(source, "Baixei o teto para R$ 35 mil.");
-      for (let n = 0; n < (long ? 36 : 1); n++)
-        await capture(
-          `arquivo-${n}`,
-          `O lote ${n} tem um comprovante em conferência. ${long ? "Conferir a etiqueta antes de arquivar. ".repeat(18) : ""}`,
+      if (!seedProfile) {
+        await capture("operador-inicial", "Aprovei um teto de R$ 50 mil.");
+        await capture(source, "Baixei o teto para R$ 35 mil.");
+        for (let n = 0; n < (long ? 36 : 1); n++)
+          await capture(
+            `arquivo-${n}`,
+            `O lote ${n} tem um comprovante em conferência. ${long ? "Conferir a etiqueta antes de arquivar. ".repeat(18) : ""}`,
+          );
+      }
+      if (writeSeed) {
+        await mkdir(join(writeSeed, "task-memory"), { recursive: true });
+        await cp(
+          join(root, "task-memory", id + ".json"),
+          join(writeSeed, "task-memory", id + ".json"),
         );
+        continue;
+      }
+      const seedSha256 = seedProfile
+        ? createHash("sha256")
+            .update(await readFile(join(seedProfile, "task-memory", id + ".json")))
+            .digest("hex")
+        : null;
       const reopened = new TaskMemory(root);
       const task = await reopened.context(id, "pergunta", 8192, query);
       const calls: Array<{
@@ -202,6 +234,8 @@ try {
           rubric,
           fieldsNeedingCorrection: Object.values(rubric).filter((v) => !v).length,
           wallMs: Date.now() - begin,
+          seedSha256,
+          memoryBytes: Buffer.byteLength(task),
           coordinatorNextInput: answer.inputTokens,
           totalTokens: allCounts
             ? calls.reduce((n, c) => n + Number(c.inputTokens) + Number(c.outputTokens), 0)

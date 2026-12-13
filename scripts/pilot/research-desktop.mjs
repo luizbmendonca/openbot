@@ -4,8 +4,8 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const question =
   "Compare os dois prazos publicados para o piloto. Cite literalmente as duas frases completas de prazo e suas URLs. Informe a divergência. /no_think";
@@ -77,7 +77,7 @@ function verifySources(result, origin) {
   assert.equal(pairs.size, deadlines.length, `Missing date/source pair: ${result.answer}`);
 }
 
-async function rendererStep(phase, origin, model, ids, question) {
+async function rendererStep(phase, origin, model, ids, question, contextWindow) {
   const api = window.openbot;
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   if (phase === "write") {
@@ -86,6 +86,7 @@ async function rendererStep(phase, origin, model, ids, question) {
       model,
       endpoint: origin + "/v1",
       allowFileTool: false,
+      contextWindow,
     });
     await api.saveSetup({ preferredProvider: "ollama" });
     const bots = [];
@@ -171,7 +172,14 @@ if (process.argv[2] === "--check-recorded") {
   app.once("browser-window-created", (_, win) => {
     win.webContents.once("did-finish-load", async () => {
       try {
-        const args = [phase, origin, model, ids, question]
+        const args = [
+          phase,
+          origin,
+          model,
+          ids,
+          question,
+          Number(process.env.OPENBOT_PILOT_CONTEXT_WINDOW ?? 4096),
+        ]
           .map((arg) => JSON.stringify(arg))
           .join(",");
         const result = await win.webContents.executeJavaScript(
@@ -186,11 +194,24 @@ if (process.argv[2] === "--check-recorded") {
       }
     });
   });
-  await import("../../out/main/index.js");
+  await import(
+    process.env.OPENBOT_PILOT_DESKTOP_MAIN
+      ? pathToFileURL(resolve(process.env.OPENBOT_PILOT_DESKTOP_MAIN)).href
+      : "../../out/main/index.js"
+  );
 } else {
   const { default: electron } = await import("electron");
   const root = await mkdtemp(join(tmpdir(), "openbot-research-desktop-"));
   const calls = [];
+  const endpoint = new URL(
+    process.env.OPENBOT_PILOT_OLLAMA_ENDPOINT ?? "http://127.0.0.1:11434/v1",
+  );
+  if (
+    !["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname) ||
+    endpoint.username ||
+    endpoint.password
+  )
+    throw Error("Use a local Ollama server for the pilot.");
   const server = createServer(async (req, res) => {
     try {
       const path = req.url;
@@ -216,7 +237,7 @@ if (process.argv[2] === "--check-recorded") {
       for await (const chunk of req) parts.push(chunk);
       const body = Buffer.concat(parts);
       const started = Date.now();
-      const reply = await fetch("http://127.0.0.1:11434" + path, {
+      const reply = await fetch(endpoint.origin + path, {
         method: req.method,
         headers: { "content-type": "application/json" },
         body: body.length ? body : undefined,
@@ -253,23 +274,36 @@ if (process.argv[2] === "--check-recorded") {
           origin,
           "--user-data-dir=" + join(root, "profile"),
         ],
-        { stdio: "inherit" },
+        {
+          stdio: "inherit",
+          env: {
+            ...process.env,
+            OPENBOT_CODEX_PATH: join(root, "no-codex"),
+            OPENBOT_CLAUDE_PATH: join(root, "no-claude"),
+          },
+        },
       );
       const code = await new Promise((resolve) => child.once("exit", resolve));
       assert.equal(code, 0, "Desktop phase " + phase);
     }
     const results = JSON.parse(await readFile(join(root, "read.json"), "utf8"));
-    for (const result of results) verifySources(result, origin);
     const next = calls.filter((c) => c.followup);
-    assert.equal(next.length, 2);
-    assert.ok(next[0].marker && !next[1].marker, "child-only page text");
+
     console.log(
       JSON.stringify(
-        { model, results, calls, smallerCoordinator: next[1].input < next[0].input },
+        {
+          model,
+          results,
+          calls,
+          smallerCoordinator: next.length === 2 && next[1].input < next[0].input,
+        },
         null,
         2,
       ),
     );
+    for (const result of results) verifySources(result, origin);
+    assert.equal(next.length, 2);
+    assert.ok(next[0].marker && !next[1].marker, "child-only page text");
   } finally {
     server.closeAllConnections();
     server.close();

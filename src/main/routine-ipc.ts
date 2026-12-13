@@ -26,6 +26,7 @@ export function registerRoutineIpc(
   handleTrusted("routine:trigger", (bot, id: string, request: string) =>
     service.trigger(owner(bot), id, request),
   );
+  handleTrusted("routine:browser", (bot, id: string) => service.advanceBrowser(owner(bot), id));
   handleTrusted("routine:webhook", (bot, id: string, key: string | null) =>
     service.configureWebhook(owner(bot), id, key),
   );

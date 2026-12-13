@@ -28,6 +28,7 @@ import {
   isLocalProvider,
   PROVIDERS,
   providerForModel,
+  providerWindow,
 } from "../shared/providers";
 import { researchResultSections } from "../shared/research";
 import type { TaskMemoryChange } from "../shared/task-memory";
@@ -68,7 +69,7 @@ import {
   type ThreadResponse,
   type TurnResponse,
 } from "./protocol";
-import { type ProviderConnection, probeProvider } from "./provider-chat";
+import { estimatedChatWindow, type ProviderConnection, probeProvider } from "./provider-chat";
 import { ProviderFiles } from "./provider-files";
 import type { ProviderSettingsStore } from "./provider-settings";
 import { selectedFileOutput } from "./skill-file-output";
@@ -105,6 +106,8 @@ interface ThreadContextBudget {
   phase: "idle" | "requested" | "running";
   compactionTurnId: string | null;
   lastCompactedTokens: number | null;
+  lastMeasuredTurn: string | null;
+  preCompactionTurn: string | null;
 }
 
 const CONTEXT_COMPACTION_THRESHOLD = 0.8;
@@ -241,9 +244,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#changeProvider(async () => {
       if (!this.providerSettings) throw new Error("Provider settings unavailable.");
       if (!isRecord(input) || !isChatProvider(input.provider)) throw new Error("Unknown provider.");
-      await this.providerSettings.save(input);
+      let verified: ProviderConnection | undefined;
+      await this.providerSettings.save(input, async (candidate) => {
+        const supportsFile = await probeProvider(candidate);
+        verified = { ...candidate, allowFileTool: candidate.allowFileTool && supportsFile };
+      });
       await this.#closeChatProvider(input.provider);
-      await this.ensureProvider(input.provider);
+      await this.#connect("starting", [input.provider], verified);
     });
   }
 
@@ -281,6 +288,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#clients.delete(provider);
     this.#accounts.delete(provider);
     for (const bot of this.listBots().filter((bot) => providerForBot(bot) === provider)) {
+      if (bot.threadId) {
+        this.#loadedThreads.delete(bot.threadId);
+        this.#contextBudgets.delete(bot.threadId);
+      }
       this.research?.runtimeChanged(bot.id);
       await this.#files.revoke(bot.id);
     }
@@ -513,6 +524,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...this.#turnAssociations.values(),
       ...Array.from(this.#turnCompletions.values(), (turn) => turn.done),
     ]);
+    this.#store.taskMemory.close();
     this.#nativeAnswers.clear();
     this.#nativeAnswerTurns.clear();
     this.#setStatus({ phase: "stopped", message: null });
@@ -636,7 +648,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#threadToBot.set(bot.threadId, botId);
       return structuredClone(snapshot);
     } catch (error) {
-      this.#emitError("thread_read_failed", error, botId);
+      if (isMissingThreadError(error)) this.#loadedThreads.delete(bot.threadId);
+      else this.#emitError("thread_read_failed", error, botId);
       const snapshot = this.#ensureSnapshot(botId, bot.threadId);
       this.#mergeRetainedHistory(snapshot, history);
       this.#syncMailboxMessages(snapshot);
@@ -762,9 +775,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#pendingPrompts.delete(input.requestId);
   }
 
-  #connect(phase: "starting" | "restarting", requestedProviders: readonly AgentProvider[]) {
+  #connect(
+    phase: "starting" | "restarting",
+    requestedProviders: readonly AgentProvider[],
+    verified?: ProviderConnection,
+  ) {
     const pending = this.#connecting.then(() =>
-      this.#stopping ? undefined : this.#connectClients(phase, requestedProviders),
+      this.#stopping ? undefined : this.#connectClients(phase, requestedProviders, verified),
     );
     this.#connecting = pending.catch(() => undefined);
     return pending;
@@ -773,6 +790,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async #connectClients(
     phase: "starting" | "restarting",
     requestedProviders: readonly AgentProvider[],
+    verified?: ProviderConnection,
   ): Promise<void> {
     const hadClients = this.#clients.size > 0;
     const providerStatuses: AgentProviderStatus[] = structuredClone(
@@ -806,11 +824,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       let cli: CodexCliInfo | ClaudeCliInfo | null = null;
       try {
         if (isChatProvider(provider)) {
-          const connection = this.providerSettings?.connection(provider);
+          const connection =
+            verified?.provider === provider
+              ? verified
+              : this.providerSettings?.connection(provider);
           if (!connection)
             throw new Error(`Configure ${PROVIDERS[provider]} in Providers & permissions.`);
-          const supportsFile = await probeProvider(connection);
-          connection.allowFileTool = connection.allowFileTool && supportsFile;
+          if (connection !== verified) {
+            const supportsFile = await probeProvider(connection);
+            connection.allowFileTool = connection.allowFileTool && supportsFile;
+          }
           const chatClient = new ChatAgentClient(
             connection,
             (threadId) => {
@@ -1007,10 +1030,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async #ensureThread(bot: BotSummary, client: AgentClient): Promise<string> {
     if (bot.threadId && !(await this.#store.taskMemory.staleThread(bot.id, bot.threadId))) {
       this.#threadToBot.set(bot.threadId, bot.id);
-      if (!this.#loadedThreads.has(bot.threadId)) {
+      if (this.#loadedThreads.has(bot.threadId)) return bot.threadId;
+      try {
         await this.#resumeThread(bot, client);
+        return bot.threadId;
+      } catch (error) {
+        if (!isMissingThreadError(error)) throw error;
+        // The OpenBot task owns its sources and mailbox independently of this session.
       }
-      return bot.threadId;
     }
 
     const response = await client.request<ThreadResponse>("thread/start", {
@@ -1388,42 +1415,96 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             instructions: skill.instructions,
           });
       }
+      const usage = this.#contextBudgets.get(threadId);
+      const local = client instanceof ChatAgentClient ? client.connection : null;
+      const windowSize = local ? providerWindow(local) : (usage?.contextWindow ?? 32_768);
+      const reserve = local
+        ? Math.min(2048, Math.floor(windowSize / 4))
+        : Math.min(8192, Math.ceil(windowSize / 4));
+      const instructions = local
+        ? isolatedInstructions(bot)
+        : developerInstructions(bot, this.#store.sharedRoot);
+      // Requests on a resumed native thread already contain standing instructions.
+      // With no fresh native measurement, account for the tool declarations as well.
+      const standing = local || !usage ? Buffer.byteLength(instructions) : 0;
+      const nativeTools =
+        !local && !usage
+          ? Buffer.byteLength(JSON.stringify([...BROWSER_DYNAMIC_TOOLS, OPENBOT_DYNAMIC_TOOLS]))
+          : 0;
+      const remaining =
+        windowSize -
+        reserve -
+        (usage?.usedTokens ?? 0) -
+        standing -
+        nativeTools -
+        Buffer.byteLength(JSON.stringify(text)) -
+        256;
+      if (remaining < 0)
+        throw new Error(
+          "The current message exceeds the estimated available context. Shorten the request or select a model with a larger context window and retry.",
+        );
       const research = this.research;
       let researchRun: string | undefined;
       let verifiedUrls: string[] = [];
-      if (!fileOutput && research && ["ollama", "lmstudio"].includes(providerForBot(bot))) {
-        const latest = research.latest(bot.id);
-        if (latest && (await memory.allowsReply(bot.id, new Date(latest.started).toISOString()))) {
-          const evidence = research.context(bot.id);
-          if (evidence) {
-            text += "\n\n" + evidence;
-            researchRun = latest.id;
-            verifiedUrls = latest.findings.map((finding) => finding.url);
+      let budget = Math.min(8_192, remaining);
+      if (!fileOutput && research && local && isLocalProvider(local.provider)) {
+        const run = research.select(bot.id, delivery.text, delivery.replyToMessageId);
+        if (run && (await memory.allowsReply(bot.id, new Date(run.started).toISOString()))) {
+          const evidence = research.evidence(bot.id, run, Math.floor(budget / 2));
+          if (evidence.text) {
+            text += "\n\n" + evidence.text;
+            budget -= Buffer.byteLength(evidence.text) + 2;
+            researchRun = run.id;
+            verifiedUrls = evidence.urls;
           }
         }
       }
-      const usage = this.#contextBudgets.get(threadId);
-      // A byte per token is conservative for UTF-8 tokenizers. Keep a quarter of
-      // the window for tool results and the reply. Never truncate the operator input.
-      const windowSize = usage?.contextWindow ?? 32_768;
-      const budget = Math.min(
-        8_192,
-        Math.floor(windowSize * 0.75) - (usage?.usedTokens ?? 0) - Buffer.byteLength(text),
-      );
-      const selected = await memory.turnContext(
-        bot.id,
-        delivery.id,
-        budget,
-        delivery.text,
-        Boolean(delivery.replyToMessageId),
-        (client.provider === "codex" ||
-          (client instanceof ChatAgentClient && isLocalProvider(client.provider))) &&
-          delivery.sender.kind === "user" &&
-          !skill &&
-          !managedAttachments.length &&
-          !this.#files.available(bot.id),
-      );
-      if (!fileOutput && selected.text) text = `${selected.text}\n\nCurrent message:\n${text}`;
+      const selectMemory = (bytes: number) =>
+        memory.turnContext(
+          bot.id,
+          delivery.id,
+          bytes,
+          delivery.text,
+          Boolean(delivery.replyToMessageId),
+          (client.provider === "codex" ||
+            (client instanceof ChatAgentClient && isLocalProvider(client.provider))) &&
+            delivery.sender.kind === "user" &&
+            !skill &&
+            !managedAttachments.length &&
+            !this.#files.available(bot.id),
+        );
+      let selected = await selectMemory(budget);
+      const original = text;
+      const compose = () =>
+        selected.text && !fileOutput
+          ? `${selected.text}\n\nCurrent message:\n${original}`
+          : original;
+      text = compose();
+      if (local) {
+        const initialSources = selected.sources?.length ?? 0;
+        const estimate = () =>
+          estimatedChatWindow(
+            local,
+            [instructions, text].filter(Boolean).join("\n\n"),
+            reserve,
+            !selected.sources && local.allowFileTool && this.#files.available(bot.id),
+            selected.sources
+              ? memoryAnswerFormat(selected.sources, selected.allowExplanation)
+              : undefined,
+            Boolean(fileOutput),
+          );
+        let excess = estimate() - windowSize;
+        while (excess > 0 && budget > 0 && selected.text) {
+          budget = Math.max(0, budget - excess);
+          selected = await selectMemory(budget);
+          text = compose();
+          excess = estimate() - windowSize;
+        }
+        if (excess > 0 || (initialSources > 0 && !selected.sources?.length))
+          throw new Error(
+            "The complete request exceeds the configured context window. Use a smaller excerpt or increase the window and retry.",
+          );
+      }
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {
         input.push(
@@ -1449,8 +1530,24 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
       this.#emitConversation(snapshot);
 
-      let outputSchema: Record<string, unknown> | undefined;
-      if (client.provider === "codex" && selected.sources) {
+      const outputSchema =
+        client.provider === "codex" && selected.sources
+          ? memoryAnswerFormat(selected.sources, selected.allowExplanation).schema
+          : undefined;
+      if (
+        !local &&
+        Buffer.byteLength(JSON.stringify({ input, outputSchema })) +
+          standing +
+          nativeTools +
+          (usage?.usedTokens ?? 0) +
+          reserve +
+          128 >
+          windowSize
+      )
+        throw new Error(
+          "The selected context and response schema exceed the estimated native window. Use a smaller excerpt or a larger window and retry.",
+        );
+      if (outputSchema && selected.sources) {
         await this.#mailbox.markNativeMemoryLookup(delivery.id, threadId);
         this.#nativeAnswers.set(bot.id, {
           threadId,
@@ -1462,7 +1559,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             canonicalLookup: selected.canonicalLookup,
           },
         });
-        outputSchema = memoryAnswerFormat(selected.sources, selected.allowExplanation).schema;
       }
       const response = await this.#requestWithArchivedThreadRecovery<TurnResponse>(
         bot,
@@ -1933,7 +2029,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           message.text.trim(),
       );
     if (latestAssistant && status === "completed") {
-      await this.#store.taskMemory.capture(botId, latestAssistant, threadId);
+      await this.#store.taskMemory.capture(botId, latestAssistant, threadId, delivery?.delivery.id);
     }
     snapshot.activeTurnId = null;
     if (delivery) {
@@ -1987,7 +2083,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       phase: "idle" as const,
       compactionTurnId: null,
       lastCompactedTokens: null,
+      lastMeasuredTurn: null,
+      preCompactionTurn: null,
     };
+    const measuredTurn = getString(params, "turnId");
+    // An asynchronous update for the previous turn can arrive after its context was compacted.
+    if (measuredTurn && measuredTurn === budget.preCompactionTurn && budget.phase === "idle")
+      return;
+    budget.lastMeasuredTurn = measuredTurn;
     budget.usedTokens = usedTokens;
     budget.contextWindow = contextWindow;
     this.#contextBudgets.set(threadId, budget);
@@ -2043,9 +2146,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#compactionTimers.set(threadId, timer);
 
     try {
+      budget.preCompactionTurn = budget.lastMeasuredTurn;
       await client.request("thread/compact/start", { threadId });
     } catch (error) {
       budget.lastCompactedTokens = budget.usedTokens;
+      budget.preCompactionTurn = null;
       this.#emitError("context_compaction_failed", error, botId);
       this.#releaseContextCompaction(botId, threadId);
       this.#scheduleDrain(botId);
@@ -2057,6 +2162,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (!budget) return;
     budget.pending = false;
     budget.lastCompactedTokens = budget.usedTokens;
+    // The last pre-compaction occupancy is no longer a measurement of this window.
+    // Until a fresh update arrives, reserve half for native instructions and the summary.
+    budget.usedTokens = Math.min(budget.usedTokens, Math.ceil(budget.contextWindow / 2));
   }
 
   #finishContextCompaction(botId: string, threadId: string, status: string): void {
@@ -2394,6 +2502,15 @@ function developerInstructions(bot: BotSummary, sharedRoot: string): string {
 
 function isNonActionableCodexWarning(message: string): boolean {
   return message.startsWith("Skill descriptions were shortened to fit");
+}
+
+function isMissingThreadError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /no rollout found for thread|(?:thread|conversation|session) (?:[\w-]+ )?(?:not found|does not exist)|no conversation found with session id/i.test(
+      error.message,
+    )
+  );
 }
 
 function isArchivedThreadError(error: unknown): boolean {

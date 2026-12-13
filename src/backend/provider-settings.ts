@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import {
   type ChatProvider,
   DEFAULT_ENDPOINTS,
@@ -43,7 +43,17 @@ export function validateConnection(input: unknown): ProviderSettings {
     if (provider === "ollama" && /(?:-|:)cloud(?:$|:)/i.test(model))
       throw new Error("Choose a locally installed Ollama model.");
   }
+  const window = input.contextWindow;
+  if (
+    window !== undefined &&
+    (typeof window !== "number" ||
+      !Number.isSafeInteger(window) ||
+      window < 512 ||
+      window > 4_194_304)
+  )
+    throw new Error("Enter the context window in tokens (512–4194304).");
   return {
+    ...(typeof window === "number" ? { contextWindow: window } : {}),
     provider,
     endpoint,
     model,
@@ -91,7 +101,7 @@ export class ProviderSettingsStore {
       apiKey: encryptedKey ? this.secrets.decrypt(Buffer.from(encryptedKey, "base64")) : undefined,
     };
   }
-  async save(input: unknown) {
+  async save(input: unknown, verify?: (candidate: ProviderConnection) => Promise<void>) {
     const settings = validateConnection(input);
     const apiKey = isRecord(input) ? input.apiKey : undefined;
     if (
@@ -99,12 +109,18 @@ export class ProviderSettingsStore {
       (typeof apiKey !== "string" || apiKey.length > 8192 || /[\r\n]/.test(apiKey))
     )
       throw new Error("Invalid API credential.");
-    return this.#change((records) => {
+    return this.#change(async (records) => {
       const existing = records.get(settings.provider);
       const savedKey = existing?.endpoint === settings.endpoint ? existing.encryptedKey : undefined;
       const encryptedKey = apiKey ? this.secrets.encrypt(apiKey).toString("base64") : savedKey;
       if (!isLocalProvider(settings.provider) && !encryptedKey)
         throw new Error("Enter the credential authorized for this provider.");
+      if (verify) {
+        const key = encryptedKey
+          ? this.secrets.decrypt(Buffer.from(encryptedKey, "base64"))
+          : undefined;
+        await verify({ ...settings, apiKey: key });
+      }
       records.set(settings.provider, { ...settings, encryptedKey });
     });
   }
@@ -116,10 +132,14 @@ export class ProviderSettingsStore {
   #change(apply: (records: Map<ChatProvider, StoredConnection>) => void) {
     const result = this.#mutation.then(async () => {
       const records = new Map(this.#records);
-      apply(records);
+      await apply(records);
       const tmp = `${this.path}.${randomUUID()}.tmp`;
-      await writeFile(tmp, JSON.stringify([...records.values()]), { mode: 0o600 });
-      await rename(tmp, this.path);
+      try {
+        await writeFile(tmp, JSON.stringify([...records.values()]), { mode: 0o600 });
+        await rename(tmp, this.path);
+      } finally {
+        await rm(tmp, { force: true }).catch(() => undefined);
+      }
       this.#records = records;
     });
     this.#mutation = result.catch(() => undefined);

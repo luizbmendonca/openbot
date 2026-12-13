@@ -22,33 +22,134 @@ async function desktop(phase, options, saved) {
   const pause = () => new Promise((resolve) => setTimeout(resolve, 100));
   let botId = saved?.botId,
     runId = saved?.runId;
-  if (phase === "write") {
+  let profileCount;
+  if (phase === "setup" || (phase === "write" && options.entry === "api")) {
     await api.agent.configureProvider({
       provider: "lmstudio",
       model: options.model,
       endpoint: options.endpoint,
       allowFileTool: false,
+      contextWindow: 32768,
     });
     await api.saveSetup({ preferredProvider: "lmstudio" });
     const bot = await api.agent.createBot();
     botId = bot.id;
     await api.agent.updateBot({ botId, name: "G06 delivery pilot" });
-    const expert = await api.agent.createBot();
-    await api.agent.updateBot({
-      botId: expert.id,
-      name: "Especialista em fornecedores",
-      description:
-        "Compare os prazos das duas fontes em português e cite literalmente cada trecho.",
-    });
-    await api.research.setCaller(expert.id, "agents");
+    if (options.entry === "api") {
+      const expert = await api.agent.createBot();
+      await api.agent.updateBot({
+        botId: expert.id,
+        name: "Especialista em fornecedores",
+        description:
+          "Compare os prazos das duas fontes em português e cite literalmente cada trecho.",
+      });
+      await api.research.setCaller(expert.id, "agents");
+    }
+    if (phase === "setup") return { botId };
+  }
+  if (phase === "write" && options.entry === "api") {
     runId = await api.research.start({
       botId,
       question: options.question,
       urls: options.urls,
-      mode: "auto",
+      mode: options.mode,
       tokenLimit: 32000,
-      timeoutSeconds: 240,
+      timeoutSeconds: options.idleRetry ? 4 : 240,
     });
+  }
+  async function waitForElement(find, label) {
+    for (let i = 0; i < 100; i++) {
+      const element = await find();
+      if (element) return element;
+      await pause();
+    }
+    throw Error(
+      `Desktop control unavailable: ${label}. Visible controls: ${Array.from(
+        document.querySelectorAll("button"),
+        (b) => b.ariaLabel || b.textContent.trim(),
+      )
+        .slice(-25)
+        .join(" | ")}`,
+    );
+  }
+  if (phase === "write" && options.entry !== "api") {
+    const button = (text) =>
+      Array.from(document.querySelectorAll("button")).find((b) => b.textContent.trim() === text);
+    (
+      await waitForElement(
+        () =>
+          Array.from(document.querySelectorAll(".bot-row")).find((el) =>
+            el.textContent.includes("G06 delivery pilot"),
+          ),
+        "pilot conversation",
+      )
+    ).click();
+    const onboarding = await waitForElement(
+      () => document.querySelector('button[aria-label^="Onboarding model"]'),
+      "onboarding model control",
+    );
+    if (onboarding.tagName === "BUTTON") {
+      onboarding.click();
+      (
+        await waitForElement(
+          () =>
+            Array.from(document.querySelectorAll('[role="option"]')).find((el) =>
+              el.textContent.includes(options.model),
+            ),
+          "onboarding model",
+        )
+      ).click();
+    }
+    const editor = await waitForElement(
+      () => document.querySelector('[contenteditable="true"][role="textbox"]'),
+      "message composer",
+    );
+    profileCount = (await api.agent.listBots()).length;
+    const question = options.naturalQuestion;
+    editor.textContent = question;
+    editor.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    if (options.entry === "chat") {
+      (
+        await waitForElement(
+          () => document.querySelector('button[aria-label="Send message"]:enabled'),
+          "send ordinary message",
+        )
+      ).click();
+    } else {
+      (
+        await waitForElement(
+          () =>
+            document.querySelector(
+              'button[aria-label="Task tools"],button[aria-label="Attach a file"]',
+            ),
+          "task tools",
+        )
+      ).click();
+      (await waitForElement(() => button("Research web pages"), "research action")).click();
+    }
+    const preview = await waitForElement(
+      () => document.querySelector(".composer-research"),
+      "research scope",
+    );
+    const pages = preview.querySelector("textarea");
+    if (options.entry === "chat" && pages.value !== options.urls.join("\n"))
+      throw Error("Wrong scope in suggested research.");
+    if (options.entry === "composer") {
+      pages.value = options.urls.join("\n");
+      pages.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if ((await api.research.list(botId)).length) throw Error("Research started before review.");
+    const mode = preview.querySelector("select");
+    mode.value = options.mode;
+    mode.dispatchEvent(new Event("change", { bubbles: true }));
+    (
+      await waitForElement(
+        () => document.querySelector('button[aria-label="Start research"]:enabled'),
+        "start research",
+      )
+    ).click();
+    runId = (await waitForElement(async () => (await api.research.list(botId))[0], "created task"))
+      ?.id;
   }
   let run;
   do {
@@ -69,7 +170,15 @@ async function desktop(phase, options, saved) {
     findings: run.findings,
     pending: run.pending,
     usage: run.usage,
-    elapsedMs: run.finished - run.started,
+    elapsedMs: run.elapsedMs ?? run.finished - run.started,
+    mode: run.mode,
+    reason: run.reason,
+    entry: options.entry,
+    profileCountBefore: profileCount,
+    profileCountAfter: (await api.agent.listBots()).length,
+    reservedTokens: run.reservedTokens,
+    started: run.started,
+    finished: run.finished,
     text: message.text,
   };
   if (phase === "read") {
@@ -91,6 +200,41 @@ async function desktop(phase, options, saved) {
     result.visibleText = bubble.textContent;
     result.links = Array.from(bubble.querySelectorAll("a"), (a) => a.href);
   }
+  if (phase === "read" && options.idleRetry) {
+    // Wait beyond the first attempt's entire deadline before changing a permission.
+    const targetTime = run.finished + run.timeoutSeconds * 1000 + 100;
+    await new Promise((done) => setTimeout(done, Math.max(0, targetTime - Date.now())));
+    await api.research.revokePage(botId, runId, options.urls[1]);
+    const revokedAt = Date.now();
+    const prior = (await api.research.list(botId)).find((r) => r.id === runId);
+    const retryId = await api.research.start({ ...prior, retryOf: prior.id, urls: prior.urls });
+    const retry = await waitForElement(
+      async () =>
+        (await api.research.list(botId)).find((r) => r.id === retryId && r.status !== "running"),
+      "retry receipt",
+    );
+    result.retry = {
+      priorFinished: prior.finished,
+      revokedAt,
+      runId: retry.id,
+      status: retry.status,
+      sources: retry.sources.map((s) => s.url),
+      findings: retry.findings,
+      pending: retry.pending,
+      timeBudgetMs: retry.timeBudgetMs,
+      tokenLimit: retry.tokenLimit,
+      reservedTokens: retry.reservedTokens,
+      elapsedMs: retry.elapsedMs,
+      usage: retry.usage,
+    };
+    if (
+      prior.finished !== run.finished ||
+      retry.timeBudgetMs !== run.timeBudgetMs - run.elapsedMs ||
+      retry.tokenLimit !== run.tokenLimit - run.reservedTokens ||
+      retry.sources.some((s) => s.url === options.urls[1])
+    )
+      throw Error("Invalid retry budget or scope.");
+  }
   return result;
 }
 
@@ -99,7 +243,11 @@ if (process.versions.electron) {
   const [phase, profile, optionsFile] = process.argv.slice(2, 5);
   const options = JSON.parse(await readFile(optionsFile, "utf8"));
   const saved =
-    phase === "read" ? JSON.parse(await readFile(join(profile, "write.json"), "utf8")) : null;
+    phase === "setup" || (phase === "write" && options.entry === "api")
+      ? null
+      : JSON.parse(
+          await readFile(join(profile, phase === "read" ? "write.json" : "setup.json"), "utf8"),
+        );
   const timeout = setTimeout(() => app.exit(2), 300000);
   app.once("browser-window-created", (_, win) =>
     win.webContents.once("did-finish-load", async () => {
@@ -138,6 +286,16 @@ if (process.versions.electron) {
         ),
       ).G06.modeloLMStudio.results[0]
     : null;
+  const entry = process.argv.find((s) => s.startsWith("--entry="))?.split("=")[1] ?? "api";
+  const mode = process.argv.find((s) => s.startsWith("--mode="))?.split("=")[1] ?? "auto";
+  const missing = process.argv.includes("--one-citation");
+  const idleRetry = process.argv.includes("--idle-retry");
+  if (idleRetry && (!replay || entry !== "api"))
+    throw Error("Run the idle control via --replay --entry=api");
+  if (missing && !replay) throw Error("The one-citation control requires --replay");
+  if (!["chat", "composer", "api"].includes(entry) || !["off", "auto", "required"].includes(mode))
+    throw Error("Invalid pilot entry or mode.");
+  const calls = [];
   const profile = await mkdtemp(join(tmpdir(), "openbot-g06-desktop-"));
   const server = createServer(async (req, res) => {
     if (replay && req.url === "/v1/models") {
@@ -149,14 +307,23 @@ if (process.versions.electron) {
     if (replay && req.url === "/v1/chat/completions") {
       const body = [];
       for await (const part of req) body.push(part);
-      const route =
-        JSON.parse(Buffer.concat(body)).response_format.json_schema.name === "research_route";
+      const request = JSON.parse(Buffer.concat(body));
+      const route = request.response_format?.json_schema?.name === "research_route";
+      const prompt = request.messages.at(-1).content;
+      calls.push({
+        phase: route ? "router" : "answer",
+        promptBytes: Buffer.byteLength(prompt),
+        rawPageMarkers: [0, 1].filter((i) => prompt.includes("MARCA-DA-PAGINA-" + i)),
+      });
       const answer = route
-        ? { route: replay.route, reason: replay.reason }
+        ? {
+            route: entry === "api" ? replay.route : "ephemeral",
+            reason: entry === "api" ? replay.reason : "Compare the two authorized sources.",
+          }
         : {
-            summary: replay.summary,
-            pending: replay.pending,
-            findings: replay.findings.map((f) => ({
+            summary: missing ? "Only the first deadline is quoted." : replay.summary,
+            pending: missing || entry !== "api" || idleRetry ? [] : replay.pending,
+            findings: (missing ? replay.findings.slice(0, 1) : replay.findings).map((f) => ({
               quote: f.quote,
               url: `http://127.0.0.1:${server.address().port}${new URL(f.url).pathname}`,
             })),
@@ -182,9 +349,18 @@ if (process.versions.electron) {
     const selectedEndpoint = replay ? `http://127.0.0.1:${server.address().port}/v1` : endpoint;
     await writeFile(
       optionsFile,
-      JSON.stringify({ model, endpoint: selectedEndpoint, question, urls }),
+      JSON.stringify({
+        model,
+        endpoint: selectedEndpoint,
+        question,
+        urls,
+        mode,
+        entry,
+        idleRetry,
+        naturalQuestion: `Use um auxiliar para comparar os prazos de ${urls.join(" e ")}.`,
+      }),
     );
-    for (const phase of ["write", "read"]) {
+    for (const phase of entry === "api" ? ["write", "read"] : ["setup", "write", "read"]) {
       const child = spawn(
         electron,
         [
@@ -213,12 +389,20 @@ if (process.versions.electron) {
     const reopened = JSON.parse(await readFile(join(profile, "read.json"), "utf8"));
     await writeFile(
       target,
-      `${JSON.stringify({ mode: replay ? "recorded LM Studio response; fixture origins remapped" : "real LM Studio", model, question, expected: urls.map((url, i) => ({ url, quote: facts[i] })), first, reopened }, null, 2)}\n`,
+      `${JSON.stringify({ mode: replay ? (entry !== "api" || idleRetry || missing ? "controlled provider fixture using recorded passages" : "recorded LM Studio response; fixture origins remapped") : "real LM Studio", model, question, expected: urls.map((url, i) => ({ url, quote: facts[i] })), entry, modeSelected: mode, controlledMissingCitation: missing, requests: calls, first, reopened }, null, 2)}\n`,
     );
     assert.equal(first.status, first.messageStatus);
+    if (replay && (entry !== "api" || idleRetry))
+      assert.equal(first.status, missing ? "partial" : "completed");
     assert.equal(reopened.text, first.text);
     assert.equal(reopened.visibleText, reopened.text);
     for (const [i, url] of urls.entries()) {
+      if (missing && i === 1) {
+        assert.equal(reopened.status, "partial");
+        assert.ok(reopened.pending.includes(`No verified passage: ${url}`));
+        assert.ok(reopened.visibleText.includes(`${url}\nNo verified passage.`));
+        continue;
+      }
       assert.ok(
         first.findings.some((f) => f.url === url && f.quote.includes(facts[i])),
         `Missing literal from ${url}`,

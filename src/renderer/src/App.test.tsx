@@ -1257,7 +1257,7 @@ describe("OpenBot connected desktop shell", () => {
     const composer = await screen.findByRole("textbox", { name: "Message Chief" });
     composer.textContent = "Compare the published deadlines";
     await fireEvent.input(composer);
-    await fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Start research" }));
     await waitFor(() =>
       expect(start).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1269,6 +1269,33 @@ describe("OpenBot connected desktop shell", () => {
       ),
     );
     expect(window.openbot.agent.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("G06 previews a natural delegation request in chat and honors the operator's choice", async () => {
+    window.openbot.research = {
+      start: vi.fn().mockResolvedValue("r1"),
+      list: vi.fn().mockResolvedValue([]),
+      getCaller: vi.fn().mockResolvedValue("both"),
+      cancel: vi.fn(),
+      revoke: vi.fn(),
+      revokePage: vi.fn(),
+      setCaller: vi.fn(),
+    };
+    render(() => <App />);
+    await confirmOnboardingModel();
+    const composer = await screen.findByRole("textbox", { name: "Message Chief" });
+    composer.textContent = "Use um auxiliar para comparar https://a.invalid/ e https://b.invalid/.";
+    await fireEvent.input(composer);
+    await fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(screen.getByLabelText("Authorized pages for this question")).toHaveValue(
+      "https://a.invalid/\nhttps://b.invalid/",
+    );
+    expect(screen.getByLabelText("Research mode")).toHaveValue("required");
+    expect(window.openbot.research.start).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole("button", { name: "Return to chat" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(window.openbot.agent.sendMessage).toHaveBeenCalledTimes(1);
+    expect(window.openbot.research.start).not.toHaveBeenCalled();
   });
 
   it("G03/G07 shows the new composer run in an already open panel for cancellation and revocation", async () => {
@@ -1321,7 +1348,7 @@ describe("OpenBot connected desktop shell", () => {
     const composer = screen.getByRole("textbox", { name: "Message Chief" });
     composer.textContent = run.question;
     await fireEvent.input(composer);
-    await fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Start research" }));
     await fireEvent.click(await screen.findByRole("button", { name: "Cancel research" }));
     expect(api.cancel).toHaveBeenCalledWith("chief", run.id);
     await screen.findByText("cancelled · Compare deadlines");

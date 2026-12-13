@@ -63,6 +63,7 @@ window.addEventListener("paste", (event) => {
 
 const openbotApi: OpenBotDesktopApi = {
   routines: {
+    advanceBrowser: (owner, id) => ipcRenderer.invoke("routine:browser", owner, id),
     revokeFile: (owner, id) => ipcRenderer.invoke("routine:revoke-file", owner, id),
     recordReceipt: (owner, id, receipt) =>
       ipcRenderer.invoke("routine:record-receipt", owner, id, receipt),

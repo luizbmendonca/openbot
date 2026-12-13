@@ -41,16 +41,16 @@ Quit OpenBot before moving data. To reset application state and the shared brows
 keeping agent workspaces, move this folder somewhere safe:
 
 ```text
-~/Library/Application Support/OpenBot
+~/Library/Application Support/OpenBot Operador
 ```
 
 To also reset agent workspaces, managed transfers, and downloads, move this folder as well:
 
 ```text
-~/OpenBot
+~/OpenBot Operador
 ```
 
-OpenBot creates fresh folders on the next launch. Review and back up their contents first. Do not
+Development uses the suffix `Dev` on both directories. If you launched with `--user-data-dir`, move that override directory, including its `Workspace` subdirectory. OpenBot creates fresh folders on the next launch. Review and back up their contents first. Do not
 remove `~/.codex` or `~/.claude` unless you intentionally want to manage CLI login and history.
 
 ## Uninstall

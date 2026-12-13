@@ -86,6 +86,20 @@ it.each(cases)(
       store.disconnect(conn.id);
       await expect(store.publish({ ...p, id: "two" })).rejects.toThrow("Reconnect");
       expect(published).toHaveLength(1);
+      expect(
+        (
+          await store.connect({
+            service,
+            target,
+            token: service === "telegram" ? "123:synthetic" : "synthetic",
+            phoneId: "123",
+          })
+        ).id,
+      ).toBe(conn.id);
+      const resumed = { ...p, id: "two" };
+      expect(await store.publish(resumed)).toEqual(receipt);
+      expect(await store.publish(resumed)).toEqual(receipt);
+      expect(published).toHaveLength(2);
       await expect(store.publish({ ...p, content: "edited" })).rejects.toThrow(
         "Approved content changed",
       );

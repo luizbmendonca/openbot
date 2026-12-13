@@ -8,6 +8,15 @@ export interface RoutinePublication {
   content: string;
   sha256: string;
 }
+export class PublicationFailure extends Error {
+  constructor(
+    readonly outcome: "not-sent" | "rejected",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export interface RoutinePublisher {
   publish(input: RoutinePublication): Promise<{ receipt: string }>;
   reconcile(input: RoutinePublication): Promise<{ receipt: string } | null>;

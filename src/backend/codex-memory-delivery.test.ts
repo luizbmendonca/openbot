@@ -1,7 +1,9 @@
 // @vitest-environment node
+
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import type { AgentEvent } from "../shared/ipc";
 import { AgentService } from "./agent-service";
@@ -212,15 +214,16 @@ it("keeps Codex source-checked text out of live events and raw thread reads, whi
       .deliveries.find((row) => row.turnId === turns[0].id);
     if (!lookup) throw Error("Missing lookup delivery.");
     const mailboxPath = join(root, "mailbox.json");
-    const memoryPath = join(root, "task-memory", bot.id + ".json");
+    const memoryPath = join(root, "task-memory", bot.id + ".sqlite");
     for (const persistedTurn of [turns[0].id, null]) {
       await active.service.stop();
-      const memory = JSON.parse(await readFile(memoryPath, "utf8"));
-      memory.history = memory.history.filter(
-        (m: { turnId?: string; author: string }) =>
-          !(m.turnId === turns[0].id && m.author === "assistant"),
-      );
-      await writeFile(memoryPath, JSON.stringify(memory));
+      const memory = new DatabaseSync(memoryPath);
+      memory
+        .prepare(
+          "DELETE FROM messages WHERE json_extract(data,'$.turnId')=? AND json_extract(data,'$.author')='assistant'",
+        )
+        .run(turns[0].id);
+      memory.close();
       const mail = JSON.parse(await readFile(mailboxPath, "utf8"));
       const row = mail.deliveries.find((d: { id: string }) => d.id === lookup.id);
       row.status = persistedTurn ? "running" : "starting";

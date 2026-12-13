@@ -9,6 +9,7 @@ const sdk = vi.hoisted(() => ({
   listModels: vi.fn(),
   createSession: vi.fn(),
   sendAndWait: vi.fn(),
+  on: vi.fn(),
   abort: vi.fn(),
   disconnect: vi.fn(),
   options: vi.fn(),
@@ -37,7 +38,9 @@ beforeEach(() => {
   vi.resetAllMocks();
   sdk.getAuthStatus.mockResolvedValue({ isAuthenticated: true });
   sdk.listModels.mockResolvedValue([{ id: c.model }]);
+  sdk.on.mockReturnValue(() => undefined);
   sdk.createSession.mockResolvedValue({
+    on: sdk.on,
     sendAndWait: sdk.sendAndWait,
     abort: sdk.abort,
     disconnect: sdk.disconnect,
@@ -91,4 +94,26 @@ it("I01 Copilot aborts the active SDK session and allows a new invocation", asyn
   expect(sdk.abort).toHaveBeenCalledOnce();
   sdk.sendAndWait.mockResolvedValueOnce({ data: { content: "next" } });
   expect((await runProviderChat(c, "retry", new AbortController().signal, 60)).text).toBe("next");
+});
+
+it("I01 sums SDK usage events and preserves a missing measurement per field", async () => {
+  for (const [second, expected] of [
+    [
+      { inputTokens: 0, outputTokens: 3 },
+      { inputTokens: 7, outputTokens: 5 },
+    ],
+    [{ outputTokens: 0 }, { inputTokens: null, outputTokens: 2 }],
+  ] as const) {
+    sdk.sendAndWait.mockImplementationOnce(async () => {
+      const [kind, record] = sdk.on.mock.lastCall!;
+      expect(kind).toBe("assistant.usage");
+      record({ data: { inputTokens: 7, outputTokens: 2 } });
+      record({ data: second });
+      return { data: { content: "OK" } };
+    });
+    expect(await runProviderChat(c, "test", new AbortController().signal, 60)).toEqual({
+      text: "OK",
+      ...expected,
+    });
+  }
 });

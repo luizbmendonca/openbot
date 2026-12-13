@@ -1,6 +1,7 @@
 export type WorkflowStep =
   | { kind: "append-text"; text: string }
-  | { kind: "append-file"; fileId: string; name: string };
+  | { kind: "append-file"; fileId: string; name: string }
+  | { kind: "browser-click"; url: string; button: string };
 export interface RoutineDraft {
   steps?: WorkflowStep[];
   name: string;
@@ -17,9 +18,12 @@ export interface Routine extends RoutineDraft {
   webhookEnabled: boolean;
 }
 export type RunState =
+  | "browser"
+  | "browser-action-pending"
   | "awaiting-approval"
   | "approved"
   | "sending"
+  | "rejected"
   | "uncertain"
   | "delivered"
   | "blocked";
@@ -36,6 +40,21 @@ export interface RoutineRun {
   content: string;
   sha256: string;
   state: RunState;
+  browserEvents?: {
+    step: number;
+    tabId: string;
+    at: number;
+    kind: "opened" | "paused" | "reread" | "clicked";
+    pageHash?: string;
+    revision?: number;
+  }[];
+  approval?: {
+    actor: "operator";
+    at: number;
+    version: number;
+    destination: string;
+    sha256: string;
+  };
   receipt: string | null;
   detail: string | null;
 }
@@ -51,6 +70,7 @@ export interface RoutinesApi {
   revokeFile(owner: string, id: string): Promise<void>;
   chooseFile(owner: string): Promise<{ id: string; name: string } | null>;
   trigger(owner: string, routine: string, requestId: string): Promise<RoutineRun>;
+  advanceBrowser(owner: string, run: string): Promise<RoutineRun>;
   webhook(owner: string, routine: string, publicKey: string | null): Promise<void>;
   approve(owner: string, run: string, sha256: string): Promise<RoutineRun>;
   publish(owner: string, run: string): Promise<RoutineRun>;
