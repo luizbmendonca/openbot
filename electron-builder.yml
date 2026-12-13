@@ -72,3 +72,4 @@ linux:
   category: Office
   icon: build/bastion/renderer/icon.png
   executableName: bastion
+  syncDesktopName: true
