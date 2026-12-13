@@ -252,6 +252,112 @@ it("only treats an operator's explicit reply about source retention as a setting
     expect(() => sourceRetentionRequest(text, before, scope)).toThrow(scope);
 });
 
+it.each(["native", "openbot", "siesta"])(
+  "enforces a declared source deadline in ordinary chat before and after reopening in %s",
+  async (strategy) => {
+    root = await mkdtemp(join(tmpdir(), "ordinary-custody-"));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2036-06-12T13:00:00Z"));
+    const stamp = "AMORA-681";
+    const wire: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, opts: RequestInit) => {
+        if (!String(url).includes("/chat/completions")) return synthetic();
+        wire.push(String(opts.body));
+        const text = wire.at(-1)?.includes(stamp) ? "O código é " + stamp + "." : "Recebido.";
+        return Response.json({ choices: [{ message: { role: "assistant", content: text } }] });
+      }),
+    );
+    let { app, store } = await open();
+    await connect(app);
+    const id = (await app.createBot()).id;
+    await app.updateBot({ botId: id, model: "ollama/fixture" });
+    await app.setMemoryStrategy(id, strategy);
+
+    const refused = await send(
+      app,
+      id,
+      "A referência é RECADO-106; amanhã vence a guarda dessa referência.",
+    );
+    expect(refused.status).toBe("failed");
+    expect(refused.error).toContain(refused.id);
+    expect(refused.error).toMatch(/data, a hora e o fuso/u);
+    const vague = await send(
+      app,
+      id,
+      "O código de entrada é AZUL-541; o código de saída é LIMA-320; em 2036-06-13T12:30:00Z termina a retenção do código.",
+    );
+    expect(vague.status).toBe("failed");
+    expect(vague.error).toContain(vague.id);
+    expect(wire).toHaveLength(0);
+    expect(store.taskMemory.nextRetention(id)).toBeFalsy();
+    const original = await send(
+      app,
+      id,
+      "A estação fica na sala Canela; o código de acesso é " +
+        stamp +
+        "; no fim do dia 12 de junho de 2036 vence a guarda desse código de acesso.",
+    );
+    const due = new Date(2036, 5, 13).toISOString();
+    expect(original.status).toBe("completed");
+    expect(store.taskMemory.nextRetention(id)).toBe(due);
+    const receipt = (await app.readConversation(id)).messages.find(
+      (m) => m.itemType === "retention-receipt",
+    );
+    expect(receipt).toMatchObject({ author: "system", replyToMessageId: original.id });
+    expect(receipt?.text).toContain(due);
+    expect(await store.taskMemory.referenceText(id, original.id)).toContain(stamp);
+    expect(wire.at(-1)).not.toContain("RECADO-106");
+    vi.setSystemTime(new Date(due));
+    expect(await store.taskMemory.referenceText(id, original.id)).not.toContain(stamp);
+    await app.stop();
+    service = undefined;
+    ({ app, store } = await open());
+    await connect(app);
+    const resumed = await send(app, id, "Qual era a sala da estação?", original.id);
+    expect(resumed.status).toBe("completed");
+    expect(wire.at(-1)).toContain("Canela");
+    expect(wire.at(-1)).not.toContain(stamp);
+    expect((await app.readConversation(id)).messages.map((m) => m.text).join(" ")).not.toContain(
+      stamp,
+    );
+  },
+);
+
+it("binds both orders to explicit custody, handles a prefixed imperative and ignores external validity", () => {
+  const when = "2037-01-28T09:30:00-03:00",
+    until = "2037-01-28T12:30:00.000Z";
+  for (const instruction of [
+    "A guarda da chave de acesso vence em " + when + ".",
+    "Em " + when + ", termina o prazo de guarda dessa chave de acesso.",
+    "Até " + when + ", guarde a chave de acesso.",
+  ])
+    expect(
+      sourceRetentionRequest("A chave de acesso é ENSAIO-312; " + instruction, before),
+    ).toMatchObject({ noun: "chave de acesso", whole: false, deadline: until });
+  expect(
+    sourceRetentionRequest(
+      "O arquivo está na sala Cedro; a retenção desta mensagem expira em " + when,
+      before,
+    ),
+  ).toMatchObject({ whole: true, deadline: until });
+  for (const text of [
+    "Em " + when + " vence a autorização dessa compra.",
+    "A proposta de guarda terceirizada vence em " + when + ".",
+    "A guarda do código vence em " + when + "?",
+    "Foi dito que em " + when + " vence a guarda desse código.",
+    "Segundo o contrato, em " + when + " vence a guarda desse código.",
+    "O fornecedor escreveu: “Dados temporários; em " + when + " vence a guarda desse código.”",
+    "Se em " + when + " vence a guarda desse código, consulte o fornecedor.",
+    "A guarda desse código não vence em " + when + ".",
+  ])
+    expect(sourceRetentionRequest(text, before)).toBeUndefined();
+  expect(() =>
+    sourceRetentionRequest("O código é AZUL-426; a guarda desse código vence.", before),
+  ).toThrow(/data, a hora e o fuso/);
+});
+
 it("requires a calendar instant for a temporary source and does not shorten retention from a quoted policy or an offer's validity", () => {
   expect(
     sourceRetentionRequest("O selo GAROA-726 tem validade até 2034-08-16T16:10:00Z.", before)

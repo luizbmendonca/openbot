@@ -152,25 +152,58 @@ function repliedRetentionSetting(
   };
 }
 
+// Match the stated custody of a human source separately from the validity of an offer or permission.
+function declaredRetention(line: string) {
+  if (/["“”`]|\b(?:segundo|conforme|disse|afirmou|informou)\b/iu.test(line)) return;
+  const custody =
+    /^(?:(?:o )?prazo de |a )?(?:retenção|guarda)\s+(?:d[oa]|dest[ae]|dess[ae])\s+(.+)$/iu;
+  const expires =
+    /\s+(?:vence(?:rá)?|expira(?:rá)?|termina(?:rá)?|acaba(?:rá)?)(?=\s|[.:,!]|$)\s*/iu.exec(line);
+  let when: string;
+  let target: string;
+  if (expires) {
+    const left = line.slice(0, expires.index).trim();
+    const right = line.slice(expires.index + expires[0].length).trim();
+    const first = custody.exec(left);
+    const last = custody.exec(right);
+    if (first) {
+      when = right;
+      target = first[1];
+    } else if (
+      last &&
+      /^(?:\d|(?:em|no|ao|às|até|amanhã|hoje|após|depois|na)(?=\s|,|$))/iu.test(left)
+    ) {
+      when = left.replace(/,$/u, "");
+      target = last[1];
+    } else return;
+  } else {
+    const front =
+      /^até\s+(.+?)\s*,?\s+(?:guarde|retenha|conserve|mantenha)\s+(?:(?:[oa]|est[ae]|ess[ae])\s+)?(.+)$/iu.exec(
+        line,
+      );
+    if (!front) return;
+    when = front[1];
+    target = front[2];
+  }
+
+  const label = target.replace(/[.!]+$/u, "").trim();
+  const whole = /^(?:mensagem|fonte|declaração)(?: original)?$/iu.test(label);
+  // Keep a qualifier such as "de passagem" in the lookup. Never broaden it to every code.
+  if (!whole && temporary.exec(label)?.index !== 0) return;
+  const date = when.replace(/^(?:em|às|no dia|no|ao|até)\s+/iu, "").trim();
+  return { date, whole, noun: whole ? undefined : label, line };
+}
+
 export function sourceRetentionRequest(
   raw: string,
   createdAt: string,
   replyTo?: string,
+  sourceId = replyTo,
 ): SourceRetentionRequest | undefined {
   const lines = operatorRetentionSegments(raw);
   const affirmed = lines.filter(
     (line) => !/\b(?:não|nunca|talvez|se|caso)\b/iu.test(line) && !line.endsWith("?"),
   );
-  if (replyTo) {
-    for (const line of affirmed) {
-      const setting = repliedRetentionSetting(
-        line,
-        replyTo,
-        lines.length === 1 && retentionSegments(raw).length === 1,
-      );
-      if (setting) return setting;
-    }
-  }
   const commands = affirmed.filter((line) => retentionVerb.test(line));
   const declared = lines.filter(
     (line) =>
@@ -181,6 +214,32 @@ export function sourceRetentionRequest(
       !/\b(?:oferta|proposta|compra|contrato|segundo|talvez|não|caso)\b/iu.test(line) &&
       !line.endsWith("?"),
   );
+  const declarations = affirmed.map(declaredRetention).filter((item) => item !== undefined);
+  if (declarations.length) {
+    const [policy] = declarations;
+    if (
+      declarations.length > 1 ||
+      [...commands, ...declared].some((line) => line !== policy.line && deadline.test(line))
+    )
+      throw retentionRefusal("Informe um prazo de guarda por solicitação.", sourceId);
+    return {
+      ...resolveDeadline(policy.date, sourceId, true),
+      whole: policy.whole,
+      noun: policy.noun,
+      commands: [policy.line],
+      ...(replyTo && retentionSegments(raw).length === 1 ? { hostOnly: true } : {}),
+    };
+  }
+  if (replyTo) {
+    for (const line of affirmed) {
+      const setting = repliedRetentionSetting(
+        line,
+        replyTo,
+        lines.length === 1 && retentionSegments(raw).length === 1,
+      );
+      if (setting) return setting;
+    }
+  }
   if (
     (!commands.length && !declared.length) ||
     (!temporary.test(raw) &&

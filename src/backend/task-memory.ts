@@ -2301,7 +2301,12 @@ export class TaskMemory {
   ) {
     const request =
       msg.author === "user" &&
-      sourceRetentionRequest(statementBody(msg), msg.createdAt, msg.replyToMessageId ?? undefined);
+      sourceRetentionRequest(
+        statementBody(msg),
+        msg.createdAt,
+        msg.replyToMessageId ?? undefined,
+        msg.replyToMessageId ?? msg.id,
+      );
     const index = this.#open(id);
     const policy = request ? this.#sourcePolicy(index, msg, request) : undefined;
     await this.#captureMessage(index, id, msg, thread, deliveryId, target);
