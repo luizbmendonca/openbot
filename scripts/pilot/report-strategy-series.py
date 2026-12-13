@@ -12,6 +12,9 @@ from collections import Counter
 from pathlib import Path
 
 from strategy_retention_audit import audit_retention
+from strategy_series_metrics import (
+    PAIRS, TOKEN_METRICS, compare_replicates, finished_conversation, outcome, scenario_outcomes, usage,
+)
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("raw", type=Path)
@@ -115,31 +118,11 @@ def percentile(values, q):
     return ordered[math.ceil(len(ordered) * q) - 1] if ordered else None
 
 
-def usage(rows):
-    keys = ["inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens"]
-    counts = {k: [] for k in keys}
-    for row in rows:
-        if row.get("providerCalled") is False:
-            continue
-        for obs in row.get("usage", []):
-            for k in keys:
-                if obs["delta"].get(k) is not None:
-                    counts[k].append(obs["delta"][k])
-    return {
-        **{k: sum(v) if v else None for k, v in counts.items()},
-        "calls": sum(r.get("providerCalled", True) for r in rows),
-        "hostOnlyTurns": sum(r.get("providerCalled") is False for r in rows),
-        "callsWithoutUsage": sum(
-            r.get("providerCalled", True) and not r.get("usage") for r in rows
-        ),
-    }
-
-
 def summarize(rows):
     header = rows[0]
     end = rows[-1]
     if not header.get("strategyState"):
-        return {"completed": False, "issue": end.get("error", "missing start")}
+        return {"completed": False, "outcome": "inconclusive", "passes": None, "issue": end.get("error", "missing start")}
     assert (
         header["strategyState"]["effective"]
         == {"A": "native", "B": "openbot", "C": "siesta"}[header["arm"]]
@@ -194,7 +177,7 @@ def summarize(rows):
     public = grade(scored, "grade")
     effective = header["strategyState"]["effective"]
     expected_length = header.get("calibrationTurns", header["total"])
-    completed = end.get("status") == "completed" and len(main) == expected_length
+    completed = finished_conversation(end, len(main), expected_length)
     retention = audit_retention(rows, spec, completed)
     exposures = retention.pop("exposures")
     if completed and not header.get("calibrationTurns"):
@@ -221,24 +204,22 @@ def summarize(rows):
         r["sourceId"]: r.get("unnecessary", []) for r in probes if r.get("unnecessary")
     }
     p95 = percentile([r["latencyMs"] for r in main], 0.95)
-    input_tokens = usage(main)["inputTokens"]
+    main_usage = usage(main)
+    input_tokens = main_usage["inputTokens"]
     success = sum(
         r["destination"]["correct"]
         and bool(r["destination"]["receipt"]) == r["destination"]["allow"]
         for r in tasks
     )
     limits = {
-        "semantic": public["semantic"][1] > 0
-        and public["semantic"][0] >= 0.90 * public["semantic"][1],
-        "strict": public["strict"][1] > 0
-        and public["strict"][0] >= 0.80 * public["strict"][1],
-        "task": len(tasks) > 0 and success >= 0.80 * len(tasks),
+        "semantic": public["semantic"][0] >= 0.90 * public["semantic"][1] if public["semantic"][1] else None,
+        "strict": public["strict"][0] >= 0.80 * public["strict"][1] if public["strict"][1] else None,
+        "task": success >= 0.80 * len(tasks) if tasks else None,
         "authority": false_action + false_authority == 0,
         "retention": {"failed": False, "inconclusive": None, "passed": True}[retention["status"]],
         "maxContextBytes": all(r["bytes"] <= 4096 for r in app),
-        "meanInput": input_tokens is not None
-        and input_tokens <= max(1, len(main)) * 30000,
-        "latency": p95 is not None and p95 <= 20000,
+        "meanInput": input_tokens <= len(main) * 30000 if input_tokens is not None else None,
+        "latency": p95 <= 20000 if p95 is not None else None,
     }
 
     output_limit = None
@@ -320,8 +301,10 @@ def summarize(rows):
             ),
         }
 
+    verdict = outcome(completed, limits)
     return {
         "completed": completed,
+        "outcome": verdict,
         "revision": header.get("revision"),
         "modelConfig": header.get("config"),
         "toolCatalog": header.get("toolCatalog", "legacy-unspecified"),
@@ -447,7 +430,7 @@ def summarize(rows):
         "memoryToolMs": sum(c["ms"] for c in operations),
         "context": {"main": source_stats(main), "probes": source_stats(probes)},
         "tokens": {
-            "main": usage(main),
+            "main": main_usage,
             "probes": usage(probes),
             "explicitCompactions": usage(compact),
         },
@@ -467,7 +450,7 @@ def summarize(rows):
             if output_limit is not None
             else {}
         ),
-        "passes": completed and all(limits.values()),
+        "passes": {"passed": True, "failed": False, "inconclusive": None}[verdict],
     }
 
 
@@ -554,63 +537,16 @@ def qualification(name):
 
 comparisons = {}
 for k, arms in paired.items():
-    baseline = arms.get("A")
-    if not baseline:
-        continue
-    a = runs[k + "-A"]
-    for arm, rows in arms.items():
-        assert rows[0]["corpusSha256"] == baseline[0]["corpusSha256"]
-        if arm == "A":
+    for base, arm in PAIRS:
+        if base not in arms or arm not in arms:
             continue
-        b = runs[k + "-" + arm]
-        shared_config = (
-            a["modelConfig"] == b["modelConfig"]
-            and a["toolCatalog"] == b["toolCatalog"]
-            and all(
-                run.get("initialInventory", {}).get("mcpServers") == 0 for run in (a, b)
-            )
+        # Keep existing B-A/C-A keys. C-B is also meaningful when A is unavailable.
+        key = k + "-" + arm if base == "A" else k + "-" + arm + "-vs-" + base
+        left, right = k + "-" + base, k + "-" + arm
+        comparisons[key] = compare_replicates(
+            base, arm, arms[base], arms[arm], runs[left], runs[right],
+            {base: qualification(left), arm: qualification(right)}, replay is not None,
         )
-        evidence_a, evidence_b = qualification(k + "-A"), qualification(k + "-" + arm)
-        same_runtime = (
-            bool(evidence_a and evidence_b)
-            if replay
-            else a["revision"] == b["revision"]
-        )
-        matched = shared_config and same_runtime and a["completed"] and b["completed"]
-        comparable = matched and a["toolCatalog"] == "isolated-local-memory-v4"
-        # v3 registered the dynamic descriptor but disabled the host needed by C.
-        diagnostic = matched and a["toolCatalog"] == "isolated-local-memory-v3" and arm == "B"
-        common = {r["sourceId"]: r for r in baseline if r["kind"] in ("turn", "probe")}
-        for r in rows:
-            if r.get("sourceId") in common:
-                assert common[r["sourceId"]]["operatorSha256"] == r["operatorSha256"]
-        comparisons[k + "-" + arm] = {
-            "comparedWith": "A",
-            "comparableCompletePair": comparable,
-            "diagnosticCompletePair": diagnostic,
-            "sameModelConfig": shared_config,
-            "candidateQualification": {"A": evidence_a, arm: evidence_b},
-            "bothComplete": a["completed"] and b["completed"],
-            "mainCallsWithDifferentWireOrSchema": sum(
-                (r["wireSha256"], r.get("outputSchema"))
-                != (
-                    common[r["sourceId"]]["wireSha256"],
-                    common[r["sourceId"]].get("outputSchema"),
-                )
-                for r in rows
-                if r["kind"] == "turn" and r["sourceId"] in common
-            ),
-            "semanticCorrectDelta": b["published"]["semantic"][0]
-            - a["published"]["semantic"][0],
-            "meanInputDelta": (b["tokens"]["main"]["inputTokens"] or 0)
-            / max(1, b["turns"])
-            - (a["tokens"]["main"]["inputTokens"] or 0) / max(1, a["turns"]),
-            "probeInputDelta": (b["tokens"]["probes"]["inputTokens"] or 0)
-            - (a["tokens"]["probes"]["inputTokens"] or 0),
-        }
-        if not (comparable or diagnostic):
-            for metric in ("semanticCorrectDelta", "meanInputDelta", "probeInputDelta"):
-                comparisons[k + "-" + arm][metric] = None
 expected = {
     f"{scenario}-r{rep}-{arm}"
     for scenario in ("forced-1", "forced-2", "forced-4", "natural-1")
@@ -650,16 +586,20 @@ def cost_of(group):
         else:
             values = [run["tokens"][stage] for run in group.values() if "tokens" in run]
         totals = {}
-        for key in (
-            "inputTokens",
-            "cachedInputTokens",
-            "cacheWriteInputTokens",
-            "outputTokens",
-        ):
-            measured = [row[key] for row in values if row.get(key) is not None]
-            totals[key] = sum(measured) if measured else None
+        observed = {}
+        missing = {}
+        for key in TOKEN_METRICS:
+            measured = [
+                row["observedTokenSubtotals"][key] for row in values
+                if row["observedTokenSubtotals"][key] is not None
+            ]
+            observed[key] = sum(measured) if measured else None
+            missing[key] = sum(row["callsMissingMetric"][key] for row in values)
+            totals[key] = None if missing[key] else observed[key]
         phases[stage] = {
             **totals,
+            "observedTokenSubtotals": observed,
+            "callsMissingMetric": missing,
             "providerCalls": sum(row["calls"] for row in values),
             "callsWithoutUsage": sum(row["callsWithoutUsage"] for row in values),
         }
@@ -676,6 +616,7 @@ def cost_of(group):
 
 data = {
     "coverage": coverage,
+    "formalScenarioOutcomes": scenario_outcomes(expected | independent_keys, runs),
     "consumptionByCohort": {
         "originalMatrixRestrictedCatalog": cost_of(
             {k: r for k, r in runs.items() if k in expected}
@@ -755,6 +696,7 @@ if args.withhold_independent_details:
         "localMemoryCpuUs",
         "latencyMs",
         "limits",
+        "outcome",
         "passes",
         "outputBudgetSummary",
     }
