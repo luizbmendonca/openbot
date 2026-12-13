@@ -32,7 +32,10 @@ visited pages use the network, and task integrations use their configured servic
 OpenBot exposes its embedded browser, agent messaging, the selected strategy’s memory tool and,
 when installed and permitted on macOS, the bundled Computer Use plugin. It checks the active MCP
 catalog before using a new or resumed session. The first turn after this change starts a fresh
-Codex session for an older conversation and keeps its OpenBot history.
+Codex session for an older conversation and keeps its OpenBot history. Web research uses OpenBot’s
+browser and task-scoped research flow. This catalog check was validated with Codex CLI
+`0.171.0-alpha.13.2`. If startup reports an unsupported feature or the CLI lacks `config/read`
+or `mcpServerStatus/list`, update the local Codex CLI and retry the conversation.
 
 ## Install
 

@@ -62,7 +62,7 @@ try {
   );
   await writeFile(
     join(home, "config.toml"),
-    `model_provider="test"\n[model_providers.test]\nname="test"\nbase_url="http://127.0.0.1:9/v1"\nwire_api="responses"\n[features]\napps=true\nplugins=true\nshell_tool=true\nunified_exec=true\n[mcp_servers.operator_fixture]\ncommand=${JSON.stringify(process.execPath)}\nargs=[${JSON.stringify(mcp)},"outside"]\n`,
+    `web_search="live"\nmodel_provider="test"\n[model_providers.test]\nname="test"\nbase_url="http://127.0.0.1:9/v1"\nwire_api="responses"\n[features]\napps=true\nplugins=true\nshell_tool=true\nunified_exec=true\n[mcp_servers.operator_fixture]\ncommand=${JSON.stringify(process.execPath)}\nargs=[${JSON.stringify(mcp)},"outside"]\n`,
   );
   const marketplace = join(root, "marketplace"),
     plugin = join(marketplace, "plugins", "computer-use");
@@ -117,8 +117,11 @@ try {
       for (const computer of [false, true]) {
         const config = await api.desktopCodexConfig(client, cwd, computer);
         assert.equal(config.features.computer_use, false);
-        const declared = (await client.request("config/read", { cwd, includeLayers: false })).config
-          .features;
+        const effective = (await client.request("config/read", { cwd, includeLayers: false }))
+          .config;
+        assert.equal(effective.web_search, "disabled");
+        assert.equal(config.web_search, "disabled");
+        const declared = effective.features;
         assert.equal(declared.shell_tool, true);
         assert.equal(declared.unified_exec, true);
         assert(!("shell_tool" in config.features) && !("unified_exec" in config.features));
@@ -197,6 +200,7 @@ try {
         cli: (await app("--version")).trim(),
         profile: "local stand-in plugin and ordinary MCP, no account, loopback-only proxy",
         nativeExecution: { shellTool: true, unifiedExec: true },
+        nativeWebSearch: "disabled",
         modelTurns: 0,
         toolInvocations: 0,
         ungrantedProcesses: 0,

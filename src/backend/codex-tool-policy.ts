@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AgentClient } from "./agent-client";
+import { AppServerError } from "./app-server-client";
 import { isRecord } from "./protocol";
 
 export const COMPUTER_USE_PLUGIN = "computer-use@openai-bundled";
@@ -24,10 +25,24 @@ const disabledFeatures = [
 ];
 // Leave local plugin metadata discoverable for setup. Thread configuration below
 // disables the execution of plugins unless Computer Use is installed and permitted.
-export const desktopCodexArgs = [...disabledFeatures, "computer_use"].flatMap((feature) => [
-  "--disable",
-  feature,
-]);
+export const desktopCodexArgs = [
+  "-c",
+  'web_search="disabled"',
+  ...[...disabledFeatures, "computer_use"].flatMap((feature) => ["--disable", feature]),
+];
+
+async function catalogRequest(client: AgentClient, method: string, params: unknown) {
+  try {
+    return await client.request<unknown>(method, params);
+  } catch (error) {
+    if (error instanceof AppServerError && error.code === -32601)
+      throw Error(
+        `This Codex CLI does not support ${method}. Update the Codex CLI to verify conversation tools, then retry.`,
+        { cause: error },
+      );
+    throw error;
+  }
+}
 
 export function codexToolSignature(dynamicTools: unknown, allowComputerUse: boolean) {
   return createHash("sha256")
@@ -40,7 +55,7 @@ export async function desktopCodexConfig(
   cwd: string,
   allowComputerUse: boolean,
 ) {
-  const result = await client.request<unknown>("config/read", { cwd, includeLayers: false });
+  const result = await catalogRequest(client, "config/read", { cwd, includeLayers: false });
   if (!isRecord(result) || !isRecord(result.config))
     throw Error(
       "Codex did not report its effective configuration. The conversation cannot be started.",
@@ -49,7 +64,7 @@ export async function desktopCodexConfig(
   const mcp = isRecord(config.mcp_servers) ? Object.keys(config.mcp_servers) : [];
   const plugins = new Set(isRecord(config.plugins) ? Object.keys(config.plugins) : []);
   if (allowComputerUse) {
-    const local = await client.request<unknown>("plugin/list", {
+    const local = await catalogRequest(client, "plugin/list", {
       cwds: [cwd],
       marketplaceKinds: ["local"],
       forceRefetch: false,
@@ -76,6 +91,7 @@ export async function desktopCodexConfig(
   // Map overrides merge with lower-priority configuration. Mask each named server,
   // including entries discovered for this workspace, before the thread opens.
   return {
+    web_search: "disabled",
     features: { ...features, plugins: allowComputerUse, computer_use: allowComputerUse },
     mcp_servers: Object.fromEntries(mcp.map((name) => [name, { enabled: false }])),
     plugins: Object.fromEntries(
@@ -92,7 +108,7 @@ export async function verifyCodexTools(
   let cursor: string | undefined;
   const seen = new Set<string>();
   do {
-    const result = await client.request<unknown>("mcpServerStatus/list", {
+    const result = await catalogRequest(client, "mcpServerStatus/list", {
       threadId,
       detail: "full",
       limit: 100,

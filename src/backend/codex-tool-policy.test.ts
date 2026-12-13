@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
 import type { AgentClient } from "./agent-client";
+import { AppServerError } from "./app-server-client";
 import { COMPUTER_USE_PLUGIN, desktopCodexConfig, verifyCodexTools } from "./codex-tool-policy";
 
 const spoof = "computer-use@local-test";
@@ -31,6 +32,7 @@ it("preserves the installed bundled Computer Use capability when permitted along
     };
   });
   const yes = await desktopCodexConfig(client, "/fixture", true);
+  expect(yes.web_search).toBe("disabled");
   expect(yes.features).toMatchObject({
     apps: false,
     hooks: false,
@@ -76,4 +78,16 @@ it("checks every catalog page, its provenance and resources before permitting a 
     if (permitted) await expect(check).resolves.toBeUndefined();
     else await expect(check).rejects.toThrow("outside");
   }
+});
+
+it("reports an unsupported catalog method before allowing the conversation", async () => {
+  const old = rpc(() => {
+    throw new AppServerError("Method not found", -32601);
+  });
+  await expect(desktopCodexConfig(old, "/fixture", false)).rejects.toThrow(
+    /config\/read.+Update the Codex CLI/,
+  );
+  await expect(verifyCodexTools(old, "thread", false)).rejects.toThrow(
+    /mcpServerStatus\/list.+Update the Codex CLI/,
+  );
 });
