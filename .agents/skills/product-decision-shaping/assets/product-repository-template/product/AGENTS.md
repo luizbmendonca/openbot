@@ -1,0 +1,22 @@
+# Product workspace
+
+`PRODUCT-PROTOTYPE.md` is the authority for the consolidated product. Root Technical Direction is advisory and never determines phase order. Root `PRODUCT-PROGRESSION.md` maps the initial product. If root artifacts conflict about product meaning or a fixed top-down mandate, the Product Prototype wins. A later bounded change lives under `product/evolutions/<evolution-id>/` only when the owner explicitly declares a separate evolution or an explicit delivered or in-production result establishes the existing product baseline. Its `PRODUCT-CHANGE.md` owns only the delta, its local Progression lifecycle index is created with the change, local Technical Direction is optional, and sibling evolutions remain independent unless a dependency is declared.
+
+- Use `$product-decision-shaping` to explore or resume the idea and, only when the owner asks or accepts, to shape Product Progression.
+- The Product Lead owns changes to product meaning. Specialists return bounded analysis; Development and deployment flows may record factual Progression lifecycle, phase state, and returned results without redefining product meaning.
+- If Technical Direction is absent and material or requested, the Product Lead may create it in the same flow before shaping Progression. Do not require a separate activation checkpoint; involve the owner only for a genuinely material choice such as consequential spend, contract or license terms, sensitive-data handling, difficult-to-reverse lock-in, or a change to the product promise.
+- Preserve every source epistemic or decision label; never harden `INFERRED`, `ASSUMED`, or `OPEN` material into an implementation requirement.
+- Keep evidence, inference, human decisions, exclusions, and unknowns distinguishable.
+- A mature document, Development activity, partial code, branch, or commit does not make initial-product work a Product Change. Scope already in the root Product Prototype or its first-realization Progression stays in the root artifacts.
+- When complete Progression is shaped, map the complete initial product or Product Change and create one concise linked brief for every phase. While `shaping`, keep all rows `planned` and link the Product Lead's proposed next target; keep it more detailed and future briefs concrete but revisable.
+- New 0.7 maps use lifecycle `shaping`, `ready_for_development`, `in_development`, `ready_for_deploy`, `in_production`, `paused`, or `stopped`; phase rows use `planned`, `ready_for_development`, `in_development`, or `delivered`. After the owner selects or adjusts the proposed target, mark it `ready_for_development`. An earlier unambiguous instruction tied to that target counts; do not ask twice, require blanket authority/map approval, or add a review gate. One Development task targets one phase. These labels orient work rather than enforce roles, proof, or transitions.
+- Existing 0.6 maps using `not_started`, `active`, `completed`, or proposed/current language remain valid during ordinary refinement. Migrate lifecycle vocabulary only when the owner explicitly asks; a runtime refresh or content edit does not migrate it.
+- Select a later phase only after an explicit owner signal to continue. An
+  unambiguous signal already given is sufficient; never ask twice or advance
+  the pointer silently.
+- Never create a research-only, capability-proof, technical-spike, POC, or benchmark phase or gate. Development handles necessary technical investigation internally while delivering the targeted usable phase; a known impossible, unsafe, unlawful, or materially different promise returns to Product Prototype reasoning.
+- Read only optional technical studies whose `read_when` matches the targeted phase. Do not use a machine index, semantic sidecar, readiness state, proof queue, or study list as control flow.
+- Treat technical recommendations as revisable defaults. Development may improve the mechanism while preserving the Product Prototype, product invariants, and explicit owner-decided material constraints.
+- Git is the history. Do not create a global evolution registry, parallel `final`, `v2`, run-manifest, machine-index, project-plan, handoff, or review-bundle files.
+- Do not execute a POC, prototype, phase, pilot, rollout, or Development from this flow. It defines the product sequence and observable phase results; a Development task targets one explicit Progression and phase through its own architecture and specifications.
+- Never commit secrets, unnecessary personal data, or assets without redistribution rights.
