@@ -60,13 +60,16 @@ if (cached.every(Boolean)) process.exit(0);
 
 const local = process.env.BASTION_BRAND_DIR;
 const remote = process.env.BASTION_BRAND_URL;
-if (!local && !remote) {
-  if (process.argv.includes("--optional") && cached.every((ready) => ready === null))
-    process.exit(0);
-  throw new Error(
-    "Set BASTION_BRAND_DIR to the v1 asset folder or BASTION_BRAND_URL to its HTTPS directory.",
-  );
-}
+if (
+  !local &&
+  !remote &&
+  process.argv.includes("--optional") &&
+  cached.every((ready) => ready === null)
+)
+  process.exit(0);
+
+const defaultUrl = "https://bastion-assets.bmn-luiz.chatgpt.site/v1/";
+
 function remoteSource(value: string): (name: string) => Promise<Buffer> {
   const url = new URL(`${value.replace(/\/+$/, "")}/`);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
@@ -74,7 +77,9 @@ function remoteSource(value: string): (name: string) => Promise<Buffer> {
   }
   return (name) => download(url, name);
 }
-const source = local ? (name: string) => readFile(join(local, name)) : remoteSource(remote ?? "");
+const source = local
+  ? (name: string) => readFile(join(local, name))
+  : remoteSource(remote || defaultUrl);
 
 const files = await Promise.all(
   inputs.map(async (asset) => {
