@@ -255,7 +255,7 @@ function GeneratedAvatar(props: {
       expression: BASTION_POSE_EXPRESSIONS[look.state] ?? look.expression,
       style: flat() ? "flat" : "plush",
       color: props.hue === null && props.color === null ? null : look.color,
-      eyeScale: props.eyeScale,
+      eyeScale: props.eyeScale ?? 1,
     });
     return art ? bastionAvatarImageUrl(art) : null;
   });

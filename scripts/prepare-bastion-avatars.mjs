@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 
 const packUrl = "https://bastion-assets.bmn-luiz.chatgpt.site/avatars/v1/pack.json";
 const expectedSha256 = "b603ecbe3cbd003afb38c9040d215096a65cf7f76b027ac7461d74a63670ec55";
-const destination = new URL("../packages/brand/src/bastion-avatar-pack.generated.json", import.meta.url);
+const destination = new URL("../packages/brand/dist/bastion-avatar-pack.generated.json", import.meta.url);
 const fallback = Buffer.from("null\n");
 
 function matchesPack(bytes) {
@@ -36,6 +36,7 @@ async function preparePack() {
     if (!process.argv.includes("--optional")) throw error;
   }
   if (downloaded && !matchesPack(downloaded)) throw new Error("Bastion avatar pack checksum mismatch.");
+  await mkdir(new URL(".", destination), { recursive: true });
   const scratch = new URL(`${destination.href}.${randomUUID()}.tmp`);
   try {
     await writeFile(scratch, downloaded ?? fallback, { flag: "wx" });

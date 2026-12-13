@@ -1,5 +1,5 @@
 import type { ExpressionId } from "@norbert_bodziony/bloub";
-import verifiedPack from "./bastion-avatar-pack.generated.json";
+import verifiedPack from "../dist/bastion-avatar-pack.generated.json";
 import type { AvatarStyle, SupportedAvatarSilhouetteId } from "./bloub-avatar";
 
 interface AvatarArtwork {
