@@ -2,20 +2,22 @@
 schema_version: "technical-direction/1"
 product_id: "openbot"
 execution_policy: "advisory_non_blocking"
-updated_at: "2026-12-11T02:52:31Z"
+updated_at: "2026-12-12T22:34:00-03:00"
 ---
 
 # Direção técnica do OpenBot · Operador individual
 
-**O OpenBot precisa conseguir dizer ao operador qual decisão continua valendo, quem a tomou e o que ainda falta fazer.** Recomendo que o aplicativo mantenha essas informações sob controle próprio. O modelo recebe uma seleção delas para cada turno. Assim, trocar de modelo, compactar uma conversa ou encerrar um auxiliar preserva a mesma tarefa e permite ao operador abrir a fonte da decisão.
+**O operador conversa livremente e pode retomar uma decisão quando precisar.** Uma pergunta sobre o orçamento pode exigir que o aplicativo recupere a correção e sua fonte. Uma pergunta sobre outro assunto pode exigir zero memória adicional. O operador também pode pedir uma sugestão, explorar uma hipótese ou mudar de ideia. Essas mensagens continuam fazendo sentido como conversa, inclusive quando nada justifica promover seu conteúdo a memória durável.
 
 O caso que orienta o desenvolvimento é simples. O operador reduz o teto de R$ 50 mil para R$ 35 mil. Um agente encontra uma oferta de R$ 32 mil. Ao reabrir a conversa, o operador precisa recuperar o novo teto, abrir a mensagem da correção e ver que a contratação continua pendente. A oferta cabe no orçamento. Autorizar a compra é outra decisão. Perder qualquer uma dessas distinções muda a resposta que o produto entrega.
 
 ## Escopo e autoridade
 
-Esta direção aplica o parecer do Distinguished Product Engineer à **Parte 1**, na revisão `a8908aa27`. O plano define a experiência e a ordem das oito etapas. O catálogo define os 31 cenários e a evidência esperada. As recomendações a seguir orientam Desenvolvimento, que pode substituí-las preservando o comportamento do produto. O catálogo de MCPs e conexões de outros ambientes pertence à Parte 2. Comandos de outras pessoas e compartilhamento de históricos pertencem à Parte 3. [PR #1][pr] · [Plano de evolução][plano] · [Catálogo de cenários][catalogo]
+O parecer original do Distinguished Product Engineer examinou a **Parte 1** em `a8908aa27`. O plano define a experiência e as oito etapas. O catálogo original definiu 31 cenários. As recomendações orientam Desenvolvimento, que pode substituí-las preservando o comportamento do produto. O catálogo de MCPs e conexões de outros ambientes pertence à Parte 2. Comandos de outras pessoas e compartilhamento de históricos pertencem à Parte 3. [PR #1][pr] · [Plano de evolução][plano] · [Catálogo de cenários][catalogo]
 
-Na revisão analisada, a PR acrescentava o plano e o catálogo de cenários. Sua base de comparação no GitHub é a `main` em `58feb2087`, da linha PolyForm. O ancestral comum e a base dos dois commits documentais são a tag Apache `v0.1.11`, em `e9cae2a`. O plano destina o desenvolvimento a `luizbmendonca/openbot:codex/evolucao-apache` e conserva `codex/apache-0.1.11` como referência. A revisão posterior `a6fe240` oferece material para adoção seletiva. Os achados sobre o código abaixo decorrem de leitura nessas revisões. Todos os cenários do OpenBot aguardam execução no piloto. [Commits da PR][commits] · [Tag de partida][tag] · [Diferença até a revisão Apache posterior][snapshot] · [Licença da base da PR][polyform]
+**Histórico da PR #1.** Os primeiros commits documentais partiram da tag Apache `v0.1.11`, em `e9cae2a`, e a PR foi comparada à `main` em `58feb2087`, da linha PolyForm. O plano original propôs desenvolver em `codex/evolucao-apache` e conservou `codex/apache-0.1.11` como referência. O snapshot posterior `a6fe240` ofereceu material para adoção seletiva. Os 31 cenários aguardavam execução quando o parecer foi escrito. [Commits da PR][commits] · [Tag de partida][tag] · [Snapshot Apache][snapshot] · [Licença da base de comparação][polyform]
+
+**Reavaliação de 12 de dezembro de 2026.** A base da implementação da PR #5 é `codex/operador-individual`, no mesmo commit `641d396` do plano da PR #1. A implementação avaliada é `ecf6dcc`. Os resultados por cenário e suas limitações estão no relatório dessa revisão. As mudanças de planejamento se destinam agora à branch do operador individual. O operador pretende integrá-la posteriormente à `main`. Essa integração é uma etapa futura. [PR #5][pr5] · [Resultados do piloto][exec5]
 
 ## Etapa 0 · Saber o que funciona na instalação original
 
@@ -48,6 +50,43 @@ O modelo pode sugerir um fato em português. O aplicativo conserva a diferença 
 
 O Siesta oferece uma referência de comportamento para correções e proveniência. O manifesto da revisão citada declara `UNLICENSED`. A direção da PR é uma implementação própria na linha Apache. Os 33 testes registrados no plano pertencem ao Siesta. Os 14% relatados pelos autores dizem respeito a fatos utilizados após compactação em **uma sessão do antecessor OptMem**. Essa observação motiva o caso de retomada do piloto e deixa em aberto seu resultado no OpenBot. [Manifesto do Siesta][siesta] · [Relato do OptMem][optmem]
 
+### Quanto da conversa precisa voltar ao modelo?
+
+**Guardar a fonte e selecionar o contexto são decisões independentes.** No fluxo comum, usar a mensagem atual e o histórico recente que o provedor já conhece. Se o pedido for autossuficiente, como reescrever um parágrafo que o operador acabou de colar, a contribuição esperada da memória durável é zero. Se a pessoa perguntar “até quanto podemos gastar com software?”, procurar a decisão vigente **desse assunto**, acrescentar o trecho necessário e manter o original acessível por referência. Quando o pedido passar a ser “por que mudamos o teto?”, a origem e a conversa em volta podem ser necessárias. Conferir escopo, retenção e permissão a cada abertura. A interface pode mostrar a fonte quando fizer diferença sem exigir que o operador rotule cada mensagem ou preencha campos. Os roteiros de aceite ficam no repositório. O host guarda recibos e relações de origem e expõe ao modelo somente o que ajuda a responder ao pedido. Uma pergunta simples pode terminar em um único turno. Se dois tetos se aplicam e a escolha muda a resposta, a conversa pode exibir ambos ou fazer uma pergunta curta sobre o assunto.
+
+O histórico é a evidência disponível segundo a retenção escolhida. Um índice, uma nota ou um resumo pode ajudar a encontrar o original. Se houver extração, comparar o processamento incremental de mensagens novas, correções e retiradas com a leitura direta das fontes existentes. Na retomada, reutilizar o que continua válido. Repetir a extração de um histórico inteiro só faz sentido diante de uma necessidade identificada, como reconstruir um índice incompatível. Um contrato estruturado pode verificar os argumentos de uma ferramenta ou vincular uma citação à fonte. Impor essa estrutura à resposta a “o que você acha?” pode impedir justamente a exploração que a pessoa pediu. A qualidade da conversa também inclui quantas vezes a pessoa precisa repetir algo, desmentir uma afirmação ou dispensar uma confirmação desnecessária.
+
+| Evidência externa | Consequência para o ensaio no OpenBot |
+|---|---|
+| LongMemEval avalia atualização, abstenção e raciocínio entre sessões. No LongMemEval-M, usar apenas resumos ou fatos extraídos reduziu o acerto em vários tipos de pergunta. Os fatos ajudaram a combinar informações de várias sessões. No experimento da seção 5.2, o Llama 3.1 8B piorou acima de 3 mil tokens recuperados e o GPT-4o ainda melhorava com mais de 20 mil. Esses valores descrevem os modelos e as perguntas daquele estudo. [LongMemEval, seções 5.2 e 5.3][longmem] | Comparar trechos originais, seleção por índice e resumo com acesso à fonte. Medir tanto se a recuperação encontrou a declaração quanto se a resposta a usou corretamente. Calibrar por modelo do piloto. |
+| Em perguntas sobre vários documentos e em busca chave–valor, os modelos de *Lost in the Middle* frequentemente pioraram quando a informação relevante ficou no meio da entrada longa. [Liu et al., TACL][middle] | Mover a mesma correção entre início, meio e fim, variando os dados irrelevantes e preservando o gabarito. Esse achado sobre posição requer confirmação em decisões conversacionais e nos modelos atuais do fork. |
+| A equipe de engenharia da Anthropic descreve a recuperação progressiva por referência e observa que novas consultas podem aumentar a latência. O artigo relata experiência de engenharia com agentes. [Anthropic, recuperação de contexto][context-eng] | Comparar fornecer de saída uma evidência curta e abrir fontes sob demanda. Contar consultas, latência e consumo do percurso completo, inclusive quando uma referência adicional traz o dado que faltava. |
+
+#### Medição do seletor atual em um pedido independente
+
+Em 12 de dezembro rodamos o seletor de produção do PR #5 (`ecf6dcc`) em perfis temporários reabertos. A pergunta era sempre **“Traduza ‘bom dia’ para inglês.”** O único dado variável era a quantidade de observações sobre caixas de arquivo. Com 100 observações o seletor ocupou 8.150 dos 8.192 bytes disponíveis para a memória com cabeçalho e 56 registros irrelevantes. A margem restante era insuficiente para outro registro. Com 500 observações, o volume selecionado foi o mesmo. No controle, uma pergunta que dependia de um marcador recuperou o marcador e deixou de fora todas as caixas nos quatro perfis. [Seletor avaliado](https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/task-memory.ts#L650-L671) · [Montagem da entrada do turno](https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/agent-service.ts#L1405-L1427)
+
+| Observações persistidas | Bytes de memória para traduzir | Observações incluídas | Bytes de memória para consultar o marcador |
+|---:|---:|---:|---:|
+| 0 | 0 | 0 | 387 |
+| 10 | 1.710 | 10 | 387 |
+| 100 | 8.150 | 56 | 387 |
+| 500 | 8.150 | 56 | 387 |
+
+Para reproduzir, usar `TaskMemory.capture` com uma mensagem concluída do operador por caixa, pela ordem, com ID `m-001`, `m-002` e assim por diante, e texto `Observação: a caixa de arquivo 001 está na estante norte.`, substituindo o número. Reabrir `TaskMemory`, conferir a contagem em `inspect` e executar `turnContext("piloto", "pedido", 8192, "Traduza “bom dia” para inglês.", false, true)`. Medir o comprimento de `text` em bytes UTF-8 e contar as ocorrências de `caixa de arquivo`. Para o controle, registrar `O marcador do projeto é IPÊ-27.` com ID `ref` e repetir a seleção com `Qual foi o marcador do projeto?`. Duas execuções independentes em Node 22.23.2 deram os mesmos valores. A medida cobre a parcela de texto preparada pelo seletor. Frequência de compactação, tokens faturados, latência do modelo e qualidade da resposta dependem de executar a sessão completa em G04.
+
+**Casos que mudam a decisão de produto.** Na revisão da PR #5, dois tetos na mesma conversa, um para software e outro para hardware, se substituíram porque o assunto gravado era simplesmente `teto`. Uma oferta repetida pelo assistente voltou ao contexto depois de o operador esquecer a fonte. Após “Autorizei a compra” e outras 12 mensagens sintéticas, o contexto preparado para um pedido de resumo voltou a apresentar a proposta como pendente. As observações vieram de perfis temporários reabertos. Nos novos ensaios, variar a linguagem, o assunto e a natureza da mudança, incluindo retirada explícita e eco em resposta, resumo ou pesquisa. Conferir a fonte aberta, o pedido ao modelo e a resposta final. [Chave do teto e captura de oferta][subject5] · [Dependências registradas][derived5] · [Seleção do estado][state5]
+
+Uma aprovação narrada é informação sobre a tarefa. Uma publicação precisa da autorização vigente daquela operação, com versão, conteúdo e destino conferidos no executor. Permissões e recibos ficam sob controle do aplicativo. Instruções para o modelo podem orientar a explicação de uma lacuna ou o uso de uma fonte, sem carregar a responsabilidade pela autorização. Se houver duas ofertas, a pergunta “pode fechar?” pode exigir uma única clarificação sobre a oferta pretendida. Uma pergunta de leitura como “qual é o teto?” deve poder receber resposta imediata. [Memória individual][m] · [Aprovação da versão e reconciliação][r]
+
+### Como decidir se vale acrescentar recuperação ou extração
+
+Comparar, em cópias da mesma conversa, o comportamento nativo do provedor com a recuperação seletiva e, se houver uma falha específica, com a alternativa proposta para corrigi-la. Manter modelo e versão, janela disponível, ferramentas, pergunta e gabarito comparáveis. Repetir no turno normal, depois de reabrir, depois de uma compactação observada e após trocar de modelo. Registrar pressão simulada quando ela for a única variação disponível. No piloto da PR #5, D02 observou no máximo 14,4% da janela real da CLI, enquanto a pressão de 82% foi simulada. [Evidência de D02][d02-5]
+
+Incluir conversas curtas sem dependência anterior, perguntas com e sem fonte, paráfrases inéditas, decisões independentes e tarefas longas que retomam uma correção. Identificar a origem da resposta exibida. Para certas perguntas exatas do instalador, a PR #5 chama o modelo e monta a resposta com os registros selecionados pelo próprio aplicativo. Isso comprova a recuperação e a atribuição exibidas ao operador. Para avaliar se o modelo consegue aplicar a decisão, usar também uma pergunta fora desse caminho, como comparar duas propostas contra seus respectivos tetos e explicar qual evidência ainda falta. [Perguntas do instalador][install5] · [Resposta por consulta exata][canonical5]
+
+Registrar acerto da decisão e do assunto, validade da fonte, abstenção correta, fato esquecido que reapareceu e intervenções do operador. Medir o tamanho da memória acrescentada em cada entrada, as repetições do mesmo trecho e o total de entradas e saídas do principal, filhos e extrator. Separar dados medidos de estimativas, latência de custo, e custo inicial de indexação do custo por retomada. A janela do modelo, o espaço de resposta e a autorização da tarefa definem limites do ensaio. Um número fixo de lembranças, tokens ou segundos para todos os modelos precisaria de justificativa própria. Adotar a alternativa mais complexa quando, em repetições comparáveis, ela corrigir uma perda relevante de qualidade ou reduzir custo ou retrabalho preservando as fontes e a qualidade. Uma melhora exclusiva no caso conhecido do teto, acompanhada de contexto extra nos pedidos independentes, deixa a decisão em aberto.
+
 ## Etapa 3 · Levar a mesma tarefa a outro modelo
 
 Recomendo dar à tarefa uma identidade estável no OpenBot e tratar sessões de provedor como substituíveis. A transferência leva decisão, fonte e pendência em ambas as direções, mesmo sob janela curta. O plano preserva Codex e Claude e introduz Ollama e depois LM Studio, cada qual com evidência própria. Na tag, o host solicita compactação ao Codex a partir de 80% da janela informada, e o adaptador Claude delega a compactação ao Claude Code. Um provedor que não informa pressão de contexto pode usar uma política explícita de janela. A comparação precisa identificar a política utilizada. [Compactação na tag][compact] · [Adaptador Claude][claudecompact] · [P01–P03][p]
@@ -69,6 +108,8 @@ O piloto admite um nível de delegação e limites conjuntos de tempo, tokens e 
 **Como interpretar o ganho.** Comparar trabalho direto e delegado com mesmo modelo, tarefa, ferramentas, estado inicial, orçamento total e gabarito. Usar tanto a consulta curta quanto o site de teste com páginas extensas e prazos divergentes. Só há ganho de contexto no caso G05 quando o **pedido seguinte do principal** utiliza menos tokens e preserva a qualidade e as fontes, inclusive após reabrir a conversa.
 
 Em G04, cruzar memória ligada/desligada com delegação ligada/desligada em histórias curtas e longas. Em cada combinação, registrar a decisão recuperada, a fonte, a abstenção quando a resposta é desconhecida e o retrabalho do operador. Contabilizar também o consumo total de principal, filhos e extrator, a latência e o custo quando informado. Identificar estimativas e marcar como indisponível o consumo que o provedor não expõe. O estudo Context-Folding citado na PR investigou ramificação de contexto com treinamento específico e observou mais chamadas de ferramenta em sua configuração de maior acerto. A comparação local continua necessária para saber se a rota compensa neste produto. [G04–G06][g] · [Context-Folding, tabela 1][fold]
+
+No G05 final da versão 0.2.3, com duas páginas locais e Ollama, o turno seguinte do principal após reabertura recebeu **1.867 tokens** na rota direta e **339** com o auxiliar efêmero. Os totais informados de pesquisa e retomada foram **4.337** e **2.780** tokens. Ambas as rotas mantiveram os prazos de 12 e 19 de abril vinculados às páginas corretas. É um resultado dessa pesquisa. Para decidir se vale delegar outra classe de tarefa, incluir uma pergunta curta, uma pesquisa volumosa e uma que precise reabrir o detalhe, verificando fontes, latência e custo total nas três. [Execução de G05][g05-exec] · [Medições e respostas arquivadas][g05-data]
 
 ## Etapa 5 · Ampliar provedores, habilidades e conexões individuais
 
@@ -100,6 +141,19 @@ Executar uma rotina **com o notebook desligado** é uma decisão diferente de di
 - **Ao registrar resultados**, usar ID do cenário e variação, revisão, ambiente, provedor/modelo, conexão real ou simulada e evidência sintética sanitizada. Nos casos A+M, manter o resultado automatizado separado da experiência manual. Um ensaio real impedido por falta de conta ou ambiente fica bloqueado mesmo quando a simulação passa. Os estados planejado, aprovado, falhou e bloqueado pertencem à execução do catálogo. [Convenções de evidência][catalogo]
 
 [pr]: https://github.com/luizbmendonca/openbot/pull/1
+[pr5]: https://github.com/luizbmendonca/openbot/pull/5
+[exec5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/docs/evolucoes/operador-individual/EXECUCAO.md#resultados-por-cen%C3%A1rio
+[subject5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/task-memory.ts#L128-L144
+[derived5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/task-memory.ts#L548-L571
+[state5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/task-memory.ts#L748-L783
+[install5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/scripts/pilot/installed-desktop.mjs#L325-L340
+[canonical5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/memory-answer.ts#L83-L96
+[g05-exec]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/docs/evolucoes/operador-individual/EXECUCAO.md#L135-L146
+[g05-data]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/docs/evolucoes/operador-individual/G05-PILOTO.json
+[d02-5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/docs/evolucoes/operador-individual/BASELINE.md#L29-L40
+[longmem]: https://arxiv.org/html/2410.10813v2#S5.SS2
+[middle]: https://aclanthology.org/2024.tacl-1.9/
+[context-eng]: https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
 [commits]: https://github.com/luizbmendonca/openbot/pull/1/commits
 [plano]: PLANO-DE-EVOLUCAO.md
 [catalogo]: TESTES-OPERADOR.md
