@@ -12,6 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 from strategy_siesta_audit import audit_first_summary
+from strategy_loss_reconciliation import reconcile_loss_records, trajectory_coverage
 from strategy_retention_audit import audit_retention
 from strategy_series_metrics import (
     cost_of, finished_conversation, forced_compaction_answers, incomplete_native_calls, natural_cycles,
@@ -86,6 +87,11 @@ def verify(rows):
     for row in rows:
         if row["kind"] == "turn":
             assert row["operatorSha256"] == turns[row["sourceId"]]
+        if row["kind"] == "reconciled-incomplete-turn":
+            n = row["n"]
+            assert 1 <= n <= len(spec["questions"]) and row["sourceId"] == spec["questions"][n - 1][0]
+            if row.get("operatorSha256"):
+                assert row["operatorSha256"] == turns[row["sourceId"]]
         if row["kind"] == "probe":
             probe = spec["probes"][row["cycle"] - 1]
             assert (
@@ -131,6 +137,7 @@ def percentile(values, q):
 
 
 def summarize(rows):
+    rows = reconcile_loss_records(rows)
     header = rows[0]
     end = rows[-1]
     incomplete = incomplete_native_calls(rows)
@@ -195,7 +202,8 @@ def summarize(rows):
     public = grade(scored, "grade")
     effective = header["strategyState"]["effective"]
     expected_length = header.get("calibrationTurns", header["total"])
-    completed = finished_conversation(end, len(main), expected_length)
+    trajectory = trajectory_coverage(rows, main, probes, incomplete, expected_length)
+    completed = finished_conversation(end, trajectory["completedMainTurns"], expected_length)
     retention = audit_retention(rows, spec, completed)
     exposures = retention.pop("exposures")
     if completed and not header.get("calibrationTurns"):
@@ -340,6 +348,8 @@ def summarize(rows):
         "state": (
             "completed"
             if completed
+            else "finished-with-turn-loss"
+            if end.get("kind") == "end" and end.get("status") == "finished-with-turn-loss"
             else "ended-incomplete"
             if end.get("kind") == "end"
             else "in-flight"
@@ -347,6 +357,7 @@ def summarize(rows):
         "provider429": end.get("service"),
         "issue": end.get("error"),
         "replacementFor": header.get("replaces"),
+        "trajectoryCoverage": trajectory,
         "physicalRecovery": [
             r for r in rows if r["kind"] in ("recovery-check", "recovered-checkpoint")
         ],
@@ -424,7 +435,7 @@ def summarize(rows):
         "publishedByHost": sum(
             r.get("answerProducer") == "openbot-renderer" for r in app
         ),
-        **({"naturalCycles": natural_cycles(main, probes)} if header["series"] == "natural" else {}),
+        **({"naturalCycles": natural_cycles(main, probes, incomplete)} if header["series"] == "natural" else {}),
         **({"forcedCompactionAnswers": forced_compaction_answers(main, probes, compact)}
            if header["series"] == "forced" else {}),
         "nativeCompact": [
@@ -582,6 +593,11 @@ def coverage_for(keys, planned_turns):
         "complete": sum(r["completed"] for r in observed.values()),
         "plannedMainTurns": planned_turns,
         "observedMainTurns": sum(r.get("turns", 0) for r in observed.values()),
+        "incompleteMainAttempts": sum(r.get("trajectoryCoverage", {}).get("incompleteMainAttempts", 0)
+                                      for r in observed.values()),
+        "coveredOperatorTurns": sum(r.get("trajectoryCoverage", {}).get("coveredOperatorTurns", 0)
+                                    for r in observed.values()),
+        "finishedWithTurnLoss": sum(r.get("state") == "finished-with-turn-loss" for r in observed.values()),
         "plannedProbes": len(keys) * 5,
         "observedProbes": sum(r.get("probes", 0) for r in observed.values()),
         "notStarted": sorted(keys - set(observed)),

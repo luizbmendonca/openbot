@@ -31,6 +31,7 @@ import {
   isolatedFeatures,
 } from "./strategy-model-catalog.mjs";
 import { preserveSeriesCheckpoint } from "./strategy-profile-checkpoint.mjs";
+import { observeUnansweredTurn, restoreSeriesCheckpoint } from "./strategy-resume-turn.mjs";
 
 const arguments_ = process.argv.slice(2);
 const newStrategies = arguments_[0] === "--strategies";
@@ -84,22 +85,37 @@ if (verifyMemoryReturn) {
 }
 const rawPath = resolve(target);
 await mkdir(dirname(rawPath), { recursive: true });
-const recoveryProfile = process.env.OPENBOT_RECOVER_COMPACTION;
-const previous = recoveryProfile
-  ? (await readFile(rawPath, "utf8")).trim().split("\n").map(JSON.parse)
+const acceptedTurnId = process.env.OPENBOT_RECOVER_ACCEPTED_TURN;
+const compactProfile = process.env.OPENBOT_RECOVER_COMPACTION;
+assert.ok(!(acceptedTurnId && compactProfile));
+const previous =
+  compactProfile || acceptedTurnId
+    ? (await readFile(rawPath, "utf8")).trim().split("\n").map(JSON.parse)
+    : null;
+const priorAuditSha256 = acceptedTurnId
+  ? createHash("sha256")
+      .update(await readFile(rawPath))
+      .digest("hex")
   : null;
 if (!previous) await writeFile(rawPath, "", { flag: "wx", mode: 0o600 });
 if (previous) {
-  assert.equal(dirname(resolve(recoveryProfile)), resolve(tmpdir()));
-  assert.match(basename(recoveryProfile), /^openbot-native-series-[A-Za-z0-9]+$/);
-  assert.ok(newStrategies && !replayLog && series === "forced");
+  assert.ok(newStrategies && !replayLog);
   assert.equal(previous[0].series, series);
   assert.equal(previous[0].arm, arm);
   assert.equal(previous[0].variant, variant);
+}
+if (compactProfile) {
+  assert.equal(dirname(resolve(compactProfile)), resolve(tmpdir()));
+  assert.match(basename(compactProfile), /^openbot-native-series-[A-Za-z0-9]+$/);
+  assert.equal(series, "forced");
   assert.equal(previous.at(-1).kind, "recovery-check");
   assert.equal(previous.at(-1).operatorInputPersisted, false);
   assert.equal(previous.at(-1).recordedThrough % corpus.interval, 0);
 }
+const acceptedCheckpoint = acceptedTurnId
+  ? await restoreSeriesCheckpoint(rawPath, acceptedTurnId, previous)
+  : null;
+const recoveryProfile = acceptedCheckpoint?.originalDirectory ?? compactProfile;
 const scratch = recoveryProfile
   ? resolve(recoveryProfile)
   : await mkdtemp(join(tmpdir(), "openbot-native-series-"));
@@ -108,7 +124,8 @@ const cwd = join(scratch, "workspace"),
 const bundle = join(scratch, "runtime.mjs");
 const digest = (s) => createHash("sha256").update(s).digest("hex");
 const write = (info) => appendFile(rawPath, JSON.stringify(info) + "\n");
-let client, memory, thread, lib, runtimeFiles;
+let client, memory, lib, runtimeFiles;
+let thread = acceptedCheckpoint?.nativeThread;
 let interrupted = false;
 let preserveUnexpected = false;
 let incomplete = false;
@@ -722,7 +739,9 @@ async function replay() {
   const expiredReinjections = [];
   let policyApplied = false;
   let compared = 0;
+  let comparedInterrupted = 0;
   async function compare(row) {
+    const partial = row.kind === "reconciled-incomplete-turn";
     const probe = row.kind === "probe" ? corpus.probe(row.cycle) : null;
     const entry = probe
       ? { n: row.n, id: row.sourceId, text: probe.text }
@@ -744,7 +763,7 @@ async function replay() {
             stale,
             recordedRotation: rotation,
           });
-        if (!probe) thread = row.mainThread;
+        if (!probe) thread = row.mainThread ?? row.nativeThread;
       },
     );
     currentPolicy =
@@ -765,8 +784,9 @@ async function replay() {
       }
     }
     if (
+      !partial &&
       JSON.stringify(sourcePolicyReceipt ?? null) !==
-      JSON.stringify(row.sourcePolicyReceipt ?? null)
+        JSON.stringify(row.sourcePolicyReceipt ?? null)
     )
       differences.push({
         kind: "source-policy-receipt",
@@ -783,18 +803,20 @@ async function replay() {
     )
       expiredReinjections.push({ sourceId: entry.id, sources: selected.selectedSourceIds });
     const schema = schemaFor(selected);
-    const rendered = publicAnswer(row.modelReply, selected);
+    const rendered = partial ? null : publicAnswer(row.modelReply, selected);
+    const recordedWire = partial ? digest(JSON.stringify(row.wire)) : row.wireSha256;
     const hash = digest(JSON.stringify(renderInput(selected.text, entry.text)));
     if (
-      hash !== row.wireSha256 ||
-      JSON.stringify(schema) !== JSON.stringify(row.outputSchema) ||
-      (!row.hostWithdrewOutput && rendered !== (row.publicReply ?? row.modelReply)) ||
-      Boolean(markerPolicy?.applied) !== Boolean(row.markerPolicy?.applied)
+      hash !== recordedWire ||
+      (!partial &&
+        (JSON.stringify(schema) !== JSON.stringify(row.outputSchema) ||
+          (!row.hostWithdrewOutput && rendered !== (row.publicReply ?? row.modelReply)) ||
+          Boolean(markerPolicy?.applied) !== Boolean(row.markerPolicy?.applied)))
     )
       differences.push({
         n: row.n,
         kind: row.kind,
-        previous: row.wireSha256,
+        previous: recordedWire,
         current: hash,
         previousSources: row.sourceIds,
         currentSources: selected.selectedSourceIds,
@@ -836,17 +858,21 @@ async function replay() {
         });
     }
     if (
+      !partial &&
       newStrategies &&
       Boolean(currentPolicy && !currentPolicy()) !== Boolean(row.hostWithdrewOutput)
     )
       differences.push({ kind: "publication-policy", n: entry.n });
-    if (!probe && !row.hostWithdrewOutput)
+    if (!partial && !probe && !row.hostWithdrewOutput)
       await memoryClock(entry.n, () =>
         capture("assistant-" + entry.id, "assistant", row.publicReply ?? row.modelReply),
       );
-    compared++;
+    if (partial) comparedInterrupted++;
+    else compared++;
   }
-  for (const row of lines.filter((r) => ["turn", "probe"].includes(r.kind))) {
+  for (const row of lines.filter((r) =>
+    ["turn", "probe", "reconciled-incomplete-turn"].includes(r.kind),
+  )) {
     if (row.kind === "probe") await inProbeBranch(row.cycle, () => compare(row));
     else await compare(row);
   }
@@ -872,6 +898,7 @@ async function replay() {
     ).trim(),
     runtimeFiles,
     count: compared,
+    ...(comparedInterrupted ? { interruptedWireAndToolTraces: comparedInterrupted } : {}),
     policyApplied,
     expiredReinjections,
     differences,
@@ -922,8 +949,8 @@ try {
   if (replayLog) {
     await replay();
   } else {
-    if (!previous) {
-      await mkdir(home, { mode: 0o700 });
+    if (!previous) await mkdir(home, { mode: 0o700 });
+    if (!previous || acceptedCheckpoint) {
       const originalAuth = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json");
       await symlink(originalAuth, join(home, "auth.json"));
     }
@@ -1011,15 +1038,40 @@ try {
       assert.equal(previous[0].runtimeSha256, digest(await readFile(bundle)));
       assert.equal(previous[0].corpusSha256, digest(JSON.stringify(corpus.turns)));
       const receipt = previous.at(-1);
-      thread = receipt.providerThread;
-      const known = await client.request("thread/read", { threadId: thread, includeTurns: true });
-      const last = known.thread.turns.findIndex((turn) => turn.id === receipt.lastRecordedTurn);
-      assert.ok(last >= 0);
-      const pending = known.thread.turns.slice(last + 1);
-      assert.equal(pending.length, 1);
-      assert.equal(pending[0].id, receipt.providerAfter[0].id);
-      assert.equal(pending[0].status, "interrupted");
-      assert.deepEqual(pending[0].items, []);
+      thread = acceptedCheckpoint?.nativeThread ?? receipt.providerThread;
+      const known = (await client.request("thread/read", { threadId: thread, includeTurns: true }))
+        .thread;
+      assert.equal(known.id, thread);
+      let observedLoss;
+      if (acceptedCheckpoint) {
+        const lastCompleted = previous.findLast(
+          (row) => row.kind === "turn" && row.nativeThread === thread && row.turnId,
+        );
+        assert.ok(lastCompleted);
+        const entry = corpus.turns[lastCompleted.n];
+        assert.equal(entry.n, lastCompleted.n + 1);
+        assert.ok(
+          entry.n % corpus.interval !== 0,
+          "A lost checkpoint probe requires separate reconciliation",
+        );
+        observedLoss = await observeUnansweredTurn({
+          thread: known,
+          entry,
+          lastCompletedId: lastCompleted.turnId,
+          expectedId: acceptedTurnId,
+          home,
+        });
+        through = entry.n;
+      } else {
+        const last = known.turns.findIndex((turn) => turn.id === receipt.lastRecordedTurn);
+        assert.ok(last >= 0);
+        const pending = known.turns.slice(last + 1);
+        assert.equal(pending.length, 1);
+        assert.equal(pending[0].id, receipt.providerAfter[0].id);
+        assert.equal(pending[0].status, "interrupted");
+        assert.deepEqual(pending[0].items, []);
+        through = receipt.recordedThrough;
+      }
       assert.equal(previous[0].toolCatalog, catalogId);
       await client.request("thread/resume", { threadId: thread, ...common });
       await inspectThread(thread, "resume");
@@ -1033,17 +1085,35 @@ try {
             outputTokens: lastUsage.output,
           });
       }
-      through = receipt.recordedThrough;
       sessionIds.add(thread);
-      await write({
-        kind: "recovered-checkpoint",
-        date: stamp(),
-        n: through,
-        nativeThread: thread,
-        interruptedOperation: pending[0].id,
-        reason:
-          "thread/read confirmed an interrupted compaction with no items or operator message; resume same session and retry the checkpoint only",
-      });
+      if (observedLoss) {
+        if (observedLoss.baseline) usageByThread.set(thread, observedLoss.baseline);
+        else usageByThread.delete(thread);
+        await write(observedLoss.observation);
+        await write({
+          kind: "resume-after-loss",
+          priorAuditSha256,
+          date: stamp(),
+          n: through,
+          nativeThread: thread,
+          interruptedTurn: acceptedTurnId,
+          nextOperatorTurn: through + 1,
+          operatorInputResent: false,
+          operationsReissued: 0,
+          reason:
+            "The native thread contains the accepted input and completed tools, without a final answer. Continue from the next scheduled input.",
+        });
+      } else {
+        await write({
+          kind: "recovered-checkpoint",
+          date: stamp(),
+          n: through,
+          nativeThread: thread,
+          interruptedOperation: receipt.providerAfter[0].id,
+          reason:
+            "thread/read confirmed an interrupted compaction with no items or operator message; resume same session and retry the checkpoint only",
+        });
+      }
     } else {
       thread = (await client.request("thread/start", { ...common, ephemeral: false })).thread.id;
       sessionIds.add(thread);
@@ -1160,7 +1230,7 @@ try {
     }
     await write({
       kind: "end",
-      status: "completed",
+      status: acceptedCheckpoint ? "finished-with-turn-loss" : "completed",
       date: stamp(),
       service: await retryTelemetry(),
     });
@@ -1193,6 +1263,13 @@ try {
     !replayLog &&
     !calibrationTurns
   ) {
-    await preserveSeriesCheckpoint({ scratch, home, rawPath, series, incomplete, thread });
+    await preserveSeriesCheckpoint({
+      scratch,
+      home,
+      rawPath,
+      series,
+      incomplete: incomplete || Boolean(acceptedCheckpoint),
+      thread,
+    });
   } else if (!recoveryProfile) await rm(scratch, { recursive: true, force: true });
 }

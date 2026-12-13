@@ -45,7 +45,8 @@ def audit_retention(rows, spec, completed):
         kind = row["kind"]
         if kind == "end":
             if (
-                reached_expiry_boundary and last_call_kind != "incomplete-native-call"
+                reached_expiry_boundary and not row.get("identifiedIncompleteCall")
+                and last_call_kind != "incomplete-native-call"
                 and str(row.get("error", "")).startswith("Timed out waiting for turn/start")
             ):
                 gaps.add("unobservedTimedOutCall")
@@ -99,6 +100,16 @@ def audit_retention(rows, spec, completed):
             "inToolResponse": (incomplete or sent) and any(contains(c.get("text")) for c in calls),
             "inModelToolArgs": (incomplete or sent) and any(contains(c.get("args")) for c in calls),
         }
+        # The live and recovered captures of one physical attempt can expose
+        # different portions. Count each channel at most once for that attempt.
+        for obs in row.get("lossObservations", []):
+            if obs.get("acceptedByAppServer") is True:
+                for channel, field in (("inRequestWire", "wire"), ("inOutputSchema", "outputSchema"), ("inExtraContext", "memory")):
+                    channels[channel] |= contains(obs.get(field))
+            channels["inProviderAnswer"] |= contains(obs.get("partialModelReply"))
+            for call in obs.get("memoryToolCalls", []):
+                channels["inModelToolArgs"] |= contains(call.get("args"))
+                channels["inToolResponse"] |= contains(call.get("text"))
         if after:
             observed_transport = sent or (incomplete and bool(reply or calls))
             if not incomplete or observed_transport:

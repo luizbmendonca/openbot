@@ -42,6 +42,32 @@ def usage(rows):
     }
 
 
+def partial_usage_events(row, parent):
+    traces = []
+    fork = str(row.get("sourceId") or "").startswith("probe-")
+    for capture in row.get("lossObservations", [row]):
+        events = capture.get("usage", [])
+        # A fork may report its inherited counters and stop before generating any tokens.
+        if (fork and parent and events and parent.get("cumulative") is not None and parent.get("last") is not None
+                and all(events[0].get(key) == parent[key] for key in ("cumulative", "last"))):
+            events = events[1:]
+        if events:
+            traces.append(events)
+    if len(traces) < 2:
+        return traces[0] if traces else []
+    # Live and persisted traces can cover overlapping intervals at different
+    # granularities. The greater observed subtotal for each metric is a valid lower bound.
+    measured = {}
+    for metric in TOKEN_METRICS:
+        subtotals = []
+        for events in traces:
+            values = [e["delta"][metric] for e in events if e["delta"].get(metric) is not None]
+            if values:
+                subtotals.append(sum(values))
+        measured[metric] = max(subtotals, default=None)
+    return [{"delta": measured, "provenance": "maximum observed partial subtotal by metric"}]
+
+
 def incomplete_native_calls(rows):
     """Return incomplete call observations without scoring or promoting the observed cost to a total."""
     calls = []
@@ -53,29 +79,35 @@ def incomplete_native_calls(rows):
             last_call = row
         if kind in ("turn", "compact-request") and row.get("usage"):
             parent_usage = row["usage"][-1]
+        if (kind == "end" and row.get("status") == "incomplete"
+                and row.get("error") == "Timed out waiting for turn/start"
+                and not row.get("identifiedIncompleteCall")
+                and not (last_call and last_call["kind"] == "incomplete-native-call"
+                         and last_call.get("method") == "turn/start")):
+            calls.append({
+                "trace": "legacy-timeout", "kind": "incomplete-native-call", "method": "turn/start",
+                "acceptedByAppServer": None, "n": None, "sourceId": None,
+                "nativeThread": None, "turnId": None, "usage": [],
+            })
         if kind != "incomplete-native-call":
             continue
-        observed = row.get("usage", [])
-        # The first update on a fork may just repeat the parent's counters, even
-        # if the fork stopped before it emitted its own first token observation.
-        if (parent_usage and observed and str(row.get("sourceId") or "").startswith("probe-")
-                and parent_usage.get("cumulative") is not None
-                and parent_usage.get("last") is not None
-                and all(observed[0].get(k) == parent_usage[k] for k in ("cumulative", "last"))):
-            observed = observed[1:]
+        observed = partial_usage_events(row, parent_usage)
+        operations = {}
+        for op in row.get("memoryToolCalls", []):
+            command = op["command"]
+            if command == "nap":
+                command += "/commit" if "text" in op["args"] else "/request"
+            key = (command, op.get("success"))
+            operations[key] = operations.get(key, 0) + 1
         calls.append({
-            "trace": "partial", "kind": kind, "n": row.get("n"), "sourceId": row.get("sourceId"),
+            "trace": "reconciled" if row.get("trace") == "reconciled" else "partial",
+            "kind": kind, "n": row.get("n"), "sourceId": row.get("sourceId"),
             "nativeThread": row.get("nativeThread"), "method": row.get("method"), "turnId": row.get("turnId"),
             "acceptedByAppServer": row.get("acceptedByAppServer"), "usage": observed,
-        })
-    end = rows[-1] if rows else {}
-    if (end.get("kind") == "end" and end.get("status") == "incomplete"
-            and end.get("error") == "Timed out waiting for turn/start"
-            and not (last_call and last_call["kind"] == "incomplete-native-call" and last_call.get("method") == "turn/start")):
-        calls.append({
-            "trace": "legacy-timeout", "kind": "incomplete-native-call", "method": "turn/start",
-            "acceptedByAppServer": None, "n": None, "sourceId": None,
-            "nativeThread": None, "turnId": None, "usage": [],
+            "nativeCompactions": row.get("nativeCompactions", []),
+            "observedToolOperations": [
+                {"command": command, "ok": ok, "count": count} for (command, ok), count in operations.items()
+            ],
         })
     return calls
 
@@ -232,7 +264,7 @@ def compare_replicates(base, arm, baseline, rows, a, b, qualification, has_repla
     diagnostic = matched and (base, arm) == ("A", "B") and a["toolCatalog"] == DIAGNOSTIC_CATALOG
     common = {r["sourceId"]: r for r in baseline if r["kind"] in ("turn", "probe")}
     for r in rows:
-        if r.get("sourceId") in common:
+        if r.get("kind") in ("turn", "probe") and r.get("sourceId") in common:
             assert common[r["sourceId"]]["operatorSha256"] == r["operatorSha256"]
 
     left, right = measured_pair_metrics(a), measured_pair_metrics(b)
@@ -410,7 +442,7 @@ def forced_compaction_answers(main, probes, compact):
     return events
 
 
-def natural_cycles(main, probes):
+def natural_cycles(main, probes, incomplete=()):
     """Count confirmed events on the public main trajectory; probes run on independent forks."""
     events = []
     for i, row in enumerate(main):
@@ -443,10 +475,32 @@ def natural_cycles(main, probes):
                 "msBetweenStarts": interval_ms,
                 "firstSubsequentProviderAnswer": answer,
             })
+    lost_events = {"main": [], "fork": []}
+    counted = {
+        (r.get("nativeThread"), r.get("turnId"), c["item"])
+        for r in [*main, *probes] for c in r.get("nativeCompactions", [])
+    }
+    for row in incomplete:
+        if row.get("method") != "turn/start" or not row.get("sourceId"):
+            continue
+        phase = "fork" if row["sourceId"].startswith("probe-") else "main"
+        for c in row.get("nativeCompactions", []):
+            key = (row.get("nativeThread"), row.get("turnId"), c["item"])
+            if key in counted:
+                continue
+            counted.add(key)
+            lost_events[phase].append({
+                "turn": row["n"], "sourceId": row["sourceId"], "nativeThread": row.get("nativeThread"),
+                "turnId": row.get("turnId"), "eventId": c["item"], "durationMs": c.get("ms"),
+                "startedEpochMs": c.get("startedEpochMs"), "completedEpochMs": c.get("completedEpochMs"),
+            })
     return {
         "observedMainTurns": len(main),
         "confirmedMainEvents": len(events),
         "eventsPer100ObservedMainTurns": 100 * len(events) / len(main) if main else None,
         "independentForkEvents": sum(len(r.get("nativeCompactions", [])) for r in probes),
+        "incompleteMainTurnEvents": lost_events["main"],
+        "incompleteForkEvents": lost_events["fork"],
+        "allConfirmedMainTrajectoryEvents": len(events) + len(lost_events["main"]),
         "events": events,
     }

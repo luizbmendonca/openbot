@@ -7,7 +7,6 @@ import {
   mkdir,
   mkdtemp,
   readFile,
-  rename,
   rm,
   stat,
   symlink,
@@ -17,6 +16,7 @@ import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { build } from "esbuild";
 import {
@@ -27,6 +27,7 @@ import {
   isolatedFeatures,
 } from "./strategy-model-catalog.mjs";
 import { preserveSeriesCheckpoint } from "./strategy-profile-checkpoint.mjs";
+import { observeUnansweredTurn, restoreSeriesCheckpoint } from "./strategy-resume-turn.mjs";
 
 const inventoryFixture = {
   type: "mcpToolCall",
@@ -48,10 +49,10 @@ for (const changed of [
 ]) {
   assert.equal(auditedEmptyInventory("item/completed", { ...inventoryFixture, ...changed }), null);
 }
-const [reportPath, catalogPath, checkpointCheck] = process.argv.slice(2);
+const [reportPath, catalogPath, optionalCheck] = process.argv.slice(2);
 assert.ok(
   reportPath,
-  "Usage: node scripts/pilot/strategy-code-mode-loopback.mjs REPORT.json [models_cache.json]",
+  "Usage: node scripts/pilot/strategy-code-mode-loopback.mjs REPORT.json [models_cache.json] [--verify-checkpoint|--verify-continuation]",
 );
 const modelName = "gpt-5.6-luna";
 const cli = process.env.OPENBOT_CODEX_PATH || "codex";
@@ -63,7 +64,12 @@ const original = JSON.parse(
 );
 const model = original.models.find((m) => m.slug === modelName);
 assert.equal(model?.tool_mode, "code_mode_only");
-const root = await mkdtemp(join(tmpdir(), "openbot-g04-dispatch-"));
+const root = await mkdtemp(
+  join(
+    tmpdir(),
+    optionalCheck === "--verify-checkpoint" ? "openbot-native-series-" : "openbot-g04-dispatch-",
+  ),
+);
 const home = join(root, "codex");
 const source = process.cwd();
 const resultPath = resolve(reportPath);
@@ -122,7 +128,8 @@ const server = createServer(async (req, res) => {
       phase.advertised = advertised;
     }
     phase.requests++;
-    if (phase.holdUntilStop) {
+    const reply = phase.continuationReply?.(body, phase.requests);
+    if (phase.holdUntilStop || reply?.hold) {
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       res.write(": synthetic provider accepted the request and is waiting\n\n");
       phase.forwarded();
@@ -139,7 +146,7 @@ const server = createServer(async (req, res) => {
       );
       phase.output = receipt.output;
     }
-    assert.ok(phase.requests <= 2);
+    assert.ok(phase.requests <= (phase.continuationReply ? 3 : 2));
     const item =
       phase.requests === 1
         ? {
@@ -148,7 +155,7 @@ const server = createServer(async (req, res) => {
             call_id: callId,
             name: "exec",
             status: "completed",
-            input: scriptFor(phase.arm),
+            input: phase.script ?? scriptFor(phase.arm),
           }
         : {
             type: "message",
@@ -156,7 +163,11 @@ const server = createServer(async (req, res) => {
             role: "assistant",
             status: "completed",
             content: [
-              { type: "output_text", text: "Synthetic transport complete.", annotations: [] },
+              {
+                type: "output_text",
+                text: reply?.answer ?? "Synthetic transport complete.",
+                annotations: [],
+              },
             ],
           };
     const rid = "resp_" + callId + "_" + phase.requests;
@@ -191,6 +202,160 @@ const server = createServer(async (req, res) => {
   }
 });
 let client;
+
+async function waitForContinuation(event, label) {
+  let timer;
+  try {
+    return await Promise.race([
+      event,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error(phase?.error ?? label)), 20000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Interrupt after the real dynamic-tool result reaches the localhost provider, before its answer.
+async function checkContinuation(common, tools, start, stopMode) {
+  const marker = "Inspect memory once and report its receipt. [synthetic continuation]";
+  const script = 'text(await tools.memory__operate({command:"inspect",args:{}}));';
+  const requestHeld = Promise.withResolvers();
+  const originalDone = Promise.withResolvers();
+  const emptyDone = Promise.withResolvers();
+  const callId = "inspect-once";
+  let pending;
+  let comparison;
+  const settings = { ...common, environments: [], selectedCapabilityRoots: [] };
+  const { thread } = await client.request("thread/start", {
+    ...settings,
+    ephemeral: false,
+    dynamicTools: tools,
+  });
+  await checkThreadCatalog(client, thread.id, "C", tools);
+  const options = { threadId: thread.id, environments: [], effort: "low" };
+  phase = {
+    arm: "C",
+    callId,
+    script,
+    requests: 0,
+    receipts: 0,
+    nativeEvents: [],
+    unexpected: [],
+    forwarded: requestHeld.resolve,
+    finish: originalDone.resolve,
+    continuationReply(body, n) {
+      if (n === 1) return;
+      const { input, ...fields } = body;
+      const userInputs = input.filter(
+        (item) => item.role === "user" && item.content?.some((part) => part.text === marker),
+      );
+      assert.equal(userInputs.length, 1);
+      const calls = input.filter(
+        (item) =>
+          item.type === "custom_tool_call" && item.call_id === callId && item.input === script,
+      );
+      const outputs = input.filter(
+        (item) => item.type === "custom_tool_call_output" && item.call_id === callId,
+      );
+      assert.equal(calls.length, 1);
+      assert.equal(outputs.length, 1);
+      const receipt = outputs[0].output.filter((part) => part.text === "SYNTHETIC_RECEIPT");
+      assert.equal(receipt.length, 1);
+      if (n === 2) {
+        pending = { input, fields };
+        return { hold: true };
+      }
+      assert.equal(n, 3);
+      assert.ok(
+        isDeepStrictEqual(input.slice(0, pending.input.length), pending.input),
+        "Pending input changed before the abort marker",
+      );
+      const extra = input.slice(pending.input.length);
+      assert.equal(extra.length, 1);
+      assert.equal(extra[0].type, "message");
+      assert.equal(extra[0].role, "user");
+      assert.equal(extra[0].content.length, 1);
+      assert.equal(extra[0].content[0].type, "input_text");
+      assert.match(extra[0].content[0].text, /^<turn_aborted>[\s\S]+<\/turn_aborted>$/);
+      const names = new Set([...Object.keys(fields), ...Object.keys(pending.fields)]);
+      const changed = [...names].filter((k) => !isDeepStrictEqual(fields[k], pending.fields[k]));
+      assert.deepEqual(changed, ["client_metadata"]);
+      comparison = {
+        identicalOrderedPrefix: pending.input.map((item) =>
+          [item.type, item.role].filter(Boolean).join("/"),
+        ),
+        addedItems: [{ type: extra[0].type, role: extra[0].role, marker: "turn_aborted" }],
+        changedFieldsOutsideInput: changed,
+      };
+      return { answer: "Fixture received " + receipt[0].text };
+    },
+  };
+  try {
+    const original = (
+      await client.request("turn/start", { ...options, input: [{ type: "text", text: marker }] })
+    ).turn;
+    await waitForContinuation(requestHeld.promise, "Pending tool output did not reach the fixture");
+    if (stopMode === "turn/interrupt") {
+      await client.request("turn/interrupt", { threadId: thread.id, turnId: original.id });
+      assert.equal(
+        await waitForContinuation(originalDone.promise, "Interruption timed out"),
+        "interrupted",
+      );
+    }
+    await client.stop();
+    await start();
+    const resumed = await client.request("thread/resume", { ...settings, threadId: thread.id });
+    assert.equal(resumed.thread.id, thread.id);
+    phase.finish = emptyDone.resolve;
+    const empty = (await client.request("turn/start", { ...options, input: [] })).turn;
+    assert.equal(await waitForContinuation(emptyDone.promise, "Empty turn timed out"), "completed");
+    assert.equal(phase.error, undefined);
+    assert.notEqual(empty.id, original.id);
+    const read = await client.request("thread/read", { threadId: thread.id, includeTurns: true });
+    assert.deepEqual(
+      read.thread.turns.map((turn) => turn.id),
+      [original.id, empty.id],
+    );
+    const [first, second] = read.thread.turns;
+    const originalMessages = first.items.filter((i) => i.type === "userMessage");
+    const emptyMessages = second.items.filter((i) => i.type === "userMessage");
+    const toolCalls = first.items.filter((i) => i.type === "dynamicToolCall");
+    assert.equal(first.status, "interrupted");
+    assert.equal(second.status, "completed");
+    assert.equal(originalMessages.length, 1);
+    assert.equal(originalMessages[0].content[0].text, marker);
+    assert.equal(emptyMessages.length, 0);
+    assert.equal(toolCalls.length, 1);
+    assert.equal(toolCalls[0].status, "completed");
+    assert.equal(toolCalls[0].success, true);
+    const answers = second.items
+      .filter((item) => item.type === "agentMessage")
+      .map((item) => item.text);
+    assert.deepEqual(answers, ["Fixture received SYNTHETIC_RECEIPT"]);
+    assert.equal(phase.requests, 3);
+    assert.equal(phase.receipts, 1);
+    assert.deepEqual(phase.unexpected, []);
+    assert.ok(comparison);
+    return {
+      stopMode,
+      sameThread: true,
+      sameTurn: false,
+      originalTurnStatus: first.status,
+      emptyTurnStatus: second.status,
+      originalUserMessages: originalMessages.length,
+      newUserMessages: emptyMessages.length,
+      dynamicToolInvocations: phase.receipts,
+      originalToolStatus: toolCalls[0].status,
+      localProviderRequests: phase.requests,
+      returnedAnswer: answers[0],
+      inputComparison: comparison,
+    };
+  } finally {
+    phase = undefined;
+  }
+}
 try {
   await mkdir(home, { mode: 0o700 });
   const keep = new Set(["PATH", "TMP", "TEMP", "TMPDIR", "SYSTEMROOT", "SystemRoot", "LANG"]);
@@ -285,6 +450,7 @@ try {
   const results = [];
   let lastMainThread;
   let checkpoint;
+  const continuation = [];
   const check = async (arm, stage, thread, tools) => {
     const inventory = await checkThreadCatalog(client, thread.id, arm, tools);
     let finish;
@@ -399,10 +565,16 @@ try {
       await check(arm, "resume", restored, tools);
       lastMainThread = main.id;
     }
+    if (optionalCheck === "--verify-continuation") {
+      const tools = memoryStrategyTools(store.taskMemory.strategies.engine("siesta"));
+      for (const stopMode of ["process-stop", "turn/interrupt"]) {
+        continuation.push(await checkContinuation(common, tools, start, stopMode));
+      }
+    }
   } finally {
     store.taskMemory.close();
   }
-  if (checkpointCheck === "--verify-checkpoint") {
+  if (optionalCheck === "--verify-checkpoint") {
     const audit = await mkdtemp(join(tmpdir(), "openbot-g04-checkpoint-"));
     const marker = "Reconcile this single synthetic input.";
     try {
@@ -450,7 +622,10 @@ try {
       assert.equal(descriptor.originalDirectory, root);
       await assert.rejects(lstat(join(saved, "codex", "auth.json")), { code: "ENOENT" });
       assert.equal(await readFile(sentinel, "utf8"), "synthetic");
-      await rename(saved, descriptor.originalDirectory);
+      await restoreSeriesCheckpoint(join(audit, "test.jsonl"), ack.turn.id, [
+        { series: "forced", toolCatalog: "isolated-local-memory-v4" },
+        { kind: "end", status: "incomplete" },
+      ]);
       await start();
       const reconciled = await client.request("thread/read", {
         threadId: lastMainThread,
@@ -462,6 +637,17 @@ try {
         (item) => item.type === "userMessage" && item.content?.some((part) => part.text === marker),
       );
       assert.equal(userInputs.length, 1);
+      const previous = reconciled.thread.turns.at(-2);
+      const { observation } = await observeUnansweredTurn({
+        thread: reconciled.thread,
+        entry: { n: 3, id: "CHECKPOINT-3", text: marker },
+        lastCompletedId: previous.id,
+        expectedId: turn.id,
+        home,
+      });
+      assert.equal(observation.turnId, ack.turn.id);
+      assert.equal(observation.memoryToolCalls.length, 0);
+
       assert.equal(turn.items.filter((item) => item.type === "agentMessage").length, 0);
       assert.equal(phase.requests, 1);
       checkpoint = {
@@ -490,10 +676,13 @@ try {
     upstreamToolCalls: 0,
     credentialsCopied: false,
     ...(checkpoint ? { incompleteCheckpoint: checkpoint } : {}),
+    ...(continuation.length ? { emptyTurnContinuation: continuation } : {}),
     results,
   };
   await writeFile(resultPath, JSON.stringify(report, null, 2) + "\n");
   console.log("Dispatcher verified in", results.length, "local cases with zero upstream requests");
+  if (continuation.length)
+    console.log("Empty turn continuation verified for both interruption modes");
 } finally {
   await client?.stop();
   server.closeAllConnections();

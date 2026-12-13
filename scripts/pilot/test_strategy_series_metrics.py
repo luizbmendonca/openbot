@@ -29,6 +29,15 @@ def arm_report(semantic=2, main=10, probes=7, turns=2, catalog=FORMAL_CATALOG):
 
 
 class SeriesMetricsTests(unittest.TestCase):
+    def test_partial_observation_is_not_compared_as_a_completed_reply(self):
+        header = {"kind": "start", "corpusSha256": "same"}
+        full = {"kind": "turn", "sourceId": "n24", "wireSha256": "wire", "operatorSha256": "operator"}
+        partial = {"kind": "reconciled-incomplete-turn", "sourceId": "n24", "wire": []}
+        pair = compare_replicates("A", "C", [header, full], [header, partial], arm_report(),
+                                  {**arm_report(), "completed": False}, {"A": None, "C": None}, False)
+        self.assertFalse(pair["comparableCompletePair"])
+        self.assertEqual(pair["mainCallsWithDifferentWireOrSchema"], 0)
+
     def test_compaction_rate_excludes_fork_and_distinguishes_empty_sample(self):
         self.assertIsNone(natural_cycles([], [])["eventsPer100ObservedMainTurns"])
         observed = natural_cycles([{"n": 1}], [{"nativeCompactions": [{"item": "fork-only"}]}])
