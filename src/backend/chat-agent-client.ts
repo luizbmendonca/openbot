@@ -14,9 +14,12 @@ import {
   getArray,
   getString,
   isRecord,
+  type RequestId,
+  type RpcError,
   type TurnRecord,
 } from "./protocol";
 import {
+  type ChatMemoryTool,
   type FileAccess,
   type ProviderConnection,
   ProviderWindowError,
@@ -36,6 +39,10 @@ export class ChatAgentClient
 {
   readonly provider;
   running = false;
+  #memoryCalls = new Map<
+    RequestId,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >();
   #instructions = new Map<string, string>();
   #turns = new Map<string, TurnRecord[]>();
   #active = new Map<string, { id: string; controller: AbortController; promise: Promise<void> }>();
@@ -58,8 +65,62 @@ export class ChatAgentClient
     this.#turns.clear();
   }
   notify() {}
-  respond() {}
-  respondError() {}
+  respond(id: RequestId, value: unknown) {
+    this.#memoryCalls.get(id)?.resolve(value);
+  }
+  respondError(id: RequestId, error: RpcError) {
+    this.#memoryCalls.get(id)?.reject(Error(error.message));
+  }
+  #memoryTool(params: unknown, threadId: string, turnId: string): ChatMemoryTool | undefined {
+    if (!isRecord(params) || !isRecord(params.memoryTool)) return;
+    const description = getArray(params.memoryTool, "tools").find(
+      (tool) => getString(tool, "name") === "operate",
+    );
+    if (
+      !isRecord(description) ||
+      !isRecord(description.inputSchema) ||
+      typeof params.memoryCurrent !== "function"
+    )
+      throw Error("Memory tools require a live strategy and capability.");
+    const current = params.memoryCurrent as () => boolean;
+    return {
+      schema: description.inputSchema,
+      description: String(description.description),
+      current,
+      operate: async (args, signal) => {
+        signal.throwIfAborted();
+        const id = randomUUID();
+        const response = new Promise<unknown>((resolve, reject) =>
+          this.#memoryCalls.set(id, { resolve, reject }),
+        );
+        const abort = () => this.#memoryCalls.get(id)?.reject(Error("Memory request interrupted."));
+        signal.addEventListener("abort", abort, { once: true });
+        try {
+          this.emit("request", {
+            id,
+            method: "item/tool/call",
+            params: {
+              threadId,
+              turnId,
+              callId: id,
+              namespace: "memory",
+              tool: "operate",
+              arguments: args,
+            },
+          });
+          const result = await response;
+          if (!isRecord(result) || result.success !== true)
+            throw Error("The memory operation was refused.");
+          return getArray(result, "contentItems")
+            .map((item) => getString(item, "text") ?? "")
+            .join("\n");
+        } finally {
+          this.#memoryCalls.delete(id);
+          signal.removeEventListener("abort", abort);
+        }
+      },
+    };
+  }
   async request<T>(method: string, params: unknown): Promise<T> {
     if (!this.running) throw new Error("Provider disconnected.");
     const threadId = getString(params, "threadId") ?? randomUUID();
@@ -150,6 +211,7 @@ export class ChatAgentClient
             getString(params, "memoryResearchRun"),
             selected,
             fileOutput,
+            this.#memoryTool(params, threadId, turn.id),
           ),
         );
         this.#active.set(threadId, { id: turn.id, controller, promise });
@@ -169,6 +231,7 @@ export class ChatAgentClient
     researchRun: string | null,
     selected: FileAccess,
     fileOutput?: FileSkillOutput,
+    memory?: ChatMemoryTool,
   ) {
     const notify = (method: string, params: Record<string, unknown>) =>
       this.emit("notification", { method, params: { threadId, turnId: turn.id, ...params } });
@@ -203,9 +266,11 @@ export class ChatAgentClient
                   },
               format,
               fileOutput,
+              memory,
             ).catch(async (error) => {
               if (
                 signal.aborted ||
+                memory ||
                 fileRead ||
                 !(error instanceof Error) ||
                 !/quota|rate limit/i.test(error.message)

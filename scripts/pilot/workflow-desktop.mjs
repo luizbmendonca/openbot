@@ -78,6 +78,18 @@ async function renderer(phase, pageURL) {
       "browser returned",
     );
   }
+  if (phase === "memory") {
+    const selector = await until(
+      () => document.querySelector('select[aria-label="Conversation memory strategy"]:enabled'),
+      "chat memory selector",
+    );
+    selector.value = "openbot";
+    selector.dispatchEvent(new Event("change", { bubbles: true }));
+    await until(
+      async () => (await api.agent.readMemoryStrategy(bot.id)).effective === "openbot",
+      "OpenBot memory selected",
+    );
+  }
   title.click();
   function input(element, value) {
     element.value = value;

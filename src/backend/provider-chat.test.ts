@@ -50,6 +50,126 @@ afterEach(() => {
 });
 
 describe("operator model transports", () => {
+  it("revalidates a previously disclosed file before a memory tool continuation", async () => {
+    let shared = true;
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(requestedFile())
+      .mockResolvedValueOnce(
+        Response.json({
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: "memory",
+                    function: {
+                      name: "memory_operate",
+                      arguments: JSON.stringify({ command: "recall", args: { query: "arquivo" } }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    const file = {
+      available: () => shared,
+      current: () => shared,
+      read: async () => "FILE-MARKER-66",
+    };
+    const memory = {
+      description: "active book",
+      schema: { type: "object" },
+      current: () => true,
+      operate: async () => {
+        shared = false;
+        return "Arquivo fora de escopo.";
+      },
+    };
+    await expect(
+      runProviderChat(
+        config("ollama"),
+        "Consultar",
+        new AbortController().signal,
+        64,
+        file,
+        undefined,
+        undefined,
+        memory,
+      ),
+    ).rejects.toThrow("revoked");
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][1].body).toContain("FILE-MARKER-66");
+  });
+
+  it.each(["ollama", "lmstudio"] as const)(
+    "executes only the active memory tool and counts both calls on %s",
+    async (provider) => {
+      const requested = () =>
+        Response.json({
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: "m-1",
+                    type: "function",
+                    function: {
+                      name: "memory_operate",
+                      arguments: JSON.stringify({ command: "recall", args: { query: "decisão" } }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 7, completion_tokens: 3 },
+        });
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(requested())
+        .mockResolvedValueOnce(completion("Recebido."));
+      vi.stubGlobal("fetch", fetch);
+      let allowed = true;
+      const memory = {
+        description: "Active book",
+        schema: { type: "object" },
+        current: () => allowed,
+        operate: vi.fn(async () => "[#source-30] Piqui"),
+      };
+      const ask = () =>
+        runProviderChat(
+          config(provider),
+          "Consultar",
+          new AbortController().signal,
+          64,
+          undefined,
+          undefined,
+          undefined,
+          memory,
+        );
+      expect(await ask()).toEqual({ text: "Recebido.", inputTokens: 10, outputTokens: 5 });
+      expect(memory.operate.mock.calls).toHaveLength(1);
+      expect(JSON.parse(fetch.mock.calls[1][1].body).messages.at(-1)).toMatchObject({
+        role: "tool",
+        content: "[#source-30] Piqui",
+        tool_call_id: "m-1",
+      });
+      fetch.mockClear().mockResolvedValueOnce(requested());
+      memory.operate.mockImplementationOnce(async () => {
+        allowed = false;
+        return "dado revogado";
+      });
+      await expect(ask()).rejects.toThrow("changed");
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each(["ollama", "lmstudio"] as const)(
     "P02 %s distinguishes stopped server and missing model; plain text works without tools",
     async (provider) => {

@@ -203,6 +203,9 @@ try {
     "the rendered window",
   );
   const info = await api("getAppInfo");
+  const hasSelector = await evaluate(
+    'typeof window.openbot.agent.setMemoryStrategy === "function"',
+  );
   assert.equal(info.name, "OpenBot Operador");
   assert.equal(info.version, version);
   if (phase === "signed-feed") {
@@ -282,6 +285,16 @@ try {
     });
     await api("saveSetup", { preferredProvider: "ollama" });
     state.bot = (await api("agent.createBot")).id;
+    state.hasSelectorAtSeed = hasSelector;
+    if (hasSelector) {
+      assert.equal((await api("agent.readMemoryStrategy", state.bot)).selected, "native");
+      assert.equal(
+        (await api("agent.setMemoryStrategy", state.bot, "openbot")).effective,
+        "openbot",
+      );
+    } else {
+      await api("agent.changeTaskMemory", state.bot, { action: "toggle", enabled: true });
+    }
     state.ids = [];
     for (const text of seedMessages) {
       const { id, reply } = await send(text);
@@ -291,6 +304,19 @@ try {
     }
   }
   if (phase === "reopen") {
+    if (hasSelector) {
+      const before = await api("agent.readMemoryStrategy", state.bot);
+      if (state.hasSelectorAtSeed) assert.equal(before.effective, "openbot");
+      else {
+        // The 0.2.2 JSON profile cannot prove who chose its legacy default.
+        assert.equal(before.selected, "native");
+        assert.equal(
+          (await api("agent.setMemoryStrategy", state.bot, "openbot")).effective,
+          "openbot",
+        );
+        console.log("Selected OpenBot explicitly after the legacy profile opened in Native.");
+      }
+    }
     if (info.installation) {
       function installationDetails() {
         const menu = document.querySelector('button[aria-label="Open account menu"]');

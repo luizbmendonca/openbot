@@ -5,10 +5,14 @@ import type { BotMessage } from "../data";
 export function TaskMemoryPanel(props: {
   botId: string;
   messages: BotMessage[];
+  activeStrategy: string | null | undefined;
   openSourceId?: string;
 }) {
+  const [inspectSaved, setInspectSaved] = createSignal(false);
+  const reading = () =>
+    props.activeStrategy === "openbot" || !!props.openSourceId || inspectSaved();
   const [view, { refetch }] = createResource(
-    () => ({ id: props.botId, count: props.messages.length }),
+    () => reading() && { id: props.botId, count: props.messages.length },
     ({ id }) => window.openbot.agent.readTaskMemory(id),
   );
   const [now, setNow] = createSignal(Date.now());
@@ -59,20 +63,22 @@ export function TaskMemoryPanel(props: {
       <div class="agent-settings-section-heading">
         <strong>Task memory</strong>
       </div>
-      <Show when={view()}>
+      <Show when={!reading()}>
+        <button type="button" onClick={() => setInspectSaved(true)}>
+          View saved OpenBot sources
+        </button>
+      </Show>
+      <Show when={reading() && view()}>
         {(memory) => (
           <>
-            <label>
-              <input
-                type="checkbox"
-                checked={memory().enabled}
-                disabled={busy()}
-                onChange={(event) =>
-                  void apply({ action: "toggle", enabled: event.currentTarget.checked })
-                }
-              />{" "}
-              Use memory in this conversation
-            </label>
+            <Show
+              when={
+                props.openSourceId &&
+                !memory().sharedReferences?.some((ref) => ref.sourceId === props.openSourceId)
+              }
+            >
+              <p role="status">This source is unavailable in this conversation.</p>
+            </Show>
             <Show when={memory().entries.length > 0}>
               <input
                 type="search"
@@ -157,19 +163,21 @@ export function TaskMemoryPanel(props: {
                     <small>{entry.sourceId}</small>
                   </details>
                   <Show
-                    when={editing() === entry.id}
+                    when={props.activeStrategy === "openbot" && editing() === entry.id}
                     fallback={
                       <div>
-                        <button
-                          type="button"
-                          disabled={busy()}
-                          onClick={() => {
-                            setEditing(entry.id);
-                            setReplacement(entry.text);
-                          }}
-                        >
-                          Correct
-                        </button>
+                        <Show when={props.activeStrategy === "openbot"}>
+                          <button
+                            type="button"
+                            disabled={busy()}
+                            onClick={() => {
+                              setEditing(entry.id);
+                              setReplacement(entry.text);
+                            }}
+                          >
+                            Correct
+                          </button>
+                        </Show>
                         <button
                           type="button"
                           disabled={busy()}
@@ -226,37 +234,41 @@ export function TaskMemoryPanel(props: {
                 </details>
               )}
             </For>
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                void apply({ action: "add", kind: kind(), text: text() });
-              }}
-            >
-              <label>
-                Remember as{" "}
-                <select
-                  value={kind()}
-                  onChange={(e) => setKind(e.currentTarget.value as MemoryKind)}
-                >
-                  <For each={memoryKinds}>
-                    {(option) => <option value={option}>{option}</option>}
-                  </For>
-                </select>
-              </label>
-              <textarea
-                aria-label="Memory to save"
-                value={text()}
-                maxLength={2000}
-                onInput={(e) => setText(e.currentTarget.value)}
-              />
-              <button type="submit" disabled={!text().trim() || busy()}>
-                Save memory
-              </button>
-            </form>
-            <small>
-              Forgetting excludes the item from future context. The original stays in the local
-              history unless you select erasure.
-            </small>
+            <Show when={props.activeStrategy === "openbot"}>
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void apply({ action: "add", kind: kind(), text: text() });
+                }}
+              >
+                <label>
+                  Remember as{" "}
+                  <select
+                    value={kind()}
+                    onChange={(e) => setKind(e.currentTarget.value as MemoryKind)}
+                  >
+                    <For each={memoryKinds}>
+                      {(option) => <option value={option}>{option}</option>}
+                    </For>
+                  </select>
+                </label>
+                <textarea
+                  aria-label="Memory to save"
+                  value={text()}
+                  maxLength={2000}
+                  onInput={(e) => setText(e.currentTarget.value)}
+                />
+                <button type="submit" disabled={!text().trim() || busy()}>
+                  Save memory
+                </button>
+              </form>
+            </Show>
+            <Show when={memory().entries.length > 0}>
+              <small>
+                Forgetting excludes the item from future context. The original stays in the local
+                history unless you select erasure.
+              </small>
+            </Show>
           </>
         )}
       </Show>

@@ -1,0 +1,284 @@
+// @vitest-environment node
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  ArrayStore,
+  DEFAULT_LIMITS,
+  MemoryBook,
+  type Provenance,
+} from "../../vendor/siesta/src/index";
+import type { MemoryTurn } from "./memory-strategies";
+import { createSiestaStrategy } from "./siesta-strategy";
+
+let path: string;
+let engine: ReturnType<typeof createSiestaStrategy>;
+let sources: Map<string, string>;
+let turn: MemoryTurn;
+beforeEach(() => {
+  path = mkdtempSync(join(tmpdir(), "openbot-siesta-"));
+  engine = createSiestaStrategy(path);
+  sources = new Map();
+  turn = {
+    conversationId: "first",
+    messageId: "current",
+    query: "",
+    budget: 4096,
+    revision: 1,
+    target: { provider: "codex" },
+    isCurrent: () => true,
+    source: (id) => sources.get(id) ?? null,
+    sourceAuthor: () => "user",
+  };
+});
+afterEach(() => {
+  engine.close?.();
+  rmSync(path, { recursive: true, force: true });
+});
+const run = (command: string, args: unknown = {}, t = turn) => engine.execute!(t, command, args);
+const note = async (id: string, claim: string, tag = "decided") => {
+  sources.set(id, claim);
+  return JSON.parse(
+    await run("note", {
+      sourceId: id,
+      excerpt: claim,
+      text: tag === "said" ? '"' + claim + '"' : claim,
+      tag,
+    }),
+  );
+};
+it("uses the upstream wake even for an independent question, persists notes and opens their sources", async () => {
+  expect((await engine.prepare(turn)).text).toContain("siesta v1");
+  await note("first-choice", "Escolhi a oficina Girassol.", "said");
+  await expect(
+    run("note", {
+      sourceId: "first-choice",
+      excerpt: "Escolhi a oficina Girassol.",
+      text: "A compra foi aprovada.",
+      tag: "decided",
+    }),
+  ).rejects.toThrow("fala");
+  expect((await engine.prepare({ ...turn, query: "Traduza mapa" })).sourceIds).toEqual([
+    "first-choice",
+  ]);
+  engine.close?.();
+  engine = createSiestaStrategy(path);
+  expect(await run("recall", { query: "girassol" })).toContain("[#first-choice]");
+  expect((await engine.prepare({ ...turn, conversationId: "second" })).text).not.toContain(
+    "Girassol",
+  );
+  await expect(engine.prepare({ ...turn, budget: 100 })).rejects.toThrow("janela");
+});
+it("refuses to turn a clipped denial or conditional sentence into an operator decision", async () => {
+  for (const source of [
+    "Não autorizei a compra.",
+    "Autorizo a compra. Somente depois da vistoria.",
+    "Se a vistoria passar, autorizo a compra.",
+  ]) {
+    sources.set("quote", source);
+    const clipped = source.includes("Autorizo a compra.")
+      ? "Autorizo a compra."
+      : source.includes("autorizei")
+        ? "autorizei a compra."
+        : "autorizo a compra.";
+    for (const excerpt of [source, clipped]) {
+      await expect(
+        run("note", { sourceId: "quote", tag: "decided", excerpt, text: clipped }),
+      ).rejects.toThrow("fala");
+    }
+    expect((await engine.prepare(turn)).sourceIds).toEqual([]);
+  }
+  await note("affirmed", "Não autorizei a compra.");
+  expect(await run("recall", { query: "compra" })).toContain("Não autorizei a compra.");
+});
+it("preserves only the still-authorized statement from the same source after expiry, sweep and restart", async () => {
+  const first = "Meu teto é R$ 8000.",
+    second = "Meu marcador é MELRO-947.";
+  sources.set("one", first + " " + second);
+  for (const text of [first, second])
+    await run("note", { sourceId: "one", excerpt: text, text, tag: "decided" });
+  sources.set("one", first);
+  expect((await engine.prepare(turn)).text).toContain(first);
+  expect(await run("recall", { query: "MELRO" })).not.toContain("MELRO-947");
+  engine.withdraw!({
+    conversationId: "first",
+    sourceIds: ["one"],
+    reason: "erase",
+    source: turn.source,
+  });
+  engine.close?.();
+  engine = createSiestaStrategy(path);
+  expect((await engine.prepare(turn)).text).toContain(first);
+  expect(readFileSync(join(path, "siesta.sqlite")).includes(Buffer.from("MELRO-947"))).toBe(false);
+});
+it("uses the upstream nap validator, binds its inputs and rechecks selective withdrawal and selection at commit", async () => {
+  for (let i = 0; i < 36; i++) await note("id-" + i, "A etiqueta da estante é " + i + ".", "said");
+  const next = JSON.parse(await run("nap"));
+  const firstId = Number(next.block.split("-")[0]);
+  const protectedText = "A etiqueta da estante é " + firstId + ".";
+  expect(next.prompt).toContain("Compress memories");
+  await expect(
+    run("nap", { ...next, text: "Resumo sem a citação obrigatória." }),
+  ).rejects.toThrow();
+  const nextNote = await note("another", "Selo provisório.");
+  expect(nextNote.nextNap.prompt).toContain("etiqueta");
+  await expect(run("nap", { ...next, text: '"A etiqueta da estante é 0."' })).rejects.toThrow(
+    "venceu",
+  );
+  const proposal = JSON.parse(await run("nap"));
+  const changed = { ...turn, isCurrent: () => false };
+  await expect(
+    run("nap", { ...proposal, text: '"A etiqueta da estante é 0."' }, changed),
+  ).rejects.toThrow("descartado");
+  sources.delete("id-" + firstId);
+  expect(await run("nap")).not.toContain(protectedText);
+  await expect(run("nap", { ...proposal, text: '"A etiqueta da estante é 0."' })).rejects.toThrow();
+  const after = await note("further", "Outro fato confirmado.");
+  expect(JSON.stringify(after.nextNap)).not.toContain(protectedText);
+  sources.set("id-" + firstId, protectedText);
+  const final = JSON.parse(await run("nap"));
+  const [lo, hi] = final.block.split("-").map(Number);
+  const summary =
+    "Etiquetas contadas. " +
+    Array.from(
+      { length: hi - lo + 1 },
+      (_, i) => '"A etiqueta da estante é ' + (lo + i) + '."',
+    ).join(" ");
+  expect(JSON.parse(await run("nap", { ...final, text: summary })).saved).toBe(true);
+  expect(await run("zoom", { block: final.block })).toContain("Etiquetas contadas.");
+  await run("forget", { block: final.block });
+  expect(await run("zoom", { block: final.block })).not.toContain("Etiquetas contadas.");
+  sources.set("correction", "Agora o teto é 420.");
+  await run("correct", {
+    sourceId: "correction",
+    id: 0,
+    excerpt: "Agora o teto é 420.",
+    text: "Agora o teto é 420.",
+    tag: "decided",
+  });
+  expect(await run("recall", { query: "420" })).toContain("correction");
+  await run("remove", { id: 0 });
+  expect(await run("recall", { query: "420" })).not.toContain("420");
+  await expect(
+    run("note", {
+      sourceId: "correction",
+      excerpt: "Agora o teto é 420.",
+      text: "Agora o teto é 420.",
+      tag: "decided",
+    }),
+  ).rejects.toThrow("removed");
+  expect((await engine.prepare(turn)).text).not.toContain("Agora o teto é 420.");
+});
+
+it("withdraws a summary over a corrected entry when only the appended correction loses visibility", async () => {
+  for (let i = 0; i < 38; i++) await note("s" + i, "A ficha desta sala é " + i + ".");
+  const block = JSON.parse(await run("nap")).block;
+  const root = Number(block.split("-")[0]);
+  const secret = "O sinal corrigido é MELRO-OCULTO.",
+    retained = "O livro azul está guardado.";
+  sources.set("later", secret + " " + retained);
+  await run("correct", {
+    id: root,
+    sourceId: "later",
+    excerpt: secret,
+    text: secret,
+    tag: "decided",
+  });
+  await run("note", { sourceId: "later", excerpt: retained, text: retained, tag: "decided" });
+  let summary: string | undefined;
+  for (let i = 0; i < 40; i++) {
+    const next = JSON.parse(await run("nap"));
+    if (!next.block) break;
+    const usesCorrection = next.prompt.includes(secret);
+    await run("nap", { ...next, text: usesCorrection ? secret : "Fichas numeradas." });
+    if (usesCorrection) {
+      summary = next.block;
+      break;
+    }
+  }
+  expect(summary).toBeDefined();
+  expect(await run("zoom", { block: summary })).toContain(secret);
+  sources.set("later", retained);
+  for (const sweep of [false, true]) {
+    if (sweep)
+      engine.withdraw!({
+        conversationId: "first",
+        sourceIds: ["later"],
+        reason: "erase",
+        source: turn.source,
+      });
+    expect((await engine.prepare(turn)).text).not.toContain(secret);
+    expect(await run("recall", { query: "MELRO" })).not.toContain(secret);
+    expect(await run("zoom", { block: summary })).not.toContain(secret);
+    expect(await run("recall", { query: "livro azul" })).toContain(retained);
+  }
+  engine.close?.();
+  expect(readFileSync(join(path, "siesta.sqlite")).includes(Buffer.from(secret))).toBe(false);
+});
+
+it("compares the host against the upstream book on an identical authorized transcript", async () => {
+  const now = new Date("2030-02-12T12:00:00Z");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  try {
+    const ref = new MemoryBook({
+      store: new ArrayStore(),
+      limits: DEFAULT_LIMITS,
+      command: "siesta",
+    });
+    const author = { kind: "person" as const, id: "operator", name: "operador" };
+    for (const [id, text, tag] of [
+      ["escolha", "Escolhi a Oficina Ipê Roxo.", "decided"],
+      ["limite", "Meu teto total é de R$ 800.", "said"],
+    ] as const) {
+      const input = {
+        text: tag === "said" ? '"' + text + '"' : text,
+        tag: tag as Provenance,
+        author,
+        at: now.toISOString(),
+        origin: id,
+        source: { kind: "conversation" as const, id, label: id },
+      };
+      const reference = await ref.note(input);
+      const actual = await note(id, text, tag);
+      expect(actual.id).toEqual(reference.entry.id);
+    }
+    const wake = () =>
+      ref.wake({
+        title: turn.conversationId,
+        visible: () => true,
+        view: "conversa autorizada",
+        now,
+      });
+    expect((await engine.prepare(turn)).text.split("\nUse a ferramenta")[0]).toBe(
+      (await wake()).text,
+    );
+    expect(await run("recall", { query: "ipê roxo" })).toBe(
+      await ref.recall({ query: "ipê roxo", visible: () => true }),
+    );
+    expect(await run("zoom", { block: "0-1" })).toBe(
+      await ref.zoom({ block: "0-1", visible: () => true }),
+    );
+    sources.set("rev", "O teto agora é R$ 650.");
+    const replacement = {
+      id: 1,
+      text: "O teto agora é R$ 650.",
+      tag: "decided" as const,
+      author,
+      at: now.toISOString(),
+      source: { kind: "conversation" as const, id: "rev", label: "rev" },
+    };
+    const fixed = await ref.correct(replacement);
+    expect(
+      JSON.parse(
+        await run("correct", { ...replacement, sourceId: "rev", excerpt: replacement.text }),
+      ).id,
+    ).toBe(fixed.entry.id);
+    expect((await engine.prepare(turn)).text.split("\nUse a ferramenta")[0]).toBe(
+      (await wake()).text,
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});

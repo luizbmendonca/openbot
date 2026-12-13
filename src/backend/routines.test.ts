@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoutineDraft } from "../shared/routines";
+import { BotStore } from "./bot-store";
 import { ConnectorStore } from "./operator-connectors";
 import type { RoutinePublication, RoutinePublisher } from "./routine-publisher";
 import { RoutineService } from "./routines";
@@ -272,6 +273,77 @@ describe("individual workflows", () => {
     expect(await service.publish(owner, run.id)).toMatchObject({ state: "delivered" });
     expect({ writes, lookups }).toEqual({ writes: 1, lookups: 1 });
   });
+  it("D01/R03 keeps the last committed selection and a single publication after a failed switch and lost response", async () => {
+    await service.close();
+    const sent: string[] = [];
+    const received: string[] = [];
+    let accepted!: () => void, loseResponse!: () => void;
+    const atDestination = new Promise<void>((resolve) => {
+      accepted = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      loseResponse = resolve;
+    });
+    const publisher: RoutinePublisher = {
+      async publish(input) {
+        sent.push(input.id);
+        accepted();
+        await release;
+        throw Error("Connection closed after commit");
+      },
+      async reconcile(input) {
+        received.push(input.id);
+        return sent.includes(input.id) ? { receipt: "ledger-42" } : null;
+      },
+    };
+    service = new RoutineService(root, publisher, () => now);
+    const flow = service.save(owner, null, 0, {
+      ...draft,
+      destination: "connector:" + randomUUID(),
+    });
+    const run = service.trigger(owner, flow.id, randomUUID());
+    service.approve(owner, run.id, run.sha256);
+    const publishing = service.publish(owner, run.id);
+    const memory = new BotStore(root, root).taskMemory;
+    try {
+      await atDestination;
+      expect(memory.setStrategy(owner, "siesta", null).selected).toBe("siesta");
+      const db = new DatabaseSync(join(root, "task-memory", owner + ".sqlite"));
+      try {
+        db.exec(
+          "CREATE TRIGGER fail_selection BEFORE INSERT ON settings WHEN NEW.key='strategyRevision' BEGIN SELECT RAISE(ABORT,'interrupted save'); END",
+        );
+        expect(() => memory.setStrategy(owner, "native", null)).toThrow("interrupted save");
+        db.exec("DROP TRIGGER fail_selection");
+      } finally {
+        db.close();
+      }
+    } finally {
+      loseResponse();
+      memory.close();
+    }
+    expect((await publishing).state).toBe("uncertain");
+    await service.close();
+    service = new RoutineService(root, publisher, () => now);
+    const reopened = new BotStore(root, root).taskMemory;
+    try {
+      expect(reopened.readStrategy(owner).selected).toBe("siesta");
+      expect(await service.publish(owner, run.id)).toMatchObject({
+        id: run.id,
+        state: "delivered",
+        receipt: "ledger-42",
+      });
+      expect(await service.publish(owner, run.id)).toMatchObject({
+        id: run.id,
+        receipt: "ledger-42",
+      });
+      expect(sent).toHaveLength(1);
+      expect(received).toEqual(sent);
+    } finally {
+      reopened.close();
+    }
+  });
+
   it("R03 persists proof across restart and binds retry to a fresh exact approval after a file change", async () => {
     await service.close();
     const cfg = { service: "discord", target: "1234", token: "synthetic" };

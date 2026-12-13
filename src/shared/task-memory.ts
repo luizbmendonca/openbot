@@ -38,6 +38,21 @@ export interface TaskMemoryEntry {
   project?: string;
 }
 
+export interface MemoryStrategyChoice {
+  id: string;
+  version: string;
+  label: string;
+  available: boolean;
+  reason?: string;
+}
+
+export interface ConversationMemoryStrategy {
+  selected: string;
+  effective: string | null;
+  revision: number;
+  choices: MemoryStrategyChoice[];
+}
+
 export interface TaskMemoryView {
   enabled: boolean;
   entries: TaskMemoryEntry[];

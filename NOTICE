@@ -2,3 +2,10 @@ OpenBot
 Copyright 2026 Norbert Bodziony
 
 This product includes software developed by Norbert Bodziony.
+
+Siesta 0.1.2 by LangWatch is referenced at revision
+881bc46028bdc095b1451c3a7705e23a7506611e (https://github.com/langwatch/siesta).
+Its package declares UNLICENSED and its README identifies a private license.
+The OpenBot Apache license applies to OpenBot contributions. The local pilot
+uses the upstream engine and file format. No separate grant for distributing
+the Siesta component has been documented in this repository.

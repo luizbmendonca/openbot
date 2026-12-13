@@ -8,6 +8,7 @@ import type {
   UpdateStatus,
 } from "../../shared/ipc";
 import type { ResearchRun } from "../../shared/research";
+import type { ConversationMemoryStrategy } from "../../shared/task-memory";
 import { App } from "./App";
 
 let emitAgentEvent: ((event: AgentEvent) => void) | undefined;
@@ -47,6 +48,21 @@ const BOTS: BotSummary[] = [
   },
 ];
 
+function strategyView(selected: string): ConversationMemoryStrategy {
+  const choices = ["native", "openbot", "siesta", "fixture"].map((id, index) => ({
+    id,
+    version: "1",
+    label: ["Nativo", "OpenBot", "Siesta", "Test engine"][index],
+    available: true,
+  }));
+  return {
+    selected,
+    effective: choices.some((choice) => choice.id === selected) ? selected : null,
+    revision: 1,
+    choices,
+  };
+}
+
 async function confirmOnboardingModel(): Promise<void> {
   const trigger = await screen.findByRole("button", { name: "Onboarding model: Luna" });
   await fireEvent.click(trigger);
@@ -61,6 +77,7 @@ describe("OpenBot connected desktop shell", () => {
     emitAttachmentImport = undefined;
     emitUpdateStatus = undefined;
     window.localStorage.clear();
+    const strategies = new Map<string, string>();
     Object.defineProperty(window, "openbot", {
       configurable: true,
       value: {
@@ -164,6 +181,13 @@ describe("OpenBot connected desktop shell", () => {
             ...input,
           })),
           deleteBot: vi.fn().mockResolvedValue(undefined),
+          readMemoryStrategy: vi.fn(async (botId: string) =>
+            strategyView(strategies.get(botId) ?? "native"),
+          ),
+          setMemoryStrategy: vi.fn(async (botId: string, id: string) => {
+            strategies.set(botId, id);
+            return strategyView(id);
+          }),
           readTaskMemory: vi.fn().mockResolvedValue({ enabled: true, entries: [] }),
           changeTaskMemory: vi.fn(),
           readConversation: vi.fn().mockImplementation(async (botId) => ({
@@ -594,6 +618,103 @@ describe("OpenBot connected desktop shell", () => {
     expect(window.openbot.openUrl).not.toHaveBeenCalled();
   });
 
+  it("keeps the confirmed chat strategy across all six switches, other chats and reopening", async () => {
+    const app = render(() => <App />);
+    const selector = () => screen.getByRole("combobox", { name: "Conversation memory strategy" });
+    await waitFor(() => expect(selector()).toHaveValue("native"));
+    for (const choice of [
+      "openbot",
+      "siesta",
+      "native",
+      "siesta",
+      "openbot",
+      "native",
+      "fixture",
+    ]) {
+      await fireEvent.change(selector(), { target: { value: choice } });
+      await waitFor(() => expect(selector()).toHaveValue(choice));
+      expect(window.openbot.agent.setMemoryStrategy).toHaveBeenLastCalledWith("chief", choice);
+    }
+    await fireEvent.click(screen.getByRole("button", { name: /Sales Outbound/ }));
+    await waitFor(() => expect(selector()).toHaveValue("native"));
+    await fireEvent.click(screen.getByRole("button", { name: /^Chiefnow/ }));
+    await waitFor(() => expect(selector()).toHaveValue("fixture"));
+    app.unmount();
+    render(() => <App />);
+    await waitFor(() => expect(selector()).toHaveValue("fixture"));
+    expect(window.openbot.agent.readTaskMemory).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unavailable saved strategy until the operator confirms an available one", async () => {
+    const unknown = strategyView("lost-engine");
+    unknown.choices[2] = {
+      ...unknown.choices[2],
+      available: false,
+      reason: "Siesta runtime missing",
+    };
+    vi.mocked(window.openbot.agent.readMemoryStrategy).mockResolvedValue(unknown);
+    vi.mocked(window.openbot.agent.setMemoryStrategy).mockRejectedValueOnce(new Error("Disk full"));
+    render(() => <App />);
+    const select = await screen.findByRole("combobox", { name: "Conversation memory strategy" });
+    await waitFor(() => expect(select).toHaveValue("lost-engine"));
+    expect(screen.getByRole("option", { name: /Siesta runtime missing/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    expect(screen.getByText(/lost-engine is unavailable/)).toBeInTheDocument();
+    expect(window.openbot.agent.setMemoryStrategy).not.toHaveBeenCalled();
+    await fireEvent.change(select, { target: { value: "openbot" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Disk full");
+    expect(select).toHaveValue("lost-engine");
+    await waitFor(() => expect(select).toBeEnabled());
+    await fireEvent.change(select, { target: { value: "openbot" } });
+    await waitFor(() => expect(select).toHaveValue("openbot"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("refreshes a persisted unavailable strategy after reconnecting the same model", async () => {
+    const unavailable = strategyView("siesta");
+    unavailable.effective = null;
+    unavailable.choices[2] = {
+      ...unavailable.choices[2],
+      available: false,
+      reason: "The model cannot use tools.",
+    };
+    vi.mocked(window.openbot.agent.readMemoryStrategy).mockResolvedValue(unavailable);
+    render(() => <App />);
+    const selection = await screen.findByRole("combobox", { name: "Conversation memory strategy" });
+    await waitFor(() => expect(selection).toHaveValue("siesta"));
+    expect(screen.getByText(/Choose another memory strategy/)).toBeInTheDocument();
+    vi.mocked(window.openbot.agent.readMemoryStrategy).mockResolvedValue(strategyView("siesta"));
+    const status = await window.openbot.agent.getStatus();
+    emitAgentEvent?.({ type: "status", status: { ...status } });
+    await waitFor(() =>
+      expect(screen.queryByText(/Choose another memory strategy/)).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(screen.getByRole("option", { name: "Siesta" })).toBeEnabled());
+    expect(selection).toHaveValue("siesta");
+    expect(window.openbot.agent.setMemoryStrategy).not.toHaveBeenCalled();
+  });
+
+  it("keeps the other chat usable while an earlier chat is saving a choice", async () => {
+    let finish!: (state: ConversationMemoryStrategy) => void;
+    vi.mocked(window.openbot.agent.setMemoryStrategy).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    render(() => <App />);
+    const select = await screen.findByRole("combobox", { name: "Conversation memory strategy" });
+    await waitFor(() => expect(select).toHaveValue("native"));
+    await fireEvent.change(select, { target: { value: "siesta" } });
+    expect(select).toHaveValue("native");
+    expect(select).toBeDisabled();
+    await fireEvent.click(screen.getByRole("button", { name: /Sales Outbound/ }));
+    await waitFor(() => expect(select).toBeEnabled());
+    finish(strategyView("siesta"));
+    await waitFor(() => expect(select).toHaveValue("native"));
+    expect(window.openbot.agent.setMemoryStrategy).toHaveBeenCalledTimes(1);
+  });
+
   it("opens a cited shared operator preference in the memory panel", async () => {
     const source = "308ebc91-7485-4d44-bdf2-b1278eba7a7f";
     const text = "Prefiro relatórios em tópicos.";
@@ -618,7 +739,9 @@ describe("OpenBot connected desktop shell", () => {
       ],
     });
     render(() => <App />);
-    await fireEvent.click(await screen.findByRole("link", { name: source }));
+    const citation = await screen.findByRole("link", { name: source });
+    expect(window.openbot.agent.readTaskMemory).not.toHaveBeenCalled();
+    await fireEvent.click(citation);
     expect((await screen.findByText(text)).closest("details")).toHaveAttribute("open");
     expect(window.openbot.openUrl).not.toHaveBeenCalled();
   });

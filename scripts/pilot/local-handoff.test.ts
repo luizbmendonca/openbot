@@ -103,6 +103,7 @@ it.runIf(ollama && lmstudio)(
     try {
       await service.setPreferredProvider("ollama");
       const bot = await service.createBot();
+      await service.setMemoryStrategy(bot.id, "openbot");
       async function turn(text: string) {
         const receipt = await service.sendMessage({ botId: bot.id, text });
         const id = receipt.deliveries[0].id;

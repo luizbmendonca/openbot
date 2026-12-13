@@ -69,6 +69,8 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS;
   delete process.env.OPENBOT_FAKE_HOLD_INTERRUPTED_READ;
   delete process.env.OPENBOT_FAKE_AUTO_COMPLETE;
+  delete process.env.OPENBOT_FAKE_RELEASE_FILE;
+  delete process.env.OPENBOT_FAKE_REMOVE_NOTE;
   delete process.env.OPENBOT_FAKE_CONTEXT_USAGE;
   delete process.env.OPENBOT_FAKE_MISSING_THREAD;
   delete process.env.OPENBOT_FAKE_COMPACTION_ERROR;
@@ -146,6 +148,7 @@ describe.sequential("AgentService", () => {
     let deps = stores();
     service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
     await service.initialize();
+    await service.setMemoryStrategy("chief", "openbot");
     async function complete(text: string, replyToMessageId?: string) {
       if (!service) throw new Error("Service unavailable.");
       const sent = await service.sendMessage({ botId: "chief", text, replyToMessageId });
@@ -213,6 +216,7 @@ describe.sequential("AgentService", () => {
           if (e.type === "error") errors.push(e.message);
         });
         await service.initialize();
+        await service.setMemoryStrategy("chief", "openbot");
       }
       async function complete(text: string, replyToMessageId?: string) {
         if (!service) throw Error("No service");
@@ -329,6 +333,7 @@ O documento descreve variações sazonais.`);
     let deps = stores();
     await Promise.all([deps.store.initialize(), deps.mailbox.initialize()]);
     await deps.store.getOrCreate("chief");
+    deps.store.taskMemory.setStrategy("chief", "openbot", null);
     const marker = "MARCADOR-ORIGEM-RESTRITA";
     const sent = await deps.mailbox.enqueue({
       sender: { kind: "user" },
@@ -339,6 +344,10 @@ O documento descreve variações sazonais.`);
     await deps.mailbox.markStarting(delivery);
     await deps.mailbox.markRunning(delivery, "original-turn");
     await deps.mailbox.markTerminal(delivery, "completed");
+    const imported = deps.mailbox
+      .conversationMessages("chief")
+      .find((message) => message.id === delivery)!;
+    await deps.store.taskMemory.capture("chief", imported, "old-native-session");
     await deps.store.updatePreview("chief", marker);
     service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
     await service.initialize();
@@ -380,6 +389,7 @@ O documento descreve variações sazonais.`);
     let deps = stores();
     service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
     await service.initialize();
+    await service.setMemoryStrategy("chief", "openbot");
     const original = "Aprovei o teto de R$ 8 mil. O marcador temporário é GAMELEIRA-73.";
     const question = "Qual é o teto e qual é o marcador?";
     async function complete(text: string) {
@@ -555,6 +565,7 @@ O documento descreve variações sazonais.`);
       for (const [i, origin] of models.entries()) {
         const id = `task-${i}`;
         await store.getOrCreate(id);
+        await current.setMemoryStrategy(id, "openbot");
         await current.updateBot({ botId: id, model: origin });
         await complete(id, "Aprovei o teto de R$ 50 mil.");
         const source = await complete(id, "Baixei o teto para R$ 35 mil.");
@@ -793,6 +804,7 @@ O documento descreve variações sazonais.`);
         throw Error("Local model timed out");
       };
       let current = await open();
+      await current.setMemoryStrategy("chief", "openbot");
       await complete(current, "Aprovei um teto de R$ 50 mil.");
       const sourceId = await complete(current, "Baixei o teto para R$ 35 mil.");
       await complete(current, "Recebi uma proposta de R$ 32 mil.");
@@ -1103,6 +1115,7 @@ O documento descreve variações sazonais.`);
     const app = new AgentService(store, mailbox, fakeBrowser());
     service = app;
     await app.initialize();
+    await app.setMemoryStrategy("chief", "openbot");
     async function turn(text: string) {
       const {
         deliveries: [{ id }],
@@ -1331,6 +1344,91 @@ O documento descreve variações sazonais.`);
     expect(service.listQueue("chief").deliveries).toHaveLength(2);
   });
 
+  it.each([
+    ["native", "openbot"],
+    ["native", "siesta"],
+    ["openbot", "native"],
+    ["openbot", "siesta"],
+    ["siesta", "native"],
+    ["siesta", "openbot"],
+  ])(
+    "switches %s to %s with a delayed turn, then reopens the same conversation",
+    async (from, to) => {
+      const gate = join(root, "release-turn");
+      process.env.OPENBOT_FAKE_RELEASE_FILE = gate;
+      process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Resposta do turno anterior.";
+      let deps = stores();
+      service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+      await service.initialize();
+      await service.setMemoryStrategy("chief", from);
+      const sent = await service.sendMessage({ botId: "chief", text: "Traduza mesa para inglês." });
+      const firstId = sent.deliveries[0].id;
+      await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
+      expect((await service.setMemoryStrategy("chief", to)).effective).toBe(to);
+      await writeFile(gate, "release");
+      await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "completed");
+      await service.stop();
+      deps = stores();
+      service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+      await service.initialize();
+      expect(service.readMemoryStrategy("chief")).toMatchObject({ selected: to, effective: to });
+      await deps.store.getOrCreate("another");
+      expect(service.readMemoryStrategy("another").effective).toBe("native");
+      await service.sendMessage({ botId: "chief", text: "Traduza porta para inglês." });
+      await waitFor(() => service?.listQueue("chief").deliveries[1]?.status === "completed");
+      const wire = (await protocolMessages()).filter((m) => m.method === "turn/start");
+      expect(wire).toHaveLength(2);
+      for (const [i, strategy] of [from, to].entries()) {
+        const params = wire[i].params as {
+          input: [{ text: string }];
+          outputSchema?: unknown;
+          threadId: string;
+        };
+        const text = params.input[0].text;
+        expect((text.match(/ID da mensagem atual:/gu) ?? []).length).toBe(
+          strategy === "siesta" ? 1 : 0,
+        );
+        if (strategy !== "siesta")
+          expect(text).toBe(i === 0 ? "Traduza mesa para inglês." : "Traduza porta para inglês.");
+        expect(params.outputSchema).toBeUndefined();
+        const registrations = (await protocolMessages()).filter(
+          (m) => m.method === "thread/start" || m.method === "thread/resume",
+        );
+        const tools = JSON.stringify(registrations.at(i === 0 ? 0 : -1)?.params);
+        expect(tools.includes('"name":"memory"')).toBe(strategy === "siesta");
+      }
+      expect((await service.readConversation("chief")).messages.some((m) => m.id === firstId)).toBe(
+        true,
+      );
+    },
+  );
+
+  it("withholds a native continuation using a removed note and reopens without the old wake", async () => {
+    process.env.OPENBOT_FAKE_REMOVE_NOTE = "1";
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Registrado.";
+    const deps = stores();
+    service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+    await service.initialize();
+    await service.setMemoryStrategy("chief", "siesta");
+    await service.sendMessage({ botId: "chief", text: "Lembre que o marcador é URUTAU-88." });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "completed");
+    await service.sendMessage({ botId: "chief", text: "Remova a nota do livro." });
+    await waitFor(() => service?.listQueue("chief").deliveries[1]?.status === "interrupted");
+    const tool = (await protocolMessages()).find((m) => m.id === "remove-test");
+    expect(tool).toMatchObject({ result: { success: true } });
+    const current = await service.readConversation("chief");
+    expect(current.messages.some((m) => m.text.includes("STALE-CONTINUATION"))).toBe(false);
+    await service.setQueuePaused("chief", false);
+    await service.sendMessage({ botId: "chief", text: "Qual é o marcador?" });
+    await waitFor(() => service?.listQueue("chief").deliveries[2]?.status === "completed");
+    const requests = (await protocolMessages())
+      .filter((m) => m.method === "turn/start")
+      .map((m) => m.params as { threadId: string; input: unknown });
+    expect(requests[1].threadId).not.toBe(requests[2].threadId);
+    expect(JSON.stringify(requests[1].input)).toContain("URUTAU-88");
+    expect(JSON.stringify(requests[2].input)).not.toContain("URUTAU-88");
+  });
+
   it("merges a late thread read with a newer active stream", async () => {
     process.env.OPENBOT_FAKE_HOLD_INTERRUPTED_READ = "1";
     const { store, mailbox } = stores();
@@ -1422,6 +1520,7 @@ O documento descreve variações sazonais.`);
     const { store, mailbox } = stores();
     service = new AgentService(store, mailbox, fakeBrowser());
     await service.initialize();
+    await service.setMemoryStrategy("chief", "openbot");
     const first = await service.sendMessage({
       botId: "chief",
       text: "O marcador do projeto é IPÊ-27.",
@@ -1569,6 +1668,7 @@ let lastOrdinaryTurn = null;
 const twoCompactions = process.env.OPENBOT_FAKE_TWO_COMPACTIONS === "1";
 const turns = new Map();
 const heldThreadReads = [];
+let removedTurn;
 let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
 const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 process.stdin.setEncoding("utf8");
@@ -1635,8 +1735,15 @@ process.stdin.on("data", (chunk) => {
         if (process.env.OPENBOT_FAKE_AGENT_TOOL === "1" && turnCounter === 1) {
           setTimeout(() => write({ id: "agent-tool-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-1", namespace: "openbot", tool: "send_message", arguments: { recipientBotIds: ["sales-outbound", "inbox-manager"], text: "Please prepare your reports.", paths: JSON.parse(process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS || "[]") } } }), 30);
         }
-        if (process.env.OPENBOT_FAKE_AUTO_COMPLETE) {
-          setTimeout(() => {
+        if (process.env.OPENBOT_FAKE_REMOVE_NOTE && turnCounter===2) {
+          removedTurn={threadId:message.params.threadId,turnId};
+          write({id:"remove-test",method:"item/tool/call",params:{...removedTurn,callId:"remove-test",namespace:"memory",tool:"operate",arguments:{command:"remove",args:{id:0}}}});
+        } else if (process.env.OPENBOT_FAKE_AUTO_COMPLETE) {
+          const finish = () => {
+            if (process.env.OPENBOT_FAKE_RELEASE_FILE && !fs.existsSync(process.env.OPENBOT_FAKE_RELEASE_FILE)) {
+              setTimeout(finish, 5);
+              return;
+            }
             const keys = message.params.outputSchema?.properties?.sources?.items?.enum;
             const text = message.params.outputSchema ? JSON.stringify({explanation:"", sources:keys || [], unresolved:[]}) : process.env.OPENBOT_FAKE_AUTO_COMPLETE;
             const item = { type: "agentMessage", id: "message-" + turnId, text, phase: "final_answer" };
@@ -1647,8 +1754,13 @@ process.stdin.on("data", (chunk) => {
             }
             write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
             write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
-          }, 20);
+          };
+          setTimeout(finish, 20);
         }
+      }
+      if (message.id === "remove-test" && removedTurn) {
+        write({method:"item/agentMessage/delta",params:{...removedTurn,itemId:"stale-after-mutation",delta:"STALE-CONTINUATION URUTAU-88"}});
+        write({method:"turn/completed",params:{threadId:removedTurn.threadId,turn:{id:removedTurn.turnId,status:"completed"}}});
       }
       if (message.method === "thread/compact/start") {
         if (process.env.OPENBOT_FAKE_COMPACTION_ERROR === "1") {

@@ -118,6 +118,9 @@ const openbotApi: OpenBotDesktopApi = {
     createBot: () => ipcRenderer.invoke(IPC_CHANNELS.agentCreateBot),
     updateBot: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentUpdateBot, input),
     deleteBot: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentDeleteBot, botId),
+    readMemoryStrategy: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentReadMemoryStrategy, botId),
+    setMemoryStrategy: (botId, id) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentSetMemoryStrategy, botId, id),
     readTaskMemory: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentReadTaskMemory, botId),
     changeTaskMemory: (botId, change) =>
       ipcRenderer.invoke(IPC_CHANNELS.agentChangeTaskMemory, botId, change),

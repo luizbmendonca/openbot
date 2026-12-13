@@ -42,6 +42,7 @@ interface ThreadConfig {
   effort?: string;
   developerInstructions: string;
   additionalDirectories: string[];
+  memoryToolDescription?: string;
 }
 
 interface ActiveTurn {
@@ -196,7 +197,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       }
       return this.#requestUserInput(threadId, toolInput, options.toolUseID ?? randomUUID());
     };
-    const mcpServers = this.#createOpenBotServers(threadId);
+    const mcpServers = this.#createOpenBotServers(threadId, config.memoryToolDescription);
     const claudeQuery = this.#createQuery({
       prompt: input,
       options: {
@@ -205,12 +206,12 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         ...(config.model ? { model: normalizeClaudeModel(config.model) } : {}),
         ...(config.effort ? { effort: normalizeClaudeEffort(config.effort) } : {}),
         ...(resume ? { resume: threadId } : { sessionId: threadId }),
-        systemPrompt: {
-          type: "preset",
-          preset: "claude_code",
-          append: config.developerInstructions,
-        },
-        settingSources: ["user", "project", "local"],
+        // The global Siesta integration imports ~/.siesta/WAKE.md from CLAUDE.md and hooks.
+        // Each OpenBot conversation supplies its own instructions and authorized memory instead.
+        systemPrompt: config.developerInstructions,
+        settingSources: [],
+        settings: { autoMemoryEnabled: false, disableAllHooks: true },
+        strictMcpConfig: true,
         permissionMode: "bypassPermissions",
         allowDangerouslySkipPermissions: true,
         includePartialMessages: true,
@@ -415,10 +416,29 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     return { thread: { id: threadId, turns } };
   }
 
-  #createOpenBotServers(threadId: string) {
+  #createOpenBotServers(threadId: string, memoryToolDescription?: string) {
     const call = (namespace: string, name: string, args: unknown) =>
       this.#callDynamicTool(threadId, namespace, name, args);
     return {
+      ...(memoryToolDescription
+        ? {
+            memory: createSdkMcpServer({
+              name: "memory",
+              version: "1",
+              tools: [
+                tool(
+                  "operate",
+                  memoryToolDescription,
+                  {
+                    command: z.string(),
+                    args: z.record(z.string(), z.unknown()),
+                  },
+                  (args) => call("memory", "operate", args),
+                ),
+              ],
+            }),
+          }
+        : {}),
       openbot_browser: createSdkMcpServer({
         name: "openbot_browser",
         version: "0.1.0",
@@ -493,6 +513,9 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     args: unknown,
   ): Promise<CallToolResult> {
     const runtime = this.#requireThread(threadId);
+    if (namespace === "memory" && !runtime.activeTurn) {
+      return { isError: true, content: [{ type: "text", text: "The memory turn has ended." }] };
+    }
     const result = await this.#callServerRequest("item/tool/call", {
       threadId,
       turnId: runtime.activeTurn?.id ?? randomUUID(),
@@ -621,12 +644,24 @@ function readThreadConfig(params: unknown): ThreadConfig {
     isRecord(params) && Array.isArray(params.runtimeWorkspaceRoots)
       ? params.runtimeWorkspaceRoots.filter((value): value is string => typeof value === "string")
       : [];
+  const declared =
+    isRecord(params) && Array.isArray(params.dynamicTools) ? params.dynamicTools : [];
+  const memory = declared.find(
+    (entry) => isRecord(entry) && entry.type === "namespace" && entry.name === "memory",
+  );
+  const operation =
+    isRecord(memory) && Array.isArray(memory.tools)
+      ? memory.tools.find(
+          (entry) => isRecord(entry) && entry.type === "function" && entry.name === "operate",
+        )
+      : undefined;
   const cwd = requiredString(params, "cwd");
   return {
     cwd,
     model: getString(params, "model") ?? undefined,
     effort: getString(params, "effort") ?? undefined,
     developerInstructions: getString(params, "developerInstructions") ?? "",
+    memoryToolDescription: getString(operation, "description") ?? undefined,
     additionalDirectories: [...new Set([cwd, ...roots])],
   };
 }

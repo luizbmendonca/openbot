@@ -5,7 +5,7 @@ import {
   type ProviderSettingsInput,
   type ProviderSettingsView,
 } from "./providers";
-import type { TaskMemoryChange, TaskMemoryView } from "./task-memory";
+import type { ConversationMemoryStrategy, TaskMemoryChange, TaskMemoryView } from "./task-memory";
 
 export const IPC_CHANNELS = {
   getAppInfo: "app:get-info",
@@ -34,6 +34,8 @@ export const IPC_CHANNELS = {
   agentCreateBot: "agent:create-bot",
   agentUpdateBot: "agent:update-bot",
   agentDeleteBot: "agent:delete-bot",
+  agentReadMemoryStrategy: "agent:read-memory-strategy",
+  agentSetMemoryStrategy: "agent:set-memory-strategy",
   agentReadTaskMemory: "agent:read-task-memory",
   agentChangeTaskMemory: "agent:change-task-memory",
   agentReadConversation: "agent:read-conversation",
@@ -564,6 +566,8 @@ export interface AgentDesktopApi {
   createBot: () => Promise<BotSummary>;
   updateBot: (input: UpdateBotInput) => Promise<BotSummary>;
   deleteBot: (botId: string) => Promise<void>;
+  readMemoryStrategy: (botId: string) => Promise<ConversationMemoryStrategy>;
+  setMemoryStrategy: (botId: string, id: string) => Promise<ConversationMemoryStrategy>;
   readTaskMemory: (botId: string) => Promise<TaskMemoryView>;
   changeTaskMemory: (botId: string, change: TaskMemoryChange) => Promise<TaskMemoryView>;
   readConversation: (botId: string) => Promise<ConversationSnapshot>;

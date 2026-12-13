@@ -21,6 +21,13 @@ export interface FileAccess {
   current?(): boolean;
   read(signal: AbortSignal): Promise<string>;
 }
+export interface ChatMemoryTool {
+  description: string;
+  schema: Record<string, unknown>;
+  current(): boolean;
+  operate(args: unknown, signal: AbortSignal): Promise<string>;
+}
+
 interface Message {
   role: "system" | "assistant" | "user" | "tool";
   content: string | null;
@@ -34,7 +41,7 @@ interface ChatResponse {
       role?: string;
       content?: string | null;
       refusal?: string | null;
-      tool_calls?: Array<{ id: string; function: { name: string } }>;
+      tool_calls?: Array<{ id: string; function: { name: string; arguments?: unknown } }>;
     };
   }>;
   usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -195,7 +202,7 @@ export async function probeProvider(connection: ProviderConnection): Promise<boo
       throw new Error("Choose a locally installed Ollama model.");
     return Array.isArray(data.capabilities) && data.capabilities.includes("tools");
   }
-  if (provider === "lmstudio" && connection.allowFileTool) {
+  if (provider === "lmstudio") {
     try {
       const data = await request(connection, `${new URL(endpoint).origin}/api/v1/models`, signal);
       return (
@@ -232,6 +239,7 @@ function chatRequest(
   useTool: boolean,
   outputFormat?: StructuredChatOutput,
   forceRead = false,
+  memory?: ChatMemoryTool,
 ) {
   return {
     model: connection.model,
@@ -242,7 +250,25 @@ function chatRequest(
     ...(connection.provider === "ollama" && outputFormat?.name === "purchase_report"
       ? { reasoning_effort: "none" }
       : {}),
-    ...(useTool ? { tools: [READ_TOOL] } : {}),
+    ...(useTool || memory
+      ? {
+          tools: [
+            ...(useTool ? [READ_TOOL] : []),
+            ...(memory
+              ? [
+                  {
+                    type: "function",
+                    function: {
+                      name: "memory_operate",
+                      description: memory.description,
+                      parameters: memory.schema,
+                    },
+                  },
+                ]
+              : []),
+          ],
+        }
+      : {}),
     ...(useTool && forceRead
       ? { tool_choice: { type: "function", function: { name: READ_TOOL.function.name } } }
       : {}),
@@ -304,11 +330,14 @@ export async function runProviderChat(
   file?: FileAccess,
   outputFormat?: StructuredChatOutput,
   fileOutput?: FileSkillOutput,
+  memory?: ChatMemoryTool,
 ): Promise<ChatResult> {
   const { provider, endpoint, model } = validateConnection(connection);
   if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1)
     throw new Error("A positive output token budget is required.");
   signal.throwIfAborted();
+  if (memory && provider !== "ollama" && provider !== "lmstudio")
+    throw Error("This destination does not support the selected memory tool.");
   if (provider === "copilot")
     return withCopilot(connection, async (client, directory) => {
       signal.throwIfAborted();
@@ -359,7 +388,17 @@ export async function runProviderChat(
       }
     });
   const messages: Message[] = [{ role: "user", content: prompt }];
-  async function complete(useTool: boolean) {
+  let memoryCalls = 0;
+  let memoryInput: number | null = 0;
+  let memoryOutput: number | null = 0;
+  function assertFileStillShared() {
+    if (fileContent !== undefined && (!canRead() || file?.current?.() === false))
+      throw Error("File access was revoked or the selected file changed.");
+  }
+  async function complete(useTool: boolean): Promise<ChatResponse> {
+    assertFileStillShared();
+    signal.throwIfAborted();
+    if (memory && !memory.current()) throw Error("The selected memory or its permissions changed.");
     const body = chatRequest(
       connection,
       messages,
@@ -367,6 +406,7 @@ export async function runProviderChat(
       useTool,
       outputFormat,
       Boolean(fileOutput),
+      memory,
     );
     const estimated = estimatedInput(body);
     const limit = providerWindow(connection);
@@ -374,12 +414,42 @@ export async function runProviderChat(
       throw new ProviderWindowError(
         `Context window exceeded (${limit} tokens, ${maxOutputTokens} reserved for the reply). Select a smaller excerpt or increase the configured window and retry.`,
       );
-    return (await request(
+    const response = (await request(
       connection,
       `${endpoint}/chat/completions`,
       signal,
       body,
     )) as ChatResponse;
+    if (memory && !memory.current()) throw Error("The selected memory or its permissions changed.");
+    const answer = response.choices?.[0]?.message;
+    const calls = answer?.tool_calls;
+    if (!calls?.some((call) => call.function?.name === "memory_operate")) return response;
+    assertFileStillShared();
+    if (!memory || calls.length !== 1 || !calls[0]?.id || ++memoryCalls > 8)
+      throw Error("This memory operation is unavailable or exceeded its turn budget.");
+    const call = calls[0];
+    const args =
+      typeof call.function.arguments === "string"
+        ? JSON.parse(call.function.arguments)
+        : call.function.arguments;
+    if (!isRecord(args) || typeof args.command !== "string" || !isRecord(args.args))
+      throw Error("Invalid memory operation arguments.");
+    const result = await memory.operate(args, signal);
+    signal.throwIfAborted();
+    if (!memory.current()) throw Error("Memory access changed before the tool result was sent.");
+    messages.push(
+      { role: "assistant", content: answer?.content ?? null, tool_calls: [call] },
+      { role: "tool", content: result, tool_call_id: call.id },
+    );
+    memoryInput =
+      memoryInput !== null && typeof response.usage?.prompt_tokens === "number"
+        ? memoryInput + response.usage.prompt_tokens
+        : null;
+    memoryOutput =
+      memoryOutput !== null && typeof response.usage?.completion_tokens === "number"
+        ? memoryOutput + response.usage.completion_tokens
+        : null;
+    return complete(useTool);
   }
   const canRead = () =>
     Boolean(
@@ -435,6 +505,11 @@ export async function runProviderChat(
       outputTokens !== null && result.usage?.completion_tokens !== undefined
         ? outputTokens + result.usage.completion_tokens
         : null;
+  }
+  if (memoryCalls) {
+    inputTokens = inputTokens === null || memoryInput === null ? null : inputTokens + memoryInput;
+    outputTokens =
+      outputTokens === null || memoryOutput === null ? null : outputTokens + memoryOutput;
   }
   if (fileOutput?.literal && fileContent === undefined && file && canRead()) {
     // A literal read was explicitly requested. A model that skipped the tool cannot

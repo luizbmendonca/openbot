@@ -124,6 +124,7 @@ it("keeps Codex source-checked text out of live events and raw thread reads, whi
     active = await open();
     const { store, service } = active;
     const bot = await store.getOrCreate("chief");
+    await service.setMemoryStrategy(bot.id, "openbot");
     await store.taskMemory.capture(
       bot.id,
       {
