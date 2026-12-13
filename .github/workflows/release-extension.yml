@@ -59,7 +59,9 @@ jobs:
           install: ignore-scripts
 
       - name: Build the extension
-        run: bun run --cwd apps/browser-extension build
+        run: |
+          node scripts/prepare-bastion-overlay.mjs . extension
+          bun run --cwd apps/browser-extension build
 
       - name: Zip the extension
         id: package

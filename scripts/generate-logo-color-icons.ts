@@ -1,13 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { crc32, deflateSync, inflateSync } from "node:zlib";
-import {
-  APP_LOGO_COLOR_HEX,
-  APP_LOGO_COLORS,
-  APP_LOGO_EYE_HEX,
-  DEFAULT_APP_LOGO_COLOR,
-  DEFAULT_APP_LOGO_EYE_HEX,
-} from "@openbot/contracts/app-logo-color";
+import { APP_LOGO_COLOR_HEX, APP_LOGO_COLORS, DEFAULT_APP_LOGO_COLOR } from "@openbot/contracts/app-logo-color";
 import { createOpenBotLogger } from "@openbot/logging";
 
 type Rgb = readonly [number, number, number];
@@ -22,7 +16,6 @@ const SOURCES = ["icon-production.png", "icon-production-macos-safe-area.png"] a
 const BUILD = resolve(import.meta.dirname, "../build");
 const OUTPUT = join(BUILD, "logo-colors");
 const logger = createOpenBotLogger("generate-logo-color-icons");
-const ICON_EYE = hexToRgb(DEFAULT_APP_LOGO_EYE_HEX);
 
 function hexToRgb(hex: string): Rgb {
   const value = Number.parseInt(hex.slice(1), 16);
@@ -119,38 +112,24 @@ function pngChunk(type: string, body: Buffer): Buffer {
   return chunk;
 }
 
-function recolor(pixels: Buffer, source: Rgb, target: Rgb, targetEye: Rgb): Buffer {
+function recolorAccent(pixels: Buffer, target: Rgb): Buffer {
   const result = Buffer.from(pixels);
-  const axis = [0, 1, 2].map((channel) => (source[channel] ?? 0) - (ICON_EYE[channel] ?? 0));
-  const axisLength = axis.reduce((sum, value) => sum + value ** 2, 0);
   for (let offset = 0; offset + 3 < result.length; offset += 4) {
-    if (result[offset + 3] === 0) continue;
-    let along = 0;
-    for (let channel = 0; channel < 3; channel += 1) {
-      along += ((result[offset + channel] ?? 0) - (ICON_EYE[channel] ?? 0)) * (axis[channel] ?? 0);
-    }
-    const position = Math.min(1, Math.max(0, along / axisLength));
-    for (let channel = 0; channel < 3; channel += 1) {
-      const eye = targetEye[channel] ?? 0;
-      result[offset + channel] = Math.round(eye + position * ((target[channel] ?? 0) - eye));
-    }
+    if (result[offset + 3] === 0 || (result[offset] ?? 0) <= (result[offset + 2] ?? 0)) continue;
+    result[offset] = target[0];
+    result[offset + 1] = target[1];
+    result[offset + 2] = target[2];
   }
   return result;
 }
 
 await mkdir(OUTPUT, { recursive: true });
-const source = hexToRgb(APP_LOGO_COLOR_HEX[DEFAULT_APP_LOGO_COLOR]);
 for (const file of SOURCES) {
   const image = decodePng(await readFile(join(BUILD, file)));
   for (const color of APP_LOGO_COLORS) {
     if (color === DEFAULT_APP_LOGO_COLOR) continue;
     const name = file.replace("production", color);
-    const pixels = recolor(
-      image.pixels,
-      source,
-      hexToRgb(APP_LOGO_COLOR_HEX[color]),
-      hexToRgb(APP_LOGO_EYE_HEX[color]),
-    );
+    const pixels = recolorAccent(image.pixels, hexToRgb(APP_LOGO_COLOR_HEX[color]));
     await writeFile(join(OUTPUT, name), encodePng({ ...image, pixels }));
     logger.info(`Wrote build/logo-colors/${name}`);
   }

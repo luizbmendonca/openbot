@@ -1,0 +1,210 @@
+[
+  {
+    "file": "apps/auth-api/public/apple-touch-icon.png",
+    "sha256": "57cfad687fb9ee4a787feca056415c807595c86d9e2944f4b4d3983ec84e3af0"
+  },
+  {
+    "file": "apps/auth-api/public/favicon-32x32.png",
+    "sha256": "4afd32497398c211dc7bd0d9aa58ccf8d3ae1fe8f8cb673c3f22738fc760e301"
+  },
+  {
+    "file": "apps/auth-api/public/favicon.ico",
+    "sha256": "b9f6d1ec6006d3c5e321ccba128d6231cd224295c7e3b3796d6685bff7b17477"
+  },
+  {
+    "file": "apps/auth-api/public/icon-192x192.png",
+    "sha256": "6ba1e57afaeb8f0b5625f45fede9a1902811e2480ae9332217f4bcac7fbdd527"
+  },
+  {
+    "file": "apps/auth-api/public/icon-512x512.png",
+    "sha256": "61fcd5f5bb8a3e4e246e6520a8b48fa05fb95a6f752614eb02cfb48d9b30882e"
+  },
+  {
+    "file": "apps/browser-extension/public/icons/icon-128.png",
+    "sha256": "e198f4cf113006eded3adcad037b17b741b984059b1745b285a1418a0b9a0dab"
+  },
+  {
+    "file": "apps/browser-extension/public/icons/icon-16.png",
+    "sha256": "e048282a4fa0118adae46b46b7343a23ef0abc33d40f6ac75494888ed8394284"
+  },
+  {
+    "file": "apps/browser-extension/public/icons/icon-32.png",
+    "sha256": "4afd32497398c211dc7bd0d9aa58ccf8d3ae1fe8f8cb673c3f22738fc760e301"
+  },
+  {
+    "file": "apps/browser-extension/public/icons/icon-48.png",
+    "sha256": "11f48ed6c3eb306165506c890d53ab484c8fc7f6313eddb93c272a8518b0f99b"
+  },
+  {
+    "file": "apps/mobile/assets/icons/android-adaptive-background.png",
+    "sha256": "ee66aba9714ac6f2cb8365927c59028aa5ff3577df8fa74ecc2e01f74a062592"
+  },
+  {
+    "file": "apps/mobile/assets/icons/android-adaptive-eyes.png",
+    "sha256": "51e7cf7558fc877fc94c8d0698f7b4ee97f0eb5f1da9b1f1ac113103c898c2b3"
+  },
+  {
+    "file": "apps/mobile/assets/icons/android-adaptive-monochrome.png",
+    "sha256": "fde1c06d428f5ae836a7a6ad11aef2d6d376641da506ad4df66f49f8a899b172"
+  },
+  {
+    "file": "apps/mobile/assets/icons/app-icon.icon/Assets/Bastion.png",
+    "sha256": "551b3393b03f003f729a7b6b95d57d924b140637bfde1a5094948a75efce2949"
+  },
+  {
+    "file": "apps/mobile/assets/icons/app-icon.png",
+    "sha256": "80c68133c6f1fe25104fa6a54a3513e6f25d851acfc670e5502308a5c505e952"
+  },
+  {
+    "file": "apps/mobile/assets/icons/notification-icon.png",
+    "sha256": "289eef738150a2bfec50be856b1811973dbc50f8f81796fed91e4dc6f9009eb1"
+  },
+  {
+    "file": "apps/mobile/wear/src/main/res/mipmap-hdpi/ic_launcher.png",
+    "sha256": "e5e201b881bcac09160667f256e0ba7a3e4480ae8edd63cd5e5edb295488dca8"
+  },
+  {
+    "file": "apps/mobile/wear/src/main/res/mipmap-mdpi/ic_launcher.png",
+    "sha256": "16b29cc6b0a4854f5f3a50602e973f8b50b85417275f9a58d6b92c0b2f256f3b"
+  },
+  {
+    "file": "apps/mobile/wear/src/main/res/mipmap-xhdpi/ic_launcher.png",
+    "sha256": "f3ab90be89a968870c4dea3efa7ec9c1a8305fee5b7904a1400f189a75a9aade"
+  },
+  {
+    "file": "apps/mobile/wear/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+    "sha256": "a28e20bac072453765e041fe7225696d5ab24f40e6b0d34273c2de212e923592"
+  },
+  {
+    "file": "apps/mobile/wear/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+    "sha256": "6ba1e57afaeb8f0b5625f45fede9a1902811e2480ae9332217f4bcac7fbdd527"
+  },
+  {
+    "file": "build/icon-dev-macos-safe-area.png",
+    "sha256": "66b16031b1dc8e1a458c798383106844ac4138775bc3fec163f407145da30fe9"
+  },
+  {
+    "file": "build/icon-dev.ico",
+    "sha256": "b9f6d1ec6006d3c5e321ccba128d6231cd224295c7e3b3796d6685bff7b17477"
+  },
+  {
+    "file": "build/icon-dev.png",
+    "sha256": "551b3393b03f003f729a7b6b95d57d924b140637bfde1a5094948a75efce2949"
+  },
+  {
+    "file": "build/icon-preview-macos-safe-area.png",
+    "sha256": "0dd80e24b88cfd9dbf644e84de84e9ec1a554cd6df114f290cd1b2cf9356aeb0"
+  },
+  {
+    "file": "build/icon-preview.ico",
+    "sha256": "59ffb0563f8b16a1c14f4d82b92429e34aa8c7aa0cc093c6fe1908001e3f63fb"
+  },
+  {
+    "file": "build/icon-preview.png",
+    "sha256": "80c68133c6f1fe25104fa6a54a3513e6f25d851acfc670e5502308a5c505e952"
+  },
+  {
+    "file": "build/icon-production-macos-safe-area.png",
+    "sha256": "66b16031b1dc8e1a458c798383106844ac4138775bc3fec163f407145da30fe9"
+  },
+  {
+    "file": "build/icon-production.icns",
+    "sha256": "a76cb24309955df8fb7463dcb499e9afb8e948ecbb719fccb6380fd6bb081564"
+  },
+  {
+    "file": "build/icon-production.ico",
+    "sha256": "b9f6d1ec6006d3c5e321ccba128d6231cd224295c7e3b3796d6685bff7b17477"
+  },
+  {
+    "file": "build/icon-production.icon/Assets/Bastion.png",
+    "sha256": "551b3393b03f003f729a7b6b95d57d924b140637bfde1a5094948a75efce2949"
+  },
+  {
+    "file": "build/icon-production.png",
+    "sha256": "551b3393b03f003f729a7b6b95d57d924b140637bfde1a5094948a75efce2949"
+  },
+  {
+    "file": "build/icon.ico",
+    "sha256": "b9f6d1ec6006d3c5e321ccba128d6231cd224295c7e3b3796d6685bff7b17477"
+  },
+  {
+    "file": "build/logo-colors/icon-beige-macos-safe-area.png",
+    "sha256": "3d0c7ec1250695089638bb2440b6887d05c6d6685032bdd8d9991e4bb2e6bf6d"
+  },
+  {
+    "file": "build/logo-colors/icon-beige.png",
+    "sha256": "c9cf429fe617c2388de0c129be59fb7987e2d5d37ddd9ec23fba897669d20a7e"
+  },
+  {
+    "file": "build/logo-colors/icon-blue-macos-safe-area.png",
+    "sha256": "cfd229d83a26555047fdeb3ce6b6bc40735c0aa1bfafbb91ad9e516983919c63"
+  },
+  {
+    "file": "build/logo-colors/icon-blue.png",
+    "sha256": "a7f1ae4b48aec4851e79217ade656944d5dc25e9f498eafcaa4612abefe13cc4"
+  },
+  {
+    "file": "build/logo-colors/icon-gold-macos-safe-area.png",
+    "sha256": "de8099f02b2c0ac67e73e7ceab3d943c4ccff59f61b38d05e8471c76513b3feb"
+  },
+  {
+    "file": "build/logo-colors/icon-gold.png",
+    "sha256": "db75830c8eb3a565878a016ae54e8016a62371a50b03780ec2865ba5de0a1241"
+  },
+  {
+    "file": "build/logo-colors/icon-gray-macos-safe-area.png",
+    "sha256": "244e3e55fe845ff47e4138ffc554663d894c0d8ea8e364897dee74484cc8b072"
+  },
+  {
+    "file": "build/logo-colors/icon-gray.png",
+    "sha256": "11c6d0fb370b555483b2eae002d431f5aea1a6ce2e7f14178a71446da2b5ec6c"
+  },
+  {
+    "file": "build/logo-colors/icon-green-macos-safe-area.png",
+    "sha256": "027f9a9ff2af9eb777135e25630c05621bf8f1b8de52f5a14c1de17283df70a8"
+  },
+  {
+    "file": "build/logo-colors/icon-green.png",
+    "sha256": "98b53456ed679823c6bff1cd4424313f95d19a77c44d30c8e85a81da55c98093"
+  },
+  {
+    "file": "build/logo-colors/icon-pink-macos-safe-area.png",
+    "sha256": "0e6fd03db7896a1d50b5096c602f51c5e300e57b296d0b4af823ce27e06e0dae"
+  },
+  {
+    "file": "build/logo-colors/icon-pink.png",
+    "sha256": "d7282e348b0a955a0fb8dbb1f9e6405c5182b3e1edb8bb693e3769edd0f3c77f"
+  },
+  {
+    "file": "build/logo-colors/icon-rose-macos-safe-area.png",
+    "sha256": "220d7c2f6bbc95ad9558b9289e420622c62471908d4a35fcf99bd8d50c34c12b"
+  },
+  {
+    "file": "build/logo-colors/icon-rose.png",
+    "sha256": "ece53098ea47a6fdb1f1c74a7aa58f2b1afa0b26165ce48f2344f9ed8932b28e"
+  },
+  {
+    "file": "build/logo-colors/icon-terracotta-macos-safe-area.png",
+    "sha256": "fbcd45ddfe885d7c332787967088a240cf846261d44561ef47417e4020a47a74"
+  },
+  {
+    "file": "build/logo-colors/icon-terracotta.png",
+    "sha256": "7d14b394a9d1af9a50ffdd76f236d6376f0817a5b9b220135d9ce1f86ffc43c4"
+  },
+  {
+    "file": "build/logo-colors/icon-white-macos-safe-area.png",
+    "sha256": "489e8785df2ebc2b51586445fcca5a59f57becb1fe4598bfc0393a11c4999e78"
+  },
+  {
+    "file": "build/logo-colors/icon-white.png",
+    "sha256": "b6a7d548c74a4b7eda7fdda0375a26a15404e8e2802d93cffa3c884ee742308d"
+  },
+  {
+    "file": "build/macos/tray/trayTemplate.png",
+    "sha256": "433e1c53836e98c58cf1be1ba723c517b35536199062fa76bbee3b2c27290205"
+  },
+  {
+    "file": "build/macos/tray/trayTemplate@2x.png",
+    "sha256": "2901eda8e116f7c919d69e853fb607f748cd6ff3f40a8a7aace531026706842f"
+  }
+]

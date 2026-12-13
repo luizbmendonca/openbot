@@ -1,12 +1,14 @@
 appId: app.openbot.desktop
-productName: OpenBot
+productName: Bastion
+beforePack: ./scripts/prepare-bastion-overlay.mjs
 copyright: Copyright © 2026 Synthetify Labs spółka z ograniczoną odpowiedzialnością
 protocols:
-  - name: OpenBot invitations
+  - name: Bastion invitations
     schemes:
       - openbot
 asar: true
-artifactName: ${productName}-${version}-${arch}.${ext}
+# Keep the filenames expected by existing update and hosting clients.
+artifactName: OpenBot-${version}-${arch}.${ext}
 electronUpdaterCompatibility: ">=2.16"
 electronFuses:
   resetAdHocDarwinSignature: true
@@ -51,13 +53,13 @@ extraResources:
     to: cli
   - from: resources/agent-runtime
     to: agent-runtime
-  - from: build/icon-production.png
+  - from: .openbot-build/bastion/build/icon-production.png
     to: icons/icon-production.png
-  - from: build/icon-dev.png
+  - from: .openbot-build/bastion/build/icon-dev.png
     to: icons/icon-dev.png
-  - from: build/icon-preview.png
+  - from: .openbot-build/bastion/build/icon-preview.png
     to: icons/icon-preview.png
-  - from: build/logo-colors
+  - from: .openbot-build/bastion/build/logo-colors
     to: icons/logo-colors
   - from: node_modules/electron/dist/LICENSE
     to: licenses/Electron-LICENSE
@@ -88,17 +90,15 @@ mac:
   minimumSystemVersion: "13.0"
   notarize: true
   hardenedRuntime: true
-  icon: build/icon-production.icns
+  icon: .openbot-build/bastion/build/icon-production.icns
   extraResources:
-    - from: build/macos/Assets.car
-      to: Assets.car
-    - from: build/icon-production-macos-safe-area.png
+    - from: .openbot-build/bastion/build/icon-production-macos-safe-area.png
       to: icons/icon-production-macos-safe-area.png
-    - from: build/icon-dev-macos-safe-area.png
+    - from: .openbot-build/bastion/build/icon-dev-macos-safe-area.png
       to: icons/icon-dev-macos-safe-area.png
-    - from: build/icon-preview-macos-safe-area.png
+    - from: .openbot-build/bastion/build/icon-preview-macos-safe-area.png
       to: icons/icon-preview-macos-safe-area.png
-    - from: build/macos/tray
+    - from: .openbot-build/bastion/build/macos/tray
       to: icons/tray
       filter:
         - "*.png"
@@ -114,25 +114,25 @@ mac:
   entitlementsInherit: build/entitlements.mac.inherit.plist
   darkModeSupport: true
   extendInfo:
-    CFBundleIconName: Icon
     ElectronTeamID: ZTRDTUL87R
-    NSMicrophoneUsageDescription: OpenBot uses the microphone to transcribe voice prompts locally on this Mac.
-    NSLocationUsageDescription: OpenBot shares the location of this Mac with a page in the OpenBot browser only when you allow it.
-    NSLocationWhenInUseUsageDescription: OpenBot shares the location of this Mac with a page in the OpenBot browser only when you allow it.
-    NSScreenCaptureUsageDescription: OpenBot captures the screen so an agent can see the app windows you ask it to control.
-    NSAppleEventsUsageDescription: OpenBot sends Automation events so an agent can control the apps you ask it to control.
-    NSCalendarsFullAccessUsageDescription: OpenBot lets the commands that an agent runs read and change your calendar events.
-    NSCalendarsWriteOnlyAccessUsageDescription: OpenBot lets the commands that an agent runs add events to your calendars.
-    NSCalendarsUsageDescription: OpenBot lets the commands that an agent runs use your calendars.
-    NSRemindersFullAccessUsageDescription: OpenBot lets the commands that an agent runs read and change your reminders.
-    NSRemindersUsageDescription: OpenBot lets the commands that an agent runs use your reminders.
+    NSMicrophoneUsageDescription: Bastion uses the microphone to transcribe voice prompts locally on this Mac.
+    NSLocationUsageDescription: Bastion shares the location of this Mac with a page in the Bastion browser only when you allow it.
+    NSLocationWhenInUseUsageDescription: Bastion shares the location of this Mac with a page in the Bastion browser only when you allow it.
+    NSScreenCaptureUsageDescription: Bastion captures the screen so an agent can see the app windows you ask it to control.
+    NSAppleEventsUsageDescription: Bastion sends Automation events so an agent can control the apps you ask it to control.
+    NSCalendarsFullAccessUsageDescription: Bastion lets the commands that an agent runs read and change your calendar events.
+    NSCalendarsWriteOnlyAccessUsageDescription: Bastion lets the commands that an agent runs add events to your calendars.
+    NSCalendarsUsageDescription: Bastion lets the commands that an agent runs use your calendars.
+    NSRemindersFullAccessUsageDescription: Bastion lets the commands that an agent runs read and change your reminders.
+    NSRemindersUsageDescription: Bastion lets the commands that an agent runs use your reminders.
     NSUserActivityTypes:
       - NSUserActivityTypeBrowsingWeb
   target:
     - dmg
     - zip
 win:
-  icon: build/icon-production.ico
+  executableName: OpenBot
+  icon: .openbot-build/bastion/build/icon-production.ico
   extraResources:
     - from: .openbot-build/voice/runtime
       to: voice/runtime
@@ -145,11 +145,13 @@ win:
       arch:
         - x64
 nsis:
+  installerIcon: .openbot-build/bastion/build/icon-production.ico
+  uninstallerIcon: .openbot-build/bastion/build/icon-production.ico
   oneClick: false
   allowToChangeInstallationDirectory: true
 linux:
   category: Development
-  icon: build/icon-production.png
+  icon: .openbot-build/bastion/build/icon-production.png
   synopsis: A local-first multi-agent desktop workspace.
   extraResources:
     - from: build/linux/openbot.apparmor
