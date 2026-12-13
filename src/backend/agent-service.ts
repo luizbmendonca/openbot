@@ -1446,6 +1446,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const research = this.research;
       let researchRun: string | undefined;
       let verifiedUrls: string[] = [];
+      let suppliedResearchText: string | undefined;
       let budget = Math.min(8_192, remaining);
       if (!fileOutput && research && local && isLocalProvider(local.provider)) {
         const run = research.select(bot.id, delivery.text, delivery.replyToMessageId);
@@ -1456,6 +1457,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             budget -= Buffer.byteLength(evidence.text) + 2;
             researchRun = run.id;
             verifiedUrls = evidence.urls;
+            suppliedResearchText = evidence.text;
           }
         }
       }
@@ -1472,6 +1474,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             !skill &&
             !managedAttachments.length &&
             !this.#files.available(bot.id),
+          suppliedResearchText ? { urls: verifiedUrls, text: suppliedResearchText } : undefined,
         );
       let selected = await selectMemory(budget);
       const original = text;

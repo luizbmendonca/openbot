@@ -99,12 +99,14 @@ export class TaskMemoryIndex {
           .all()
           .map(entry);
   }
-  disposition(source: string) {
+  disposition(offer: TaskMemoryEntry) {
+    const sole =
+      this.bySource(offer.sourceId).filter((e) => e.subject.startsWith("oferta-")).length === 1;
     const row = this.db
       .prepare(
-        "SELECT data FROM entries WHERE json_extract(data,'$.relatesToSourceId')=? ORDER BY rowid DESC LIMIT 1",
+        "SELECT data FROM entries WHERE json_extract(data,'$.relatesToSourceId')=? AND (json_extract(data,'$.relatesToOfferId')=? OR (? AND json_type(data,'$.relatesToOfferId') IS NULL)) ORDER BY rowid DESC LIMIT 1",
       )
-      .get(source);
+      .get(offer.sourceId, offer.id, Number(sole));
     return row && entry(row);
   }
   getMessage(id: string) {

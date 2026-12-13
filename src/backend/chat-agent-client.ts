@@ -16,7 +16,12 @@ import {
   isRecord,
   type TurnRecord,
 } from "./protocol";
-import { type FileAccess, type ProviderConnection, runProviderChat } from "./provider-chat";
+import {
+  type FileAccess,
+  type ProviderConnection,
+  ProviderWindowError,
+  runProviderChat,
+} from "./provider-chat";
 import type { FileSkillOutput } from "./skill-file-output";
 import type { MemorySource } from "./task-memory";
 
@@ -238,9 +243,11 @@ export class ChatAgentClient
       turn.status = controller.signal.aborted ? "interrupted" : "failed";
       if (turn.status === "failed") {
         openbotFailure =
-          error instanceof MemoryAnswerError
+          error instanceof MemoryAnswerError || error instanceof ProviderWindowError
             ? error.message
-            : "The provider did not complete the requested turn.";
+            : error instanceof Error && error.name === "TimeoutError"
+              ? "The provider timed out. Retry the turn when the model is available."
+              : "The provider did not complete the requested turn.";
         notify("error", {
           message: error instanceof Error ? error.message : "Provider request failed.",
         });

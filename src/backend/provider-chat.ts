@@ -9,6 +9,8 @@ import type { FileSkillOutput } from "./skill-file-output";
 
 export type { ProviderConnection } from "./provider-settings";
 
+export class ProviderWindowError extends Error {}
+
 export interface ChatResult {
   text: string;
   inputTokens: number | null;
@@ -359,7 +361,7 @@ export async function runProviderChat(
     const estimated = estimatedInput(body);
     const limit = providerWindow(connection);
     if (estimated + maxOutputTokens > limit)
-      throw new Error(
+      throw new ProviderWindowError(
         `Context window exceeded (${limit} tokens, ${maxOutputTokens} reserved for the reply). Select a smaller excerpt or increase the configured window and retry.`,
       );
     return (await request(

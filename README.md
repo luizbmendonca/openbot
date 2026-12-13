@@ -32,7 +32,7 @@ visited pages use the network, and installed plugins may connect to their own se
 
 ## Install
 
-PR #5 builds the individual operator pilot from the fork’s Apache-2.0 baseline at upstream v0.1.11 (`e9cae2a`). The implementation targets `codex/operador-individual`; `a6fe240` is a separate Apache snapshot used for comparison and migration. For a local build, use Bun 1.3.11 and Node 22.12 or newer, then run `bun install --frozen-lockfile` and `bun run dev`. On Apple Silicon, `bun run dist:mac` creates the pilot disk image under `dist/`. The pilot has separate development and installed profiles. Use `--user-data-dir=/absolute/path` when launching the desktop with disposable data. For a pilot build, follow [Development](#development) or download the artifact from the [fork’s CI runs](https://github.com/luizbmendonca/openbot/actions/workflows/ci.yml). Select the manual run for the implementation commit. Its artifacts include `macos-e01-arm64` and, with Windows inference enabled, `windows-e01-installers`. Extract the archive and check its bundled `SHA256SUMS` (`shasum -a 256 -c SHA256SUMS` on macOS or `Get-FileHash -Algorithm SHA256` on Windows). The artifacts are retained for seven days. Release signing and notarization are tracked separately in the execution report.
+PR #5 builds the individual operator pilot from the fork’s Apache-2.0 baseline at upstream v0.1.11 (`e9cae2a`). The implementation targets `codex/operador-individual`; `a6fe240` is a separate Apache snapshot used for comparison and migration. For a local build, the pilot was verified with Bun 1.3.11 and Node 22.23.2, then run `bun install --frozen-lockfile` and `bun run dev`. On Apple Silicon, `bun run dist:mac` creates the pilot disk image under `dist/`. The pilot has separate development and installed profiles. Use `--user-data-dir=/absolute/path` when launching the desktop with disposable data. For a pilot build, follow [Development](#development) or download the artifact from the [fork’s CI runs](https://github.com/luizbmendonca/openbot/actions/workflows/ci.yml). Select the manual run for the implementation commit. Its artifacts include `macos-e01-arm64` and, with Windows inference enabled, `windows-e01-installers`. Extract the archive and check its bundled `SHA256SUMS` (`shasum -a 256 -c SHA256SUMS` on macOS or `Get-FileHash -Algorithm SHA256` on Windows). The artifacts are retained for seven days. Release signing and notarization are tracked separately in the execution report.
 
 In agent settings, choose a local or hosted model, inspect task memory and its sources, authorize research pages, manage skill versions and configure workflow deliveries. The [pilot execution report](docs/evolucoes/operador-individual/EXECUCAO.md) covers all 31 scenarios, measured results, installer checksums and the remaining account and platform checks.
 
@@ -86,18 +86,16 @@ For setup problems, data reset, and uninstall instructions, see
 
 ## Development
 
-Development requires [Bun](https://bun.sh/) 1.3.11, Node.js 22.12 or newer, and at least one
-supported agent CLI.
+The pilot used [Bun](https://bun.sh/) 1.3.11 and Node.js 22.23.2. For chat, configure a supported model in the desktop or install the CLI for your chosen native provider.
 
 ```bash
 git clone --branch codex/implementacao-operador-individual https://github.com/luizbmendonca/openbot.git
 cd openbot
 bun install --frozen-lockfile
-bun run codex:doctor
 bun run dev
 ```
 
-`codex:doctor` checks the CLI version, App Server handshake, ChatGPT login, and Computer Use plugin
+For a Codex setup, `bun run codex:doctor` checks the CLI version, App Server handshake, ChatGPT login, and Computer Use plugin
 without starting a model turn.
 
 To reset only the local development state, quit the dev app and run `bun run dev:reset`. The command

@@ -18,6 +18,7 @@ export interface MemorySource {
   text: string;
   label: string;
   requiredForStatus?: true;
+  purchase?: { scope: string; kind: "ceiling" | "offer" | "disposition"; offerId?: string };
 }
 
 interface TaskRecord extends TaskMemoryView {
@@ -35,10 +36,11 @@ interface TaskRecord extends TaskMemoryView {
 
 type Candidate = Pick<TaskMemoryEntry, "kind" | "subject" | "text">;
 function projectScope(sentence: string): string | undefined {
-  const named = /\bprojeto\s+([\p{L}\p{N}_-]+(?:\s+[\p{Lu}\p{N}][\p{L}\p{N}_-]*){0,3})/u
-    .exec(sentence.replace(/\bProjeto\b/gu, "projeto"))?.[1]
-    ?.replace(/\s+R$/u, "")
-    .trim();
+  const named =
+    /\bprojeto\s+([\p{L}\p{N}_-]+(?:(?:\s+(?:de|d[oa]s?|e))?\s+[\p{Lu}\p{N}][\p{L}\p{N}_-]*){0,7})/u
+      .exec(sentence.replace(/\bProjeto\b/gu, "projeto"))?.[1]
+      ?.replace(/(?:\s+(?:de|d[oa]s?))?\s+R$/u, "")
+      .trim();
   if (named && !/^(?:é|será|foi|tem|em|de|a|o|para|precisa|pode)$/iu.test(named)) return named;
   const qualified =
     /(?:teto|orçamento|limite|compra|contratação|aquisição|oferta|proposta|cotação)\s+(?:para|de|do|da)\s+(?:(?:o|a)\s+)?([\p{L}][\p{L}\p{N}_-]*)/iu.exec(
@@ -220,6 +222,45 @@ function isPendingOffer(entry: TaskMemoryEntry) {
     entry.subject.startsWith("oferta-") &&
     entry.text.endsWith(pendingOfferText)
   );
+}
+
+function requestsPurchaseReport(query: string) {
+  const report =
+    /\b(?:relatório|parecer|memorando|boletim|nota|síntese|resumo|briefing|report|memo)\b|\b(?:um|o|esse|seu)\s+informe\b/iu.test(
+      query,
+    );
+  const purchase =
+    /\b(?:compras?|aquisiç(?:ão|ões)|contrataç(?:ão|ões)|propostas?|ofertas?|offers?|purchases?)\b/iu.test(
+      query,
+    );
+  const authorization =
+    /\b(?:aval|aprova[\p{L}]*|autoriz[\p{L}]*|recus[\p{L}]*|rejeit[\p{L}]*|pendente[s]?|prosseguir|approval|approved|pending|authorized)\b/iu.test(
+      query,
+    );
+  const reasoning =
+    /\b(?:calcul[\p{L}]*|expli[\p{L}]*|estim[\p{L}]*|justifi[\p{L}]*|interpre[\p{L}]*|recomend[\p{L}]*|margem|por qu[êe]|derive|compute|explain|why)\b|\d\s*[+*/÷×=−-]\s*\d/iu.test(
+      query,
+    );
+  return report && purchase && authorization && !reasoning;
+}
+
+// Scope is captured from the operator's offer. A disposition points to that exact source,
+// including when the later operator utterance omits the project name.
+function purchaseRecord(
+  entry: TaskMemoryEntry,
+  boundOffers: Map<string, TaskMemoryEntry>,
+): MemorySource["purchase"] {
+  if (entry.author !== "user") return;
+  const offer = boundOffers.get(entry.id);
+  const origin = offer || entry;
+  const scope =
+    /^(?:Teto vigente|Oferta relatada) \(([^)]+)\):/u.exec(origin.text)?.[1] ??
+    origin.subject.split(":")[1] ??
+    "";
+  if (offer) return { kind: "disposition", scope, offerId: offer.sourceId };
+  if (isPendingOffer(entry)) return { kind: "offer", scope, offerId: entry.sourceId };
+  if (entry.kind === "decision" && entry.subject.split(":")[0] === "teto")
+    return { kind: "ceiling", scope };
 }
 
 // An exact lookup may have several clauses. If any clause asks for something else,
@@ -466,18 +507,55 @@ export function isSelfContainedRequest(query: string): boolean {
   );
 }
 
+// References to a previous turn describe where to look. They are not themselves a
+// reason to attach unrelated recent records to a question with a specific subject.
+const conversationTerms = new Set(
+  "anterior anteriores antes depois continue continuar retome retomar relembre relembra lembra lembrar combinamos isso esses essas ambos ambas dois duas junto projetos contexto pesquisa research fontes trechos trecho cite url urls cada said previous earlier prior both cite sources conversation volte ponto onde paramos ficou ficaram disponiveis tambem agora sao favor".split(
+    " ",
+  ),
+);
+
+function memoryTerms(text: string) {
+  const words = searchTerms(text).filter((word) => !conversationTerms.has(word));
+  const terms = new Set(words);
+  for (const word of words) if (word.length > 4 && word.endsWith("s")) terms.add(word.slice(0, -1));
+  if (/\b(?:tetos?|limites?|orçamentos?|gastar|gastos?|despesas?|verbas?|budget)\b/iu.test(text))
+    terms.add("teto");
+  if (
+    /\b(?:cotaç(?:ão|ões)|propostas?|compras?|contrataç(?:ão|ões)|ofertas?|autoriza\w*|aprov\w*)\b/iu.test(
+      text,
+    )
+  ) {
+    terms.add("oferta");
+    terms.add("compra");
+  }
+  if (/\b(?:correção|corrigido|corrigida)\b/iu.test(text)) terms.add("correcao");
+  if (/\b(?:identificadores?|identificador|códigos?|marcadores?|marcador)\b/iu.test(text))
+    terms.add("reference");
+  if (/\bdecis(?:ão|ões)\b/iu.test(text)) {
+    terms.add("decision");
+    terms.add("pendente");
+  }
+  return terms;
+}
+
 function matchExpression(query: string) {
-  const terms = searchTerms(query);
-  if (/\b(?:teto|limite|orçamento|gastar|gasto|despesa|verba|budget)\b/iu.test(query))
-    terms.push("teto");
-  if (/\b(?:cotação|proposta|compra|contratação|oferta|autoriza\w*|aprov\w*)\b/iu.test(query))
-    terms.push("oferta", "compra");
-  if (/\b(?:correção|corrigido|corrigida)\b/iu.test(query)) terms.push("correcao");
-  if (/\b(?:identificador|código|marcador)\b/iu.test(query)) terms.push("reference");
-  return [...new Set(terms)]
+  return [...memoryTerms(query)]
     .slice(0, 32)
     .map((term) => '"' + term + '"')
     .join(" OR ");
+}
+
+function requestsRecentConversation(query: string, explicitReply: boolean) {
+  if (!query.trim()) return true;
+  if (/\b(?:pesquisa|research)\b/iu.test(query) || projectScope(query)) return false;
+  if (explicitReply || asksAboutHistory(query)) return true;
+  return (
+    memoryTerms(query).size === 0 &&
+    /\b(?:continue|retome|anterior|combinamos|isso|amb[oa]s|dois|duas|lembrar|retomar|previous)\b/iu.test(
+      query,
+    )
+  );
 }
 
 export class TaskMemory {
@@ -670,17 +748,21 @@ export class TaskMemory {
   ) {
     if (msg.author === "system") return;
     let relatesToSourceId: string | undefined;
+    let relatesToOfferId: string | undefined;
+    let previousDisposition: TaskMemoryEntry | undefined;
     if (c.subject.split(":")[0] === "compra" && msg.author === "user") {
       const offers = index.offers(c.subject.split(":")[1]);
       if (offers.length === 1) {
         relatesToSourceId = offers[0].sourceId;
-        c = { ...c, subject: "compra:" + relatesToSourceId };
+        relatesToOfferId = offers[0].id;
+        previousDisposition = index.disposition(offers[0]);
+        c = { ...c, subject: "compra:" + relatesToOfferId };
       } else {
         // Ambiguous assent is preserved in history without assigning authority to any offer.
         c = { ...c, subject: "compra-sem-vinculo:" + msg.id };
       }
     }
-    const previous = index.bySubject(c.subject);
+    const previous = previousDisposition ?? index.bySubject(c.subject);
     const previousSourceIds = previous ? this.#retire(index, previous, thread) : undefined;
     index.addEntry({
       ...c,
@@ -690,6 +772,7 @@ export class TaskMemory {
       replaces: previous?.id,
       previousSourceIds,
       relatesToSourceId,
+      relatesToOfferId,
       derivedFrom: parents.flatMap((source) => index.bySource(source).map((e) => e.id)),
     });
   }
@@ -805,6 +888,7 @@ export class TaskMemory {
             sourceId,
             replaces: old?.id,
             relatesToSourceId: old?.relatesToSourceId,
+            relatesToOfferId: old?.relatesToOfferId,
             previousSourceIds,
           });
         }
@@ -830,6 +914,7 @@ export class TaskMemory {
     query = "",
     explicitReply = false,
     allowSourceSelection = false,
+    suppliedResearch?: { urls: readonly string[]; text: string },
   ) {
     const index = this.#open(id);
     return index.transaction(() => {
@@ -838,9 +923,14 @@ export class TaskMemory {
       let entries: TaskMemoryEntry[] = [];
       const history: ConversationMessage[] = [];
       const needsConversation = explicitReply || !isSelfContainedRequest(query);
+      const continuation = needsConversation && requestsRecentConversation(query, explicitReply);
       if (!enabled && needsConversation) {
         // Stateless adapters still receive the chat's most recent messages since the toggle.
-        history.push(...index.recent(boundary, currentMessageId));
+        const terms = memoryTerms(query);
+        for (const msg of index.recent(boundary, currentMessageId)) {
+          if (continuation || [...memoryTerms(msg.text)].some((term) => terms.has(term)))
+            history.push(msg);
+        }
       } else if (enabled && needsConversation) {
         const expression = matchExpression(query);
         const matches = index.search(expression);
@@ -852,14 +942,6 @@ export class TaskMemory {
           if (item) matches.push(item);
           matches.push(...index.bySource(requested));
         }
-        const historical = asksAboutHistory(query);
-        const continuation =
-          explicitReply ||
-          !query.trim() ||
-          historical ||
-          /\b(?:continue|continuez|continue de onde|retom[ae]|continu[ae]r|lembra|lembrar|anterior|combinamos|decis(?:ão|ões)|conversa|ness[ae]|isso|amb[ao]s|as duas|os dois|esse|esses|essas|nosso|nossa)\b/iu.test(
-            query,
-          );
         const relevant = index
           .relatedHistory(expression, index.get("privacyFloor", 0), currentMessageId)
           .filter((msg) => index.indexOf(msg.id) > boundary || msg.author === "user");
@@ -867,9 +949,12 @@ export class TaskMemory {
         // Retrieve the decision and its exact offer together even when their terms differ.
         const paired: TaskMemoryEntry[] = [];
         for (const item of retrieved) {
-          if (item.relatesToSourceId) paired.push(...index.bySource(item.relatesToSourceId));
+          if (item.relatesToOfferId) {
+            const offer = index.readEntry(item.relatesToOfferId);
+            if (offer) paired.push(offer);
+          } else if (item.relatesToSourceId) paired.push(...index.bySource(item.relatesToSourceId));
           if (isPendingOffer(item)) {
-            const decision = index.disposition(item.sourceId);
+            const decision = index.disposition(item);
             if (decision) paired.push(decision);
           }
         }
@@ -893,7 +978,7 @@ export class TaskMemory {
         const mentioned = [...scopes].filter((name) => tokens.includes(" " + name + " "));
         if (mentioned.length) {
           const allowed = new Set(mentioned);
-          const otherSources = new Set(
+          const otherEntries = new Set(
             entries
               .filter(
                 (e) =>
@@ -901,12 +986,12 @@ export class TaskMemory {
                   !e.relatesToSourceId &&
                   !allowed.has(e.subject.split(":")[1]),
               )
-              .map((e) => e.sourceId),
+              .map((e) => e.id),
           );
           entries = entries.filter(
             (e) =>
-              !otherSources.has(e.sourceId) &&
-              (!e.relatesToSourceId || !otherSources.has(e.relatesToSourceId)),
+              !otherEntries.has(e.id) &&
+              (!e.relatesToOfferId || !otherEntries.has(e.relatesToOfferId)),
           );
           const permitted = new Set(entries.map((e) => e.sourceId));
           for (let i = relevant.length - 1; i >= 0; i--) {
@@ -919,6 +1004,39 @@ export class TaskMemory {
         for (const msg of relevant.reverse()) {
           if (!history.some((m) => m.id === msg.id)) history.push(msg);
         }
+      }
+      // A past request and a previous answer quoting the very same pages are not
+      // independent evidence. The operator can still explicitly ask to revisit that answer.
+      const deduplicateResearch =
+        suppliedResearch &&
+        suppliedResearch.urls.length > 0 &&
+        !explicitReply &&
+        !asksAboutHistory(query);
+      function earlierResearchAnswer(msg: ConversationMessage) {
+        if (msg.author !== "assistant" || !suppliedResearch) return false;
+        const urlPattern = /https?:\/\/[^\s<>"()[\]]+/gu;
+        const urls = msg.text.match(urlPattern) ?? [];
+        if (
+          !urls.length ||
+          !urls.every((url) => suppliedResearch.urls.includes(url.replace(/[.,;!?]+$/u, "")))
+        )
+          return false;
+        // Keep prior analysis when it adds even one passage absent from the current evidence.
+        const passages = msg.text
+          .replace(urlPattern, "")
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean);
+        return passages.every((line) =>
+          suppliedResearch.text.includes(JSON.stringify(line).slice(1, -1)),
+        );
+      }
+      if (deduplicateResearch) {
+        entries = entries.filter((entry) => {
+          if (entry.author !== "assistant") return true;
+          const original = index.getMessage(entry.sourceId);
+          return !original || !earlierResearchAnswer(original);
+        });
       }
       const selectedIds = new Set<string>();
       let header =
@@ -934,6 +1052,7 @@ export class TaskMemory {
         value: { text: string; author: ConversationMessage["author"]; [key: string]: unknown },
         claim?: "current operator fact" | "operator report",
         requiredForStatus = false,
+        purchase?: MemorySource["purchase"],
       ) {
         if (claim) value.claim = claim;
         else if (
@@ -956,7 +1075,24 @@ export class TaskMemory {
           value.key = key;
           if (requiredForStatus) value.knownStatus = true;
         }
-        let line = JSON.stringify({ ...value, reais: amountsInReais(value.text) });
+        if (purchase) {
+          // The record key binds to the original message in the host. The shorter offer handle
+          // lets the model distinguish offers while keeping source IDs outside generated prose.
+          value = {
+            key,
+            author: value.author,
+            text: value.text,
+            kind: purchase.kind,
+            scope: purchase.scope,
+            ...(purchase.offerId && {
+              offer: offerHandles.get(JSON.stringify([purchase.scope, purchase.offerId])),
+            }),
+            ...(purchase.kind === "offer" && requiredForStatus && { authorization: "pending" }),
+          };
+        }
+        let line = purchase
+          ? JSON.stringify(value)
+          : JSON.stringify({ ...value, reais: amountsInReais(value.text) });
         if (Buffer.byteLength(line) + 1 > available) line = JSON.stringify(value);
         const bytes = Buffer.byteLength(line) + 1;
         if (bytes <= available) {
@@ -981,6 +1117,7 @@ export class TaskMemory {
               id,
               text: value.text,
               label,
+              ...(purchase && { purchase }),
               ...(requiredForStatus ? { requiredForStatus: true } : {}),
             });
           }
@@ -1039,13 +1176,22 @@ export class TaskMemory {
       );
       const purchaseStatus = asksPending && purchaseTopic.test(query);
       const dispositions = current.filter((e) => e.relatesToSourceId && e.author === "user");
-      const superseded = new Set(dispositions.map((e) => e.relatesToSourceId));
+      const boundOffers = new Map<string, TaskMemoryEntry>();
+      for (const decision of dispositions) {
+        const exact = decision.relatesToOfferId && index.readEntry(decision.relatesToOfferId);
+        const legacy = decision.relatesToOfferId
+          ? []
+          : index.bySource(decision.relatesToSourceId ?? "").filter(isPendingOffer);
+        const offer = exact || (legacy.length === 1 ? legacy[0] : undefined);
+        if (offer) boundOffers.set(decision.id, offer);
+      }
+      const superseded = new Set([...boundOffers.values()].map((e) => e.id));
       const requiredStates = new Set(
         (asksPending ? current : [])
           .filter(
             (entry) =>
               entry.author === "user" &&
-              ((isPendingOffer(entry) && purchaseStatus && !superseded.has(entry.sourceId)) ||
+              ((isPendingOffer(entry) && purchaseStatus && !superseded.has(entry.id)) ||
                 (purchaseStatus && Boolean(entry.relatesToSourceId)) ||
                 (entry.kind === "pending" &&
                   searchTerms(entry.text).some((word) => statusTopics.has(word)))),
@@ -1102,28 +1248,52 @@ export class TaskMemory {
             ? referenceRecords
             : purchaseLookupRecords(query, current, requiredStates, dispositions.length > 0)
           : undefined;
-      const selectSources =
+      const offers = current.filter((e) => e.author === "user" && isPendingOffer(e));
+      const offerHandles = new Map(
+        offers.map((offer, i) => {
+          const record = purchaseRecord(offer, boundOffers);
+          return [JSON.stringify([record?.scope, offer.sourceId]), "o" + (i + 1)];
+        }),
+      );
+      const purchaseReport =
         allowSourceSelection &&
         !explicitReply &&
-        (Boolean(canonicalRecords) ||
-          /^\s*(?:qual|quais|quanto|quem|como|quando|onde|a compra|a contratação|cite|indique|informe|diga|mostre|confirme|verifique|liste|repita|recupere|calcule|what|which|how|is|show|tell|list|cite)\b/iu.test(
-            query,
-          )) &&
-        !/\b(?:escreva|redija|reescreva|traduza|resuma|elabore|desenvolva|rascunhe|prepare|draft|write|compose|translate)\b/iu.test(
-          query.trim(),
-        ) &&
-        ((asksForSources && (sourceFocused || explicitLocalReference)) ||
-          requiredStates.size > 0 ||
-          Boolean(canonicalRecords) ||
-          Boolean(referenceRecords?.length));
+        requestsPurchaseReport(query) &&
+        offers.length > 0;
+      const purchaseRecords = new Map<string, NonNullable<MemorySource["purchase"]>>();
+      if (purchaseReport) {
+        for (const entry of current) {
+          const purchase = purchaseRecord(entry, boundOffers);
+          if (purchase) purchaseRecords.set(entry.id, purchase);
+        }
+        current.sort(
+          (a, b) => Number(purchaseRecords.has(b.id)) - Number(purchaseRecords.has(a.id)),
+        );
+      }
+      const selectSources =
+        purchaseReport ||
+        (allowSourceSelection &&
+          !explicitReply &&
+          (Boolean(canonicalRecords) ||
+            /^\s*(?:qual|quais|quanto|quem|como|quando|onde|a compra|a contratação|cite|indique|informe|diga|mostre|confirme|verifique|liste|repita|recupere|calcule|what|which|how|is|show|tell|list|cite)\b/iu.test(
+              query,
+            )) &&
+          !/\b(?:escreva|redija|reescreva|traduza|resuma|elabore|desenvolva|rascunhe|prepare|draft|write|compose|translate)\b/iu.test(
+            query.trim(),
+          ) &&
+          ((asksForSources && (sourceFocused || explicitLocalReference)) ||
+            requiredStates.size > 0 ||
+            Boolean(canonicalRecords) ||
+            Boolean(referenceRecords?.length)));
       // A request to cite a recorded fact can be answered directly. Reserve generated prose
       // for a separate reasoning, calculation, comparison or composition requested by the operator.
       const allowExplanation =
-        selectSources &&
-        (/\b(?:calcul[\p{L}]*|expli[\p{L}]*|compar[\p{L}]*|analis[\p{L}]*|analy[sz][\p{L}]*|estim[\p{L}]*|justifi[\p{L}]*|interpre[\p{L}]*|recomend[\p{L}]*|descrev[\p{L}]*|redij[\p{L}]*|propon[\p{L}]*|dedu[\p{L}]*|explain|why|how(?!\s+(?:is|was|are)\b)|derive|reason|compute|draft|por\s+qu[êe]|como(?!\s+(?:est[áa]|foi|ficou|se chama)\b)|diferença|margem|quanto\s+(?:sobra|falta|resta|seria)|what\s+if|e\s+se)\b/iu.test(
-          query,
-        ) ||
-          /\d\s*[+*÷×=−]\s*\d|\d\s+[-/]\s+\d/u.test(query));
+        purchaseReport ||
+        (selectSources &&
+          (/\b(?:calcul[\p{L}]*|expli[\p{L}]*|compar[\p{L}]*|analis[\p{L}]*|analy[sz][\p{L}]*|estim[\p{L}]*|justifi[\p{L}]*|interpre[\p{L}]*|recomend[\p{L}]*|descrev[\p{L}]*|redij[\p{L}]*|propon[\p{L}]*|dedu[\p{L}]*|explain|why|how(?!\s+(?:is|was|are)\b)|derive|reason|compute|draft|por\s+qu[êe]|como(?!\s+(?:est[áa]|foi|ficou|se chama)\b)|diferença|margem|quanto\s+(?:sobra|falta|resta|seria)|what\s+if|e\s+se)\b/iu.test(
+            query,
+          ) ||
+            /\d\s*[+*÷×=−]\s*\d|\d\s+[-/]\s+\d/u.test(query)));
       const sourceAuthors = selectSources
         ? new Map([
             ...history.map((m) => [m.id, m.author] as const),
@@ -1136,6 +1306,9 @@ export class TaskMemory {
         header += allowExplanation
           ? "Give the requested calculation or reasoning in explanation. Cite only verified page URLs.\n"
           : "This is a lookup. The explanation must be empty.\n";
+        if (purchaseReport)
+          header =
+            "Compose the requested purchasing report in the user's language. Select the exact record keys per project. A ceiling is spending capacity. Only an operator disposition linked to that offer supports its approval or refusal. Report gaps in authority.\n";
         available = budget - Buffer.byteLength(header);
       }
       const humanReports = new Set(current.filter(directSource).map((entry) => entry.text));
@@ -1164,13 +1337,18 @@ export class TaskMemory {
             : "current operator fact"
           : undefined;
         const currentText =
-          isPendingOffer(entry) && superseded.has(sourceId)
+          isPendingOffer(entry) && superseded.has(entry.id)
             ? text.slice(0, -pendingOfferText.length).trimEnd()
             : text;
         include(
           { kind, text: currentText, sourceId, author, sourceRole },
           claim,
-          requiredStates.has(entry.id),
+          requiredStates.has(entry.id) ||
+            (purchaseReport &&
+              isPendingOffer(entry) &&
+              !superseded.has(entry.id) &&
+              author === "user"),
+          purchaseRecords.get(entry.id),
         );
       }
       const excluded = new Set([currentMessageId, ...current.map((entry) => entry.sourceId)]);
@@ -1182,6 +1360,12 @@ export class TaskMemory {
       ) {
         const message = history[position];
         if (excluded.has(message.id)) continue;
+        if (
+          deduplicateResearch &&
+          (earlierResearchAnswer(message) ||
+            (message.author === "user" && message.text.trim() === query.trim()))
+        )
+          continue;
         let text = message.text;
         if (selectSources && !historicalQuery && message.author === "user") {
           // A previous request is evidence of what was asked, not of the requested fact.

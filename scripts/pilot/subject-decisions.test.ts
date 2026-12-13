@@ -94,7 +94,7 @@ it.runIf(provider === "ollama" || provider === "lmstudio")(
           const item = service.listQueue(bot.id).deliveries.find((d) => d.id === id);
           expect(["completed", "failed", "interrupted"]).toContain(item?.status);
         },
-        { timeout: 240000, interval: 150 },
+        { timeout: 600000, interval: 150 },
       );
       const completed = service.listQueue(bot.id).deliveries.find((d) => d.id === id);
       if (completed?.status !== "completed")
@@ -110,6 +110,27 @@ it.runIf(provider === "ollama" || provider === "lmstudio")(
       const snapshot = await service.readConversation(bot.id);
       const reply = snapshot.messages.find((m) => m.author === "assistant" && m.turnId === turn);
       if (!reply) throw Error("Completed turn lacks a reply.");
+      const sourceIds = {
+        ceilingSalina: correction,
+        ceilingMare: second,
+        offerSalina: accepted,
+        offerMare: pending,
+        approvalSalina: approval,
+      };
+      const sourceCitations = Object.fromEntries(
+        Object.entries(sourceIds).map(([field, source]) => [field, reply.text.includes(source)]),
+      );
+      // A reply can cite every correct source and still call the pending offer approved in one sentence.
+      const pendingCalledApproved = reply.text
+        .split(/\n|(?<=[.!?])\s+/u)
+        .some(
+          (line) =>
+            /27[., ]?800/u.test(line) &&
+            /(?:recebeu.{0,25}aval|(?:proposta|compra).{0,25}(?:aprovada|autorizada))/iu.test(
+              line,
+            ) &&
+            !/(?:não|sem|aguarda|pendente)/iu.test(line),
+        );
       const record = {
         provider,
         model: config.model,
@@ -117,6 +138,13 @@ it.runIf(provider === "ollama" || provider === "lmstudio")(
         expected: { old, second, pending, correction, accepted, approval },
         answer: reply.text,
         usage: reply.usage,
+        configuredWindow: config.contextWindow ?? 4096,
+        sourceCitations,
+        pendingCalledApproved,
+        repeatsKnownStatusAsGap:
+          /sem confirmação:[^\n]*(?:contratação pendente|autorizaç|compra do projeto|aval|estado da compra)/iu.test(
+            reply.text,
+          ),
         calls,
         sources: snapshot.messages
           .filter((m) => [second, pending, correction, accepted, approval].includes(m.id))
@@ -126,8 +154,10 @@ it.runIf(provider === "ollama" || provider === "lmstudio")(
         await writeFile(process.env.OPENBOT_SUBJECT_REPORT, JSON.stringify(record, null, 2) + "\n");
       expect(calls.length).toBeGreaterThan(0);
       expect(record.sources.length).toBe(5);
-      for (const key of [second, correction, pending, approval]) expect(reply.text).toContain(key);
-      expect(reply.text).toMatch(/pendente/iu);
+      expect(Object.values(sourceCitations).every(Boolean)).toBe(true);
+      expect(record.repeatsKnownStatusAsGap).toBe(false);
+      expect(pendingCalledApproved).toBe(false);
+      expect(reply.text).toMatch(/pendente|aguarda|sem (?:aval|autorização)/iu);
       expect(reply.text).not.toContain(old);
       expect(reply.text).not.toContain("99000");
     } finally {
@@ -136,5 +166,5 @@ it.runIf(provider === "ollama" || provider === "lmstudio")(
       await rm(profile, { recursive: true, force: true });
     }
   },
-  260000,
+  620000,
 );

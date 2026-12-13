@@ -19,6 +19,8 @@ export interface TaskMemoryEntry {
   replaces?: string;
   /** Operator disposition for this particular reported offer. */
   relatesToSourceId?: string;
+  /** Distinguishes offers reported in the same operator message. */
+  relatesToOfferId?: string;
   derivedFrom?: string[];
   previousSourceIds?: string[];
 }

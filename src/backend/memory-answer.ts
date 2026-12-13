@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { purchaseReportFormat, renderPurchaseReport } from "./purchase-report";
 import type { MemorySource } from "./task-memory";
 
 const selection = z
@@ -31,6 +32,7 @@ export class MemoryAnswerError extends Error {
 }
 
 export function memoryAnswerFormat(sources: MemorySource[], allowExplanation: boolean) {
+  if (sources.some((s) => s.purchase)) return purchaseReportFormat(sources);
   return {
     name: "memory_sources",
     schema: {
@@ -85,6 +87,7 @@ export function renderMemoryAnswer(
   sources: MemorySource[],
   options: MemoryAnswerOptions,
 ) {
+  if (sources.some((s) => s.purchase)) return renderPurchaseReport(reply, sources);
   // The selector proved that these records completely answer this exact lookup within
   // its budget. The provider turn still runs, but no model-generated field is evidence.
   const sourceLine = (source: MemorySource) => `${source.label}: ${source.text} [${source.id}]`;

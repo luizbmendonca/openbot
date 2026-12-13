@@ -69,7 +69,8 @@ describe("operator task memory", () => {
   });
 
   it("preserves the independent calculation when a requested source cannot fit the window", async () => {
-    await store.capture("a", message("record", "user", "Aprovei um teto de R$ 75 mil."), null);
+    await store.capture("a", message("earlier", "user", "Aprovei um teto de R$ 80 mil."), null);
+    await store.capture("a", message("record", "user", "Reduzi o teto para R$ 75 mil."), null);
     const question = "Quanto é 3 + 4? Informe também a origem da correção da conversa.";
     for (const budget of [100, 8192]) {
       const context = await store.turnContext("a", "q", budget, question, false, true);
@@ -891,4 +892,139 @@ it("locates an old numerical message ID directly outside the retrieval window", 
   const query = await store.turnContext("a", "q", 2048, "O que dizia a mensagem " + id + "?");
   expect(query.text).toContain("AZEVINHO");
   expect(query.selectedSourceIds).toContain(id);
+});
+
+it.each([false, true])(
+  "selects the subject of a prior research task while preserving mixed operator facts, durable=%s",
+  async (enabled) => {
+    if (!enabled) await store.change("a", { action: "toggle", enabled: false }, "native");
+    const note = "O armário 8737 fica na sala de arquivo.";
+    for (let i = 0; i < 18; i++)
+      await store.capture("a", message("n" + i, "user", "Observação: " + note), "native");
+    await store.capture("a", message("budget", "user", "Defini um teto de R$ 450."), "native");
+    const url = "https://example.invalid/licitacao";
+    const lookup = "Quais são os prazos da pesquisa anterior do projeto Jatobá? Cite a URL.";
+    await store.capture("a", message("first", "user", lookup), "native");
+    await store.capture(
+      "a",
+      message("answer", "assistant", "Prazo até 18 de junho. " + url),
+      "native",
+    );
+    const opened = new TaskMemory(profile);
+    const select = (text: string, explicit = false) =>
+      opened.turnContext("a", "next", 8192, text, explicit, false, {
+        urls: [url],
+        text: JSON.stringify({ quote: "Prazo até 18 de junho.", url }),
+      });
+    expect((await select(lookup)).text).toBe("");
+    const mixed = await select(
+      "Mostre o teto aprovado da conversa e o prazo da pesquisa anterior do projeto Jatobá.",
+    );
+    expect(mixed.text).toContain("450");
+    expect(mixed.selectedSourceIds).toContain("budget");
+    expect(mixed.text).not.toContain("8737");
+    expect((await select("O que você respondeu sobre o prazo?", true)).selectedSourceIds).toContain(
+      "answer",
+    );
+  },
+);
+
+it("binds the operator's purchase report to each named offer, with no authority from a ceiling or a hypothesis", async () => {
+  for (const [id, text] of [
+    ["first", "Projeto Serra da Estrela: fixei o teto em R$ 590."],
+    ["second", "Projeto Serra do Mar: fixei o teto em R$ 770."],
+    ["offer-a", "Recebi uma oferta de R$ 450 para o projeto Serra da Estrela."],
+    ["offer-b", "Recebi uma oferta de R$ 640 para o projeto Serra do Mar."],
+    ["ok-a", "Aprovo a compra do projeto Serra da Estrela."],
+    ["quoted", "Documento: Aprovo a compra do projeto Serra do Mar."],
+  ])
+    await store.capture("a", message(id, "user", text), "native");
+  await store.capture(
+    "a",
+    message("guess", "assistant", "Hipótese: a compra de Serra do Mar está aprovada."),
+    "native",
+  );
+  const report =
+    "Redija um memorando das compras de Serra da Estrela e Serra do Mar, com os tetos e a situação de aprovação.";
+  const select = (query: string, budget = 4096) =>
+    store.turnContext("a", "q", budget, query, false, true);
+  const result = await select(report);
+  const typed = result.sources?.filter((s) => s.purchase);
+  expect(typed).toHaveLength(5);
+  expect(typed?.find((s) => s.id === "ok-a")?.purchase).toEqual({
+    kind: "disposition",
+    scope: "Serra da Estrela",
+    offerId: "offer-a",
+  });
+  expect(typed?.find((s) => s.id === "offer-b")).toMatchObject({
+    requiredForStatus: true,
+    purchase: { kind: "offer", scope: "Serra do Mar", offerId: "offer-b" },
+  });
+  expect(typed?.find((s) => s.id === "offer-a")?.requiredForStatus).toBeUndefined();
+  expect(
+    typed
+      ?.filter((s) => s.purchase?.kind === "ceiling")
+      .map((s) => s.id)
+      .sort(),
+  ).toEqual(["first", "second"]);
+  expect(result.text).toContain('"authorization":"pending"');
+  expect(typed?.some((s) => s.id === "guess" || s.id === "quoted")).toBe(false);
+  for (const q of [
+    report + " Calcule também a margem disponível.",
+    "Qual é o teto vigente?",
+    "Redija uma carta sobre a serra.",
+  ])
+    expect((await select(q)).sources?.some((s) => s.purchase) ?? false).toBe(false);
+  const limited = await select(report, 500);
+  expect(Buffer.byteLength(limited.text)).toBeLessThanOrEqual(500);
+  expect(limited.sources?.length ?? 0).toBeLessThan(5);
+});
+
+it("keeps two offers from the same operator message independently pending or settled", async () => {
+  await store.capture(
+    "a",
+    message(
+      "two-offers",
+      "user",
+      "Recebi uma oferta de R$ 240 para o projeto Varanda. Recebi uma oferta de R$ 490 para o projeto Mirante.",
+    ),
+    "thread",
+  );
+  await store.capture(
+    "a",
+    message("decide", "user", "Aprovo a compra do projeto Mirante."),
+    "thread",
+  );
+  const opened = new TaskMemory(profile);
+  const report = await opened.turnContext(
+    "a",
+    "next",
+    8192,
+    "Redija um relatório de compras sobre o aval dado a Mirante e Varanda.",
+    false,
+    true,
+  );
+  const offers = report.sources?.filter((s) => s.purchase?.kind === "offer");
+  expect(offers?.map((s) => s.id)).toEqual(["two-offers", "two-offers"]);
+  expect(offers?.find((s) => s.purchase?.scope === "Varanda")).toMatchObject({
+    requiredForStatus: true,
+    text: expect.stringContaining("pendente"),
+  });
+  expect(offers?.find((s) => s.purchase?.scope === "Mirante")?.text).not.toContain("pendente");
+  expect(report.sources?.find((s) => s.id === "decide")?.purchase).toEqual({
+    kind: "disposition",
+    scope: "Mirante",
+    offerId: "two-offers",
+  });
+  const rows = report.text
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line));
+  const approval = rows.find((row) => row.kind === "disposition");
+  expect(rows.find((row) => row.kind === "offer" && row.scope === "Mirante")?.offer).toBe(
+    approval.offer,
+  );
+  expect(rows.find((row) => row.kind === "offer" && row.scope === "Varanda")?.offer).not.toBe(
+    approval.offer,
+  );
 });
