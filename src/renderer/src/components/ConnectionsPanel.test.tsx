@@ -176,6 +176,27 @@ describe("ConnectionsPanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Codex stopped during the test read.",
     );
+    // The listed docs connection must not be presented as the result of this failed save.
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("does not show a saved note while Save is still pending", async () => {
+    let resolve: (value: McpConnection) => void = () => undefined;
+    vi.mocked(window.openbot.connections.confirmProposal).mockImplementationOnce(
+      () => new Promise<McpConnection>((done) => (resolve = done)),
+    );
+    renderPanel(READY, [CONNECTION]);
+    await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    setSetup(PREVIEW_SESSION);
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    await fireEvent.click(within(preview).getByRole("button", { name: "Save" }));
+
+    expect(window.openbot.connections.confirmProposal).toHaveBeenCalled();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    resolve({ ...CONNECTION, state: "available" });
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "may need a new or resumed conversation",
+    );
   });
 
   it("lets the user retest a connection left in the testing state", async () => {

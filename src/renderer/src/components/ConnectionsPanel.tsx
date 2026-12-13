@@ -96,9 +96,10 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     if (!current || saving()) return;
     setSaving(true);
     setSaveError("");
-    setSavedTarget({ name: current.name, server: current.server });
+    setSavedTarget(null);
     try {
       const tested = await window.openbot.connections.confirmProposal(current.proposalId);
+      setSavedTarget({ name: current.name, server: current.server });
       setDismissedProposal(current.proposalId);
       props.onConnectionsChange(
         props.connections.some((candidate) => candidate.id === tested.id)
@@ -106,7 +107,6 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
           : [...props.connections, tested],
       );
     } catch (cause) {
-      if (props.setup?.preview?.proposalId === current.proposalId) setSavedTarget(null);
       setSaveError(errorMessage(cause, "Bastion could not save this connection."));
     } finally {
       setSaving(false);

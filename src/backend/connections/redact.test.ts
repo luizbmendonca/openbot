@@ -79,4 +79,20 @@ describe("findCredentialArgument", () => {
       expect(findCredentialArgument({ [key]: "x" })).toBe(key);
     }
   });
+
+  it("finds credential-looking values but not plain hex or alphanumeric ids", () => {
+    expect(findCredentialArgument({ q: "Bearer TEST-value" })).toBe("q");
+    expect(findCredentialArgument({ ids: ["ok", "sk-TEST-0000000000000000"] })).toBe("ids.1");
+    expect(findCredentialArgument({ a: { b: "ghs_TEST0123456789abcdefgh" } })).toBe("a.b");
+    expect(
+      findCredentialArgument({ t: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJURVNUIn0.c2lnbmF0dXJl" }),
+    ).toBe("t");
+    expect(
+      findCredentialArgument({
+        pageId: "0123456789abcdef0123456789abcdef",
+        id: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh",
+        q: "sk-short",
+      }),
+    ).toBeNull();
+  });
 });

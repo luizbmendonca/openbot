@@ -94,7 +94,17 @@ describe("ConnectionStore", () => {
         testRead: { tool: "read_document", arguments: { api_key: "sk-TEST-0000000000000000" } },
       }),
     ).rejects.toThrow(/api_key.*credential/);
-    expect(await readFile(store.path, "utf8")).not.toContain("sk-TEST");
+    await expect(
+      store.upsert({
+        name: "Docs",
+        server: "docs",
+        tools: [],
+        testRead: { tool: "read_document", arguments: { q: "Bearer TEST-synthetic-value" } },
+      }),
+    ).rejects.toThrow(/"q".*credential/);
+    const stored = await readFile(store.path, "utf8");
+    expect(stored).not.toContain("sk-TEST");
+    expect(stored).not.toContain("TEST-synthetic-value");
   });
 
   it("marks a test interrupted by a restart as unavailable so it can be retested", async () => {

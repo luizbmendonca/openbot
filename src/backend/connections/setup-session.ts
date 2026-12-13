@@ -91,13 +91,19 @@ const CONFIG_SAFE_SERVER = /^[A-Za-z0-9_-]+$/;
 /**
  * Also disables every Codex MCP server on the setup thread, so the assistant cannot call the
  * user's MCP tools (including writing ones) directly. Listing and test reads use the bridge
- * thread, which keeps them enabled.
+ * thread, which keeps them enabled. A server whose name cannot be written as a dotted config key
+ * could not be disabled, so the setup thread is refused instead of leaving it enabled.
  */
 export function setupConfig(servers: readonly OriginServer[]): Record<string, boolean> {
-  const config: Record<string, boolean> = { ...SETUP_CONFIG_OVERRIDES };
-  for (const server of servers) {
-    if (CONFIG_SAFE_SERVER.test(server.name)) config[`mcp_servers.${server.name}.enabled`] = false;
+  const unsafe = servers.filter((server) => !CONFIG_SAFE_SERVER.test(server.name));
+  if (unsafe.length) {
+    const names = unsafe.map((server) => `"${redactText(server.name)}"`).join(", ");
+    throw new Error(
+      `Bastion can't open the setup assistant safely: Codex MCP server ${names} has a name Bastion can't turn off for the assistant. Use only letters, digits, "-" and "_" in Codex MCP server names.`,
+    );
   }
+  const config: Record<string, boolean> = { ...SETUP_CONFIG_OVERRIDES };
+  for (const server of servers) config[`mcp_servers.${server.name}.enabled`] = false;
   return config;
 }
 
@@ -159,7 +165,19 @@ export class ConnectionSetupSession {
     if (this.#open && this.#threadId && this.#client?.running) return this.snapshot();
     this.#reset();
     const client = await this.#options.resolveClient();
-    const servers = await this.#options.bridge.listServers().catch(() => []);
+    // Without the server list the setup thread could not turn the user's MCP servers off, so it
+    // is not started at all.
+    let config: Record<string, boolean>;
+    try {
+      const servers = await this.#options.bridge.listServers().catch((error: unknown) => {
+        throw new Error(`Couldn't read Codex's MCP servers: ${redactError(error)}`);
+      });
+      config = setupConfig(servers);
+    } catch (error) {
+      this.#error = redactError(error);
+      this.#emit();
+      throw new Error(this.#error);
+    }
     const response = await client.request<ThreadResponse>("thread/start", {
       model: this.#options.model(),
       cwd: this.#options.cwd,
@@ -168,7 +186,7 @@ export class ConnectionSetupSession {
       ephemeral: true,
       serviceName: "openbot",
       developerInstructions: SETUP_INSTRUCTIONS,
-      config: setupConfig(servers),
+      config,
       dynamicTools: [BASTION_SETUP_DYNAMIC_TOOLS],
     });
     this.#client = client;

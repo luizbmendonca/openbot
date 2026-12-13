@@ -64,6 +64,29 @@ describe("ConnectionSetupSession proposals", () => {
     });
   });
 
+  it("rejects credential-looking test argument values but keeps hex ids", async () => {
+    const { session, snapshots } = await createSession();
+    const values = [
+      "Bearer TEST-synthetic-value",
+      "sk-TEST-0000000000000000",
+      "ghp_TEST0123456789abcdefghijkl",
+      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJURVNUIn0.c2lnbmF0dXJl",
+    ];
+    for (const value of values) {
+      const result = await session.handleTool(
+        propose({ testTool: "get_page", testArguments: { filter: { query: value } } }),
+      );
+      expect(result.success).toBe(false);
+      expect(JSON.stringify(result)).toMatch(/filter\.query.*credential/);
+      expect(JSON.stringify(result)).not.toContain("TEST");
+      expect(snapshots.at(-1)?.preview ?? null).toBeNull();
+    }
+    const ok = await session.handleTool(
+      propose({ testTool: "get_page", testArguments: { pageId: NOTION_PAGE_ID } }),
+    );
+    expect(ok.success).toBe(true);
+  });
+
   it("keeps the preview when saving fails so the user can retry", async () => {
     const snapshots: ConnectionSetupSnapshot[] = [];
     let failures = 1;
@@ -92,17 +115,28 @@ describe("ConnectionSetupSession proposals", () => {
 });
 
 async function createSession(
-  overrides: { connections?: ConnectionsService; snapshots?: ConnectionSetupSnapshot[] } = {},
+  overrides: {
+    connections?: ConnectionsService;
+    snapshots?: ConnectionSetupSnapshot[];
+    servers?: unknown[];
+    listError?: Error;
+    start?: boolean;
+  } = {},
 ) {
   const calls: Array<{ server: string; tool: string; arguments: unknown }> = [];
+  const threadStarts: Array<Record<string, unknown>> = [];
   const client = {
     provider: "codex",
     running: true,
     request: async (method: string, params: Record<string, unknown>) => {
       if (method === "thread/start") {
+        if (params.developerInstructions) threadStarts.push(params);
         return { thread: { id: params.developerInstructions ? "setup-1" : "bridge-1" } };
       }
-      if (method === "mcpServerStatus/list") return { data: [notionServer()], nextCursor: null };
+      if (method === "mcpServerStatus/list") {
+        if (overrides.listError) throw overrides.listError;
+        return { data: overrides.servers ?? [notionServer()], nextCursor: null };
+      }
       if (method === "mcpServer/tool/call") {
         calls.push({
           server: String(params.server),
@@ -127,8 +161,8 @@ async function createSession(
     model: () => "gpt-synthetic",
     onChanged: (snapshot) => snapshots.push(snapshot),
   });
-  await session.start();
-  return { session, snapshots, calls };
+  if (overrides.start !== false) await session.start();
+  return { session, snapshots, calls, threadStarts };
 }
 
 function propose(args: Record<string, unknown>) {
@@ -167,3 +201,67 @@ function notionServer() {
     },
   };
 }
+
+describe("ConnectionSetupSession start", () => {
+  it("disables every listed Codex MCP server on the setup thread", async () => {
+    const { threadStarts } = await createSession({
+      servers: [notionServer(), { ...notionServer(), name: "linear_v2" }],
+    });
+    expect(threadStarts[0]?.config).toMatchObject({
+      "mcp_servers.notion.enabled": false,
+      "mcp_servers.linear_v2.enabled": false,
+    });
+  });
+
+  it("does not start the setup thread when Codex's MCP servers cannot be listed", async () => {
+    const snapshots: ConnectionSetupSnapshot[] = [];
+    const { session, threadStarts } = await createSession({
+      snapshots,
+      start: false,
+      listError: new Error("mcp list failed token=TEST-synthetic-secret"),
+    });
+
+    await expect(session.start()).rejects.toThrow("Couldn't read Codex's MCP servers");
+    expect(threadStarts).toHaveLength(0);
+    const snapshot = snapshots.at(-1);
+    expect(snapshot?.open).toBe(false);
+    expect(snapshot?.error).toMatch(/^Couldn't read Codex's MCP servers: mcp list failed/);
+    expect(snapshot?.error).not.toContain("TEST-synthetic-secret");
+  });
+
+  it("refuses to start when a server name cannot be turned off by config key", async () => {
+    const snapshots: ConnectionSetupSnapshot[] = [];
+    const { session, threadStarts } = await createSession({
+      snapshots,
+      start: false,
+      servers: [notionServer(), { ...notionServer(), name: "corp.tools" }],
+    });
+
+    await expect(session.start()).rejects.toThrow('"corp.tools"');
+    expect(threadStarts).toHaveLength(0);
+    expect(snapshots.at(-1)?.open).toBe(false);
+    expect(snapshots.at(-1)?.error).toContain("can't turn off");
+  });
+});
+
+describe("ConnectionSetupSession error notifications", () => {
+  it("shows a Codex error masked and ignores errors Codex will retry", async () => {
+    const { session, snapshots } = await createSession();
+
+    session.handleNotification({
+      method: "error",
+      params: { error: { message: "stream lost" }, willRetry: true },
+    } as never);
+    expect(session.snapshot().error).toBeNull();
+
+    session.handleNotification({
+      method: "error",
+      params: {
+        error: { message: "upstream refused Authorization: Bearer TEST-synthetic-value" },
+        willRetry: false,
+      },
+    } as never);
+    expect(snapshots.at(-1)?.error).toContain("upstream refused");
+    expect(snapshots.at(-1)?.error).not.toContain("TEST-synthetic-value");
+  });
+});
