@@ -33,6 +33,9 @@ export class TaskMemoryIndex {
       CREATE TABLE IF NOT EXISTS strategy_claims (source TEXT NOT NULL, subject TEXT NOT NULL, excerpt TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, deadline TEXT, PRIMARY KEY(source,subject));
       CREATE INDEX IF NOT EXISTS strategy_subject ON strategy_claims(subject) WHERE active=1;
       CREATE INDEX IF NOT EXISTS strategy_deadline ON strategy_claims(deadline) WHERE deadline IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS source_retention(source TEXT NOT NULL,segment TEXT NOT NULL,deadline TEXT NOT NULL,request TEXT NOT NULL,expired INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source,segment));
+      CREATE TABLE IF NOT EXISTS source_retention_terms(source TEXT NOT NULL,segment TEXT NOT NULL,term TEXT NOT NULL,PRIMARY KEY(source,segment,term));
+      CREATE INDEX IF NOT EXISTS retained_source_due ON source_retention(deadline) WHERE expired=0;
       CREATE TABLE IF NOT EXISTS strategy_sources (source TEXT PRIMARY KEY, strategy TEXT NOT NULL, revision INTEGER NOT NULL, captured INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS pending_strategy_capture (source TEXT PRIMARY KEY, strategy TEXT NOT NULL, revision INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS strategy_turns (delivery TEXT PRIMARY KEY, strategy TEXT NOT NULL, revision INTEGER NOT NULL);
@@ -297,7 +300,7 @@ export class TaskMemoryIndex {
   nextDeadline() {
     return this.db
       .prepare(
-        "SELECT MIN(deadline) AS deadline FROM (SELECT MIN(json_extract(data,'$.retainUntil')) AS deadline FROM entries WHERE json_extract(data,'$.retainUntil') IS NOT NULL UNION ALL SELECT MIN(deadline) FROM strategy_claims WHERE deadline IS NOT NULL)",
+        "SELECT MIN(deadline) AS deadline FROM (SELECT MIN(json_extract(data,'$.retainUntil')) AS deadline FROM entries WHERE json_extract(data,'$.retainUntil') IS NOT NULL UNION ALL SELECT MIN(deadline) FROM strategy_claims WHERE deadline IS NOT NULL UNION ALL SELECT MIN(deadline) FROM source_retention WHERE expired=0)",
       )
       .get()?.deadline as string | null;
   }

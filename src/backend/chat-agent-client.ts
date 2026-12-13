@@ -237,6 +237,9 @@ export class ChatAgentClient
               (params.localWindow.source === "loaded" || params.localWindow.source === "configured")
               ? { tokens: params.localWindow.tokens, source: params.localWindow.source }
               : undefined,
+            isRecord(params) && typeof params.sourcePolicyCurrent === "function"
+              ? (params.sourcePolicyCurrent as () => boolean)
+              : undefined,
           ),
         );
         this.#active.set(threadId, { id: turn.id, controller, promise });
@@ -258,6 +261,7 @@ export class ChatAgentClient
     fileOutput?: FileSkillOutput,
     memory?: ChatMemoryTool,
     window?: LocalModelWindow,
+    sourcePolicyCurrent?: () => boolean,
   ) {
     const notify = (method: string, params: Record<string, unknown>) =>
       this.emit("notification", { method, params: { threadId, turnId: turn.id, ...params } });
@@ -294,6 +298,7 @@ export class ChatAgentClient
               fileOutput,
               memory,
               window,
+              sourcePolicyCurrent,
             ).catch(async (error) => {
               if (
                 signal.aborted ||
@@ -318,6 +323,7 @@ export class ChatAgentClient
                 fileOutput,
                 undefined,
                 backupWindow,
+                sourcePolicyCurrent,
               );
             });
       signal.throwIfAborted();

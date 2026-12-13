@@ -410,7 +410,13 @@ export async function runProviderChat(
   fileOutput?: FileSkillOutput,
   memory?: ChatMemoryTool,
   window?: LocalModelWindow,
+  sourcePolicyCurrent?: () => boolean,
 ): Promise<ChatResult> {
+  function assertSourceCurrent() {
+    if (sourcePolicyCurrent && !sourcePolicyCurrent())
+      throw new MemoryTurnInterrupted("The evidence used by this turn was withdrawn.");
+  }
+  assertSourceCurrent();
   const { provider, endpoint, model } = validateConnection(connection);
   if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1)
     throw new Error("A positive output token budget is required.");
@@ -453,7 +459,9 @@ export async function runProviderChat(
       signal.addEventListener("abort", abort, { once: true });
       try {
         signal.throwIfAborted();
+        assertSourceCurrent();
         const answer = await session.sendAndWait(prompt, 180_000);
+        assertSourceCurrent();
         signal.throwIfAborted();
         if (!answer?.data.content) throw new Error("Empty response");
         return {
@@ -480,6 +488,7 @@ export async function runProviderChat(
       const next = await localModelWindow(connection, signal);
       if (next?.source === "loaded") window = next;
     }
+    assertSourceCurrent();
     assertFileStillShared();
     signal.throwIfAborted();
     if (memory && !memory.current())
@@ -508,6 +517,7 @@ export async function runProviderChat(
       signal,
       body,
     )) as ChatResponse;
+    assertSourceCurrent();
     const answer = response.choices?.[0]?.message;
     const calls = answer?.tool_calls;
     if (

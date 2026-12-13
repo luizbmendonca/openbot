@@ -85,6 +85,32 @@ describe("operator model transports", () => {
     }
   });
 
+  it("stops a native file continuation if its original source expired during the first request", async () => {
+    let permitted = true;
+    const transport = vi.fn(async () => {
+      permitted = false;
+      return requestedFile();
+    });
+    const file = { available: () => true, read: vi.fn() };
+    vi.stubGlobal("fetch", transport);
+    await expect(
+      runProviderChat(
+        config("ollama"),
+        "Inspect the permitted source.",
+        new AbortController().signal,
+        1024,
+        file,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        () => permitted,
+      ),
+    ).rejects.toThrow(/withdrawn/);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(file.read).not.toHaveBeenCalled();
+  });
+
   it("revalidates a previously disclosed file before a memory tool continuation", async () => {
     let shared = true;
     const fetch = vi

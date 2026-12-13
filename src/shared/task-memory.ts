@@ -75,6 +75,7 @@ export type TaskMemoryChange =
   | { action: "toggle"; enabled: boolean }
   | { action: "consume-purchase"; entryId: string }
   | { action: "forget"; entryId: string; eraseOriginal?: boolean }
+  | { action: "source-retention"; sourceId: string; retainUntil: string }
   | { action: "retention"; entryId: string; retainUntil: string | null }
   | { action: "correct"; entryId: string; text: string }
   | { action: "add"; kind: MemoryKind; text: string };
@@ -103,6 +104,17 @@ export function retentionDeadline(input: string | null) {
 export function parseTaskMemoryChange(value: unknown): TaskMemoryChange {
   if (!value || typeof value !== "object" || !("action" in value))
     throw new Error("Invalid memory change.");
+  if (
+    value.action === "source-retention" &&
+    "sourceId" in value &&
+    typeof value.sourceId === "string" &&
+    value.sourceId.trim() &&
+    "retainUntil" in value &&
+    typeof value.retainUntil === "string"
+  ) {
+    const until = retentionDeadline(value.retainUntil);
+    if (until) return { action: "source-retention", sourceId: value.sourceId, retainUntil: until };
+  }
   if (value.action === "toggle" && "enabled" in value && typeof value.enabled === "boolean") {
     return { action: "toggle", enabled: value.enabled };
   }

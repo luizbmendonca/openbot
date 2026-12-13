@@ -24,6 +24,13 @@ import {
 } from "./purchase-authority";
 import { contractSigner, withdrawsCeiling } from "./purchase-statements";
 import { researchPassages } from "./research-passages";
+import {
+  operatorRetentionSegments,
+  retentionSegments,
+  type SourceRetentionRequest,
+  segmentDigest,
+  sourceRetentionRequest,
+} from "./source-retention";
 import { TaskMemoryIndex } from "./task-memory-index";
 
 const purchaseFields = ["teto", "fonte", "oferta", "compra", "signatario"] as const;
@@ -1443,10 +1450,153 @@ export class TaskMemory {
       retentionInstructions(index, { ...msg, text: statementBody(msg) }, false);
   }
 
-  #expireBookClaim(index: TaskMemoryIndex, source: string, subject: string, excerpt: string) {
+  #sourcePolicy(index: TaskMemoryIndex, msg: ConversationMessage, request: SourceRetentionRequest) {
+    const source = msg.replyToMessageId ? index.getMessage(msg.replyToMessageId) : msg;
+    if (!source || source.author !== "user" || index.isBlocked(source.id))
+      throw Error("Prazo não registrado. Use Responder na mensagem original disponível.");
+    let segment = "*";
+    const parts = operatorRetentionSegments(statementBody(source));
+    if (!request.whole) {
+      const noun = request.noun?.toLocaleLowerCase("pt-BR");
+      const matches = parts.filter(
+        (line) =>
+          (!request.commands.includes(line.trim()) ||
+            (rememberedStatement(line) !== undefined && /\s(?:é|vale)\s/iu.test(line))) &&
+          noun &&
+          line.toLocaleLowerCase("pt-BR").includes(noun),
+      );
+      if (matches.length !== 1)
+        throw Error(
+          "Prazo não registrado. Use Responder na fonte e indique o trecho ou peça a retirada de toda a mensagem.",
+        );
+      segment = segmentDigest(matches[0]);
+    } else if (source.id === msg.id && parts.every((line) => request.commands.includes(line)))
+      throw Error("Prazo não registrado. Use Responder para identificar a fonte original.");
+    const terms =
+      source.id === msg.id && !request.whole
+        ? request.commands.filter((line) => parts.includes(line)).map(segmentDigest)
+        : [];
+    return {
+      source: source.id,
+      segment,
+      deadline: request.deadline,
+      calendarZone: request.calendarZone,
+      terms,
+    };
+  }
+
+  #persistSourcePolicy(
+    index: TaskMemoryIndex,
+    msg: ConversationMessage,
+    policy: {
+      source: string;
+      segment: string;
+      deadline: string;
+      terms?: string[];
+      calendarZone?: string;
+    },
+  ) {
+    index.transaction(() => {
+      const write = index.db
+        .prepare(`INSERT INTO source_retention(source,segment,deadline,request) VALUES(?,?,?,?)
+        ON CONFLICT(source,segment) DO UPDATE SET deadline=excluded.deadline,request=excluded.request,expired=0
+        WHERE source_retention.expired=0 AND source_retention.request!=excluded.request`)
+        .run(policy.source, policy.segment, policy.deadline, msg.id);
+      if (!write.changes) {
+        const existing = index.db
+          .prepare(
+            "SELECT request, deadline, expired FROM source_retention WHERE source=? AND segment=?",
+          )
+          .get(policy.source, policy.segment);
+        if (
+          existing?.request === msg.id &&
+          existing.deadline === policy.deadline &&
+          !existing.expired
+        )
+          return;
+        throw Error("O prazo de guarda não foi registrado. A fonte foi retirada.");
+      }
+      for (const term of policy.terms ?? [])
+        index.db
+          .prepare("INSERT OR IGNORE INTO source_retention_terms VALUES(?,?,?)")
+          .run(policy.source, policy.segment, term);
+      index.addMessage(
+        {
+          id: "retention-" + msg.id,
+          author: "system",
+          source: "system",
+          status: "completed",
+          itemType: "retention-receipt",
+          createdAt: new Date(Date.parse(msg.createdAt) + 1).toISOString(),
+          replyToMessageId: policy.source,
+          text:
+            (policy.segment === "*"
+              ? "OpenBot registrou a retirada da fonte ["
+              : "OpenBot registrou a retirada do trecho solicitado da fonte [") +
+            policy.source +
+            "] em " +
+            policy.deadline +
+            (policy.calendarZone ? ` (fim do dia no fuso ${policy.calendarZone}).` : "."),
+        },
+        false,
+      );
+    });
+  }
+
+  #expireSourcePolicy(index: TaskMemoryIndex, source: string, segment: string) {
+    const original = index.getMessage(source);
+    const whole = segment === "*";
+    const excerpt = whole
+      ? ""
+      : original &&
+        retentionSegments(statementBody(original)).find((line) => segmentDigest(line) === segment);
+    if (original && excerpt !== undefined) {
+      const entries = index
+        .bySource(source)
+        .filter(
+          (entry) =>
+            whole ||
+            entry.sourceExcerpt === excerpt ||
+            statementLines(entry.sourceExcerpt ?? "").some(
+              (line) => segmentDigest(line) === segment,
+            ),
+        );
+      const pieces = retentionSegments(statementBody(original));
+      const terms = new Set(
+        index.db
+          .prepare("SELECT term FROM source_retention_terms WHERE source=? AND segment=?")
+          .all(source, segment)
+          .map((row) => String(row.term)),
+      );
+      const permittedPieces = pieces.filter(
+        (piece) => piece === excerpt || !terms.has(segmentDigest(piece)),
+      );
+      for (const entry of entries)
+        if (index.readEntry(entry.id))
+          this.#eraseClaim(index, entry, whole ? undefined : { pieces: permittedPieces, excerpt });
+      if (whole || !entries.length)
+        this.#expireBookClaim(index, source, "source-retention", excerpt, permittedPieces);
+      if (whole) index.db.prepare("DELETE FROM strategy_claims WHERE source=?").run(source);
+      else
+        index.db
+          .prepare("DELETE FROM strategy_claims WHERE source=? AND excerpt=?")
+          .run(source, excerpt);
+    }
+    index.db
+      .prepare("UPDATE source_retention SET expired=1 WHERE source=? AND segment=?")
+      .run(source, segment);
+  }
+
+  #expireBookClaim(
+    index: TaskMemoryIndex,
+    source: string,
+    subject: string,
+    excerpt: string,
+    segments?: string[],
+  ) {
     const original = index.getMessage(source);
     if (!original) return;
-    const pieces = statementLines(statementBody(original));
+    const pieces = segments ?? statementLines(statementBody(original));
     const retained = pieces.filter((line) => !line.includes(excerpt));
     if (retained.length && retained.length < pieces.length)
       index.restrictSource(source, retained.join("\n"), false);
@@ -1458,6 +1608,10 @@ export class TaskMemory {
     for (const id of affected) {
       for (const child of index.children(id)) affected.add(child);
       index.db.prepare("DELETE FROM strategy_claims WHERE source=?").run(id);
+      for (const entry of index.bySource(id)) {
+        if (entry.scope) index.revokeShared(entry.sourceId, true);
+        index.deleteEntry(entry.id);
+      }
       index.redact(id, REMOVED_SOURCE_TEXT);
     }
     index.set("hasErasures", true);
@@ -1680,6 +1834,10 @@ export class TaskMemory {
     if (!until || until > now) return;
     index.transaction(() => {
       for (const row of index.db
+        .prepare("SELECT source,segment FROM source_retention WHERE expired=0 AND deadline<=?")
+        .all(now))
+        this.#expireSourcePolicy(index, String(row.source), String(row.segment));
+      for (const row of index.db
         .prepare("SELECT source,subject,excerpt FROM strategy_claims WHERE deadline<=?")
         .all(now))
         this.#expireBookClaim(index, String(row.source), String(row.subject), String(row.excerpt));
@@ -1692,7 +1850,11 @@ export class TaskMemory {
     });
   }
 
-  #eraseClaim(index: TaskMemoryIndex, item: TaskMemoryEntry) {
+  #eraseClaim(
+    index: TaskMemoryIndex,
+    item: TaskMemoryEntry,
+    requested?: { pieces: string[]; excerpt: string },
+  ) {
     if (item.scope) index.revokeShared(item.sourceId, true);
     index.deleteEntry(item.id);
     const lineage = new Set([item.sourceId]);
@@ -1701,8 +1863,14 @@ export class TaskMemory {
       for (const predecessor of index.predecessors(source)) lineage.add(predecessor);
       for (const child of index.children(source)) derivatives.add(child);
       const original = index.getMessage(source);
-      const segments = original ? statementLines(original.text) : [];
+      const segments =
+        source === item.sourceId && requested
+          ? requested.pieces
+          : original
+            ? statementLines(original.text)
+            : [];
       const excerpts = new Set<string>();
+      if (source === item.sourceId && requested) excerpts.add(requested.excerpt);
       if (source === item.sourceId && item.sourceExcerpt) excerpts.add(item.sourceExcerpt);
       for (const text of segments) {
         if (
@@ -1760,6 +1928,7 @@ export class TaskMemory {
     index.pendingScrub();
     this.#withdraw(index, [...lineage, ...derivatives], "erase");
   }
+
   nextRetention(id: string) {
     const index = this.#open(id);
     return index.get("pendingErase", false) ? new Date().toISOString() : index.nextDeadline();
@@ -2131,7 +2300,23 @@ export class TaskMemory {
     deliveryId?: string,
     target: MemoryTarget = {},
   ) {
+    const request =
+      msg.author === "user" && sourceRetentionRequest(statementBody(msg), msg.createdAt);
     const index = this.#open(id);
+    const policy = request ? this.#sourcePolicy(index, msg, request) : undefined;
+    await this.#captureMessage(index, id, msg, thread, deliveryId, target);
+    if (policy) this.#persistSourcePolicy(index, msg, policy);
+    return policy;
+  }
+
+  async #captureMessage(
+    index: TaskMemoryIndex,
+    id: string,
+    msg: ConversationMessage,
+    thread: string | null,
+    deliveryId: string | undefined,
+    target: MemoryTarget,
+  ) {
     if (!this.strategies) {
       index.transaction(() => this.#capture(index, msg, thread, deliveryId));
       return;
@@ -2261,6 +2446,19 @@ export class TaskMemory {
   }
   async change(id: string, change: TaskMemoryChange, thread: string | null) {
     const index = this.#open(id);
+    if (change.action === "source-retention") {
+      const original = index.getMessage(change.sourceId);
+      const until = retentionDeadline(change.retainUntil);
+      if (!original || original.author !== "user" || index.isBlocked(change.sourceId) || !until)
+        throw Error("Esta fonte original não está disponível nesta conversa.");
+      this.#persistSourcePolicy(
+        index,
+        { ...original, id: randomUUID(), createdAt: new Date().toISOString() },
+        { source: original.id, segment: "*", deadline: until },
+      );
+      this.#expire(index);
+      return this.#view(index);
+    }
     if (this.strategies && change.action === "toggle") {
       this.setStrategy(id, change.enabled ? "openbot" : "native", thread);
       return this.#view(index);

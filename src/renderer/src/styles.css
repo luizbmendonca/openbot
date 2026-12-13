@@ -3063,6 +3063,38 @@ textarea {
   outline: none;
 }
 
+.source-retention-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.source-retention-controls label,
+.source-retention-controls p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.source-retention-controls button,
+.source-retention-controls input {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  padding: 4px 6px;
+  color: inherit;
+  font: inherit;
+}
+
+.source-retention-controls button:disabled {
+  opacity: 0.5;
+}
+
 .message-more-menu svg {
   width: 15px;
   height: 15px;

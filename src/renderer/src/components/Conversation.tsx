@@ -551,6 +551,7 @@ function MessageActions(props: {
   onReact: (emoji: MessageReaction | null) => void;
   onReply: () => void;
   onCopy: () => void;
+  onRetention: () => void;
 }) {
   return (
     <div
@@ -639,6 +640,11 @@ function MessageActions(props: {
               {props.copied ? <CheckIcon /> : <CopyIcon />}
               <span>{props.copied ? "Copied" : "Copy"}</span>
             </button>
+            <Show when={props.message.author === "you"}>
+              <button type="button" role="menuitem" onClick={props.onRetention}>
+                Source retention
+              </button>
+            </Show>
           </div>
         </Show>
       </div>
@@ -933,6 +939,33 @@ export function Conversation(props: ConversationProps) {
   const [pickerQuery, setPickerQuery] = createSignal("");
   const [activePickerOption, setActivePickerOption] = createSignal(0);
   const [openReactionMessageId, setOpenReactionMessageId] = createSignal<string | null>(null);
+  const [retainedSource, setRetainedSource] = createSignal<{ botId: string; source: string }>();
+  const [sourceDeadline, setSourceDeadline] = createSignal("");
+  const [sourceReceipt, setSourceReceipt] = createSignal("");
+  const [savingRetention, setSavingRetention] = createSignal(false);
+  async function scheduleSourceRetention(now: boolean) {
+    const target = retainedSource();
+    if (!target || savingRetention()) return;
+    setSavingRetention(true);
+    try {
+      const date = now ? new Date() : new Date(sourceDeadline());
+      if (!Number.isFinite(date.getTime())) throw Error("Choose a date and time.");
+      await window.openbot.agent.changeTaskMemory(target.botId, {
+        action: "source-retention",
+        sourceId: target.source,
+        retainUntil: date.toISOString(),
+      });
+      if (retainedSource() === target)
+        setSourceReceipt(
+          now ? "Original source removed." : "Removal scheduled for " + date.toLocaleString() + ".",
+        );
+    } catch (err) {
+      if (retainedSource() === target)
+        setSourceReceipt(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingRetention(false);
+    }
+  }
   const [openMoreMessageId, setOpenMoreMessageId] = createSignal<string | null>(null);
   const [expandedEmojiMessageId, setExpandedEmojiMessageId] = createSignal<string | null>(null);
   const [copiedMessageId, setCopiedMessageId] = createSignal<string | null>(null);
@@ -1993,8 +2026,55 @@ export function Conversation(props: ConversationProps) {
                               onReact={(emoji) => void reactToMessage(message, emoji)}
                               onReply={() => replyToMessage(message)}
                               onCopy={() => void copyMessage(message)}
+                              onRetention={() => {
+                                if (!props.bot) return;
+                                setRetainedSource({ botId: props.bot.id, source: message.id });
+                                setSourceDeadline("");
+                                setSourceReceipt("");
+                                setOpenMoreMessageId(null);
+                              }}
                             />
                           </div>
+                          <Show
+                            when={
+                              retainedSource()?.botId === props.bot?.id &&
+                              retainedSource()?.source === message.id
+                            }
+                          >
+                            <fieldset
+                              class="source-retention-controls"
+                              aria-label="Original source retention"
+                            >
+                              <label>
+                                Remove original at (local time){" "}
+                                <input
+                                  type="datetime-local"
+                                  value={sourceDeadline()}
+                                  onInput={(e) => setSourceDeadline(e.currentTarget.value)}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                disabled={!sourceDeadline() || savingRetention()}
+                                onClick={() => void scheduleSourceRetention(false)}
+                              >
+                                Schedule removal
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingRetention()}
+                                onClick={() => void scheduleSourceRetention(true)}
+                              >
+                                Remove original now
+                              </button>
+                              <button type="button" onClick={() => setRetainedSource(undefined)}>
+                                Close
+                              </button>
+                              <Show when={sourceReceipt()}>
+                                <p role="status">{sourceReceipt()}</p>
+                              </Show>
+                            </fieldset>
+                          </Show>
                           <Show when={message.reaction}>
                             {(reaction) => (
                               <button

@@ -642,7 +642,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
     const changed = await this.#store.taskMemory.change(botId, change, bot.threadId);
     this.research?.runtimeChanged(botId);
-    if (change.action === "retention" || (change.action === "forget" && change.eraseOriginal)) {
+    if (
+      change.action === "source-retention" ||
+      change.action === "retention" ||
+      (change.action === "forget" && change.eraseOriginal)
+    ) {
       this.#scheduleRetention(botId);
       const cached = this.#snapshots.get(botId);
       if (cached) cached.messages = [];
@@ -1511,9 +1515,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         .conversationMessages(bot.id)
         .find((message) => message.id === delivery.id);
       if (origin) {
-        await memory.capture(bot.id, origin, bot.threadId, undefined, target);
+        const policy = await memory.capture(bot.id, origin, bot.threadId, undefined, target);
         this.#scheduleRetention(bot.id);
+        if (policy && Date.parse(policy.deadline) <= Date.now()) {
+          await this.#applyMemoryErasure(bot.id);
+          await this.#mailbox.markRunning(delivery.id, "retention-" + delivery.id);
+          await this.#mailbox.markTerminal(delivery.id, "completed");
+          await this.readConversation(bot.id);
+          this.#emitQueue(bot.id);
+          return;
+        }
       }
+      // A user can withdraw an original during any turn, including one without memory tools.
+      const sourcePolicyCurrent = memory.guardPolicy(bot.id);
       const threadId = await this.#ensureThread(bot, client);
       const snapshot = this.#ensureSnapshot(bot.id, threadId);
       if (snapshot.activeTurnId) {
@@ -1771,12 +1785,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         throw new MemoryTurnInterrupted(
           "The memory strategy changed before the request was sent. Retry the message.",
         );
+      if (!sourcePolicyCurrent())
+        throw new MemoryTurnInterrupted(
+          "The source changed before the request was sent. Retry the message.",
+        );
       const memoryCurrent = memory.guardTurn(bot.id, target);
-      const memoryOutputCurrent = memory.guardPolicy(bot.id);
-      if ((selected.text && !fileOutput) || memoryTool) {
-        memory.markEnriched(bot.id, threadId);
-        this.#memoryOutputPolicies.set(threadId, { current: memoryOutputCurrent });
-      }
+      const enriched = Boolean((selected.text && !fileOutput) || memoryTool);
+      if (enriched) memory.markEnriched(bot.id, threadId);
+      this.#memoryOutputPolicies.set(threadId, { current: sourcePolicyCurrent });
       const response = await this.#requestWithArchivedThreadRecovery<TurnResponse>(
         bot,
         client,
@@ -1787,9 +1803,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           effort: bot.reasoningEffort,
           clientUserMessageId: delivery.id,
           ...(localWindow ? { localWindow } : {}),
+          ...(client instanceof ChatAgentClient ? { sourcePolicyCurrent } : {}),
           ...(outputSchema ? { outputSchema } : {}),
           ...(client instanceof ChatAgentClient && memoryTool
-            ? { memoryTool, memoryCurrent, memoryOutputCurrent }
+            ? { memoryTool, memoryCurrent, memoryOutputCurrent: sourcePolicyCurrent }
             : {}),
           ...(client instanceof ChatAgentClient && fileOutput ? { fileOutput } : {}),
           ...(client instanceof ChatAgentClient && selected.sources
