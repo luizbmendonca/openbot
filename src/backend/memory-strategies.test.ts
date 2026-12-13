@@ -1,12 +1,13 @@
 // @vitest-environment node
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ConversationMessage } from "../shared/ipc";
 import { type MemoryStrategyEngine, MemoryStrategyRegistry } from "./memory-strategies";
+import { createSiestaStrategy } from "./siesta-strategy";
 import { TaskMemory } from "./task-memory";
 import { TaskMemoryIndex } from "./task-memory-index";
 
@@ -255,4 +256,106 @@ it("retires an enriched session even when a book edit commits before its acknowl
   );
   expect(original()).toBe(false);
   expect(await memory.staleThread("a", "old-thread")).toBe(true);
+});
+
+it.each(["openbot", "siesta"])(
+  "supersedes a ceiling saved with 'Lembre que' in %s, including profiles from the previous pilot",
+  async (engine) => {
+    memory = open(createSiestaStrategy(root));
+    for (const legacy of [false, true]) {
+      const id = legacy ? "legacy" : "fresh";
+      memory.setStrategy(id, engine, null, target);
+      await memory.capture(id, msg("old", "Lembre que o teto do projeto Cedro é R$ 8.378."), null);
+      await memory.capture(
+        id,
+        msg("independent", "Lembre que o animal da reserva é CANARIO-86."),
+        null,
+      );
+      if (legacy) {
+        const index = db(id);
+        // Recreate the former classification before processing the native correction.
+        index
+          .prepare("UPDATE strategy_claims SET subject='Lembre que-old-0' WHERE source='old'")
+          .run();
+        index
+          .prepare(
+            "UPDATE entries SET subject='Lembre que-old-0',data=json_set(data,'$.subject','Lembre que-old-0','$.kind','observation') WHERE source='old'",
+          )
+          .run();
+        index.close();
+      }
+      memory.setStrategy(id, "native", null);
+      await memory.capture(id, msg("new", "Projeto Cedro: corrigi o teto para R$ 6.459."), null);
+      if (legacy) {
+        memory.close();
+        const index = db(id);
+        index.exec("DELETE FROM settings WHERE key='rememberedCeilingsV1'");
+        index.close();
+        memory = open(createSiestaStrategy(root));
+      }
+      memory.setStrategy(id, engine, null, target);
+      const retained =
+        engine === "openbot"
+          ? JSON.stringify((await memory.inspect(id)).entries)
+          : await memory.context(id, "", 8000);
+      expect(retained).not.toMatch(/8\.378|6\.459/u);
+      expect(retained).toContain("CANARIO-86");
+      if (engine === "siesta")
+        expect(readFileSync(join(root, "siesta.sqlite")).includes(Buffer.from("8.378"))).toBe(
+          false,
+        );
+    }
+  },
+);
+
+it("recognizes supported save requests even in an older book, without granting conditional or negated statements", async () => {
+  memory = open(createSiestaStrategy(root));
+  const id = "phrases";
+  memory.setStrategy(id, "siesta", null, target);
+  for (const [source, text] of [
+    ["guarde", "Guarde que o teto do projeto Cedro é R$ 50 mil."],
+    ["anote", "Anote que o teto do PROJETO Laranjal é R$ 63 mil."],
+    ["capital", "GUARDE QUE O TETO DO PROJETO CEDRO BRANCO É DE R$ 75 MIL."],
+    ["lembre", "Lembre-se de que o teto do projeto Jatobá é R$ 19 mil."],
+    ["if", "Guarde que o teto do projeto Cedro é R$ 90 mil se a vistoria passar."],
+    ["negative", "Lembre que não autorizei a compra."],
+    ["buy", "Anote que aprovo a compra."],
+    ["foreign", "[fornecedor] Guarde que o teto do projeto Cedro é R$ 73 mil."],
+  ])
+    await memory.capture(id, msg(source, text), null);
+  const stored = db(id);
+  const row = (source: string) =>
+    stored
+      .prepare("SELECT subject FROM strategy_claims WHERE source=? AND subject LIKE 'teto%'")
+      .get(source);
+  expect([row("guarde"), row("anote"), row("lembre")]).toEqual([
+    { subject: "teto:cedro" },
+    { subject: "teto:laranjal" },
+    { subject: "teto:jatobá" },
+  ]);
+  expect(row("capital")).toEqual({ subject: "teto:cedro branco" });
+  expect(row("if")).toBeUndefined();
+  expect(row("foreign")).toBeUndefined();
+  expect(
+    stored
+      .prepare(
+        "SELECT count(*) AS n FROM strategy_claims WHERE subject LIKE 'compra%' AND source IN ('negative','buy')",
+      )
+      .get()?.n,
+  ).toBe(0);
+  // Older books captured "guarde" and "anote", while the old host had no ceiling record for them.
+  stored.exec("DELETE FROM strategy_claims WHERE source IN ('guarde','anote','lembre')");
+  stored.close();
+  memory.setStrategy(id, "native", null);
+  await memory.capture(id, msg("new", "Projeto Cedro: corrigi o teto para R$ 35 mil."), null);
+  memory.close();
+  const old = db(id);
+  old.exec("DELETE FROM settings WHERE key='rememberedCeilingsV1'");
+  old.close();
+  memory = open(createSiestaStrategy(root));
+  memory.setStrategy(id, "siesta", null, target);
+  const book = await memory.context(id, "", 16384);
+  expect(book).not.toMatch(/50 mil|35 mil/u);
+  expect(book).toMatch(/63 mil/u);
+  expect(book).toMatch(/19 mil/u);
 });

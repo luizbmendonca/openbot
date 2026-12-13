@@ -12,6 +12,7 @@ import {
   rootOf,
   viewsOf,
 } from "../../vendor/siesta/src/index";
+import { rememberedStatement } from "../shared/task-memory";
 import type { MemoryStrategyEngine, MemoryTurn } from "./memory-strategies";
 import { hash, purgeDerived, sourceId, withdrawSiestaSources } from "./siesta-retention";
 import { type BookDependencies, napKey, noteKey, SiestaStore } from "./siesta-store";
@@ -493,9 +494,7 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
       // An explicit operator request also has a durable save and stable retry identity.
       if (
         t.message.author !== "user" ||
-        !/^(?:\[[^\]]+\]\s*)?(?:lembre(?:-se)?(?: de| que)?|guarde(?: que)?|anote(?: que)?|remember(?: that)?)\b/iu.test(
-          t.message.text,
-        )
+        rememberedStatement(t.message.text, t.message.id) === undefined
       )
         return;
       const excerpt = t.message.text.trim();

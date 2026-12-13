@@ -8,7 +8,7 @@ import type {
   TaskMemoryEntry,
   TaskMemoryView,
 } from "../shared/task-memory";
-import { REMOVED_SOURCE_TEXT, retentionDeadline } from "../shared/task-memory";
+import { rememberedStatement, REMOVED_SOURCE_TEXT, retentionDeadline } from "../shared/task-memory";
 import { amountsInReais } from "./brl-amounts";
 import { MemoryStrategyRegistry, type MemoryTarget, type MemoryTurn } from "./memory-strategies";
 import {
@@ -83,8 +83,8 @@ type Candidate = Pick<
 function projectScope(sentence: string): string | undefined {
   const named =
     /\bprojeto\s+([\p{L}\p{N}_-]+(?:(?:\s+(?:de|d[oa]s?|e))?\s+[\p{Lu}\p{N}][\p{L}\p{N}_-]*){0,7})/u
-      .exec(sentence.replace(/\bProjeto\b/gu, "projeto"))?.[1]
-      ?.replace(/(?:\s+(?:de|d[oa]s?))?\s+R$/u, "")
+      .exec(sentence.replace(/\bprojeto\b/giu, "projeto"))?.[1]
+      ?.replace(/(?:\s+(?:é|será|fica|passa))?(?:\s+(?:de|d[oa]s?))?\s+R$/iu, "")
       .trim();
   if (named && !/^(?:é|será|foi|tem|em|de|a|o|para|precisa|pode)$/iu.test(named)) return named;
   const qualified =
@@ -501,12 +501,17 @@ function candidates(message: ConversationMessage): Candidate[] {
       });
       continue;
     }
+    // The operator may explicitly ask to remember a ceiling. Keep the full human
+    // excerpt for provenance; a request to store a statement never grants a purchase.
+    const remembered = rememberedStatement(statement);
+    const ceilingStatement =
+      remembered === undefined ? statement : withoutProjectPrefix(remembered);
     const tentative = /(?:hipótese|talvez|possivelmente|acho que|suponho|pode ser que)/iu.test(
       sentence,
     );
     const limit =
       /^(?:(?:eu\s+)?(?:aprovei|aprovo|baixei|reduzi|alterei|defini|fixei|corrigi|estabeleci)\s+(?:(?:o|um|nosso)\s+)?(?:novo\s+)?(?:teto|limite|orçamento)|(?:o\s+)?(?:novo\s+)?(?:teto|limite|orçamento)(?:\s+(?:d[oa]|para)\s+[^?!,:]{1,45}?)?\s+(?:aprovado|vigente|é|será|fica|passa))[^\d?!]{0,65}(R\$\s*\d[\d.,]*(?:\s*(?:milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d]))?)/iu.exec(
-        statement,
+        ceilingStatement,
       );
     const amount =
       /\b(?:proposta|oferta|cotação)\b[^\d?!]{0,65}(R\$\s*\d[\d.,]*(?:\s*(?:milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d]))?)/iu.exec(
@@ -532,10 +537,15 @@ function candidates(message: ConversationMessage): Candidate[] {
           ? `Teto revogado (${scope}). Não há valor vigente confirmado.`
           : withdrawnCeiling,
       });
-    } else if (human && limit && !/\b(?:não|seria|se|caso|disse|sugere)\b/iu.test(sentence)) {
+    } else if (
+      human &&
+      limit &&
+      !/\b(?:não|seria|se|caso|disse|sugere)\b/iu.test(ceilingStatement) &&
+      (ceilingStatement === statement || !tentativeDecision(ceilingStatement))
+    ) {
       const revision =
         /^\s*(?:para|a)\s+(R\$\s*\d[\d.,]*(?:\s*(?:milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d]))?)/iu.exec(
-          statement.slice(limit[0].length),
+          ceilingStatement.slice(limit[0].length),
         );
       const amount = (revision?.[1] ?? limit[1]).trim().replace(/[.,]$/, "");
       record({
@@ -1219,6 +1229,8 @@ export class TaskMemory {
             }
           index.set("projectClosureSourceV1", true);
         });
+      if (!index.get("rememberedCeilingsV1", false))
+        index.transaction(() => this.#upgradeRememberedCeilings(index));
       this.#expire(index);
       this.#loaded.set(id, index);
       return index;
@@ -1226,6 +1238,91 @@ export class TaskMemory {
       index.db.close();
       throw error;
     }
+  }
+
+  #upgradeRememberedCeilings(index: TaskMemoryIndex) {
+    // Previous pilots indexed "Lembre que..." as an observation and saved other
+    // explicit notes in the book without a ceiling claim. Reclassify only saved
+    // sources. An intervening correction supersedes a note without being imported.
+    const observations = index.db
+      .prepare(`
+      SELECT DISTINCT source,0 AS book FROM entries WHERE subject LIKE 'lembre que-%'
+      UNION SELECT s.source,1 AS book FROM strategy_sources s
+      JOIN messages m ON m.id=s.source WHERE s.captured=1 AND json_extract(m.data,'$.author')='user'`)
+      .all();
+    const last = new Map<string, string>();
+    const records = observations.flatMap((row) => {
+      const msg = index.getMessage(String(row.source));
+      if (!msg || index.isBlocked(msg.id)) return [];
+      return candidates(msg).flatMap((claim) => {
+        if (
+          claim.subject.split(":")[0] !== "teto" ||
+          !claim.sourceExcerpt ||
+          rememberedStatement(withoutProjectPrefix(claim.sourceExcerpt), msg.id) === undefined
+        )
+          return [];
+        const entry = index
+          .bySource(msg.id)
+          .find(
+            (item) =>
+              /^lembre que-/iu.test(item.subject) && item.sourceExcerpt === claim.sourceExcerpt,
+          );
+        if (!entry && !row.book) return [];
+        last.set(claim.subject, msg.id);
+        return [{ msg, book: Boolean(row.book), entry, claim, excerpt: claim.sourceExcerpt }];
+      });
+    });
+    if (records.length) {
+      for (const row of index.db
+        .prepare(
+          "SELECT data FROM messages WHERE json_extract(data,'$.author')='user' ORDER BY seq",
+        )
+        .iterate()) {
+        const msg: ConversationMessage = JSON.parse(String(row.data));
+        for (const c of candidates(msg)) if (last.has(c.subject)) last.set(c.subject, msg.id);
+      }
+      const withdrawn = new Set<string>();
+      for (const { msg, book, entry, claim, excerpt } of records) {
+        const current = last.get(claim.subject) === msg.id;
+        if (entry) {
+          if (current) {
+            index.deleteEntry(entry.id);
+            index.addEntry({ ...entry, ...claim });
+          } else this.#retire(index, entry, null);
+        }
+        if (book) {
+          const prior = index.db
+            .prepare(
+              "SELECT active,deadline FROM strategy_claims WHERE source=? AND excerpt=? ORDER BY active ASC LIMIT 1",
+            )
+            .get(msg.id, excerpt);
+          index.db
+            .prepare(`
+            INSERT INTO strategy_claims(source,subject,excerpt,active,deadline) VALUES(?,?,?,?,?)
+            ON CONFLICT(source,subject) DO UPDATE SET active=min(active,excluded.active)
+          `)
+            .run(
+              msg.id,
+              claim.subject,
+              excerpt,
+              Number(current && prior?.active !== 0),
+              prior?.deadline ?? null,
+            );
+          index.db
+            .prepare(
+              "DELETE FROM strategy_claims WHERE source=? AND excerpt=? AND subject LIKE 'lembre que-%'",
+            )
+            .run(msg.id, excerpt);
+        }
+        if (!current) withdrawn.add(msg.id);
+      }
+      if (withdrawn.size) {
+        this.#withdraw(index, [...withdrawn], "withdraw");
+        this.#invalidate(index, null);
+        index.set("resetMigratedThread", true);
+      }
+    }
+    index.set("rememberedCeilingsV1", true);
   }
 
   readStrategy(id: string, target: MemoryTarget = {}) {
@@ -2032,7 +2129,7 @@ export class TaskMemory {
       state.effective &&
       state.effective !== "native" &&
       msg.author === "user" &&
-      /^(?:\[[^\]]+\]\s*)?(?:lembre(?:-se)?|guarde|anote|remember)\b/iu.test(msg.text.trim());
+      rememberedStatement(msg.text, msg.id) !== undefined;
     if (requested)
       index.db
         .prepare("INSERT OR IGNORE INTO pending_strategy_capture VALUES(?,?,?)")

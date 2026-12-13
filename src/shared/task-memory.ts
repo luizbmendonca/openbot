@@ -1,4 +1,16 @@
 export const REMOVED_SOURCE_TEXT = "[Original text removed by the operator]";
+/** The content of an explicit request to save a statement. This prefix carries no action authority. */
+export function rememberedStatement(text: string, sourceId?: string): string | undefined {
+  const trimmed = text.trim();
+  const label = sourceId === undefined ? "" : `[${sourceId}] `;
+  const value = label && trimmed.startsWith(label) ? trimmed.slice(label.length) : trimmed;
+  const prefix =
+    /^(?:lembre(?:-se)?(?:\s+de)?(?:\s+que)?|guarde(?:\s+que)?|anote(?:\s+que)?|remember(?:\s+that)?)\b/iu.exec(
+      value,
+    );
+  return prefix ? value.slice(prefix[0].length).trimStart() : undefined;
+}
+
 export const memoryKinds = [
   "decision",
   "goal",
