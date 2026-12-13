@@ -33,9 +33,13 @@ it("preserves the installed bundled Computer Use capability when permitted along
   });
   const yes = await desktopCodexConfig(client, "/fixture", true);
   expect(yes.web_search).toBe("disabled");
+  expect(yes.agents).toEqual({ enabled: false });
   expect(yes.features).toMatchObject({
     apps: false,
     hooks: false,
+    code_mode_host: true,
+    code_mode: false,
+    goals: false,
     plugins: true,
     computer_use: true,
   });

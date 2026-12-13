@@ -31,7 +31,8 @@ OpenBot is local-first, not offline-only. Codex connects to OpenAI, Claude conne
 visited pages use the network, and task integrations use their configured services. For Codex,
 OpenBot exposes its embedded browser, agent messaging, the selected strategy’s memory tool and,
 when installed and permitted on macOS, the bundled Computer Use plugin. It checks the active MCP
-catalog when opening a session, before each model turn and before compaction. The first turn after this change starts a fresh
+catalog when opening a session, before each model turn and before compaction. Models that expose
+these tools through Codex’s local JavaScript dispatcher use the same conversation permissions. The first turn after this change starts a fresh
 Codex session for an older conversation and keeps its OpenBot history. Web research uses OpenBot’s
 browser and task-scoped research flow. This catalog check was validated with Codex CLI
 `0.171.0-alpha.13.2`. If startup reports an unsupported feature or the CLI lacks `config/read`

@@ -121,6 +121,10 @@ try {
           .config;
         assert.equal(effective.web_search, "disabled");
         assert.equal(config.web_search, "disabled");
+        assert.equal(effective.agents.enabled, false);
+        assert.equal(config.agents.enabled, false);
+        assert.equal(effective.features.code_mode_host, true);
+        assert.equal(config.features.code_mode_host, true);
         const declared = effective.features;
         assert.equal(declared.shell_tool, true);
         assert.equal(declared.unified_exec, true);

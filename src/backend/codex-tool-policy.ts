@@ -12,7 +12,7 @@ const disabledFeatures = [
   "apps",
   "enable_mcp_apps",
   "code_mode",
-  "code_mode_host",
+  "goals",
   "in_app_browser",
   "in_app_local_automation",
   "tool_suggest",
@@ -24,11 +24,17 @@ const disabledFeatures = [
   "multi_agent",
   "multi_agent_v2",
 ];
+// Some Codex models present dynamic tools only through a local JavaScript dispatcher.
+// Keep that transport available while the host continues to own delegation and tool grants.
 // Leave local plugin metadata discoverable for setup. Thread configuration below
 // disables the execution of plugins unless Computer Use is installed and permitted.
 export const desktopCodexArgs = [
   "-c",
   `web_search="${webSearch}"`,
+  "-c",
+  "agents.enabled=false",
+  "--enable",
+  "code_mode_host",
   ...[...disabledFeatures, "computer_use"].flatMap((feature) => ["--disable", feature]),
 ];
 
@@ -47,7 +53,7 @@ async function catalogRequest(client: AgentClient, method: string, params: unkno
 
 export function codexToolSignature(dynamicTools: unknown, allowComputerUse: boolean) {
   return createHash("sha256")
-    .update(JSON.stringify([2, disabledFeatures, webSearch, dynamicTools, allowComputerUse]))
+    .update(JSON.stringify([3, disabledFeatures, webSearch, dynamicTools, allowComputerUse]))
     .digest("hex");
 }
 
@@ -93,7 +99,13 @@ export async function desktopCodexConfig(
   // including entries discovered for this workspace, before the thread opens.
   return {
     web_search: webSearch,
-    features: { ...features, plugins: allowComputerUse, computer_use: allowComputerUse },
+    agents: { enabled: false },
+    features: {
+      ...features,
+      code_mode_host: true,
+      plugins: allowComputerUse,
+      computer_use: allowComputerUse,
+    },
     mcp_servers: Object.fromEntries(mcp.map((name) => [name, { enabled: false }])),
     plugins: Object.fromEntries(
       [...plugins].map((id) => [id, { enabled: id === COMPUTER_USE_PLUGIN && allowComputerUse }]),
