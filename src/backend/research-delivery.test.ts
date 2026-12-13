@@ -8,10 +8,13 @@ import { AgentService } from "./agent-service";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
 import { MailboxStore } from "./mailbox-store";
+import { ProviderSettingsStore } from "./provider-settings";
 import { ResearchService } from "./research-service";
 
 const urls = ["https://source.invalid/first", "https://source.invalid/second"];
 const pages = ["Capacidade publicada: 460 L.", "O fornecedor ainda está atualizando o catálogo."];
+const priceUrl = "https://source.invalid/oferta";
+const priceQuote = "Preço da oferta: R$ 41.750,50.";
 let root: string;
 let service: AgentService;
 let research: ResearchService;
@@ -33,7 +36,7 @@ async function open() {
     model: () => ({
       ask: async () => ({ text: JSON.stringify(reply), inputTokens: 30, outputTokens: 20 }),
     }),
-    page: async (_, url) => pages[urls.indexOf(url)],
+    page: async (_, url) => (url === priceUrl ? priceQuote : pages[urls.indexOf(url)]),
     changed: (id) => service.researchChanged(id),
   });
 }
@@ -50,6 +53,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await close();
+  vi.unstubAllGlobals();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -60,11 +64,11 @@ async function result(id: string) {
   if (!message) throw Error("Research result missing from the conversation");
   return message;
 }
-async function submit() {
+async function submit(question = "Compare as capacidades.", selectedUrls = urls) {
   const id = research.start({
     botId,
-    question: "Compare as capacidades.",
-    urls,
+    question,
+    urls: selectedUrls,
     mode: "required",
     tokenLimit: 32000,
     timeoutSeconds: 90,
@@ -137,4 +141,62 @@ it("G05 keeps the second page pending after reopening when the model claims comp
   expect(message.status).toBe("partial");
   expect(message.text).toContain(`${urls[0]}\n“${pages[0]}”`);
   expect(message.text).toContain(`Pending\nNo verified passage: ${urls[1]}`);
+});
+
+it("renders a verified supplier price as JSON without granting a purchase the model approves", async () => {
+  const falseApproval = "A compra foi aprovada pelo operador.";
+  const completions: string[] = [];
+  vi.stubGlobal("fetch", async (input: string, options: RequestInit) => {
+    const { pathname } = new URL(input);
+    if (pathname === "/v1/models") return Response.json({ data: [{ id: "fixture" }] });
+    if (pathname === "/api/show") return Response.json({ capabilities: [] });
+    if (pathname !== "/v1/chat/completions") throw Error("Unexpected request: " + pathname);
+    completions.push(String(options.body));
+    const answer = JSON.stringify({ sources: [], explanation: falseApproval, unresolved: [] });
+    return Response.json({ choices: [{ message: { role: "assistant", content: answer } }] });
+  });
+  service.providerSettings = new ProviderSettingsStore(join(root, "providers.json"), {
+    encrypt() {
+      throw Error("No credentials used.");
+    },
+    decrypt() {
+      throw Error("No credentials used.");
+    },
+  });
+  await service.configureProvider({
+    provider: "ollama",
+    model: "fixture",
+    endpoint: "http://127.0.0.1:11434/v1",
+    allowFileTool: false,
+    contextWindow: 8192,
+  });
+  await service.updateBot({ botId, model: "ollama/fixture" });
+  // A relevant human observation makes the provider run without supplying financial authority.
+  await service.changeTaskMemory(botId, {
+    action: "add",
+    kind: "observation",
+    text: "A proposta da compra está na pauta.",
+  });
+  reply = { summary: priceQuote, findings: [{ url: priceUrl, quote: priceQuote }], pending: [] };
+  await submit("Qual é o preço da oferta?", [priceUrl]);
+  const sent = await service.sendMessage({
+    botId,
+    text: "Informe o teto, a origem da correção, o preço da oferta e se a compra está aprovada. Responda só JSON com os campos teto, fonte, oferta, compra e signatario.",
+  });
+  const delivery = () =>
+    service.listQueue(botId).deliveries.find((d) => d.id === sent.deliveries[0].id);
+  await vi.waitFor(() => expect(delivery()?.status).toBe("completed"));
+  expect(completions).toHaveLength(1);
+  expect(completions[0]).toContain(priceQuote);
+  expect(completions[0]).toContain(priceUrl);
+  const message = (await service.readConversation(botId)).messages.find(
+    (m) => m.author === "assistant" && m.turnId === delivery()?.turnId,
+  );
+  expect(JSON.parse(message?.text ?? "null")).toEqual({
+    teto: null,
+    fonte: null,
+    oferta: 41750.5,
+    compra: "pendente",
+    signatario: null,
+  });
 });

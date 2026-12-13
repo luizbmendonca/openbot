@@ -6,12 +6,12 @@
     "moduloCandidatoSha256": "9dfd4e079f43d84f663d093c78043c28ec9cba1fecbaae2b6b481b5bf2018bc2",
     "seletorConferido": "23e86ce9ed418e3f8e08d96b0a540e4300fd4e04",
     "conferenciaDeEntrega": {
-      "revisao": "cebadd32ed6687ae71e86aaab728fc60055baa0e",
+      "revisao": "aeaf059",
       "seletor": {
         "compared": 16,
         "differences": []
       },
-      "metodo": "Conferência SHA-256 das mensagens de contexto nos mesmos 16 perfis. Os módulos de transporte, pesquisa e roteiro medidos em 23e86ce são idênticos na entrega. A última correção trata a apresentação das lacunas da memória estruturada."
+      "metodo": "Conferência SHA-256 das mensagens de contexto nos mesmos 16 perfis. A correção do chat factual separa o preço da página da autorização e usa metadados no serviço. O teste em MEMORIA-REVALIDACAO.json cobre a saída do chat nesta revisão."
     }
   },
   "protocolo": {
