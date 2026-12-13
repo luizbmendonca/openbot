@@ -23,6 +23,7 @@ export const messages = {
   "mobile.agent.appearance.newAgent": "新助手",
   "mobile.agent.appearance.style": "头像风格",
   "mobile.agent.appearance.stylePlush": "毛绒",
+  "mobile.agent.appearance.styleVolume": "立体",
   "mobile.agent.appearance.styleFlat": "扁平",
   "mobile.agent.appearance.styleHeading": "风格",
   "mobile.agent.appearance.shape": "形状",

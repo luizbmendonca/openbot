@@ -23,6 +23,7 @@ export const messages = {
   "mobile.agent.appearance.newAgent": "새 에이전트",
   "mobile.agent.appearance.style": "아바타 스타일",
   "mobile.agent.appearance.stylePlush": "봉제 인형",
+  "mobile.agent.appearance.styleVolume": "입체",
   "mobile.agent.appearance.styleFlat": "플랫",
   "mobile.agent.appearance.styleHeading": "스타일",
   "mobile.agent.appearance.shape": "모양",

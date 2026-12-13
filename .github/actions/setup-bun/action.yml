@@ -51,3 +51,8 @@ runs:
       if: inputs.install != 'none'
       shell: bash
       run: bun install --frozen-lockfile ${{ inputs.install == 'ignore-scripts' && '--ignore-scripts' || '' }}
+
+    - name: Verify Bastion avatar assets
+      if: inputs.install != 'none'
+      shell: bash
+      run: node scripts/prepare-bastion-avatars.mjs

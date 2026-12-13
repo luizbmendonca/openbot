@@ -21,3 +21,5 @@ O [acervo visual](https://bastion-assets.bmn-luiz.chatgpt.site/) reúne todas as
 O [ZIP de produção](https://bastion-assets.bmn-luiz.chatgpt.site/archive/v1/production/bastion-assets.zip) inclui os 25 tamanhos de PNG de 16 a 1024 px em cada fundo, versões da logo em 512, 1024 e 1536 px de largura, ICNS e ICO em ambas as versões, PNGs para Linux em hicolor, arte do Dock, ícone de notificação e camadas adaptativas. O catálogo também inclui os arquivos originais de produção.
 
 Veja [Integração nos builds](BUILD.md) para os arquivos que cada aplicativo incorpora e como atualizar os endereços.
+
+A coleção aprovada de carinhas fica em [Avatares dos agentes](AVATARS.md).

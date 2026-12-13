@@ -1,5 +1,6 @@
 import { BloubBot, type ExpressionId, POSES } from "@norbert_bodziony/bloub";
 import { PlushBot, type PlushState, type PlushTransition } from "@norbert_bodziony/bloub/plush";
+import { renderBastionAvatarSvg } from "@openbot/brand/bastion-avatar";
 import { type AvatarMood, avatarMoodPresentation, type ShapeSafeStateId } from "@openbot/brand/bloub-avatar-motion";
 import type { AgentStepActivity, AvatarColor, AvatarHue } from "@openbot/contracts/ipc";
 import { prefersReducedMotion } from "@openbot/ui/utils";
@@ -9,6 +10,7 @@ import {
   AVATAR_EXPRESSIONS,
   type AvatarMotion,
   avatarStyleForSeed,
+  bastionAvatarImageUrl,
   bloubAvatarProfile,
   type SupportedAvatarSilhouetteId,
 } from "../../bloub-avatar";
@@ -69,6 +71,12 @@ const ACTIVITY_HOLD_MS = 1_400;
 const PHOTO_BREATHE = "0.03";
 
 const PLUSH_BODY_STYLE = { transform: "scale(1.15)" } as const;
+const BASTION_POSE_EXPRESSIONS: Partial<Record<PlushState | ShapeSafeStateId, ExpressionId>> = {
+  asleep: "somnolent",
+  failed: "triste",
+  wide: "surpris",
+  wink: "timide",
+};
 
 function frozenPose(state: PlushState): number {
   return POSES[state === "wink" || state === "wide" || state === "notify" ? state : "idle"];
@@ -240,12 +248,24 @@ function GeneratedAvatar(props: {
     },
     { equals: sameAppearance },
   );
-  const flatBreathe = () => {
-    const amount = flat() && ambientMotion() ? avatarMoodPresentation(props.mood).breathe : 0;
+  const bastionUrl = createMemo(() => {
+    const look = flat() ? flatAppearance() : appearance();
+    const art = renderBastionAvatarSvg({
+      shape: look.shape,
+      expression: BASTION_POSE_EXPRESSIONS[look.state] ?? look.expression,
+      style: flat() ? "flat" : "plush",
+      color: props.hue === null && props.color === null ? null : look.color,
+      eyeScale: props.eyeScale,
+    });
+    return art ? bastionAvatarImageUrl(art) : null;
+  });
+  const breathe = () => {
+    const animates = bastionUrl() ? !props.paused && !reducedMotion() : flat();
+    const amount = animates && ambientMotion() ? avatarMoodPresentation(props.mood).breathe : 0;
     return amount > 0 ? String(amount) : undefined;
   };
   const spanStyle = () => {
-    const amount = flatBreathe();
+    const amount = breathe();
     return amount ? { ...props.style, "--agent-avatar-breathe": amount } : props.style;
   };
   const animated = () =>
@@ -383,31 +403,40 @@ function GeneratedAvatar(props: {
       style={spanStyle()}
       data-avatar="generated"
       data-mood={props.mood}
-      data-breathe={flatBreathe()}
+      data-breathe={breathe()}
       aria-hidden="true"
     >
-      <Show when={flat()} fallback={plushAvatar()}>
-        <Show
-          when={!reducedMotion()}
-          fallback={
-            <Show when={flatAppearance()} keyed>
-              {(frozen) => (
-                <BloubBot
-                  size={100}
-                  shape={frozen.shape}
-                  color={frozen.color}
-                  expression={frozen.expression}
-                  state={frozen.state}
-                  frozenAt={POSES[frozen.state]}
-                  ariaLabel=""
-                  class="bloub-avatar-svg"
-                />
-              )}
+      <Show
+        when={bastionUrl()}
+        fallback={
+          <Show when={flat()} fallback={plushAvatar()}>
+            <Show
+              when={!reducedMotion()}
+              fallback={
+                <Show when={flatAppearance()} keyed>
+                  {(frozen) => (
+                    <BloubBot
+                      size={100}
+                      shape={frozen.shape}
+                      color={frozen.color}
+                      expression={frozen.expression}
+                      state={frozen.state}
+                      frozenAt={POSES[frozen.state]}
+                      ariaLabel=""
+                      class="bloub-avatar-svg"
+                    />
+                  )}
+                </Show>
+              }
+            >
+              {flatAvatar()}
             </Show>
-          }
-        >
-          {flatAvatar()}
-        </Show>
+          </Show>
+        }
+      >
+        <svg aria-hidden="true" class="bloub-avatar-svg" viewBox="-12 -12 144 144">
+          <image href={bastionUrl() ?? ""} width={120} height={120} />
+        </svg>
       </Show>
     </span>
   );

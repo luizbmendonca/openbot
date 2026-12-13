@@ -144,6 +144,7 @@ export const messages = {
   "agentSettings.avatar.shuffle": "ランダムな顔",
   "agentSettings.avatar.style": "アバターのスタイル",
   "agentSettings.avatar.stylePlush": "ぬいぐるみ",
+  "agentSettings.avatar.styleVolume": "立体",
   "agentSettings.avatar.styleFlat": "フラット",
   "agentSettings.avatar.shapes": "アバターの形",
   "agentSettings.avatar.shapeOption": "形 {number}",

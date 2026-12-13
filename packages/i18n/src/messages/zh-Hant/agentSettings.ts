@@ -141,6 +141,7 @@ export const messages = {
   "agentSettings.avatar.shuffle": "隨機面孔",
   "agentSettings.avatar.style": "頭像風格",
   "agentSettings.avatar.stylePlush": "毛絨",
+  "agentSettings.avatar.styleVolume": "立體",
   "agentSettings.avatar.styleFlat": "扁平",
   "agentSettings.avatar.shapes": "頭像形狀",
   "agentSettings.avatar.shapeOption": "形狀 {number}",

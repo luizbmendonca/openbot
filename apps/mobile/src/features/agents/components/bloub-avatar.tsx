@@ -1,3 +1,4 @@
+import { hasBastionAvatarArt } from "@openbot/brand/bastion-avatar";
 import { avatarHeadColor, avatarStyleForSeed } from "@openbot/brand/bloub-avatar";
 import { type AvatarMood, avatarMoodIsBusy, avatarMoodPresentation } from "@openbot/brand/bloub-avatar-motion";
 import type { AvatarColor, AvatarHue } from "@openbot/contracts/ipc";
@@ -55,6 +56,8 @@ interface BloubAvatarProps extends AgentPhotoProps {
 }
 
 type PlushTransition = "pop" | "cut";
+
+const HAS_BASTION_ART = hasBastionAvatarArt();
 
 export function BloubAvatar({
   activityMood,
@@ -168,8 +171,9 @@ const PlushAvatar = memo(function PlushAvatar({
   const wantsMotion = facesMove && !paused && !disconnected && (avatarMoodIsBusy(mood) || animateIdle);
   const focused = useScreenFocusedWhile(wantsMotion);
   const animate = wantsMotion && focused;
-  const [live, setLive] = useState(animate);
-  if (animate && !live) setLive(true);
+  const animatePlush = animate && !HAS_BASTION_ART;
+  const [live, setLive] = useState(animatePlush);
+  if (animatePlush && !live) setLive(true);
   const { shown, style: popStyle } = usePlushPop(seed, hue, color, transition === "pop" && facesMove);
   const appearance = useConnectionAppearance(disconnected);
   const [saturated, setSaturated] = useState(!disconnected);
@@ -186,7 +190,7 @@ const PlushAvatar = memo(function PlushAvatar({
   if (settling && stillShown && saturated) setLive(false);
   const appearanceStyle = useAnimatedStyle(() => ({ opacity: appearance.get().opacity }));
   const saturation = useDerivedValue(() => appearance.get().saturation);
-  const drawn = size * PLUSH_BODY_SCALE;
+  const drawn = HAS_BASTION_ART ? size : size * PLUSH_BODY_SCALE;
   const pixels = plushPixels(drawn, PixelRatio.get());
   const picture = (
     <PlushPicture
@@ -209,7 +213,7 @@ const PlushAvatar = memo(function PlushAvatar({
           popStyle,
         ]}
       >
-        {avatarStyleForSeed(shown.seed) === "flat" ? (
+        {HAS_BASTION_ART || avatarStyleForSeed(shown.seed) === "flat" ? (
           <FlatBreath amount={animate ? avatarMoodPresentation(mood).breathe : 0} size={drawn}>
             {picture}
           </FlatBreath>
@@ -420,7 +424,7 @@ export const AvatarThumbnail = memo(function AvatarThumbnail({
   disconnected?: boolean;
   animateColor?: boolean;
 }) {
-  const drawn = size * PLUSH_BODY_SCALE;
+  const drawn = HAS_BASTION_ART ? size : size * PLUSH_BODY_SCALE;
   return (
     <View
       pointerEvents="none"

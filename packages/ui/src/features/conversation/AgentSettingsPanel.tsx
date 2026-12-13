@@ -1,4 +1,5 @@
 import type { ExpressionId } from "@norbert_bodziony/bloub";
+import { hasBastionAvatarArt } from "@openbot/brand/bastion-avatar";
 import {
   agentProviderDescriptor,
   agentProviderName,
@@ -717,15 +718,17 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
   }
 
   async function selectGeneratedAvatar(seed: string, color: string): Promise<void> {
-    const seedColor = bloubAvatarProfile(seed, null).color;
     let hue: AvatarHue | null | undefined;
-    if (automaticColorSelected() && seedColor !== color) hue = avatarHueForColor(color) ?? undefined;
-    else if (
-      seed === props.agent.id &&
-      draft.avatar.color === null &&
-      draft.avatar.hue === avatarHueForColor(seedColor)
-    ) {
-      hue = null;
+    if (!hasBastionAvatarArt()) {
+      const seedColor = bloubAvatarProfile(seed, null).color;
+      if (automaticColorSelected() && seedColor !== color) hue = avatarHueForColor(color) ?? undefined;
+      else if (
+        seed === props.agent.id &&
+        draft.avatar.color === null &&
+        draft.avatar.hue === avatarHueForColor(seedColor)
+      ) {
+        hue = null;
+      }
     }
     if (avatarUrl() && !(await setCustomAvatar(null))) return;
     setDraft((state) => {
@@ -1129,7 +1132,11 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
                         >
                           <SlidingTabs.List class="avatar-style-tabs" aria-label={t("agentSettings.avatar.style")}>
                             <SlidingTabs.Trigger value="plush">
-                              {t("agentSettings.avatar.stylePlush")}
+                              {t(
+                                hasBastionAvatarArt()
+                                  ? "agentSettings.avatar.styleVolume"
+                                  : "agentSettings.avatar.stylePlush",
+                              )}
                             </SlidingTabs.Trigger>
                             <SlidingTabs.Trigger value="flat">
                               {t("agentSettings.avatar.styleFlat")}

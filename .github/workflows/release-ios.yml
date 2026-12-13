@@ -72,8 +72,10 @@ jobs:
           bun run typecheck
           bun run test:desktop -- apps/mobile/src
 
-      - name: Prepare Bastion mobile icons
-        run: node scripts/prepare-bastion-overlay.mjs . mobile
+      - name: Prepare Bastion mobile assets
+        run: |
+          node scripts/prepare-bastion-overlay.mjs . mobile
+          node scripts/prepare-bastion-avatars.mjs
 
       # The binary must have this runtime version, and a later over-the-air update of this commit gets
       # the same value in a clean checkout. Compute it before the build: on the Linux runner, the

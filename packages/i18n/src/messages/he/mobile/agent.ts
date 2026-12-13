@@ -23,6 +23,7 @@ export const messages = {
   "mobile.agent.appearance.newAgent": "סוכן חדש",
   "mobile.agent.appearance.style": "סגנון אווטאר",
   "mobile.agent.appearance.stylePlush": "קטיפתי",
+  "mobile.agent.appearance.styleVolume": "עם נפח",
   "mobile.agent.appearance.styleFlat": "שטוח",
   "mobile.agent.appearance.styleHeading": "סגנון",
   "mobile.agent.appearance.shape": "צורה",

@@ -1,6 +1,7 @@
 import { AppLogo } from "@openbot/brand";
+import { renderBastionAvatarSvg } from "@openbot/brand/bastion-avatar";
 import { AGENT_TEMPLATE_CARD, type AgentTemplatePreview } from "@openbot/contracts/ipc";
-import { bloubAvatarProfile } from "@openbot/ui/bloub-avatar";
+import { avatarStyleForSeed, bloubAvatarProfile } from "@openbot/ui/bloub-avatar";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { loadImage, loadSvg } from "../../avatar-canvas";
@@ -38,8 +39,18 @@ export async function renderAgentTemplateCard(preview: AgentTemplatePreview): Pr
     await drawPhoto(context, preview.avatarImage);
   } else {
     drawContactShadow(context, art);
-    context.drawImage(art.body, art.placement.bodyX, BODY.y, BODY.size, BODY.size);
-    context.drawImage(art.eyes, art.placement.bodyX, BODY.y, BODY.size, BODY.size);
+    const avatar = renderBastionAvatarSvg({
+      ...profile,
+      color: preview.avatarHue === null ? null : profile.color,
+      style: avatarStyleForSeed(preview.avatarSeed),
+    });
+    if (avatar) {
+      const image = await loadImage(new Blob([avatar], { type: "image/svg+xml" }));
+      context.drawImage(image, art.placement.bodyX, BODY.y, BODY.size, BODY.size);
+    } else {
+      context.drawImage(art.body, art.placement.bodyX, BODY.y, BODY.size, BODY.size);
+      context.drawImage(art.eyes, art.placement.bodyX, BODY.y, BODY.size, BODY.size);
+    }
   }
   drawColumn(context, preview, art.mark);
 

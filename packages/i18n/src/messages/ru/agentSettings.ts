@@ -171,6 +171,7 @@ export const messages = {
   "agentSettings.avatar.shuffle": "Случайное лицо",
   "agentSettings.avatar.style": "Стиль аватара",
   "agentSettings.avatar.stylePlush": "Плюш",
+  "agentSettings.avatar.styleVolume": "Объёмный",
   "agentSettings.avatar.styleFlat": "Плоский",
   "agentSettings.avatar.shapes": "Формы аватара",
   "agentSettings.avatar.shapeOption": "Форма {number}",
