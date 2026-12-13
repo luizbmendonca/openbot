@@ -18,3 +18,5 @@ Este protocolo fixa a amostra e o julgamento antes do primeiro ensaio. Os limite
 ## Orçamento de saída para o próximo roteiro reservado
 
 Adendo de 13 de dezembro de 2026, 16h04 UTC. O protocolo inicial deixou sem valor numérico o orçamento de saída. A saída desses ensaios será informada como medida, sem julgamento retroativo de aceite. Para a próxima reserva independente, fixa-se o limite de 2.048 tokens de saída por turno principal ou sonda, somando todas as chamadas do modelo dentro do turno. Com 30.000 tokens de entrada, esse limite cabe na janela de 32.768. O limite serve para avaliar o consumo reportado pelo App Server. Registrar ultrapassagens e medidas ausentes. O tempo e o consumo de compactação são informados separadamente.
+
+O autor independente selou a nova reserva com SHA-256 `12a88112d27476ed91ab382cf0762e7cf2176b500ce6e3557754ad1040da3c46` antes de o candidato de retenção ficar pronto. O verificador independente passou em 409 verificações de consistência e quatro casos de entrada inválida. A série deve conferir o hash antes de executar a primeira conversa.
