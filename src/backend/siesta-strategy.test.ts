@@ -452,3 +452,75 @@ it("checks 500 sources in two batches per wake and refuses a source lost before 
   expect(calls).toBe(2);
   expect(source).not.toHaveBeenCalled();
 });
+
+it("renders an upstream wake again when C/500 exceeds 8192 bytes by 14 after withdrawal", async () => {
+  const conversationId = "escala-piloto";
+  const input = {
+    ...turn,
+    conversationId,
+    messageId: "88888888-8888-4888-8888-888888888888",
+    budget: 8192,
+  };
+  const store = new SiestaStore(path);
+  try {
+    store.edit(conversationId, 0, () => {
+      for (let i = 0; i <= 500; i++) {
+        const source = i === 0 ? "fonte-teto" : "arquivo-" + (i - 1);
+        const prefix =
+          "Observação: arquivo " +
+          String(i - 1).padStart(4, "0") +
+          ": caixa identificada na estante norte. ";
+        const text = prefix + "x".repeat(128 - Buffer.byteLength(prefix));
+        store.putEntry(
+          conversationId,
+          {
+            id: i,
+            origin: source,
+            text,
+            source: { kind: "conversation", id: source, label: source },
+            tag: "observed",
+            pins: [],
+            at: "2026-12-10T12:00:00Z",
+            author: { kind: "agent", id: "inspection", name: "agente" },
+          },
+          text,
+        );
+        // Withdrawing the original ceiling invalidates summaries but preserves the other 500 observations.
+        if (i > 0) sources.set(source, text);
+      }
+    });
+  } finally {
+    store.close();
+  }
+  const rendered: string[] = [];
+  const upstream = MemoryBook.prototype.wake;
+  const spy = vi.spyOn(MemoryBook.prototype, "wake").mockImplementation(async function (
+    this: MemoryBook,
+    options,
+  ) {
+    const value = await upstream.call(this, options);
+    rendered.push(value.text);
+    return value;
+  });
+  const readSources = vi.fn(
+    (ids: readonly string[]) =>
+      new Map(ids.filter((id) => sources.has(id)).map((id) => [id, sources.get(id)!])),
+  );
+  try {
+    const result = await engine.prepare({ ...input, readSources });
+    const accepted = rendered.at(-1)!;
+    expect(result.text.startsWith(accepted + "\n")).toBe(true);
+    const footer = result.text.slice(accepted.length);
+    expect(Buffer.byteLength(rendered[0]! + footer)).toBe(8206);
+    expect(rendered.length).toBeGreaterThan(1);
+    expect(rendered.length).toBeLessThanOrEqual(16);
+    expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(input.budget);
+    expect(result.text).toContain("[#arquivo-499]");
+    expect(readSources).toHaveBeenCalledTimes(2);
+    await expect(engine.prepare({ ...input, budget: 100 })).rejects.toThrow(
+      /\d+ bytes com o menor orçamento upstream; 100 bytes disponíveis/,
+    );
+  } finally {
+    spy.mockRestore();
+  }
+});

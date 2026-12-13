@@ -499,19 +499,39 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
         return "Esta combinação de modelo e destino não oferece as ferramentas do Siesta.";
     },
     async prepare(t) {
-      const { book, raw, visible, nodes, authority, initial } = load(t);
-      const response = await book.wake({
+      const { book, raw, visible, nodes, authority, initial, projected, limits } = load(t);
+      const options = {
         title: t.conversationId,
         view: "conversa autorizada",
-        visible: (s) => s.kind === "conversation" && initial.texts.has(s.id),
+        visible: (s: Entry["source"]) => s.kind === "conversation" && initial.texts.has(s.id),
         now: new Date(),
-      });
+      };
+      const footer = "\n" + toolGuide + "\nID da mensagem atual: " + t.messageId;
+      let wakeTokens = limits.wakeTokens;
+      let text = (await book.wake(options)).text + footer;
+      let bytes = Buffer.byteLength(text);
+      // Upstream's line budget counts characters. UTF-8 and the upstream omission notice can
+      // push a complete rendering over the wire budget. Rerender the same authorized snapshot.
+      let step = Math.max(1, Math.ceil((bytes - t.budget) / 4));
+      while (bytes > t.budget && wakeTokens > 1) {
+        wakeTokens = Math.max(1, wakeTokens - step);
+        const smaller = new MemoryBook({
+          store: projected,
+          command: commandName,
+          limits: { ...limits, wakeTokens },
+        });
+        text = (await smaller.wake(options)).text + footer;
+        bytes = Buffer.byteLength(text);
+        // Covering a block often gives several token targets exactly the same rendering.
+        step = Math.max(step * 2, Math.ceil((bytes - t.budget) / 4));
+      }
       current(t);
       if (raw.revision !== store.revision(t.conversationId) || !authority())
         throw Error("Source changed while preparing the wake.");
-      const text = response.text + "\n" + toolGuide + "\nID da mensagem atual: " + t.messageId;
-      if (Buffer.byteLength(text) > t.budget)
-        throw Error("O wake do Siesta excede o espaço disponível nesta janela.");
+      if (bytes > t.budget)
+        throw Error(
+          `O wake do Siesta excede o espaço disponível nesta janela: ${bytes} bytes com o menor orçamento upstream; ${t.budget} bytes disponíveis.`,
+        );
       const sources = new Set<string>();
       const remember = (key: string) => {
         const dep = raw.dependencies.get(key);
