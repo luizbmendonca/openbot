@@ -94,6 +94,40 @@ describe("operator model transports", () => {
     );
     await expect(probeProvider(config("ollama"))).rejects.toThrow("locally installed");
   });
+  it("keeps verified Ollama purchase records available when the output budget expires", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const c = config("ollama");
+    const report = { name: "purchase_report", schema: { type: "object" } };
+    const signal = new AbortController().signal;
+    const limited = { role: "assistant", content: "" };
+    const respond = (finish_reason: string, message: object) =>
+      fetch.mockResolvedValueOnce(
+        Response.json({
+          choices: [{ finish_reason, message }],
+          usage: { prompt_tokens: 409, completion_tokens: 1024 },
+        }),
+      );
+    respond("length", limited);
+    expect(await runIsolatedChat(c, "Informe", signal, 1024, report)).toEqual({
+      text: "",
+      inputTokens: 409,
+      outputTokens: 1024,
+    });
+    expect(JSON.parse(fetch.mock.calls[0][1].body).reasoning_effort).toBe("none");
+    for (const [reason, message] of [
+      ["content_filter", limited],
+      ["length", { ...limited, refusal: "declined" }],
+      ["length", {}],
+      ["stop", limited],
+    ] as const) {
+      respond(reason, message);
+      await expect(runIsolatedChat(c, "Informe", signal, 1024, report)).rejects.toThrow("no text");
+    }
+    respond("length", limited);
+    await expect(runIsolatedChat(c, "Converse", signal, 1024)).rejects.toThrow("no text");
+    expect(JSON.parse(fetch.mock.calls.at(-1)?.[1].body)).not.toHaveProperty("reasoning_effort");
+  });
   it("P01 budgets the serialized first call and rechecks the complete tool continuation", async () => {
     const send = vi.fn().mockImplementation(async () => completion("ok"));
     vi.stubGlobal("fetch", send);

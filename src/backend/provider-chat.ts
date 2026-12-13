@@ -29,7 +29,13 @@ interface Message {
 }
 interface ChatResponse {
   choices?: Array<{
-    message?: { content?: string; tool_calls?: Array<{ id: string; function: { name: string } }> };
+    finish_reason?: string;
+    message?: {
+      role?: string;
+      content?: string | null;
+      refusal?: string | null;
+      tool_calls?: Array<{ id: string; function: { name: string } }>;
+    };
   }>;
   usage?: { prompt_tokens?: number; completion_tokens?: number };
 }
@@ -220,7 +226,7 @@ export interface StructuredChatOutput {
 }
 
 function chatRequest(
-  model: string,
+  connection: ProviderConnection,
   messages: Message[],
   maxOutputTokens: number,
   useTool: boolean,
@@ -228,10 +234,14 @@ function chatRequest(
   forceRead = false,
 ) {
   return {
-    model,
+    model: connection.model,
     messages,
     max_tokens: maxOutputTokens,
     stream: false,
+    // This schema only orders source records and chooses the report layout.
+    ...(connection.provider === "ollama" && outputFormat?.name === "purchase_report"
+      ? { reasoning_effort: "none" }
+      : {}),
     ...(useTool ? { tools: [READ_TOOL] } : {}),
     ...(useTool && forceRead
       ? { tool_choice: { type: "function", function: { name: READ_TOOL.function.name } } }
@@ -263,7 +273,7 @@ export function estimatedChatWindow(
   return (
     estimatedInput(
       chatRequest(
-        connection.model,
+        connection,
         [{ role: "user", content: prompt }],
         maxOutputTokens,
         useTool,
@@ -351,7 +361,7 @@ export async function runProviderChat(
   const messages: Message[] = [{ role: "user", content: prompt }];
   async function complete(useTool: boolean) {
     const body = chatRequest(
-      model,
+      connection,
       messages,
       maxOutputTokens,
       useTool,
@@ -447,7 +457,20 @@ export async function runProviderChat(
       ? unavailable()
       : { text: fileOutput.prefix + fileContent + fileOutput.suffix, inputTokens, outputTokens };
   }
-  const output = result?.choices?.[0]?.message?.content;
+  const choice = result?.choices?.[0];
+  const output = choice?.message?.content;
+  if (
+    provider === "ollama" &&
+    outputFormat?.name === "purchase_report" &&
+    choice?.finish_reason === "length" &&
+    choice.message?.role === "assistant" &&
+    !choice.message.refusal &&
+    !choice.message.tool_calls?.length &&
+    (output === null || (typeof output === "string" && !output.trim()))
+  ) {
+    // The verified records can still be rendered in their original order.
+    return { text: "", inputTokens, outputTokens };
+  }
   if (typeof output !== "string" || !output.trim()) throw new Error("The model returned no text.");
   return { text: output, inputTokens, outputTokens };
 }
