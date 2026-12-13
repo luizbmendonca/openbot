@@ -38,7 +38,7 @@ In agent settings, choose a local or hosted model, inspect task memory and its s
 
 Bastion supports macOS 12 or newer on Apple Silicon and Windows 10 or newer on x64 systems.
 
-The [brand asset guide](docs/BASTION-ASSETS.md) describes the three files required to package the desktop and how to supply them to local and CI builds.
+The [brand asset guide](docs/brand/bastion/README.md) describes the three files required to package the desktop and how to supply them to local and CI builds.
 
 ### macOS
 

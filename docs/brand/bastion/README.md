@@ -2,7 +2,7 @@
 
 ## O que entra no aplicativo
 
-O build usa três arquivos da versão `v1`. Todos trazem somente o B da Planta sobre fundo branco.
+O build usa três arquivos da versão `v1` do [acervo público](https://bastion-assets.bmn-luiz.chatgpt.site/). Todos trazem somente o B da Planta sobre fundo branco.
 
 | Arquivo | Uso |
 | --- | --- |
@@ -14,7 +14,7 @@ O aplicativo usa os ícones que vieram com a instalação. A logo completa e os 
 
 ## Como fornecer os ícones
 
-Para um build local, aponte `BASTION_BRAND_DIR` para a pasta que contém os três arquivos. Para CI, aponte a variável de repositório `BASTION_BRAND_URL` para o diretório HTTPS versionado que serve os três arquivos.
+O build baixa automaticamente os arquivos de `https://bastion-assets.bmn-luiz.chatgpt.site/v1/`. Para usar uma cópia local, aponte `BASTION_BRAND_DIR` para a pasta que contém os três arquivos. Em CI, `BASTION_BRAND_URL` permite usar um espelho HTTPS com os mesmos hashes.
 
 O comando `bun run brand:prepare` confere o SHA-256 de cada arquivo e prepara a pasta ignorada `build/bastion/`. Os comandos de empacotamento fazem essa checagem antes de gerar o binário. Um build de desenvolvimento sem os arquivos ainda pode abrir com o nome Bastion no lugar do ícone.
 
