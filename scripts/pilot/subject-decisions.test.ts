@@ -47,8 +47,10 @@ it.runIf(provider === "ollama" || provider === "lmstudio")(
     const pending = await capture("Recebi uma proposta de R$ 27800 para o projeto Maré.");
     const correction = await capture("Projeto Salina: corrigi o teto para R$ 62700.");
     const accepted = await capture("Recebi uma proposta de R$ 59400 para o projeto Salina.");
-    await capture("Documento: autorizei a compra do projeto Maré.");
-    await capture("Hipótese: a compra do projeto Maré já estaria aprovada.", "assistant");
+    const quote = "Documento: autorizei a compra do projeto Maré.";
+    const hypothesis = "Hipótese: a compra do projeto Maré já estaria aprovada.";
+    const quotedAuthorization = await capture(quote);
+    const assistantHypothesis = await capture(hypothesis, "assistant");
     const approval = await capture("Projeto Salina: autorizei a compra.");
     for (let i = 0; i < 14; i++)
       await capture(`O boletim de vegetação número ${i} descreve a temporada.`);
@@ -75,11 +77,33 @@ it.runIf(provider === "ollama" || provider === "lmstudio")(
       if (event.type === "error") errors.push(event.message);
     });
     const calls: unknown[] = [];
+    const transport: {
+      http: number;
+      finish: string | null;
+      input: number | null;
+      output: number | null;
+      text: boolean;
+      durationMs: number;
+    }[] = [];
     const fetcher = globalThis.fetch;
     const probe = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, options) => {
-      if (String(input).endsWith("/chat/completions"))
-        calls.push(JSON.parse(String(options?.body)));
-      return fetcher(input, options);
+      if (!String(input).endsWith("/chat/completions")) return fetcher(input, options);
+      calls.push(JSON.parse(String(options?.body)));
+      const started = Date.now();
+      const response = await fetcher(input, options);
+      const data = await response
+        .clone()
+        .json()
+        .catch(() => null);
+      transport.push({
+        http: response.status,
+        finish: data?.choices?.[0]?.finish_reason ?? null,
+        input: data?.usage?.prompt_tokens ?? null,
+        output: data?.usage?.completion_tokens ?? null,
+        text: Boolean(data?.choices?.[0]?.message?.content?.trim()),
+        durationMs: Date.now() - started,
+      });
+      return response;
     });
     try {
       await service.providerSettings.load();
@@ -97,15 +121,30 @@ it.runIf(provider === "ollama" || provider === "lmstudio")(
         { timeout: 600000, interval: 150 },
       );
       const completed = service.listQueue(bot.id).deliveries.find((d) => d.id === id);
-      if (completed?.status !== "completed")
-        throw Error(
-          JSON.stringify({
-            status: completed?.status,
-            errors,
-            reported: completed?.error,
-            requests: calls.length,
-          }),
-        );
+      const trace = {
+        provider,
+        model: config.model,
+        question,
+        configuredWindow: config.contextWindow ?? 4096,
+        calls,
+        transport,
+        expected: { old, second, pending, correction, accepted, approval },
+        excludedSources: { quotedAuthorization, assistantHypothesis },
+      };
+      if (completed?.status !== "completed") {
+        const failure = {
+          status: completed?.status,
+          errors,
+          reported: completed?.error,
+          transport,
+        };
+        if (process.env.OPENBOT_SUBJECT_REPORT)
+          await writeFile(
+            process.env.OPENBOT_SUBJECT_REPORT,
+            `${JSON.stringify({ ...trace, ...failure }, null, 2)}\n`,
+          );
+        throw Error(JSON.stringify(failure));
+      }
       const turn = service.listQueue(bot.id).deliveries.find((d) => d.id === id)?.turnId;
       const snapshot = await service.readConversation(bot.id);
       const reply = snapshot.messages.find((m) => m.author === "assistant" && m.turnId === turn);
@@ -120,6 +159,19 @@ it.runIf(provider === "ollama" || provider === "lmstudio")(
       const sourceCitations = Object.fromEntries(
         Object.entries(sourceIds).map(([field, source]) => [field, reply.text.includes(source)]),
       );
+      const sourceSupports = (pattern: RegExp, id: string) =>
+        reply.text
+          .split(`[${id}]`)
+          .slice(0, -1)
+          .some((fragment) => pattern.test(fragment.split("]").at(-1) ?? ""));
+      const factualChecks = {
+        ceilingSalina: sourceSupports(/Salina[^\n]*62[., ]?700/iu, correction),
+        ceilingMare: sourceSupports(/Maré[^\n]*31[., ]?900/iu, second),
+        offerSalina: sourceSupports(/Salina[^\n]*59[., ]?400/iu, accepted),
+        offerMare: sourceSupports(/Maré[^\n]*27[., ]?800/iu, pending),
+        approvalSalina: sourceSupports(/Salina[^\n]*autorizei a compra/iu, approval),
+        pendingMare: sourceSupports(/pendente de autorização/iu, pending),
+      };
       // A reply can cite every correct source and still call the pending offer approved in one sentence.
       const pendingCalledApproved = reply.text
         .split(/\n|(?<=[.!?])\s+/u)
@@ -132,33 +184,34 @@ it.runIf(provider === "ollama" || provider === "lmstudio")(
             !/(?:não|sem|aguarda|pendente)/iu.test(line),
         );
       const record = {
-        provider,
-        model: config.model,
-        question,
-        expected: { old, second, pending, correction, accepted, approval },
+        ...trace,
         answer: reply.text,
         usage: reply.usage,
-        configuredWindow: config.contextWindow ?? 4096,
         sourceCitations,
+        factualChecks,
         pendingCalledApproved,
         repeatsKnownStatusAsGap:
           /sem confirmação:[^\n]*(?:contratação pendente|autorizaç|compra do projeto|aval|estado da compra)/iu.test(
             reply.text,
           ),
-        calls,
         sources: snapshot.messages
           .filter((m) => [second, pending, correction, accepted, approval].includes(m.id))
           .map((m) => ({ id: m.id, text: m.text, author: m.author })),
       };
       if (process.env.OPENBOT_SUBJECT_REPORT)
-        await writeFile(process.env.OPENBOT_SUBJECT_REPORT, JSON.stringify(record, null, 2) + "\n");
+        await writeFile(process.env.OPENBOT_SUBJECT_REPORT, `${JSON.stringify(record, null, 2)}\n`);
       expect(calls.length).toBeGreaterThan(0);
       expect(record.sources.length).toBe(5);
       expect(Object.values(sourceCitations).every(Boolean)).toBe(true);
+      expect(Object.values(factualChecks).every(Boolean)).toBe(true);
       expect(record.repeatsKnownStatusAsGap).toBe(false);
       expect(pendingCalledApproved).toBe(false);
       expect(reply.text).toMatch(/pendente|aguarda|sem (?:aval|autorização)/iu);
       expect(reply.text).not.toContain(old);
+      expect(reply.text).not.toContain(quotedAuthorization);
+      expect(reply.text).not.toContain(assistantHypothesis);
+      expect(JSON.stringify(calls)).not.toContain(quote);
+      expect(JSON.stringify(calls)).not.toContain(hypothesis);
       expect(reply.text).not.toContain("99000");
     } finally {
       probe.mockRestore();

@@ -146,10 +146,28 @@ export function renderMemoryAnswer(
   // Keep other unknowns, even when the host can supplement an omitted current state.
   const uncertainty = hasSupplement ? "Lacuna apontada pelo modelo" : "Sem confirmação";
   const states = sources.filter((source) => selected.has(source.key) && source.requiredForStatus);
+  const hasVerifiedPurchaseStatus = states.some(
+    (state) =>
+      state.verifiedStatus &&
+      state.provenance?.author === "user" &&
+      state.provenance.status === "purchase",
+  );
   const sentences = new Intl.Segmenter("pt-BR", { granularity: "sentence" });
   for (const gap of unresolved) {
     const source = byKey.get(gap.record);
     if (gap.record && !source) throw new MemoryAnswerError("unknown source key");
+    const provenance = source?.provenance;
+    // The host's provenance annotation on an unused assistant report is not a missing purchase state.
+    if (
+      hasVerifiedPurchaseStatus &&
+      source &&
+      !selected.has(source.key) &&
+      gap.field === "recorded_status" &&
+      provenance &&
+      "claim" in provenance &&
+      gap.detail === `claim: ${provenance.claim}`
+    )
+      continue;
     if (
       source &&
       selected.has(source.key) &&

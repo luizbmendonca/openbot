@@ -437,6 +437,24 @@ it("retains the relevant open state and its human source when the model chooses 
   };
   const query =
     "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?";
+  const records = (await reopened.turnContext("a", "current", 8192, query, false, true)).sources;
+  expect(records?.find((record) => record.id === "offer")?.provenance).toEqual({
+    author: "user",
+    status: "purchase",
+  });
+  expect(records?.some((record) => record.id === "guess")).toBe(false);
+  const handoff = await reopened.turnContext(
+    "a",
+    "current",
+    8192,
+    "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra foi aprovada ou continua pendente?",
+    false,
+    true,
+  );
+  expect(handoff.sources?.find((record) => record.id === "guess")?.provenance).toEqual({
+    author: "assistant",
+    claim: "unverified",
+  });
   const text = await ask(query);
   expect(text).toContain("Teto vigente: R$ 35 mil [revised]");
   expect(text).toContain("Contratação pendente de autorização do operador. [offer]");

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { renderMemoryAnswer } from "./memory-answer";
+import type { MemorySource } from "./task-memory";
 
 const sources = [
   {
@@ -116,4 +117,67 @@ it("omits a repeated verified state as a gap while retaining independent entitie
   const other = { ...source, key: "mem:4", id: "outra-proposta" };
   expect(answer([source, other], "", status)).toContain("Sem confirmação: " + status);
   expect(answer([source, other], "mem:4", status)).not.toContain("Sem confirmação:");
+});
+
+it("replays the LM Studio selection without reporting host provenance on unused assistant records as missing purchase details", () => {
+  const status = "Contratação pendente de autorização do operador.";
+  const offer: MemorySource = {
+    key: "mem:2",
+    id: "oferta",
+    label: "Relato do operador",
+    text: "Oferta relatada: R$ 32 mil. " + status,
+    requiredForStatus: true,
+    verifiedStatus: status,
+    provenance: { author: "user", status: "purchase" },
+  };
+  const assistant: MemorySource = {
+    key: "mem:3",
+    id: "relato",
+    label: "Relato não verificado do assistente",
+    text: "Oferta relatada: R$ 32.000. " + status,
+    provenance: { author: "assistant", claim: "unverified" },
+  };
+  const ceiling = { ...sources[0], text: "Teto vigente: R$ 35 mil" };
+  const records = [ceiling, offer, assistant, { ...assistant, key: "mem:4", id: "cópia" }];
+  const gaps = [
+    {
+      field: "recorded_status",
+      record: "mem:2",
+      detail: "knownStatus: true but no approval status specified",
+    },
+    { field: "recorded_status", record: "mem:3", detail: "claim: unverified" },
+    { field: "recorded_status", record: "mem:4", detail: "claim: unverified" },
+  ];
+  function answer(unresolved = gaps, available = records, selected = ["mem:1"]) {
+    return renderMemoryAnswer(
+      JSON.stringify({ explanation: "", sources: selected, unresolved }),
+      available,
+      {
+        allowExplanation: false,
+        verifiedUrls: [],
+      },
+    );
+  }
+  expect(answer()).toBe(
+    "Correção do operador: Teto vigente: R$ 35 mil [mensagem-verificada]\nRelato do operador: " +
+      offer.text +
+      " [oferta]",
+  );
+  const unrelated = [
+    { ...gaps[1], detail: "claim: unverified — falta a data da proposta" },
+    { ...gaps[1], field: "other" },
+    { ...gaps[1], record: "mem:1" },
+  ];
+  expect(answer(unrelated).split("\n").slice(2)).toEqual(
+    unrelated.map((gap) => "Lacuna apontada pelo modelo: " + gap.detail),
+  );
+  expect(answer([gaps[1]], records, ["mem:1", "mem:3"])).toContain(
+    "Lacuna apontada pelo modelo: claim: unverified",
+  );
+  expect(answer([gaps[1]], [...sources, { ...offer, provenance: undefined }, assistant])).toContain(
+    "Lacuna apontada pelo modelo: claim: unverified",
+  );
+  expect(answer([gaps[1]], [...sources, assistant])).toContain(
+    "Sem confirmação: claim: unverified",
+  );
 });

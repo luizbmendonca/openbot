@@ -149,7 +149,10 @@ if (process.argv[2] === "--check-recorded") {
     "Provide recorded G05 JSON or a log containing its JSON result.",
   );
   for (const file of process.argv.slice(3)) {
-    const saved = JSON.parse(await readFile(file, "utf8"));
+    const recording = (await readFile(file, "utf8")).trimStart();
+    // Electron can print diagnostics to stderr before the pilot writes its JSON.
+    const start = recording.search(/^\{/mu);
+    const saved = JSON.parse(start > 0 ? recording.slice(start) : recording);
     const results = saved.results ?? saved.tentativas.flatMap((attempt) => attempt.results ?? []);
     assert.ok(results.length, `No G05 results in ${file}`);
     for (const result of results) {

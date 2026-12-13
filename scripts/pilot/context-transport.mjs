@@ -261,6 +261,7 @@ try {
     libs.push(await moduleFor(checkout.dir, String(i)));
   const seed = await open(libs[0], profile, true);
   let botId;
+  let runId;
   try {
     botId = (await seed.service.createBot()).id;
     for (let i = 1; i <= corpus; i++) {
@@ -277,7 +278,7 @@ try {
         null,
       );
     }
-    const runId = seed.research.start({
+    runId = seed.research.start({
       botId,
       question: "Compare os prazos do projeto Cedro nas duas páginas.",
       urls,
@@ -300,7 +301,9 @@ try {
   await writeFile(settingsPath, JSON.stringify(cfg));
   const manifest = await snapshot(profile);
   const result = {
-    dataLocal: "2026-12-12",
+    dataLocal: new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(
+      new Date(),
+    ),
     protocolo: {
       entrada:
         "AgentService.sendMessage → ChatAgentClient → POST /v1/chat/completions em servidor loopback. Inferência e páginas sintéticas. Nenhuma conta ou modelo carregado.",
@@ -316,6 +319,7 @@ try {
       perfilInicialSha256: hash(JSON.stringify(manifest)),
       arquivosIniciais: manifest,
       botId,
+      reciboDePesquisaNoPerfil: runId,
     },
     resultados: [],
     revisoes: [],
@@ -371,6 +375,7 @@ try {
           await app.close();
           app = await open(libs[i], dir);
         }
+        assert.equal(app.research.latest(botId)?.id, runId);
         calls = [];
         app.observed.memory = "";
         app.observed.research = "";
@@ -428,7 +433,10 @@ try {
   }
   for (const revision of result.revisoes) {
     const [first, repeated] = revision.pedidos.slice(1);
-    assert.ok(first.pesquisaNaMensagem.idDaPesquisa);
+    assert.equal(
+      first.pesquisaNaMensagem.idDaPesquisa,
+      revision.papel === "candidato" ? null : runId,
+    );
     assert.equal(first.pesquisaNaMensagem.idDaPesquisa, repeated.pesquisaNaMensagem.idDaPesquisa);
   }
   await writeFile(target, JSON.stringify(result, null, 2) + "\n");

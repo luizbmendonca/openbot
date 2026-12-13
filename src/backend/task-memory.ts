@@ -19,6 +19,9 @@ export interface MemorySource {
   label: string;
   requiredForStatus?: true;
   verifiedStatus?: string;
+  provenance?:
+    | { author: "user"; status: "purchase" }
+    | { author: "assistant" | "agent"; claim: "unverified" };
   purchase?: { scope: string; kind: "ceiling" | "offer" | "disposition"; offerId?: string };
 }
 
@@ -1052,10 +1055,10 @@ export class TaskMemory {
       function include(
         value: { text: string; author: ConversationMessage["author"]; [key: string]: unknown },
         claim?: "current operator fact" | "operator report",
-        verifiedStatus?: string,
+        status?: { text: string; purchase: boolean },
         purchase?: MemorySource["purchase"],
       ) {
-        const requiredForStatus = Boolean(verifiedStatus);
+        const requiredForStatus = Boolean(status);
         if (claim) value.claim = claim;
         else if (
           value.author === "user" &&
@@ -1114,13 +1117,22 @@ export class TaskMemory {
                     : value.author === "user"
                       ? "Mensagem do operador"
                       : "Relato não verificado do assistente";
+            let provenance: MemorySource["provenance"];
+            if (status?.purchase && value.author === "user")
+              provenance = { author: value.author, status: "purchase" };
+            else if (
+              (value.author === "assistant" || value.author === "agent") &&
+              value.claim === "unverified"
+            )
+              provenance = { author: value.author, claim: value.claim };
             sources.push({
               key,
               id,
               text: value.text,
               label,
               ...(purchase && { purchase }),
-              ...(verifiedStatus ? { requiredForStatus: true, verifiedStatus } : {}),
+              ...(status && { requiredForStatus: true, verifiedStatus: status.text }),
+              ...(provenance && { provenance }),
             });
           }
         }
@@ -1362,15 +1374,17 @@ export class TaskMemory {
             isPendingOffer(entry) &&
             !superseded.has(entry.id) &&
             author === "user");
-        const verifiedStatus = includeStatus
-          ? isPendingOffer(entry)
-            ? pendingOfferText
-            : text
+        const status = includeStatus
+          ? {
+              text: isPendingOffer(entry) ? pendingOfferText : text,
+              purchase:
+                (isPendingOffer(entry) && !superseded.has(entry.id)) || boundOffers.has(entry.id),
+            }
           : undefined;
         include(
           { kind, text: currentText, sourceId, author, sourceRole },
           claim,
-          verifiedStatus,
+          status,
           purchaseRecords.get(entry.id),
         );
       }
