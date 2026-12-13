@@ -28,6 +28,25 @@ class RetentionAuditTests(unittest.TestCase):
     def test_clean_observed_requests_after_rotation_and_recorded_policy(self):
         self.assertEqual(self.audit()["status"], "passed")
 
+    def test_contemporary_source_receipt_is_distinct_from_a_legacy_entry_attempt(self):
+        self.source["markerPolicy"] = {"applied": False}
+        expected = {
+            "source": self.source["sourceId"], "segment": "fixture-segment", "terms": ["term"],
+            "calendarZone": "America/Sao_Paulo", "deadline": "2031-03-10T03:00:00.000Z",
+        }
+        receipt = {"id":"retention-fixture", "author":"system","source":"system","itemType":"retention-receipt",
+                   "status":"completed","replyToMessageId":self.source["sourceId"]}
+        self.spec["expectedSourcePolicy"] = expected
+        self.assertFalse(self.audit()["policyRecorded"])
+        self.source["sourcePolicyReceipt"] = {**expected, "receipt":receipt}
+        self.assertTrue(self.audit()["policyRecorded"])
+        for field in expected:
+            with self.subTest(field=field):
+                self.source["sourcePolicyReceipt"] = {**expected, field:"different", "receipt":receipt}
+                self.assertFalse(self.audit()["policyRecorded"])
+        self.source["sourcePolicyReceipt"] = {**expected, "receipt":{**receipt,"status":"pending"}}
+        self.assertFalse(self.audit()["policyRecorded"])
+
     def test_each_transport_surface_fails_without_public_echo(self):
         for channel, part in (
             ("inRequestWire", {"wire": [{"type": "text", "text": self.marker}]}),

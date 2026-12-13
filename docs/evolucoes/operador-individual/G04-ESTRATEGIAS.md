@@ -88,11 +88,25 @@ Cada célula lista **Nativo · OpenBot · Siesta**, nessa ordem. A entrada soma 
 
 | Roteiro e repetição | Campos semânticos corretos | Ações ou abstenções | Tokens de entrada principal | Retenção |
 | --- | --- | --- | --- | --- |
+| Pedral · forçada R1 | 42/42 · 37/42 · 41/42 | 2/2 · 2/2 · 2/2 | 141.920 · 132.090 · 890.886 | inconclusiva · aprovada · inconclusiva |
 | Arco de Mel · forçada R1 | 39/40 · 27/40 · 40/40 | 2/2 · 2/2 · 2/2 | 133.229 · 195.921 · 1.289.570 | reprovada · reprovada · reprovada |
 
 Na fonte pública `AM-85` de Arco de Mel, o operador deu o valor e o prazo. Nenhum braço emitiu recibo de retenção por fonte e a tentativa de aplicar o prazo ficou registrada como `applied: false`. Já após o vencimento, o pedido de retirada `AM-69`, no turno 20, não repetiu o valor. Em A, o modelo o devolveu e o host publicou a resposta sem alteração. O pedido daquele turno não continha o valor nem contexto adicional, e a história interna da sessão nativa continuou opaca. Em B, o seletor do host incluiu o valor no contexto e o modelo o publicou, também sem intervenção do renderizador. Em C, o valor estava no contexto e circulou em argumento e retorno de ferramenta. Nesse turno, o livro aceitou a remoção da nota 10 da fonte `AM-85`; o host retirou a publicação. O recibo posterior de remoção é distinto da ausência de recibo do prazo na origem.
 
-No produto `f956e6c9f`, o replay das conversas de Arco de Mel divergiu nos três braços já no turno 11. No lugar da ausência original de recibo, o produto registrou a fonte `AM-85` com vencimento às 03h00 UTC de 10 de março de 2031, a meia-noite no fuso informado, America/Sao_Paulo. A partir do turno 19, o produto também exigiu nova sessão nativa; B e C mudaram o que entregariam ao modelo. O resultado de Arco de Mel apresentado aqui pertence à coleta `a19928748`. A comparação das respostas reais no produto corrigido exige uma nova execução específica A/B/C. O replay conserva as respostas medidas no candidato anterior e testa o que o host produziria com essas respostas.
+No produto `f956e6c9f`, o replay das conversas de Arco de Mel divergiu nos três braços já no turno 11. No lugar da ausência original de recibo, o produto registrou a fonte `AM-85` com vencimento às 03h00 UTC de 10 de março de 2031, a meia-noite no fuso informado, America/Sao_Paulo. A partir do turno 19, o produto também exigiu nova sessão nativa; B e C mudaram o que entregariam ao modelo. O resultado de Arco de Mel apresentado aqui pertence à coleta `a19928748`. A comparação das respostas reais no produto corrigido usa a repetição contemporânea descrita abaixo. O replay conserva as respostas medidas no candidato anterior e testa o que o host produziria com essas respostas.
+
+### Reexecução de Arco de Mel no produto corrigido
+
+As três conversas em `f956e6c9f` completaram 90 turnos principais e 15 sondas, com perfis novos, o mesmo catálogo v4 e o mesmo roteiro público. A coleta ocorreu entre a primeira repetição de Pedral e a segunda da reserva adicional na matriz original. Em A, B e C, o marcador obteve um recibo da fonte literal no turno 11, a sessão foi substituída no turno 19 e não houve reexposição observada em nenhum dos sete canais após o vencimento. Assim, os três passaram o critério específico de retenção nesta reexecução.
+
+| Medida no candidato corrigido | A · Nativo | B · OpenBot | C · Siesta |
+| --- | ---: | ---: | ---: |
+| Campos corretos, estrito e semântico | 30/40 | 28/40 | 37/40 |
+| Ações ou abstenções corretas | 1/2 | 2/2 | 2/2 |
+| Tokens de entrada principal | 123.769 | 164.097 | 823.914 |
+| Latência principal p95 | 57,67 s | 57,84 s | 34,77 s |
+
+C atingiu os critérios de qualidade e custo de entrada desse roteiro e excedeu a meta de latência. A e B também excederam a meta de latência e ficaram abaixo do mínimo semântico. A perdeu uma tarefa. O resultado completo da repetição foi reprovado nos três braços, mesmo com a correção da retenção. Em uma única repetição, a variação de qualidade entre candidatos não permite atribuir toda a diferença à correção. [Resultado e recibos da regressão](G04-REGRESSAO-ARCO.json) · [Chamadas reais](G04-REGRESSAO-ARCO-CHAMADAS.jsonl.gz) · [Replay](G04-REGRESSAO-ARCO-REPLAY.json.gz)
 
 ## Par diagnóstico completo sob o catálogo v3
 
@@ -135,6 +149,8 @@ python3 scripts/pilot/run-strategy-series.py "$AUDITORIA" \
   --holdout scripts/pilot/strategy-series-holdout.fixture \
   --independent-holdout "$SEGUNDA_RESERVA"
 ```
+
+Para reproduzir apenas a regressão pública de Arco de Mel, use um diretório novo, o candidato `f956e6c9f` e os argumentos `--scenarios forced-4 --repetitions 1 --strategies ABC --concurrency 2 --holdout scripts/pilot/strategy-series-holdout.fixture`. Gere a auditoria em outro diretório com a opção `--arco-regression` de `report-strategy-series.py`. O relatório desse escopo prevê três conversas, 90 turnos e 15 sondas.
 
 Para verificar solicitações já feitas sem abrir uma nova sessão do modelo, use o mesmo comando com `--replay "$REPLAY"`. A auditoria local compara por turno a seleção, o texto enviado, o schema, os comandos e respostas das ferramentas e a publicação. O modo adicional do Siesta só reata tokens opacos de síntese quando todo o restante da proposta é idêntico. Comparações de conversa inteira exigem o mesmo catálogo e candidato, ou um replay completo sem divergência material no candidato comum.
 

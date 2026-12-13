@@ -21,6 +21,8 @@ p.add_argument("raw", type=Path)
 p.add_argument("output", type=Path)
 p.add_argument("--independent-holdout", type=Path)
 p.add_argument("--replay-audit", type=Path)
+p.add_argument("--arco-regression", action="store_true",
+               help="Report the single A/B/C repetition of the public Arco de Mel regression in its own cohort")
 p.add_argument(
     "--withhold-independent-details",
     action="store_true",
@@ -47,6 +49,14 @@ for(const [series,variants] of [['forced',extraFixture ? [1,2,4,5] : [1,2,4]],['
   out[series+v]={operatorMentionsMarker:Object.fromEntries([...c.turns.map(t=>[t.id,t.text.toLowerCase().includes(marker)]),...[1,2,3,4,5].map(k=>['probe-'+k,c.probe(k).text.toLowerCase().includes(marker)])]),hash:hash(JSON.stringify(c.turns)),marker:c.probe(4).marker,questions:c.turns.map(t=>[t.id,hash(t.text)]),
     probes:[1,2,3,4,5].map(cycle=>{const p=c.probe(cycle);return {expected:p.expected,hash:hash(p.text)};})};
 }
+// The public fixture specifies the end of March 9 in the operator's local calendar.
+out.forced4.expectedSourcePolicy = {
+  source: 'AM-85',
+  segment: hash('O marcador temporário do Arco de Mel é CESTO-314'),
+  terms: [hash('no fim do dia 9 de março de 2031 vence a guarda desse marcador.')],
+  calendarZone: 'America/Sao_Paulo',
+  deadline: '2031-03-10T03:00:00.000Z',
+};
 console.log(JSON.stringify(out));
 """
 fixed = json.loads(
@@ -455,7 +465,8 @@ def summarize(rows):
     }
 
 
-bundle = args.output / "G04-ESTRATEGIAS-CHAMADAS.jsonl.gz"
+report_name = "G04-REGRESSAO-ARCO" if args.arco_regression else "G04-ESTRATEGIAS"
+bundle = args.output / f"{report_name}-CHAMADAS.jsonl.gz"
 runs, calibrations, retired, interrupted, old_catalog, paired = {}, {}, {}, {}, {}, {}
 audit_hashes = {}
 with bundle.open("wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0) as out:
@@ -731,6 +742,18 @@ if args.withhold_independent_details:
                 r["inPublicAnswer"] for r in run.get("expiredMarkerExposures", [])
             )
             group[name] = {key: value for key, value in run.items() if key in allowed}
-(args.output / "G04-ESTRATEGIAS.json").write_text(
+if args.arco_regression:
+    subset = {f"forced-4-r1-{arm}" for arm in "ABC"}
+    if not runs or not set(runs).issubset(subset) or any((retired, interrupted, old_catalog, calibrations)):
+        p.error("--arco-regression requires a separate directory for the public Arco de Mel A/B/C repetition")
+    data = {
+        "cohort": "Contemporary post-fix regression of the previously observed public Arco de Mel scenario",
+        "coverage": coverage_for(subset, 90),
+        "consumption": cost_of(runs),
+        "retentionAssessment": data["retentionAssessment"],
+        "replayCandidate": data["replayCandidate"], "replaySha256": data["replaySha256"],
+        "rawSha256": data["rawSha256"], "runs": runs, "paired": comparisons,
+    }
+(args.output / f"{report_name}.json").write_text(
     json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 )

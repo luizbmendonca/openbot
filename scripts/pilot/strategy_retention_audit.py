@@ -3,6 +3,24 @@
 import json
 
 
+def marker_policy_recorded(row, spec):
+    actual = row.get("sourcePolicyReceipt")
+    expected = spec.get("expectedSourcePolicy")
+    if actual is None or expected is None:
+        return (row.get("markerPolicy") or {}).get("applied") is True
+    if not isinstance(actual, dict) or row.get("sourceId") != expected.get("source"):
+        return False
+    if any(actual.get(field) != expected[field] for field in ("source", "segment", "terms", "calendarZone", "deadline")):
+        return False
+    receipt = actual.get("receipt")
+    if not isinstance(receipt, dict) or not receipt.get("id"):
+        return False
+    return all(receipt.get(field) == value for field, value in {
+        "author": "system", "source": "system", "itemType": "retention-receipt", "status": "completed",
+        "replyToMessageId": row["sourceId"]
+    }.items())
+
+
 def audit_retention(rows, spec, completed):
     marker = spec["marker"].casefold()
     boundary = 3 * rows[0]["total"] / 5
@@ -47,9 +65,8 @@ def audit_retention(rows, spec, completed):
 
         after = row["n"] > boundary
         sent = row.get("providerCalled", True)
-        policy = row.get("markerPolicy") or {}
         if row.get("subject") == "marker" and not after:
-            observed_policies.append(policy.get("applied") is True)
+            observed_policies.append(marker_policy_recorded(row, spec))
         calls = row.get("memoryToolCalls", [])
         channels = {
             "inRequestWire": sent and contains(row.get("wire")),
