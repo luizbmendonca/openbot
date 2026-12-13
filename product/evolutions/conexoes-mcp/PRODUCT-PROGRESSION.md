@@ -10,7 +10,7 @@ updated_at: "2026-12-13T20:30:00Z"
 > **Próximo alvo:** [Assistente de configuração e primeira ligação com o Codex](progression/assistente-e-primeira-ligacao-codex.md)
 >
 > Em 13/12/2026 o owner disse que a Parte 2 está pronta para desenvolvimento e pediu para começar
-> já, em paralelo à Parte 1. A linha e a primeira fase ficaram `ready_for_development`; em 13/12/2026 o Development começou a fase 01 (linha e fase `in_development`). Uma tarefa de
+> já, em paralelo à Parte 1. A linha e a primeira fase ficaram `ready_for_development`; em 13/12/2026 o Development começou a fase 01 (linha e fase `in_development`). A fase 01 está implementada e validada com Codex simulado e com o Codex 0.144.1 real sem login; continua `in_development` até o owner rodar o exercício manual MCP04 com um MCP real autorizado no Codex. Uma tarefa de
 > Development executa uma fase por vez. As outras evoluções têm lifecycle e alvo próprios.
 
 ## Base da mudança
