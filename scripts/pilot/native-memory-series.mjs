@@ -22,6 +22,7 @@ import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { design, makeCorpus } from "./native-series-corpus.mjs";
 import {
+  auditedEmptyInventory,
   catalogId,
   checkConfig,
   checkDynamic,
@@ -175,6 +176,28 @@ async function inspectThread(threadId, phase) {
 function onNotification({ method, params }) {
   if (!active || params.threadId !== active.thread) return;
   const { item, turn, tokenUsage } = params;
+  const registryRead = newStrategies && auditedEmptyInventory(method, item);
+  if (registryRead && (registryRead === "pending" || active.pendingInventory.has(item.id))) {
+    if (registryRead === "pending") active.pendingInventory.add(item.id);
+    else active.pendingInventory.delete(item.id);
+    appendFileSync(
+      rawPath,
+      JSON.stringify({
+        kind: "native-empty-inventory",
+        nativeThread: params.threadId,
+        turnId: params.turnId,
+        itemId: item.id,
+        phase: method,
+        server: item.server,
+        tool: item.tool,
+        argumentsCount: 0,
+        status: item.status,
+        verified: registryRead,
+        resultSha256: registryRead === "empty" ? digest(JSON.stringify(item.result)) : null,
+      }) + "\n",
+    );
+    return;
+  }
   if (
     newStrategies &&
     ["item/started", "item/completed"].includes(method) &&
@@ -207,7 +230,7 @@ function onNotification({ method, params }) {
         usage: active.usage,
       }) + "\n",
     );
-    if (method === "item/started")
+    if (method === "item/started" || item.type === "mcpToolCall")
       client
         .request("turn/interrupt", { threadId: params.threadId, turnId: params.turnId })
         .catch(() => {});
@@ -271,6 +294,7 @@ async function native(method, nativeThread, params) {
     starts: new Map(),
     compactions: [],
     otherItems: [],
+    pendingInventory: new Set(),
     usage: [],
     finish,
   };
@@ -287,6 +311,16 @@ async function native(method, nativeThread, params) {
         );
       }),
     ]);
+    if (observation.pendingInventory.size) {
+      preserveUnexpected = true;
+      await write({
+        kind: "unresolved-native-inventory",
+        nativeThread,
+        items: [...observation.pendingInventory],
+        usage: observation.usage,
+      });
+      throw Error("Native resource inventory did not return a verified empty response");
+    }
     if (result.status !== "completed")
       throw Error(method + " failed: " + JSON.stringify(result.error) + " (" + result.status + ")");
     return {
@@ -991,7 +1025,14 @@ try {
         revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
         runtimeSha256: digest(await readFile(bundle)),
         ...(newStrategies
-          ? { strategyState, runtimeFiles, protocolVersion: 4, toolCatalog: catalogId, inventory }
+          ? {
+              strategyState,
+              runtimeFiles,
+              protocolVersion: 4,
+              inventoryObserver: 2,
+              toolCatalog: catalogId,
+              inventory,
+            }
           : {}),
         ...(newStrategies
           ? {

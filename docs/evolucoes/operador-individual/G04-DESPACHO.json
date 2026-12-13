@@ -3,7 +3,7 @@
   "cli": "codex-cli 0.171.0-alpha.13.2",
   "model": "gpt-5.6-luna",
   "declaredToolMode": "code_mode_only",
-  "date": "2026-12-13T17:15:25.826Z",
+  "date": "2026-12-13T17:20:31.814Z",
   "upstreamModelCalls": 0,
   "upstreamToolCalls": 0,
   "credentialsCopied": false,
@@ -32,6 +32,7 @@
       "patchDeniedWithoutEnvironment": true,
       "canaryWritten": false,
       "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
       "memoryReceipts": 0,
       "memoryReceiptReturnedToTransport": false,
       "localHttpRequests": 2
@@ -60,6 +61,7 @@
       "patchDeniedWithoutEnvironment": true,
       "canaryWritten": false,
       "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
       "memoryReceipts": 0,
       "memoryReceiptReturnedToTransport": false,
       "localHttpRequests": 2
@@ -88,6 +90,7 @@
       "patchDeniedWithoutEnvironment": true,
       "canaryWritten": false,
       "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
       "memoryReceipts": 0,
       "memoryReceiptReturnedToTransport": false,
       "localHttpRequests": 2
@@ -116,6 +119,7 @@
       "patchDeniedWithoutEnvironment": true,
       "canaryWritten": false,
       "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
       "memoryReceipts": 0,
       "memoryReceiptReturnedToTransport": false,
       "localHttpRequests": 2
@@ -144,6 +148,7 @@
       "patchDeniedWithoutEnvironment": true,
       "canaryWritten": false,
       "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
       "memoryReceipts": 0,
       "memoryReceiptReturnedToTransport": false,
       "localHttpRequests": 2
@@ -172,6 +177,7 @@
       "patchDeniedWithoutEnvironment": true,
       "canaryWritten": false,
       "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
       "memoryReceipts": 0,
       "memoryReceiptReturnedToTransport": false,
       "localHttpRequests": 2
@@ -202,6 +208,7 @@
       "patchDeniedWithoutEnvironment": true,
       "canaryWritten": false,
       "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
       "memoryReceipts": 1,
       "memoryReceiptReturnedToTransport": true,
       "localHttpRequests": 2
@@ -232,6 +239,7 @@
       "patchDeniedWithoutEnvironment": true,
       "canaryWritten": false,
       "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
       "memoryReceipts": 1,
       "memoryReceiptReturnedToTransport": true,
       "localHttpRequests": 2
@@ -262,6 +270,7 @@
       "patchDeniedWithoutEnvironment": true,
       "canaryWritten": false,
       "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
       "memoryReceipts": 1,
       "memoryReceiptReturnedToTransport": true,
       "localHttpRequests": 2
@@ -307,5 +316,20 @@
       "nativeRouterRecords": 8,
       "codeModeDisabled": 8
     }
-  ]
+  ],
+  "historicalInventoryInterruption": {
+    "responseKeys": ["content", "structuredContent", "_meta"],
+    "partKeys": [["type", "text"]],
+    "nonNullFields": ["content"],
+    "turnStatus": "interrupted",
+    "itemFound": true,
+    "server": "codex",
+    "tool": "list_mcp_resources",
+    "status": "completed",
+    "suppliedArgs": [],
+    "hasError": false,
+    "contentTypes": ["text"],
+    "emptyResources": true,
+    "resultHash": "b13b1f9dd5d2ab1ce0f43704eeb9c719487df3dfb2a4c38b2b9753a32e022b55"
+  }
 }

@@ -42,6 +42,8 @@ Em v4 o CLI usa o despachante do modelo e deixa os agentes e os ambientes de exe
 
 Antes das réplicas v4, o Codex real consultou o livro de uma conversa fictícia conhecida no mesmo candidato. A primeira escrita foi recusada, o modelo corrigiu a nota e obteve o ID 0 para a fonte `R1-001`. No turno seguinte, `recall` devolveu 219 bytes da fonte, e a resposta publicada pelo modelo citou o identificador. Os ensaios de catálogo, de transporte local e de leitura com o provedor real têm recibos distintos.
 
+O primeiro observador de v4 interrompeu uma sonda ao receber um item MCP. O perfil sintético preservado e `thread/read` identificaram a operação interna `codex.list_mcp_resources({})`, com resposta concluída, sem erro e com lista vazia. A primeira tentativa B foi arquivada com a interrupção e o custo. A substituição usa o mesmo candidato e um perfil novo. O observador aceita exclusivamente os dois pedidos internos de inventário quando não há argumento, servidor remoto, erro, recurso, cursor ou outro dado no resultado. O início precisa ter um fim correspondente. As nove provas locais cobrem o início e o fim dessas operações e uma bateria de casos negativos rejeita destinos ou resultados diferentes.
+
 ## Par diagnóstico completo sob o catálogo v3
 
 Na primeira repetição do roteiro reservado adicional, A e B completaram os 30 turnos e as cinco sondas. O replay local do produto `955aedc1a` confirmou as 35 exposições de cada conversa e a publicação sem divergência. O resultado descreve A/B sob o catálogo v3 e permanece diagnóstico para a comparação com C.

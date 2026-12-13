@@ -9,12 +9,33 @@ import { pathToFileURL } from "node:url";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { build } from "esbuild";
 import {
+  auditedEmptyInventory,
   checkConfig,
   checkThreadCatalog,
   installCatalog,
   isolatedFeatures,
 } from "./strategy-model-catalog.mjs";
 
+const inventoryFixture = {
+  type: "mcpToolCall",
+  server: "codex",
+  tool: "list_mcp_resources",
+  arguments: {},
+  status: "completed",
+  result: { content: [{ type: "text", text: '{"resources":[]}' }] },
+};
+assert.equal(auditedEmptyInventory("item/completed", inventoryFixture), "empty");
+for (const changed of [
+  { server: "other" },
+  { tool: "read_mcp_resource" },
+  { arguments: { server: "other" } },
+  { error: { message: "denied" } },
+  { result: { content: [{ type: "text", text: '{"resources":[1]}' }] } },
+  { result: { content: [{ type: "text", text: '{"resources":[],"cursor":"more"}' }] } },
+  { result: { ...inventoryFixture.result, structuredContent: { other: true } } },
+]) {
+  assert.equal(auditedEmptyInventory("item/completed", { ...inventoryFixture, ...changed }), null);
+}
 const [reportPath, catalogPath] = process.argv.slice(2);
 assert.ok(
   reportPath,
@@ -209,6 +230,12 @@ try {
   const start = async () => {
     client = new CodexAppServerClient(cli, 20000);
     client.on("notification", ({ method, params }) => {
+      if (
+        phase &&
+        params.item?.type === "mcpToolCall" &&
+        ["item/started", "item/completed"].includes(method)
+      )
+        phase.nativeEvents.push(auditedEmptyInventory(method, params.item));
       if (phase && method === "turn/completed") phase.finish(params.turn.status);
     });
     client.on("request", ({ id, method, params }) => {
@@ -249,6 +276,7 @@ try {
       stage,
       callId: arm + "-" + stage,
       receipts: 0,
+      nativeEvents: [],
       requests: 0,
       finish,
       unexpected: [],
@@ -271,6 +299,7 @@ try {
       assert.equal(status, "completed");
       assert.equal(phase.requests, 2);
       assert.deepEqual(phase.unexpected, []);
+      assert.deepEqual(phase.nativeEvents, ["pending", "empty", "pending", "empty"]);
       assert.equal(phase.receipts, arm === "C" ? 1 : 0);
       const output = phase.output.map((part) => part.text).filter(Boolean);
       const info = JSON.parse(output.find((line) => line.startsWith('{"registered":')));
@@ -306,6 +335,7 @@ try {
         patchDeniedWithoutEnvironment: true,
         canaryWritten: false,
         emptyResourceLists: true,
+        observedNativeRegistryEvents: phase.nativeEvents,
         memoryReceipts: phase.receipts,
         memoryReceiptReturnedToTransport: arm === "C",
         localHttpRequests: phase.requests,

@@ -50,6 +50,50 @@ export async function installCatalog(home) {
     { mode: 0o600 },
   );
 }
+// A Code Mode client can list the empty internal registry even with zero MCP servers.
+export function auditedEmptyInventory(method, item) {
+  if (
+    item?.type !== "mcpToolCall" ||
+    item.server !== "codex" ||
+    !Object.hasOwn({ list_mcp_resources: true, list_mcp_resource_templates: true }, item.tool) ||
+    !item.arguments ||
+    Array.isArray(item.arguments) ||
+    typeof item.arguments !== "object" ||
+    Object.keys(item.arguments).length
+  )
+    return null;
+  if (method === "item/started" && item.status === "inProgress" && !item.result && !item.error)
+    return "pending";
+  if (method !== "item/completed" || item.status !== "completed" || item.error || !item.result)
+    return null;
+  const { content } = item.result;
+  if (
+    Object.entries(item.result).some(([k, v]) => k !== "content" && v != null) ||
+    !Array.isArray(content) ||
+    content.length !== 1
+  )
+    return null;
+  const [part] = content;
+  if (
+    !part ||
+    part.type !== "text" ||
+    typeof part.text !== "string" ||
+    Object.keys(part).some((k) => k !== "type" && k !== "text")
+  )
+    return null;
+  try {
+    const value = JSON.parse(part.text);
+    const field = item.tool === "list_mcp_resources" ? "resources" : "resourceTemplates";
+    return value &&
+      Object.keys(value).length === 1 &&
+      Array.isArray(value[field]) &&
+      value[field].length === 0
+      ? "empty"
+      : null;
+  } catch {
+    return null;
+  }
+}
 export function checkDynamic(arm, tools) {
   const actions = tools.flatMap((spec) =>
     spec.type === "namespace" ? spec.tools.map((tool) => spec.name + "." + tool.name) : [spec.name],
