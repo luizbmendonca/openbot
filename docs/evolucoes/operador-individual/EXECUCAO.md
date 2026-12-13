@@ -28,6 +28,10 @@ Em `10566dcfc`, o pedido de guarda ganha um recibo com a fonte e o instante de v
 
 No Electron em `1db4abdbd`, o chat aberto mostrou o recibo da fonte e o prazo logo após o pedido nas três estratégias. A verificação observou o elemento renderizado pelo ID do recibo antes de fazer qualquer releitura. Após abrir o desktop em um segundo processo, o marcador e seus ecos continuaram ausentes. O teto independente continuou visível. [Recibos do renderer](RETENCAO-POR-FONTE-ELECTRON.json)
 
+A comparação original registrou um evento `mcpToolCall` em uma sessão com conectores herdados. Os dados disponíveis não identificaram a operação, o resultado nem eventual efeito externo. As corridas desse catálogo foram preservadas como diagnóstico. A comparação formal passou a verificar a lista efetiva antes de usar o modelo. Em início, bifurcação e retomada, os três braços apresentaram zero servidores MCP. Só o braço Siesta recebeu a ferramenta dinâmica de livro. [Catálogo e limites do registro anterior](G04-CATALOGO.json)
+
+No desktop, a verificação em `fd333e159` usou a CLI Codex instalada, perfil sintético e bloqueio de rede de saída no macOS. Foram 12 combinações de estratégia, início ou retomada e permissão de Computer Use, com zero turnos de modelo e zero chamadas de ferramenta. Os testes do transporte bloquearam uma ferramenta de outra origem inclusive antes de compactar uma conversa já carregada. O consentimento do desktop continua a reger shell, arquivos e rede. A busca pela tarefa passa pelo navegador ou pela pesquisa autorizada do OpenBot. [Catálogo do desktop e alcance da prova](CATALOGO-CODEX-DESKTOP.json)
+
 ## Avaliação da PR 8
 
 A implementação em `a390bedb2` incorpora os critérios da revisão `989d4e448`. Os ensaios usam arquivos, projetos, autorizações e fornecedores fictícios. O ponto de comparação imediato é a PR 5 em `3ea1c9e92`. [Avaliação](https://github.com/luizbmendonca/openbot/pull/8) · [Código avaliado](https://github.com/luizbmendonca/openbot/commit/a390bedb2d6a3d24684be2f6a88ae9e7b98e315e)
