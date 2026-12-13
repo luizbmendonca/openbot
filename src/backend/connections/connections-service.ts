@@ -133,8 +133,12 @@ export class ConnectionsService {
           reason: `${server} no longer offers tools for ${app.name}.`,
         };
       } else {
-        // A scoped connection keeps only its app's tools, never the whole aggregated server.
-        const current = scopedTools(listed.tools, app);
+        // A retest never widens a connection: a scoped one keeps only its app's tools, and an
+        // unscoped one only the tools saved at confirm time (missing ones drop, new ones never join).
+        const saved = new Set(connection.tools.map((tool) => tool.name));
+        const current = app
+          ? scopedTools(listed.tools, app)
+          : listed.tools.filter((tool) => saved.has(tool.name));
         if (current.length) tools = current.map(toConnectionTool);
         if (!tools.some((tool) => tool.name === connection.testRead.tool)) {
           outcome = {

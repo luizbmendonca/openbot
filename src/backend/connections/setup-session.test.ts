@@ -229,6 +229,7 @@ function driveServer() {
           type: "object",
           properties: { fileId: { type: "string" }, api_key: { type: "string" } },
           required: ["fileId"],
+          additionalProperties: false,
         },
         annotations: { readOnlyHint: true },
       },
@@ -368,6 +369,7 @@ describe("ConnectionSetupSession tool schemas", () => {
         type: "object",
         properties: { fileId: { type: "string" }, api_key: "••••" },
         required: ["fileId"],
+        additionalProperties: false,
       },
     });
   });
@@ -453,7 +455,7 @@ describe("ConnectionSetupSession app scopes", () => {
       }),
     );
     expect(unscoped.success).toBe(false);
-    expect(resultText(unscoped)).toContain("bundles several apps");
+    expect(resultText(unscoped)).toContain("bundles apps");
     expect(resultText(unscoped)).toContain("Google Drive (connector_drive)");
 
     const outside = await session.handleTool(
@@ -496,6 +498,79 @@ describe("ConnectionSetupSession app scopes", () => {
       "google_drive_fetch",
     ]);
     expect(calls.at(-1)).toMatchObject({ server: "codex_apps", tool: "google_drive_search" });
+  });
+});
+
+describe("ConnectionSetupSession bundle detection", () => {
+  it("requires an app scope for codex_apps even when it holds a single app", async () => {
+    const single = appsServer();
+    single.tools = {
+      google_drive_search: single.tools.google_drive_search,
+      google_drive_fetch: single.tools.google_drive_fetch,
+    } as typeof single.tools;
+    const { session } = await createSession({ servers: [single], declared: [] });
+
+    const listed = JSON.parse(
+      resultText(await session.handleTool(setupCall("list_codex_mcp_servers", {}))),
+    );
+    expect(listed.servers[0]).toMatchObject({
+      bundlesApps: true,
+      apps: [{ id: "connector_drive", name: "Google Drive", tools: 2 }],
+    });
+
+    const unscoped = await session.handleTool(
+      propose({
+        server: "codex_apps",
+        testTool: "google_drive_search",
+        testArguments: { query: "synthetic" },
+      }),
+    );
+    expect(unscoped.success).toBe(false);
+    expect(resultText(unscoped)).toContain("bundles apps");
+
+    const scoped = await session.handleTool(
+      propose({
+        server: "codex_apps",
+        app: "Google Drive",
+        testTool: "google_drive_search",
+        testArguments: { query: "synthetic" },
+      }),
+    );
+    expect(scoped.success).toBe(true);
+  });
+
+  it("does not treat an ordinary server's dotted tool names as apps", async () => {
+    const repo = {
+      name: "repos",
+      authStatus: "oAuth",
+      tools: {
+        "repo.list": {
+          name: "repo.list",
+          description: "List repositories",
+          annotations: { readOnlyHint: true },
+        },
+        "issue.list": {
+          name: "issue.list",
+          description: "List issues",
+          annotations: { readOnlyHint: true },
+        },
+      },
+    };
+    const { session } = await createSession({ servers: [repo], declared: [] });
+
+    const listed = JSON.parse(
+      resultText(await session.handleTool(setupCall("list_codex_mcp_servers", {}))),
+    );
+    expect(listed.servers[0].bundlesApps).toBeUndefined();
+    expect(listed.servers[0].tools.map((tool: { name: string }) => tool.name)).toEqual([
+      "repo.list",
+      "issue.list",
+    ]);
+
+    const proposed = await session.handleTool(
+      propose({ server: "repos", testTool: "repo.list", testArguments: {} }),
+    );
+    expect(proposed.success).toBe(true);
   });
 });
 

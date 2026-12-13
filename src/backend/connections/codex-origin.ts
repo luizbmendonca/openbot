@@ -23,7 +23,12 @@ export interface OriginServer {
   /** The Codex plugin that provides the server (Codex 0.150+ reports it), if any. */
   pluginId: string | null;
   tools: OriginTool[];
-  /** The apps the server's tools belong to; two or more make it an aggregator. */
+  /**
+   * Whether the server bundles apps (it is `codex_apps`, or its tools carry connector metadata):
+   * a connection to it must then be scoped to one app, even when it holds a single app.
+   */
+  bundlesApps?: boolean;
+  /** The apps the server's tools belong to (only a bundle server groups its tools into apps). */
   apps: Array<ConnectionAppScope & { tools: number }>;
   /** Tools whose MCP annotations say they write (readOnlyHint false) or destroy (destructiveHint). */
   unsafeTools: string[];
@@ -199,11 +204,17 @@ export class CodexOriginBridge {
 function readServer(value: unknown): OriginServer | null {
   const name = getString(value, "name");
   if (!name) return null;
-  const tools: OriginTool[] = Object.entries(getRecord(value, "tools") ?? {}).map(([key, tool]) => {
+  const rawTools = Object.entries(getRecord(value, "tools") ?? {});
+  // Only a bundle server (codex_apps, or tools carrying connector metadata) groups tools into
+  // apps; an ordinary server's dotted tool names (repo.list) are just names.
+  const bundle =
+    name === CODEX_APPS_SERVER ||
+    rawTools.some(([, tool]) => hasConnectorMeta(getRecord(tool, "_meta")));
+  const tools: OriginTool[] = rawTools.map(([key, tool]) => {
     const annotations = getRecord(tool, "annotations");
     const writes = annotations?.readOnlyHint === false || annotations?.destructiveHint === true;
     const toolName = getString(tool, "name") ?? key;
-    const app = toolApp(toolName, getRecord(tool, "_meta"));
+    const app = toolApp(toolName, getRecord(tool, "_meta"), bundle);
     const inputSchema = isRecord(tool) ? tool.inputSchema : undefined;
     return {
       name: toolName,
@@ -224,6 +235,7 @@ function readServer(value: unknown): OriginServer | null {
       getString(getRecord(value, "serverInfo"), "name"),
     pluginId: getString(value, "pluginId"),
     tools,
+    bundlesApps: bundle,
     apps: serverApps(tools),
     unsafeTools,
     needsSignIn: authStatus === "notloggedin" || runtimeStatus === "authenticationrequired",
@@ -234,11 +246,13 @@ function readServer(value: unknown): OriginServer | null {
 /**
  * The app a tool belongs to. Codex Apps (`codex_apps`) keeps each tool's connector in `_meta`
  * (connector_id, connector_name, connector_display_name; Codex strips them from other servers).
- * Without connector metadata, a dotted tool name (`google_drive.search`) names its app.
+ * In a bundle server without connector metadata, a dotted tool name (`google_drive.search`)
+ * names its app; an ordinary server's dotted names are not apps.
  */
 export function toolApp(
   toolName: string,
   meta: Record<string, unknown> | null,
+  dottedFallback = false,
 ): ConnectionAppScope | null {
   const connectorId = typeof meta?.connector_id === "string" ? meta.connector_id.trim() : "";
   if (connectorId) {
@@ -247,7 +261,7 @@ export function toolApp(
     );
     return { id: connectorId, name: (label ?? connectorId).trim() };
   }
-  const dot = toolName.indexOf(".");
+  const dot = dottedFallback ? toolName.indexOf(".") : -1;
   if (dot > 0 && dot < toolName.length - 1) {
     const prefix = toolName.slice(0, dot);
     return { id: prefix, name: prefix };
@@ -266,9 +280,22 @@ function serverApps(tools: readonly OriginTool[]): OriginServer["apps"] {
   return [...apps.values()];
 }
 
-/** Whether a server bundles several apps, so a connection must be scoped to one of them. */
+export const CODEX_APPS_SERVER = "codex_apps";
+
+function hasConnectorMeta(meta: Record<string, unknown> | null): boolean {
+  return typeof meta?.connector_id === "string" && !!meta.connector_id.trim();
+}
+
+/**
+ * Whether a server bundles apps, so a connection must be scoped to one of them. This holds even
+ * with a single app: apps the user connects later would otherwise join an unscoped connection.
+ */
 export function isAggregator(server: OriginServer): boolean {
-  return server.apps.length > 1;
+  return (
+    server.bundlesApps === true ||
+    server.name === CODEX_APPS_SERVER ||
+    server.tools.some((tool) => tool.app !== undefined)
+  );
 }
 
 /** Finds a server's app by id or name (case-insensitive). */
@@ -337,7 +364,7 @@ export function toConnectionTool(tool: OriginTool): ConnectionTool {
 
 /**
  * Checks top-level arguments against a tool's input schema: required properties that are
- * missing, and keys the schema does not declare (unless it allows additional properties).
+ * missing, and keys the schema does not declare when it sets additionalProperties to false.
  */
 export function checkArguments(
   schema: unknown,
@@ -348,10 +375,11 @@ export function checkArguments(
   const required = Array.isArray(schema.required)
     ? schema.required.filter((key): key is string => typeof key === "string")
     : [];
-  const missing = required.filter((key) => args[key] === undefined || args[key] === null);
-  const allowsExtra = schema.additionalProperties === true || isRecord(schema.additionalProperties);
+  // null counts as present: whether a required key may be null is the server's call.
+  const missing = required.filter((key) => args[key] === undefined);
+  // JSON Schema allows undeclared keys unless additionalProperties is false.
   const unknown =
-    properties.length && !allowsExtra
+    properties.length && schema.additionalProperties === false
       ? Object.keys(args).filter((key) => !properties.includes(key))
       : [];
   return { missing, unknown, expected: properties };

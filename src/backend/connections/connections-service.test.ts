@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AppServerError } from "../app-server-client";
 import {
   type CodexOriginBridge,
+  checkArguments,
   classifyCallError,
   classifyCallResult,
   type McpCallResult,
@@ -133,11 +134,41 @@ describe("ConnectionsService app scopes", () => {
         connector_display_name: "Google Drive",
       }),
     ).toEqual({ id: "connector_drive", name: "Google Drive" });
-    expect(toolApp("google_drive.search", null)).toEqual({
+    expect(toolApp("google_drive.search", null, true)).toEqual({
       id: "google_drive",
       name: "google_drive",
     });
-    expect(toolApp("search", {})).toBeNull();
+    // An ordinary server's dotted names are not apps.
+    expect(toolApp("repo.list", null)).toBeNull();
+    expect(toolApp("search", {}, true)).toBeNull();
+  });
+
+  it("never widens an unscoped connection beyond the tools saved at confirm time", async () => {
+    const docs = (names: string[]): OriginServer => ({
+      name: "docs",
+      title: "Docs",
+      pluginId: null,
+      tools: names.map((name) => ({ name, description: name })),
+      apps: [],
+      unsafeTools: [],
+      needsSignIn: false,
+      toolsError: null,
+    });
+    const servers = [docs(["read_document", "delete_everything"])];
+    const service = await createService([], undefined, { servers });
+    const saved = await service.save({
+      ...DOCS,
+      tools: [
+        { name: "read_document", description: "Read a document" },
+        { name: "gone_tool", description: "No longer offered" },
+      ],
+    });
+    expect(saved.state).toBe("available");
+    expect(saved.tools.map((tool) => tool.name)).toEqual(["read_document"]);
+
+    servers[0] = docs(["read_document", "delete_everything", "new_tool"]);
+    const retested = await service.test(saved.id);
+    expect(retested.tools.map((tool) => tool.name)).toEqual(["read_document"]);
   });
 
   it("keeps a scoped connection to its app's tools and rejects calls outside it", async () => {
@@ -219,6 +250,32 @@ describe("ConnectionsService test reads", () => {
     expect(calls).toEqual(["docs.read_document"]);
     await expect(service.test(saved.id)).resolves.toMatchObject({ state: "available" });
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("checkArguments", () => {
+  const schema = {
+    type: "object",
+    properties: { fileId: { type: "string" } },
+    required: ["fileId"],
+  };
+
+  it("follows JSON Schema: undeclared keys are allowed unless additionalProperties is false", () => {
+    expect(checkArguments(schema, { fileId: "x", extra: 1 })).toMatchObject({
+      missing: [],
+      unknown: [],
+    });
+    expect(
+      checkArguments({ ...schema, additionalProperties: {} }, { fileId: "x", extra: 1 }).unknown,
+    ).toEqual([]);
+    expect(
+      checkArguments({ ...schema, additionalProperties: false }, { fileId: "x", extra: 1 }).unknown,
+    ).toEqual(["extra"]);
+  });
+
+  it("counts null as present for a required key and undefined as missing", () => {
+    expect(checkArguments(schema, { fileId: null }).missing).toEqual([]);
+    expect(checkArguments(schema, {}).missing).toEqual(["fileId"]);
   });
 });
 

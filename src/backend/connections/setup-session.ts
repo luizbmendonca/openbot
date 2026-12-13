@@ -85,7 +85,7 @@ export const BASTION_SETUP_DYNAMIC_TOOLS = {
           app: {
             type: "string",
             description:
-              "Required when the server bundles several apps: the id or name of the one app the user asked for. The connection then covers only that app's tools.",
+              "Required when the server bundles apps (for example codex_apps), even a single one: the id or name of the one app the user asked for. The connection then covers only that app's tools.",
           },
           name: { type: "string", description: "Short display name for the connection." },
           testTool: {
@@ -470,7 +470,7 @@ export class ConnectionSetupSession {
           return {
             ...base,
             bundlesApps: true,
-            note: `This server bundles ${server.apps.length} apps (${server.tools.length} tools). Link only the app the user asked for: call list_codex_mcp_servers with server and app to see that app's tools, and pass app to propose_connection.`,
+            note: `This server bundles ${server.apps.length} app${server.apps.length === 1 ? "" : "s"} (${server.tools.length} tools). Link only the app the user asked for: call list_codex_mcp_servers with server and app to see that app's tools, and pass app to propose_connection.`,
             ...(onlyApp ? { appError: `No app "${onlyApp}" in ${server.name}.` } : {}),
             // App ids are identifiers Bastion matches on, not secrets: kept unmasked.
             apps: server.apps.map((item) => ({ ...item, name: redactText(item.name) })),
@@ -538,7 +538,7 @@ export class ConnectionSetupSession {
     if (!app && isAggregator(server)) {
       return textResult(
         false,
-        `${server.name} bundles several apps. Pass app with the one the user asked for, so the connection covers only that app's tools. Its apps: ${appNames(server)}.`,
+        `${server.name} bundles apps. Pass app with the one the user asked for, so the connection covers only that app's tools. Its apps: ${appNames(server)}.`,
       );
     }
     const tools = scopedTools(server.tools, app);
