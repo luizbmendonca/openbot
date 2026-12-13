@@ -311,6 +311,15 @@ function retentionInstructions(
   }
 }
 
+function permittedBookText(text: string, removed: string[]) {
+  if (!removed.length) return text;
+  return (
+    statementLines(text)
+      .filter((line) => !removed.some((excerpt) => line.includes(excerpt)))
+      .join("\n") || null
+  );
+}
+
 function statementLines(text: string) {
   return text
     .replace(/```[\s\S]*?(?:```|$)/gu, " ")
@@ -1296,11 +1305,7 @@ export class TaskMemory {
         .all(id)
         .map((row) => String(row.excerpt)),
     );
-    return invalid.size
-      ? statementLines(text)
-          .filter((line) => ![...invalid].some((removed) => line.includes(removed)))
-          .join("\n") || null
-      : text;
+    return permittedBookText(text, [...invalid]);
   }
 
   #observeSourcePolicy(index: TaskMemoryIndex, msg: ConversationMessage, record: boolean) {
@@ -1360,7 +1365,7 @@ export class TaskMemory {
     query: string,
     budget: number,
     target: MemoryTarget,
-  ): MemoryTurn {
+  ): MemoryTurn & Required<Pick<MemoryTurn, "readSources">> {
     const revision = index.get("strategyRevision", 1);
     const policy = index.get("memoryPolicyRevision", 0);
     const isCurrent = () => {
@@ -1380,6 +1385,40 @@ export class TaskMemory {
       revision,
       target,
       isCurrent,
+      readSources: (ids) => {
+        const allowed = new Map<string, string>();
+        if (!ids.length || !isCurrent()) return allowed;
+        // Drive the query from the requested identities. Every join uses its conversation's
+        // indexed keys, including inactive fragments of an otherwise permitted message.
+        const rows = index.db
+          .prepare(`
+          SELECT s.source, json_extract(m.data, '$.text') AS text, c.excerpt
+          FROM json_each(?) AS requested
+          CROSS JOIN strategy_sources AS s ON s.source=requested.value AND s.strategy=?
+          CROSS JOIN messages AS m ON m.id=s.source
+          LEFT JOIN blocked AS b ON b.source=s.source
+          LEFT JOIN strategy_claims AS c ON c.source=s.source AND c.active=0
+          WHERE b.source IS NULL
+        `)
+          .all(JSON.stringify([...new Set(ids)]), strategy);
+        const excluded = new Map<string, string[]>();
+        for (const row of rows) {
+          const id = String(row.source);
+          if (typeof row.text !== "string" || !row.text) continue;
+          allowed.set(id, row.text);
+          if (typeof row.excerpt === "string") {
+            const items = excluded.get(id) ?? [];
+            items.push(row.excerpt);
+            excluded.set(id, items);
+          }
+        }
+        for (const [id, fragments] of excluded) {
+          const text = permittedBookText(allowed.get(id)!, fragments);
+          if (text) allowed.set(id, text);
+          else allowed.delete(id);
+        }
+        return allowed;
+      },
       sourceAuthor: (source) =>
         isCurrent() &&
         !index.isBlocked(source) &&
@@ -1437,6 +1476,11 @@ export class TaskMemory {
       const result = await engine.execute(
         {
           ...turn,
+          readSources: (ids) => {
+            const values = turn.readSources(ids);
+            for (const id of values.keys()) read.add(id);
+            return values;
+          },
           source: (id) => {
             const text = source(id);
             if (text !== null) read.add(id);
@@ -2267,7 +2311,7 @@ export class TaskMemory {
         const contribution = await engine.prepare(turn);
         if (
           !turn.isCurrent() ||
-          contribution.sourceIds.some((source) => turn.source(source) === null)
+          turn.readSources(contribution.sourceIds).size !== new Set(contribution.sourceIds).size
         )
           throw new Error("The memory selection or source policy changed.");
         if (Buffer.byteLength(contribution.text) > budget)

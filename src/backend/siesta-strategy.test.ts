@@ -10,6 +10,7 @@ import {
   type Provenance,
 } from "../../vendor/siesta/src/index";
 import type { MemoryTurn } from "./memory-strategies";
+import { SiestaStore } from "./siesta-store";
 import { createSiestaStrategy } from "./siesta-strategy";
 
 let path: string;
@@ -403,4 +404,51 @@ it("confirms an idempotent write even if the complete next nap does not fit in t
   expect(replay.id).toBe(saved.id);
   await expect(run("nap", {}, t)).rejects.toThrow("available tool budget");
   expect(JSON.parse(await run("nap")).prompt).toContain("Compress memories");
+});
+
+it("checks 500 sources in two batches per wake and refuses a source lost before delivery", async () => {
+  await note("first-choice", "Escolhi a oficina Girassol.", "said");
+  const store = new SiestaStore(path);
+  try {
+    const original = store.read(turn.conversationId);
+    const template = original.entries[0]!;
+    store.edit(turn.conversationId, original.revision, () => {
+      for (let i = 1; i < 500; i++) {
+        const id = "arquivo-" + i,
+          excerpt = "Observação de caixa " + i + ".";
+        sources.set(id, excerpt);
+        store.putEntry(
+          turn.conversationId,
+          {
+            ...template,
+            id: i,
+            tag: "observed",
+            text: excerpt,
+            source: { kind: "conversation", id, label: id },
+            origin: id,
+          },
+          excerpt,
+        );
+      }
+    });
+  } finally {
+    store.close();
+  }
+  let expire = false,
+    calls = 0;
+  const source = vi.fn(turn.source);
+  const readSources = vi.fn((ids: readonly string[]) => {
+    expect(new Set(ids).size).toBe(ids.length);
+    if (++calls === 2 && expire) sources.delete("first-choice");
+    return new Map(ids.filter((id) => sources.has(id)).map((id) => [id, sources.get(id)!]));
+  });
+  const input = { ...turn, source, readSources };
+  expect((await engine.prepare(input)).text).toContain("siesta v1");
+  expect(calls).toBe(2);
+  expect(readSources.mock.calls[0]![0]).toHaveLength(501);
+  calls = 0;
+  expire = true;
+  await expect(engine.prepare(input)).rejects.toThrow("Source changed");
+  expect(calls).toBe(2);
+  expect(source).not.toHaveBeenCalled();
 });

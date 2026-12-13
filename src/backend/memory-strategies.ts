@@ -16,6 +16,8 @@ export interface MemoryTurn {
   revision: number;
   target: MemoryTarget;
   isCurrent(): boolean;
+  /** One policy snapshot for this set of source IDs. Missing keys are unauthorized. */
+  readSources?(ids: readonly string[]): ReadonlyMap<string, string>;
   sourceAuthor?(id: string): ConversationMessage["author"] | undefined;
   source(id: string): string | null;
 }

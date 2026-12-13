@@ -55,20 +55,48 @@ function wholeStatement(source: string, id: string, excerpt: string) {
   return true;
 }
 
+function sourceSnapshot(turn: MemoryTurn, ids: string[]) {
+  // This snapshot belongs to precisely one read/commit check. A later boundary rereads
+  // the host, even when the book's own revision stayed the same.
+  const texts = turn.readSources
+    ? turn.readSources(ids)
+    : new Map(
+        ids.flatMap((id) => {
+          const text = turn.source(id);
+          return text === null ? [] : [[id, text] as const];
+        }),
+      );
+  const digests = new Map<string, string>();
+  return {
+    texts,
+    matches(id: string, expected: string) {
+      const text = texts.get(id);
+      if (text === undefined) return false;
+      let digest = digests.get(id);
+      if (digest === undefined) {
+        digest = hash(text);
+        digests.set(id, digest);
+      }
+      return digest === expected;
+    },
+  };
+}
+
 // A free-form artifact can express information seen outside its cited source or nap range.
 // Retain only entry identities and digests of the current source, never auxiliary copies of its text.
 function provenance(
   raw: BookSnapshot,
   visible: boolean[],
   nodes: BookSnapshot["nodes"],
-  t: MemoryTurn,
+  messageId: string,
+  texts: ReadonlyMap<string, string>,
 ): BookDependencies {
   const entries = new Set<number>();
   const inputs = new Map<string, string>();
   const inherit = (key: string) => {
     const earlier = raw.dependencies.get(key);
     if (!earlier) return;
-    for (const id of earlier.entries) entries.add(id);
+    // All ancestors of a visible artifact are themselves visible entries in this loop.
     for (const [source, digest] of earlier.inputs) inputs.set(source, digest);
   };
   for (const entry of raw.entries)
@@ -77,8 +105,8 @@ function provenance(
       inherit(noteKey(entry.id));
     }
   for (const n of nodes) inherit(napKey(n.lo, n.hi));
-  const input = t.source(t.messageId);
-  if (input !== null) inputs.set(t.messageId, hash(input));
+  const input = texts.get(messageId);
+  if (input !== undefined) inputs.set(messageId, hash(input));
   return {
     entries: [...entries].sort((a, b) => a - b),
     inputs: [...inputs].sort(([a], [b]) => a.localeCompare(b)),
@@ -93,26 +121,32 @@ function requireString(args: Record<string, unknown>, key: string) {
 
 export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
   const store = new SiestaStore(profile);
-  function load(t: MemoryTurn) {
+  function load(t: MemoryTurn, requested?: string) {
     current(t);
     const raw = store.read(t.conversationId);
+    const ids = new Set([t.messageId]);
+    if (requested) ids.add(requested);
+    for (const entry of raw.entries) if (!entry.blanked) ids.add(sourceId(entry));
+    for (const deps of raw.dependencies.values()) for (const [id] of deps.inputs) ids.add(id);
+    const uniqueIds = [...ids];
+    const fresh = () => sourceSnapshot(t, uniqueIds);
+    const initial = fresh();
     const visible = raw.entries.map((e, i) => {
       if (e.blanked) return false;
-      const permitted = t.source(sourceId(e));
-      return permitted !== null && raw.excerpts[i] !== "" && permitted.includes(raw.excerpts[i]!);
+      const permitted = initial.texts.get(sourceId(e));
+      return (
+        permitted !== undefined && raw.excerpts[i] !== "" && permitted.includes(raw.excerpts[i]!)
+      );
     });
     // A correction is appended outside its original block. The root view and
     // every summary over it inherit the latest correction's visibility.
     // Preserve stable upstream IDs without giving hidden text to recall, zoom or napPrompt.
-    const permits = (key: string) => {
+    const permits = (key: string, authorization = initial) => {
       const deps = raw.dependencies.get(key);
       return (
         !deps ||
         (deps.entries.every((id) => visible[id]) &&
-          deps.inputs.every(([id, digest]) => {
-            const input = t.source(id);
-            return input !== null && hash(input) === digest;
-          }))
+          deps.inputs.every(([id, digest]) => authorization.matches(id, digest)))
       );
     };
     const corrections = viewsOf({ entries: raw.entries });
@@ -163,7 +197,7 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
       pendingNaps({ entries: projected.log, nodes: projected.tree, limits }).find(
         ([lo, hi]) => visible.slice(lo, hi).every(Boolean) && visible.length >= hi,
       );
-    const dependencies = () => provenance(raw, visible, nodes, t);
+    const dependencies = () => provenance(raw, visible, nodes, t.messageId, initial.texts);
     const proposal = () => {
       const block = pending();
       if (!block) return null;
@@ -191,13 +225,16 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
       };
     };
     // Re-check all observations that could have reached the author, including ones outside a nap range.
-    const authority = () =>
+    const authority = (authorization = fresh()) =>
       visible.every(
         (v, i) =>
           !v ||
-          (t.source(sourceId(raw.entries[i]!))?.includes(raw.excerpts[i]!) && permits(noteKey(i))),
-      ) && nodes.every((n) => permits(napKey(n.lo, n.hi)));
+          (authorization.texts.get(sourceId(raw.entries[i]!))?.includes(raw.excerpts[i]!) &&
+            permits(noteKey(i), authorization)),
+      ) && nodes.every((n) => permits(napKey(n.lo, n.hi), authorization));
     return {
+      fresh,
+      initial,
       raw,
       visible,
       nodes,
@@ -219,8 +256,19 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
     )
       throw Error("Expected a Siesta argument object.");
     const args = (arguments_ ?? {}) as Record<string, unknown>;
-    const { book, raw, visible, projected, limits, proposal, pending, dependencies, authority } =
-      load(t);
+    const {
+      book,
+      raw,
+      visible,
+      projected,
+      limits,
+      proposal,
+      pending,
+      dependencies,
+      authority,
+      fresh,
+      initial,
+    } = load(t, typeof args.sourceId === "string" ? args.sourceId.trim() : undefined);
     // A memory write may be durable even when the next maintenance prompt will not fit.
     const receipt = (payload: Record<string, unknown>, next: ReturnType<typeof proposal>) => {
       const complete = JSON.stringify({ ...payload, nextNap: next });
@@ -236,7 +284,7 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
       });
     };
     const visibleSource = (s: Entry["source"]) =>
-      s.kind === "conversation" && t.source(s.id) !== null;
+      s.kind === "conversation" && initial.texts.has(s.id);
     if (command === "recall" || command === "zoom") {
       const text =
         command === "recall"
@@ -248,11 +296,12 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
       return text;
     }
     const before = raw.revision;
-    const commit = (f: () => void) =>
+    const commit = (f: (authorization: ReturnType<typeof fresh>) => void) =>
       store.edit(t.conversationId, before, () => {
         current(t);
-        if (!authority()) throw Error("Source changed before commit.");
-        f();
+        const authorization = fresh();
+        if (!authority(authorization)) throw Error("Source changed before commit.");
+        f(authorization);
       });
     if (command === "nap") {
       const next = proposal();
@@ -280,7 +329,12 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
         napper: "openbot-agent",
         at: new Date().toISOString(),
       });
-      commit(() => store.putNode(t.conversationId, node, dependencies()));
+      const deps = dependencies();
+      commit((authorization) => {
+        if (deps.inputs.some(([id, digest]) => !authorization.matches(id, digest)))
+          throw Error("Source changed before commit.");
+        store.putNode(t.conversationId, node, deps);
+      });
       return JSON.stringify({ saved: true, block: next.block });
     }
     if (command === "note" || command === "correct") {
@@ -290,14 +344,14 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
       const tag = args.tag as Provenance;
       if (store.removed(t.conversationId, id, hash(excerpt)))
         throw Error("This statement was removed from the book.");
-      if (!PROVENANCES.includes(tag) || !t.source(id)?.includes(excerpt))
+      if (!PROVENANCES.includes(tag) || !initial.texts.get(id)?.includes(excerpt))
         throw Error("A note needs an authorized literal source and provenance.");
       const claimByOperator = tag === "said" || tag === "decided";
       const human = claimByOperator && t.sourceAuthor?.(id) === "user";
       if (
         claimByOperator &&
         (!human ||
-          !wholeStatement(t.source(id) ?? "", id, excerpt) ||
+          !wholeStatement(initial.texts.get(id) ?? "", id, excerpt) ||
           !(text === excerpt || text === '"' + excerpt + '"'))
       )
         throw Error("A declaração humana precisa coincidir com a fala do operador.");
@@ -331,13 +385,10 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
         text === excerpt || text === '"' + excerpt + '"' ? undefined : dependencies();
       const result =
         command === "note" ? await book.note(input) : await book.correct({ ...input, id: oldId });
-      commit(() => {
-        if (!t.source(id)?.includes(excerpt)) throw Error("A fonte deixou de estar autorizada.");
-        if (
-          depsSnapshot?.inputs.some(
-            ([source, digest]) => t.source(source) === null || hash(t.source(source)) !== digest,
-          )
-        )
+      commit((authorization) => {
+        if (!authorization.texts.get(id)?.includes(excerpt))
+          throw Error("A fonte deixou de estar autorizada.");
+        if (depsSnapshot?.inputs.some(([source, digest]) => !authorization.matches(source, digest)))
           throw Error("Source changed before commit.");
         if (root !== undefined)
           purgeDerived(
@@ -410,11 +461,11 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
         return "Esta combinação de modelo e destino não oferece as ferramentas do Siesta.";
     },
     async prepare(t) {
-      const { book, raw, visible, nodes, authority } = load(t);
+      const { book, raw, visible, nodes, authority, initial } = load(t);
       const response = await book.wake({
         title: t.conversationId,
         view: "conversa autorizada",
-        visible: (s) => s.kind === "conversation" && t.source(s.id) !== null,
+        visible: (s) => s.kind === "conversation" && initial.texts.has(s.id),
         now: new Date(),
       });
       current(t);
