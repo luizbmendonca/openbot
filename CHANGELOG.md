@@ -5,6 +5,15 @@ All notable changes to OpenBot will be documented here. The project follows
 
 ## [Unreleased]
 
+### Changed
+
+- Publish releases and look for updates on `luizbmendonca/openbot`.
+- Build the macOS release without a paid Developer ID; the release workflow can also run as a dry run.
+
+### Fixed
+
+- Wait for pending bot and mailbox writes when the agent service stops.
+
 ## [0.1.11] - 2026-08-16
 
 ### Added

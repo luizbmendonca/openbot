@@ -162,6 +162,11 @@ export class BotStore {
     }
   }
 
+  /** Resolves once every write queued so far has finished, whether it succeeded or not. */
+  async flush(): Promise<void> {
+    await this.#writeQueue.catch(() => undefined);
+  }
+
   async #persist(): Promise<void> {
     const serialized = `${JSON.stringify(this.#state, null, 2)}\n`;
     const temporaryPath = `${this.#statePath}.${process.pid}.${randomUUID()}.tmp`;

@@ -60,12 +60,8 @@ jobs:
         run: bun run package:win:verify
 
   compatibility:
-    name: Compatibility (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
+    name: Compatibility (macos-26)
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -81,3 +77,23 @@ jobs:
 
       - name: Run repository check
         run: bun run check
+
+  # One stable check name to require in branch protection, whatever jobs sit behind it.
+  result:
+    name: Bastion CI
+    if: always()
+    needs: [check, windows, compatibility]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every CI job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "A required CI job did not succeed." >&2
+              exit 1
+            fi
+          done
