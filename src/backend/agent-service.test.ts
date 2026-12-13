@@ -67,7 +67,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_CODEX_LOG;
   delete process.env.OPENBOT_FAKE_AGENT_TOOL;
   delete process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS;
-  delete process.env.OPENBOT_FAKE_THREAD_READ_DELAY;
+  delete process.env.OPENBOT_FAKE_HOLD_INTERRUPTED_READ;
   delete process.env.OPENBOT_FAKE_AUTO_COMPLETE;
   delete process.env.OPENBOT_FAKE_CONTEXT_USAGE;
   delete process.env.OPENBOT_FAKE_MISSING_THREAD;
@@ -1332,7 +1332,7 @@ O documento descreve variações sazonais.`);
   });
 
   it("merges a late thread read with a newer active stream", async () => {
-    process.env.OPENBOT_FAKE_THREAD_READ_DELAY = "80";
+    process.env.OPENBOT_FAKE_HOLD_INTERRUPTED_READ = "1";
     const { store, mailbox } = stores();
     service = new AgentService(store, mailbox, fakeBrowser());
     await service.initialize();
@@ -1357,9 +1357,10 @@ O documento descreve variações sazonais.`);
     await waitFor(() => service?.listQueue("chief").deliveries[1]?.status === "running");
 
     const snapshot = await refresh;
-    expect(snapshot.activeTurnId).toBe(service.listQueue("chief").deliveries[1]?.turnId);
-    expect(snapshot.messages).toEqual(
-      expect.arrayContaining([expect.objectContaining({ text: "Streaming", status: "streaming" })]),
+    const activeTurnId = service.listQueue("chief").deliveries[1]?.turnId;
+    expect(snapshot.activeTurnId).toBe(activeTurnId);
+    expect(snapshot.messages).toContainEqual(
+      expect.objectContaining({ turnId: activeTurnId, text: "Streaming", status: "streaming" }),
     );
   });
 
@@ -1567,6 +1568,7 @@ let compactCount = 0;
 let lastOrdinaryTurn = null;
 const twoCompactions = process.env.OPENBOT_FAKE_TWO_COMPACTIONS === "1";
 const turns = new Map();
+const heldThreadReads = [];
 let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
 const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 process.stdin.setEncoding("utf8");
@@ -1605,8 +1607,8 @@ process.stdin.on("data", (chunk) => {
       if (message.method === "thread/read") {
         const capturedTurns = JSON.parse(JSON.stringify([...turns.values()]));
         const respond = () => write({ id: message.id, result: { thread: { id: message.params.threadId, turns: capturedTurns } } });
-        const delay = Number(process.env.OPENBOT_FAKE_THREAD_READ_DELAY || 0);
-        if (delay > 0) setTimeout(respond, delay);
+        // Deliver the interrupted snapshot after the next stream delta on the same transport.
+        if (process.env.OPENBOT_FAKE_HOLD_INTERRUPTED_READ && capturedTurns.at(-1)?.status === "interrupted") heldThreadReads.push(respond);
         else respond();
       }
       if (message.method === "turn/start") {
@@ -1629,6 +1631,7 @@ process.stdin.on("data", (chunk) => {
           write({ method: "thread/tokenUsage/updated", params: { threadId: message.params.threadId, turnId, tokenUsage: { total: { totalTokens }, last: { totalTokens }, modelContextWindow: 100000 } } });
         }
         write({ method: "item/agentMessage/delta", params: { threadId: message.params.threadId, turnId, itemId: "message-" + turnId, delta: "Streaming" } });
+        for (const respond of heldThreadReads.splice(0)) respond();
         if (process.env.OPENBOT_FAKE_AGENT_TOOL === "1" && turnCounter === 1) {
           setTimeout(() => write({ id: "agent-tool-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-1", namespace: "openbot", tool: "send_message", arguments: { recipientBotIds: ["sales-outbound", "inbox-manager"], text: "Please prepare your reports.", paths: JSON.parse(process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS || "[]") } } }), 30);
         }
