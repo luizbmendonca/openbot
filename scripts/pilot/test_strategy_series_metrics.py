@@ -1,6 +1,6 @@
 import unittest
 
-from strategy_series_metrics import FORMAL_CATALOG, PAIRS, compare_replicates, finished_conversation, outcome, scenario_outcomes, usage
+from strategy_series_metrics import FORMAL_CATALOG, PAIRS, compare_replicates, finished_conversation, natural_cycles, outcome, scenario_outcomes, usage
 
 
 def logged(*deltas):
@@ -18,6 +18,28 @@ def arm_report(semantic=2, main=10, probes=7, turns=2, catalog=FORMAL_CATALOG):
 
 
 class SeriesMetricsTests(unittest.TestCase):
+    def test_compaction_rate_excludes_fork_and_distinguishes_empty_sample(self):
+        self.assertIsNone(natural_cycles([], [])["eventsPer100ObservedMainTurns"])
+        observed = natural_cycles([{"n": 1}], [{"nativeCompactions": [{"item": "fork-only"}]}])
+        self.assertEqual(observed["eventsPer100ObservedMainTurns"], 0)
+        self.assertEqual(observed["independentForkEvents"], 1)
+
+    def test_natural_intervals_and_first_subsequent_provider_response(self):
+        a = {"item":"a", "ms":7, "startedEpochMs":1000, "completedEpochMs":1007, "firstAnswerItemId":"reply"}
+        b = {"item":"b", "ms":None, "startedEpochMs":1500, "completedEpochMs":None, "firstAnswerItemId":None}
+        main = [
+            {"n":1, "sourceId":"one", "turnId":"turn-one", "nativeCompactions":[a]},
+            {"n":2, "sourceId":"two", "turnId":"turn-two", "nativeCompactions":[b]},
+            {"n":3, "sourceId":"host-only", "turnId":None, "modelReply":""},
+            {"n":4, "sourceId":"four", "turnId":"turn-four", "modelReply":"OK"},
+        ]
+        first,second = natural_cycles(main, [])["events"]
+        self.assertEqual(first["firstSubsequentProviderAnswer"]["sameTurnItemId"], "reply")
+        self.assertEqual(second["firstSubsequentProviderAnswer"]["sourceId"], "four")
+        self.assertEqual(second["turnsSincePriorEvent"], 1)
+        self.assertEqual(second["msBetweenStarts"], 500)
+        self.assertIsNone(second["durationMs"])
+
     def test_unknown_and_measured_zero_remain_distinct(self):
         data = usage([logged({"inputTokens": 0}), logged({"inputTokens": 9}), logged()])
         self.assertIsNone(data["inputTokens"])

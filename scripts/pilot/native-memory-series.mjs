@@ -235,12 +235,21 @@ function onNotification({ method, params }) {
         .request("turn/interrupt", { threadId: params.threadId, turnId: params.turnId })
         .catch(() => {});
   }
-  if (method === "item/completed" && item.type === "agentMessage") active.answers.push(item.text);
+  if (method === "item/completed" && item.type === "agentMessage") {
+    active.answers.push(item.text);
+    for (const event of active.compactions) event.firstAnswerItemId ??= item.id;
+  }
   if (method === "item/started" && item.type === "contextCompaction")
     active.starts.set(item.id, performance.now());
   if (method === "item/completed" && item.type === "contextCompaction") {
     const start = active.starts.get(item.id);
-    active.compactions.push({ item: item.id, ms: start === undefined ? null : millis(start) });
+    active.compactions.push({
+      item: item.id,
+      ms: start === undefined ? null : millis(start),
+      startedEpochMs: start === undefined ? null : Math.round(performance.timeOrigin + start),
+      completedEpochMs: Math.round(performance.timeOrigin + performance.now()),
+      firstAnswerItemId: null,
+    });
   }
   if (
     method === "item/completed" &&

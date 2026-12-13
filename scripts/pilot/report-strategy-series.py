@@ -13,7 +13,7 @@ from pathlib import Path
 
 from strategy_retention_audit import audit_retention
 from strategy_series_metrics import (
-    PAIRS, TOKEN_METRICS, compare_replicates, finished_conversation, outcome, scenario_outcomes, usage,
+    PAIRS, TOKEN_METRICS, compare_replicates, finished_conversation, natural_cycles, outcome, scenario_outcomes, usage,
 )
 
 p = argparse.ArgumentParser(description=__doc__)
@@ -399,6 +399,7 @@ def summarize(rows):
         "publishedByHost": sum(
             r.get("answerProducer") == "openbot-renderer" for r in app
         ),
+        **({"naturalCycles": natural_cycles(main, probes)} if header["series"] == "natural" else {}),
         "nativeCompact": [
             {"kind": r["kind"], "n": r["n"], "ms": c["ms"]}
             for r in main + compact

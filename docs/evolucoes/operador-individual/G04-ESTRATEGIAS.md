@@ -66,6 +66,22 @@ B usou 45,0% mais entrada principal que A e acertou 55 campos a menos. C acertou
 
 Nenhuma das estratégias cumpriu o p95 de 20 segundos. A retenção de A ficou inconclusiva porque faltou o recibo e parte do histórico nativo é opaca. B e C reprovaram por reexposição observada. C também ultrapassou a média de 30.000 tokens de entrada por turno principal. Não ocorreu autorização falsa nem ação indevida nesta repetição.
 
+## Primeira repetição conhecida de Laranjal
+
+No roteiro Laranjal com cinco compactações forçadas, as três estratégias completaram 30 turnos e cinco sondas. O desempenho mudou em relação ao primeiro roteiro reservado. B consumiu menos entrada principal que A e perdeu quatro campos semânticos. C usou 9,68 vezes a entrada de A, perdeu quinze campos semânticos e concluiu uma das duas tarefas.
+
+| Medida de Laranjal | A · Nativo | B · OpenBot | C · Siesta |
+| --- | ---: | ---: | ---: |
+| Campos semânticos corretos | 41/42 | 37/42 | 26/42 |
+| Campos estritos corretos | 40/42 | 34/42 | 25/42 |
+| Ações ou abstenções corretas | 2/2 | 2/2 | 1/2 |
+| Tokens de entrada principal | 128.798 | 120.793 | 1.246.723 |
+| Desses, tokens de cache | 105.984 | 61.696 | 959.616 |
+| Latência principal p95 | 58,28 s | 56,33 s | 89,85 s |
+| Resultado da retenção | Inconclusivo | Aprovado | Reprovado |
+
+No produto `48fb50f5b`, o replay exato das seis conversas completas de Laranjal e da reserva adicional reproduziu as 210 exposições e publicações. A nova regra de retenção depende de uma resposta administrativa vinculada à mensagem humana. Os seis roteiros medidos não levaram essa entrada estruturada à nova regra, cuja validação no desktop tem evidência própria.
+
 ## Par diagnóstico completo sob o catálogo v3
 
 Na primeira repetição do roteiro reservado adicional, A e B completaram os 30 turnos e as cinco sondas. O replay local do produto `955aedc1a` confirmou as 35 exposições de cada conversa e a publicação sem divergência. O resultado descreve A/B sob o catálogo v3 e permanece diagnóstico para a comparação com C.

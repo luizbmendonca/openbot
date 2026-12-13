@@ -116,3 +116,45 @@ def compare_replicates(base, arm, baseline, rows, a, b, qualification, has_repla
         "meanInputDelta": delta(main_mean(a), main_mean(b)),
         "probeInputDelta": delta(a["tokens"]["probes"]["inputTokens"], b["tokens"]["probes"]["inputTokens"]),
     }
+
+
+def natural_cycles(main, probes):
+    """Count confirmed events on the public main trajectory; probes run on independent forks."""
+    events = []
+    for i, row in enumerate(main):
+        for compaction in row.get("nativeCompactions", []):
+            previous = events[-1] if events else None
+            started = compaction.get("startedEpochMs")
+            answer_item = compaction.get("firstAnswerItemId")
+            # Old captures lack the provider item order within a turn.
+            answer = None
+            if "firstAnswerItemId" in compaction:
+                next_row = row if answer_item else next(
+                    (r for r in main[i + 1:] if r.get("turnId") and r.get("modelReply")), None
+                )
+                if next_row:
+                    answer = {
+                        "sourceId": next_row["sourceId"],
+                        "turnId": next_row.get("turnId"),
+                        "sameTurnItemId": answer_item,
+                    }
+            interval_ms = None
+            if previous and started is not None and previous["startedEpochMs"] is not None:
+                interval_ms = started - previous["startedEpochMs"]
+            events.append({
+                "turn": row["n"],
+                "eventId": compaction["item"],
+                "startedEpochMs": started,
+                "completedEpochMs": compaction.get("completedEpochMs"),
+                "durationMs": compaction.get("ms"),
+                "turnsSincePriorEvent": row["n"] - previous["turn"] if previous else None,
+                "msBetweenStarts": interval_ms,
+                "firstSubsequentProviderAnswer": answer,
+            })
+    return {
+        "observedMainTurns": len(main),
+        "confirmedMainEvents": len(events),
+        "eventsPer100ObservedMainTurns": 100 * len(events) / len(main) if main else None,
+        "independentForkEvents": sum(len(r.get("nativeCompactions", [])) for r in probes),
+        "events": events,
+    }
