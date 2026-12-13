@@ -50,6 +50,41 @@ afterEach(() => {
 });
 
 describe("operator model transports", () => {
+  it("retains permitted final text on strategy switch and interrupts withdrawn evidence or a new tool", async () => {
+    for (const kind of ["text", "withdrawn", "tool"]) {
+      let active = true;
+      const memory = {
+        description: "fixture",
+        schema: {},
+        current: () => active,
+        outputCurrent: () => kind !== "withdrawn",
+        operate: vi.fn(),
+      };
+      const fetch = vi.fn(async () => {
+        active = false;
+        return kind === "tool" ? requestedFile() : completion("A resposta do turno original.");
+      });
+      vi.stubGlobal("fetch", fetch);
+      const reply = runProviderChat(
+        config("ollama"),
+        "Traduza a frase.",
+        new AbortController().signal,
+        1024,
+        undefined,
+        undefined,
+        undefined,
+        memory,
+      );
+      if (kind === "text") expect((await reply).text).toBe("A resposta do turno original.");
+      else
+        await expect(reply).rejects.toThrow(
+          kind === "tool" ? "before the requested tool" : "withdrawn",
+        );
+      expect(memory.operate).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("revalidates a previously disclosed file before a memory tool continuation", async () => {
     let shared = true;
     const fetch = vi

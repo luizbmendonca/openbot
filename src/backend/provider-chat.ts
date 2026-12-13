@@ -10,6 +10,7 @@ import type { FileSkillOutput } from "./skill-file-output";
 export type { ProviderConnection } from "./provider-settings";
 
 export class ProviderWindowError extends Error {}
+export class MemoryTurnInterrupted extends Error {}
 
 export interface ChatResult {
   text: string;
@@ -25,6 +26,7 @@ export interface ChatMemoryTool {
   description: string;
   schema: Record<string, unknown>;
   current(): boolean;
+  outputCurrent?(): boolean;
   operate(args: unknown, signal: AbortSignal): Promise<string>;
 }
 
@@ -398,7 +400,10 @@ export async function runProviderChat(
   async function complete(useTool: boolean): Promise<ChatResponse> {
     assertFileStillShared();
     signal.throwIfAborted();
-    if (memory && !memory.current()) throw Error("The selected memory or its permissions changed.");
+    if (memory && !memory.current())
+      throw new MemoryTurnInterrupted(
+        "Memory strategy or permissions changed before the next provider call.",
+      );
     const body = chatRequest(
       connection,
       messages,
@@ -420,9 +425,17 @@ export async function runProviderChat(
       signal,
       body,
     )) as ChatResponse;
-    if (memory && !memory.current()) throw Error("The selected memory or its permissions changed.");
     const answer = response.choices?.[0]?.message;
     const calls = answer?.tool_calls;
+    if (
+      memory &&
+      !(calls?.length ? memory.current() : (memory.outputCurrent?.() ?? memory.current()))
+    )
+      throw new MemoryTurnInterrupted(
+        calls?.length
+          ? "Memory strategy or permissions changed before the requested tool could run."
+          : "The evidence used by this turn was withdrawn before the response arrived.",
+      );
     if (!calls?.some((call) => call.function?.name === "memory_operate")) return response;
     assertFileStillShared();
     if (!memory || calls.length !== 1 || !calls[0]?.id || ++memoryCalls > 8)
@@ -436,7 +449,10 @@ export async function runProviderChat(
       throw Error("Invalid memory operation arguments.");
     const result = await memory.operate(args, signal);
     signal.throwIfAborted();
-    if (!memory.current()) throw Error("Memory access changed before the tool result was sent.");
+    if (!memory.current())
+      throw new MemoryTurnInterrupted(
+        "Memory strategy or permissions changed before the tool result was sent.",
+      );
     messages.push(
       { role: "assistant", content: answer?.content ?? null, tool_calls: [call] },
       { role: "tool", content: result, tool_call_id: call.id },

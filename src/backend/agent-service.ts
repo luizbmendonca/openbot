@@ -70,7 +70,12 @@ import {
   type ThreadResponse,
   type TurnResponse,
 } from "./protocol";
-import { estimatedChatWindow, type ProviderConnection, probeProvider } from "./provider-chat";
+import {
+  estimatedChatWindow,
+  MemoryTurnInterrupted,
+  type ProviderConnection,
+  probeProvider,
+} from "./provider-chat";
 import { ProviderFiles } from "./provider-files";
 import type { ProviderSettingsStore } from "./provider-settings";
 import { selectedFileOutput } from "./skill-file-output";
@@ -1166,7 +1171,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     });
     const threadId = response.thread.id;
     if (this.readMemoryStrategy(bot.id).revision !== startingStrategy)
-      throw new Error(
+      throw new MemoryTurnInterrupted(
         "The memory strategy changed while starting the provider session. Retry the message.",
       );
     if (bot.threadId) {
@@ -1740,14 +1745,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         dispatch.effective !== turnStrategy.effective ||
         dispatch.revision !== turnStrategy.revision
       )
-        throw new Error(
+        throw new MemoryTurnInterrupted(
           "The memory strategy changed before the request was sent. Retry the message.",
         );
       const memoryTool = this.#strategyTools(bot)[0];
       const memoryCurrent = memory.guardTurn(bot.id, target);
+      const memoryOutputCurrent = memory.guardPolicy(bot.id);
       if ((selected.text && !fileOutput) || memoryTool) {
         memory.markEnriched(bot.id, threadId);
-        this.#memoryOutputPolicies.set(threadId, { current: memory.guardPolicy(bot.id) });
+        this.#memoryOutputPolicies.set(threadId, { current: memoryOutputCurrent });
       }
       const response = await this.#requestWithArchivedThreadRecovery<TurnResponse>(
         bot,
@@ -1759,7 +1765,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           effort: bot.reasoningEffort,
           clientUserMessageId: delivery.id,
           ...(outputSchema ? { outputSchema } : {}),
-          ...(client instanceof ChatAgentClient && memoryTool ? { memoryTool, memoryCurrent } : {}),
+          ...(client instanceof ChatAgentClient && memoryTool
+            ? { memoryTool, memoryCurrent, memoryOutputCurrent }
+            : {}),
           ...(client instanceof ChatAgentClient && fileOutput ? { fileOutput } : {}),
           ...(client instanceof ChatAgentClient && selected.sources
             ? {
@@ -1800,7 +1808,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#nativeAnswers.delete(delivery.recipientBotId);
       await this.#mailbox.markTerminal(
         delivery.id,
-        "failed",
+        error instanceof MemoryTurnInterrupted ? "interrupted" : "failed",
         error instanceof Error ? error.message : String(error),
       );
       this.#emitQueue(delivery.recipientBotId);

@@ -238,3 +238,21 @@ it("withdraws one expired assertion from a paused book and its descendants befor
   expect(result.text).toContain("8 mil");
   expect(result.text).not.toContain("JACUTINGA");
 });
+
+it("retires an enriched session even when a book edit commits before its acknowledgement fails", async () => {
+  const engine = fixture();
+  engine.revisesContext = ["correct"];
+  engine.execute = async () => {
+    throw Error("lost acknowledgement");
+  };
+  memory = open(engine);
+  memory.setStrategy("a", "fixture", null);
+  memory.bindTurn("a", "edit", target);
+  await memory.capture("a", msg("edit", "Corrija esta nota."), null, undefined, target);
+  const original = memory.guardPolicy("a");
+  await expect(memory.executeStrategy("a", "edit", "correct", {}, target, 512)).rejects.toThrow(
+    "lost acknowledgement",
+  );
+  expect(original()).toBe(false);
+  expect(await memory.staleThread("a", "old-thread")).toBe(true);
+});

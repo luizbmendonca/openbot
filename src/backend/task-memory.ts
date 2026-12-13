@@ -1433,29 +1433,33 @@ export class TaskMemory {
     );
     const read = new Set(index.selected(delivery));
     const source = turn.source;
-    const result = await engine.execute(
-      {
-        ...turn,
-        source: (id) => {
-          const text = source(id);
-          if (text !== null) read.add(id);
-          return text;
+    try {
+      const result = await engine.execute(
+        {
+          ...turn,
+          source: (id) => {
+            const text = source(id);
+            if (text !== null) read.add(id);
+            return text;
+          },
         },
-      },
-      command,
-      args,
-    );
-    if (!turn.isCurrent()) throw new Error("The memory selection or source policy changed.");
-    if (Buffer.byteLength(result) > budget)
-      throw new Error("The memory tool result exceeds this turn's budget.");
-    index.transaction(() => {
-      index.select(delivery, [...read]);
-      if (engine.revisesContext?.includes(command)) {
-        index.set("memoryPolicyRevision", index.get("memoryPolicyRevision", 0) + 1);
-        index.set("resetMigratedThread", true);
-      }
-    });
-    return result;
+        command,
+        args,
+      );
+      if (!turn.isCurrent()) throw new Error("The memory selection or source policy changed.");
+      if (Buffer.byteLength(result) > budget)
+        throw new Error("The memory tool result exceeds this turn's budget.");
+      index.transaction(() => index.select(delivery, [...read]));
+      return result;
+    } finally {
+      // A book may commit an edit and fail while preparing the acknowledgement. The old
+      // provider context is unsafe in either case. The original operation is never replayed here.
+      if (engine.revisesContext?.includes(command))
+        index.transaction(() => {
+          index.set("memoryPolicyRevision", index.get("memoryPolicyRevision", 0) + 1);
+          index.set("resetMigratedThread", true);
+        });
+    }
   }
 
   #withdraw(index: TaskMemoryIndex, ids: string[], reason: "withdraw" | "erase" | "delete") {

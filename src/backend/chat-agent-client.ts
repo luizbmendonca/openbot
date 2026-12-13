@@ -21,6 +21,7 @@ import {
 import {
   type ChatMemoryTool,
   type FileAccess,
+  MemoryTurnInterrupted,
   type ProviderConnection,
   ProviderWindowError,
   runProviderChat,
@@ -87,6 +88,10 @@ export class ChatAgentClient
       schema: description.inputSchema,
       description: String(description.description),
       current,
+      outputCurrent:
+        typeof params.memoryOutputCurrent === "function"
+          ? (params.memoryOutputCurrent as () => boolean)
+          : current,
       operate: async (args, signal) => {
         signal.throwIfAborted();
         const id = randomUUID();
@@ -317,7 +322,11 @@ export class ChatAgentClient
       notify("item/completed", { item });
       notify("provider/usage", { itemId: item.id, ...item.usage });
     } catch (error) {
-      turn.status = controller.signal.aborted ? "interrupted" : "failed";
+      turn.status =
+        controller.signal.aborted || error instanceof MemoryTurnInterrupted
+          ? "interrupted"
+          : "failed";
+      if (error instanceof MemoryTurnInterrupted) openbotFailure = error.message;
       if (turn.status === "failed") {
         openbotFailure =
           error instanceof MemoryAnswerError || error instanceof ProviderWindowError
