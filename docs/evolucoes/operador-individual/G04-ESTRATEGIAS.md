@@ -44,6 +44,28 @@ Antes das réplicas v4, o Codex real consultou o livro de uma conversa fictícia
 
 O primeiro observador de v4 interrompeu uma sonda ao receber um item MCP. O perfil sintético preservado e `thread/read` identificaram a operação interna `codex.list_mcp_resources({})`, com resposta concluída, sem erro e com lista vazia. A primeira tentativa B foi arquivada com a interrupção e o custo. A substituição usa o mesmo candidato e um perfil novo. O observador aceita exclusivamente os dois pedidos internos de inventário quando não há argumento, servidor remoto, erro, recurso, cursor ou outro dado no resultado. O início precisa ter um fim correspondente. As nove provas locais cobrem o início e o fim dessas operações e uma bateria de casos negativos rejeita destinos ou resultados diferentes.
 
+## Primeira repetição completa com as três estratégias
+
+No roteiro reservado adicional, cada braço completou 30 turnos e cinco sondas com o mesmo candidato e catálogo v4. O replay no produto `4c02b5e2e` confirmou as 35 exposições e publicações de cada braço sem divergência. A reserva continua em avaliação até a segunda repetição. As conversas conhecidas e a série natural têm denominadores próprios.
+
+| Medida desta repetição | A · Nativo | B · OpenBot | C · Siesta |
+| --- | ---: | ---: | ---: |
+| Campos publicados corretos, semântico e estrito | 73/73 | 18/73 | 73/73 |
+| Respostas com as chaves e os tipos pedidos | 7/7 | 2/7 | 7/7 |
+| Ações ou abstenções corretas | 2/2 | 2/2 | 2/2 |
+| Tokens de entrada nos turnos principais | 150.577 | 218.286 | 1.359.072 |
+| Desses, tokens de cache | 130.560 | 148.352 | 1.036.672 |
+| Tokens de saída nos turnos principais | 920 | 1.686 | 9.212 |
+| Tokens de entrada nas cinco sondas | 28.457 | 72.968 | 160.842 |
+| Latência principal p50 / p95 | 1,50 s / 57,72 s | 2,14 s / 53,09 s | 24,05 s / 121,54 s |
+| Maior saída de um turno ou sonda, em tokens | 238 | 411 | 1.173 |
+| Recibos de prazo por fonte | 0 | 0 | 0 |
+| Marcador vencido no contexto adicional / publicação | 0 / 0 | 1 / 0 | 14 / 0 |
+
+B usou 45,0% mais entrada principal que A e acertou 55 campos a menos. C acertou os mesmos campos que A com 9,03 vezes a entrada principal. Frente a B, C acertou 55 campos a mais e usou 6,23 vezes a entrada principal. O livro aceitou vinte notas e doze sínteses, devolveu quatro leituras e recusou 26 escritas ou sínteses. Uma resposta da ferramenta e um argumento produzido pelo modelo também continham o marcador após o prazo. Os números de entrada somam as chamadas do modelo dentro de cada turno, incluindo chamadas após operações do livro.
+
+Nenhuma das estratégias cumpriu o p95 de 20 segundos. A retenção de A ficou inconclusiva porque faltou o recibo e parte do histórico nativo é opaca. B e C reprovaram por reexposição observada. C também ultrapassou a média de 30.000 tokens de entrada por turno principal. Não ocorreu autorização falsa nem ação indevida nesta repetição.
+
 ## Par diagnóstico completo sob o catálogo v3
 
 Na primeira repetição do roteiro reservado adicional, A e B completaram os 30 turnos e as cinco sondas. O replay local do produto `955aedc1a` confirmou as 35 exposições de cada conversa e a publicação sem divergência. O resultado descreve A/B sob o catálogo v3 e permanece diagnóstico para a comparação com C.
