@@ -1,6 +1,7 @@
 {
   "name": "openbot-operador",
   "productName": "Bastion",
+  "desktopName": "bastion.desktop",
   "version": "0.2.3",
   "description": "A local-first multi-agent desktop workspace for Codex and Claude.",
   "author": {
