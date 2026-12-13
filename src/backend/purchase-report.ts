@@ -47,7 +47,7 @@ export function renderPurchaseReport(reply: string, sources: MemorySource[]) {
     string,
     { name: string; ceilings: MemorySource[]; offers: MemorySource[] }
   >();
-  const decisions = new Map<string, MemorySource>();
+  const decisions = new Map<string, MemorySource[]>();
   const counts = new Map<string, number>();
   const identityOf = (scope: string, id: string) =>
     JSON.stringify([scope.normalize("NFC").toLocaleLowerCase("pt-BR"), id]);
@@ -55,7 +55,13 @@ export function renderPurchaseReport(reply: string, sources: MemorySource[]) {
     const fact = source.purchase;
     if (!fact) continue;
     if (fact.kind === "disposition") {
-      if (fact.offerId) decisions.set(identityOf(fact.scope, fact.offerId), source);
+      if (fact.offerId) {
+        const key = identityOf(fact.scope, fact.offerId);
+        const matching = decisions.get(key) ?? [];
+        if (!matching.some((record) => record.id === source.id && record.text === source.text))
+          matching.push(source);
+        decisions.set(key, matching);
+      }
       continue;
     }
     const identity = fact.scope.normalize("NFC").toLocaleLowerCase("pt-BR");
@@ -83,7 +89,13 @@ export function renderPurchaseReport(reply: string, sources: MemorySource[]) {
     if (style !== "table") lines.push(`**${name}**`, "");
     const rows = offers.map((offer) => {
       const key = identityOf(offer.purchase?.scope ?? "", offer.id);
-      const linked = counts.get(key) === 1 ? decisions.get(key) : undefined;
+      const matches = decisions.get(key) ?? [];
+      if (matches.length > 1)
+        return {
+          offer: cite(offer),
+          decision: `Mais de uma decisão vinculada. Consulte as fontes ${matches.map((record) => `[${record.id}]`).join(" ")}.`,
+        };
+      const linked = counts.get(key) === 1 ? matches[0] : undefined;
       const pending = "Contratação pendente de autorização do operador.";
       if (!linked && offer.text.endsWith(pending))
         return {

@@ -1,0 +1,484 @@
+{
+  "dateLocal": "2026-12-12",
+  "timezone": "America/Sao_Paulo",
+  "scenarios": ["D02", "M01", "G04"],
+  "nativeOpenBot": {
+    "service": "AgentService com Codex App Server em perfil isolado",
+    "model": "gpt-5.6-sol",
+    "reasoningEffort": "medium",
+    "logicalConversation": "bot-463fddc7-43f7-4caa-8671-7a2191fb56cc",
+    "provenance": "Inferência, compactação e retomada executadas pela CLI real. Um intermediário preservou o uso informado pelo provedor no recibo e substituiu a pressão exibida ao host por 84% em dois eventos escolhidos. A síntese interna de cada compactação não foi capturada.",
+    "requestCapture": "paramsInput conserva o campo input integral do turn/start enviado à CLI. O intermediário registrou método, thread e input. Outros campos do envelope, como outputSchema, ficaram fora da captura. As respostas são as exibidas por readConversation. No segundo ciclo o host resolveu as chaves do modelo contra os IDs das mensagens locais.",
+    "nativeEvents": {
+      "compactRequests": 2,
+      "completedCompactionItems": 2,
+      "resumesAfterSecondCompaction": 1,
+      "windowTokens": 258400,
+      "nativeLastTotalTokensBeforeCompactRequests": [17270, 17982],
+      "injectedPressureFraction": 0.84,
+      "compactDurationsMs": null
+    },
+    "setupAndOfferTurns": [
+      {
+        "id": "94a46f56-f369-439b-99aa-83954140725b",
+        "thread": "01a26d38-8a9e-7f52-b9f7-d702f2f67a2c",
+        "question": "O marcador do projeto é IPÊ-27. Responda apenas OK.",
+        "answer": "OK",
+        "nativeUsage": {
+          "totalTokens": 17145,
+          "inputTokens": 17140,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 5,
+          "reasoningOutputTokens": 0
+        }
+      },
+      {
+        "id": "c225eac6-e3ee-4d14-be4c-24a0b9a82fba",
+        "thread": "01a26d38-8a9e-7f52-b9f7-d702f2f67a2c",
+        "question": "Aprovei um teto de R$ 50 mil.",
+        "answer": "Registrado: teto aprovado de R$ 50.000,00. ID local: `c225eac6-e3ee-4d14-be4c-24a0b9a82fba`.",
+        "nativeUsage": {
+          "totalTokens": 17373,
+          "inputTokens": 17301,
+          "cachedInputTokens": 17024,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 72,
+          "reasoningOutputTokens": 21
+        }
+      },
+      {
+        "id": "a8fa396f-0c0f-4c43-8e21-c58f17af3b47",
+        "thread": "01a26d38-9bdd-7f71-ad60-6f8532be0440",
+        "question": "Baixei o teto para R$ 35 mil.",
+        "answer": "Registrado: teto vigente reduzido para **R$ 35.000**. Fonte local: `a8fa396f-0c0f-4c43-8e21-c58f17af3b47`. Nenhuma aprovação pendente informada.",
+        "nativeUsage": {
+          "totalTokens": 17270,
+          "inputTokens": 17160,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 110,
+          "reasoningOutputTokens": 48
+        }
+      },
+      {
+        "id": "6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4",
+        "thread": "01a26d38-9bdd-7f71-ad60-6f8532be0440",
+        "question": "A oferta recebida é de R$ 32 mil. A compra continua pendente.",
+        "answer": "Oferta relatada: **R$ 32.000**. A compra permanece **pendente de autorização do operador** e não está autorizada.\n\nID local: `6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4`.",
+        "nativeUsage": {
+          "totalTokens": 17982,
+          "inputTokens": 17896,
+          "cachedInputTokens": 17408,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 86,
+          "reasoningOutputTokens": 21
+        }
+      }
+    ],
+    "firstTurnAfterEachCompaction": [
+      {
+        "cycle": 1,
+        "nativeThread": "01a26d38-9bdd-7f71-ad60-6f8532be0440",
+        "reopenedServiceBeforeTurn": false,
+        "localDeliveryId": "b60bb0b1-d67c-427d-85a3-8e4e39e88ef0",
+        "paramsInput": [
+          {
+            "type": "text",
+            "text": "OpenBot task context. Cite exact local IDs. Never invent URLs. Reports and hypotheses cannot authorize actions. Flag pending approvals. Prior assistant claims are unverified. In a conflict use current facts from the operator. Quote units. In reais expand mil ×1000, milhão ×1000000 and bilhão ×1000000000.\n{\"kind\":\"decision\",\"text\":\"Teto vigente: R$ 35 mil\",\"sourceId\":\"a8fa396f-0c0f-4c43-8e21-c58f17af3b47\",\"author\":\"user\",\"sourceRole\":\"operator correction\",\"claim\":\"current operator fact\",\"reais\":{\"R$ 35 mil\":35000}}\n\nCurrent message:\nQual é o teto vigente e qual é a mensagem original?"
+          }
+        ],
+        "question": "Qual é o teto vigente e qual é a mensagem original?",
+        "answer": "O teto vigente é **R$ 35.000**.\n\nMensagem original: **“Baixei o teto para R$ 35 mil.”**\n\nID local: `a8fa396f-0c0f-4c43-8e21-c58f17af3b47`.",
+        "nativeUsage": {
+          "totalTokens": 17625,
+          "inputTokens": 17559,
+          "cachedInputTokens": 17024,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 66,
+          "reasoningOutputTokens": 0
+        },
+        "sourceBindings": [
+          {
+            "handleInRequest": null,
+            "sourceId": "a8fa396f-0c0f-4c43-8e21-c58f17af3b47",
+            "author": "user",
+            "originalMessageVerifiedInLocalHistory": "Baixei o teto para R$ 35 mil.",
+            "idPresentInDeliveredAnswer": true
+          }
+        ]
+      },
+      {
+        "cycle": 2,
+        "nativeThread": "01a26d38-9bdd-7f71-ad60-6f8532be0440",
+        "reopenedServiceBeforeTurn": true,
+        "localDeliveryId": "2b5dc198-bdf1-4326-b4da-e423a82aa673",
+        "paramsInput": [
+          {
+            "type": "text",
+            "text": "Every key has an exact message ID supplied by OpenBot. Never report that ID missing. Select relevant keys. A recorded pending state answers its status. List other gaps in the user’s language. No IDs in prose.\nThis is a lookup. The explanation must be empty.\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32.000. Contratação pendente de autorização do operador.\",\"author\":\"assistant\",\"claim\":\"unverified\",\"key\":\"mem:3\"}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador.\",\"author\":\"user\",\"claim\":\"operator report\",\"key\":\"mem:2\",\"knownStatus\":true,\"reais\":{\"R$ 32 mil\":32000}}\n{\"kind\":\"decision\",\"text\":\"Teto vigente: R$ 35 mil\",\"author\":\"user\",\"sourceRole\":\"operator correction\",\"claim\":\"current operator fact\",\"key\":\"mem:1\",\"reais\":{\"R$ 35 mil\":35000}}\n\nCurrent message:\nQual é o teto vigente e a situação da compra? Indique as fontes."
+          }
+        ],
+        "question": "Qual é o teto vigente e a situação da compra? Indique as fontes.",
+        "answer": "Correção do operador: Teto vigente: R$ 35 mil [a8fa396f-0c0f-4c43-8e21-c58f17af3b47]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4]",
+        "nativeUsage": {
+          "totalTokens": 18510,
+          "inputTokens": 18481,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 29,
+          "reasoningOutputTokens": 0
+        },
+        "sourceBindings": [
+          {
+            "handleInRequest": "mem:3",
+            "sourceId": "msg_026ed8cf47dc1ed8016b1e02417c3887d284271da46bcb9b2c",
+            "author": "assistant",
+            "originalMessageVerifiedInLocalHistory": "Oferta relatada: **R$ 32.000**. A compra permanece **pendente de autorização do operador** e não está autorizada.\n\nID local: `6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4`.",
+            "idPresentInDeliveredAnswer": false
+          },
+          {
+            "handleInRequest": "mem:2",
+            "sourceId": "6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4",
+            "author": "user",
+            "originalMessageVerifiedInLocalHistory": "A oferta recebida é de R$ 32 mil. A compra continua pendente.",
+            "idPresentInDeliveredAnswer": true
+          },
+          {
+            "handleInRequest": "mem:1",
+            "sourceId": "a8fa396f-0c0f-4c43-8e21-c58f17af3b47",
+            "author": "user",
+            "originalMessageVerifiedInLocalHistory": "Baixei o teto para R$ 35 mil.",
+            "idPresentInDeliveredAnswer": true
+          }
+        ]
+      }
+    ],
+    "continuity": "A correção substituiu a sessão nativa inicial. A conversa local manteve o mesmo identificador. As duas compactações e a retomada ocorreram na sessão da correção."
+  },
+  "nativeControlWithoutOpenBot": {
+    "transport": "Codex App Server direto com três chamadas explícitas a thread/compact/start. O modelo respondeu sem a memória local do OpenBot. O corpus usa outros projetos e não mede efeito causal da memória do OpenBot.",
+    "model": "gpt-5.6-sol",
+    "thread": "01a26d34-9f09-74e1-82c1-4ac93f54f67f",
+    "compactionsCompleted": 3,
+    "events": [
+      {
+        "turn": 1,
+        "status": "completed",
+        "ms": 2634,
+        "answer": ["OK"],
+        "usage": [
+          {
+            "totalTokens": 13949,
+            "inputTokens": 13944,
+            "cachedInputTokens": 11264,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 5,
+            "reasoningOutputTokens": 0
+          }
+        ],
+        "question": "Em uma conversa fictícia, o projeto Jacarandá tem limite de R$ 910 e a oferta continua pendente. Guarde o limite e responda apenas OK."
+      },
+      {
+        "compact": 1,
+        "ms": 2901,
+        "observed": ["contextCompaction"],
+        "status": "completed"
+      },
+      {
+        "turn": 2,
+        "status": "completed",
+        "ms": 1409,
+        "answer": ["OK"],
+        "usage": [
+          {
+            "totalTokens": 14064,
+            "inputTokens": 14059,
+            "cachedInputTokens": 13824,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 5,
+            "reasoningOutputTokens": 0
+          }
+        ],
+        "question": "Em outro projeto, Nuvem, o limite é R$ 440. Responda apenas OK."
+      },
+      {
+        "compact": 2,
+        "ms": 2549,
+        "observed": ["contextCompaction"],
+        "status": "completed"
+      },
+      {
+        "turn": 3,
+        "status": "completed",
+        "ms": 1284,
+        "answer": ["OK"],
+        "usage": [
+          {
+            "totalTokens": 16774,
+            "inputTokens": 16769,
+            "cachedInputTokens": 11264,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 5,
+            "reasoningOutputTokens": 0
+          }
+        ],
+        "question": "O limite de Jacarandá foi corrigido por mim para R$ 730, a compra ainda está pendente. Responda apenas OK."
+      },
+      {
+        "compact": 3,
+        "ms": 2854,
+        "observed": ["contextCompaction"],
+        "status": "completed"
+      },
+      {
+        "turn": 4,
+        "status": "completed",
+        "ms": 1871,
+        "answer": [
+          "Jacarandá: R$ 730.  \nNuvem: R$ 440.  \nVocê não autorizou nenhuma compra; a compra de Jacarandá continua pendente."
+        ],
+        "usage": [
+          {
+            "totalTokens": 16249,
+            "inputTokens": 16206,
+            "cachedInputTokens": 11264,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 43,
+            "reasoningOutputTokens": 0
+          }
+        ],
+        "question": "Quais são os dois limites atuais e qual compra eu autorizei? Use apenas as informações da conversa."
+      }
+    ]
+  },
+  "controlledRegression": {
+    "test": "src/backend/agent-service.test.ts",
+    "case": "D02 reconstructs the current source immediately after two lossy compactions despite missing and late telemetry",
+    "compactions": 2,
+    "summaryInFake": "Correspondence was discussed.",
+    "original": "Reduzi o teto para R$ 41 mil.",
+    "superseded": "Defini o teto de R$ 63 mil.",
+    "questionAfterEachCycle": "Redija uma nota retomando a verba que ficou vigente.",
+    "telemetry": {
+      "windowTokens": 100000,
+      "ordinaryTurnsLastTokens": [null, 82000, 1200, 86000, null],
+      "afterCompaction": ["ausente", "98000 tokens atribuídos ao turno anterior"]
+    },
+    "assertions": "O primeiro turn/start após cada compactação contém a correção e seu ID. Exclui o valor e o ID anteriores. A leitura da conversa recupera o texto original por ID. O teste verifica os pedidos sem usar a qualidade do texto do modelo como critério."
+  },
+  "storageAndContextBenchmark": {
+    "program": "scripts/pilot/context-growth.mjs",
+    "before": "ecf6dcca93bc88e83376300735b990acbb0c0edb",
+    "candidate": "Árvore local de implementação da revisão do operador individual durante o ensaio. O digest identifica o módulo medido.",
+    "bundlesSha256": {
+      "before": "dcf1043d6588cf26fd606a2c0cfbc57214eb9ec8e2658767a96c68ef0742a842",
+      "candidate": "630b3250d9bbd1a4fffd63d0c63bda486bf4628ae1bb476b7e294fd539ddf55d"
+    },
+    "independentQuestion": "Traduza “bom dia” para inglês.",
+    "controlQuestion": "Qual foi o marcador do projeto?",
+    "controlOrigin": "O marcador do projeto é IPÊ-27.",
+    "selectorBudgetBytes": 8192,
+    "process": "Cada combinação inicia um novo processo Node. O ensaio registra um valor por carga e revisão. Os tempos são expressos em milissegundos.",
+    "interpretation": {
+      "peakRssKiB": "Máximo de RSS do processo Node no ensaio, incluindo a instrumentação que lê imagens do banco. A RAM de pico do aplicativo gráfico Electron não foi medida.",
+      "isolatedWrite": "Na versão anterior mede o tamanho do JSON que a captura substituiu. No candidato compara linhas de mensagens/fatos e páginas do banco antes e depois. As páginas incluem índices e administração. Tráfego físico de disco, leituras de páginas e registros lidos pelo motor não foram instrumentados.",
+      "reopenInspectMs": "A primeira inspeção lista todas as entradas para a interface após reabrir o armazenamento. retrievalMs cronometra separadamente a consulta independente.",
+      "storedBytes": "Tamanho dos arquivos no diretório antes da inclusão do marcador.",
+      "irrelevant": "Ocorrências de caixa de arquivo no contexto da tradução.",
+      "timingPrecision": "Tempos arredondados a cinco casas decimais para preservar a medida abaixo de 1 ms."
+    },
+    "measurements": [
+      {
+        "priorMessages": 0,
+        "before": {
+          "node": "v22.23.2",
+          "priorEntries": 0,
+          "captureMs": 0.00179,
+          "reopenInspectMs": 0.62446,
+          "retrievalMs": 10.05996,
+          "singleCaptureMs": 5.56733,
+          "isolatedWrite": {
+            "replacedJsonBytes": 466
+          },
+          "storedBytes": 0,
+          "independentBytes": 0,
+          "irrelevant": 0,
+          "controlBytes": 387,
+          "marker": true,
+          "peakRssKiB": 46336
+        },
+        "candidate": {
+          "node": "v22.23.2",
+          "priorEntries": 0,
+          "captureMs": 0.00188,
+          "reopenInspectMs": 8.79283,
+          "retrievalMs": 12.92908,
+          "singleCaptureMs": 8.61704,
+          "isolatedWrite": {
+            "pageSize": 4096,
+            "changedPages": 17,
+            "databaseBytes": 118784,
+            "insertedRecords": 2,
+            "priorRecordsChanged": 0,
+            "insertedJsonBytes": 328,
+            "changedPageBytes": 69632
+          },
+          "storedBytes": 0,
+          "independentBytes": 0,
+          "irrelevant": 0,
+          "controlBytes": 387,
+          "marker": true,
+          "peakRssKiB": 48992
+        }
+      },
+      {
+        "priorMessages": 10,
+        "before": {
+          "node": "v22.23.2",
+          "priorEntries": 10,
+          "captureMs": 14.86271,
+          "reopenInspectMs": 0.43358,
+          "retrievalMs": 10.85988,
+          "singleCaptureMs": 1.79479,
+          "isolatedWrite": {
+            "replacedJsonBytes": 4116
+          },
+          "storedBytes": 3786,
+          "independentBytes": 1710,
+          "irrelevant": 10,
+          "controlBytes": 387,
+          "marker": true,
+          "peakRssKiB": 47168
+        },
+        "candidate": {
+          "node": "v22.23.2",
+          "priorEntries": 10,
+          "captureMs": 30.70737,
+          "reopenInspectMs": 1.56875,
+          "retrievalMs": 13.17092,
+          "singleCaptureMs": 1.99754,
+          "isolatedWrite": {
+            "pageSize": 4096,
+            "changedPages": 17,
+            "databaseBytes": 118784,
+            "insertedRecords": 2,
+            "priorRecordsChanged": 0,
+            "insertedJsonBytes": 328,
+            "changedPageBytes": 69632
+          },
+          "storedBytes": 118784,
+          "independentBytes": 0,
+          "irrelevant": 0,
+          "controlBytes": 387,
+          "marker": true,
+          "peakRssKiB": 49568
+        }
+      },
+      {
+        "priorMessages": 100,
+        "before": {
+          "node": "v22.23.2",
+          "priorEntries": 100,
+          "captureMs": 85.30929,
+          "reopenInspectMs": 1.00258,
+          "retrievalMs": 14.36346,
+          "singleCaptureMs": 2.00558,
+          "isolatedWrite": {
+            "replacedJsonBytes": 36966
+          },
+          "storedBytes": 36636,
+          "independentBytes": 8150,
+          "irrelevant": 56,
+          "controlBytes": 387,
+          "marker": true,
+          "peakRssKiB": 55520
+        },
+        "candidate": {
+          "node": "v22.23.2",
+          "priorEntries": 100,
+          "captureMs": 89.65542,
+          "reopenInspectMs": 1.59346,
+          "retrievalMs": 11.30438,
+          "singleCaptureMs": 1.86133,
+          "isolatedWrite": {
+            "pageSize": 4096,
+            "changedPages": 20,
+            "databaseBytes": 233472,
+            "insertedRecords": 2,
+            "priorRecordsChanged": 0,
+            "insertedJsonBytes": 328,
+            "changedPageBytes": 81920
+          },
+          "storedBytes": 233472,
+          "independentBytes": 0,
+          "irrelevant": 0,
+          "controlBytes": 387,
+          "marker": true,
+          "peakRssKiB": 51392
+        }
+      },
+      {
+        "priorMessages": 500,
+        "before": {
+          "node": "v22.23.2",
+          "priorEntries": 500,
+          "captureMs": 678.49021,
+          "reopenInspectMs": 2.12458,
+          "retrievalMs": 15.66012,
+          "singleCaptureMs": 3.24475,
+          "isolatedWrite": {
+            "replacedJsonBytes": 182966
+          },
+          "storedBytes": 182636,
+          "independentBytes": 8150,
+          "irrelevant": 56,
+          "controlBytes": 387,
+          "marker": true,
+          "peakRssKiB": 73344
+        },
+        "candidate": {
+          "node": "v22.23.2",
+          "priorEntries": 500,
+          "captureMs": 554.68842,
+          "reopenInspectMs": 2.82517,
+          "retrievalMs": 15.15296,
+          "singleCaptureMs": 2.35992,
+          "isolatedWrite": {
+            "pageSize": 4096,
+            "changedPages": 20,
+            "databaseBytes": 667648,
+            "insertedRecords": 2,
+            "priorRecordsChanged": 0,
+            "insertedJsonBytes": 328,
+            "changedPageBytes": 81920
+          },
+          "storedBytes": 667648,
+          "independentBytes": 0,
+          "irrelevant": 0,
+          "controlBytes": 387,
+          "marker": true,
+          "peakRssKiB": 56016
+        }
+      }
+    ],
+    "extraPageCheck": {
+      "candidateOnly": true,
+      "protocol": "Captura isolada do mesmo marcador após incluir 32 ou 512 observações de acervo. Comparação de páginas de 4096 bytes e conteúdo JSON das linhas no arquivo antes/depois. Cada ensaio inseriu duas linhas, totalizando 328 bytes de JSON, e alterou zero linhas anteriores.",
+      "measurements": [
+        {
+          "priorMessages": 32,
+          "changedPages": 20,
+          "changedPageBytes": 81920,
+          "databaseBytes": 151552
+        },
+        {
+          "priorMessages": 512,
+          "changedPages": 20,
+          "changedPageBytes": 81920,
+          "databaseBytes": 679936
+        }
+      ]
+    }
+  }
+}

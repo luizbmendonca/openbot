@@ -62,4 +62,12 @@ it("retains the project and offer when records are reordered, omitted by the mod
   expect(salina).toContain("[salina-approval]");
   const orphan = renderMemoryAnswer("{}", [sources[0], sources[1], sources[3]], options);
   expect(orphan).not.toContain("[salina-approval]");
+  const conflict = renderMemoryAnswer(
+    JSON.stringify({ presentation: "bullets", sources: ["mem:5", "mem:4"] }),
+    [...sources, { ...sources[3], key: "mem:5", id: "other-decision", text: "Rejeitei a compra." }],
+    options,
+  );
+  expect(conflict).toContain("Mais de uma decisão vinculada.");
+  expect(conflict).toContain("[other-decision]");
+  expect(conflict).not.toContain("autorizei a compra.");
 });
