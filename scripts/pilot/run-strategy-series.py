@@ -23,6 +23,10 @@ parser.add_argument(
     "--scenarios", nargs="+", default=["forced-1", "forced-2", "natural-1", "forced-4"]
 )
 parser.add_argument("--concurrency", type=int, default=1)
+parser.add_argument(
+    "--repetitions", nargs="+", type=int, choices=(1,2), default=[1,2],
+    help="Select recorded repetition numbers for a scoped regression or local replay",
+)
 parser.add_argument("--holdout", type=Path)
 parser.add_argument("--independent-holdout", type=Path)
 parser.add_argument(
@@ -51,6 +55,7 @@ if args.replay:
             if (
                 len(parts) != 4
                 or "-".join(parts[:2]) not in args.scenarios
+                or parts[2] not in {f"r{rep}" for rep in args.repetitions}
                 or parts[3] not in args.strategies
             ):
                 continue
@@ -118,7 +123,7 @@ orders = ["ABC", "CBA", "BCA", "ACB", "CAB", "BAC"]
 tasks = [
     (scenario, rep, arm)
     for i, scenario in enumerate(args.scenarios)
-    for rep in [1, 2]
+    for rep in dict.fromkeys(args.repetitions)
     for arm in orders[(2 * i + rep - 1) % len(orders)]
     if arm in args.strategies
 ]
