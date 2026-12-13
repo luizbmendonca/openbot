@@ -45,6 +45,13 @@ import {
   resolveCodexCli,
 } from "./cli";
 import {
+  COMPUTER_USE_PLUGIN,
+  codexToolSignature,
+  desktopCodexArgs,
+  desktopCodexConfig,
+  verifyCodexTools,
+} from "./codex-tool-policy";
+import {
   mergeConversationSnapshots,
   newAssistantMessage,
   normalizeCompletionStatus,
@@ -992,7 +999,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         cli = provider === "codex" ? await resolveCodexCli() : await resolveClaudeCli();
         client =
           provider === "codex"
-            ? new CodexAppServerClient(cli.executable, this.#requestTimeoutMs)
+            ? new CodexAppServerClient(cli.executable, this.#requestTimeoutMs, desktopCodexArgs)
             : new (await import("./claude-client")).ClaudeAgentClient(cli);
         this.#bindClient(client);
         client.start();
@@ -1146,8 +1153,22 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }, delayMs);
   }
 
+  #threadTools(bot: BotSummary, client: AgentClient) {
+    const tools = [...BROWSER_DYNAMIC_TOOLS, OPENBOT_DYNAMIC_TOOLS, ...this.#strategyTools(bot)];
+    const computer =
+      this.#status.capabilities.computerUse === "ready" &&
+      this.#computerUsePermissionState() === "ready";
+    const signature = client.provider === "codex" ? codexToolSignature(tools, computer) : undefined;
+    return { tools, computer, signature };
+  }
+
   async #ensureThread(bot: BotSummary, client: AgentClient): Promise<string> {
-    if (bot.threadId && !(await this.#store.taskMemory.staleThread(bot.id, bot.threadId))) {
+    const { tools, computer, signature } = this.#threadTools(bot, client);
+    if (
+      bot.threadId &&
+      (!signature || bot.codexToolSignature === signature) &&
+      !(await this.#store.taskMemory.staleThread(bot.id, bot.threadId))
+    ) {
       this.#threadToBot.set(bot.threadId, bot.id);
       if (this.#loadedThreads.has(bot.threadId)) return bot.threadId;
       try {
@@ -1159,7 +1180,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
     }
 
+    if (signature && bot.threadId && bot.codexToolSignature !== signature) {
+      // Codex stores dynamic declarations at creation. Keep the permitted local
+      // transcript visible while replacing a session with an unverified catalog.
+      const retained = await this.#store.taskMemory.history(bot.id);
+      this.#mergeRetainedHistory(this.#ensureSnapshot(bot.id, bot.threadId), retained);
+    }
     const startingStrategy = this.readMemoryStrategy(bot.id).revision;
+    const config =
+      client.provider === "codex"
+        ? await desktopCodexConfig(client, bot.workspacePath, computer)
+        : undefined;
     const response = await client.request<ThreadResponse>("thread/start", {
       model: bot.model,
       effort: bot.reasoningEffort,
@@ -1172,9 +1203,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         : developerInstructions(bot, this.#store.sharedRoot),
       ephemeral: false,
       serviceName: "openbot",
-      dynamicTools: [...BROWSER_DYNAMIC_TOOLS, OPENBOT_DYNAMIC_TOOLS, ...this.#strategyTools(bot)],
+      dynamicTools: tools,
+      ...(config ? { config } : {}),
     });
     const threadId = response.thread.id;
+    if (config) await verifyCodexTools(client, threadId, config.features.computer_use);
     if (this.readMemoryStrategy(bot.id).revision !== startingStrategy)
       throw new MemoryTurnInterrupted(
         "The memory strategy changed while starting the provider session. Retry the message.",
@@ -1184,7 +1217,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#loadedThreads.delete(bot.threadId);
       this.#contextBudgets.delete(bot.threadId);
     }
-    await this.#store.setThreadId(bot.id, threadId);
+    await this.#store.setThreadId(bot.id, threadId, signature);
     this.#ensureSnapshot(bot.id, threadId).threadId = threadId;
     this.#threadToBot.set(threadId, bot.id);
     this.#loadedThreads.add(threadId);
@@ -1194,7 +1227,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async #resumeThread(bot: BotSummary, client: AgentClient): Promise<void> {
     if (!bot.threadId) return;
+    const { tools, computer, signature } = this.#threadTools(bot, client);
+    if (signature && signature !== bot.codexToolSignature)
+      throw Error("The saved Codex session does not match this conversation's tool permissions.");
+    const config =
+      client.provider === "codex"
+        ? await desktopCodexConfig(client, bot.workspacePath, computer)
+        : undefined;
     const params = {
+      ...(config ? { config } : {}),
       threadId: bot.threadId,
       model: bot.model,
       effort: bot.reasoningEffort,
@@ -1205,7 +1246,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       developerInstructions: isChatProvider(client.provider)
         ? isolatedInstructions(bot)
         : developerInstructions(bot, this.#store.sharedRoot),
-      dynamicTools: [...BROWSER_DYNAMIC_TOOLS, OPENBOT_DYNAMIC_TOOLS, ...this.#strategyTools(bot)],
+      dynamicTools: tools,
     };
 
     try {
@@ -1215,6 +1256,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       await client.request("thread/unarchive", { threadId: bot.threadId });
       await client.request("thread/resume", params);
     }
+    if (config) await verifyCodexTools(client, bot.threadId, config.features.computer_use);
     this.#loadedThreads.add(bot.threadId);
   }
 
@@ -1228,7 +1270,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       return await client.request<T>(method, params);
     } catch (error) {
       if (client.provider !== "codex" || !isArchivedThreadError(error)) throw error;
-      await this.#resumeThread(bot, client);
+      if (method === "thread/read" && bot.threadId)
+        await client.request("thread/unarchive", { threadId: bot.threadId });
+      else {
+        const current = this.#store.list().find((candidate) => candidate.id === bot.id);
+        if (!current?.threadId || current.threadId !== getString(params, "threadId")) throw error;
+        await this.#resumeThread(current, client);
+      }
       return client.request<T>(method, params);
     }
   }
@@ -2421,6 +2469,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       return;
     }
 
+    if (
+      bot &&
+      client.provider === "codex" &&
+      (bot.threadId !== threadId ||
+        bot.codexToolSignature !== this.#threadTools(bot, client).signature)
+    ) {
+      this.#contextBudgets.delete(threadId);
+      this.#releaseContextCompaction(botId, threadId);
+      this.#scheduleDrain(botId);
+      return;
+    }
     this.#clearCompactionTimer(threadId);
     const timer = setTimeout(() => {
       this.#emitError(
@@ -2580,12 +2639,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     client: AgentClient,
   ): Promise<"ready" | "setup-required" | "unavailable"> {
     try {
-      const result = await client.request<unknown>("plugin/list", { cwds: [] });
+      const result = await client.request<unknown>("plugin/list", {
+        cwds: [],
+        marketplaceKinds: ["local"],
+        forceRefetch: false,
+      });
       for (const marketplace of getArray(result, "marketplaces")) {
         for (const plugin of getArray(marketplace, "plugins")) {
           if (!isRecord(plugin)) continue;
           if (
-            (plugin.id === "computer-use@openai-bundled" || plugin.name === "computer-use") &&
+            plugin.id === COMPUTER_USE_PLUGIN &&
             plugin.installed === true &&
             plugin.enabled === true
           ) {
@@ -2717,7 +2780,7 @@ function finiteNumberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-const OPENBOT_DYNAMIC_TOOLS = {
+export const OPENBOT_DYNAMIC_TOOLS = {
   type: "namespace",
   name: "openbot",
   description: "Discover and asynchronously message persistent OpenBot teammates.",

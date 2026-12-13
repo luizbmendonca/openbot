@@ -179,6 +179,7 @@ export interface AgentStatus {
 }
 
 export interface BotSummary {
+  codexToolSignature?: string;
   fallbackModel?: AgentModelId | null;
   fallbackEndpoint?: string | null;
   id: string;

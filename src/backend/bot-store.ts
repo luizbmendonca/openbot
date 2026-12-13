@@ -147,9 +147,10 @@ export class BotStore {
     return { ...record };
   }
 
-  async setThreadId(id: string, threadId: string): Promise<void> {
+  async setThreadId(id: string, threadId: string, codexToolSignature?: string): Promise<void> {
     const bot = this.#requireBot(id);
     bot.threadId = threadId;
+    bot.codexToolSignature = codexToolSignature;
     bot.updatedAt = new Date().toISOString();
     await this.#persist();
   }

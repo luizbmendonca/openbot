@@ -51,6 +51,8 @@ it("keeps Codex source-checked text out of live events and raw thread reads, whi
           },
         ],
       };
+    if (method === "config/read") result = { config: {} };
+    if (method === "mcpServerStatus/list") result = { data: [], nextCursor: null };
     if (method === "thread/start" || method === "thread/resume" || method === "thread/read")
       result = { thread: { id: threadId, turns: structuredClone(turns) } };
     if (method === "turn/start") {

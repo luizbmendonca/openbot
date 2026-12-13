@@ -1,0 +1,133 @@
+import { createHash } from "node:crypto";
+import type { AgentClient } from "./agent-client";
+import { isRecord } from "./protocol";
+
+export const COMPUTER_USE_PLUGIN = "computer-use@openai-bundled";
+
+// OpenBot supplies its own browser, agent messaging, skills and selected memory tools.
+// The desktop consent still covers native command, filesystem and network access.
+const disabledFeatures = [
+  "apps",
+  "enable_mcp_apps",
+  "code_mode",
+  "code_mode_host",
+  "in_app_browser",
+  "in_app_local_automation",
+  "tool_suggest",
+  "skill_search",
+  "remote_plugin",
+  "hooks",
+  "browser_use",
+  "browser_use_external",
+  "multi_agent",
+  "multi_agent_v2",
+];
+// Leave local plugin metadata discoverable for setup. Thread configuration below
+// disables the execution of plugins unless Computer Use is installed and permitted.
+export const desktopCodexArgs = [...disabledFeatures, "computer_use"].flatMap((feature) => [
+  "--disable",
+  feature,
+]);
+
+export function codexToolSignature(dynamicTools: unknown, allowComputerUse: boolean) {
+  return createHash("sha256")
+    .update(JSON.stringify([1, dynamicTools, allowComputerUse]))
+    .digest("hex");
+}
+
+export async function desktopCodexConfig(
+  client: AgentClient,
+  cwd: string,
+  allowComputerUse: boolean,
+) {
+  const result = await client.request<unknown>("config/read", { cwd, includeLayers: false });
+  if (!isRecord(result) || !isRecord(result.config))
+    throw Error(
+      "Codex did not report its effective configuration. The conversation cannot be started.",
+    );
+  const config = result.config;
+  const mcp = isRecord(config.mcp_servers) ? Object.keys(config.mcp_servers) : [];
+  const plugins = new Set(isRecord(config.plugins) ? Object.keys(config.plugins) : []);
+  if (allowComputerUse) {
+    const local = await client.request<unknown>("plugin/list", {
+      cwds: [cwd],
+      marketplaceKinds: ["local"],
+      forceRefetch: false,
+    });
+    if (!isRecord(local) || !Array.isArray(local.marketplaces))
+      throw Error("Codex did not verify its local plugin catalog.");
+    let found = false;
+    for (const marketplace of local.marketplaces) {
+      if (!isRecord(marketplace) || !Array.isArray(marketplace.plugins)) continue;
+      for (const plugin of marketplace.plugins) {
+        if (!isRecord(plugin) || typeof plugin.id !== "string") continue;
+        plugins.add(plugin.id);
+        if (
+          plugin.id === COMPUTER_USE_PLUGIN &&
+          plugin.installed === true &&
+          plugin.enabled === true
+        )
+          found = true;
+      }
+    }
+    allowComputerUse = found;
+  }
+  const features = Object.fromEntries(disabledFeatures.map((name) => [name, false]));
+  // Map overrides merge with lower-priority configuration. Mask each named server,
+  // including entries discovered for this workspace, before the thread opens.
+  return {
+    features: { ...features, plugins: allowComputerUse, computer_use: allowComputerUse },
+    mcp_servers: Object.fromEntries(mcp.map((name) => [name, { enabled: false }])),
+    plugins: Object.fromEntries(
+      [...plugins].map((id) => [id, { enabled: id === COMPUTER_USE_PLUGIN && allowComputerUse }]),
+    ),
+  };
+}
+
+export async function verifyCodexTools(
+  client: AgentClient,
+  threadId: string,
+  allowComputerUse: boolean,
+) {
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  do {
+    const result = await client.request<unknown>("mcpServerStatus/list", {
+      threadId,
+      detail: "full",
+      limit: 100,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (!isRecord(result) || !Array.isArray(result.data))
+      throw Error("Codex did not verify the thread's MCP catalog.");
+    for (const server of result.data) {
+      if (!isRecord(server)) throw Error("Codex returned an invalid tool catalog.");
+      if (
+        server.runtimeStatus === "disabled" &&
+        isRecord(server.tools) &&
+        !Object.keys(server.tools).length &&
+        Array.isArray(server.resources) &&
+        !server.resources.length &&
+        Array.isArray(server.resourceTemplates) &&
+        !server.resourceTemplates.length
+      )
+        continue;
+      if (
+        allowComputerUse &&
+        server.pluginId === COMPUTER_USE_PLUGIN &&
+        server.name === "computer-use"
+      )
+        continue;
+      throw Error(
+        "Codex offered a tool outside this conversation's permissions. No turn was started.",
+      );
+    }
+    if (
+      result.nextCursor != null &&
+      (typeof result.nextCursor !== "string" || seen.has(result.nextCursor))
+    )
+      throw Error("Codex returned an incomplete MCP catalog.");
+    cursor = typeof result.nextCursor === "string" ? result.nextCursor : undefined;
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+}

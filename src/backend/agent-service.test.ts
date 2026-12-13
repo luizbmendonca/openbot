@@ -73,6 +73,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_REMOVE_NOTE;
   delete process.env.OPENBOT_FAKE_CONTEXT_USAGE;
   delete process.env.OPENBOT_FAKE_MISSING_THREAD;
+  delete process.env.OPENBOT_FAKE_UNEXPECTED_MCP;
   delete process.env.OPENBOT_FAKE_COMPACTION_ERROR;
   delete process.env.OPENBOT_FAKE_TWO_COMPACTIONS;
   delete process.env.OPENBOT_FAKE_ARCHIVED_THREAD;
@@ -82,6 +83,59 @@ afterEach(async () => {
 });
 
 describe.sequential("AgentService", () => {
+  it("starts a managed native session for a legacy thread before sending an operator turn", async () => {
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await store.setThreadId("chief", "legacy-native");
+    await store.taskMemory.capture(
+      "chief",
+      {
+        id: "a58a3e18-78f6-4973-80eb-54bd37fed1b0",
+        author: "user",
+        source: "user",
+        text: "Histórico prévio permitido.",
+        createdAt: new Date().toISOString(),
+        status: "completed",
+      },
+      "legacy-native",
+    );
+    await service.sendMessage({ botId: "chief", text: "Olá, perfil isolado." });
+    await waitFor(async () => (await protocolMessages()).some((m) => m.method === "turn/start"));
+    const rpc = await protocolMessages();
+    const start = rpc.find((m) => m.method === "thread/start");
+    expect(start?.params).toMatchObject({
+      config: {
+        features: { apps: false, plugins: false },
+        mcp_servers: { synthetic_unselected: { enabled: false } },
+      },
+    });
+    expect(JSON.stringify(rpc.filter((m) => m.method === "thread/resume"))).not.toContain(
+      "legacy-native",
+    );
+    expect(
+      (await service.readConversation("chief")).messages.some(
+        (m) => m.text === "Histórico prévio permitido.",
+      ),
+    ).toBe(true);
+    expect((await store.getOrCreate("chief")).codexToolSignature).toMatch(/^[0-9a-f]{64}$/);
+    expect(rpc.findIndex((m) => m.method === "mcpServerStatus/list")).toBeLessThan(
+      rpc.findIndex((m) => m.method === "turn/start"),
+    );
+  });
+
+  it("refuses an unexpected live MCP before a model turn", async () => {
+    process.env.OPENBOT_FAKE_UNEXPECTED_MCP = "1";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    await service.sendMessage({ botId: "chief", text: "Apenas a sessão sintética." });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "failed");
+    expect(service.listQueue("chief").deliveries[0]?.error).toMatch(/outside this conversation/);
+    expect((await protocolMessages()).some((m) => m.method === "turn/start")).toBe(false);
+  });
+
   it("finishes persisting a completed turn before stop releases the profile", async () => {
     const reply = "Resposta pronta para persistir.";
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = reply;
@@ -1809,6 +1863,8 @@ process.stdin.on("data", (chunk) => {
       const message = JSON.parse(line);
       fs.appendFileSync(log, JSON.stringify(message) + "\\n");
       if (message.method === "initialize") write({ id: message.id, result: {} });
+      if (message.method === "config/read") write({ id:message.id, result:{config:{mcp_servers:{synthetic_unselected:{enabled:true}},plugins:{"unselected@test":{enabled:true}}}}});
+      if (message.method === "mcpServerStatus/list") write({id:message.id,result:{data:process.env.OPENBOT_FAKE_UNEXPECTED_MCP ? [{name:"unknown",runtimeStatus:"connected",tools:{foreign:{}}}]:[],nextCursor:null}});
       if (message.method === "account/read") write({ id: message.id, result: { account: { type: "chatgpt", email: "codex@example.com" } } });
       if (message.method === "account/rateLimits/read") write({ id: message.id, result: { rateLimits: { limitId: "codex", primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1786563600 }, secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 1787040000 } }, rateLimitsByLimitId: null } });
       if (message.method === "model/list") write({ id: message.id, result: { data: [

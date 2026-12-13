@@ -28,7 +28,11 @@ messaging in one desktop app.
 - No OpenBot cloud backend, account system, telemetry service, or copied CLI credentials.
 
 OpenBot is local-first, not offline-only. Codex connects to OpenAI, Claude connects to Anthropic,
-visited pages use the network, and installed plugins may connect to their own services.
+visited pages use the network, and task integrations use their configured services. For Codex,
+OpenBot exposes its embedded browser, agent messaging, the selected strategy’s memory tool and,
+when installed and permitted on macOS, the bundled Computer Use plugin. It checks the active MCP
+catalog before using a new or resumed session. The first turn after this change starts a fresh
+Codex session for an older conversation and keeps its OpenBot history.
 
 ## Install
 
