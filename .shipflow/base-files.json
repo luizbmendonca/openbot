@@ -1,0 +1,519 @@
+{
+  "groups": [
+    "product-runtime",
+    "product-starter",
+    "development-guidance",
+    "ci-runtime"
+  ],
+  "kind": "shipflow.base-files",
+  "managed": {
+    ".agents/skills/product-decision-shaping/SKILL.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "ed76009bdbee7942fb3a8e70fbd494b100f6017655b3de316676a080ae2ade4c",
+      "mode": "100644",
+      "source_sha256": "ed76009bdbee7942fb3a8e70fbd494b100f6017655b3de316676a080ae2ade4c",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/agents/openai.yaml": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "72c0fc18c7e1eaf1964adc2d6934155a5db2bb8fb91b51b7b0a8315083c32428",
+      "mode": "100644",
+      "source_sha256": "72c0fc18c7e1eaf1964adc2d6934155a5db2bb8fb91b51b7b0a8315083c32428",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/PRODUCT-CHANGE-PROGRESSION-PHASE.template.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "6796276d60e1d18ee9214b1336fea89bfa9e82fd56526758724bddd2e0b4bb09",
+      "mode": "100644",
+      "source_sha256": "6796276d60e1d18ee9214b1336fea89bfa9e82fd56526758724bddd2e0b4bb09",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/PRODUCT-CHANGE-PROGRESSION.template.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "5330d201e61c9f578d24f86323a8b1eaa665b6a5cb3016c935211308cff65544",
+      "mode": "100644",
+      "source_sha256": "5330d201e61c9f578d24f86323a8b1eaa665b6a5cb3016c935211308cff65544",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/PRODUCT-CHANGE-TECHNICAL-DIRECTION.template.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "a4fe8518327bba42e388c6d1baf44619a8d5031c9b041b173114d65ba28feb2d",
+      "mode": "100644",
+      "source_sha256": "a4fe8518327bba42e388c6d1baf44619a8d5031c9b041b173114d65ba28feb2d",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/PRODUCT-CHANGE.template.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "6d776938b201b1d12fbcd2e0f662eacf973e8808b8119e454f3bf612e69352b8",
+      "mode": "100644",
+      "source_sha256": "6d776938b201b1d12fbcd2e0f662eacf973e8808b8119e454f3bf612e69352b8",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/PRODUCT-PROGRESSION-PHASE.template.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "6bf2c865d197cca2c1b3d389d836c30bb41705884ebd8fd4c76873226fa1c7f1",
+      "mode": "100644",
+      "source_sha256": "6bf2c865d197cca2c1b3d389d836c30bb41705884ebd8fd4c76873226fa1c7f1",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/PRODUCT-PROGRESSION.template.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "74cc3988191fac49699f7d0e6795d4c594f22a693b4d1598dc8bf11a3645eb55",
+      "mode": "100644",
+      "source_sha256": "74cc3988191fac49699f7d0e6795d4c594f22a693b4d1598dc8bf11a3645eb55",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/PRODUCT-PROTOTYPE.template.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "eff67cfff6c40a5fb6faaf1048a1571f0453ad97992c5d30d030ba62e6070406",
+      "mode": "100644",
+      "source_sha256": "eff67cfff6c40a5fb6faaf1048a1571f0453ad97992c5d30d030ba62e6070406",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/TECHNICAL-DIRECTION.template.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "78aba826bd135f6ddb505368f566cfbc2e28316d0d1aed02cef6a333c3f8670d",
+      "mode": "100644",
+      "source_sha256": "78aba826bd135f6ddb505368f566cfbc2e28316d0d1aed02cef6a333c3f8670d",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/product-repository-template/.gitattributes": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "1c0edd749a21a5fcfa888454c62b84e14c2279d5ffeca636131525a736b637f5",
+      "mode": "100644",
+      "source_sha256": "1c0edd749a21a5fcfa888454c62b84e14c2279d5ffeca636131525a736b637f5",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/product-repository-template/product/AGENTS.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "ef4959349b720a0b2b90ec51ded0361c60d9d33c010dff06ff2e8bf125b45859",
+      "mode": "100644",
+      "source_sha256": "ef4959349b720a0b2b90ec51ded0361c60d9d33c010dff06ff2e8bf125b45859",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/product-repository-template/product/PRODUCT-PROGRESSION.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "56e0291d290a8b8ca68909d3a33840bf0604f5dac251317f9800e79b1f9536b0",
+      "mode": "100644",
+      "source_sha256": "56e0291d290a8b8ca68909d3a33840bf0604f5dac251317f9800e79b1f9536b0",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/product-repository-template/product/PRODUCT-PROTOTYPE.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "abac1dfe20948f766fba2f7f30615aeb6ef299bc06bcda7715aa4fba2aefb330",
+      "mode": "100644",
+      "source_sha256": "abac1dfe20948f766fba2f7f30615aeb6ef299bc06bcda7715aa4fba2aefb330",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/assets/product-repository-template/product/README.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "f888061e0337b9161d9ec2ac6951ecf8063817184006aa6a986b0867f665395b",
+      "mode": "100644",
+      "source_sha256": "f888061e0337b9161d9ec2ac6951ecf8063817184006aa6a986b0867f665395b",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/references/evidence-and-market.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "77e965562418f1036fecffd040750d555499b3a4800412d9aeabe04fdc815bd6",
+      "mode": "100644",
+      "source_sha256": "77e965562418f1036fecffd040750d555499b3a4800412d9aeabe04fdc815bd6",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/references/final-review.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "af8ab7bc500f01fd403fae208fed9e772833ba2b037b31128d1319ba3ceda0e2",
+      "mode": "100644",
+      "source_sha256": "af8ab7bc500f01fd403fae208fed9e772833ba2b037b31128d1319ba3ceda0e2",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/references/operating-model.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "a7ee617b1cb8f27a58c5c4e1fb00d3702471d3126123541dd60d2efe74f422b6",
+      "mode": "100644",
+      "source_sha256": "a7ee617b1cb8f27a58c5c4e1fb00d3702471d3126123541dd60d2efe74f422b6",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/references/product-change.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "3da8ac9457f6bd3f4dfe2ac3a223b8f28248fb492398872c19049144fdb44582",
+      "mode": "100644",
+      "source_sha256": "3da8ac9457f6bd3f4dfe2ac3a223b8f28248fb492398872c19049144fdb44582",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/references/product-progression.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "16c646cca06a455715286a4d19f8b26c93a163c1fed5aca69d5f1ce5c05b4dba",
+      "mode": "100644",
+      "source_sha256": "16c646cca06a455715286a4d19f8b26c93a163c1fed5aca69d5f1ce5c05b4dba",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/references/product-prototype-contract.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "2408ad77313006a5c73b4f35fcdf418cbfe564c45086931ef67bde5c300d3076",
+      "mode": "100644",
+      "source_sha256": "2408ad77313006a5c73b4f35fcdf418cbfe564c45086931ef67bde5c300d3076",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/references/repository-contract.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "df326c6df22e96438f73eb241e3ae314f8944e6ca6af2b2dacb8f2909764811c",
+      "mode": "100644",
+      "source_sha256": "df326c6df22e96438f73eb241e3ae314f8944e6ca6af2b2dacb8f2909764811c",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/references/technical-capabilities.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "9709507c88a3456139d1f853bff0cb0c483cf4974cfeeb02c461720b7e229b62",
+      "mode": "100644",
+      "source_sha256": "9709507c88a3456139d1f853bff0cb0c483cf4974cfeeb02c461720b7e229b62",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/references/technical-direction.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "8139d79145b4a03142ef5bd57b4ae3715a6fe89a6e0525c6cadae2132d84d102",
+      "mode": "100644",
+      "source_sha256": "8139d79145b4a03142ef5bd57b4ae3715a6fe89a6e0525c6cadae2132d84d102",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/references/top-down-shaping.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "341a3ee741048bf52fbf3728a5f3aab537a1896c072fb0d6eacf8e3afa7b3c69",
+      "mode": "100644",
+      "source_sha256": "341a3ee741048bf52fbf3728a5f3aab537a1896c072fb0d6eacf8e3afa7b3c69",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/scripts/bootstrap_product_repository.py": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "5250c19b6dc9601831ed6c0984fa239309c3cdfe8f6de91b33af99a8fea3567a",
+      "mode": "100755",
+      "source_sha256": "5250c19b6dc9601831ed6c0984fa239309c3cdfe8f6de91b33af99a8fea3567a",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-decision-shaping/scripts/validate_product_repository.py": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "6bb0ac0df05fe3e4189e443d31745154ef9bea54b65aa565c2fe49d34a7cd62a",
+      "mode": "100755",
+      "source_sha256": "6bb0ac0df05fe3e4189e443d31745154ef9bea54b65aa565c2fe49d34a7cd62a",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-evidence-research/SKILL.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "d940fd0590c4fb796b3594b2e14581ea006b1da39e4b23049b3581227fdd8b3b",
+      "mode": "100644",
+      "source_sha256": "d940fd0590c4fb796b3594b2e14581ea006b1da39e4b23049b3581227fdd8b3b",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-evidence-research/agents/openai.yaml": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "812575181f21f37ec5478f0995480cd6218962128149e3779267b38d69af8efe",
+      "mode": "100644",
+      "source_sha256": "812575181f21f37ec5478f0995480cd6218962128149e3779267b38d69af8efe",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-evidence-research/references/research-guidance.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "856dd317a1f99625f2f616cc6b6618fc401d87e14ca51a52a80a046d245c4996",
+      "mode": "100644",
+      "source_sha256": "856dd317a1f99625f2f616cc6b6618fc401d87e14ca51a52a80a046d245c4996",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-prototype-assurance/SKILL.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "0a038f5383c12c229e5e0886b646986454282b60d13ac4ada82f7b7fb07d3a16",
+      "mode": "100644",
+      "source_sha256": "0a038f5383c12c229e5e0886b646986454282b60d13ac4ada82f7b7fb07d3a16",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-prototype-assurance/agents/openai.yaml": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "058869c498af9739cd0b585b842c497b7a45a423b74a5c7eb4bbdc66131139a9",
+      "mode": "100644",
+      "source_sha256": "058869c498af9739cd0b585b842c497b7a45a423b74a5c7eb4bbdc66131139a9",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-prototype-assurance/references/review-rubric.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "f3bfec78697dc874660e023aa9e6264b136eec3c23910ccbbd60978e0fb411a5",
+      "mode": "100644",
+      "source_sha256": "f3bfec78697dc874660e023aa9e6264b136eec3c23910ccbbd60978e0fb411a5",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-technical-feasibility/SKILL.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "a537fccc32914fb2a7a6213d0d5062c0406d27d8c5ad27e87cefc70059a410ac",
+      "mode": "100644",
+      "source_sha256": "a537fccc32914fb2a7a6213d0d5062c0406d27d8c5ad27e87cefc70059a410ac",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-technical-feasibility/agents/openai.yaml": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "5cfcb52359bd4f4f61c415937fe6e7423946a9209afb466950fa5028bb701cf5",
+      "mode": "100644",
+      "source_sha256": "5cfcb52359bd4f4f61c415937fe6e7423946a9209afb466950fa5028bb701cf5",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-technical-feasibility/references/capability-analysis.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "584167e22cf76a4e5b98a2feb6576152fc0db79ff764e1d845fe2f43065edeae",
+      "mode": "100644",
+      "source_sha256": "584167e22cf76a4e5b98a2feb6576152fc0db79ff764e1d845fe2f43065edeae",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/product-technical-feasibility/references/technical-direction-analysis.md": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "8a0dd10f4f91853a32e0970787f17b13b404159730ba398952dd863b8bb4f98c",
+      "mode": "100644",
+      "source_sha256": "8a0dd10f4f91853a32e0970787f17b13b404159730ba398952dd863b8bb4f98c",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/SKILL.md": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "ffdcd8cb04d75d7c84312f83c0479d73652c22c0ca8846c91a68cced48ea6450",
+      "mode": "100644",
+      "source_sha256": "ffdcd8cb04d75d7c84312f83c0479d73652c22c0ca8846c91a68cced48ea6450",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/agents/openai.yaml": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "c948191ae9f45a443292003ebce370f359176a8cafa02db9622a5287f505124b",
+      "mode": "100644",
+      "source_sha256": "c948191ae9f45a443292003ebce370f359176a8cafa02db9622a5287f505124b",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/assets/project-template/.github/workflows/shipflow-ci.yml": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "9f68cae70f0e5d8702d7a95dffa64296394a47c06a8d2a5eb571f5de56968fa3",
+      "mode": "100644",
+      "source_sha256": "9f68cae70f0e5d8702d7a95dffa64296394a47c06a8d2a5eb571f5de56968fa3",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/references/configuration-contract.md": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "976908352891cd7211bc9ac3cde5cd3797fb1e14c4149ef3598c690b2ce9fcc3",
+      "mode": "100644",
+      "source_sha256": "976908352891cd7211bc9ac3cde5cd3797fb1e14c4149ef3598c690b2ce9fcc3",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/references/first-spike-runbook.md": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "6d42d4f0e630a4f89bcb2bdddf30b60ced905fd482c0c80348e4b53d36e0d6e9",
+      "mode": "100644",
+      "source_sha256": "6d42d4f0e630a4f89bcb2bdddf30b60ced905fd482c0c80348e4b53d36e0d6e9",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/references/inspection-contract.md": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "08f7a2658e0f3ce3cba9389cb89a867f71177c44ffb9a08855f9d047b12046dc",
+      "mode": "100644",
+      "source_sha256": "08f7a2658e0f3ce3cba9389cb89a867f71177c44ffb9a08855f9d047b12046dc",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/references/northflank-contract.md": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "846a772e25ae1afe28d908677bbf3a0a790750969d7fde38576f601643ef66de",
+      "mode": "100644",
+      "source_sha256": "846a772e25ae1afe28d908677bbf3a0a790750969d7fde38576f601643ef66de",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/references/operator-contract.md": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "92201a7c21a3aeb62c2670d3d94caf31eda48baed3d75d2da8ab4dcb1b7f3650",
+      "mode": "100644",
+      "source_sha256": "92201a7c21a3aeb62c2670d3d94caf31eda48baed3d75d2da8ab4dcb1b7f3650",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/references/workflow-contract.md": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "6456a40a5f5ab546d48481302d0a64d563aea4e71a3c636d3ab2512698d4d652",
+      "mode": "100644",
+      "source_sha256": "6456a40a5f5ab546d48481302d0a64d563aea4e71a3c636d3ab2512698d4d652",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/scripts/configure_ci.py": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "0ab3f810f07bbc84c8c9fc8aef009560a6b64bc51487cdcf5ff73e6874273fac",
+      "mode": "100755",
+      "source_sha256": "0ab3f810f07bbc84c8c9fc8aef009560a6b64bc51487cdcf5ff73e6874273fac",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/scripts/inspect_ci.py": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "8d67d39fb1c700c1b8fe21dc25f5703a73ec33f481cb433a23e7fd146efc1f13",
+      "mode": "100755",
+      "source_sha256": "8d67d39fb1c700c1b8fe21dc25f5703a73ec33f481cb433a23e7fd146efc1f13",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/scripts/northflank.py": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "f1a74de8a62d32c340515db426624946e99c734f4f50bf375263cfa573058e54",
+      "mode": "100755",
+      "source_sha256": "f1a74de8a62d32c340515db426624946e99c734f4f50bf375263cfa573058e54",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-ci/scripts/verify_ghcr.py": {
+      "component": "ci",
+      "group": "ci-runtime",
+      "installed_sha256": "08f16b803c1cfafd3b0be1d3b51297887fbfb40e47c35288b8c2519d83376967",
+      "mode": "100755",
+      "source_sha256": "08f16b803c1cfafd3b0be1d3b51297887fbfb40e47c35288b8c2519d83376967",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-delivery/SKILL.md": {
+      "component": "development",
+      "group": "development-guidance",
+      "installed_sha256": "ea598833af72b2d0aafbea059166e78eacd2c92ed4edb60ab772e8c809a064ed",
+      "mode": "100644",
+      "source_sha256": "ea598833af72b2d0aafbea059166e78eacd2c92ed4edb60ab772e8c809a064ed",
+      "strategy": "managed_file"
+    },
+    ".agents/skills/shipflow-delivery/agents/openai.yaml": {
+      "component": "development",
+      "group": "development-guidance",
+      "installed_sha256": "85936026441daff1732334a9158b66aa5af0f0939e1a1416e0cc3c4a4a44ffdc",
+      "mode": "100644",
+      "source_sha256": "85936026441daff1732334a9158b66aa5af0f0939e1a1416e0cc3c4a4a44ffdc",
+      "strategy": "managed_file"
+    },
+    ".codex/agents/distinguished-product-engineer.toml": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "a6f0a1f5af5e4e4430b89b265f71778d224962a537c7da0fb8bf647fea693dd1",
+      "mode": "100644",
+      "source_sha256": "a6f0a1f5af5e4e4430b89b265f71778d224962a537c7da0fb8bf647fea693dd1",
+      "strategy": "managed_file"
+    },
+    ".codex/agents/evidence-scout.toml": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "261ae297da5665bc30b1179305dc1fb95921c52172b2c1f204914e87992cec25",
+      "mode": "100644",
+      "source_sha256": "261ae297da5665bc30b1179305dc1fb95921c52172b2c1f204914e87992cec25",
+      "strategy": "managed_file"
+    },
+    ".codex/agents/product-prototype-reviewer.toml": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "811ea39b50927409e456b36bf2e80634761160e0e5de4dc10a554ac3cc648393",
+      "mode": "100644",
+      "source_sha256": "811ea39b50927409e456b36bf2e80634761160e0e5de4dc10a554ac3cc648393",
+      "strategy": "managed_file"
+    },
+    ".shipflow/policy/delivery-policy.md": {
+      "component": "development",
+      "group": "development-guidance",
+      "installed_sha256": "5f84db7e1dfc98566a85c38dcc3ccadbe564702487850ce65893f92523b40eab",
+      "mode": "100644",
+      "source_sha256": "5f84db7e1dfc98566a85c38dcc3ccadbe564702487850ce65893f92523b40eab",
+      "strategy": "managed_file"
+    },
+    ".shipflow/product-discovery-capabilities.json": {
+      "component": "product",
+      "group": "product-runtime",
+      "installed_sha256": "6641a9185e0b4cff6633c30a9c818cd1874c2e52ac76e657e2d5fb98c411e8c6",
+      "mode": "100644",
+      "source_sha256": "6641a9185e0b4cff6633c30a9c818cd1874c2e52ac76e657e2d5fb98c411e8c6",
+      "strategy": "managed_file"
+    },
+    "AGENTS.md": {
+      "component": "development",
+      "group": "development-guidance",
+      "installed_sha256": "4baf7d589091a03cbb7c102568a65a98c4f3e509216f0fc6f8be069fc70156ee",
+      "managed_content_sha256": "26ab40f1079a7a42e50b0f638bc867cef8abf3159f847bf9c87f230a7b4f3635",
+      "mode": "100644",
+      "source_sha256": "26ab40f1079a7a42e50b0f638bc867cef8abf3159f847bf9c87f230a7b4f3635",
+      "strategy": "managed_block"
+    },
+    "product/AGENTS.md": {
+      "component": "product",
+      "group": "product-starter",
+      "installed_sha256": "ef4959349b720a0b2b90ec51ded0361c60d9d33c010dff06ff2e8bf125b45859",
+      "mode": "100644",
+      "source_sha256": "ef4959349b720a0b2b90ec51ded0361c60d9d33c010dff06ff2e8bf125b45859",
+      "strategy": "create_only"
+    },
+    "product/PRODUCT-PROGRESSION.md": {
+      "component": "product",
+      "group": "product-starter",
+      "installed_sha256": "d65f84a8a7407cba3813b2c9960bf4d889ac4e27c37a4e59d8893112ed6e5ba1",
+      "mode": "100644",
+      "source_sha256": "d65f84a8a7407cba3813b2c9960bf4d889ac4e27c37a4e59d8893112ed6e5ba1",
+      "strategy": "create_only"
+    },
+    "product/PRODUCT-PROTOTYPE.md": {
+      "component": "product",
+      "group": "product-starter",
+      "installed_sha256": "a74723a9734f8f361f55d21f4043cf53932e98cffe855ef259db18efda1b2bc9",
+      "mode": "100644",
+      "source_sha256": "a74723a9734f8f361f55d21f4043cf53932e98cffe855ef259db18efda1b2bc9",
+      "strategy": "create_only"
+    },
+    "product/README.md": {
+      "component": "product",
+      "group": "product-starter",
+      "installed_sha256": "f888061e0337b9161d9ec2ac6951ecf8063817184006aa6a986b0867f665395b",
+      "mode": "100644",
+      "source_sha256": "f888061e0337b9161d9ec2ac6951ecf8063817184006aa6a986b0867f665395b",
+      "strategy": "create_only"
+    }
+  },
+  "product_identity": {
+    "initial_product_name": "Bastion",
+    "product_id": "bastion"
+  },
+  "schema_version": "1.0",
+  "versions": {
+    "bootstrap": "0.8.0-dev",
+    "ci": "0.1.0-dev",
+    "development": "0.3.1",
+    "product": "0.7.1-dev"
+  }
+}

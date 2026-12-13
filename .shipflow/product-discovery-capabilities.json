@@ -1,0 +1,354 @@
+{
+  "schema_version": "1.0",
+  "framework_version": "0.7.1-dev",
+  "component_id": "product-decision-and-shaping",
+  "display_name": "Product Discovery, Prototype, Technical Direction & Progression",
+  "canonical_artifact": "product/PRODUCT-PROTOTYPE.md",
+  "canonical_artifacts": {
+    "product_vision": "product/PRODUCT-PROTOTYPE.md",
+    "technical_direction": "technical/TECHNICAL-DIRECTION.md",
+    "product_progression": "product/PRODUCT-PROGRESSION.md"
+  },
+  "public_entry": {
+    "skill": "product-decision-shaping",
+    "example": "Use $product-decision-shaping para explorar esta ideia: <uma frase>"
+  },
+  "runtime_distribution": {
+    "mode": "repo_local_vendoring",
+    "component_installer": {
+      "path": ".agents/skills/product-decision-shaping/scripts/bootstrap_product_repository.py",
+      "scope": "source_only_low_level",
+      "portable_runtime_entrypoint": false
+    },
+    "component_validator": ".agents/skills/product-decision-shaping/scripts/validate_product_repository.py",
+    "receipt": ".shipflow/product-decision-shaping.lock.json",
+    "integrity_records": [
+      ".shipflow/product-decision-shaping.lock.json",
+      ".shipflow/base-files.json"
+    ],
+    "integrity_precedence": {
+      "shared_manifest": ".shipflow/base-files.json",
+      "shared_manifest_authoritative_when": "valid_and_claims_product",
+      "fallback": ".shipflow/product-decision-shaping.lock.json",
+      "development_only_shared_manifest": "does_not_supersede_product_lock"
+    },
+    "skills": [
+      "product-decision-shaping",
+      "product-evidence-research",
+      "product-technical-feasibility",
+      "product-prototype-assurance"
+    ],
+    "custom_agents": [
+      "evidence-scout.toml",
+      "distinguished-product-engineer.toml",
+      "product-prototype-reviewer.toml"
+    ],
+    "custom_agent_names": [
+      "evidence_scout",
+      "distinguished_product_engineer",
+      "product_prototype_reviewer"
+    ]
+  },
+  "product_contract": {
+    "starting_input": "A vague one-line idea or an explicit top-down mandate is sufficient.",
+    "operating_shape": "adaptive_convergent_mesh",
+    "operating_postures": {
+      "exploratory": {
+        "direction_may_change": true,
+        "initial_alignment": "owner direction checkpoint"
+      },
+      "top_down": {
+        "mandate_categories": [
+          "fixed",
+          "negotiable",
+          "open"
+        ],
+        "clear_mandate_is_initial_alignment": true,
+        "silent_pivot_allowed": false,
+        "fixed_change_authority": "human_owner"
+      }
+    },
+    "operating_postures_share": {
+      "canonical_artifact": "product/PRODUCT-PROTOTYPE.md",
+      "canonical_artifacts": [
+        "product/PRODUCT-PROTOTYPE.md",
+        "technical/TECHNICAL-DIRECTION.md",
+        "product/PRODUCT-PROGRESSION.md"
+      ],
+      "specialist_mesh": true,
+      "review_vocabulary": true
+    },
+    "technical_direction": {
+      "path": "technical/TECHNICAL-DIRECTION.md",
+      "artifact_presence": {
+        "new_starter": "absent_until_product_lead_creates_useful_content",
+        "compatible_repository": "optional",
+        "validation": "validate_structurally_when_present"
+      },
+      "frontmatter": {
+        "keys": [
+          "schema_version",
+          "product_id",
+          "execution_policy",
+          "updated_at"
+        ],
+        "execution_policy": "advisory_non_blocking"
+      },
+      "meaning_owner": "product_lead",
+      "actor_allowlist_enforced": false,
+      "specialist": "distinguished_product_engineer",
+      "created_after": "coherent_product_prototype",
+      "required_before_progression": false,
+      "machine_sidecar_required": false,
+      "studies": {
+        "path": "technical/studies",
+        "evolution_path": "product/evolutions/<evolution_id>/studies",
+        "presence": "only_when_material_depth_changes_a_direction",
+        "routing": "read_when",
+        "authoritative": false,
+        "blocking": false
+      },
+      "owner_checkpoint_only_for": [
+        "material_cost",
+        "contract_or_license",
+        "sensitive_data_processor",
+        "difficult_lock_in",
+        "significant_build_buy_commitment",
+        "product_boundary_change"
+      ]
+    },
+    "product_progression": {
+      "relationship": {
+        "product/PRODUCT-PROTOTYPE.md": "durable_product_vision_and_high_level_prototype_learning_intent",
+        "technical/TECHNICAL-DIRECTION.md": "advisory_non_blocking_technical_direction_when_present",
+        "product/PRODUCT-PROGRESSION.md": "canonical_complete_initial_product_map",
+        "product/evolutions/<evolution_id>/PRODUCT-CHANGE.md": "canonical_bounded_product_delta",
+        "product/evolutions/<evolution_id>/PRODUCT-PROGRESSION.md": "canonical_evolution_lifecycle_and_once_shaped_complete_delta_map"
+      },
+      "artifact_presence": {
+        "new_starter": "create_only_scaffold",
+        "compatible_pre_0_4_repository": "optional_until_progression_is_requested",
+        "validation": "validate_structurally_when_present"
+      },
+      "frontmatter": {
+        "schema_version": "product-progression/1",
+        "keys": [
+          "schema_version",
+          "product_id",
+          "status",
+          "updated_at"
+        ],
+        "status_semantics": {
+          "not_started": "untouched scaffold",
+          "shaping": "the Product Change and/or complete phase map are being shaped; any proposed next target remains planned and is not owner-selected",
+          "ready_for_development": "one owner-selected target phase is ready for one Development task; later phases may remain planned",
+          "in_development": "the singular explicitly targeted phase is being developed; later phases may remain planned",
+          "ready_for_deploy": "the delivered target phase or current delivered result awaits deployment; later phases may remain planned",
+          "in_production": "the current delivered result is in production; later phases may remain planned and can be selected later",
+          "paused": "progression is intentionally paused",
+          "stopped": "progression is intentionally stopped",
+          "active": "legacy 0.6 status accepted without migration",
+          "completed": "legacy 0.6 status accepted without migration"
+        },
+        "compatibility": "0.6 progressions remain valid without migration"
+      },
+      "progression_indices": {
+        "root": "product/PRODUCT-PROGRESSION.md",
+        "evolution": "product/evolutions/<evolution_id>/PRODUCT-PROGRESSION.md",
+        "authority": "each_index_owns_only_its_subject_lifecycle_order_phase_states_coverage_and_next_target"
+      },
+      "complete_subject_map": true,
+      "coverage": "all_material_in_scope_elements_of_the_root_product_prototype_or_local_product_change_delta_mapped_to_one_or_more_phases_with_source_epistemic_and_decision_status_preserved_and_explicit_exclusions_outside_map",
+      "sequence_required_when_shaped": true,
+      "sequence": "product_specific_cumulative_revisable",
+      "universal_sequence": false,
+      "phase_result": "smallest_coherent_end_to_end_behavior_the_owner_can_use_and_test",
+      "cumulative_behavior": "each_phase_preserves_prior_working_behavior",
+      "phase_briefs": {
+        "path": "product/progression/*.md",
+        "evolution_path": "product/evolutions/<evolution_id>/progression/*.md",
+        "authority": "subordinate_to_own_product_progression_index",
+        "generation": "one_brief_per_mapped_phase_when_progression_is_shaped",
+        "bootstrap_managed": false,
+        "semantic_validation": false
+      },
+      "lifecycle": {
+        "status_is_descriptive": true,
+        "actor_restrictions": false,
+        "transition_gate_enforcement": false
+      },
+      "target_selection": {
+        "proposal_while_shaping": "product_lead_may_propose_one_next_target_while_every_phase_remains_planned",
+        "proposal_is_selection": false,
+        "proposal_requires_owner_selection": false,
+        "selected_target_authority": "human_owner",
+        "selected_target_states": [
+          "ready_for_development",
+          "in_development"
+        ],
+        "initial_selection": "owner_accepts_or_adjusts_proposed_target_or_gives_unambiguous_owner_instruction",
+        "later_selection": "explicit_owner_continue_signal_or_unambiguous_owner_instruction_already_given",
+        "duplicate_confirmation_required": false,
+        "automatic_promotion_allowed": false,
+        "writer_allowlist_enforced": false,
+        "transition_gate_enforcement": false
+      },
+      "state_evidence": {
+        "accepted_sources": [
+          "explicit_returned_execution_fact",
+          "explicit_owner_statement"
+        ],
+        "partial_code_inference": false,
+        "task_activity_inference": false,
+        "branch_inference": false,
+        "commit_inference": false
+      },
+      "phase_states": {
+        "location": "canonical_progression_index_only",
+        "values": [
+          "planned",
+          "ready_for_development",
+          "in_development",
+          "delivered"
+        ],
+        "duplicated_in_phase_briefs": false,
+        "semantic_validation": false,
+        "transition_gate_enforcement": false
+      },
+      "development_execution": {
+        "default_unit": "one_phase_per_task",
+        "task_or_session_is_not_work_identity": true,
+        "same_phase_may_be_resumed": true
+      },
+      "technical_direction_determines_sequence": false,
+      "technical_studies_become_phases_automatically": false,
+      "ordinary_technical_learning": "inside_the_smallest_responsible_vertical_product_phase",
+      "technical_poc_is_default": false,
+      "technical_only_phase_allowed": false,
+      "technical_spikes": "internal_development_work_within_targeted_product_phase",
+      "phase_detail": {
+        "next_phase": "decision_ready",
+        "future_phases": "concise_concrete_testable_and_revisable"
+      },
+      "continuous_discovery": true,
+      "phase_check": "integrated_behavior_works_and_owner_can_exercise_it",
+      "evaluation_boundary": "ab_tests_retention_conversion_market_validation_and_outcome_thresholds_belong_to_future_evaluation_layer",
+      "mandatory_intermediary_gate": false,
+      "fixed_boundary_recommendation_vocabulary": false
+    },
+    "product_evolutions": {
+      "path": "product/evolutions/<evolution_id>",
+      "presence": "optional",
+      "relationship": "each package is a product delta against the consolidated root Product Prototype, not a replacement Product Prototype",
+      "baseline": {
+        "artifact": "product/PRODUCT-PROTOTYPE.md",
+        "link_from_product_change_body": true,
+        "revision_pin_required": false
+      },
+      "artifacts": {
+        "product_change": {
+          "path": "product/evolutions/<evolution_id>/PRODUCT-CHANGE.md",
+          "presence": "required_in_an_evolution_package",
+          "schema_version": "product-change/1",
+          "frontmatter_keys": [
+            "schema_version",
+            "product_id",
+            "evolution_id",
+            "updated_at"
+          ],
+          "scope": "delta_only"
+        },
+        "technical_direction": {
+          "path": "product/evolutions/<evolution_id>/TECHNICAL-DIRECTION.md",
+          "presence": "optional_when_material_direction_is_useful",
+          "schema_version": "technical-direction/1",
+          "execution_policy": "advisory_non_blocking"
+        },
+        "product_progression": {
+          "path": "product/evolutions/<evolution_id>/PRODUCT-PROGRESSION.md",
+          "presence": {
+            "new_evolution": "created_with_product_change_as_shaping_lifecycle_index",
+            "legacy_0_7_0_package": "may_be_absent_without_backfill"
+          },
+          "schema_version": "product-progression/1",
+          "phase_briefs": "product/evolutions/<evolution_id>/progression/*.md"
+        }
+      },
+      "parallelism": {
+        "independent_progressions": true,
+        "global_active_evolution_pointer_required": false,
+        "cross_evolution_state_inference": false
+      },
+      "consolidation": "after delivery, durable product truth may be incorporated into the root Product Prototype and global Technical Direction while the evolution package remains history",
+      "validation": {
+        "structural_only": true,
+        "semantic_phase_state_parsing": false,
+        "transition_gate_enforcement": false,
+        "actor_restrictions": false
+      }
+    },
+    "delegation_fallback": {
+      "host_failure_scope": "current_task",
+      "retry_after_host_failure": false,
+      "final_review_fallback": "NON_INDEPENDENT_CLOSURE_CHECK"
+    },
+    "product_meaning_authority": {
+      "owner": "product_lead",
+      "applies_to": "root_and_evolution_shaping_artifacts",
+      "factual_progression_updates": "development_or_deployment_flows_may_record_lifecycle_phase_state_and_returned_results_without_redefining_product_meaning",
+      "actor_allowlist_enforced": false
+    },
+    "identity_anchor": "product_id from either the component lock or shipflow.base-files manifest",
+    "evolvable_display_name": "product_name",
+    "fresh_final_review": true,
+    "final_authority": "human_owner",
+    "development_started": false
+  },
+  "deterministic_validation": {
+    "minimum_python": "3.11",
+    "command": "python3 .agents/skills/product-decision-shaping/scripts/validate_product_repository.py --product-root .",
+    "proves": [
+      "managed paths are regular files inside the product repository",
+      "the Product Prototype has the exact supported frontmatter keys",
+      "Technical Direction has the exact minimal frontmatter and advisory_non_blocking execution policy when present",
+      "Product Progression has the exact supported frontmatter keys and statuses when present",
+      "optional subordinate product/progression/*.md phase briefs are regular, non-symlink, non-empty UTF-8 files without authoritative YAML frontmatter",
+      "optional product/evolutions/<evolution_id> packages contain a structurally valid Product Change and, when present, structurally valid local Product Progression, advisory Technical Direction, and safe subordinate phase briefs",
+      "Product Prototype status and owner_decision form a supported pair",
+      "updated_at is null only on the corresponding untouched scaffold",
+      "Product Progression not_started is reserved for its untouched scaffold",
+      "all present canonical artifacts share the Product Prototype product_id",
+      "product_id matches the installed identity when an integrity record exists",
+      "vendored runtime bytes match the active Product integrity record; a valid shipflow.base-files manifest supersedes a preserved source-only lock only when it claims Product"
+    ],
+    "does_not_prove": [
+      "product quality",
+      "market demand",
+      "readiness to prototype",
+      "technical validity, completeness, or readiness",
+      "whether a study or technical investigation must happen before Development",
+      "whether the progression covers the complete Product Prototype",
+      "whether phases are cumulative, appropriately small, usable, or testable",
+      "whether phase order is the best product-specific sequence",
+      "whether phase states in a Progression index are correct or transitions are allowed",
+      "whether progression lifecycle statuses correspond to runtime, deployment, or production reality",
+      "whether parallel evolutions conflict semantically or in implementation",
+      "human risk acceptance"
+    ]
+  },
+  "boundaries": {
+    "does_not_create": [
+      "software architecture",
+      "ordered technical proof program",
+      "technical-only, research-only, or POC-only Product phase",
+      "semantic index or machine sidecar",
+      "implementation plan",
+      "development handoff",
+      "per-run manifest",
+      "gate bundle",
+      "fixed universal Phase 0/1/2 sequence",
+      "A/B, retention, conversion, or market-validation program"
+    ],
+    "external_writes": "Only when the user separately authorizes Git or remote publication."
+  }
+}

@@ -14,6 +14,7 @@
       "**",
       "!!.codex",
       "!!.claude",
+      "!!.shipflow",
       "!node_modules",
       "!!out",
       "!!out-*",
