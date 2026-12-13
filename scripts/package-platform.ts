@@ -7,6 +7,9 @@ import { join, resolve } from "node:path";
 const target = process.argv[2];
 if (target !== "darwin" && target !== "linux" && target !== "win32")
   throw new Error("Choose darwin, linux or win32 (x64).");
+execFileSync(process.execPath, [resolve("scripts/prepare-bastion-assets.ts")], {
+  stdio: "inherit",
+});
 const stage = await mkdtemp(join(tmpdir(), "openbot-package-"));
 try {
   for (const item of ["out", "package.json", "bun.lock", "LICENSE", "NOTICE"])

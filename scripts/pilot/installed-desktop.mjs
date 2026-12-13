@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   assertMarkerRecovery,
@@ -38,14 +38,25 @@ assert(
   "The profile cannot be a symbolic link.",
 );
 const profile = await realpath(resolve(profileArg));
+const executableName = basename(executable, ".exe");
+const productName =
+  executableName === "bastion"
+    ? "Bastion"
+    : executableName === "openbot-operador"
+      ? "OpenBot Operador"
+      : executableName;
+assert(["Bastion", "OpenBot Operador"].includes(productName));
 const [updateCase, fixtureDir, fixturePort] = process.argv.slice(6);
 if (phase === "signed-feed") {
   const root = await realpath(fixtureDir);
   assert.equal(process.platform, "darwin");
   assert.equal(profile, join(root, "home/Library/Application Support/OpenBot Operador"));
+  const installed = join(root, "previous");
+  const [bundle] = (await readdir(installed)).filter((item) => item.endsWith(".app"));
+  assert(bundle === "Bastion.app" || bundle === "OpenBot Operador.app");
   assert.equal(
     await realpath(executable),
-    join(root, "previous/OpenBot Operador.app/Contents/MacOS/OpenBot Operador"),
+    join(installed, bundle, "Contents/MacOS", executableName),
   );
   assert(["bad-hash", "other-signer", "accepted", "reopened"].includes(updateCase));
   const config = await readFile(join(executable, "../../Resources/app-update.yml"), "utf8");
@@ -203,7 +214,7 @@ try {
     "the rendered window",
   );
   const info = await api("getAppInfo");
-  assert.equal(info.name, "OpenBot Operador");
+  assert.equal(info.name, productName);
   assert.equal(info.version, version);
   if (phase === "signed-feed") {
     const key = "openbot-signed-update-marker";

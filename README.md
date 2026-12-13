@@ -1,16 +1,16 @@
-# OpenBot Operador
+# Bastion
 
 [![CI](https://github.com/luizbmendonca/openbot/actions/workflows/ci.yml/badge.svg)](https://github.com/luizbmendonca/openbot/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-OpenBot is a local-first desktop workspace for persistent AI teammates. It supports the local
+Bastion is a local-first desktop workspace for persistent AI teammates. It supports the local
 [Codex App Server](https://learn.chatgpt.com/docs/app-server) and
 [Claude Code](https://code.claude.com/docs/en/overview). It gives every agent its own workspace and
 conversation, and provides local queues, file transfers, an embedded browser, and agent-to-agent
 messaging in one desktop app.
 
 > [!WARNING]
-> OpenBot is a development preview. Agents currently run with `danger-full-access` and
+> Bastion is a development preview. Agents currently run with `danger-full-access` and
 > `approvalPolicy: never`. They can read and modify files, run commands, use the network, and control
 > the embedded browser without per-action confirmations after the explicit first-launch consent.
 > Run only agents and tasks you trust, keep backups, and review [Security](#security) before use.
@@ -27,7 +27,7 @@ messaging in one desktop app.
 - Local data and privacy-safe diagnostics exports from the account menu.
 - No OpenBot cloud backend, account system, telemetry service, or copied CLI credentials.
 
-OpenBot is local-first, not offline-only. Codex connects to OpenAI, Claude connects to Anthropic,
+Bastion keeps its workspace locally. Codex connects to OpenAI, Claude connects to Anthropic,
 visited pages use the network, and installed plugins may connect to their own services.
 
 ## Install
@@ -36,17 +36,19 @@ PR #5 builds the individual operator pilot from the fork’s Apache-2.0 baseline
 
 In agent settings, choose a local or hosted model, inspect task memory and its sources, authorize research pages, manage skill versions and configure workflow deliveries. The [pilot execution report](docs/evolucoes/operador-individual/EXECUCAO.md) covers all 31 scenarios, measured results, installer checksums and the remaining account and platform checks.
 
-OpenBot supports macOS 12 or newer on Apple Silicon and Windows 10 or newer on x64 systems.
+Bastion supports macOS 12 or newer on Apple Silicon and Windows 10 or newer on x64 systems.
+
+The [brand asset guide](docs/BASTION-ASSETS.md) describes the three files required to package the desktop and how to supply them to local and CI builds.
 
 ### macOS
 
-1. Download the signed `OpenBot-Operador-*.dmg` when available from [fork releases](https://github.com/luizbmendonca/openbot/releases).
-2. Drag OpenBot to Applications and open it.
+1. Download the signed `Bastion-*.dmg` when available from [fork releases](https://github.com/luizbmendonca/openbot/releases).
+2. Drag Bastion to Applications and open it.
 
 ### Windows
 
-1. Download the `OpenBot-Operador-*-x64.exe` when available from [fork releases](https://github.com/luizbmendonca/openbot/releases).
-2. Run the installer and open OpenBot.
+1. Download the `Bastion-*-x64.exe` when available from [fork releases](https://github.com/luizbmendonca/openbot/releases).
+2. Run the installer and open Bastion.
 
 Install subsequent Windows versions with the NSIS installer. Automatic updates on Windows require a signed publisher for this channel.
 

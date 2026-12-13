@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,7 +16,7 @@ if (process.platform !== "win32") {
 const requireUpdateMetadata = process.argv.includes("--require-update-metadata");
 const appPathArgument = process.argv.slice(2).find((argument) => !argument.startsWith("--"));
 const appPath = resolve(appPathArgument ?? "dist/win-unpacked");
-const executablePath = resolve(appPath, "OpenBot Operador.exe");
+const executablePath = resolve(appPath, "Bastion.exe");
 const resourcesPath = resolve(appPath, "resources");
 
 await Promise.all([
@@ -61,8 +62,12 @@ const versionInfo = JSON.parse(
       "[pscustomobject]@{ ProductName = $value.ProductName; FileDescription = $value.FileDescription; ProductVersion = $value.ProductVersion } | ConvertTo-Json -Compress",
   ]),
 ) as Record<string, unknown>;
-expectEqual(versionInfo.ProductName, "OpenBot Operador", "product name");
-expectEqual(versionInfo.FileDescription, "OpenBot Operador", "file description");
+expectEqual(versionInfo.ProductName, "Bastion", "product name");
+expectEqual(versionInfo.FileDescription, "Bastion", "file description");
+assert.deepEqual(
+  await readFile(resolve(resourcesPath, "bastion/icon.png")),
+  await readFile("build/bastion/renderer/icon.png"),
+);
 if (!String(versionInfo.ProductVersion).startsWith(packageJson.version)) {
   throw new Error(
     `Unexpected product version: ${String(versionInfo.ProductVersion)} (expected ${packageJson.version})`,

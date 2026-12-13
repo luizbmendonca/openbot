@@ -16,6 +16,9 @@ on:
 permissions:
   contents: read
 
+env:
+  BASTION_BRAND_URL: ${{ vars.BASTION_BRAND_URL }}
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -48,7 +51,7 @@ jobs:
         run: |
           bun run dist:mac
           cd dist
-          shasum -a 256 OpenBot-Operador-*-arm64.dmg > SHA256SUMS
+          shasum -a 256 Bastion-*-arm64.dmg > SHA256SUMS
 
       - name: Publish the macOS pilot and its checksum in this workflow run
         if: github.event_name == 'workflow_dispatch'
@@ -56,7 +59,7 @@ jobs:
         with:
           name: macos-e01-arm64
           path: |
-            dist/OpenBot-Operador-*-arm64.dmg
+            dist/Bastion-*-arm64.dmg
             dist/SHA256SUMS
           compression-level: 0
           retention-days: 7
@@ -112,7 +115,7 @@ jobs:
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $previous = Join-Path $env:RUNNER_TEMP 'OpenBot-Operador-0.2.2-x64.exe'
-          $current = "dist/OpenBot-Operador-$version-x64.exe"
+          $current = "dist/Bastion-$version-x64.exe"
           node scripts/pilot/windows-installer.mjs $previous $current
           exit $LASTEXITCODE
 
@@ -122,7 +125,7 @@ jobs:
         run: |
           $stage = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'e01-installers')
           Copy-Item (Join-Path $env:RUNNER_TEMP 'OpenBot-Operador-0.2.2-x64.exe') $stage
-          Copy-Item 'dist/OpenBot-Operador-*-x64.exe' $stage
+          Copy-Item 'dist/Bastion-*-x64.exe' $stage
           Get-ChildItem $stage -Filter '*.exe' | ForEach-Object {
             '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
           } | Set-Content (Join-Path $stage 'SHA256SUMS') -Encoding ascii
@@ -154,7 +157,7 @@ jobs:
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $stage = Join-Path $env:RUNNER_TEMP 'e01-installers'
-          ./scripts/pilot/windows-local-model.ps1 (Join-Path $stage 'OpenBot-Operador-0.2.2-x64.exe') (Join-Path $stage "OpenBot-Operador-$version-x64.exe")
+          ./scripts/pilot/windows-local-model.ps1 (Join-Path $stage 'OpenBot-Operador-0.2.2-x64.exe') (Join-Path $stage "Bastion-$version-x64.exe")
           exit $LASTEXITCODE
 
   compatibility:

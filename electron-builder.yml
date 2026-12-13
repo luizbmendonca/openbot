@@ -1,9 +1,9 @@
 appId: br.com.luizbmendonca.openbot.operador
-productName: OpenBot Operador
+productName: Bastion
 asar: true
 asarUnpack:
   - node_modules/@github/copilot-sdk-*/**/*
-artifactName: OpenBot-Operador-${version}-${arch}.${ext}
+artifactName: Bastion-${version}-${arch}.${ext}
 electronUpdaterCompatibility: ">=2.16"
 electronFuses:
   resetAdHocDarwinSignature: true
@@ -26,6 +26,8 @@ files:
   - LICENSE
   - NOTICE
 extraResources:
+  - from: build/bastion/renderer/icon.png
+    to: bastion/icon.png
   - from: node_modules/electron/dist/LICENSE
     to: licenses/Electron-LICENSE
   - from: node_modules/electron/dist/LICENSES.chromium.html
@@ -37,7 +39,7 @@ mac:
   minimumSystemVersion: "12.0"
   notarize: true
   hardenedRuntime: true
-  icon: build/icon.svg
+  icon: build/bastion/icon.icns
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.inherit.plist
   darkModeSupport: true
@@ -45,7 +47,7 @@ mac:
     - dmg
     - zip
 win:
-  icon: build/icon.ico
+  icon: build/bastion/icon.ico
   # Windows builds are intentionally unsigned until release signing is configured.
   signExecutable: false
   verifyUpdateCodeSignature: false
@@ -53,6 +55,9 @@ win:
     - target: nsis
       arch:
         - x64
+nsis:
+  installerIcon: build/bastion/icon.ico
+  uninstallerIcon: build/bastion/icon.ico
 dmg:
   title: ${productName} ${version}
   backgroundColor: "#0b0d0e"
@@ -65,3 +70,5 @@ dmg:
       path: /Applications
 linux:
   category: Office
+  icon: build/bastion/renderer/icon.png
+  executableName: bastion
