@@ -355,7 +355,8 @@ export class RoutineService {
     for (const row of rows) {
       const run = parsed<RoutineRun>(row.body);
       const last = run.browserEvents?.at(-1);
-      if (!last || last.kind === "clicked" || last.kind === "paused") continue;
+      if (!this.#active(run.owner) || !last || last.kind === "clicked" || last.kind === "paused")
+        continue;
       this.#write({
         ...run,
         browserEvents: [
@@ -392,6 +393,7 @@ export class RoutineService {
     try {
       return await browser.withWorkflowControl(async () => {
         const tabId = started?.tabId ?? (await browser.open(step.url, run.id, owner)).id;
+        this.#requireOwner(owner);
         const tab = browser.listTabs().find((t) => t.id === tabId);
         if (tab?.ownerThreadId !== id || tab.ownerBotId !== owner || browser.activeTabId !== tabId)
           throw new Error("Select the original workflow tab before continuing.");
@@ -593,9 +595,11 @@ export class RoutineService {
         return this.#failure(run, error);
       throw error;
     }
+    const current = this.#run(owner, id);
+    if (current.state !== "uncertain") return current;
     return receipt
       ? this.#write({ ...run, state: "delivered", receipt: receipt.receipt, detail: null })
-      : this.#run(owner, id);
+      : current;
   }
   recordReceipt(owner: string, id: string, receipt: string) {
     const run = this.#run(owner, id);

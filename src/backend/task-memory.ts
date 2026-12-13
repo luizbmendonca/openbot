@@ -1106,7 +1106,7 @@ export class TaskMemory {
         allowSourceSelection &&
         !explicitReply &&
         (Boolean(canonicalRecords) ||
-          /^\s*(?:qual|quais|quanto|quem|como|quando|onde|a compra|a contratação|cite|indique|informe|diga|mostre|confirme|verifique|liste|calcule|what|which|how|is|show|tell|list|cite)\b/iu.test(
+          /^\s*(?:qual|quais|quanto|quem|como|quando|onde|a compra|a contratação|cite|indique|informe|diga|mostre|confirme|verifique|liste|repita|recupere|calcule|what|which|how|is|show|tell|list|cite)\b/iu.test(
             query,
           )) &&
         !/\b(?:escreva|redija|reescreva|traduza|resuma|elabore|desenvolva|rascunhe|prepare|draft|write|compose|translate)\b/iu.test(

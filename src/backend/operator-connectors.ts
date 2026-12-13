@@ -57,7 +57,8 @@ async function call(
   } catch {
     throw new Error("Connection interrupted. Check the destination receipt.");
   }
-  if (body !== undefined && [401, 403].includes(response.status))
+  // RFC 9110 describes these responses as refusing or being unable to process this request.
+  if (body !== undefined && [400, 401, 403, 405, 413, 415, 422].includes(response.status))
     throw new PublicationFailure(
       "rejected",
       `${config.service} denied delivery (HTTP ${response.status}).`,
