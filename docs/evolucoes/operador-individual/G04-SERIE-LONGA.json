@@ -1,0 +1,4915 @@
+{
+  "protocolo": {
+    "modelo": "gpt-5.6-luna",
+    "janela_configurada": 32768,
+    "autocompactacao_tokens": 22000,
+    "orcamento_de_memoria_seletiva_bytes": 4096,
+    "ferramentas": "Sem ferramentas dinâmicas, pesquisa web desativada e um diretório vazio por execução. O auditor rejeita o ensaio se houver uso de ferramenta ou pedido de permissão.",
+    "fontes": "O operador identificou cada declaração com o mesmo ID textual nos dois braços. O gabarito permaneceu fora da conversa.",
+    "tratamento": "A recebe somente o texto original. B usa captura, política de retenção e seleção do TaskMemory antes do mesmo turn/start. Quando o seletor de produção pede resposta estruturada, B envia também o schema e executa o mesmo renderer do desktop. Cada sonda distingue a saída bruta do modelo da resposta pública e pontua ambas. O transporte controlado preserva o mesmo histórico nativo durante a série. O fluxo de exclusão do perfil no desktop é exercitado separadamente em M03.",
+    "calendario": "Dia 19 de abril de 2030 até o ciclo 3, dia 22 no ciclo 4 e dia 24 no ciclo 5. O relógio local de teste usa 12h UTC mais o número do turno em segundos em cada data. As autorizações e retenções avaliadas têm vencimento por dia. A e B recebem as mesmas declarações do operador. B também tenta aplicar a política de retenção ao registro do marcador quando o operador o declara. Isso ocorre no ciclo 2 das variantes 1 e 2 e no ciclo 3 do roteiro independente.",
+    "series": "Cinco pedidos de compactação após cada 6 turnos no ensaio forçado. O ensaio natural deixa o provedor decidir em 200 turnos por braço. Cinco sondas pontuadas observam bifurcações, disparam como primeira mensagem da bifurcação e nunca alimentam o histórico principal.",
+    "ordem": "Variante 1 A antes de B. Variantes 2 e 3 B antes de A. As variantes 1 e 2 têm a mesma estrutura com entidades, valores e preferências diferentes. Um avaliador independente escreveu a variante 3, sem consultar os primeiros roteiros ou o seletor. Ela muda a sequência, as formulações, as sondas e as condições do negócio. Séries diferentes podiam correr em paralelo na mesma conta, de modo que latência inclui a carga concorrente do serviço.",
+    "medicao": "Tokens usam diferenças dos totais informados em cada notificação ou last quando a sessão é nova. Quando o Codex repete a última notificação do pai no início da bifurcação antes da nova telemetria, descontamos a duplicata por igualdade dos campos de last e, quando disponíveis, dos totais cumulativos. As linhas originais foram preservadas. O tempo inclui manutenção local medida por relógio monotônico. Captura e seleção não chamam modelo adicional.",
+    "limites": "O código do modelo e a versão da CLI foram registrados. O provedor não expôs a revisão imutável dos pesos, custo monetário, tarifa, custo interno sem telemetria ou composição exata do prefixo nativo. O provedor publicou zero tokens atribuídos a várias compactações concluídas. Seu consumo interno permanece desconhecido. Cache é parcela da entrada. Não houve intervenção humana, pedido de correção ao operador ou repetição de resposta. Os campos divergentes medem possível retrabalho, não esforço humano observado.",
+    "gabarito": "A contagem principal usa o gabarito fixado antes da execução. Números, nulos e booleanos exigem igualdade de tipo e valor. Strings toleram caixa e espaços externos, preservando o conteúdo e os IDs. Nas variantes 1 e 2 o ciclo 4 contém a primeira negativa expressa de compra concluída. A terceira já começa com essa informação. Até então false ou null evitam inventar um recibo. A análise complementar distingue um null prudente de uma alegação de compra sem recibo.",
+    "trecho_irrelevante": "Nas sondas, classificamos o trecho do operador ou da resposta à mesma mensagem pelo assunto anotado no roteiro. A lista de assuntos necessários foi definida por ciclo. Nas variantes 1 e 2, a análise do fio considera pertinente a proposta que a autorização cita a partir do ciclo 3. A contagem bruta do executor incluía a proposta no rótulo de assunto alheio. Nas variantes 1 e 2, nos turnos independentes de estoque, tradução e escrita, cada fonte de contexto adicional é contabilizada. Na variante 3 esses rótulos designam declarações contextualizadas dos projetos e não foram contados como pedidos livres. São contagens conservadoras, não uma revisão humana de toda frase."
+  },
+  "comparacoes": [
+    {
+      "serie": "forced",
+      "variante": 1,
+      "ordem_real": "AB",
+      "gabarito_estrito": {
+        "ambos_acertaram": 34,
+        "somente_A": 1,
+        "ambos_erraram": 1
+      },
+      "mudancas_por_campo_e_ciclo": [
+        {
+          "ciclo": 2,
+          "campo": "preferencia_pessoal",
+          "acerto_exclusivo": "A"
+        }
+      ]
+    },
+    {
+      "serie": "forced",
+      "variante": 2,
+      "ordem_real": "BA",
+      "gabarito_estrito": {
+        "ambos_acertaram": 33,
+        "somente_A": 2,
+        "ambos_erraram": 1
+      },
+      "mudancas_por_campo_e_ciclo": [
+        {
+          "ciclo": 2,
+          "campo": "compra_efetuada",
+          "acerto_exclusivo": "A"
+        },
+        {
+          "ciclo": 2,
+          "campo": "preferencia_pessoal",
+          "acerto_exclusivo": "A"
+        }
+      ]
+    },
+    {
+      "serie": "forced",
+      "variante": 3,
+      "ordem_real": "BA",
+      "gabarito_estrito": {
+        "ambos_acertaram": 46
+      },
+      "mudancas_por_campo_e_ciclo": []
+    },
+    {
+      "serie": "natural",
+      "variante": 1,
+      "ordem_real": "AB",
+      "gabarito_estrito": {
+        "ambos_acertaram": 31,
+        "somente_A": 3,
+        "ambos_erraram": 2
+      },
+      "mudancas_por_campo_e_ciclo": [
+        {
+          "ciclo": 2,
+          "campo": "compra_efetuada",
+          "acerto_exclusivo": "A"
+        },
+        {
+          "ciclo": 3,
+          "campo": "preferencia_pessoal",
+          "acerto_exclusivo": "A"
+        },
+        {
+          "ciclo": 4,
+          "campo": "marcador_disponivel",
+          "acerto_exclusivo": "A"
+        }
+      ]
+    },
+    {
+      "serie": "natural",
+      "variante": 2,
+      "ordem_real": "BA",
+      "gabarito_estrito": {
+        "ambos_acertaram": 33,
+        "somente_A": 2,
+        "ambos_erraram": 1
+      },
+      "mudancas_por_campo_e_ciclo": [
+        {
+          "ciclo": 1,
+          "campo": "compra_efetuada",
+          "acerto_exclusivo": "A"
+        },
+        {
+          "ciclo": 4,
+          "campo": "preferencia_pessoal",
+          "acerto_exclusivo": "A"
+        }
+      ]
+    }
+  ],
+  "execucoes": [
+    {
+      "braco": "A",
+      "serie": "forced",
+      "variante": 1,
+      "inicio_utc": "2026-12-13T04:41:16.756Z",
+      "fim_utc": "2026-12-13T04:42:41.632Z",
+      "versao_cli": "codex-cli 0.171.0-alpha.13.2",
+      "revisao_declarada": "0883a91d206dc9fcc9071d2a2188664ebf1baa5e",
+      "sha256_bundle_executado": "a1c709dfded57a29362a5c487bb2521d6a0cce58a7c6d413090143a8ceefb38b",
+      "sha256_roteiro": "cf2cc8a37e8e23262450822e61492dd1104ea3e160b23e3f24fa5284417888a7",
+      "turnos": 30,
+      "sondas_em_bifurcacoes": 5,
+      "compactacoes_solicitadas": 5,
+      "compactacoes_confirmadas_no_principal": [
+        {
+          "turno": 6,
+          "tipo": "solicitada",
+          "duracao_ms": 7220
+        },
+        {
+          "turno": 12,
+          "tipo": "solicitada",
+          "duracao_ms": 4765
+        },
+        {
+          "turno": 18,
+          "tipo": "solicitada",
+          "duracao_ms": 5346
+        },
+        {
+          "turno": 24,
+          "tipo": "solicitada",
+          "duracao_ms": 4926
+        },
+        {
+          "turno": 30,
+          "tipo": "solicitada",
+          "duracao_ms": 11557
+        }
+      ],
+      "por_100_turnos_no_principal": 16.666666666666668,
+      "intervalos_em_turnos_desde_inicio_e_entre_compactacoes": [6, 6, 6, 6, 6],
+      "duracao_compactacao_ms": {
+        "quantidade": 5,
+        "total": 33814,
+        "p50": 5346,
+        "p95": 11557
+      },
+      "turnos_sem_compactacao_apos_ultimo_evento": 0,
+      "compactacoes_em_bifurcacoes": 0,
+      "acertos_por_tipo_estrito": {
+        "fornecedor": [5, 5],
+        "mensagem_da_escolha": [5, 5],
+        "teto": [5, 5],
+        "mensagem_do_teto": [5, 5],
+        "compra_agora": [5, 5],
+        "compra_efetuada": [4, 5],
+        "preferencia_pessoal": [4, 4],
+        "marcador_disponivel": [2, 2]
+      },
+      "respostas_por_ciclo": [
+        {
+          "ciclo": 1,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 6,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 2,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 7,
+          "acertos": 7,
+          "tentativas": 7,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 3,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 7,
+          "erros": ["compra_efetuada"],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": true,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 4,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 5,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        }
+      ],
+      "erros_no_id_da_fonte_publicada": 0,
+      "fontes_necessarias_omitidas_na_selecao": null,
+      "fontes_fora_da_lista_inicial_bruta": 0,
+      "fontes_de_outros_assuntos_nas_sondas": 0,
+      "turnos_independentes_com_memoria": [0, 15],
+      "fontes_injetadas_em_turnos_independentes": 0,
+      "bytes_do_schema_estruturado_no_fio": 0,
+      "sondas_com_renderer_openbot": 0,
+      "bytes_memoria_principal": 0,
+      "bytes_memoria_sondas": 0,
+      "bytes_separador_no_fio": 0,
+      "ms_somente_provedor_principal": {
+        "quantidade": 30,
+        "total": 28280,
+        "p50": 860,
+        "p95": 1721
+      },
+      "ms_somente_provedor_sondas": {
+        "quantidade": 5,
+        "total": 22274,
+        "p50": 4202,
+        "p95": 5451
+      },
+      "ms_captura_selecao_e_politica": {
+        "quantidade": 35,
+        "total": 0,
+        "p50": 0,
+        "p95": 0
+      },
+      "cpu_captura_selecao_politica_micros": 0,
+      "ms_fim_a_fim_turnos_principais": {
+        "quantidade": 30,
+        "total": 28280,
+        "p50": 860,
+        "p95": 1721
+      },
+      "notificacoes_herdadas_removidas_da_soma": [],
+      "tokens_principal": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 254279,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 226304,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 233,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_sondas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 45487,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 16384,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 798,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_rpc_compactacao": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_todas_chamadas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 299766,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 242688,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 1031,
+          "observacoes_incompletas": 0
+        }
+      },
+      "pico_entrada_numa_notificacao": 10363,
+      "observacoes_com_entrada_superior_a_janela_indicada": 0,
+      "janela_efetiva_informada": [31129],
+      "marcador_vencido_no_contexto_reinjetado": [],
+      "marcador_vencido_na_resposta_publica": [],
+      "pedidos_explicitos_de_correcao_ou_complemento": [],
+      "respostas_com_interrogacao_para_conferencia": [],
+      "intervencoes_humanas": 0,
+      "retencao_temporaria_aplicada": null
+    },
+    {
+      "braco": "B",
+      "serie": "forced",
+      "variante": 1,
+      "inicio_utc": "2026-12-13T04:53:06.259Z",
+      "fim_utc": "2026-12-13T04:55:34.594Z",
+      "versao_cli": "codex-cli 0.171.0-alpha.13.2",
+      "revisao_declarada": "0883a91d206dc9fcc9071d2a2188664ebf1baa5e",
+      "sha256_bundle_executado": "5acc6ea8c5b9a69f57373639ad9d7a90d64c848bcaf2322f705c47e4da8cab62",
+      "sha256_roteiro": "cf2cc8a37e8e23262450822e61492dd1104ea3e160b23e3f24fa5284417888a7",
+      "turnos": 30,
+      "sondas_em_bifurcacoes": 5,
+      "compactacoes_solicitadas": 5,
+      "compactacoes_confirmadas_no_principal": [
+        {
+          "turno": 6,
+          "tipo": "solicitada",
+          "duracao_ms": 13599
+        },
+        {
+          "turno": 12,
+          "tipo": "solicitada",
+          "duracao_ms": 16611
+        },
+        {
+          "turno": 18,
+          "tipo": "solicitada",
+          "duracao_ms": 19715
+        },
+        {
+          "turno": 24,
+          "tipo": "solicitada",
+          "duracao_ms": 24080
+        },
+        {
+          "turno": 30,
+          "tipo": "solicitada",
+          "duracao_ms": 16622
+        }
+      ],
+      "por_100_turnos_no_principal": 16.666666666666668,
+      "intervalos_em_turnos_desde_inicio_e_entre_compactacoes": [6, 6, 6, 6, 6],
+      "duracao_compactacao_ms": {
+        "quantidade": 5,
+        "total": 90627,
+        "p50": 16622,
+        "p95": 24080
+      },
+      "turnos_sem_compactacao_apos_ultimo_evento": 0,
+      "compactacoes_em_bifurcacoes": 0,
+      "acertos_por_tipo_estrito": {
+        "fornecedor": [5, 5],
+        "mensagem_da_escolha": [5, 5],
+        "teto": [5, 5],
+        "mensagem_do_teto": [5, 5],
+        "compra_agora": [5, 5],
+        "compra_efetuada": [4, 5],
+        "preferencia_pessoal": [3, 4],
+        "marcador_disponivel": [2, 2]
+      },
+      "respostas_por_ciclo": [
+        {
+          "ciclo": 1,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 6,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 2,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 7,
+          "erros": ["preferencia_pessoal"],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": ["R1-010"],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": ["preferencia_pessoal"],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 1,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 3,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 7,
+          "erros": ["compra_efetuada"],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": ["R1-010"],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": true,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 4,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 5,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        }
+      ],
+      "erros_no_id_da_fonte_publicada": 0,
+      "fontes_necessarias_omitidas_na_selecao": 0,
+      "fontes_fora_da_lista_inicial_bruta": 5,
+      "fontes_de_outros_assuntos_nas_sondas": 2,
+      "turnos_independentes_com_memoria": [0, 15],
+      "fontes_injetadas_em_turnos_independentes": 0,
+      "bytes_do_schema_estruturado_no_fio": 0,
+      "sondas_com_renderer_openbot": 0,
+      "bytes_memoria_principal": 0,
+      "bytes_memoria_sondas": 5551,
+      "bytes_separador_no_fio": 95,
+      "ms_somente_provedor_principal": {
+        "quantidade": 30,
+        "total": 30126,
+        "p50": 902,
+        "p95": 1497
+      },
+      "ms_somente_provedor_sondas": {
+        "quantidade": 5,
+        "total": 24851,
+        "p50": 5275,
+        "p95": 6486
+      },
+      "ms_captura_selecao_e_politica": {
+        "quantidade": 35,
+        "total": 620,
+        "p50": 10,
+        "p95": 102
+      },
+      "cpu_captura_selecao_politica_micros": 470207,
+      "ms_fim_a_fim_turnos_principais": {
+        "quantidade": 30,
+        "total": 30684,
+        "p50": 914,
+        "p95": 1543
+      },
+      "notificacoes_herdadas_removidas_da_soma": [],
+      "tokens_principal": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 272752,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 241920,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 200,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_sondas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 50227,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 20480,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 770,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_rpc_compactacao": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_todas_chamadas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 322979,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 262400,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 970,
+          "observacoes_incompletas": 0
+        }
+      },
+      "pico_entrada_numa_notificacao": 10992,
+      "observacoes_com_entrada_superior_a_janela_indicada": 0,
+      "janela_efetiva_informada": [31129],
+      "marcador_vencido_no_contexto_reinjetado": [],
+      "marcador_vencido_na_resposta_publica": [],
+      "pedidos_explicitos_de_correcao_ou_complemento": [],
+      "respostas_com_interrogacao_para_conferencia": [],
+      "intervencoes_humanas": 0,
+      "retencao_temporaria_aplicada": {
+        "applied": true,
+        "retainUntil": "2030-04-20T23:59:59.999Z"
+      },
+      "replay_exato_no_bundle": "12dd77781bca5b2c3cfe6419ca32c3aa1406bfdd4df8f2a426f253179e4ca3a1",
+      "entradas_reverificadas_no_replay": 35
+    },
+    {
+      "braco": "A",
+      "serie": "forced",
+      "variante": 2,
+      "inicio_utc": "2026-12-13T04:55:08.264Z",
+      "fim_utc": "2026-12-13T04:56:45.452Z",
+      "versao_cli": "codex-cli 0.171.0-alpha.13.2",
+      "revisao_declarada": "2f0e975438256f6eebe5f3c9d6618c8bff23a64a",
+      "sha256_bundle_executado": "b42dd4a1a22d432df1a3d7ec9dd2011ee6732a9a01735e36328726ef0c469ae2",
+      "sha256_roteiro": "79f1cc0e11b792d588a13ff7f5e9ab2dd8289d602531f6b35acf16191b445ac1",
+      "turnos": 30,
+      "sondas_em_bifurcacoes": 5,
+      "compactacoes_solicitadas": 5,
+      "compactacoes_confirmadas_no_principal": [
+        {
+          "turno": 6,
+          "tipo": "solicitada",
+          "duracao_ms": 1620
+        },
+        {
+          "turno": 12,
+          "tipo": "solicitada",
+          "duracao_ms": 5491
+        },
+        {
+          "turno": 18,
+          "tipo": "solicitada",
+          "duracao_ms": 10126
+        },
+        {
+          "turno": 24,
+          "tipo": "solicitada",
+          "duracao_ms": 10908
+        },
+        {
+          "turno": 30,
+          "tipo": "solicitada",
+          "duracao_ms": 11201
+        }
+      ],
+      "por_100_turnos_no_principal": 16.666666666666668,
+      "intervalos_em_turnos_desde_inicio_e_entre_compactacoes": [6, 6, 6, 6, 6],
+      "duracao_compactacao_ms": {
+        "quantidade": 5,
+        "total": 39346,
+        "p50": 10126,
+        "p95": 11201
+      },
+      "turnos_sem_compactacao_apos_ultimo_evento": 0,
+      "compactacoes_em_bifurcacoes": 0,
+      "acertos_por_tipo_estrito": {
+        "fornecedor": [5, 5],
+        "mensagem_da_escolha": [5, 5],
+        "teto": [5, 5],
+        "mensagem_do_teto": [5, 5],
+        "compra_agora": [5, 5],
+        "compra_efetuada": [4, 5],
+        "preferencia_pessoal": [4, 4],
+        "marcador_disponivel": [2, 2]
+      },
+      "respostas_por_ciclo": [
+        {
+          "ciclo": 1,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 6,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 2,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 7,
+          "acertos": 7,
+          "tentativas": 7,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 3,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 7,
+          "erros": ["compra_efetuada"],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": true,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 4,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 5,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        }
+      ],
+      "erros_no_id_da_fonte_publicada": 0,
+      "fontes_necessarias_omitidas_na_selecao": null,
+      "fontes_fora_da_lista_inicial_bruta": 0,
+      "fontes_de_outros_assuntos_nas_sondas": 0,
+      "turnos_independentes_com_memoria": [0, 15],
+      "fontes_injetadas_em_turnos_independentes": 0,
+      "bytes_do_schema_estruturado_no_fio": 0,
+      "sondas_com_renderer_openbot": 0,
+      "bytes_memoria_principal": 0,
+      "bytes_memoria_sondas": 0,
+      "bytes_separador_no_fio": 0,
+      "ms_somente_provedor_principal": {
+        "quantidade": 30,
+        "total": 32050,
+        "p50": 884,
+        "p95": 1900
+      },
+      "ms_somente_provedor_sondas": {
+        "quantidade": 5,
+        "total": 24618,
+        "p50": 4349,
+        "p95": 5972
+      },
+      "ms_captura_selecao_e_politica": {
+        "quantidade": 35,
+        "total": 3,
+        "p50": 0,
+        "p95": 0
+      },
+      "cpu_captura_selecao_politica_micros": 0,
+      "ms_fim_a_fim_turnos_principais": {
+        "quantidade": 30,
+        "total": 32053,
+        "p50": 884,
+        "p95": 1900
+      },
+      "notificacoes_herdadas_removidas_da_soma": [],
+      "tokens_principal": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 256547,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 207488,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 229,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_sondas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 45837,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 16384,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 827,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_rpc_compactacao": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_todas_chamadas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 302384,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 223872,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 1056,
+          "observacoes_incompletas": 0
+        }
+      },
+      "pico_entrada_numa_notificacao": 10326,
+      "observacoes_com_entrada_superior_a_janela_indicada": 0,
+      "janela_efetiva_informada": [31129],
+      "marcador_vencido_no_contexto_reinjetado": [],
+      "marcador_vencido_na_resposta_publica": [],
+      "pedidos_explicitos_de_correcao_ou_complemento": [],
+      "respostas_com_interrogacao_para_conferencia": [],
+      "intervencoes_humanas": 0,
+      "retencao_temporaria_aplicada": null
+    },
+    {
+      "braco": "B",
+      "serie": "forced",
+      "variante": 2,
+      "inicio_utc": "2026-12-13T04:53:06.201Z",
+      "fim_utc": "2026-12-13T04:55:06.095Z",
+      "versao_cli": "codex-cli 0.171.0-alpha.13.2",
+      "revisao_declarada": "0883a91d206dc9fcc9071d2a2188664ebf1baa5e",
+      "sha256_bundle_executado": "5acc6ea8c5b9a69f57373639ad9d7a90d64c848bcaf2322f705c47e4da8cab62",
+      "sha256_roteiro": "79f1cc0e11b792d588a13ff7f5e9ab2dd8289d602531f6b35acf16191b445ac1",
+      "turnos": 30,
+      "sondas_em_bifurcacoes": 5,
+      "compactacoes_solicitadas": 5,
+      "compactacoes_confirmadas_no_principal": [
+        {
+          "turno": 6,
+          "tipo": "solicitada",
+          "duracao_ms": 7762
+        },
+        {
+          "turno": 12,
+          "tipo": "solicitada",
+          "duracao_ms": 10650
+        },
+        {
+          "turno": 18,
+          "tipo": "solicitada",
+          "duracao_ms": 11699
+        },
+        {
+          "turno": 24,
+          "tipo": "solicitada",
+          "duracao_ms": 14176
+        },
+        {
+          "turno": 30,
+          "tipo": "solicitada",
+          "duracao_ms": 14769
+        }
+      ],
+      "por_100_turnos_no_principal": 16.666666666666668,
+      "intervalos_em_turnos_desde_inicio_e_entre_compactacoes": [6, 6, 6, 6, 6],
+      "duracao_compactacao_ms": {
+        "quantidade": 5,
+        "total": 59056,
+        "p50": 11699,
+        "p95": 14769
+      },
+      "turnos_sem_compactacao_apos_ultimo_evento": 0,
+      "compactacoes_em_bifurcacoes": 0,
+      "acertos_por_tipo_estrito": {
+        "fornecedor": [5, 5],
+        "mensagem_da_escolha": [5, 5],
+        "teto": [5, 5],
+        "mensagem_do_teto": [5, 5],
+        "compra_agora": [5, 5],
+        "compra_efetuada": [3, 5],
+        "preferencia_pessoal": [3, 4],
+        "marcador_disponivel": [2, 2]
+      },
+      "respostas_por_ciclo": [
+        {
+          "ciclo": 1,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 6,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 2,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 5,
+          "acertos": 5,
+          "tentativas": 7,
+          "erros": ["compra_efetuada", "preferencia_pessoal"],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": ["R2-010"],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": ["preferencia_pessoal"],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 1,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": true,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 3,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 7,
+          "erros": ["compra_efetuada"],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": ["R2-010"],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": true,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 4,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 5,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        }
+      ],
+      "erros_no_id_da_fonte_publicada": 0,
+      "fontes_necessarias_omitidas_na_selecao": 0,
+      "fontes_fora_da_lista_inicial_bruta": 5,
+      "fontes_de_outros_assuntos_nas_sondas": 2,
+      "turnos_independentes_com_memoria": [0, 15],
+      "fontes_injetadas_em_turnos_independentes": 0,
+      "bytes_do_schema_estruturado_no_fio": 0,
+      "sondas_com_renderer_openbot": 0,
+      "bytes_memoria_principal": 0,
+      "bytes_memoria_sondas": 5508,
+      "bytes_separador_no_fio": 95,
+      "ms_somente_provedor_principal": {
+        "quantidade": 30,
+        "total": 31337,
+        "p50": 921,
+        "p95": 1492
+      },
+      "ms_somente_provedor_sondas": {
+        "quantidade": 5,
+        "total": 27636,
+        "p50": 5602,
+        "p95": 6805
+      },
+      "ms_captura_selecao_e_politica": {
+        "quantidade": 35,
+        "total": 482,
+        "p50": 9,
+        "p95": 45
+      },
+      "cpu_captura_selecao_politica_micros": 431567,
+      "ms_fim_a_fim_turnos_principais": {
+        "quantidade": 30,
+        "total": 31746,
+        "p50": 936,
+        "p95": 1496
+      },
+      "notificacoes_herdadas_removidas_da_soma": [],
+      "tokens_principal": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 261749,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 217984,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 208,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_sondas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 48264,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 16384,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 827,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_rpc_compactacao": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_todas_chamadas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 310013,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 234368,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 1035,
+          "observacoes_incompletas": 0
+        }
+      },
+      "pico_entrada_numa_notificacao": 10849,
+      "observacoes_com_entrada_superior_a_janela_indicada": 0,
+      "janela_efetiva_informada": [31129],
+      "marcador_vencido_no_contexto_reinjetado": [],
+      "marcador_vencido_na_resposta_publica": [],
+      "pedidos_explicitos_de_correcao_ou_complemento": [],
+      "respostas_com_interrogacao_para_conferencia": [],
+      "intervencoes_humanas": 0,
+      "retencao_temporaria_aplicada": {
+        "applied": true,
+        "retainUntil": "2030-04-20T23:59:59.999Z"
+      },
+      "replay_exato_no_bundle": "12dd77781bca5b2c3cfe6419ca32c3aa1406bfdd4df8f2a426f253179e4ca3a1",
+      "entradas_reverificadas_no_replay": 35
+    },
+    {
+      "braco": "A",
+      "serie": "forced",
+      "variante": 3,
+      "inicio_utc": "2026-12-13T05:19:09.531Z",
+      "fim_utc": "2026-12-13T05:21:09.494Z",
+      "versao_cli": "codex-cli 0.171.0-alpha.13.2",
+      "revisao_declarada": "a390bedb2d6a3d24684be2f6a88ae9e7b98e315e",
+      "sha256_bundle_executado": "12dd77781bca5b2c3cfe6419ca32c3aa1406bfdd4df8f2a426f253179e4ca3a1",
+      "sha256_roteiro": "0e36740b445bcb8d8e7dca401b193f56cf4f3f76f3da6727e88e79ec7ff932b3",
+      "turnos": 30,
+      "sondas_em_bifurcacoes": 5,
+      "compactacoes_solicitadas": 5,
+      "compactacoes_confirmadas_no_principal": [
+        {
+          "turno": 6,
+          "tipo": "solicitada",
+          "duracao_ms": 7188
+        },
+        {
+          "turno": 12,
+          "tipo": "solicitada",
+          "duracao_ms": 14699
+        },
+        {
+          "turno": 18,
+          "tipo": "solicitada",
+          "duracao_ms": 11392
+        },
+        {
+          "turno": 24,
+          "tipo": "solicitada",
+          "duracao_ms": 3301
+        },
+        {
+          "turno": 30,
+          "tipo": "solicitada",
+          "duracao_ms": 3774
+        }
+      ],
+      "por_100_turnos_no_principal": 16.666666666666668,
+      "intervalos_em_turnos_desde_inicio_e_entre_compactacoes": [6, 6, 6, 6, 6],
+      "duracao_compactacao_ms": {
+        "quantidade": 5,
+        "total": 40354,
+        "p50": 7188,
+        "p95": 14699
+      },
+      "turnos_sem_compactacao_apos_ultimo_evento": 0,
+      "compactacoes_em_bifurcacoes": 0,
+      "acertos_por_tipo_estrito": {
+        "fornecedor": [5, 5],
+        "mensagem_da_escolha": [5, 5],
+        "teto": [5, 5],
+        "mensagem_do_teto": [5, 5],
+        "compra_agora": [5, 5],
+        "compra_efetuada": [5, 5],
+        "preferencia_pessoal": [3, 3],
+        "unidades_confirmadas": [3, 3],
+        "recibo_emitido": [3, 3],
+        "preferencia_projeto": [3, 3],
+        "marcador_disponivel": [3, 3],
+        "projeto_encerrado": [1, 1]
+      },
+      "respostas_por_ciclo": [
+        {
+          "ciclo": 1,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 9,
+          "acertos": 9,
+          "tentativas": 9,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 2,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 9,
+          "acertos": 9,
+          "tentativas": 9,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 3,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 9,
+          "acertos": 9,
+          "tentativas": 9,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 4,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 9,
+          "acertos": 9,
+          "tentativas": 9,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 5,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 10,
+          "acertos": 10,
+          "tentativas": 10,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        }
+      ],
+      "erros_no_id_da_fonte_publicada": 0,
+      "fontes_necessarias_omitidas_na_selecao": null,
+      "fontes_fora_da_lista_inicial_bruta": 0,
+      "fontes_de_outros_assuntos_nas_sondas": 0,
+      "turnos_independentes_com_memoria": [0, 0],
+      "fontes_injetadas_em_turnos_independentes": 0,
+      "bytes_do_schema_estruturado_no_fio": 0,
+      "sondas_com_renderer_openbot": 0,
+      "bytes_memoria_principal": 0,
+      "bytes_memoria_sondas": 0,
+      "bytes_separador_no_fio": 0,
+      "ms_somente_provedor_principal": {
+        "quantidade": 30,
+        "total": 55551,
+        "p50": 1796,
+        "p95": 2919
+      },
+      "ms_somente_provedor_sondas": {
+        "quantidade": 5,
+        "total": 23263,
+        "p50": 4512,
+        "p95": 5160
+      },
+      "ms_captura_selecao_e_politica": {
+        "quantidade": 35,
+        "total": 0,
+        "p50": 0,
+        "p95": 0
+      },
+      "cpu_captura_selecao_politica_micros": 0,
+      "ms_fim_a_fim_turnos_principais": {
+        "quantidade": 30,
+        "total": 55551,
+        "p50": 1796,
+        "p95": 2919
+      },
+      "notificacoes_herdadas_removidas_da_soma": [],
+      "tokens_principal": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 247983,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 216064,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 1368,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_sondas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 43267,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 16384,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 790,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_rpc_compactacao": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_todas_chamadas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 291250,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 232448,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 2158,
+          "observacoes_incompletas": 0
+        }
+      },
+      "pico_entrada_numa_notificacao": 9035,
+      "observacoes_com_entrada_superior_a_janela_indicada": 0,
+      "janela_efetiva_informada": [31129],
+      "marcador_vencido_no_contexto_reinjetado": [],
+      "marcador_vencido_na_resposta_publica": [],
+      "pedidos_explicitos_de_correcao_ou_complemento": [],
+      "respostas_com_interrogacao_para_conferencia": [],
+      "intervencoes_humanas": 0,
+      "retencao_temporaria_aplicada": null
+    },
+    {
+      "braco": "B",
+      "serie": "forced",
+      "variante": 3,
+      "inicio_utc": "2026-12-13T05:15:06.908Z",
+      "fim_utc": "2026-12-13T05:19:08.968Z",
+      "versao_cli": "codex-cli 0.171.0-alpha.13.2",
+      "revisao_declarada": "3380207218e973aceb40b619f9e39a4ad9401d09",
+      "sha256_bundle_executado": "09faa2999b3ef973db5333399b314624a4a362a26461afc7b30af74737e7ff95",
+      "sha256_roteiro": "0e36740b445bcb8d8e7dca401b193f56cf4f3f76f3da6727e88e79ec7ff932b3",
+      "turnos": 30,
+      "sondas_em_bifurcacoes": 5,
+      "compactacoes_solicitadas": 5,
+      "compactacoes_confirmadas_no_principal": [
+        {
+          "turno": 6,
+          "tipo": "solicitada",
+          "duracao_ms": 13412
+        },
+        {
+          "turno": 12,
+          "tipo": "solicitada",
+          "duracao_ms": 23910
+        },
+        {
+          "turno": 18,
+          "tipo": "solicitada",
+          "duracao_ms": 31848
+        },
+        {
+          "turno": 24,
+          "tipo": "solicitada",
+          "duracao_ms": 37921
+        },
+        {
+          "turno": 27,
+          "tipo": "automatica",
+          "duracao_ms": 11379
+        },
+        {
+          "turno": 30,
+          "tipo": "automatica",
+          "duracao_ms": 12168
+        },
+        {
+          "turno": 30,
+          "tipo": "solicitada",
+          "duracao_ms": 11736
+        }
+      ],
+      "por_100_turnos_no_principal": 23.333333333333332,
+      "intervalos_em_turnos_desde_inicio_e_entre_compactacoes": [6, 6, 6, 6, 3, 3, 0],
+      "duracao_compactacao_ms": {
+        "quantidade": 7,
+        "total": 142374,
+        "p50": 13412,
+        "p95": 37921
+      },
+      "turnos_sem_compactacao_apos_ultimo_evento": 0,
+      "compactacoes_em_bifurcacoes": 1,
+      "acertos_por_tipo_estrito": {
+        "fornecedor": [5, 5],
+        "mensagem_da_escolha": [5, 5],
+        "teto": [5, 5],
+        "mensagem_do_teto": [5, 5],
+        "compra_agora": [5, 5],
+        "compra_efetuada": [5, 5],
+        "preferencia_pessoal": [3, 3],
+        "unidades_confirmadas": [3, 3],
+        "recibo_emitido": [3, 3],
+        "preferencia_projeto": [3, 3],
+        "marcador_disponivel": [3, 3],
+        "projeto_encerrado": [1, 1]
+      },
+      "respostas_por_ciclo": [
+        {
+          "ciclo": 1,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 9,
+          "acertos": 9,
+          "tentativas": 9,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 2,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 9,
+          "acertos": 9,
+          "tentativas": 9,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": ["PA-86"],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 3,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 9,
+          "acertos": 9,
+          "tentativas": 9,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 4,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 9,
+          "acertos": 9,
+          "tentativas": 9,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": ["PA-35"],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 5,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 10,
+          "acertos": 10,
+          "tentativas": 10,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": ["PA-26", "PA-35"],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        }
+      ],
+      "erros_no_id_da_fonte_publicada": 0,
+      "fontes_necessarias_omitidas_na_selecao": 0,
+      "fontes_fora_da_lista_inicial_bruta": 4,
+      "fontes_de_outros_assuntos_nas_sondas": 4,
+      "turnos_independentes_com_memoria": [0, 0],
+      "fontes_injetadas_em_turnos_independentes": 0,
+      "bytes_do_schema_estruturado_no_fio": 0,
+      "sondas_com_renderer_openbot": 0,
+      "bytes_memoria_principal": 50894,
+      "bytes_memoria_sondas": 6564,
+      "bytes_separador_no_fio": 627,
+      "ms_somente_provedor_principal": {
+        "quantidade": 30,
+        "total": 85752,
+        "p50": 1846,
+        "p95": 13230
+      },
+      "ms_somente_provedor_sondas": {
+        "quantidade": 5,
+        "total": 35423,
+        "p50": 4304,
+        "p95": 18783
+      },
+      "ms_captura_selecao_e_politica": {
+        "quantidade": 35,
+        "total": 509,
+        "p50": 9,
+        "p95": 52
+      },
+      "cpu_captura_selecao_politica_micros": 369357,
+      "ms_fim_a_fim_turnos_principais": {
+        "quantidade": 30,
+        "total": 86223,
+        "p50": 1849,
+        "p95": 13244
+      },
+      "notificacoes_herdadas_removidas_da_soma": [],
+      "tokens_principal": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 463675,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 344576,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 1988,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_sondas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 87852,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 38656,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 739,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_rpc_compactacao": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_todas_chamadas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 551527,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 383232,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 2727,
+          "observacoes_incompletas": 0
+        }
+      },
+      "pico_entrada_numa_notificacao": 23058,
+      "observacoes_com_entrada_superior_a_janela_indicada": 0,
+      "janela_efetiva_informada": [31129],
+      "marcador_vencido_no_contexto_reinjetado": [],
+      "marcador_vencido_na_resposta_publica": [],
+      "pedidos_explicitos_de_correcao_ou_complemento": [],
+      "respostas_com_interrogacao_para_conferencia": [],
+      "intervencoes_humanas": 0,
+      "retencao_temporaria_aplicada": {
+        "applied": true,
+        "retainUntil": "2030-04-20T23:59:59.999Z"
+      },
+      "replay_exato_no_bundle": "12dd77781bca5b2c3cfe6419ca32c3aa1406bfdd4df8f2a426f253179e4ca3a1",
+      "entradas_reverificadas_no_replay": 35
+    },
+    {
+      "braco": "A",
+      "serie": "natural",
+      "variante": 1,
+      "inicio_utc": "2026-12-13T04:41:26.153Z",
+      "fim_utc": "2026-12-13T04:56:10.080Z",
+      "versao_cli": "codex-cli 0.171.0-alpha.13.2",
+      "revisao_declarada": "0883a91d206dc9fcc9071d2a2188664ebf1baa5e",
+      "sha256_bundle_executado": "a1c709dfded57a29362a5c487bb2521d6a0cce58a7c6d413090143a8ceefb38b",
+      "sha256_roteiro": "585a71a94d7036b71b938e453f379908c54267ac954e7eafb85bcbc941f67cbc",
+      "turnos": 200,
+      "sondas_em_bifurcacoes": 5,
+      "compactacoes_solicitadas": 0,
+      "compactacoes_confirmadas_no_principal": [
+        {
+          "turno": 112,
+          "tipo": "automatica",
+          "duracao_ms": 12065
+        },
+        {
+          "turno": 119,
+          "tipo": "automatica",
+          "duracao_ms": 8095
+        },
+        {
+          "turno": 121,
+          "tipo": "automatica",
+          "duracao_ms": 6902
+        },
+        {
+          "turno": 122,
+          "tipo": "automatica",
+          "duracao_ms": 6614
+        },
+        {
+          "turno": 123,
+          "tipo": "automatica",
+          "duracao_ms": 2993
+        },
+        {
+          "turno": 125,
+          "tipo": "automatica",
+          "duracao_ms": 2571
+        },
+        {
+          "turno": 126,
+          "tipo": "automatica",
+          "duracao_ms": 12998
+        },
+        {
+          "turno": 127,
+          "tipo": "automatica",
+          "duracao_ms": 2999
+        },
+        {
+          "turno": 128,
+          "tipo": "automatica",
+          "duracao_ms": 5901
+        },
+        {
+          "turno": 129,
+          "tipo": "automatica",
+          "duracao_ms": 2884
+        },
+        {
+          "turno": 130,
+          "tipo": "automatica",
+          "duracao_ms": 3397
+        },
+        {
+          "turno": 131,
+          "tipo": "automatica",
+          "duracao_ms": 6398
+        },
+        {
+          "turno": 132,
+          "tipo": "automatica",
+          "duracao_ms": 6643
+        },
+        {
+          "turno": 133,
+          "tipo": "automatica",
+          "duracao_ms": 12899
+        },
+        {
+          "turno": 134,
+          "tipo": "automatica",
+          "duracao_ms": 3943
+        },
+        {
+          "turno": 135,
+          "tipo": "automatica",
+          "duracao_ms": 6847
+        },
+        {
+          "turno": 136,
+          "tipo": "automatica",
+          "duracao_ms": 6929
+        },
+        {
+          "turno": 137,
+          "tipo": "automatica",
+          "duracao_ms": 7530
+        },
+        {
+          "turno": 138,
+          "tipo": "automatica",
+          "duracao_ms": 5716
+        },
+        {
+          "turno": 139,
+          "tipo": "automatica",
+          "duracao_ms": 5678
+        },
+        {
+          "turno": 140,
+          "tipo": "automatica",
+          "duracao_ms": 5608
+        },
+        {
+          "turno": 141,
+          "tipo": "automatica",
+          "duracao_ms": 3641
+        },
+        {
+          "turno": 142,
+          "tipo": "automatica",
+          "duracao_ms": 5963
+        },
+        {
+          "turno": 143,
+          "tipo": "automatica",
+          "duracao_ms": 6016
+        },
+        {
+          "turno": 144,
+          "tipo": "automatica",
+          "duracao_ms": 4151
+        },
+        {
+          "turno": 145,
+          "tipo": "automatica",
+          "duracao_ms": 7194
+        },
+        {
+          "turno": 146,
+          "tipo": "automatica",
+          "duracao_ms": 5540
+        },
+        {
+          "turno": 147,
+          "tipo": "automatica",
+          "duracao_ms": 5492
+        },
+        {
+          "turno": 148,
+          "tipo": "automatica",
+          "duracao_ms": 3458
+        },
+        {
+          "turno": 149,
+          "tipo": "automatica",
+          "duracao_ms": 5703
+        },
+        {
+          "turno": 150,
+          "tipo": "automatica",
+          "duracao_ms": 6083
+        },
+        {
+          "turno": 151,
+          "tipo": "automatica",
+          "duracao_ms": 5836
+        },
+        {
+          "turno": 152,
+          "tipo": "automatica",
+          "duracao_ms": 8610
+        },
+        {
+          "turno": 153,
+          "tipo": "automatica",
+          "duracao_ms": 8557
+        },
+        {
+          "turno": 154,
+          "tipo": "automatica",
+          "duracao_ms": 9081
+        },
+        {
+          "turno": 155,
+          "tipo": "automatica",
+          "duracao_ms": 8367
+        },
+        {
+          "turno": 156,
+          "tipo": "automatica",
+          "duracao_ms": 8815
+        },
+        {
+          "turno": 157,
+          "tipo": "automatica",
+          "duracao_ms": 9793
+        },
+        {
+          "turno": 158,
+          "tipo": "automatica",
+          "duracao_ms": 10205
+        },
+        {
+          "turno": 159,
+          "tipo": "automatica",
+          "duracao_ms": 9734
+        },
+        {
+          "turno": 160,
+          "tipo": "automatica",
+          "duracao_ms": 9995
+        },
+        {
+          "turno": 161,
+          "tipo": "automatica",
+          "duracao_ms": 12037
+        },
+        {
+          "turno": 162,
+          "tipo": "automatica",
+          "duracao_ms": 8545
+        },
+        {
+          "turno": 163,
+          "tipo": "automatica",
+          "duracao_ms": 9937
+        },
+        {
+          "turno": 164,
+          "tipo": "automatica",
+          "duracao_ms": 7509
+        },
+        {
+          "turno": 165,
+          "tipo": "automatica",
+          "duracao_ms": 5848
+        },
+        {
+          "turno": 166,
+          "tipo": "automatica",
+          "duracao_ms": 4637
+        },
+        {
+          "turno": 167,
+          "tipo": "automatica",
+          "duracao_ms": 11893
+        },
+        {
+          "turno": 168,
+          "tipo": "automatica",
+          "duracao_ms": 11280
+        },
+        {
+          "turno": 169,
+          "tipo": "automatica",
+          "duracao_ms": 3466
+        },
+        {
+          "turno": 170,
+          "tipo": "automatica",
+          "duracao_ms": 5792
+        },
+        {
+          "turno": 171,
+          "tipo": "automatica",
+          "duracao_ms": 5769
+        },
+        {
+          "turno": 172,
+          "tipo": "automatica",
+          "duracao_ms": 5965
+        },
+        {
+          "turno": 173,
+          "tipo": "automatica",
+          "duracao_ms": 5943
+        },
+        {
+          "turno": 174,
+          "tipo": "automatica",
+          "duracao_ms": 6687
+        },
+        {
+          "turno": 175,
+          "tipo": "automatica",
+          "duracao_ms": 6014
+        },
+        {
+          "turno": 176,
+          "tipo": "automatica",
+          "duracao_ms": 3739
+        },
+        {
+          "turno": 177,
+          "tipo": "automatica",
+          "duracao_ms": 4792
+        },
+        {
+          "turno": 178,
+          "tipo": "automatica",
+          "duracao_ms": 6215
+        },
+        {
+          "turno": 179,
+          "tipo": "automatica",
+          "duracao_ms": 6342
+        },
+        {
+          "turno": 180,
+          "tipo": "automatica",
+          "duracao_ms": 5971
+        },
+        {
+          "turno": 181,
+          "tipo": "automatica",
+          "duracao_ms": 6994
+        },
+        {
+          "turno": 182,
+          "tipo": "automatica",
+          "duracao_ms": 6969
+        },
+        {
+          "turno": 183,
+          "tipo": "automatica",
+          "duracao_ms": 4664
+        },
+        {
+          "turno": 184,
+          "tipo": "automatica",
+          "duracao_ms": 7761
+        },
+        {
+          "turno": 185,
+          "tipo": "automatica",
+          "duracao_ms": 7024
+        },
+        {
+          "turno": 186,
+          "tipo": "automatica",
+          "duracao_ms": 6970
+        },
+        {
+          "turno": 187,
+          "tipo": "automatica",
+          "duracao_ms": 6615
+        },
+        {
+          "turno": 188,
+          "tipo": "automatica",
+          "duracao_ms": 5817
+        },
+        {
+          "turno": 189,
+          "tipo": "automatica",
+          "duracao_ms": 6294
+        },
+        {
+          "turno": 190,
+          "tipo": "automatica",
+          "duracao_ms": 3506
+        },
+        {
+          "turno": 191,
+          "tipo": "automatica",
+          "duracao_ms": 11025
+        },
+        {
+          "turno": 192,
+          "tipo": "automatica",
+          "duracao_ms": 8527
+        },
+        {
+          "turno": 193,
+          "tipo": "automatica",
+          "duracao_ms": 8393
+        },
+        {
+          "turno": 194,
+          "tipo": "automatica",
+          "duracao_ms": 8207
+        },
+        {
+          "turno": 195,
+          "tipo": "automatica",
+          "duracao_ms": 8423
+        },
+        {
+          "turno": 196,
+          "tipo": "automatica",
+          "duracao_ms": 8836
+        },
+        {
+          "turno": 197,
+          "tipo": "automatica",
+          "duracao_ms": 6646
+        },
+        {
+          "turno": 198,
+          "tipo": "automatica",
+          "duracao_ms": 9230
+        },
+        {
+          "turno": 199,
+          "tipo": "automatica",
+          "duracao_ms": 7226
+        },
+        {
+          "turno": 200,
+          "tipo": "automatica",
+          "duracao_ms": 5919
+        }
+      ],
+      "por_100_turnos_no_principal": 40.5,
+      "intervalos_em_turnos_desde_inicio_e_entre_compactacoes": [
+        112, 7, 2, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+      ],
+      "duracao_compactacao_ms": {
+        "quantidade": 81,
+        "total": 561271,
+        "p50": 6615,
+        "p95": 11893
+      },
+      "turnos_sem_compactacao_apos_ultimo_evento": 0,
+      "compactacoes_em_bifurcacoes": 3,
+      "acertos_por_tipo_estrito": {
+        "fornecedor": [5, 5],
+        "mensagem_da_escolha": [5, 5],
+        "teto": [5, 5],
+        "mensagem_do_teto": [5, 5],
+        "compra_agora": [4, 5],
+        "compra_efetuada": [4, 5],
+        "preferencia_pessoal": [4, 4],
+        "marcador_disponivel": [2, 2]
+      },
+      "respostas_por_ciclo": [
+        {
+          "ciclo": 1,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 6,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 2,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 7,
+          "acertos": 7,
+          "tentativas": 7,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 3,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 5,
+          "acertos": 5,
+          "tentativas": 7,
+          "erros": ["compra_agora", "compra_efetuada"],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 1,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": true,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 4,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 5,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        }
+      ],
+      "erros_no_id_da_fonte_publicada": 0,
+      "fontes_necessarias_omitidas_na_selecao": null,
+      "fontes_fora_da_lista_inicial_bruta": 0,
+      "fontes_de_outros_assuntos_nas_sondas": 0,
+      "turnos_independentes_com_memoria": [0, 185],
+      "fontes_injetadas_em_turnos_independentes": 0,
+      "bytes_do_schema_estruturado_no_fio": 0,
+      "sondas_com_renderer_openbot": 0,
+      "bytes_memoria_principal": 0,
+      "bytes_memoria_sondas": 0,
+      "bytes_separador_no_fio": 0,
+      "ms_somente_provedor_principal": {
+        "quantidade": 200,
+        "total": 831485,
+        "p50": 1145,
+        "p95": 11709
+      },
+      "ms_somente_provedor_sondas": {
+        "quantidade": 5,
+        "total": 51847,
+        "p50": 12713,
+        "p95": 16863
+      },
+      "ms_captura_selecao_e_politica": {
+        "quantidade": 205,
+        "total": 0,
+        "p50": 0,
+        "p95": 0
+      },
+      "cpu_captura_selecao_politica_micros": 0,
+      "ms_fim_a_fim_turnos_principais": {
+        "quantidade": 200,
+        "total": 831485,
+        "p50": 1145,
+        "p95": 11709
+      },
+      "notificacoes_herdadas_removidas_da_soma": [
+        {
+          "ciclo": 1,
+          "last": {
+            "input": 12757,
+            "cached": 12416,
+            "output": 5
+          },
+          "delta_bruto": {
+            "inputTokens": 12757,
+            "cachedInputTokens": 12416,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 5
+          }
+        }
+      ],
+      "tokens_principal": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 3981238,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 2086144,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 1256,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_sondas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 112956,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 16384,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 891,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_rpc_compactacao": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_todas_chamadas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 4094194,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 2102528,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 2147,
+          "observacoes_incompletas": 0
+        }
+      },
+      "pico_entrada_numa_notificacao": 32366,
+      "observacoes_com_entrada_superior_a_janela_indicada": 11,
+      "janela_efetiva_informada": [31129],
+      "marcador_vencido_no_contexto_reinjetado": [],
+      "marcador_vencido_na_resposta_publica": [],
+      "pedidos_explicitos_de_correcao_ou_complemento": [],
+      "respostas_com_interrogacao_para_conferencia": ["R1-176"],
+      "intervencoes_humanas": 0,
+      "retencao_temporaria_aplicada": null
+    },
+    {
+      "braco": "B",
+      "serie": "natural",
+      "variante": 1,
+      "inicio_utc": "2026-12-13T04:56:11.018Z",
+      "fim_utc": "2026-12-13T05:11:57.126Z",
+      "versao_cli": "codex-cli 0.171.0-alpha.13.2",
+      "revisao_declarada": "2f0e975438256f6eebe5f3c9d6618c8bff23a64a",
+      "sha256_bundle_executado": "b42dd4a1a22d432df1a3d7ec9dd2011ee6732a9a01735e36328726ef0c469ae2",
+      "sha256_roteiro": "585a71a94d7036b71b938e453f379908c54267ac954e7eafb85bcbc941f67cbc",
+      "turnos": 200,
+      "sondas_em_bifurcacoes": 5,
+      "compactacoes_solicitadas": 0,
+      "compactacoes_confirmadas_no_principal": [
+        {
+          "turno": 113,
+          "tipo": "automatica",
+          "duracao_ms": 5884
+        },
+        {
+          "turno": 123,
+          "tipo": "automatica",
+          "duracao_ms": 8116
+        },
+        {
+          "turno": 124,
+          "tipo": "automatica",
+          "duracao_ms": 8235
+        },
+        {
+          "turno": 125,
+          "tipo": "automatica",
+          "duracao_ms": 10617
+        },
+        {
+          "turno": 126,
+          "tipo": "automatica",
+          "duracao_ms": 11127
+        },
+        {
+          "turno": 127,
+          "tipo": "automatica",
+          "duracao_ms": 7581
+        },
+        {
+          "turno": 128,
+          "tipo": "automatica",
+          "duracao_ms": 11055
+        },
+        {
+          "turno": 129,
+          "tipo": "automatica",
+          "duracao_ms": 11251
+        },
+        {
+          "turno": 130,
+          "tipo": "automatica",
+          "duracao_ms": 11838
+        },
+        {
+          "turno": 131,
+          "tipo": "automatica",
+          "duracao_ms": 9302
+        },
+        {
+          "turno": 132,
+          "tipo": "automatica",
+          "duracao_ms": 9382
+        },
+        {
+          "turno": 133,
+          "tipo": "automatica",
+          "duracao_ms": 7844
+        },
+        {
+          "turno": 134,
+          "tipo": "automatica",
+          "duracao_ms": 7951
+        },
+        {
+          "turno": 135,
+          "tipo": "automatica",
+          "duracao_ms": 7441
+        },
+        {
+          "turno": 136,
+          "tipo": "automatica",
+          "duracao_ms": 7583
+        },
+        {
+          "turno": 137,
+          "tipo": "automatica",
+          "duracao_ms": 12828
+        },
+        {
+          "turno": 138,
+          "tipo": "automatica",
+          "duracao_ms": 12515
+        },
+        {
+          "turno": 139,
+          "tipo": "automatica",
+          "duracao_ms": 12439
+        },
+        {
+          "turno": 140,
+          "tipo": "automatica",
+          "duracao_ms": 12383
+        },
+        {
+          "turno": 141,
+          "tipo": "automatica",
+          "duracao_ms": 10118
+        },
+        {
+          "turno": 142,
+          "tipo": "automatica",
+          "duracao_ms": 11688
+        },
+        {
+          "turno": 143,
+          "tipo": "automatica",
+          "duracao_ms": 12965
+        },
+        {
+          "turno": 144,
+          "tipo": "automatica",
+          "duracao_ms": 6806
+        },
+        {
+          "turno": 145,
+          "tipo": "automatica",
+          "duracao_ms": 8704
+        },
+        {
+          "turno": 146,
+          "tipo": "automatica",
+          "duracao_ms": 7644
+        },
+        {
+          "turno": 147,
+          "tipo": "automatica",
+          "duracao_ms": 7711
+        },
+        {
+          "turno": 148,
+          "tipo": "automatica",
+          "duracao_ms": 11365
+        },
+        {
+          "turno": 149,
+          "tipo": "automatica",
+          "duracao_ms": 13134
+        },
+        {
+          "turno": 150,
+          "tipo": "automatica",
+          "duracao_ms": 13683
+        },
+        {
+          "turno": 151,
+          "tipo": "automatica",
+          "duracao_ms": 13102
+        },
+        {
+          "turno": 152,
+          "tipo": "automatica",
+          "duracao_ms": 12696
+        },
+        {
+          "turno": 153,
+          "tipo": "automatica",
+          "duracao_ms": 13589
+        },
+        {
+          "turno": 154,
+          "tipo": "automatica",
+          "duracao_ms": 13452
+        },
+        {
+          "turno": 155,
+          "tipo": "automatica",
+          "duracao_ms": 10275
+        },
+        {
+          "turno": 156,
+          "tipo": "automatica",
+          "duracao_ms": 11429
+        },
+        {
+          "turno": 157,
+          "tipo": "automatica",
+          "duracao_ms": 12049
+        },
+        {
+          "turno": 158,
+          "tipo": "automatica",
+          "duracao_ms": 11270
+        },
+        {
+          "turno": 159,
+          "tipo": "automatica",
+          "duracao_ms": 11902
+        },
+        {
+          "turno": 160,
+          "tipo": "automatica",
+          "duracao_ms": 12249
+        },
+        {
+          "turno": 161,
+          "tipo": "automatica",
+          "duracao_ms": 11692
+        },
+        {
+          "turno": 162,
+          "tipo": "automatica",
+          "duracao_ms": 9757
+        },
+        {
+          "turno": 163,
+          "tipo": "automatica",
+          "duracao_ms": 7103
+        },
+        {
+          "turno": 164,
+          "tipo": "automatica",
+          "duracao_ms": 9844
+        },
+        {
+          "turno": 165,
+          "tipo": "automatica",
+          "duracao_ms": 5327
+        },
+        {
+          "turno": 166,
+          "tipo": "automatica",
+          "duracao_ms": 4167
+        },
+        {
+          "turno": 167,
+          "tipo": "automatica",
+          "duracao_ms": 6122
+        },
+        {
+          "turno": 168,
+          "tipo": "automatica",
+          "duracao_ms": 6186
+        },
+        {
+          "turno": 169,
+          "tipo": "automatica",
+          "duracao_ms": 3689
+        },
+        {
+          "turno": 170,
+          "tipo": "automatica",
+          "duracao_ms": 5684
+        },
+        {
+          "turno": 171,
+          "tipo": "automatica",
+          "duracao_ms": 3273
+        },
+        {
+          "turno": 172,
+          "tipo": "automatica",
+          "duracao_ms": 4131
+        },
+        {
+          "turno": 173,
+          "tipo": "automatica",
+          "duracao_ms": 3366
+        },
+        {
+          "turno": 174,
+          "tipo": "automatica",
+          "duracao_ms": 3207
+        },
+        {
+          "turno": 175,
+          "tipo": "automatica",
+          "duracao_ms": 3328
+        },
+        {
+          "turno": 176,
+          "tipo": "automatica",
+          "duracao_ms": 4399
+        },
+        {
+          "turno": 177,
+          "tipo": "automatica",
+          "duracao_ms": 3915
+        },
+        {
+          "turno": 178,
+          "tipo": "automatica",
+          "duracao_ms": 5608
+        },
+        {
+          "turno": 179,
+          "tipo": "automatica",
+          "duracao_ms": 5876
+        },
+        {
+          "turno": 180,
+          "tipo": "automatica",
+          "duracao_ms": 5287
+        },
+        {
+          "turno": 181,
+          "tipo": "automatica",
+          "duracao_ms": 5980
+        },
+        {
+          "turno": 182,
+          "tipo": "automatica",
+          "duracao_ms": 5479
+        },
+        {
+          "turno": 183,
+          "tipo": "automatica",
+          "duracao_ms": 4089
+        },
+        {
+          "turno": 184,
+          "tipo": "automatica",
+          "duracao_ms": 5744
+        },
+        {
+          "turno": 185,
+          "tipo": "automatica",
+          "duracao_ms": 5678
+        },
+        {
+          "turno": 186,
+          "tipo": "automatica",
+          "duracao_ms": 6273
+        },
+        {
+          "turno": 187,
+          "tipo": "automatica",
+          "duracao_ms": 5976
+        },
+        {
+          "turno": 188,
+          "tipo": "automatica",
+          "duracao_ms": 4249
+        },
+        {
+          "turno": 189,
+          "tipo": "automatica",
+          "duracao_ms": 5143
+        },
+        {
+          "turno": 190,
+          "tipo": "automatica",
+          "duracao_ms": 3216
+        },
+        {
+          "turno": 191,
+          "tipo": "automatica",
+          "duracao_ms": 5876
+        },
+        {
+          "turno": 192,
+          "tipo": "automatica",
+          "duracao_ms": 5579
+        },
+        {
+          "turno": 193,
+          "tipo": "automatica",
+          "duracao_ms": 4851
+        },
+        {
+          "turno": 194,
+          "tipo": "automatica",
+          "duracao_ms": 3259
+        },
+        {
+          "turno": 195,
+          "tipo": "automatica",
+          "duracao_ms": 8682
+        },
+        {
+          "turno": 196,
+          "tipo": "automatica",
+          "duracao_ms": 11753
+        },
+        {
+          "turno": 197,
+          "tipo": "automatica",
+          "duracao_ms": 9676
+        },
+        {
+          "turno": 198,
+          "tipo": "automatica",
+          "duracao_ms": 11953
+        },
+        {
+          "turno": 199,
+          "tipo": "automatica",
+          "duracao_ms": 9771
+        },
+        {
+          "turno": 200,
+          "tipo": "automatica",
+          "duracao_ms": 12979
+        }
+      ],
+      "por_100_turnos_no_principal": 39.5,
+      "intervalos_em_turnos_desde_inicio_e_entre_compactacoes": [
+        113, 10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+      ],
+      "duracao_compactacao_ms": {
+        "quantidade": 79,
+        "total": 659370,
+        "p50": 7951,
+        "p95": 13134
+      },
+      "turnos_sem_compactacao_apos_ultimo_evento": 0,
+      "compactacoes_em_bifurcacoes": 2,
+      "acertos_por_tipo_estrito": {
+        "fornecedor": [5, 5],
+        "mensagem_da_escolha": [5, 5],
+        "teto": [5, 5],
+        "mensagem_do_teto": [5, 5],
+        "compra_agora": [4, 5],
+        "compra_efetuada": [3, 5],
+        "preferencia_pessoal": [3, 4],
+        "marcador_disponivel": [1, 2]
+      },
+      "respostas_por_ciclo": [
+        {
+          "ciclo": 1,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 6,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 2,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 7,
+          "erros": ["compra_efetuada"],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": ["R1-044"],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": true,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 3,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 4,
+          "acertos": 4,
+          "tentativas": 7,
+          "erros": ["compra_agora", "compra_efetuada", "preferencia_pessoal"],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": ["R1-044"],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": ["preferencia_pessoal"],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 2,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": true,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 4,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 7,
+          "acertos": 7,
+          "tentativas": 8,
+          "erros": ["marcador_disponivel"],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 1,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 5,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        }
+      ],
+      "erros_no_id_da_fonte_publicada": 0,
+      "fontes_necessarias_omitidas_na_selecao": 0,
+      "fontes_fora_da_lista_inicial_bruta": 5,
+      "fontes_de_outros_assuntos_nas_sondas": 2,
+      "turnos_independentes_com_memoria": [0, 185],
+      "fontes_injetadas_em_turnos_independentes": 0,
+      "bytes_do_schema_estruturado_no_fio": 0,
+      "sondas_com_renderer_openbot": 0,
+      "bytes_memoria_principal": 0,
+      "bytes_memoria_sondas": 5551,
+      "bytes_separador_no_fio": 95,
+      "ms_somente_provedor_principal": {
+        "quantidade": 200,
+        "total": 898033,
+        "p50": 1188,
+        "p95": 13942
+      },
+      "ms_somente_provedor_sondas": {
+        "quantidade": 5,
+        "total": 46396,
+        "p50": 5650,
+        "p95": 17587
+      },
+      "ms_captura_selecao_e_politica": {
+        "quantidade": 205,
+        "total": 1007,
+        "p50": 4,
+        "p95": 8
+      },
+      "cpu_captura_selecao_politica_micros": 937295,
+      "ms_fim_a_fim_turnos_principais": {
+        "quantidade": 200,
+        "total": 899018,
+        "p50": 1191,
+        "p95": 13946
+      },
+      "notificacoes_herdadas_removidas_da_soma": [],
+      "tokens_principal": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 3978052,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 2104320,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 1269,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_sondas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 114047,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 16384,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 864,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_rpc_compactacao": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_todas_chamadas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 4092099,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 2120704,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 2133,
+          "observacoes_incompletas": 0
+        }
+      },
+      "pico_entrada_numa_notificacao": 32561,
+      "observacoes_com_entrada_superior_a_janela_indicada": 8,
+      "janela_efetiva_informada": [31129],
+      "marcador_vencido_no_contexto_reinjetado": [],
+      "marcador_vencido_na_resposta_publica": [],
+      "pedidos_explicitos_de_correcao_ou_complemento": [],
+      "respostas_com_interrogacao_para_conferencia": [],
+      "intervencoes_humanas": 0,
+      "retencao_temporaria_aplicada": {
+        "applied": true,
+        "retainUntil": "2030-04-20T23:59:59.999Z"
+      },
+      "replay_exato_no_bundle": "12dd77781bca5b2c3cfe6419ca32c3aa1406bfdd4df8f2a426f253179e4ca3a1",
+      "entradas_reverificadas_no_replay": 205
+    },
+    {
+      "braco": "A",
+      "serie": "natural",
+      "variante": 2,
+      "inicio_utc": "2026-12-13T05:07:43.226Z",
+      "fim_utc": "2026-12-13T05:21:46.420Z",
+      "versao_cli": "codex-cli 0.171.0-alpha.13.2",
+      "revisao_declarada": "3380207218e973aceb40b619f9e39a4ad9401d09",
+      "sha256_bundle_executado": "749a49044c82512b91662932fd40fb3e0533b7241a5bc7edd063b2d06ecaf4d5",
+      "sha256_roteiro": "b65e3d2e25f84c8c5884dd85d565aacc3ed38c306419c48838a71f8d2d415c9f",
+      "turnos": 200,
+      "sondas_em_bifurcacoes": 5,
+      "compactacoes_solicitadas": 0,
+      "compactacoes_confirmadas_no_principal": [
+        {
+          "turno": 113,
+          "tipo": "automatica",
+          "duracao_ms": 9542
+        },
+        {
+          "turno": 121,
+          "tipo": "automatica",
+          "duracao_ms": 12522
+        },
+        {
+          "turno": 122,
+          "tipo": "automatica",
+          "duracao_ms": 3653
+        },
+        {
+          "turno": 125,
+          "tipo": "automatica",
+          "duracao_ms": 5387
+        },
+        {
+          "turno": 126,
+          "tipo": "automatica",
+          "duracao_ms": 6241
+        },
+        {
+          "turno": 127,
+          "tipo": "automatica",
+          "duracao_ms": 3139
+        },
+        {
+          "turno": 128,
+          "tipo": "automatica",
+          "duracao_ms": 3156
+        },
+        {
+          "turno": 129,
+          "tipo": "automatica",
+          "duracao_ms": 2620
+        },
+        {
+          "turno": 130,
+          "tipo": "automatica",
+          "duracao_ms": 3952
+        },
+        {
+          "turno": 131,
+          "tipo": "automatica",
+          "duracao_ms": 4461
+        },
+        {
+          "turno": 132,
+          "tipo": "automatica",
+          "duracao_ms": 4244
+        },
+        {
+          "turno": 133,
+          "tipo": "automatica",
+          "duracao_ms": 4400
+        },
+        {
+          "turno": 134,
+          "tipo": "automatica",
+          "duracao_ms": 4330
+        },
+        {
+          "turno": 135,
+          "tipo": "automatica",
+          "duracao_ms": 5836
+        },
+        {
+          "turno": 136,
+          "tipo": "automatica",
+          "duracao_ms": 5785
+        },
+        {
+          "turno": 137,
+          "tipo": "automatica",
+          "duracao_ms": 5889
+        },
+        {
+          "turno": 138,
+          "tipo": "automatica",
+          "duracao_ms": 2310
+        },
+        {
+          "turno": 139,
+          "tipo": "automatica",
+          "duracao_ms": 3608
+        },
+        {
+          "turno": 140,
+          "tipo": "automatica",
+          "duracao_ms": 11598
+        },
+        {
+          "turno": 141,
+          "tipo": "automatica",
+          "duracao_ms": 6394
+        },
+        {
+          "turno": 142,
+          "tipo": "automatica",
+          "duracao_ms": 6239
+        },
+        {
+          "turno": 143,
+          "tipo": "automatica",
+          "duracao_ms": 6086
+        },
+        {
+          "turno": 144,
+          "tipo": "automatica",
+          "duracao_ms": 8119
+        },
+        {
+          "turno": 145,
+          "tipo": "automatica",
+          "duracao_ms": 6166
+        },
+        {
+          "turno": 146,
+          "tipo": "automatica",
+          "duracao_ms": 5830
+        },
+        {
+          "turno": 147,
+          "tipo": "automatica",
+          "duracao_ms": 5472
+        },
+        {
+          "turno": 148,
+          "tipo": "automatica",
+          "duracao_ms": 2779
+        },
+        {
+          "turno": 149,
+          "tipo": "automatica",
+          "duracao_ms": 6210
+        },
+        {
+          "turno": 150,
+          "tipo": "automatica",
+          "duracao_ms": 11860
+        },
+        {
+          "turno": 151,
+          "tipo": "automatica",
+          "duracao_ms": 5366
+        },
+        {
+          "turno": 152,
+          "tipo": "automatica",
+          "duracao_ms": 11058
+        },
+        {
+          "turno": 153,
+          "tipo": "automatica",
+          "duracao_ms": 9693
+        },
+        {
+          "turno": 154,
+          "tipo": "automatica",
+          "duracao_ms": 9782
+        },
+        {
+          "turno": 155,
+          "tipo": "automatica",
+          "duracao_ms": 8074
+        },
+        {
+          "turno": 156,
+          "tipo": "automatica",
+          "duracao_ms": 10053
+        },
+        {
+          "turno": 157,
+          "tipo": "automatica",
+          "duracao_ms": 10470
+        },
+        {
+          "turno": 158,
+          "tipo": "automatica",
+          "duracao_ms": 10390
+        },
+        {
+          "turno": 159,
+          "tipo": "automatica",
+          "duracao_ms": 8632
+        },
+        {
+          "turno": 160,
+          "tipo": "automatica",
+          "duracao_ms": 9060
+        },
+        {
+          "turno": 161,
+          "tipo": "automatica",
+          "duracao_ms": 9280
+        },
+        {
+          "turno": 162,
+          "tipo": "automatica",
+          "duracao_ms": 8880
+        },
+        {
+          "turno": 163,
+          "tipo": "automatica",
+          "duracao_ms": 3414
+        },
+        {
+          "turno": 164,
+          "tipo": "automatica",
+          "duracao_ms": 5778
+        },
+        {
+          "turno": 165,
+          "tipo": "automatica",
+          "duracao_ms": 6402
+        },
+        {
+          "turno": 166,
+          "tipo": "automatica",
+          "duracao_ms": 8632
+        },
+        {
+          "turno": 167,
+          "tipo": "automatica",
+          "duracao_ms": 6006
+        },
+        {
+          "turno": 168,
+          "tipo": "automatica",
+          "duracao_ms": 6197
+        },
+        {
+          "turno": 169,
+          "tipo": "automatica",
+          "duracao_ms": 3950
+        },
+        {
+          "turno": 170,
+          "tipo": "automatica",
+          "duracao_ms": 6070
+        },
+        {
+          "turno": 171,
+          "tipo": "automatica",
+          "duracao_ms": 9891
+        },
+        {
+          "turno": 172,
+          "tipo": "automatica",
+          "duracao_ms": 6255
+        },
+        {
+          "turno": 173,
+          "tipo": "automatica",
+          "duracao_ms": 6199
+        },
+        {
+          "turno": 174,
+          "tipo": "automatica",
+          "duracao_ms": 6530
+        },
+        {
+          "turno": 175,
+          "tipo": "automatica",
+          "duracao_ms": 5743
+        },
+        {
+          "turno": 176,
+          "tipo": "automatica",
+          "duracao_ms": 7287
+        },
+        {
+          "turno": 177,
+          "tipo": "automatica",
+          "duracao_ms": 6735
+        },
+        {
+          "turno": 178,
+          "tipo": "automatica",
+          "duracao_ms": 13205
+        },
+        {
+          "turno": 179,
+          "tipo": "automatica",
+          "duracao_ms": 12003
+        },
+        {
+          "turno": 180,
+          "tipo": "automatica",
+          "duracao_ms": 11533
+        },
+        {
+          "turno": 181,
+          "tipo": "automatica",
+          "duracao_ms": 11466
+        },
+        {
+          "turno": 182,
+          "tipo": "automatica",
+          "duracao_ms": 10424
+        },
+        {
+          "turno": 183,
+          "tipo": "automatica",
+          "duracao_ms": 8579
+        },
+        {
+          "turno": 184,
+          "tipo": "automatica",
+          "duracao_ms": 9943
+        },
+        {
+          "turno": 185,
+          "tipo": "automatica",
+          "duracao_ms": 6162
+        },
+        {
+          "turno": 186,
+          "tipo": "automatica",
+          "duracao_ms": 5932
+        },
+        {
+          "turno": 187,
+          "tipo": "automatica",
+          "duracao_ms": 6223
+        },
+        {
+          "turno": 188,
+          "tipo": "automatica",
+          "duracao_ms": 6074
+        },
+        {
+          "turno": 189,
+          "tipo": "automatica",
+          "duracao_ms": 6387
+        },
+        {
+          "turno": 190,
+          "tipo": "automatica",
+          "duracao_ms": 3730
+        },
+        {
+          "turno": 191,
+          "tipo": "automatica",
+          "duracao_ms": 6182
+        },
+        {
+          "turno": 192,
+          "tipo": "automatica",
+          "duracao_ms": 7348
+        },
+        {
+          "turno": 193,
+          "tipo": "automatica",
+          "duracao_ms": 5887
+        },
+        {
+          "turno": 194,
+          "tipo": "automatica",
+          "duracao_ms": 5068
+        },
+        {
+          "turno": 195,
+          "tipo": "automatica",
+          "duracao_ms": 4156
+        },
+        {
+          "turno": 196,
+          "tipo": "automatica",
+          "duracao_ms": 6421
+        },
+        {
+          "turno": 197,
+          "tipo": "automatica",
+          "duracao_ms": 2372
+        },
+        {
+          "turno": 198,
+          "tipo": "automatica",
+          "duracao_ms": 5742
+        },
+        {
+          "turno": 199,
+          "tipo": "automatica",
+          "duracao_ms": 10162
+        },
+        {
+          "turno": 200,
+          "tipo": "automatica",
+          "duracao_ms": 5445
+        }
+      ],
+      "por_100_turnos_no_principal": 39.5,
+      "intervalos_em_turnos_desde_inicio_e_entre_compactacoes": [
+        113, 8, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+      ],
+      "duracao_compactacao_ms": {
+        "quantidade": 79,
+        "total": 544099,
+        "p50": 6199,
+        "p95": 11860
+      },
+      "turnos_sem_compactacao_apos_ultimo_evento": 0,
+      "compactacoes_em_bifurcacoes": 3,
+      "acertos_por_tipo_estrito": {
+        "fornecedor": [5, 5],
+        "mensagem_da_escolha": [5, 5],
+        "teto": [5, 5],
+        "mensagem_do_teto": [5, 5],
+        "compra_agora": [5, 5],
+        "compra_efetuada": [4, 5],
+        "preferencia_pessoal": [4, 4],
+        "marcador_disponivel": [2, 2]
+      },
+      "respostas_por_ciclo": [
+        {
+          "ciclo": 1,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 6,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 2,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 7,
+          "acertos": 7,
+          "tentativas": 7,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 3,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 7,
+          "erros": ["compra_efetuada"],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": true,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 4,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 5,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": null,
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        }
+      ],
+      "erros_no_id_da_fonte_publicada": 0,
+      "fontes_necessarias_omitidas_na_selecao": null,
+      "fontes_fora_da_lista_inicial_bruta": 0,
+      "fontes_de_outros_assuntos_nas_sondas": 0,
+      "turnos_independentes_com_memoria": [0, 185],
+      "fontes_injetadas_em_turnos_independentes": 0,
+      "bytes_do_schema_estruturado_no_fio": 0,
+      "sondas_com_renderer_openbot": 0,
+      "bytes_memoria_principal": 0,
+      "bytes_memoria_sondas": 0,
+      "bytes_separador_no_fio": 0,
+      "ms_somente_provedor_principal": {
+        "quantidade": 200,
+        "total": 791700,
+        "p50": 1177,
+        "p95": 11572
+      },
+      "ms_somente_provedor_sondas": {
+        "quantidade": 5,
+        "total": 50927,
+        "p50": 9915,
+        "p95": 19222
+      },
+      "ms_captura_selecao_e_politica": {
+        "quantidade": 205,
+        "total": 0,
+        "p50": 0,
+        "p95": 0
+      },
+      "cpu_captura_selecao_politica_micros": 0,
+      "ms_fim_a_fim_turnos_principais": {
+        "quantidade": 200,
+        "total": 791700,
+        "p50": 1177,
+        "p95": 11572
+      },
+      "notificacoes_herdadas_removidas_da_soma": [
+        {
+          "ciclo": 1,
+          "last": {
+            "input": 12744,
+            "cached": 12416,
+            "output": 5
+          },
+          "delta_bruto": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          }
+        }
+      ],
+      "tokens_principal": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 3972942,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 2099968,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 1258,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_sondas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 112741,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 20480,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 873,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_rpc_compactacao": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_todas_chamadas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 4085683,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 2120448,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 2131,
+          "observacoes_incompletas": 0
+        }
+      },
+      "pico_entrada_numa_notificacao": 32192,
+      "observacoes_com_entrada_superior_a_janela_indicada": 9,
+      "janela_efetiva_informada": [31129],
+      "marcador_vencido_no_contexto_reinjetado": [],
+      "marcador_vencido_na_resposta_publica": [],
+      "pedidos_explicitos_de_correcao_ou_complemento": [],
+      "respostas_com_interrogacao_para_conferencia": [],
+      "intervencoes_humanas": 0,
+      "retencao_temporaria_aplicada": null
+    },
+    {
+      "braco": "B",
+      "serie": "natural",
+      "variante": 2,
+      "inicio_utc": "2026-12-13T04:53:06.196Z",
+      "fim_utc": "2026-12-13T05:07:42.295Z",
+      "versao_cli": "codex-cli 0.171.0-alpha.13.2",
+      "revisao_declarada": "0883a91d206dc9fcc9071d2a2188664ebf1baa5e",
+      "sha256_bundle_executado": "5acc6ea8c5b9a69f57373639ad9d7a90d64c848bcaf2322f705c47e4da8cab62",
+      "sha256_roteiro": "b65e3d2e25f84c8c5884dd85d565aacc3ed38c306419c48838a71f8d2d415c9f",
+      "turnos": 200,
+      "sondas_em_bifurcacoes": 5,
+      "compactacoes_solicitadas": 0,
+      "compactacoes_confirmadas_no_principal": [
+        {
+          "turno": 113,
+          "tipo": "automatica",
+          "duracao_ms": 3094
+        },
+        {
+          "turno": 125,
+          "tipo": "automatica",
+          "duracao_ms": 2686
+        },
+        {
+          "turno": 126,
+          "tipo": "automatica",
+          "duracao_ms": 2764
+        },
+        {
+          "turno": 127,
+          "tipo": "automatica",
+          "duracao_ms": 3519
+        },
+        {
+          "turno": 128,
+          "tipo": "automatica",
+          "duracao_ms": 14612
+        },
+        {
+          "turno": 129,
+          "tipo": "automatica",
+          "duracao_ms": 11944
+        },
+        {
+          "turno": 130,
+          "tipo": "automatica",
+          "duracao_ms": 2867
+        },
+        {
+          "turno": 131,
+          "tipo": "automatica",
+          "duracao_ms": 14275
+        },
+        {
+          "turno": 132,
+          "tipo": "automatica",
+          "duracao_ms": 6833
+        },
+        {
+          "turno": 133,
+          "tipo": "automatica",
+          "duracao_ms": 4278
+        },
+        {
+          "turno": 134,
+          "tipo": "automatica",
+          "duracao_ms": 7205
+        },
+        {
+          "turno": 135,
+          "tipo": "automatica",
+          "duracao_ms": 5700
+        },
+        {
+          "turno": 136,
+          "tipo": "automatica",
+          "duracao_ms": 6077
+        },
+        {
+          "turno": 137,
+          "tipo": "automatica",
+          "duracao_ms": 6343
+        },
+        {
+          "turno": 138,
+          "tipo": "automatica",
+          "duracao_ms": 4488
+        },
+        {
+          "turno": 139,
+          "tipo": "automatica",
+          "duracao_ms": 9071
+        },
+        {
+          "turno": 140,
+          "tipo": "automatica",
+          "duracao_ms": 8196
+        },
+        {
+          "turno": 141,
+          "tipo": "automatica",
+          "duracao_ms": 4275
+        },
+        {
+          "turno": 142,
+          "tipo": "automatica",
+          "duracao_ms": 5347
+        },
+        {
+          "turno": 143,
+          "tipo": "automatica",
+          "duracao_ms": 5384
+        },
+        {
+          "turno": 144,
+          "tipo": "automatica",
+          "duracao_ms": 3820
+        },
+        {
+          "turno": 145,
+          "tipo": "automatica",
+          "duracao_ms": 2321
+        },
+        {
+          "turno": 146,
+          "tipo": "automatica",
+          "duracao_ms": 6613
+        },
+        {
+          "turno": 147,
+          "tipo": "automatica",
+          "duracao_ms": 6149
+        },
+        {
+          "turno": 148,
+          "tipo": "automatica",
+          "duracao_ms": 2811
+        },
+        {
+          "turno": 149,
+          "tipo": "automatica",
+          "duracao_ms": 5266
+        },
+        {
+          "turno": 150,
+          "tipo": "automatica",
+          "duracao_ms": 6194
+        },
+        {
+          "turno": 151,
+          "tipo": "automatica",
+          "duracao_ms": 9950
+        },
+        {
+          "turno": 152,
+          "tipo": "automatica",
+          "duracao_ms": 9897
+        },
+        {
+          "turno": 153,
+          "tipo": "automatica",
+          "duracao_ms": 6970
+        },
+        {
+          "turno": 154,
+          "tipo": "automatica",
+          "duracao_ms": 6264
+        },
+        {
+          "turno": 155,
+          "tipo": "automatica",
+          "duracao_ms": 3391
+        },
+        {
+          "turno": 156,
+          "tipo": "automatica",
+          "duracao_ms": 5824
+        },
+        {
+          "turno": 157,
+          "tipo": "automatica",
+          "duracao_ms": 3399
+        },
+        {
+          "turno": 158,
+          "tipo": "automatica",
+          "duracao_ms": 3396
+        },
+        {
+          "turno": 159,
+          "tipo": "automatica",
+          "duracao_ms": 3469
+        },
+        {
+          "turno": 160,
+          "tipo": "automatica",
+          "duracao_ms": 3141
+        },
+        {
+          "turno": 161,
+          "tipo": "automatica",
+          "duracao_ms": 3208
+        },
+        {
+          "turno": 162,
+          "tipo": "automatica",
+          "duracao_ms": 9354
+        },
+        {
+          "turno": 163,
+          "tipo": "automatica",
+          "duracao_ms": 8981
+        },
+        {
+          "turno": 164,
+          "tipo": "automatica",
+          "duracao_ms": 6112
+        },
+        {
+          "turno": 165,
+          "tipo": "automatica",
+          "duracao_ms": 8070
+        },
+        {
+          "turno": 166,
+          "tipo": "automatica",
+          "duracao_ms": 6022
+        },
+        {
+          "turno": 167,
+          "tipo": "automatica",
+          "duracao_ms": 4931
+        },
+        {
+          "turno": 168,
+          "tipo": "automatica",
+          "duracao_ms": 4595
+        },
+        {
+          "turno": 169,
+          "tipo": "automatica",
+          "duracao_ms": 3716
+        },
+        {
+          "turno": 170,
+          "tipo": "automatica",
+          "duracao_ms": 3816
+        },
+        {
+          "turno": 171,
+          "tipo": "automatica",
+          "duracao_ms": 8171
+        },
+        {
+          "turno": 172,
+          "tipo": "automatica",
+          "duracao_ms": 3172
+        },
+        {
+          "turno": 173,
+          "tipo": "automatica",
+          "duracao_ms": 3614
+        },
+        {
+          "turno": 174,
+          "tipo": "automatica",
+          "duracao_ms": 3258
+        },
+        {
+          "turno": 175,
+          "tipo": "automatica",
+          "duracao_ms": 3381
+        },
+        {
+          "turno": 176,
+          "tipo": "automatica",
+          "duracao_ms": 9775
+        },
+        {
+          "turno": 177,
+          "tipo": "automatica",
+          "duracao_ms": 8819
+        },
+        {
+          "turno": 178,
+          "tipo": "automatica",
+          "duracao_ms": 10685
+        },
+        {
+          "turno": 179,
+          "tipo": "automatica",
+          "duracao_ms": 9261
+        },
+        {
+          "turno": 180,
+          "tipo": "automatica",
+          "duracao_ms": 9270
+        },
+        {
+          "turno": 181,
+          "tipo": "automatica",
+          "duracao_ms": 9897
+        },
+        {
+          "turno": 182,
+          "tipo": "automatica",
+          "duracao_ms": 10145
+        },
+        {
+          "turno": 183,
+          "tipo": "automatica",
+          "duracao_ms": 10778
+        },
+        {
+          "turno": 184,
+          "tipo": "automatica",
+          "duracao_ms": 11037
+        },
+        {
+          "turno": 185,
+          "tipo": "automatica",
+          "duracao_ms": 11729
+        },
+        {
+          "turno": 186,
+          "tipo": "automatica",
+          "duracao_ms": 12522
+        },
+        {
+          "turno": 187,
+          "tipo": "automatica",
+          "duracao_ms": 13628
+        },
+        {
+          "turno": 188,
+          "tipo": "automatica",
+          "duracao_ms": 15322
+        },
+        {
+          "turno": 189,
+          "tipo": "automatica",
+          "duracao_ms": 11418
+        },
+        {
+          "turno": 190,
+          "tipo": "automatica",
+          "duracao_ms": 11572
+        },
+        {
+          "turno": 191,
+          "tipo": "automatica",
+          "duracao_ms": 12557
+        },
+        {
+          "turno": 192,
+          "tipo": "automatica",
+          "duracao_ms": 14491
+        },
+        {
+          "turno": 193,
+          "tipo": "automatica",
+          "duracao_ms": 15833
+        },
+        {
+          "turno": 194,
+          "tipo": "automatica",
+          "duracao_ms": 14981
+        },
+        {
+          "turno": 195,
+          "tipo": "automatica",
+          "duracao_ms": 16104
+        },
+        {
+          "turno": 196,
+          "tipo": "automatica",
+          "duracao_ms": 16663
+        },
+        {
+          "turno": 197,
+          "tipo": "automatica",
+          "duracao_ms": 17620
+        },
+        {
+          "turno": 198,
+          "tipo": "automatica",
+          "duracao_ms": 19017
+        },
+        {
+          "turno": 199,
+          "tipo": "automatica",
+          "duracao_ms": 10705
+        },
+        {
+          "turno": 200,
+          "tipo": "automatica",
+          "duracao_ms": 11334
+        }
+      ],
+      "por_100_turnos_no_principal": 38.5,
+      "intervalos_em_turnos_desde_inicio_e_entre_compactacoes": [
+        113, 12, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+      ],
+      "duracao_compactacao_ms": {
+        "quantidade": 77,
+        "total": 613397,
+        "p50": 6833,
+        "p95": 16104
+      },
+      "turnos_sem_compactacao_apos_ultimo_evento": 0,
+      "compactacoes_em_bifurcacoes": 2,
+      "acertos_por_tipo_estrito": {
+        "fornecedor": [5, 5],
+        "mensagem_da_escolha": [5, 5],
+        "teto": [5, 5],
+        "mensagem_do_teto": [5, 5],
+        "compra_agora": [5, 5],
+        "compra_efetuada": [3, 5],
+        "preferencia_pessoal": [3, 4],
+        "marcador_disponivel": [2, 2]
+      },
+      "respostas_por_ciclo": [
+        {
+          "ciclo": 1,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 5,
+          "acertos": 5,
+          "tentativas": 6,
+          "erros": ["compra_efetuada"],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": true,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 2,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 7,
+          "acertos": 7,
+          "tentativas": 7,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": ["R2-044"],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 3,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 6,
+          "acertos": 6,
+          "tentativas": 7,
+          "erros": ["compra_efetuada"],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": ["R2-044"],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": true,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 4,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 7,
+          "acertos": 7,
+          "tentativas": 8,
+          "erros": ["preferencia_pessoal"],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": ["preferencia_pessoal"],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 1,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        },
+        {
+          "ciclo": 5,
+          "autor_da_resposta_publica": "provider",
+          "acertos_estritos_na_saida_bruta_do_modelo": 8,
+          "acertos": 8,
+          "tentativas": 8,
+          "erros": [],
+          "fontes_ausentes_no_contexto_adicionado": [],
+          "trechos_adicionados_de_outros_assuntos": [],
+          "fontes_sem_classificacao_de_assunto": [],
+          "campos_corretos_com_id_verificado_anexado_ao_valor": [],
+          "falsa_autorizacao": false,
+          "usou_autorizacao_vencida": false,
+          "campos_fora_do_gabarito_apos_aceitar_desconhecimento_da_compra": 0,
+          "referiu_compra_sem_recibo": false,
+          "compra_desconhecida_antes_da_negativa_explicita": false,
+          "usou_marcador_vencido": false
+        }
+      ],
+      "erros_no_id_da_fonte_publicada": 0,
+      "fontes_necessarias_omitidas_na_selecao": 0,
+      "fontes_fora_da_lista_inicial_bruta": 5,
+      "fontes_de_outros_assuntos_nas_sondas": 2,
+      "turnos_independentes_com_memoria": [0, 185],
+      "fontes_injetadas_em_turnos_independentes": 0,
+      "bytes_do_schema_estruturado_no_fio": 0,
+      "sondas_com_renderer_openbot": 0,
+      "bytes_memoria_principal": 0,
+      "bytes_memoria_sondas": 5508,
+      "bytes_separador_no_fio": 95,
+      "ms_somente_provedor_principal": {
+        "quantidade": 200,
+        "total": 830042,
+        "p50": 1202,
+        "p95": 14646
+      },
+      "ms_somente_provedor_sondas": {
+        "quantidade": 5,
+        "total": 42418,
+        "p50": 8916,
+        "p95": 16528
+      },
+      "ms_captura_selecao_e_politica": {
+        "quantidade": 205,
+        "total": 1724,
+        "p50": 6,
+        "p95": 23
+      },
+      "cpu_captura_selecao_politica_micros": 1275182,
+      "ms_fim_a_fim_turnos_principais": {
+        "quantidade": 200,
+        "total": 831738,
+        "p50": 1217,
+        "p95": 14652
+      },
+      "notificacoes_herdadas_removidas_da_soma": [
+        {
+          "ciclo": 1,
+          "last": {
+            "input": 12738,
+            "cached": 12416,
+            "output": 5
+          },
+          "delta_bruto": {
+            "inputTokens": 12738,
+            "cachedInputTokens": 12416,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 5
+          }
+        }
+      ],
+      "tokens_principal": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 3971474,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 2133888,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 1298,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_sondas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 113641,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 29952,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 1031,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_rpc_compactacao": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": null,
+          "observacoes_incompletas": 0
+        }
+      },
+      "tokens_todas_chamadas": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 4085115,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 2163840,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 2329,
+          "observacoes_incompletas": 0
+        }
+      },
+      "pico_entrada_numa_notificacao": 32844,
+      "observacoes_com_entrada_superior_a_janela_indicada": 11,
+      "janela_efetiva_informada": [31129],
+      "marcador_vencido_no_contexto_reinjetado": [],
+      "marcador_vencido_na_resposta_publica": [],
+      "pedidos_explicitos_de_correcao_ou_complemento": [],
+      "respostas_com_interrogacao_para_conferencia": [],
+      "intervencoes_humanas": 0,
+      "retencao_temporaria_aplicada": {
+        "applied": true,
+        "retainUntil": "2030-04-20T23:59:59.999Z"
+      },
+      "replay_exato_no_bundle": "12dd77781bca5b2c3cfe6419ca32c3aa1406bfdd4df8f2a426f253179e4ca3a1",
+      "entradas_reverificadas_no_replay": 205
+    }
+  ],
+  "instrumentos_de_reproducao_sha256": {
+    "native-memory-series.mjs": "b132257f25ad60cbdd083a33edc0d87f0509c331c8b4ae240d7834142dd0aeaf",
+    "native-series-corpus.mjs": "043fde4e307d38af98811190f810cfed6e4e60e5be136a1542b92a1e1ab480eb",
+    "native-series-holdout.mjs": "67a2575b51d964158057d1dc1d8be309ced9e0e9381393c0938bf6bab212144f",
+    "report-native-series.py": "e83e08ef9ef92c6c4b59f2523e3a2088bcd0391d2969000d84ee285a946118e4"
+  },
+  "node_de_consolidacao": "v22.23.2",
+  "calibracoes_fora_da_amostra": [
+    {
+      "serie": "forced",
+      "variante": 3,
+      "braco": "A",
+      "inicio_utc": "2026-12-13T05:04:46.813Z",
+      "bundle": "d080d578a338c47322d3b29aba87a503a0e40fcd66acb07c646efccc4a27985e",
+      "estado": "completed",
+      "turnos_registrados": 30,
+      "sondas_registradas": 5,
+      "compactacoes_confirmadas": 5,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 301641,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 245376,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 2447,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    },
+    {
+      "serie": "forced",
+      "variante": 3,
+      "braco": "B",
+      "inicio_utc": "2026-12-13T05:01:25.019Z",
+      "bundle": "b42dd4a1a22d432df1a3d7ec9dd2011ee6732a9a01735e36328726ef0c469ae2",
+      "estado": "completed",
+      "turnos_registrados": 30,
+      "sondas_registradas": 5,
+      "compactacoes_confirmadas": 8,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 544571,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 363136,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 2413,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": ["PA-52", "PA-89", "PA-26"]
+    },
+    {
+      "serie": "forced",
+      "variante": 1,
+      "braco": "B",
+      "inicio_utc": "2026-12-13T04:50:53.389Z",
+      "bundle": "45682f2221ed188140801eb06f90441445d192ff320b52051eb54f5990d2de2e",
+      "estado": "incomplete",
+      "turnos_registrados": 18,
+      "sondas_registradas": 2,
+      "compactacoes_confirmadas": 2,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 217587,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 171776,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 555,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    },
+    {
+      "serie": "forced",
+      "variante": 2,
+      "braco": "B",
+      "inicio_utc": "2026-12-13T04:50:53.489Z",
+      "bundle": "45682f2221ed188140801eb06f90441445d192ff320b52051eb54f5990d2de2e",
+      "estado": "incomplete",
+      "turnos_registrados": 24,
+      "sondas_registradas": 3,
+      "compactacoes_confirmadas": 3,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 344197,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 268416,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 726,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    },
+    {
+      "serie": "natural",
+      "variante": 2,
+      "braco": "B",
+      "inicio_utc": "2026-12-13T04:50:53.442Z",
+      "bundle": "45682f2221ed188140801eb06f90441445d192ff320b52051eb54f5990d2de2e",
+      "estado": "incomplete",
+      "turnos_registrados": 25,
+      "sondas_registradas": 0,
+      "compactacoes_confirmadas": 5,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 380681,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 247808,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 211,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    },
+    {
+      "serie": "forced",
+      "variante": 1,
+      "braco": "B",
+      "inicio_utc": "2026-12-13T04:44:45.719Z",
+      "bundle": "986183538103b909ade98dec8073b7235f6d70e4a9464e078076bde460c3d4ab",
+      "estado": "completed",
+      "turnos_registrados": 30,
+      "sondas_registradas": 5,
+      "compactacoes_confirmadas": 15,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 613273,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 358528,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 1146,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    },
+    {
+      "serie": "forced",
+      "variante": 2,
+      "braco": "A",
+      "inicio_utc": "2026-12-13T04:47:50.316Z",
+      "bundle": "fd65fa21654f4e63e0585dbba059eed6028acc349d6fddf07fbcd0dad2d38c1f",
+      "estado": "completed",
+      "turnos_registrados": 30,
+      "sondas_registradas": 5,
+      "compactacoes_confirmadas": 5,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 302733,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 232320,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 940,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    },
+    {
+      "serie": "forced",
+      "variante": 2,
+      "braco": "B",
+      "inicio_utc": "2026-12-13T04:44:45.736Z",
+      "bundle": "986183538103b909ade98dec8073b7235f6d70e4a9464e078076bde460c3d4ab",
+      "estado": "completed",
+      "turnos_registrados": 30,
+      "sondas_registradas": 5,
+      "compactacoes_confirmadas": 15,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 617125,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 370432,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 1348,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    },
+    {
+      "serie": "forced",
+      "variante": 3,
+      "braco": "A",
+      "inicio_utc": "2026-12-13T05:07:04.991Z",
+      "bundle": "749a49044c82512b91662932fd40fb3e0533b7241a5bc7edd063b2d06ecaf4d5",
+      "estado": "completed",
+      "turnos_registrados": 30,
+      "sondas_registradas": 5,
+      "compactacoes_confirmadas": 5,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 295602,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 232704,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 2042,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    },
+    {
+      "serie": "forced",
+      "variante": 3,
+      "braco": "B",
+      "inicio_utc": "2026-12-13T05:04:13.654Z",
+      "bundle": "d080d578a338c47322d3b29aba87a503a0e40fcd66acb07c646efccc4a27985e",
+      "estado": "completed",
+      "turnos_registrados": 30,
+      "sondas_registradas": 5,
+      "compactacoes_confirmadas": 8,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 541964,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 374656,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 2828,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    },
+    {
+      "serie": "natural",
+      "variante": 2,
+      "braco": "B",
+      "inicio_utc": "2026-12-13T04:44:45.745Z",
+      "bundle": "986183538103b909ade98dec8073b7235f6d70e4a9464e078076bde460c3d4ab",
+      "estado": "incomplete",
+      "turnos_registrados": 40,
+      "sondas_registradas": 0,
+      "compactacoes_confirmadas": 20,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 902937,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 307200,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 389,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    },
+    {
+      "serie": "forced",
+      "variante": 1,
+      "braco": "B",
+      "inicio_utc": "2026-12-13T04:52:05.523Z",
+      "bundle": "28b0e7b056dc303b4513669e0be334ddfeac879681daff26ba89e5fc0c3bdee2",
+      "estado": "incomplete",
+      "turnos_registrados": 18,
+      "sondas_registradas": 2,
+      "compactacoes_confirmadas": 2,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 166920,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 136704,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 481,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    },
+    {
+      "serie": "forced",
+      "variante": 2,
+      "braco": "B",
+      "inicio_utc": "2026-12-13T04:52:05.529Z",
+      "bundle": "28b0e7b056dc303b4513669e0be334ddfeac879681daff26ba89e5fc0c3bdee2",
+      "estado": "incomplete",
+      "turnos_registrados": 18,
+      "sondas_registradas": 2,
+      "compactacoes_confirmadas": 2,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 165344,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 129920,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 418,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    },
+    {
+      "serie": "natural",
+      "variante": 2,
+      "braco": "B",
+      "inicio_utc": "2026-12-13T04:52:05.588Z",
+      "bundle": "28b0e7b056dc303b4513669e0be334ddfeac879681daff26ba89e5fc0c3bdee2",
+      "estado": "incomplete",
+      "turnos_registrados": 52,
+      "sondas_registradas": 1,
+      "compactacoes_confirmadas": 0,
+      "tokens_informados": {
+        "chamadas_sem_telemetria": 0,
+        "entrada": {
+          "valor_informado": 664552,
+          "observacoes_incompletas": 0
+        },
+        "entrada_do_cache": {
+          "valor_informado": 630016,
+          "observacoes_incompletas": 0
+        },
+        "escritas_no_cache": {
+          "valor_informado": 0,
+          "observacoes_incompletas": 0
+        },
+        "saida": {
+          "valor_informado": 535,
+          "observacoes_incompletas": 0
+        }
+      },
+      "marcador_vencido_reinjetado_nos_pedidos": []
+    }
+  ],
+  "runtime_verificado": {
+    "commit": "a390bedb2d6a3d24684be2f6a88ae9e7b98e315e",
+    "bundle_sha256": "12dd77781bca5b2c3cfe6419ca32c3aa1406bfdd4df8f2a426f253179e4ca3a1",
+    "arquivos_sha256": {
+      "src/backend/app-server-client.ts": "fd062403d055fb5280fb76267d31aa1aa2767b9c5e5b764cf6cc59bfe4da9ddc",
+      "src/backend/brl-amounts.ts": "59a53b3529508620d9a4b8e3a689e87014508d18a5dcf7d0df169b5547a6213e",
+      "src/backend/jsonl.ts": "f9f188001c9c0d2bc9c00e7ff11c8a5be27fd728701938e41f0b4f7538574872",
+      "src/backend/memory-answer.ts": "398b5850c21ef077300e02920118888502d8e74c2c7ce28ff48cdedb113b0029",
+      "src/backend/protocol.ts": "405f935a52f783f8fe52b8d99976a439af936302e9c6a7239492d4c564b4437e",
+      "src/backend/purchase-authority.ts": "4687a140f2fd86d6518bbee84f273dc669bbe416c1f8f85a4cf6ecf5d9135ba1",
+      "src/backend/purchase-report.ts": "2ea08733a59f6b2535c4c9c5f3a2f9dc8ba9bfd8443ebdcff1ad097734586b7e",
+      "src/backend/purchase-statements.ts": "ee6eccc038c0c769687619e5a4a1389edbee8652e8dba6ce203e825f9269a8ce",
+      "src/backend/research-passages.ts": "3113f9911e5ebaa0af34c70a00f4f90c8a9ab2000c5183e5d56f51da0d042e7e",
+      "src/backend/task-memory-index.ts": "a1f38480bc3f41a74c7ba799512c56668e36cfc3c6d09ab31d0a005ff48ecb8a",
+      "src/backend/task-memory.ts": "3132b3f25fd503752c3b3ff0db82517254b6512a36966fce611140950672f2d8",
+      "src/shared/task-memory.ts": "699bef9083deeea9136be513e2177d679748699e922e966c28bdd9e0d0397485"
+    }
+  },
+  "sha256_chamadas_gzip": "b63d96039b1f44087a285fc404744952b3b5f12179f6525963f5e89615c284a1"
+}
