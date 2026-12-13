@@ -8,7 +8,7 @@ import type {
   TaskMemoryEntry,
   TaskMemoryView,
 } from "../shared/task-memory";
-import { rememberedStatement, REMOVED_SOURCE_TEXT, retentionDeadline } from "../shared/task-memory";
+import { REMOVED_SOURCE_TEXT, rememberedStatement, retentionDeadline } from "../shared/task-memory";
 import { amountsInReais } from "./brl-amounts";
 import { MemoryStrategyRegistry, type MemoryTarget, type MemoryTurn } from "./memory-strategies";
 import {
