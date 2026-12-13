@@ -1446,6 +1446,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const research = this.research;
       let researchRun: string | undefined;
       let verifiedUrls: string[] = [];
+      let supplierFindings: MemoryAnswerOptions["supplierFindings"];
       let suppliedResearchText: string | undefined;
       let budget = Math.min(8_192, remaining);
       if (!fileOutput && research && local && isLocalProvider(local.provider)) {
@@ -1458,6 +1459,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             researchRun = run.id;
             verifiedUrls = evidence.urls;
             suppliedResearchText = evidence.text;
+            supplierFindings = evidence.findings?.map(({ url, quote }) => ({ url, quote }));
           }
         }
       }
@@ -1561,6 +1563,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             allowExplanation: selected.allowExplanation,
             verifiedUrls: [],
             canonicalLookup: selected.canonicalLookup,
+            factualPurchase: selected.factualPurchase,
           },
         });
       }
@@ -1580,6 +1583,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
                 memorySources: selected.sources,
                 memoryExplanation: selected.allowExplanation,
                 memoryCanonicalLookup: selected.canonicalLookup,
+                memoryFactualPurchase: selected.factualPurchase,
+                memorySupplierFindings: selected.factualPurchase ? supplierFindings : undefined,
                 memoryResearchRun: researchRun,
                 memoryVerifiedUrls: verifiedUrls,
               }

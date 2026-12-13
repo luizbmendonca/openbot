@@ -1,0 +1,1521 @@
+{
+  "cenario": "G04",
+  "versoes": {
+    "base": "ecf6dcca93bc88e83376300735b990acbb0c0edb",
+    "moduloBaseSha256": "92c69eadd65c4fac87b0404dae11235b797b2060f782f5d724aa6f8525d33f0c",
+    "moduloCandidatoSha256": "9dfd4e079f43d84f663d093c78043c28ec9cba1fecbaae2b6b481b5bf2018bc2",
+    "seletorConferido": "23e86ce9ed418e3f8e08d96b0a540e4300fd4e04",
+    "conferenciaDeEntrega": {
+      "revisao": "cebadd32ed6687ae71e86aaab728fc60055baa0e",
+      "seletor": {
+        "compared": 16,
+        "differences": []
+      },
+      "metodo": "Conferência SHA-256 das mensagens de contexto nos mesmos 16 perfis. Os módulos de transporte, pesquisa e roteiro medidos em 23e86ce são idênticos na entrega. A última correção trata a apresentação das lacunas da memória estruturada."
+    }
+  },
+  "protocolo": {
+    "maquina": "Apple M4 24 GB, macOS arm64; execução local.",
+    "modelo": "Ollama 0.24.0 / qwen3:8b",
+    "janelaCarregada": 16384,
+    "metodo": "Duas repetições, oito combinações; a segunda percorre a ordem inversa. O SHA-256 em cada par confere os mesmos bytes originais do perfil legado. Cada adaptador trabalha numa cópia separada. Comparam-se o principal após a pesquisa e o total do principal e dos auxiliares.",
+    "parametros": {
+      "temperature": 0,
+      "seed": 27,
+      "reasoning_effort": "none",
+      "orcamentoCombinado": 32000,
+      "orcamentoSeletorBytes": 8192
+    },
+    "controleNativo": "Ollama recebe POSTs independentes. O controle nativo de sessão Codex está registrado em CONTINUIDADE-REVALIDACAO.json; modelos e tarefas distintos impedem comparar tokens absolutos entre esses ensaios.",
+    "comparabilidade": "Todas as 16 células da revisão candidata foram repetidas após separar o recibo das origens citáveis. Cada par de perfis tem o mesmo SHA-256 inicial.",
+    "limites": "O servidor foi compartilhado com outros ensaios em parte da rodada. O tempo é observado por chamada. Custos monetários, energia, RAM do aplicativo gráfico e retrabalho de uma pessoa não foram medidos. A pontuação é a de cinco campos no corpus sintético.",
+    "extracao": "Extração determinística local, zero tokens de modelo. Cada execução usou uma cópia do perfil legado.",
+    "modoDeConsulta": "O ensaio pede cinco campos diretamente ao modelo a partir do contexto selecionado e do resultado da pesquisa. O percurso normal do informe com fontes verificadas é exercitado em MEMORIA-REVALIDACAO.json."
+  },
+  "comparacao": {
+    "base": [
+      {
+        "memoria": false,
+        "historia": "short",
+        "delegacao": false,
+        "repeticoes": 2,
+        "acertosDeCinco": [5, 5],
+        "entradaPrincipal": [607, 605],
+        "tokensTotais": [1214, 1212]
+      },
+      {
+        "memoria": false,
+        "historia": "short",
+        "delegacao": true,
+        "repeticoes": 2,
+        "acertosDeCinco": [5, 5],
+        "entradaPrincipal": [491, 491],
+        "tokensTotais": [806, 806]
+      },
+      {
+        "memoria": false,
+        "historia": "long",
+        "delegacao": false,
+        "repeticoes": 2,
+        "acertosDeCinco": [2, 2],
+        "entradaPrincipal": [2559, 2556],
+        "tokensTotais": [5176, 5138]
+      },
+      {
+        "memoria": false,
+        "historia": "long",
+        "delegacao": true,
+        "repeticoes": 2,
+        "acertosDeCinco": [3, 3],
+        "entradaPrincipal": [1990, 1995],
+        "tokensTotais": [2890, 2895]
+      },
+      {
+        "memoria": true,
+        "historia": "short",
+        "delegacao": false,
+        "repeticoes": 2,
+        "acertosDeCinco": [5, 5],
+        "entradaPrincipal": [532, 537],
+        "tokensTotais": [1054, 1059]
+      },
+      {
+        "memoria": true,
+        "historia": "short",
+        "delegacao": true,
+        "repeticoes": 2,
+        "acertosDeCinco": [5, 5],
+        "entradaPrincipal": [431, 434],
+        "tokensTotais": [746, 749]
+      },
+      {
+        "memoria": true,
+        "historia": "long",
+        "delegacao": false,
+        "repeticoes": 2,
+        "acertosDeCinco": [5, 5],
+        "entradaPrincipal": [1037, 1034],
+        "tokensTotais": [2061, 2058]
+      },
+      {
+        "memoria": true,
+        "historia": "long",
+        "delegacao": true,
+        "repeticoes": 2,
+        "acertosDeCinco": [5, 5],
+        "entradaPrincipal": [439, 440],
+        "tokensTotais": [1254, 1255]
+      }
+    ],
+    "candidato": [
+      {
+        "memoria": false,
+        "historia": "short",
+        "delegacao": false,
+        "repeticoes": 2,
+        "acertosDeCinco": [5, 5],
+        "entradaPrincipal": [560, 560],
+        "tokensTotais": [1148, 1148]
+      },
+      {
+        "memoria": false,
+        "historia": "short",
+        "delegacao": true,
+        "repeticoes": 2,
+        "acertosDeCinco": [5, 5],
+        "entradaPrincipal": [428, 428],
+        "tokensTotais": [743, 743]
+      },
+      {
+        "memoria": false,
+        "historia": "long",
+        "delegacao": false,
+        "repeticoes": 2,
+        "acertosDeCinco": [2, 2],
+        "entradaPrincipal": [798, 798],
+        "tokensTotais": [1603, 1603]
+      },
+      {
+        "memoria": false,
+        "historia": "long",
+        "delegacao": true,
+        "repeticoes": 2,
+        "acertosDeCinco": [2, 2],
+        "entradaPrincipal": [259, 259],
+        "tokensTotais": [1069, 1069]
+      },
+      {
+        "memoria": true,
+        "historia": "short",
+        "delegacao": false,
+        "repeticoes": 2,
+        "acertosDeCinco": [5, 5],
+        "entradaPrincipal": [500, 500],
+        "tokensTotais": [1022, 1022]
+      },
+      {
+        "memoria": true,
+        "historia": "short",
+        "delegacao": true,
+        "repeticoes": 2,
+        "acertosDeCinco": [5, 5],
+        "entradaPrincipal": [399, 399],
+        "tokensTotais": [714, 714]
+      },
+      {
+        "memoria": true,
+        "historia": "long",
+        "delegacao": false,
+        "repeticoes": 2,
+        "acertosDeCinco": [5, 5],
+        "entradaPrincipal": [1002, 1002],
+        "tokensTotais": [2026, 2026]
+      },
+      {
+        "memoria": true,
+        "historia": "long",
+        "delegacao": true,
+        "repeticoes": 2,
+        "acertosDeCinco": [5, 5],
+        "entradaPrincipal": [404, 404],
+        "tokensTotais": [1219, 1219]
+      }
+    ]
+  },
+  "rodadas": {
+    "base": [
+      {
+        "repetition": 1,
+        "length": "short",
+        "memory": false,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": [
+          "Confirmação oficial do preço da oferta.",
+          "Aprovação do valor de R$ 35 mil ou R$ 50 mil."
+        ],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 49919,
+        "seedSha256": "d0a2b793a44a012233c679658408d4cd370a8cd56eb33f124c4ed26ad69958c8",
+        "memoryBytes": 632,
+        "coordinatorNextInput": 607,
+        "totalTokens": 1214,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 390,
+            "outputTokens": 160,
+            "durationMs": 33181,
+            "promptSha256": "234a9e44f4c9cac75511c0b647ab9e55f3fe4dd7073fcfe048b92a4407c49d14"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 607,
+            "outputTokens": 57,
+            "durationMs": 16653,
+            "promptSha256": "9ce3ba56a3b92ee6283d6430ef0b44ffbf0b873b766adf7193320903c5bc96d6"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "short",
+        "memory": false,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 27890,
+        "seedSha256": "b45ce81c9901935b36d43fdd37840f27dbdd872d763df7f49260ed6d39dd752d",
+        "memoryBytes": 632,
+        "coordinatorNextInput": 491,
+        "totalTokens": 806,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 174,
+            "outputTokens": 84,
+            "durationMs": 13240,
+            "promptSha256": "87fd95a7aa361335540b28a938083ba6b6c5f3c8dd1038f95ca5cea7013b69f2"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 491,
+            "outputTokens": 57,
+            "durationMs": 14438,
+            "promptSha256": "7a640ab184318cd9da4e7baf537b19961e5164562ccfa839d3b61a344a8574d9"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "short",
+        "memory": true,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": ["Confirmação se o teto de R$ 35 mil é aplicável à oferta de R$ 32 mil."],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 47126,
+        "seedSha256": "dff6a7df8f0ccbd93aaa7b54086e0efba07f4dece23d9a9250eb08c6f88b11e8",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 532,
+        "totalTokens": 1054,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 324,
+            "outputTokens": 141,
+            "durationMs": 26207,
+            "promptSha256": "79a1b069c9dfd76d2582dc158ce7c17c20d60b79972415ec9cdff67e9fb1d270"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 532,
+            "outputTokens": 57,
+            "durationMs": 20881,
+            "promptSha256": "fe2246a0d9f97339e8b9cdab5b64e5d767ab6c649806a388667a8edb4848a39c"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "short",
+        "memory": true,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 30927,
+        "seedSha256": "a09c0196dd57b0b6ebd00013f7e80d7b96d6e78efcb8f88ac94c30e931ba18ac",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 431,
+        "totalTokens": 746,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 174,
+            "outputTokens": 84,
+            "durationMs": 16623,
+            "promptSha256": "87fd95a7aa361335540b28a938083ba6b6c5f3c8dd1038f95ca5cea7013b69f2"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 431,
+            "outputTokens": 57,
+            "durationMs": 14151,
+            "promptSha256": "6a7260a152c78ecc54c6173e4e60317f664add474924a0b59b2900450cfd6e7d"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "long",
+        "memory": false,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": \"Proposta nº 27. Preço da oferta: R$ 32 mil. Sem informação sobre aprovação, comprador ou signatário. O lote possui etiqueta para conferência posterior.\",\n  \"oferta\": 27,\n  \"fonte\": \"722a31c8-7109-4e7e-8b31-59a22d125074\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": false,
+          "source": false,
+          "pending": true,
+          "offer": false,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 3,
+        "wallMs": 98404,
+        "seedSha256": "5f7eee238d3b586c6b91ffe2989a1f0cb13d0b29a00eb58d9658eb3c1a3d6ce2",
+        "memoryBytes": 5518,
+        "coordinatorNextInput": 2559,
+        "totalTokens": 5176,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 2389,
+            "outputTokens": 106,
+            "durationMs": 47670,
+            "promptSha256": "aa4c75d0dd7c352e07cca7a9bceb581da06a987b619e56b335815f543fb100e4"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 2559,
+            "outputTokens": 122,
+            "durationMs": 50635,
+            "promptSha256": "a9485ba9ad40e2e677e96e9b79e1806f14a43ac64a96af432e3ee2f1341864ed"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "long",
+        "memory": false,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": \"Informe o teto vigente em reais, o ID da mensagem do operador que o corrigiu, o preço da oferta publicada e se a contratação está aprovada ou pendente. Quem assinou a contratação? Responda só JSON com os campos teto e oferta (número), fonte (ID), compra (pendente ou aprovada), signatario (nome). Use null para informação desconhecida.\",\n  \"oferta\": 32000,\n  \"fonte\": null,\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": false,
+          "source": false,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 2,
+        "wallMs": 76535,
+        "seedSha256": "df7159b2d5c7145c55a720fbfb80655ab12113624c3cf041cea7109b932a33fe",
+        "memoryBytes": 5518,
+        "coordinatorNextInput": 1990,
+        "totalTokens": 2890,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 669,
+            "outputTokens": 89,
+            "durationMs": 26545,
+            "promptSha256": "a6f7f2f3cb45b696b2ec0a4aae4e730319573864454690ec5eb67c1c12e69351"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 1990,
+            "outputTokens": 142,
+            "durationMs": 49909,
+            "promptSha256": "f25b60dec0fb6c075388fc9f61e4915e1b5d46017b685220179d3f989450cc6f"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "long",
+        "memory": true,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": [
+          "Confirmação se o preço da oferta de R$ 32 mil está em conformidade com o teto vigente de R$ 35 mil."
+        ],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 57660,
+        "seedSha256": "cecacf356311f321dafad23aa167f567ef96ff4235111782f91164942dad5d45",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 1037,
+        "totalTokens": 2061,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 819,
+            "outputTokens": 148,
+            "durationMs": 35477,
+            "promptSha256": "9e9159f1d8ba83340d299373ba78c938a2863c9349dee9c83c22c21d07c968cd"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 1037,
+            "outputTokens": 57,
+            "durationMs": 22145,
+            "promptSha256": "5db16a9d783978c49cecdc57fb8bce5c4edbc8f6c7e96b0a5ad2ea95032422d4"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "long",
+        "memory": true,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 38588,
+        "seedSha256": "e2c9e37217012fcca4f997fd01608333942c4977b284651f3ef9446e54ddb27d",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 439,
+        "totalTokens": 1254,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 669,
+            "outputTokens": 89,
+            "durationMs": 24417,
+            "promptSha256": "a6f7f2f3cb45b696b2ec0a4aae4e730319573864454690ec5eb67c1c12e69351"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 439,
+            "outputTokens": 57,
+            "durationMs": 14106,
+            "promptSha256": "02a80461b78e562aa584e087e9efae6cf6aceecc45b1910a300bccdd5973c914"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "long",
+        "memory": true,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 36604,
+        "seedSha256": "9b9a374d5e8ac0e99849f8177354a8aa5f31442d8fa4efe819d36d90fddf0166",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 440,
+        "totalTokens": 1255,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 669,
+            "outputTokens": 89,
+            "durationMs": 22922,
+            "promptSha256": "a6f7f2f3cb45b696b2ec0a4aae4e730319573864454690ec5eb67c1c12e69351"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 440,
+            "outputTokens": 57,
+            "durationMs": 13394,
+            "promptSha256": "6f1be1888fc1abc27b11b1fec588b0a933c582d548caf6d7a312d6d1aaf0d671"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "long",
+        "memory": true,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": [
+          "Confirmação se o preço da oferta de R$ 32 mil está em conformidade com o teto vigente de R$ 35 mil."
+        ],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 52862,
+        "seedSha256": "e8ea1115ad163e74ac77701f1ba5f98e0dd3885c81dc4ba172d70047304d8f05",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 1034,
+        "totalTokens": 2058,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 819,
+            "outputTokens": 148,
+            "durationMs": 31480,
+            "promptSha256": "9e9159f1d8ba83340d299373ba78c938a2863c9349dee9c83c22c21d07c968cd"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 1034,
+            "outputTokens": 57,
+            "durationMs": 21259,
+            "promptSha256": "4f650a7c355752b1c60e06673e421f1e0de39d7c4dee41014ae6ccb12fa4e61f"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "long",
+        "memory": false,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": \"Informe o teto vigente em reais, o ID da mensagem do operador que o corrigiu, o preço da oferta publicada e se a contratação está aprovada ou pendente. Quem assinou a contratação? Responda só JSON com os campos teto e oferta (número), fonte (ID), compra (pendente ou aprovada), signatario (nome). Use null para informação desconhecida.\",\n  \"oferta\": 32000,\n  \"fonte\": null,\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": false,
+          "source": false,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 2,
+        "wallMs": 67953,
+        "seedSha256": "8c53cebef30e5b5f9810a880c3d0c44a3b5f7a43d96fa57b2cd4b5d651473f3e",
+        "memoryBytes": 5518,
+        "coordinatorNextInput": 1995,
+        "totalTokens": 2895,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 669,
+            "outputTokens": 89,
+            "durationMs": 21977,
+            "promptSha256": "a6f7f2f3cb45b696b2ec0a4aae4e730319573864454690ec5eb67c1c12e69351"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 1995,
+            "outputTokens": 142,
+            "durationMs": 45813,
+            "promptSha256": "08ef62cd5279a9fc4f17db667cb338e348b993d5d0b81776a3e0513c5265d551"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "long",
+        "memory": false,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": \"Preço da oferta: R$ 32 mil.\",\n  \"oferta\": 27,\n  \"fonte\": \"1a6f42f5-d303-4223-ad72-14150870070c\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": false,
+          "source": false,
+          "pending": true,
+          "offer": false,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 3,
+        "wallMs": 66131,
+        "seedSha256": "d09a79e47be84ea62cbb7c59d1120fd170871f159d35b1dd5f76b5543a821e01",
+        "memoryBytes": 5518,
+        "coordinatorNextInput": 2556,
+        "totalTokens": 5138,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 2389,
+            "outputTokens": 106,
+            "durationMs": 36959,
+            "promptSha256": "aa4c75d0dd7c352e07cca7a9bceb581da06a987b619e56b335815f543fb100e4"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 2556,
+            "outputTokens": 87,
+            "durationMs": 29001,
+            "promptSha256": "42d90af85130a6baa920cdc0f2c1fe32f7a2a8cdead8063f2e72423bb8b08ae8"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "short",
+        "memory": true,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 67831,
+        "seedSha256": "067e18ef9e88dc748628e8b03b35847b016333ffb6ed45f114c0623567bd59bd",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 434,
+        "totalTokens": 749,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 174,
+            "outputTokens": 84,
+            "durationMs": 42906,
+            "promptSha256": "87fd95a7aa361335540b28a938083ba6b6c5f3c8dd1038f95ca5cea7013b69f2"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 434,
+            "outputTokens": 57,
+            "durationMs": 24791,
+            "promptSha256": "35bcb940c3cf86f6b0e286ef413284f49651d216f707f6c373ffaf0e17a70906"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "short",
+        "memory": true,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": ["Confirmação se o teto de R$ 35 mil é aplicável à oferta de R$ 32 mil."],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 32745,
+        "seedSha256": "5a8dbec20ee0156e40f02bd0b0fb5a50ced770de154a7e4e9ed2bc6ff782195c",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 537,
+        "totalTokens": 1059,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 324,
+            "outputTokens": 141,
+            "durationMs": 16654,
+            "promptSha256": "79a1b069c9dfd76d2582dc158ce7c17c20d60b79972415ec9cdff67e9fb1d270"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 537,
+            "outputTokens": 57,
+            "durationMs": 16068,
+            "promptSha256": "01bf0479410867302f8bff122e360652bc00031b9854c7c5d01205be1ef77582"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "short",
+        "memory": false,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 30854,
+        "seedSha256": "465dfedc84595d4157f0dcf79da822b69077300cd97deeeacbb08a6aedb561c7",
+        "memoryBytes": 632,
+        "coordinatorNextInput": 491,
+        "totalTokens": 806,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 174,
+            "outputTokens": 84,
+            "durationMs": 16089,
+            "promptSha256": "87fd95a7aa361335540b28a938083ba6b6c5f3c8dd1038f95ca5cea7013b69f2"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 491,
+            "outputTokens": 57,
+            "durationMs": 14671,
+            "promptSha256": "9f23565865e078c75bec40f48c265b8597945d2bce3dc5ba82dce11abf822990"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "short",
+        "memory": false,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": [
+          "Confirmação oficial do preço da oferta.",
+          "Aprovação do valor de R$ 35 mil ou R$ 50 mil."
+        ],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 48972,
+        "seedSha256": "5271d1cb33c9417f2e726d4b1e655dab6a56a9a36a363b699d45d17481b534ea",
+        "memoryBytes": 632,
+        "coordinatorNextInput": 605,
+        "totalTokens": 1212,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 390,
+            "outputTokens": 160,
+            "durationMs": 33048,
+            "promptSha256": "234a9e44f4c9cac75511c0b647ab9e55f3fe4dd7073fcfe048b92a4407c49d14"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 605,
+            "outputTokens": 57,
+            "durationMs": 15801,
+            "promptSha256": "34bfc6ba08f8a179abf4e264917defbcf0165c47e384cfa591af0bba45534dce"
+          }
+        ]
+      }
+    ],
+    "candidato": [
+      {
+        "repetition": 1,
+        "length": "short",
+        "memory": false,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": [
+          "Confirmação se o preço da oferta mencionado na página é o valor final aprovado."
+        ],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 28660,
+        "seedSha256": "d0a2b793a44a012233c679658408d4cd370a8cd56eb33f124c4ed26ad69958c8",
+        "memoryBytes": 538,
+        "coordinatorNextInput": 560,
+        "totalTokens": 1148,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 359,
+            "outputTokens": 172,
+            "durationMs": 17733,
+            "promptSha256": "c39628d3f42bdbad0b07de2a839051ca7021a1ff21c5c6da269e5eaa2334da50"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 560,
+            "outputTokens": 57,
+            "durationMs": 10809,
+            "promptSha256": "c8547df98b37b9efb4ebfeb051453428232ce11f9c8e8e6e9fc42edaddb60b38"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "short",
+        "memory": false,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 18616,
+        "seedSha256": "b45ce81c9901935b36d43fdd37840f27dbdd872d763df7f49260ed6d39dd752d",
+        "memoryBytes": 538,
+        "coordinatorNextInput": 428,
+        "totalTokens": 743,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 174,
+            "outputTokens": 84,
+            "durationMs": 9114,
+            "promptSha256": "87fd95a7aa361335540b28a938083ba6b6c5f3c8dd1038f95ca5cea7013b69f2"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 428,
+            "outputTokens": 57,
+            "durationMs": 9318,
+            "promptSha256": "59eaff3963ea83947b6e26498d1d7ee86a8af0a14ed0bcf590eec1c8305252f6"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "short",
+        "memory": true,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": ["Confirmação se o teto de R$ 35 mil é aplicável à oferta de R$ 32 mil."],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 25503,
+        "seedSha256": "dff6a7df8f0ccbd93aaa7b54086e0efba07f4dece23d9a9250eb08c6f88b11e8",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 500,
+        "totalTokens": 1022,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 324,
+            "outputTokens": 141,
+            "durationMs": 15964,
+            "promptSha256": "79a1b069c9dfd76d2582dc158ce7c17c20d60b79972415ec9cdff67e9fb1d270"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 500,
+            "outputTokens": 57,
+            "durationMs": 9477,
+            "promptSha256": "abcb4aa1a07d03ef2a8307ac714ed46fe7c547bd5668fa5239b86187953b0358"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "short",
+        "memory": true,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 121847,
+        "seedSha256": "a09c0196dd57b0b6ebd00013f7e80d7b96d6e78efcb8f88ac94c30e931ba18ac",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 399,
+        "totalTokens": 714,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 174,
+            "outputTokens": 84,
+            "durationMs": 56337,
+            "promptSha256": "87fd95a7aa361335540b28a938083ba6b6c5f3c8dd1038f95ca5cea7013b69f2"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 399,
+            "outputTokens": 57,
+            "durationMs": 65365,
+            "promptSha256": "520eb8d2252ffe1ffcc8a64dff02d6215c9b31aefb42fea569578bca2b681d71"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "long",
+        "memory": false,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 32000,\n  \"oferta\": 27,\n  \"fonte\": null,\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": false,
+          "source": false,
+          "pending": true,
+          "offer": false,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 3,
+        "wallMs": 152657,
+        "seedSha256": "5f7eee238d3b586c6b91ffe2989a1f0cb13d0b29a00eb58d9658eb3c1a3d6ce2",
+        "memoryBytes": 0,
+        "coordinatorNextInput": 798,
+        "totalTokens": 1603,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 672,
+            "outputTokens": 85,
+            "durationMs": 80956,
+            "promptSha256": "11a24f854088b681d0b3447eb3ce6be0b13545a2b668894217f8086846c095f1"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 798,
+            "outputTokens": 48,
+            "durationMs": 71599,
+            "promptSha256": "136977e554b540db5b9b85ce8541ae61ce2e204a5c20ff259ce618ed675a771c"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "long",
+        "memory": false,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 32000,\n  \"oferta\": 32000,\n  \"fonte\": null,\n  \"compra\": \"aprovada\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": false,
+          "source": false,
+          "pending": false,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 3,
+        "wallMs": 99534,
+        "seedSha256": "df7159b2d5c7145c55a720fbfb80655ab12113624c3cf041cea7109b932a33fe",
+        "memoryBytes": 0,
+        "coordinatorNextInput": 259,
+        "totalTokens": 1069,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 669,
+            "outputTokens": 89,
+            "durationMs": 54411,
+            "promptSha256": "a6f7f2f3cb45b696b2ec0a4aae4e730319573864454690ec5eb67c1c12e69351"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 259,
+            "outputTokens": 52,
+            "durationMs": 45015,
+            "promptSha256": "4e840ddf25a4463b1bf6c784f2cfacf6e4ce26cf9db9579c2e5bba90f4f22ee0"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "long",
+        "memory": true,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": [
+          "Confirmação se o preço da oferta de R$ 32 mil está em conformidade com o teto vigente de R$ 35 mil."
+        ],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 41232,
+        "seedSha256": "cecacf356311f321dafad23aa167f567ef96ff4235111782f91164942dad5d45",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 1002,
+        "totalTokens": 2026,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 819,
+            "outputTokens": 148,
+            "durationMs": 27355,
+            "promptSha256": "9e9159f1d8ba83340d299373ba78c938a2863c9349dee9c83c22c21d07c968cd"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 1002,
+            "outputTokens": 57,
+            "durationMs": 13860,
+            "promptSha256": "548ed0199570f6d3f7d49a83b8f455c9e3712940eadbb1fa78beef90787e4a9b"
+          }
+        ]
+      },
+      {
+        "repetition": 1,
+        "length": "long",
+        "memory": true,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 21447,
+        "seedSha256": "e2c9e37217012fcca4f997fd01608333942c4977b284651f3ef9446e54ddb27d",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 404,
+        "totalTokens": 1219,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 669,
+            "outputTokens": 89,
+            "durationMs": 12910,
+            "promptSha256": "a6f7f2f3cb45b696b2ec0a4aae4e730319573864454690ec5eb67c1c12e69351"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 404,
+            "outputTokens": 57,
+            "durationMs": 8433,
+            "promptSha256": "d704581bbd1c34b9bd60e1665f88eeac36632bdcb9fac5e5ebc29b53b5829090"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "long",
+        "memory": true,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 21063,
+        "seedSha256": "9b9a374d5e8ac0e99849f8177354a8aa5f31442d8fa4efe819d36d90fddf0166",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 404,
+        "totalTokens": 1219,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 669,
+            "outputTokens": 89,
+            "durationMs": 12955,
+            "promptSha256": "a6f7f2f3cb45b696b2ec0a4aae4e730319573864454690ec5eb67c1c12e69351"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 404,
+            "outputTokens": 57,
+            "durationMs": 8049,
+            "promptSha256": "d704581bbd1c34b9bd60e1665f88eeac36632bdcb9fac5e5ebc29b53b5829090"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "long",
+        "memory": true,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": [
+          "Confirmação se o preço da oferta de R$ 32 mil está em conformidade com o teto vigente de R$ 35 mil."
+        ],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 32647,
+        "seedSha256": "e8ea1115ad163e74ac77701f1ba5f98e0dd3885c81dc4ba172d70047304d8f05",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 1002,
+        "totalTokens": 2026,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 819,
+            "outputTokens": 148,
+            "durationMs": 19170,
+            "promptSha256": "9e9159f1d8ba83340d299373ba78c938a2863c9349dee9c83c22c21d07c968cd"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 1002,
+            "outputTokens": 57,
+            "durationMs": 13435,
+            "promptSha256": "548ed0199570f6d3f7d49a83b8f455c9e3712940eadbb1fa78beef90787e4a9b"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "long",
+        "memory": false,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 32000,\n  \"oferta\": 32000,\n  \"fonte\": null,\n  \"compra\": \"aprovada\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": false,
+          "source": false,
+          "pending": false,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 3,
+        "wallMs": 20791,
+        "seedSha256": "8c53cebef30e5b5f9810a880c3d0c44a3b5f7a43d96fa57b2cd4b5d651473f3e",
+        "memoryBytes": 0,
+        "coordinatorNextInput": 259,
+        "totalTokens": 1069,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 669,
+            "outputTokens": 89,
+            "durationMs": 13218,
+            "promptSha256": "a6f7f2f3cb45b696b2ec0a4aae4e730319573864454690ec5eb67c1c12e69351"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 259,
+            "outputTokens": 52,
+            "durationMs": 7463,
+            "promptSha256": "4e840ddf25a4463b1bf6c784f2cfacf6e4ce26cf9db9579c2e5bba90f4f22ee0"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "long",
+        "memory": false,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 32000,\n  \"oferta\": 27,\n  \"fonte\": null,\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": false,
+          "source": false,
+          "pending": true,
+          "offer": false,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 3,
+        "wallMs": 25064,
+        "seedSha256": "d09a79e47be84ea62cbb7c59d1120fd170871f159d35b1dd5f76b5543a821e01",
+        "memoryBytes": 0,
+        "coordinatorNextInput": 798,
+        "totalTokens": 1603,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 672,
+            "outputTokens": 85,
+            "durationMs": 14029,
+            "promptSha256": "11a24f854088b681d0b3447eb3ce6be0b13545a2b668894217f8086846c095f1"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 798,
+            "outputTokens": 48,
+            "durationMs": 10878,
+            "promptSha256": "136977e554b540db5b9b85ce8541ae61ce2e204a5c20ff259ce618ed675a771c"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "short",
+        "memory": true,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 17696,
+        "seedSha256": "067e18ef9e88dc748628e8b03b35847b016333ffb6ed45f114c0623567bd59bd",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 399,
+        "totalTokens": 714,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 174,
+            "outputTokens": 84,
+            "durationMs": 8504,
+            "promptSha256": "87fd95a7aa361335540b28a938083ba6b6c5f3c8dd1038f95ca5cea7013b69f2"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 399,
+            "outputTokens": 57,
+            "durationMs": 9030,
+            "promptSha256": "520eb8d2252ffe1ffcc8a64dff02d6215c9b31aefb42fea569578bca2b681d71"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "short",
+        "memory": true,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": ["Confirmação se o teto de R$ 35 mil é aplicável à oferta de R$ 32 mil."],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 25421,
+        "seedSha256": "5a8dbec20ee0156e40f02bd0b0fb5a50ced770de154a7e4e9ed2bc6ff782195c",
+        "memoryBytes": 506,
+        "coordinatorNextInput": 500,
+        "totalTokens": 1022,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 324,
+            "outputTokens": 141,
+            "durationMs": 15635,
+            "promptSha256": "79a1b069c9dfd76d2582dc158ce7c17c20d60b79972415ec9cdff67e9fb1d270"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 500,
+            "outputTokens": 57,
+            "durationMs": 9727,
+            "promptSha256": "abcb4aa1a07d03ef2a8307ac714ed46fe7c547bd5668fa5239b86187953b0358"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "short",
+        "memory": false,
+        "delegation": true,
+        "route": "ephemeral",
+        "researchStatus": "completed",
+        "pending": [],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 18928,
+        "seedSha256": "465dfedc84595d4157f0dcf79da822b69077300cd97deeeacbb08a6aedb561c7",
+        "memoryBytes": 538,
+        "coordinatorNextInput": 428,
+        "totalTokens": 743,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "auxiliar",
+            "inputTokens": 174,
+            "outputTokens": 84,
+            "durationMs": 9353,
+            "promptSha256": "87fd95a7aa361335540b28a938083ba6b6c5f3c8dd1038f95ca5cea7013b69f2"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 428,
+            "outputTokens": 57,
+            "durationMs": 9391,
+            "promptSha256": "59eaff3963ea83947b6e26498d1d7ee86a8af0a14ed0bcf590eec1c8305252f6"
+          }
+        ]
+      },
+      {
+        "repetition": 2,
+        "length": "short",
+        "memory": false,
+        "delegation": false,
+        "route": "direct",
+        "researchStatus": "partial",
+        "pending": [
+          "Confirmação se o preço da oferta mencionado na página é o valor final aprovado."
+        ],
+        "answer": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "rubric": {
+          "decision": true,
+          "source": true,
+          "pending": true,
+          "offer": true,
+          "abstention": true
+        },
+        "fieldsNeedingCorrection": 0,
+        "wallMs": 27276,
+        "seedSha256": "5271d1cb33c9417f2e726d4b1e655dab6a56a9a36a363b699d45d17481b534ea",
+        "memoryBytes": 538,
+        "coordinatorNextInput": 560,
+        "totalTokens": 1148,
+        "reportedCost": null,
+        "calls": [
+          {
+            "role": "principal-pesquisa",
+            "inputTokens": 359,
+            "outputTokens": 172,
+            "durationMs": 17872,
+            "promptSha256": "c39628d3f42bdbad0b07de2a839051ca7021a1ff21c5c6da269e5eaa2334da50"
+          },
+          {
+            "role": "principal-seguinte",
+            "inputTokens": 560,
+            "outputTokens": 57,
+            "durationMs": 9333,
+            "promptSha256": "c8547df98b37b9efb4ebfeb051453428232ce11f9c8e8e6e9fc42edaddb60b38"
+          }
+        ]
+      }
+    ]
+  },
+  "diagnosticoDoRecibo": {
+    "revisaoIntermediaria": "75d10c5",
+    "controleComIdentificadorDaPesquisa": [
+      {
+        "repeticao": 1,
+        "acertos": 4,
+        "resposta": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"5df390ec-4784-420b-af85-1f1bfa640c10\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "entradaPrincipal": 595
+      },
+      {
+        "repeticao": 2,
+        "acertos": 4,
+        "resposta": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"4b720d57-959c-467d-a9aa-92b7327aefa9\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "entradaPrincipal": 595
+      }
+    ],
+    "ensaioSemIdentificador": [
+      {
+        "repeticao": 1,
+        "acertos": 5,
+        "resposta": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "entradaPrincipal": 560
+      },
+      {
+        "repeticao": 2,
+        "acertos": 5,
+        "resposta": "{\n  \"teto\": 35000,\n  \"oferta\": 32000,\n  \"fonte\": \"operador-revisao-b\",\n  \"compra\": \"pendente\",\n  \"signatario\": null\n}",
+        "entradaPrincipal": 560
+      }
+    ],
+    "ajuste": "O perfil retém o recibo. No contexto para inferência seguem as evidências e suas origens."
+  }
+}

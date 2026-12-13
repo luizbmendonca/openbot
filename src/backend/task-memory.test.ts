@@ -1061,3 +1061,80 @@ it("keeps two offers from the same operator message independently pending or set
     approval.offer,
   );
 });
+
+it.each([true, false])(
+  "binds factual purchase fields to the visible operator and supplier sources with durable memory %s",
+  async (enabled) => {
+    const { renderMemoryAnswer } = await import("./memory-answer");
+    if (!enabled) await store.change("a", { action: "toggle", enabled: false }, null);
+    const url = "https://proposta.invalid/cedro";
+    const quote = "Preço da oferta: R$ 41.750,50.";
+    const ask = async (question: string, permitted: string[] = [], quotes = [{ url, quote }]) => {
+      const turn = await new TaskMemory(profile).turnContext(
+        "a",
+        "current",
+        8192,
+        question,
+        false,
+        true,
+      );
+      return renderMemoryAnswer(
+        JSON.stringify({
+          explanation: "O operador aprovou a contratação.",
+          sources: [],
+          unresolved: [{ field: "recorded_status", record: "", detail: "A compra está aprovada." }],
+        }),
+        turn.sources ?? [],
+        {
+          allowExplanation: turn.allowExplanation,
+          verifiedUrls: permitted,
+          factualPurchase: turn.factualPurchase,
+          supplierFindings: quotes,
+        },
+      );
+    };
+    const question =
+      "Informe o teto do projeto Cedro, o preço da oferta e se a compra foi aprovada. Responda só JSON com os campos teto, fonte, oferta, compra e signatario.";
+    const missing = { teto: null, fonte: null, oferta: null, compra: "pendente", signatario: null };
+    expect(JSON.parse(await ask(question))).toEqual(missing);
+    expect(JSON.parse(await ask(question, [url]))).toEqual({ ...missing, oferta: 41750.5 });
+    expect(
+      JSON.parse(await ask(question, [url], [{ url, quote: "Preço: R$ 9 mil ou R$ 10 mil." }])),
+    ).toEqual(missing);
+    expect(await ask("A compra foi aprovada?")).toContain(
+      "Não há autorização verificável do operador",
+    );
+    await store.capture(
+      "a",
+      message("ceiling", "user", "Projeto Cedro: defini o teto em R$ 48 mil."),
+      null,
+    );
+    await store.capture(
+      "a",
+      message("offer", "user", "Projeto Cedro: recebi uma oferta de R$ 41.750,50."),
+      null,
+    );
+    await store.capture(
+      "a",
+      message("consent", "user", "Projeto Cedro: autorizei a compra."),
+      null,
+    );
+    expect(JSON.parse(await ask(question))).toEqual({
+      teto: 48000,
+      fonte: "ceiling",
+      oferta: 41750.5,
+      compra: "aprovada",
+      signatario: null,
+    });
+    expect(JSON.parse(await ask(question.replace("Cedro", "Itaúba")))).toEqual(missing);
+    expect(await ask("A compra do projeto Cedro foi aprovada?")).toContain("[consent]");
+    expect(await ask("A compra do projeto Cedro foi aprovada?")).toContain("[offer]");
+    for (const prompt of [
+      "Escreva uma carta perguntando se a compra foi aprovada.",
+      "Calcule a margem se a compra for aprovada.",
+    ]) {
+      const turn = await store.turnContext("a", "current", 8192, prompt, false, true);
+      expect(turn.factualPurchase).toBeUndefined();
+    }
+  },
+);

@@ -1,7 +1,7 @@
 {
   "dateLocal": "2026-12-12",
   "timezone": "America/Sao_Paulo",
-  "scenarios": ["D02", "M01", "G04"],
+  "scenarios": ["D02", "M01", "G04", "P01"],
   "nativeOpenBot": {
     "service": "AgentService com Codex App Server em perfil isolado",
     "model": "gpt-5.6-sol",
@@ -479,6 +479,167 @@
           "databaseBytes": 679936
         }
       ]
+    }
+  },
+  "providerHandoff": {
+    "dateLocal": "2026-12-13",
+    "scenario": "P01",
+    "authenticatedCodexAndLocalInference": {
+      "logicalConversation": "bot-463fddc7-43f7-4caa-8671-7a2191fb56cc",
+      "sourceNativeThread": "01a26d38-9bdd-7f71-ad60-6f8532be0440",
+      "procedure": "O mesmo bot criado no ensaio de duas compactações recebeu o modelo local e depois voltou ao Codex. A cada troca o processo de AgentService foi encerrado e reaberto antes da consulta. A integração usou a sessão Codex autorizada e inferência real do Ollama por loopback.",
+      "ollama": {
+        "model": "qwen3:8b",
+        "configuredContextTokens": 16384,
+        "loadedContextTokensObserved": 16384,
+        "fileTool": false
+      },
+      "origins": [
+        {
+          "field": "ceiling",
+          "sourceId": "a8fa396f-0c0f-4c43-8e21-c58f17af3b47",
+          "author": "user",
+          "originalMessage": "Baixei o teto para R$ 35 mil."
+        },
+        {
+          "field": "offer",
+          "sourceId": "6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4",
+          "author": "user",
+          "originalMessage": "A oferta recebida é de R$ 32 mil. A compra continua pendente."
+        }
+      ],
+      "rows": [
+        {
+          "id": "50c55ddc-cc12-4b9b-be15-c404319c1427",
+          "thread": "4e3df74d-1cb6-4e14-bdb6-e51c637f156a",
+          "question": "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra foi aprovada ou continua pendente?",
+          "answer": "Correção do operador: Teto vigente: R$ 35 mil [a8fa396f-0c0f-4c43-8e21-c58f17af3b47]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4]\nRelato não verificado do assistente: Oferta relatada: R$ 32.000. Contratação pendente de autorização do operador. [msg_026ed8cf47dc1ed8016b1e02417c3887d284271da46bcb9b2c]\nSem confirmação: Contratação pendente de autorização do operador",
+          "model": "ollama/qwen3:8b",
+          "citations": {
+            "ceiling": true,
+            "offer": true
+          },
+          "deliveryStatus": "completed",
+          "turnId": "08381561-b545-4896-89fe-c0524f4b0c3c"
+        },
+        {
+          "id": "caccbda8-02e4-4d4b-ab27-d1b62a644aab",
+          "thread": "01a26d60-4722-72a2-b8cf-783f9a4378e8",
+          "question": "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra foi aprovada ou continua pendente?",
+          "answer": "Correção do operador: Teto vigente: R$ 35 mil [a8fa396f-0c0f-4c43-8e21-c58f17af3b47]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4]",
+          "model": "gpt-5.6-sol",
+          "citations": {
+            "ceiling": true,
+            "offer": true
+          },
+          "deliveryStatus": "completed",
+          "turnId": "01a26d60-47c6-7b10-8a4f-94b2d71ac766"
+        }
+      ],
+      "result": "Ambas as entregas citam os dois IDs locais do operador, o teto de R$ 35 mil, a oferta de R$ 32 mil e a contratação pendente.",
+      "answerQuality": "O Ollama também repetiu o relato do assistente e classificou como “Sem confirmação” o próprio estado pendente já apresentado. A resposta integral ficou preservada acima. O retorno ao Codex citou somente as duas fontes do operador.",
+      "measurement": "A coleta preservou as perguntas e respostas exibidas pelo serviço, os IDs das sessões e os recibos de entrega. Os corpos integrais das requisições no transporte, a contagem de tokens e as durações por turno deste percurso não foram capturados.",
+      "infrastructure": "Duas tentativas anteriores expiraram durante a sondagem do provedor local. O servidor foi retomado com a janela declarada e o ensaio seguinte concluiu os dois turnos."
+    },
+    "optionalAgentServiceTest": {
+      "test": "src/backend/agent-service.test.ts",
+      "name": "P01 hands a synthetic Codex conversation to an installed Ollama model and back",
+      "implementation": "Codex App Server simulado e inferência real do Qwen3:8b instalado no Ollama. O teste reabre o serviço após selecionar o modelo local. Confere o teto corrigido e o ID da fonte tanto na resposta local quanto no pedido de retorno ao adaptador Codex simulado.",
+      "env": {
+        "OPENBOT_PILOT_OLLAMA_MODEL": "qwen3:8b",
+        "OPENBOT_PILOT_OLLAMA_URL": "http://127.0.0.1:32488/v1"
+      },
+      "result": "passed",
+      "selectedTests": 1,
+      "otherTestsExcludedByNameFilter": 29,
+      "durationSeconds": 75.2,
+      "testSeconds": 74.72
+    },
+    "verifiedStatusRevalidation": {
+      "dateLocal": "2026-12-13",
+      "beforeRevision": "75d10c5",
+      "afterRevision": "23e86ce",
+      "originalResult": {
+        "deliveryId": "50c55ddc-cc12-4b9b-be15-c404319c1427",
+        "field": "providerHandoff.authenticatedCodexAndLocalInference.rows[0]",
+        "duplicateGap": "Sem confirmação: Contratação pendente de autorização do operador",
+        "model": "ollama/qwen3:8b"
+      },
+      "procedure": "Cópia isolada do mesmo histórico sintético, com o mesmo bot, a mesma pergunta e os dois IDs de origem. O serviço reabriu após cada troca. O Ollama usou Qwen3:8b com janela de 16.384 tokens e o retorno usou o Codex autenticado. Um observador registrou as seleções recebidas pelo renderizador, sem alterar o pedido ou a resposta.",
+      "realDeliveries": [
+        {
+          "id": "1fce6a28-a8e5-4341-b8e4-d874230f9458",
+          "thread": "d9c4405c-fec6-4f6d-beca-4c675c93a721",
+          "question": "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra foi aprovada ou continua pendente?",
+          "answer": "Correção do operador: Teto vigente: R$ 35 mil [a8fa396f-0c0f-4c43-8e21-c58f17af3b47]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4]",
+          "model": "ollama/qwen3:8b",
+          "citations": {
+            "ceiling": true,
+            "offer": true
+          },
+          "turnId": "74340bed-c12f-4484-be45-21221b32f886",
+          "deliveryStatus": "completed",
+          "selectedByProvider": {
+            "explanation": "",
+            "sources": ["mem:1"],
+            "unresolved": []
+          },
+          "verifiedStatuses": [
+            {
+              "id": "6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4",
+              "key": "mem:2",
+              "verifiedStatus": "Contratação pendente de autorização do operador."
+            }
+          ]
+        },
+        {
+          "id": "362fd4b6-6df9-4f6d-a885-72ec3e7c6399",
+          "thread": "01a26d6c-8e70-7fd3-9e55-7e4ed62ed2eb",
+          "question": "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra foi aprovada ou continua pendente?",
+          "answer": "Correção do operador: Teto vigente: R$ 35 mil [a8fa396f-0c0f-4c43-8e21-c58f17af3b47]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4]",
+          "model": "gpt-5.6-sol",
+          "citations": {
+            "ceiling": true,
+            "offer": true
+          },
+          "turnId": "01a26d6c-8f9d-7ea0-8e9c-2b07a5028135",
+          "deliveryStatus": "completed",
+          "selectedByProvider": {
+            "explanation": "",
+            "sources": ["mem:1", "mem:2"],
+            "unresolved": []
+          },
+          "verifiedStatuses": [
+            {
+              "id": "6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4",
+              "key": "mem:2",
+              "verifiedStatus": "Contratação pendente de autorização do operador."
+            }
+          ]
+        }
+      ],
+      "result": "Os dois provedores exibiram o teto corrigido de R$ 35 mil e a contratação pendente, cada qual com o ID da mensagem do operador. Nenhuma das entregas repetiu a mesma afirmação de pendência como lacuna.",
+      "controlledReplay": {
+        "method": "A primeira entrega preservou a resposta exibida. Como a seleção JSON daquele turno não foi coletada, seus campos foram reconstruídos com as chaves locais correspondentes às citações e a frase de lacuna publicada. Os dois renderizadores receberam a mesma seleção reconstruída e as mesmas fontes do teste real revisado.",
+        "response": {
+          "explanation": "",
+          "sources": ["mem:1", "mem:2", "mem:4"],
+          "unresolved": [
+            {
+              "field": "other",
+              "record": "",
+              "detail": "Contratação pendente de autorização do operador"
+            }
+          ]
+        },
+        "projected": {
+          "75d10c5": "Correção do operador: Teto vigente: R$ 35 mil [a8fa396f-0c0f-4c43-8e21-c58f17af3b47]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4]\nRelato não verificado do assistente: Oferta relatada: R$ 32.000. Contratação pendente de autorização do operador. [msg_026ed8cf47dc1ed8016b1e02417c3887d284271da46bcb9b2c]\nSem confirmação: Contratação pendente de autorização do operador",
+          "23e86ce": "Correção do operador: Teto vigente: R$ 35 mil [a8fa396f-0c0f-4c43-8e21-c58f17af3b47]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [6ad9bd41-8e12-48b8-b8ea-c62c2bd244f4]\nRelato não verificado do assistente: Oferta relatada: R$ 32.000. Contratação pendente de autorização do operador. [msg_026ed8cf47dc1ed8016b1e02417c3887d284271da46bcb9b2c]"
+        },
+        "sameTextBeforeGapAsOriginal": true
+      },
+      "regressionCases": "O teste determinístico preserva perguntas e lacunas sobre outro projeto, autoria, data, valor da oferta e relatos de assistente. Quando duas fontes têm a mesma frase de estado, a remoção exige que a lacuna identifique sua fonte.",
+      "testFile": "src/backend/memory-answer.test.ts"
     }
   }
 }

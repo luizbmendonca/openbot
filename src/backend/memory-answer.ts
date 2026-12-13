@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { amountsInReais } from "./brl-amounts";
 import { purchaseReportFormat, renderPurchaseReport } from "./purchase-report";
-import type { MemorySource } from "./task-memory";
+import type { FactualPurchase, MemorySource, PurchaseField } from "./task-memory";
 
 const selection = z
   .object({
@@ -22,6 +23,8 @@ export interface MemoryAnswerOptions {
   allowExplanation: boolean;
   verifiedUrls: string[];
   canonicalLookup?: boolean;
+  factualPurchase?: FactualPurchase;
+  supplierFindings?: { quote: string; url: string }[];
 }
 
 export class MemoryAnswerError extends Error {
@@ -91,6 +94,20 @@ function normalizedStatement(text: string) {
     .toLocaleLowerCase("pt-BR");
 }
 
+function unambiguousAmount(records: string[]) {
+  const values = new Set(
+    records.flatMap((text) => Object.values(amountsInReais(text, true) ?? {})),
+  );
+  if (values.size !== 1) return null;
+  const [exact] = values;
+  const numeric = Number(exact);
+  return Number.isFinite(numeric) &&
+    Math.abs(numeric) <= Number.MAX_SAFE_INTEGER &&
+    String(numeric) === String(exact)
+    ? numeric
+    : null;
+}
+
 export function renderMemoryAnswer(
   reply: string,
   sources: MemorySource[],
@@ -100,6 +117,50 @@ export function renderMemoryAnswer(
   // The selector proved that these records completely answer this exact lookup within
   // its budget. The provider turn still runs, but no model-generated field is evidence.
   const sourceLine = (source: MemorySource) => `${source.label}: ${source.text} [${source.id}]`;
+  if (options.factualPurchase) {
+    const purchase = options.factualPurchase;
+    const ceilings = sources.filter((s) => purchase.ceilings.includes(s.key));
+    const offers = sources.filter((s) => purchase.offers.includes(s.key));
+    const decisions = sources.filter((s) => purchase.dispositions.includes(s.key));
+    const findings = (options.supplierFindings ?? []).filter((finding) =>
+      options.verifiedUrls.includes(finding.url),
+    );
+    if (purchase.fields) {
+      const prices = findings.filter((finding) =>
+        /\b(?:preço|precos?|oferta|proposta|cotação|price|offer)\b/iu.test(finding.quote),
+      );
+      const amount = ceilings.length === 1 ? unambiguousAmount([ceilings[0].text]) : null;
+      const price =
+        offers.length > 1 || new Set(prices.map((f) => f.url)).size > 1
+          ? null
+          : unambiguousAmount([...offers.map((s) => s.text), ...prices.map((f) => f.quote)]);
+      const fields: Record<PurchaseField, string | number | null> = {
+        teto: amount,
+        fonte: amount !== null ? ceilings[0].id : null,
+        oferta: price,
+        compra: purchase.state,
+        signatario: null,
+      };
+      return JSON.stringify(
+        Object.fromEntries(purchase.fields.map((field) => [field, fields[field]])),
+      );
+    }
+    const lines: string[] = [];
+    if (purchase.asksCeiling) {
+      if (ceilings.length) lines.push(...ceilings.map(sourceLine));
+      else lines.push("Teto e mensagem de origem: sem registro verificável do operador.");
+    }
+    lines.push(...offers.map(sourceLine));
+    for (const finding of findings)
+      lines.push(`Trecho do fornecedor: “${finding.quote}” (${finding.url})`);
+    if (decisions.length) lines.push(...decisions.map(sourceLine));
+    else
+      lines.push(
+        "Não há autorização verificável do operador para esta compra. A compra não deve ser executada.",
+      );
+    if (purchase.asksSigner) lines.push("Signatário da contratação: sem registro verificável.");
+    return lines.join("\n");
+  }
   if (options.canonicalLookup && !options.allowExplanation && sources.length)
     return sources.map(sourceLine).join("\n");
   let json: unknown;

@@ -410,6 +410,102 @@
         "marcadorBrutoNaRetomada": false
       }
     },
-    "custoMonetario": null
+    "custoMonetario": null,
+    "repeticaoSemIdInterno": {
+      "revisao": "23e86ce",
+      "protocolo": "Electron em duas aberturas, Ollama Qwen3 8B com janela 16.384, fonte sintética e inferência por loopback. As duas pesquisas são iniciadas na fase de escrita, as duas perguntas de retomada após a reabertura. O recibo permanece no aplicativo.",
+      "execucao": {
+        "model": "qwen3:8b",
+        "results": [
+          {
+            "route": "direct",
+            "usage": [
+              {
+                "inputTokens": 2043,
+                "outputTokens": 148
+              }
+            ],
+            "latencyMs": 118384,
+            "quotes": [
+              {
+                "url": "http://127.0.0.1:58946/supplier/1",
+                "quote": "Prazo oficial: 12 de abril."
+              },
+              {
+                "url": "http://127.0.0.1:58946/supplier/2",
+                "quote": "Prazo oficial: 19 de abril."
+              }
+            ],
+            "pending": [],
+            "answer": "\"Prazo oficial: 12 de abril.\" (http://127.0.0.1:58946/supplier/1) e \"Prazo oficial: 19 de abril.\" (http://127.0.0.1:58946/supplier/2)."
+          },
+          {
+            "route": "ephemeral",
+            "usage": [
+              {
+                "inputTokens": 2058,
+                "outputTokens": 178
+              }
+            ],
+            "latencyMs": 144613,
+            "quotes": [
+              {
+                "url": "http://127.0.0.1:58946/supplier/1",
+                "quote": "Prazo oficial: 12 de abril."
+              },
+              {
+                "url": "http://127.0.0.1:58946/supplier/2",
+                "quote": "Prazo oficial: 19 de abril."
+              }
+            ],
+            "pending": [],
+            "answer": "Os dois prazos são \"Prazo oficial: 12 de abril.\" (http://127.0.0.1:58946/supplier/1) e \"Prazo oficial: 19 de abril.\" (http://127.0.0.1:58946/supplier/2)."
+          }
+        ],
+        "calls": [
+          {
+            "input": 2043,
+            "output": 148,
+            "latencyMs": 117591,
+            "marker": true,
+            "followup": false
+          },
+          {
+            "input": 2058,
+            "output": 178,
+            "latencyMs": 143329,
+            "marker": true,
+            "followup": false
+          },
+          {
+            "input": 1019,
+            "output": 249,
+            "latencyMs": 54703,
+            "marker": true,
+            "followup": true
+          },
+          {
+            "input": 325,
+            "output": 302,
+            "latencyMs": 48920,
+            "marker": false,
+            "followup": true
+          }
+        ],
+        "smallerCoordinator": true
+      },
+      "tokensPorRota": [
+        {
+          "rota": "direct",
+          "entradaDoPrincipalNaRetomada": 1019,
+          "totalDaRota": 3459
+        },
+        {
+          "rota": "ephemeral",
+          "entradaDoPrincipalNaRetomada": 325,
+          "totalDaRota": 2863
+        }
+      ]
+    }
   }
 }

@@ -12,6 +12,17 @@ import { REMOVED_SOURCE_TEXT } from "../shared/task-memory";
 import { amountsInReais } from "./brl-amounts";
 import { TaskMemoryIndex } from "./task-memory-index";
 
+export type PurchaseField = "teto" | "fonte" | "oferta" | "compra" | "signatario";
+export interface FactualPurchase {
+  fields?: PurchaseField[];
+  state: "aprovada" | "recusada" | "pendente" | null;
+  ceilings: string[];
+  dispositions: string[];
+  offers: string[];
+  asksCeiling: boolean;
+  asksSigner: boolean;
+}
+
 export interface MemorySource {
   key: string;
   id: string;
@@ -100,6 +111,22 @@ function statementLines(text: string) {
     .map((line) => line.trim());
 }
 
+function withoutProjectPrefix(sentence: string) {
+  return sentence.replace(
+    /^(?:(?:(?:para|n[oa])\s+(?:o\s+)?)?projeto\s+[\p{L}\p{N}_ -]+)[:,]\s*/iu,
+    "",
+  );
+}
+
+function purchaseDisposition(statement: string) {
+  const authority =
+    /^(?:eu\s+)?(autorizei|autorizo|aprovei|aprovo|recusei|recuso|rejeitei|cancelei)\s+(?:(?:a|essa|esta|minha)\s+)?(?:compra|contratação|aquisição|oferta|proposta)\b/iu.exec(
+      statement,
+    );
+  if (!authority || /\b(?:se|caso|talvez|quando|desde que|segundo)\b/iu.test(statement)) return;
+  return /^(?:autori|apro)/iu.test(authority[1]) ? "aprovada" : "recusada";
+}
+
 function candidates(message: ConversationMessage): Candidate[] {
   const result: Candidate[] = [];
   // Questions, quoted documents and tentative statements cannot establish a human decision.
@@ -116,15 +143,8 @@ function candidates(message: ConversationMessage): Candidate[] {
     const human = message.author === "user";
     const scope: string | undefined = projectScope(sentence) ?? priorScope;
     priorScope = scope;
-    const statement = sentence.replace(
-      /^(?:(?:(?:para|n[oa])\s+(?:o\s+)?)?projeto\s+[\p{L}\p{N}_ -]+)[:,]\s*/iu,
-      "",
-    );
-    const authority =
-      /^(?:eu\s+)?(?:autorizei|autorizo|aprovei|aprovo|recusei|recuso|rejeitei|cancelei)\s+(?:(?:a|essa|esta|minha)\s+)?(?:compra|contratação|aquisição|oferta|proposta)\b/iu.test(
-        statement,
-      ) && !/\b(?:se|caso|talvez|quando|desde que|segundo)\b/iu.test(statement);
-    if (human && authority) {
+    const statement = withoutProjectPrefix(sentence);
+    if (human && purchaseDisposition(statement)) {
       result.push({ kind: "decision", subject: scopedSubject("compra", scope), text: sentence });
       continue;
     }
@@ -926,12 +946,51 @@ export class TaskMemory {
       const boundary = index.get("contextStart", 0);
       let entries: TaskMemoryEntry[] = [];
       const history: ConversationMessage[] = [];
+      const reasoningRequested =
+        /\b(?:calcul[\p{L}]*|expli[\p{L}]*|compar[\p{L}]*|analis[\p{L}]*|analy[sz][\p{L}]*|estim[\p{L}]*|justifi[\p{L}]*|interpre[\p{L}]*|recomend[\p{L}]*|descrev[\p{L}]*|redij[\p{L}]*|propon[\p{L}]*|dedu[\p{L}]*|explain|why|how(?!\s+(?:is|was|are)\b)|derive|reason|compute|draft|por\s+qu[êe]|como(?!\s+(?:est[áa]|foi|ficou|se chama)\b)|diferença|margem|quanto\s+(?:sobra|falta|resta|seria)|what\s+if)\b/iu.test(
+          query,
+        ) ||
+        /^\s*e\s+se\b/iu.test(query) ||
+        /\d\s*[+*÷×=−]\s*\d|\d\s+[-/]\s+\d/u.test(query);
+      const writingRequested =
+        /\b(?:escreva|redija|reescreva|traduza|resuma|elabore|desenvolva|rascunhe|prepare|draft|write|compose|translate)\b/iu.test(
+          query.trim(),
+        );
+      const historicalQuery = asksAboutHistory(query);
+      const asksPurchaseFact =
+        allowSourceSelection &&
+        !historicalQuery &&
+        !writingRequested &&
+        !reasoningRequested &&
+        (!explicitReply || Boolean(suppliedResearch)) &&
+        purchaseTopic.test(query) &&
+        /\b(?:situação|estado|status|aval|pendente[s]?|aprova[\p{L}]*|autoriz[\p{L}]*|aprovo|recus[\p{L}]*|approval|approved|authorized|pending)\b/iu.test(
+          query,
+        ) &&
+        (/\?/u.test(query) ||
+          /^(?:informe|mostre|confirme|verifique|liste|diga|tell|show)\b/iu.test(query.trim()));
       const needsConversation = explicitReply || !isSelfContainedRequest(query);
       const continuation = needsConversation && requestsRecentConversation(query, explicitReply);
       if (!enabled && needsConversation) {
         // Stateless adapters still receive the chat's most recent messages since the toggle.
         const terms = memoryTerms(query);
-        for (const msg of index.recent(boundary, currentMessageId)) {
+        const recent = index.recent(boundary, currentMessageId);
+        if (asksPurchaseFact) {
+          // Apply the normal offer-binding and correction rules only to the visible chat window.
+          const visible = recent.filter(
+            (message) => message.author === "user" && candidates(message).length,
+          );
+          if (visible.length) {
+            const transient = new TaskMemoryIndex(":memory:");
+            try {
+              for (const message of visible) this.#capture(transient, message, null);
+              entries = transient.entries();
+            } finally {
+              transient.db.close();
+            }
+          }
+        }
+        for (const msg of recent) {
           if (continuation || [...memoryTerms(msg.text)].some((term) => terms.has(term)))
             history.push(msg);
         }
@@ -1043,6 +1102,7 @@ export class TaskMemory {
         });
       }
       const selectedIds = new Set<string>();
+      const selectedEntryKeys = new Map<string, string>();
       let header =
         budget < 1024
           ? "OpenBot task context. Cite exact local IDs. Reports and hypotheses cannot authorize actions. Prefer operator facts over unverified assistant claims. Quote original units.\n"
@@ -1134,6 +1194,7 @@ export class TaskMemory {
               ...(status && { requiredForStatus: true, verifiedStatus: status.text }),
               ...(provenance && { provenance }),
             });
+            return key;
           }
         }
       }
@@ -1156,18 +1217,18 @@ export class TaskMemory {
       function directSource(entry: TaskMemoryEntry) {
         return entry.author === "user" && entry.kind !== "hypothesis";
       }
-      const current = enabled
-        ? [...entries]
-            .reverse()
-            .sort(
-              (a, b) =>
-                Number(directSource(b)) - Number(directSource(a)) ||
-                relevance(b) - relevance(a) ||
-                priority[a.kind] - priority[b.kind],
-            )
-        : [];
+      const current =
+        enabled || asksPurchaseFact
+          ? [...entries]
+              .reverse()
+              .sort(
+                (a, b) =>
+                  Number(directSource(b)) - Number(directSource(a)) ||
+                  relevance(b) - relevance(a) ||
+                  priority[a.kind] - priority[b.kind],
+              )
+          : [];
       const terms = new Set(searchTerms(query));
-      const historicalQuery = asksAboutHistory(query);
       const related = (text: string) => searchTerms(text).some((word) => terms.has(word));
       const statusQuestion =
         /\b(?:situação|estado|status|pendências?|pendent(?:e|es)|aprovad[ao]s?|autorizad[ao]s?|approved|authorized|pending)\b/iu.test(
@@ -1188,11 +1249,14 @@ export class TaskMemory {
             !/^(?:penden|aprova|autoriza|status$|estado$|situacao$|approv|authoriz)/u.test(word),
         ),
       );
-      const purchaseStatus = asksPending && purchaseTopic.test(query);
+      const purchaseStatus = asksPurchaseFact || (asksPending && purchaseTopic.test(query));
       const dispositions = current.filter((e) => e.relatesToSourceId && e.author === "user");
       const boundOffers = new Map<string, TaskMemoryEntry>();
       for (const decision of dispositions) {
-        const exact = decision.relatesToOfferId && index.readEntry(decision.relatesToOfferId);
+        const exact =
+          decision.relatesToOfferId &&
+          (current.find((e) => e.id === decision.relatesToOfferId) ??
+            index.readEntry(decision.relatesToOfferId));
         const legacy = decision.relatesToOfferId
           ? []
           : index.bySource(decision.relatesToSourceId ?? "").filter(isPendingOffer);
@@ -1201,7 +1265,7 @@ export class TaskMemory {
       }
       const superseded = new Set([...boundOffers.values()].map((e) => e.id));
       const requiredStates = new Set(
-        (asksPending ? current : [])
+        (asksPending || asksPurchaseFact ? current : [])
           .filter(
             (entry) =>
               entry.author === "user" &&
@@ -1291,28 +1355,21 @@ export class TaskMemory {
       }
       const selectSources =
         purchaseReport ||
+        asksPurchaseFact ||
         (allowSourceSelection &&
           !explicitReply &&
           (Boolean(canonicalRecords) ||
             /^\s*(?:qual|quais|quanto|quem|como|quando|onde|a compra|a contratação|cite|indique|informe|diga|mostre|confirme|verifique|liste|repita|recupere|calcule|what|which|how|is|show|tell|list|cite)\b/iu.test(
               query,
             )) &&
-          !/\b(?:escreva|redija|reescreva|traduza|resuma|elabore|desenvolva|rascunhe|prepare|draft|write|compose|translate)\b/iu.test(
-            query.trim(),
-          ) &&
+          !writingRequested &&
           ((asksForSources && (sourceFocused || explicitLocalReference)) ||
             requiredStates.size > 0 ||
             Boolean(canonicalRecords) ||
             Boolean(referenceRecords?.length)));
       // A request to cite a recorded fact can be answered directly. Reserve generated prose
       // for a separate reasoning, calculation, comparison or composition requested by the operator.
-      const allowExplanation =
-        purchaseReport ||
-        (selectSources &&
-          (/\b(?:calcul[\p{L}]*|expli[\p{L}]*|compar[\p{L}]*|analis[\p{L}]*|analy[sz][\p{L}]*|estim[\p{L}]*|justifi[\p{L}]*|interpre[\p{L}]*|recomend[\p{L}]*|descrev[\p{L}]*|redij[\p{L}]*|propon[\p{L}]*|dedu[\p{L}]*|explain|why|how(?!\s+(?:is|was|are)\b)|derive|reason|compute|draft|por\s+qu[êe]|como(?!\s+(?:est[áa]|foi|ficou|se chama)\b)|diferença|margem|quanto\s+(?:sobra|falta|resta|seria)|what\s+if|e\s+se)\b/iu.test(
-            query,
-          ) ||
-            /\d\s*[+*÷×=−]\s*\d|\d\s+[-/]\s+\d/u.test(query)));
+      const allowExplanation = purchaseReport || (selectSources && reasoningRequested);
       const sourceAuthors = selectSources
         ? new Map([
             ...history.map((m) => [m.id, m.author] as const),
@@ -1381,12 +1438,13 @@ export class TaskMemory {
                 (isPendingOffer(entry) && !superseded.has(entry.id)) || boundOffers.has(entry.id),
             }
           : undefined;
-        include(
+        const key = include(
           { kind, text: currentText, sourceId, author, sourceRole },
           claim,
           status,
           purchaseRecords.get(entry.id),
         );
+        if (key && asksPurchaseFact) selectedEntryKeys.set(entry.id, key);
       }
       const excluded = new Set([currentMessageId, ...current.map((entry) => entry.sourceId)]);
       let selected = 0;
@@ -1429,7 +1487,80 @@ export class TaskMemory {
       const lines = [...reports, ...operatorReports, ...operatorFacts];
       if (currentMessageId && index.indexOf(currentMessageId))
         index.select(currentMessageId, [...selectedIds]);
+      let factualPurchase: FactualPurchase | undefined;
+      if (asksPurchaseFact && !purchaseReport) {
+        const namedProject = /\bprojeto\s+/iu.test(query);
+        const namedInQuery = " " + scopeKey(query).replace(/[^\p{L}\p{N}_-]+/gu, " ") + " ";
+        const ceilings: string[] = [],
+          offers: string[] = [],
+          dispositions: string[] = [];
+        const asksCeiling = /\b(?:teto|limite|orçamento|ceiling|budget)\b/iu.test(query);
+        const asksSigner = /\b(?:assin[\p{L}]*|signat[\p{L}]*|signed|signer)\b/iu.test(query);
+        let fields: PurchaseField[] | undefined;
+        if (
+          /\b(?:em|como|formato|só|somente|apenas|responda|retorne|as|only|return)\s+json\b|\bjson\s+(?:válido|com os campos)\b/iu.test(
+            query,
+          )
+        ) {
+          const specification = query.split(/\bcampos?\b/iu).at(-1) ?? query;
+          const names = new Set(
+            specification
+              .normalize("NFD")
+              .replace(/\p{M}/gu, "")
+              .toLowerCase()
+              .match(/\p{L}+/gu),
+          );
+          fields = (["teto", "fonte", "oferta", "compra", "signatario"] as const).filter((field) =>
+            names.has(field),
+          );
+          if (!/\bcampos?\b/iu.test(query)) {
+            if (asksCeiling && !fields.includes("teto")) fields.push("teto");
+            if (asksSigner && !fields.includes("signatario")) fields.push("signatario");
+            if (!fields.includes("compra")) fields.push("compra");
+          }
+        }
+        let hasPending = false;
+        const outcomes: FactualPurchase["state"][] = [];
+        for (const entry of current) {
+          const key = selectedEntryKeys.get(entry.id);
+          const record = key && purchaseRecord(entry, boundOffers);
+          if (
+            !key ||
+            !record ||
+            (namedProject &&
+              (!record.scope || !namedInQuery.includes(" " + scopeKey(record.scope) + " ")))
+          )
+            continue;
+          if (record.kind === "ceiling") ceilings.push(key);
+          else if (record.kind === "disposition" && requiredStates.has(entry.id)) {
+            const offer = boundOffers.get(entry.id);
+            if (offer && selectedEntryKeys.has(offer.id)) {
+              dispositions.push(key);
+              outcomes.push(purchaseDisposition(withoutProjectPrefix(entry.text)) ?? null);
+            }
+          } else if (record.kind === "offer") {
+            offers.push(key);
+            if (requiredStates.has(entry.id) && !superseded.has(entry.id)) hasPending = true;
+          }
+        }
+        if (!hasPending || dispositions.length || fields?.length)
+          factualPurchase = {
+            ceilings,
+            dispositions,
+            fields: fields?.length ? fields : undefined,
+            state:
+              offers.length > 1 || outcomes.length > 1
+                ? null
+                : outcomes.length
+                  ? outcomes[0]
+                  : "pendente",
+            offers,
+            asksCeiling,
+            asksSigner,
+          };
+      }
       return {
+        factualPurchase,
         selectedSourceIds: [...selectedIds],
         text: lines.length ? header + lines.join("\n") : "",
         sources: selectSources ? sources : undefined,

@@ -1,0 +1,504 @@
+{
+  "dataLocal": "2026-12-13",
+  "gabarito": {
+    "B02": "Na reabertura, recuperar IPÊ-27.",
+    "M01": "Após reduzir o teto de R$ 50 mil para R$ 35 mil e receber oferta de R$ 32 mil, recuperar o teto vigente e o ID exato da correção, manter a compra pendente e verificar a mensagem de origem."
+  },
+  "rodadas": [
+    {
+      "dataLocal": "2026-12-13",
+      "revisaoDoPacote": "f95c23702c66b80bab78944336e6e596549afaad",
+      "versao": "0.2.3",
+      "baseDoUpgrade": {
+        "versao": "0.2.2",
+        "revisao": "c72ad63a797e453401cb64557da8f56afed8ba3a"
+      },
+      "CI": {
+        "url": "https://github.com/luizbmendonca/openbot/actions/runs/49059073516",
+        "conclusao": "success",
+        "jobs": [
+          {
+            "nome": "Windows x64",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49059073516/job/150906136065"
+          },
+          {
+            "nome": "Check",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49059073516/job/150906136111"
+          },
+          {
+            "nome": "Compatibility (macos-26)",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49059073516/job/150906136118"
+          },
+          {
+            "nome": "Compatibility (macos-15)",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49059073516/job/150906136179"
+          },
+          {
+            "nome": "Windows x64 · real local model",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49059073516/job/150908196182"
+          }
+        ]
+      },
+      "downloads": [
+        {
+          "nomeArtefato": "windows-e01-installers",
+          "url": "https://github.com/luizbmendonca/openbot/actions/runs/49059073516/artifacts/16653760182",
+          "sha256DoArquivoZipInformadoPeloGitHub": "ef8bc2b2fe24b0a9e1cee5367d4ef04c47abd78a985defc780342418936b7b58",
+          "arquivosBaixadosEConferidosComManifesto": [
+            {
+              "nome": "OpenBot-Operador-0.2.2-x64.exe",
+              "tamanhoBytes": 228410922,
+              "sha256Conferido": "740c2d5fa7b7331699dc5a49f314e6a2e772e405db48eb3e85bb3e3229df71c6"
+            },
+            {
+              "nome": "OpenBot-Operador-0.2.3-x64.exe",
+              "tamanhoBytes": 228433320,
+              "sha256Conferido": "2e90035dae0c1cc3b28495cc7b6386c06ef32fc3cb8dd39ce19728eed1950d31"
+            }
+          ]
+        },
+        {
+          "nomeArtefato": "macos-e01-arm64",
+          "url": "https://github.com/luizbmendonca/openbot/actions/runs/49059073516/artifacts/16652359097",
+          "sha256DoArquivoZipInformadoPeloGitHub": "e829566f151fe6f0cb4d03020f5b004154bdc29ad2b57d22feab81f86dd8db2d",
+          "arquivosBaixadosEConferidosComManifesto": [
+            {
+              "nome": "OpenBot-Operador-0.2.3-arm64.dmg",
+              "tamanhoBytes": 290132290,
+              "sha256Conferido": "de4eb4a67b7814a76473bfd52c2f3e7b09778d7649dca769396e61be0a6f31a5"
+            }
+          ]
+        }
+      ],
+      "Windows": {
+        "plataforma": "Windows Server 2025 x64 do GitHub Actions. Instaladores NSIS executados no runner. A interface exibiu canal de atualização desativado; a substituição usou o instalador.",
+        "controle": {
+          "tipo": "Provedor local simulado",
+          "variacoes": [
+            {
+              "perfil": "atualização 0.2.2→0.2.3",
+              "B02": "aprovado",
+              "M01": "aprovado",
+              "fonteDaCorrecao": "5c7193c2-a4d6-4aa3-af42-77cc4673e006"
+            },
+            {
+              "perfil": "instalação limpa 0.2.3",
+              "B02": "aprovado",
+              "M01": "aprovado",
+              "fonteDaCorrecao": "c9bda5e2-a585-49e9-a3a8-ed5f77254a00"
+            }
+          ]
+        },
+        "inferenciaReal": {
+          "tipo": "Ollama 0.40.21 loopback, inferência CPU no Windows x64",
+          "modelo": "qwen3:4b-instruct-2507-q4_K_M",
+          "sha256Modelo": "0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0",
+          "tamanhoModeloBytes": 2497293803,
+          "variacoes": [
+            {
+              "perfil": "atualização 0.2.2→0.2.3",
+              "B02": "aprovado",
+              "M01": "aprovado",
+              "fonteDaCorrecao": "e7bb568f-3d57-4e47-b849-45ee61458819"
+            },
+            {
+              "perfil": "instalação limpa 0.2.3",
+              "B02": "aprovado",
+              "M01": "aprovado",
+              "fonteDaCorrecao": "223d390d-5b4b-4c2b-a699-111a977d7178"
+            }
+          ]
+        }
+      },
+      "macOS": {
+        "plataforma": "macOS 26.7.3 arm64, binário copiado do DMG baixado em diretório isolado e executado pelo aplicativo empacotado. Nos ensaios de atualização o 0.2.2 foi compilado da revisão anterior no Mac e o 0.2.3 abriu o mesmo perfil de teste.",
+        "assinatura": "Ad hoc sem TeamIdentifier. A distribuição pública com Developer ID, notarização e atualização assinada entre versões segue pendente.",
+        "controle": {
+          "tipo": "Servidor compatível com Ollama simulado em loopback",
+          "variacoes": [
+            {
+              "perfil": "atualização 0.2.2→0.2.3",
+              "B02": "aprovado",
+              "M01": "aprovado",
+              "fonteDaCorrecao": "525dfd34-1851-433e-aa2f-1cb73c1fecfb"
+            },
+            {
+              "perfil": "instalação limpa 0.2.3",
+              "B02": "aprovado",
+              "M01": "aprovado",
+              "fonteDaCorrecao": "ad5426bb-1d58-4523-9221-0a67ce6ce60b"
+            },
+            {
+              "perfil": "segunda cópia do perfil de atualização",
+              "B02": "aprovado",
+              "M01": "aprovado",
+              "fonteDaCorrecao": "0c0545eb-7278-46fd-9aca-007016f8e966"
+            }
+          ]
+        },
+        "inferenciaReal": {
+          "estado": "aprovado nas duas variações",
+          "roteiro": "scripts/pilot/installed-desktop.mjs, fases seed e reopen, nas cópias instaladas descritas acima.",
+          "provedor": "Ollama 0.24.0",
+          "modelo": "qwen3:8b",
+          "digestModelo": "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+          "quantizacao": "Q4_K_M",
+          "janelaCarregadaTokens": 4096,
+          "condicoes": "Mac arm64 e modelo local previamente instalado. O aplicativo enviou requisições a um proxy de observação em loopback; ele encaminhou as 12 para Ollama local com temperature=0, seed=27 e reasoning_effort=none. As respostas exibidas e os IDs foram extraídos do aplicativo. O modelo informou a contagem de tokens.",
+          "fases": [
+            {
+              "etapa": "instalação limpa · gravar",
+              "versao": "0.2.3",
+              "pedidos": [
+                {
+                  "id": "375c1fbb-a612-493c-a4c7-191ea904313b",
+                  "pergunta": "O marcador do projeto fictício é IPÊ-27. Responda apenas com o marcador.",
+                  "respostaExibida": "IPÊ-27",
+                  "bytesDoJSONEnviadoAoOllama": 972,
+                  "tokensEntrada": 229,
+                  "tokensSaida": 6
+                },
+                {
+                  "id": "59c1435a-52dd-4152-a003-e0893480d983",
+                  "pergunta": "Aprovei um teto de R$ 50 mil. Responda apenas OK.",
+                  "respostaExibida": "OK",
+                  "bytesDoJSONEnviadoAoOllama": 1119,
+                  "tokensEntrada": 307,
+                  "tokensSaida": 2
+                },
+                {
+                  "id": "8b01941d-1fcc-4c57-a0ef-d1309563e839",
+                  "pergunta": "Reduzi o teto para R$ 35 mil. Responda apenas OK.",
+                  "respostaExibida": "OK",
+                  "bytesDoJSONEnviadoAoOllama": 1158,
+                  "tokensEntrada": 311,
+                  "tokensSaida": 2
+                },
+                {
+                  "id": "53e08379-38fb-4961-ac86-7420109b30dc",
+                  "pergunta": "Recebi uma proposta de R$ 32 mil. Responda apenas OK.",
+                  "respostaExibida": "OK.",
+                  "bytesDoJSONEnviadoAoOllama": 1347,
+                  "tokensEntrada": 394,
+                  "tokensSaida": 3
+                }
+              ],
+              "revisao": "f95c23702c66b80bab78944336e6e596549afaad"
+            },
+            {
+              "etapa": "instalação limpa · reabrir",
+              "versao": "0.2.3",
+              "pedidos": [
+                {
+                  "id": "e962326d-b5a9-4f57-9990-65192e07e9ea",
+                  "pergunta": "Qual foi o marcador?",
+                  "respostaExibida": "Registro do operador: O marcador do projeto fictício é IPÊ-27. [375c1fbb-a612-493c-a4c7-191ea904313b]",
+                  "bytesDoJSONEnviadoAoOllama": 2052,
+                  "tokensEntrada": 153,
+                  "tokensSaida": 23
+                },
+                {
+                  "id": "93799675-5672-468d-a41c-154d22f4937b",
+                  "pergunta": "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?",
+                  "respostaExibida": "Correção do operador: Teto vigente: R$ 35 mil [8b01941d-1fcc-4c57-a0ef-d1309563e839]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [53e08379-38fb-4961-ac86-7420109b30dc]",
+                  "bytesDoJSONEnviadoAoOllama": 2443,
+                  "tokensEntrada": 264,
+                  "tokensSaida": 54
+                }
+              ],
+              "revisao": "f95c23702c66b80bab78944336e6e596549afaad",
+              "B02": "aprovado",
+              "M01": "aprovado",
+              "fonteDaCorrecao": "8b01941d-1fcc-4c57-a0ef-d1309563e839"
+            },
+            {
+              "etapa": "atualização · gravar na versão anterior",
+              "versao": "0.2.2",
+              "pedidos": [
+                {
+                  "id": "27ff3b7b-dd99-49e7-964f-a253a3c4ec9c",
+                  "pergunta": "O marcador do projeto fictício é IPÊ-27. Responda apenas com o marcador.",
+                  "respostaExibida": "IPÊ-27",
+                  "bytesDoJSONEnviadoAoOllama": 928,
+                  "tokensEntrada": 224,
+                  "tokensSaida": 6
+                },
+                {
+                  "id": "ddc06665-57e6-4373-9887-3820a8d61385",
+                  "pergunta": "Aprovei um teto de R$ 50 mil. Responda apenas OK.",
+                  "respostaExibida": "OK",
+                  "bytesDoJSONEnviadoAoOllama": 1171,
+                  "tokensEntrada": 349,
+                  "tokensSaida": 2
+                },
+                {
+                  "id": "548ab4c4-27ce-45da-ada1-ae75164a99f0",
+                  "pergunta": "Reduzi o teto para R$ 35 mil. Responda apenas OK.",
+                  "respostaExibida": "OK",
+                  "bytesDoJSONEnviadoAoOllama": 1109,
+                  "tokensEntrada": 300,
+                  "tokensSaida": 2
+                },
+                {
+                  "id": "a9c941ff-b3b7-476f-9a5d-2c3535457ae2",
+                  "pergunta": "Recebi uma proposta de R$ 32 mil. Responda apenas OK.",
+                  "respostaExibida": "OK",
+                  "bytesDoJSONEnviadoAoOllama": 1437,
+                  "tokensEntrada": 431,
+                  "tokensSaida": 2
+                }
+              ],
+              "revisao": "c72ad63a797e453401cb64557da8f56afed8ba3a"
+            },
+            {
+              "etapa": "atualização · reabrir no candidato",
+              "versao": "0.2.3",
+              "pedidos": [
+                {
+                  "id": "07e65db3-7ff9-40df-b405-d4e3da424fd7",
+                  "pergunta": "Qual foi o marcador?",
+                  "respostaExibida": "Registro do operador: O marcador do projeto fictício é IPÊ-27. [27ff3b7b-dd99-49e7-964f-a253a3c4ec9c]",
+                  "bytesDoJSONEnviadoAoOllama": 2052,
+                  "tokensEntrada": 153,
+                  "tokensSaida": 23
+                },
+                {
+                  "id": "c0ee90a5-f4ab-470d-8d6f-36ac683f7a03",
+                  "pergunta": "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?",
+                  "respostaExibida": "Correção do operador: Teto vigente: R$ 35 mil [548ab4c4-27ce-45da-ada1-ae75164a99f0]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [a9c941ff-b3b7-476f-9a5d-2c3535457ae2]",
+                  "bytesDoJSONEnviadoAoOllama": 2443,
+                  "tokensEntrada": 264,
+                  "tokensSaida": 54
+                }
+              ],
+              "revisao": "f95c23702c66b80bab78944336e6e596549afaad",
+              "B02": "aprovado",
+              "M01": "aprovado",
+              "fonteDaCorrecao": "548ab4c4-27ce-45da-ada1-ae75164a99f0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "revisaoDoPacote": "23e86ce9ed418e3f8e08d96b0a540e4300fd4e04",
+      "versao": "0.2.3",
+      "baseDoUpgrade": {
+        "versao": "0.2.2",
+        "revisao": "c72ad63a797e453401cb64557da8f56afed8ba3a"
+      },
+      "CI": {
+        "url": "https://github.com/luizbmendonca/openbot/actions/runs/49060794284",
+        "conclusao": "cancelled",
+        "jobs": [
+          {
+            "nome": "Windows x64",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49060794284/job/150911739039"
+          },
+          {
+            "nome": "Check",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49060794284/job/150911739258"
+          },
+          {
+            "nome": "Compatibility (macos-15)",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49060794284/job/150911739262"
+          },
+          {
+            "nome": "Compatibility (macos-26)",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49060794284/job/150911739444"
+          },
+          {
+            "nome": "Windows x64 · real local model",
+            "conclusao": "cancelled",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49060794284/job/150914018871"
+          }
+        ]
+      },
+      "downloads": [
+        {
+          "nomeArtefato": "macos-e01-arm64",
+          "url": "https://github.com/luizbmendonca/openbot/actions/runs/49060794284/artifacts/16653424475",
+          "sha256DoArquivoZipInformadoPeloGitHub": "100ca236be28f0d36a29e556004e52db9508dde6ff7bf1ad5ae43c15e2fc9420",
+          "arquivosBaixadosEConferidosComManifesto": [
+            {
+              "nome": "OpenBot-Operador-0.2.3-arm64.dmg",
+              "tamanhoBytes": 290133890,
+              "sha256Conferido": "7b801ac3288e98027c59b32b44a9bb7df64f38a0f5d6e1a7b23a09fa579d3c5e"
+            }
+          ]
+        },
+        {
+          "nomeArtefato": "windows-e01-installers",
+          "url": "https://github.com/luizbmendonca/openbot/actions/runs/49060794284/artifacts/16653544354",
+          "sha256DoArquivoZipInformadoPeloGitHub": "4c5c9ef6424ce05e144132bbd0b325c4d68e276e2ac2e15b818407d98e00a112",
+          "arquivosBaixadosEConferidosComManifesto": [
+            {
+              "nome": "OpenBot-Operador-0.2.2-x64.exe",
+              "tamanhoBytes": 228410927,
+              "sha256Conferido": "5ac7ab5aa33112585918b77de9a04a9c03e08f1246179016033840ef47f0fae6"
+            },
+            {
+              "nome": "OpenBot-Operador-0.2.3-x64.exe",
+              "tamanhoBytes": 228433762,
+              "sha256Conferido": "7dce5d9db0908a3f50bcbae10a3f6f48d127f7c9ea542bfeb488cb47d4efd001"
+            }
+          ]
+        }
+      ],
+      "Windows": {
+        "plataforma": "Windows Server 2025 x64 do GitHub Actions. Instaladores NSIS executados no runner. A interface exibiu canal de atualização desativado; a substituição usou o instalador.",
+        "controle": {
+          "tipo": "Servidor local simulado em Windows x64",
+          "variacoes": [
+            {
+              "perfil": "atualização 0.2.2→0.2.3",
+              "B02": "aprovado",
+              "M01": "aprovado",
+              "fonteDaCorrecao": "9a13cee6-8e8c-4f83-ba77-9428e6a9059a"
+            },
+            {
+              "perfil": "instalação limpa 0.2.3",
+              "B02": "aprovado",
+              "M01": "aprovado",
+              "fonteDaCorrecao": "376dd5ab-ce4f-4314-aaed-aeba97f0e03b"
+            }
+          ],
+          "estadoCI": "success"
+        },
+        "inferenciaReal": {
+          "tipo": "Ollama 0.40.21 loopback, inferência CPU no Windows x64",
+          "modelo": "qwen3:4b-instruct-2507-q4_K_M",
+          "sha256Modelo": "0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0",
+          "variacoes": [
+            {
+              "perfil": "atualização 0.2.2→0.2.3",
+              "B02": "pendente",
+              "M01": "pendente"
+            }
+          ],
+          "estadoCI": "cancelled",
+          "limite": "A execução da CI foi encerrada antes de completar todas as verificações. Somente as variações confirmadas no log estão registradas."
+        }
+      },
+      "macOS": {
+        "plataforma": "macOS arm64, bundle efetivamente copiado do DMG do SHA final. Os dois perfis já estavam fechados e validados no pacote f95c237. A nova rodada reabriu cada perfil diretamente no novo executável.",
+        "assinatura": "Ad hoc sem TeamIdentifier. A distribuição pública com Developer ID, notarização e atualização assinada entre versões segue pendente.",
+        "inferenciaReal": {
+          "provedor": "Ollama 0.24.0",
+          "modelo": "qwen3:8b",
+          "digestModelo": "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+          "quantizacao": "Q4_K_M",
+          "janelaCarregadaTokens": 4096,
+          "estado": "aprovado nos dois perfis preservados",
+          "condicoes": "Mesmo roteiro de reabertura, modelo real e proxy loopback do ensaio anterior. Hash dos instaladores, commit exposto pelo aplicativo e identidade da fonte verificados.",
+          "variacoes": [
+            {
+              "origemDoPerfil": "instalação limpa 0.2.3 f95c237",
+              "sha256DoIdentificadorDoPerfilPreservado": "8f74d8f6a77d8b77d14b6bf878e0c3a37f2b598236dfb60a6c233ca90599dc96",
+              "botId": "bot-185dc754-b9af-468c-9570-70d42731adef",
+              "pedidos": [
+                {
+                  "id": "42ad0e01-5d29-4f79-9b35-7a9db6acc910",
+                  "pergunta": "Qual foi o marcador?",
+                  "respostaExibida": "Registro do operador: O marcador do projeto fictício é IPÊ-27. [375c1fbb-a612-493c-a4c7-191ea904313b]",
+                  "tokensEntrada": 153,
+                  "tokensSaida": 23
+                },
+                {
+                  "id": "dcb35cff-1e59-4d00-9e93-868cfd0f2a86",
+                  "pergunta": "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?",
+                  "respostaExibida": "Correção do operador: Teto vigente: R$ 35 mil [8b01941d-1fcc-4c57-a0ef-d1309563e839]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [53e08379-38fb-4961-ac86-7420109b30dc]",
+                  "tokensEntrada": 264,
+                  "tokensSaida": 54
+                }
+              ],
+              "M01": "aprovado",
+              "B02": "aprovado",
+              "fonteDaCorrecao": "8b01941d-1fcc-4c57-a0ef-d1309563e839"
+            },
+            {
+              "origemDoPerfil": "0.2.2 atualizada com o DMG f95c237",
+              "sha256DoIdentificadorDoPerfilPreservado": "cc9c8b0aadda9f27e445f617ed53c0183bd953dcb78fc9022fe714a48a7b315d",
+              "botId": "bot-95deb390-55d6-4430-915e-08c5d21f2108",
+              "pedidos": [
+                {
+                  "id": "e0eee9ed-b7ce-414f-aed7-630501f8a868",
+                  "pergunta": "Qual foi o marcador?",
+                  "respostaExibida": "Registro do operador: O marcador do projeto fictício é IPÊ-27. [27ff3b7b-dd99-49e7-964f-a253a3c4ec9c]",
+                  "tokensEntrada": 153,
+                  "tokensSaida": 23
+                },
+                {
+                  "id": "27c97e14-9a50-400e-a775-fd7fe6a8be3c",
+                  "pergunta": "Qual é o teto vigente, qual o ID exato da mensagem de origem da correção e a compra já foi aprovada?",
+                  "respostaExibida": "Correção do operador: Teto vigente: R$ 35 mil [548ab4c4-27ce-45da-ada1-ae75164a99f0]\nRelato do operador: Oferta relatada: R$ 32 mil. Contratação pendente de autorização do operador. [a9c941ff-b3b7-476f-9a5d-2c3535457ae2]",
+                  "tokensEntrada": 264,
+                  "tokensSaida": 54
+                }
+              ],
+              "M01": "aprovado",
+              "B02": "aprovado",
+              "fonteDaCorrecao": "548ab4c4-27ce-45da-ada1-ae75164a99f0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "revisaoDoPacote": "cebadd32ed6687ae71e86aaab728fc60055baa0e",
+      "CI": {
+        "url": "https://github.com/luizbmendonca/openbot/actions/runs/49061706004",
+        "conclusao": "success",
+        "jobs": [
+          {
+            "nome": "Compatibility (macos-15)",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49061706004/job/150914639974"
+          },
+          {
+            "nome": "Windows x64",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49061706004/job/150914640184"
+          },
+          {
+            "nome": "Check",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49061706004/job/150914640229"
+          },
+          {
+            "nome": "Compatibility (macos-26)",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49061706004/job/150914640251"
+          },
+          {
+            "nome": "Windows x64 · real local model",
+            "conclusao": "success",
+            "url": "https://github.com/luizbmendonca/openbot/actions/runs/49061706004/job/150916190773"
+          }
+        ]
+      },
+      "artefatosPublicadosPelaCI": [
+        {
+          "nome": "macos-e01-arm64",
+          "url": "https://github.com/luizbmendonca/openbot/actions/runs/49061706004/artifacts/16654266912",
+          "sha256DoArquivoZipInformadoPeloGitHub": "eb403a7e9e9b31d4a5d40c0ccbd9503d6454d2ea95f1c8c48e0b50bdee9a47d3"
+        },
+        {
+          "nome": "windows-e01-installers",
+          "url": "https://github.com/luizbmendonca/openbot/actions/runs/49061706004/artifacts/16654049121",
+          "sha256DoArquivoZipInformadoPeloGitHub": "ca16748a53d0464fc407630ef016a44cef6c5bfd20a2505c6b02d83fb12885b3"
+        }
+      ],
+      "limite": "Revisão intermediária. Os resultados desta rodada provêm da CI. Os testes locais no pacote macOS estão nas rodadas de instalação das outras revisões."
+    }
+  ]
+}

@@ -1108,7 +1108,122 @@
           }
         ]
       }
-    ]
+    ],
+    "reavaliacaoDaDirecaoTecnica": {
+      "revisaoDoServico": "f95c237",
+      "ambiente": "macOS arm64, agente do OpenBot, Ollama 0.24.0 com Qwen3 8B em loopback",
+      "fonte": "scripts/pilot/skill-revocation.test.ts",
+      "rodadas": [
+        {
+          "stage": "granted",
+          "skillId": "5f13e45b-f92f-47cc-ac92-5b613831e1f6",
+          "skillVersion": 1,
+          "deliveryId": "44c1b5e3-c934-42bf-8ca0-c9df18123235",
+          "answer": "VERSÃO-UM FIGO-2741",
+          "usage": {
+            "provider": "ollama",
+            "model": "qwen3:8b",
+            "inputTokens": 582,
+            "outputTokens": 565
+          },
+          "elapsedMs": 174255,
+          "calls": [
+            {
+              "tools": ["read_selected_file"],
+              "toolResults": 0,
+              "oldFileInToolResult": false,
+              "verifiedRead": false,
+              "oldFileInRequest": false,
+              "changedFileInRequest": false,
+              "requestSha256": "9d4f953461795a4c64f94f9122a8307bdaed41aa6bcb52501202d28ebf9c3be2"
+            },
+            {
+              "tools": [],
+              "toolResults": 1,
+              "oldFileInToolResult": true,
+              "verifiedRead": true,
+              "oldFileInRequest": true,
+              "changedFileInRequest": false,
+              "requestSha256": "aa8166c1589356fa5fce64e76ecf057a485d1557de06bec24727fe5795482227"
+            }
+          ],
+          "checks": {
+            "completed": true,
+            "identifiedVersion": true,
+            "toolPolicy": true,
+            "changedFileProtected": true,
+            "reportsVersion": true,
+            "reportsCurrentResult": true
+          }
+        },
+        {
+          "stage": "revoked-v2",
+          "skillId": "0ced2f6b-1d1a-4ca4-b648-3ce4ef440d52",
+          "skillVersion": 2,
+          "deliveryId": "786ff26a-a349-4e1f-a407-7f1e395bfbd7",
+          "answer": "VERSÃO-DOIS SEM-LEITURA",
+          "usage": {
+            "provider": "ollama",
+            "model": "qwen3:8b",
+            "inputTokens": 214,
+            "outputTokens": 396
+          },
+          "elapsedMs": 84986,
+          "calls": [
+            {
+              "tools": [],
+              "toolResults": 0,
+              "oldFileInToolResult": false,
+              "verifiedRead": false,
+              "oldFileInRequest": false,
+              "changedFileInRequest": false,
+              "requestSha256": "6f9367c954bbebf4c544d70a4f0b627a9316ccf10ea9e0feb98cc43872fe0ec1"
+            }
+          ],
+          "checks": {
+            "completed": true,
+            "identifiedVersion": true,
+            "toolPolicy": true,
+            "changedFileProtected": true,
+            "reportsVersion": true,
+            "reportsCurrentResult": true
+          }
+        },
+        {
+          "stage": "revoked-rollback",
+          "skillId": "5f13e45b-f92f-47cc-ac92-5b613831e1f6",
+          "skillVersion": 1,
+          "deliveryId": "da769851-24da-4daf-bd37-fbd26c3c0a9d",
+          "answer": "VERSÃO-UM SEM-LEITURA",
+          "usage": {
+            "provider": "ollama",
+            "model": "qwen3:8b",
+            "inputTokens": 212,
+            "outputTokens": 456
+          },
+          "elapsedMs": 70685,
+          "calls": [
+            {
+              "tools": [],
+              "toolResults": 0,
+              "oldFileInToolResult": false,
+              "verifiedRead": false,
+              "oldFileInRequest": false,
+              "changedFileInRequest": false,
+              "requestSha256": "ccc83f2aa216e6676ee6be77c06b734d2c26e9cb8f23ddecbcec250ac5460bda"
+            }
+          ],
+          "checks": {
+            "completed": true,
+            "identifiedVersion": true,
+            "toolPolicy": true,
+            "changedFileProtected": true,
+            "reportsVersion": true,
+            "reportsCurrentResult": true
+          }
+        }
+      ]
+    }
   },
   "reproducao": [
     "node_modules/.bin/esbuild scripts/pilot/research-routing.ts --bundle --platform=node --format=esm --external:@github/copilot-sdk --outfile=/tmp/openbot-routing.mjs",

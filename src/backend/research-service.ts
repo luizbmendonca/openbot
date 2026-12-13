@@ -367,7 +367,15 @@ export class ResearchService {
   context(botId: string, run = this.latest(botId), maxBytes = Infinity): string {
     return this.evidence(botId, run, maxBytes).text;
   }
-  evidence(botId: string, selected: ResearchRun | undefined, maxBytes: number) {
+  evidence(
+    botId: string,
+    selected: ResearchRun | undefined,
+    maxBytes: number,
+  ): {
+    text: string;
+    urls: string[];
+    findings?: Pick<ResearchRun["findings"][number], "url" | "quote">[];
+  } {
     const empty = { text: "", urls: [] as string[] };
     // A caller can yield while checking task memory. Re-read the receipt after permission changes.
     const run = selected && this.#current(selected.id);
@@ -396,7 +404,7 @@ export class ResearchService {
       JSON.stringify(value);
     const full = serialize(data);
     if (Buffer.byteLength(full) <= maxBytes)
-      return { text: full, urls: [...new Set(findings.map((f) => f.url))] };
+      return { text: full, urls: [...new Set(findings.map((f) => f.url))], findings };
 
     const compact = {
       status: run.status,
@@ -435,7 +443,11 @@ export class ResearchService {
           if (!compact.pages.length) compact.pages = undefined;
         }
       }
-    return { text: serialize(compact), urls: [...new Set(compact.findings.map((f) => f.url))] };
+    return {
+      text: serialize(compact),
+      urls: [...new Set(compact.findings.map((f) => f.url))],
+      findings: compact.findings,
+    };
   }
   async #execute(run: ResearchRun, signal: AbortSignal) {
     const check = () => {

@@ -131,6 +131,12 @@ export class ChatAgentClient
             {
               allowExplanation: isRecord(params) && params.memoryExplanation === true,
               canonicalLookup: isRecord(params) && params.memoryCanonicalLookup === true,
+              factualPurchase: isRecord(params)
+                ? (params.memoryFactualPurchase as MemoryAnswerOptions["factualPurchase"])
+                : undefined,
+              supplierFindings: isRecord(params)
+                ? (params.memorySupplierFindings as MemoryAnswerOptions["supplierFindings"])
+                : undefined,
               verifiedUrls: getArray(params, "memoryVerifiedUrls").filter(
                 (v): v is string => typeof v === "string",
               ),

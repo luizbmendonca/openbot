@@ -7,12 +7,16 @@ const placesByScale: Record<string, number> = {
 };
 
 // Keep the quotation intact. Present the exact base-unit amount separately for pt-BR scaled BRL.
-export function amountsInReais(text: string): Record<string, number | string> | undefined {
+export function amountsInReais(
+  text: string,
+  includeUnscaled = false,
+): Record<string, number | string> | undefined {
   const scaled =
-    /(?:([-−])\s*)?R\$\s*([-−]?)\s*(\d+(?:\.\d{3})*)(?:,(\d+))?\s*(milh(?:ão|ões)|bilh(?:ão|ões)|mil)(?![\p{L}\d])/giu;
+    /(?:([-−])\s*)?R\$\s*([-−]?)\s*(\d+(?:\.\d{3})*)(?:,(\d+))?(?:\s*(milh(?:ão|ões)|bilh(?:ão|ões)|mil))?(?![\p{L}\d]|[.,]\d)/giu;
   const amounts: Record<string, number | string> = {};
   for (const [literal, prefix, sign, whole, decimal = "", unit] of text.matchAll(scaled)) {
-    const places = placesByScale[unit.toLocaleLowerCase("pt-BR")];
+    if (!unit && !includeUnscaled) continue;
+    const places = unit ? placesByScale[unit.toLocaleLowerCase("pt-BR")] : 0;
     const integer = (
       whole.replaceAll(".", "") + decimal.padEnd(places, "0").slice(0, places)
     ).replace(/^0+(?=\d)/u, "");
