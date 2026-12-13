@@ -223,6 +223,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #stopping = false;
   #restartAttempts = 0;
   #restartTimer: NodeJS.Timeout | null = null;
+  #retentionTimers = new Map<string, NodeJS.Timeout>();
   #models = structuredClone(FALLBACK_MODELS);
   readonly #nativeAnswers = new Map<string, NativeMemoryAnswer>();
   readonly #nativeAnswerTurns = new Set<string>();
@@ -421,6 +422,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
 
     this.research?.runtimeChanged(botId);
+    clearTimeout(this.#retentionTimers.get(botId));
+    this.#retentionTimers.delete(botId);
     await this.#store.taskMemory.remove(botId);
     if (this.research)
       for (const run of this.research.list(botId)) this.research.revoke(botId, run.id);
@@ -442,14 +445,46 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   async recoverMemoryErasures() {
-    for (const bot of this.#store.list()) await this.#applyMemoryErasure(bot.id);
+    for (const bot of this.#store.list()) {
+      await this.#applyMemoryErasure(bot.id);
+      this.#scheduleRetention(bot.id);
+    }
+  }
+
+  #scheduleRetention(botId: string, retry = false) {
+    clearTimeout(this.#retentionTimers.get(botId));
+    this.#retentionTimers.delete(botId);
+    const due = this.#store.taskMemory.nextRetention(botId);
+    if (!due && !retry) return;
+    const delay = retry ? 30_000 : Math.max(0, Date.parse(due!) - Date.now());
+    const timer = setTimeout(
+      async () => {
+        try {
+          await this.#applyMemoryErasure(botId);
+          if (!this.#stopping && this.#store.list().some((bot) => bot.id === botId))
+            this.#scheduleRetention(botId);
+        } catch (error) {
+          this.#emitError("memory_retention", error, botId);
+          if (!this.#stopping) this.#scheduleRetention(botId, true);
+        }
+      },
+      Math.min(delay, 2_147_483_647),
+    );
+    this.#retentionTimers.set(botId, timer);
+    timer.unref();
   }
 
   async #applyMemoryErasure(botId: string) {
     const memory = this.#store.taskMemory;
+    const version = memory.erasureVersion(botId);
     const ids = await memory.pendingErasure(botId);
     if (!ids.length) return;
-    await this.#mailbox.eraseSourceTexts(botId, ids);
+    const excerpts = new Map<string, string>();
+    for (const source of ids) {
+      const excerpt = await memory.referenceText(botId, source);
+      if (excerpt) excerpts.set(source, excerpt);
+    }
+    await this.#mailbox.eraseSourceTexts(botId, ids, excerpts);
     const snapshot = this.#ensureSnapshot(botId, null);
     this.#mergeRetainedHistory(snapshot, await memory.history(botId));
     this.#syncMailboxMessages(snapshot);
@@ -457,7 +492,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       [...snapshot.messages].reverse().find((message) => !ids.includes(message.id) && message.text)
         ?.text ?? "No messages yet";
     await this.#store.updatePreview(botId, preview);
-    await memory.markErasureApplied(botId, ids);
+    await memory.markErasureApplied(botId, ids, version);
+    this.#emitConversation(snapshot);
+    this.#emit({ type: "queue-changed", snapshot: this.listQueue(botId) });
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
   }
 
@@ -506,6 +543,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async stop(): Promise<void> {
     this.#stopping = true;
+    for (const timer of this.#retentionTimers.values()) clearTimeout(timer);
+    this.#retentionTimers.clear();
     await this.#connecting;
     await this.#files.clear();
     this.#initialized = false;
@@ -548,7 +587,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       throw new Error("Wait for the current turn to finish before changing memory.");
     }
     const changed = await this.#store.taskMemory.change(botId, change, bot.threadId);
-    if (change.action === "forget" && change.eraseOriginal) {
+    if (change.action === "retention" || (change.action === "forget" && change.eraseOriginal)) {
+      this.#scheduleRetention(botId);
       const cached = this.#snapshots.get(botId);
       if (cached) cached.messages = [];
       await this.#applyMemoryErasure(botId);
@@ -568,6 +608,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async readConversation(botId: string): Promise<ConversationSnapshot> {
     const bot = await this.#store.getOrCreate(botId);
     const cached = this.#snapshots.get(botId);
+    if (cached) this.#store.taskMemory.redact(botId, cached.messages);
     if (cached && (cached.activeTurnId || this.#nativeAnswers.has(botId)))
       return structuredClone(cached);
     const history = await this.#store.taskMemory.history(botId);
@@ -673,7 +714,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   listQueue(botId: string): QueueSnapshot {
-    return this.#mailbox.listQueue(botId);
+    const queue = this.#mailbox.listQueue(botId);
+    this.#store.taskMemory.redact(botId, queue.deliveries);
+    return queue;
   }
 
   async cancelQueuedMessage(botId: string, deliveryId: string): Promise<void> {
@@ -1339,7 +1382,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const origin = this.#mailbox
         .conversationMessages(bot.id)
         .find((message) => message.id === delivery.id);
-      if (origin) await memory.capture(bot.id, origin, bot.threadId);
+      if (origin) {
+        await memory.capture(bot.id, origin, bot.threadId);
+        this.#scheduleRetention(bot.id);
+      }
       const threadId = await this.#ensureThread(bot, client);
       const snapshot = this.#ensureSnapshot(bot.id, threadId);
       if (snapshot.activeTurnId) {
@@ -1358,7 +1404,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           ? selectedFileOutput(skill, delivery.text)
           : undefined;
       let text = delivery.text || "The user shared attached local files.";
-      if (delivery.sender.kind === "user" && delivery.replyToMessageId && !fileOutput) {
+      const local = client instanceof ChatAgentClient ? client.connection : null;
+      // Research receipts are resolved again under current permissions below.
+      // Their older transcript projection may contain duplicate or withdrawn evidence.
+      const replyToResearch =
+        local &&
+        isLocalProvider(local.provider) &&
+        /^research-(?:question-)?[a-f0-9-]+$/u.test(delivery.replyToMessageId ?? "");
+      if (
+        delivery.sender.kind === "user" &&
+        delivery.replyToMessageId &&
+        !fileOutput &&
+        !replyToResearch
+      ) {
         const referenced = snapshot.messages.find(
           (message) => message.id === delivery.replyToMessageId,
         );
@@ -1416,7 +1474,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           });
       }
       const usage = this.#contextBudgets.get(threadId);
-      const local = client instanceof ChatAgentClient ? client.connection : null;
       const windowSize = local ? providerWindow(local) : (usage?.contextWindow ?? 32_768);
       const reserve = local
         ? Math.min(2048, Math.floor(windowSize / 4))
@@ -1469,14 +1526,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           delivery.id,
           bytes,
           delivery.text,
-          Boolean(delivery.replyToMessageId),
+          Boolean(delivery.replyToMessageId && !replyToResearch),
           (client.provider === "codex" ||
             (client instanceof ChatAgentClient && isLocalProvider(client.provider))) &&
             delivery.sender.kind === "user" &&
             !skill &&
             !managedAttachments.length &&
             !this.#files.available(bot.id),
-          suppliedResearchText ? { urls: verifiedUrls, text: suppliedResearchText } : undefined,
+          suppliedResearchText
+            ? { urls: verifiedUrls, text: suppliedResearchText, findings: supplierFindings }
+            : undefined,
+          delivery.sender.kind === "user",
         );
       let selected = await selectMemory(budget);
       const original = text;
@@ -1563,6 +1623,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             allowExplanation: selected.allowExplanation,
             verifiedUrls: [],
             canonicalLookup: selected.canonicalLookup,
+            canonicalGaps: selected.canonicalGaps,
             factualPurchase: selected.factualPurchase,
           },
         });
@@ -1583,6 +1644,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
                 memorySources: selected.sources,
                 memoryExplanation: selected.allowExplanation,
                 memoryCanonicalLookup: selected.canonicalLookup,
+                memoryCanonicalGaps: selected.canonicalGaps,
                 memoryFactualPurchase: selected.factualPurchase,
                 memorySupplierFindings: selected.factualPurchase ? supplierFindings : undefined,
                 memoryResearchRun: researchRun,
@@ -1794,7 +1856,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #emitQueue(botId: string): void {
-    this.#emit({ type: "queue-changed", snapshot: this.#mailbox.listQueue(botId) });
+    this.#emit({ type: "queue-changed", snapshot: this.listQueue(botId) });
     const affectedBots = new Set([botId, ...this.#mailbox.senderBotIdsForRecipient(botId)]);
     for (const affectedBotId of affectedBots) {
       const snapshot = this.#snapshots.get(affectedBotId);
@@ -2372,6 +2434,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #emitConversation(snapshot: ConversationSnapshot): void {
+    this.#store.taskMemory.redact(snapshot.botId, snapshot.messages);
     sortConversationMessages(snapshot.messages);
     const signature = JSON.stringify({
       threadId: snapshot.threadId,

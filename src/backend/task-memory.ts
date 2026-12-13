@@ -8,18 +8,44 @@ import type {
   TaskMemoryEntry,
   TaskMemoryView,
 } from "../shared/task-memory";
-import { REMOVED_SOURCE_TEXT } from "../shared/task-memory";
+import { REMOVED_SOURCE_TEXT, retentionDeadline } from "../shared/task-memory";
 import { amountsInReais } from "./brl-amounts";
+import {
+  confirmsInspection,
+  matchesOfferSupplier,
+  purchaseState,
+  purchaseTerms,
+} from "./purchase-authority";
+import { contractSigner, withdrawsCeiling } from "./purchase-statements";
+import { researchPassages } from "./research-passages";
 import { TaskMemoryIndex } from "./task-memory-index";
 
-export type PurchaseField = "teto" | "fonte" | "oferta" | "compra" | "signatario";
+const purchaseFields = ["teto", "fonte", "oferta", "compra", "signatario"] as const;
+export type PurchaseField = (typeof purchaseFields)[number];
+
+function requestsCustomJson(query: string): boolean {
+  if (!/\bjson\b/iu.test(query)) return false;
+  const list = /\b(?:campos?|chaves|fields|keys)\s*:?\s*([^.!?\n]+)/iu.exec(query)?.[1];
+  if (!list) return false;
+  const keys =
+    list
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .toLowerCase()
+      .replace(/\([^)]*\)/gu, "")
+      .match(/[\p{L}_][\p{L}\p{N}_-]*/gu) ?? [];
+  return keys.some((key) => !["e", "and", ...purchaseFields].includes(key));
+}
+
 export interface FactualPurchase {
+  receipts?: string[];
   fields?: PurchaseField[];
   state: "aprovada" | "recusada" | "pendente" | null;
   ceilings: string[];
   dispositions: string[];
   offers: string[];
   asksCeiling: boolean;
+  signer?: { key: string; name: string };
   asksSigner: boolean;
 }
 
@@ -49,7 +75,10 @@ interface TaskRecord extends TaskMemoryView {
   resetMigratedThread?: boolean;
 }
 
-type Candidate = Pick<TaskMemoryEntry, "kind" | "subject" | "text">;
+type Candidate = Pick<
+  TaskMemoryEntry,
+  "authority" | "kind" | "subject" | "text" | "sourceExcerpt" | "scope" | "project"
+>;
 function projectScope(sentence: string): string | undefined {
   const named =
     /\bprojeto\s+([\p{L}\p{N}_-]+(?:(?:\s+(?:de|d[oa]s?|e))?\s+[\p{Lu}\p{N}][\p{L}\p{N}_-]*){0,7})/u
@@ -72,15 +101,94 @@ function scopedSubject(subject: string, scope?: string) {
   return scope ? subject + ":" + scopeKey(scope) : subject;
 }
 
+function mentionedProjects(query: string, names: Iterable<string>) {
+  // Consume the longest matching name at each word. A separate mention of the short name
+  // remains valid when the operator asks about both projects in the same turn.
+  let words = " " + scopeKey(query).replace(/[^\p{L}\p{N}_-]+/gu, " ") + " ";
+  const matched = new Set<string>();
+  for (const name of [...new Set(names)].sort((a, b) => b.length - a.length)) {
+    const token = " " + name + " ";
+    if (words.includes(token)) {
+      matched.add(name);
+      words = words.replaceAll(token, " / ");
+    }
+  }
+  return matched;
+}
+
+function scopeStatement(sentence: string, project?: string): Candidate | undefined {
+  const statement = withoutProjectPrefix(sentence);
+  const selected = /^(?:eu\s+|nós\s+)?(?:escolhemos|escolhi|selecionamos|selecionei)\s+\S/iu.test(
+    statement,
+  );
+  if (selected && project)
+    return {
+      kind: "decision",
+      subject: scopedSubject("fornecedor", project),
+      text: sentence,
+      project: scopeKey(project),
+      scope: "project",
+    };
+  const named =
+    /^(?:para|n[oa])\s+(?:(?:o|a)\s+)?(?:projeto\s+)?([\p{L}\p{N}_ -]{1,70}),\s*(?:use|usar|utilize|prefiro|quero)\s+/iu.exec(
+      sentence,
+    );
+  const prefixed =
+    project && statement !== sentence && /^(?:use|utilize|prefiro|quero)\s+/iu.exec(statement);
+  const personal =
+    /^(?:(?:correção|corrigindo|corrigi|agora|na verdade)[,:]?\s+)*(?:(?:eu\s+)?prefiro\s+|(?:a\s+)?minha preferência(?: pessoal)?\s*(?::|é)\s*)/iu.exec(
+      sentence,
+    );
+  if (!named && !personal && !prefixed) return;
+  const body = prefixed
+    ? statement.slice(prefixed[0].length)
+    : sentence.slice((named ?? personal)![0].length);
+  const topic =
+    /\b(?:relat[óo]rios?|informes?|formato|resumos?|respostas?|tópicos|parágrafos?|listas?|prosa|texto corrido|tabelas?)\b/iu.test(
+      body,
+    )
+      ? "formato"
+      : searchTerms(body.match(/\bpara\s+(?:[oa]s?\s+)?(.+?)[.!]?$/iu)?.[1] ?? body).find(
+          (term) =>
+            ![
+              "usar",
+              "fazer",
+              "receber",
+              "manter",
+              "ter",
+              "por",
+              "com",
+              "sem",
+              "mais",
+              "menos",
+              "todos",
+              "todas",
+            ].includes(term),
+        );
+  if (!topic) return;
+  const general = /\b(?:preferência pessoal|em todos os projetos|fora do projeto)\b/iu.test(
+    sentence,
+  );
+  const name =
+    named?.[1].trim() ?? (prefixed ? project : !general ? projectScope(sentence) : undefined);
+  return {
+    kind: "preference",
+    subject: scopedSubject("preferencia-" + topic, name ?? "pessoal"),
+    text: sentence,
+    scope: name ? "project" : "personal",
+    project: name && scopeKey(name),
+  };
+}
+
 const withdrawnCeiling = "O operador revogou o teto. Não há valor vigente confirmado.";
 
 // Only an operator's explicit assignment establishes a task reference. Keep the value and its source verbatim.
 function declaredReference(sentence: string): Candidate | undefined {
   const declaration =
-    /^(?:(?:o|a)\s+)?(marcador|código|identificador|referência)((?:\s+(?:d[aeo](?:s|sta|ste|ssa|sse)?|para)\s+[\p{L}\p{N} -]{1,60}?)?)\s*(?:\s+(?:é|será|passa a ser)|[:=])\s*(.+)$/iu.exec(
+    /^(?:(?:o|a)\s+)?(marcador|código|identificador|referência)((?:\s+temporári[oa])?(?:\s+(?:d[aeo](?:s|sta|ste|ssa|sse)?|para)\s+[\p{L}\p{N} -]{1,60}?)?)\s*(?:\s+(?:é|será|passa a ser)|[:=])\s*(.+)$/iu.exec(
       sentence,
     ) ??
-    /^(?:eu\s+)?(?:defini|fixei|corrigi|alterei|troquei|atualizei)\s+(?:o|a)\s+(marcador|código|identificador|referência)((?:\s+(?:d[aeo](?:s|sta|ste|ssa|sse)?|para)\s+[\p{L}\p{N} -]{1,60}?)?)\s+(?:como|para|por)\s+(.+)$/iu.exec(
+    /^(?:eu\s+)?(?:defini|fixei|corrigi|alterei|troquei|atualizei)\s+(?:o|a)\s+(marcador|código|identificador|referência)((?:\s+temporári[oa])?(?:\s+(?:d[aeo](?:s|sta|ste|ssa|sse)?|para)\s+[\p{L}\p{N} -]{1,60}?)?)\s+(?:como|para|por)\s+(.+)$/iu.exec(
       sentence,
     );
   if (!declaration) return;
@@ -100,6 +208,45 @@ function declaredReference(sentence: string): Candidate | undefined {
   };
 }
 
+function retentionInstructions(index: TaskMemoryIndex, message: ConversationMessage) {
+  const match =
+    /^(?:guarde|retenha|mantenha|conserve)\s+(?:o\s+)?(marcador|código|identificador|teto|limite|orçamento)\s+(?:temporário\s+)?(?:do projeto ([\p{L}\p{N}_ -]+?)\s+)?por\s+(\d{1,6})\s+(segundos?|minutos?|horas?|dias?)[.!]?$/iu;
+  for (const clause of message.text.split(
+    /[;\n]|(?<=[.!])\s+|,?\s+e\s+(?=guarde|retenha|mantenha|conserve)/iu,
+  )) {
+    const instruction = match.exec(clause.trim());
+    if (!instruction) continue;
+    const [, noun, project, count, unit] = instruction;
+    const family = /teto|limite|orçamento/iu.test(noun) ? "teto" : "reference-" + scopeKey(noun);
+    const applicable = index
+      .search(matchExpression(noun))
+      .filter(
+        (item) =>
+          item.author === "user" &&
+          (item.subject === family ||
+            item.subject.startsWith(family + ":") ||
+            item.subject.startsWith(family + " ")) &&
+          (!project ||
+            item.subject.split(":")[1] === scopeKey(project) ||
+            item.project === scopeKey(project)),
+      );
+    if (applicable.length !== 1) continue;
+    const duration =
+      Number(count) *
+      (/^dia/iu.test(unit)
+        ? 86400000
+        : /^hora/iu.test(unit)
+          ? 3600000
+          : /^min/iu.test(unit)
+            ? 60000
+            : 1000);
+    index.setDeadline(
+      applicable[0],
+      new Date(Date.parse(message.createdAt) + duration).toISOString(),
+    );
+  }
+}
+
 function statementLines(text: string) {
   return text
     .replace(/```[\s\S]*?(?:```|$)/gu, " ")
@@ -107,7 +254,9 @@ function statementLines(text: string) {
       /(?:^|\n)(?:documento|(?:o |no )?documento (?:diz|informa)|cita[çc][ãa]o|transcri[çc][ãa]o|texto do fornecedor)\s*:[\s\S]*?(?=\n\s*\n|$)/giu,
       " ",
     )
-    .split(/(?<=[.!?])\s+|\n/u)
+    .split(
+      /(?<=[.!?])\s+|(?:;\s*|,?\s+e\s+)(?=(?:o|a)\s+(?:marcador|identificador|código|referência|teto|limite|orçamento)\b)|\n/iu,
+    )
     .map((line) => line.trim());
 }
 
@@ -140,12 +289,28 @@ function candidates(message: ConversationMessage): Candidate[] {
       )
     )
       continue;
+    const record = (value: Candidate) => result.push({ ...value, sourceExcerpt: sentence });
     const human = message.author === "user";
     const scope: string | undefined = projectScope(sentence) ?? priorScope;
     priorScope = scope;
+    const scoped = human && scopeStatement(sentence, scope);
+    if (scoped) {
+      record(scoped);
+      continue;
+    }
     const statement = withoutProjectPrefix(sentence);
-    if (human && purchaseDisposition(statement)) {
-      result.push({ kind: "decision", subject: scopedSubject("compra", scope), text: sentence });
+    const authority = human ? purchaseTerms(statement, message.createdAt, scope) : undefined;
+    if (human && confirmsInspection(statement, scope)) {
+      record({ kind: "observation", subject: scopedSubject("vistoria", scope), text: sentence });
+      continue;
+    }
+    if (human && (authority || purchaseDisposition(statement))) {
+      record({
+        kind: "decision",
+        subject: scopedSubject("compra", scope),
+        text: sentence,
+        authority,
+      });
       continue;
     }
     const tentative = /(?:hipótese|talvez|possivelmente|acho que|suponho|pode ser que)/iu.test(
@@ -160,23 +325,24 @@ function candidates(message: ConversationMessage): Candidate[] {
         sentence,
       );
     const reference = human ? declaredReference(sentence) : undefined;
-    const withdrawal =
-      /^(?:(?:eu\s+)?(?:revoguei|revogo|cancelei|cancelo)\s+o\s+(?:teto|limite|orçamento)(?:\s+(?:vigente|corrigido|atual))?|o\s+(?:teto|limite|orçamento)(?:\s+(?:vigente|corrigido|atual))?\s+(?:foi|está)\s+(?:revogado|cancelado))[.!]?$/iu.test(
-        sentence,
-      );
+    const signer = human && contractSigner(statement);
     if (tentative) {
-      result.push({
+      record({
         kind: "hypothesis",
         subject: `hipótese-${message.id}-${result.length}`,
         text: sentence.slice(0, 800),
       });
     } else if (reference) {
-      result.push(reference);
-    } else if (human && withdrawal) {
-      result.push({
+      record(reference);
+    } else if (signer) {
+      record({ kind: "observation", subject: scopedSubject("signatario", scope), text: sentence });
+    } else if (human && withdrawsCeiling(statement)) {
+      record({
         kind: "decision",
         subject: scopedSubject("teto", scope),
-        text: scope ? sentence : withdrawnCeiling,
+        text: scope
+          ? `Teto revogado (${scope}). Não há valor vigente confirmado.`
+          : withdrawnCeiling,
       });
     } else if (human && limit && !/\b(?:não|seria|se|caso|disse|sugere)\b/iu.test(sentence)) {
       const revision =
@@ -184,13 +350,13 @@ function candidates(message: ConversationMessage): Candidate[] {
           statement.slice(limit[0].length),
         );
       const amount = (revision?.[1] ?? limit[1]).trim().replace(/[.,]$/, "");
-      result.push({
+      record({
         kind: "decision",
         subject: scopedSubject("teto", scope),
         text: scope ? `Teto vigente (${scope}): ${amount}` : `Teto vigente: ${amount}`,
       });
     } else if (amount) {
-      result.push({
+      record({
         kind: "observation",
         subject: scopedSubject(`oferta-${message.id}-${result.length}`, scope),
         text: `Oferta relatada${scope ? " (" + scope + ")" : ""}: ${amount[1].trim().replace(/[.,]$/, "")}. Contratação pendente de autorização do operador.`,
@@ -212,7 +378,7 @@ function candidates(message: ConversationMessage): Candidate[] {
           observação: "observation",
           "lembre que": "observation",
         };
-        result.push({
+        record({
           kind: kinds[typed[1].toLowerCase()],
           subject: `${typed[1]}-${message.id}-${result.length}`,
           text: typed[2].slice(0, 800),
@@ -444,7 +610,7 @@ function restoreCeilingWithdrawal(task: TaskRecord) {
     )
       continue;
     // Most subsequent messages do not concern withdrawing a budget.
-    if (!/(?:revog|cancel)/iu.test(message.text)) continue;
+    if (!/(?:teto|limite|orçamento)/iu.test(message.text)) continue;
     const last = candidates(message)
       .filter((candidate) => candidate.subject === "teto")
       .at(-1);
@@ -515,14 +681,43 @@ function restoreScopedCeilings(task: TaskRecord) {
 
 export function isSelfContainedRequest(query: string): boolean {
   const input = query.trim();
+  const creative =
+    /^(?:por favor[, ]+)?(?:sugira|crie|invente|escreva|redija|proponha|write|suggest|invent)\b/iu.test(
+      input,
+    );
+  if (
+    creative &&
+    /\b(?:independente (?:d[ao]s?|de)|sem (?:usar|consultar|recorrer a) (?:o |a |as |os )?(?:pesquisas?|histórico|memória|conversa)|without (?:using|consulting) (?:the )?(?:history|research|memory))\b/iu.test(
+      input,
+    ) &&
+    !/\b(?:segundo|conforme|com base (?:no|na)|use (?:a|o) (?:decisão|resultado|teto))\b/iu.test(
+      input,
+    )
+  )
+    return true;
   if (
     /\b(?:anterior(?:es)?|acima|nossa conversa|combinamos|nosso projeto|na memória|também|previous|earlier|as well)\b/iu.test(
       input.replace(/“[^”]*”|"[^"]*"|'[^']*'|«[^»]*»/gu, "").split(/[:\n]/u)[0],
     )
   )
     return false;
+  // A literal acknowledgement can be sent without retrieving older messages.
+  // A conditional acknowledgement still needs the evidence named by the operator.
+  if (
+    /(?:^|[.!]\s+|\n)(?:responda|responda-me|reply|respond) (?:apenas|somente|só|only(?: with)?) [“"']?(?:ok|recebido|registrado|entendido|acknowledged|noted)[”"']?[.!]?$/iu.test(
+      input,
+    ) &&
+    !/\?|\b(?:se|caso|condição|if|unless|verify|verifique|confira)\b/iu.test(input)
+  )
+    return true;
   return (
     /^(?:por favor[, ]+)?(?:traduza|traduzir|translate|reescreva|reformule|resuma|summarize|rephrase|rewrite|corrija)\b[^:\n]{0,120}(?:[:\n]|["'“«])/iu.test(
+      input,
+    ) ||
+    /^(?:(?:em geral|no dicionário),? )?(?:qual (?:é )?(?:a definição|o significado) (?:da palavra|do termo|de)|o que (?:significa (?:a palavra|o termo)|é (?:um|uma))|what (?:is the meaning of|does the word)) (?:[\p{L}][\p{L}’-]*|“[^”]+”|"[^"]+"|'[^']+')(?: mean)?[?.!]?$/iu.test(
+      input,
+    ) ||
+    /^(?:por favor[, ]+)?(?:(?:qual (?:é |seria )?|(?:diga|indique|forme) )o (?:plural|singular|sinônimo|antônimo)|(?:what is|give) the (?:plural|singular|synonym|antonym)) (?:da palavra|do termo|de|of(?: the (?:word|term))?) (?!isso\b|isto\b|aquilo\b|that\b|this\b)(?:[\p{L}][\p{L}’-]*|“[^”]+”|"[^"]+"|'[^']+')[?.!]?$/iu.test(
       input,
     ) ||
     /^(?:(?:quanto (?:é|dá)|calcule|compute|calculate|what is)\s+)?[\d\s.,()+/*×÷−=-]+[?.!]?$/iu.test(
@@ -542,6 +737,7 @@ const conversationTerms = new Set(
 function memoryTerms(text: string) {
   const words = searchTerms(text).filter((word) => !conversationTerms.has(word));
   const terms = new Set(words);
+  if (/\b(?:assin[\p{L}]*|signat[\p{L}]*|signed|signer)\b/iu.test(text)) terms.add("signatario");
   for (const word of words) if (word.length > 4 && word.endsWith("s")) terms.add(word.slice(0, -1));
   if (/\b(?:tetos?|limites?|orçamentos?|gastar|gastos?|despesas?|verbas?|budget)\b/iu.test(text))
     terms.add("teto");
@@ -582,6 +778,39 @@ function requestsRecentConversation(query: string, explicitReply: boolean) {
   );
 }
 
+function restoreLegacyDependencies(index: TaskMemoryIndex, history: ConversationMessage[]) {
+  // Old profiles recorded claims but did not record the provenance of ordinary replies.
+  // Match a quoted original or its declared literal only against earlier operator messages.
+  for (const message of history) {
+    if (message.replyToMessageId) index.depend(message.replyToMessageId, message.id);
+    if (message.author !== "user") continue;
+    const literals = new Set<string>();
+    for (const sentence of statementLines(message.text)) {
+      if (sentence === REMOVED_SOURCE_TEXT) continue;
+      literals.add(sentence);
+      if (declaredReference(sentence)) {
+        const value = /(?:[“"]([^”"]+)[”"]|([\p{L}\p{N}][\p{L}\p{N}_./#-]*?))[.!]?$/u.exec(
+          sentence,
+        );
+        if (value) literals.add(value[1] ?? value[2]);
+      }
+    }
+    for (const item of candidates(message))
+      if (!item.text.startsWith("Teto vigente")) literals.add(item.text.replace(/[.!]$/u, ""));
+    index.linkLegacyEchoes(message, literals);
+  }
+  for (const erased of index.erased()) {
+    const affected = new Set(index.children(erased));
+    for (const child of affected) {
+      for (const linked of index.children(child)) affected.add(linked);
+      for (const item of index.bySource(child)) index.deleteEntry(item.id);
+      index.redact(child, REMOVED_SOURCE_TEXT);
+      index.pendingScrub();
+    }
+  }
+  index.set("legacyDependenciesV1", true);
+}
+
 export class TaskMemory {
   readonly #directory: string;
   readonly #loaded = new Map<string, TaskMemoryIndex>();
@@ -593,10 +822,13 @@ export class TaskMemory {
   #open(id: string) {
     if (!/^[a-z0-9][a-z0-9-]*$/i.test(id)) throw new Error("Invalid task ID.");
     const cached = this.#loaded.get(id);
-    if (cached) return cached;
+    if (cached) {
+      this.#expire(cached);
+      return cached;
+    }
     mkdirSync(this.#directory, { mode: 0o700, recursive: true });
     const path = join(this.#directory, id + ".sqlite");
-    const index = new TaskMemoryIndex(path);
+    const index = new TaskMemoryIndex(path, { directory: this.#directory, id });
     const old = join(this.#directory, id + ".json");
     try {
       chmodSync(path, 0o600);
@@ -645,22 +877,113 @@ export class TaskMemory {
               if (source) index.depend(source, item.sourceId);
             }
           }
-          // Recover previously unindexed operator dispositions only on the visible side of the old boundary.
-          for (const msg of task.history.slice(task.contextStart)) {
-            if (
-              !task.enabled ||
-              msg.author !== "user" ||
-              index.isBlocked(msg.id) ||
-              msg.itemType === "memory-edit"
-            )
-              continue;
-            for (const c of candidates(msg).filter((c) => c.subject.split(":")[0] === "compra"))
-              this.#put(index, c, msg, task.invalidThread, []);
-          }
+          restoreLegacyDependencies(index, task.history);
           index.set("imported", true);
         });
         unlinkSync(old);
       }
+      if (index.get("imported", false) && !index.get("legacyDependenciesV1", false))
+        index.transaction(() => restoreLegacyDependencies(index, index.history()));
+      if (!index.get("purchaseGrantHistoryV2", false)) {
+        index.transaction(() => {
+          const floor = index.get("privacyFloor", 0);
+          if (index.get("enabled", true))
+            for (const msg of index.history().slice(floor)) {
+              if (
+                msg.author !== "user" ||
+                msg.itemType === "memory-edit" ||
+                index.isBlocked(msg.id)
+              )
+                continue;
+              const position = index.indexOf(msg.id);
+              for (const candidate of candidates(msg)) {
+                const [kind, scope] = candidate.subject.split(":");
+                if (kind !== "compra" && kind !== "vistoria") continue;
+                const offers = index.offers(scope, position);
+                if (offers.length !== 1) continue;
+                const offer = offers[0];
+                const existing = index.disposition(offer);
+                if (existing && index.indexOf(existing.sourceId) > position) continue;
+                if (
+                  kind === "vistoria" &&
+                  (!existing || index.bySubject("vistoria:" + existing.id))
+                )
+                  continue;
+                const terms = candidate.authority;
+                if (existing?.sourceId === msg.id && kind === "compra") {
+                  if (terms) {
+                    if (terms.supplier && !this.#matchesSupplier(index, offer, terms.supplier))
+                      terms.unsupported = true;
+                    index.updatePurchaseTerms(existing, { ...existing.authority, ...terms });
+                  }
+                  continue;
+                }
+                // An intentional unbound or edited grant must not become executable on upgrade.
+                if (
+                  index
+                    .bySource(msg.id)
+                    .some((item) => item.subject.startsWith("compra-sem-vinculo:"))
+                )
+                  continue;
+                this.#put(index, candidate, msg, null, [], position);
+                if (kind === "compra") index.set("resetMigratedThread", true);
+              }
+            }
+          index.set("purchaseGrantHistoryV2", true);
+        });
+      }
+      if (!index.get("purchaseStatementsV2", false))
+        index.transaction(() => {
+          if (index.get("enabled", true)) {
+            const floor = index.get("privacyFloor", 0);
+            for (const msg of index.history().slice(floor)) {
+              if (
+                msg.author !== "user" ||
+                msg.itemType === "memory-edit" ||
+                index.isBlocked(msg.id)
+              )
+                continue;
+              for (const c of candidates(msg)) {
+                if (
+                  c.subject.split(":")[0] !== "signatario" &&
+                  !(
+                    c.subject.split(":")[0] === "teto" &&
+                    c.text.includes("Não há valor vigente confirmado.")
+                  )
+                )
+                  continue;
+                const active = index.bySubject(c.subject);
+                if (active && index.indexOf(active.sourceId) >= index.indexOf(msg.id)) continue;
+                this.#put(index, c, msg, null, []);
+                if (active) index.set("resetMigratedThread", true);
+              }
+            }
+          }
+          index.set("purchaseStatementsV2", true);
+        });
+      if (!index.get("scopedClaimsV1", false))
+        index.transaction(() => {
+          if (index.get("enabled", true))
+            for (const message of index.history()) {
+              if (
+                message.author !== "user" ||
+                index.isBlocked(message.id) ||
+                index.indexOf(message.id) <= index.get("privacyFloor", 0)
+              )
+                continue;
+              for (const scoped of candidates(message).filter((item) => item.scope)) {
+                const existing = index.bySource(message.id);
+                if (existing.some((item) => item.subject === scoped.subject)) continue;
+                for (const oldPreference of existing.filter(
+                  (item) => item.kind === "preference" && !item.scope,
+                ))
+                  index.deleteEntry(oldPreference.id);
+                this.#put(index, scoped, message, null, []);
+              }
+            }
+          index.set("scopedClaimsV1", true);
+        });
+      this.#expire(index);
       this.#loaded.set(id, index);
       return index;
     } catch (error) {
@@ -669,15 +992,200 @@ export class TaskMemory {
     }
   }
 
+  #invalidatePurchaseClaims(index: TaskMemoryIndex, grant: TaskMemoryEntry, thread: string | null) {
+    const descendants = new Set(index.children(grant.sourceId));
+    for (const child of descendants) {
+      for (const next of index.children(child)) descendants.add(next);
+      for (const entry of index.bySource(child)) index.deleteEntry(entry.id);
+      index.block(child);
+    }
+    this.#invalidate(index, thread);
+  }
+
+  #expire(index: TaskMemoryIndex) {
+    const dueGrants = index.expiringPurchases(Date.now());
+    if (dueGrants.length)
+      index.transaction(() => {
+        for (const grant of dueGrants) {
+          index.updatePurchaseTerms(grant, { ...grant.authority, elapsed: true });
+          this.#invalidatePurchaseClaims(index, grant, null);
+        }
+        index.set("resetMigratedThread", true);
+      });
+    const revoked = index.revokedParents();
+    if (revoked.length)
+      index.transaction(() => {
+        for (const parent of revoked) {
+          const descendants = new Set(index.children(parent.source));
+          for (const child of descendants) {
+            for (const linked of index.children(child)) descendants.add(linked);
+            for (const entry of index.bySource(child)) index.deleteEntry(entry.id);
+            if (parent.erased) {
+              index.redact(child, REMOVED_SOURCE_TEXT);
+              index.pendingScrub();
+              index.set("hasErasures", true);
+            } else index.block(child);
+          }
+        }
+        this.#invalidate(index, null);
+        index.set("resetMigratedThread", true);
+      });
+    const until = index.nextDeadline();
+    const now = new Date().toISOString();
+    if (!until || until > now) return;
+    index.transaction(() => {
+      for (const due of index.expired(now)) {
+        if (!index.readEntry(due.id)) continue;
+        this.#eraseClaim(index, due);
+      }
+      this.#invalidate(index, null);
+      index.set("resetMigratedThread", true);
+    });
+  }
+
+  #eraseClaim(index: TaskMemoryIndex, item: TaskMemoryEntry) {
+    if (item.scope) index.revokeShared(item.sourceId, true);
+    index.deleteEntry(item.id);
+    const lineage = new Set([item.sourceId]);
+    const derivatives = new Set<string>();
+    for (const source of lineage) {
+      for (const predecessor of index.predecessors(source)) lineage.add(predecessor);
+      for (const child of index.children(source)) derivatives.add(child);
+      const original = index.getMessage(source);
+      const segments = original ? statementLines(original.text) : [];
+      const excerpts = new Set<string>();
+      if (source === item.sourceId && item.sourceExcerpt) excerpts.add(item.sourceExcerpt);
+      for (const text of segments) {
+        if (
+          original &&
+          candidates({ ...original, text }).some(
+            (c) => c.subject === item.subject || (source === item.sourceId && c.text === item.text),
+          )
+        )
+          excerpts.add(text);
+      }
+      const remaining = index.bySource(source);
+      let permitted = "";
+      if (excerpts.size && segments.some((text) => excerpts.has(text))) {
+        const values = [...excerpts].flatMap((text) => {
+          if (!declaredReference(text)) return [];
+          const value = /(?:[“"]([^”"]+)[”"]|([\p{L}\p{N}][\p{L}\p{N}_./#-]*?))[.!]?$/u.exec(text);
+          return value ? [scopeKey(value[1] ?? value[2])] : [];
+        });
+        permitted = segments
+          .filter(
+            (text) =>
+              !excerpts.has(text) && !values.some((value) => scopeKey(text).includes(value)),
+          )
+          .join("\n");
+      } else {
+        const retained = new Set(
+          remaining.flatMap((entry) =>
+            entry.sourceExcerpt
+              ? [entry.sourceExcerpt]
+              : segments.filter(
+                  (text) =>
+                    original &&
+                    candidates({ ...original, text }).some((c) => c.text === entry.text),
+                ),
+          ),
+        );
+        permitted = segments.filter((text) => retained.has(text)).join("\n");
+      }
+      for (const sibling of remaining) {
+        if (!permitted || (sibling.sourceExcerpt && !permitted.includes(sibling.sourceExcerpt))) {
+          if (sibling.scope) index.revokeShared(sibling.sourceId, true);
+          index.deleteEntry(sibling.id);
+        }
+      }
+      if (permitted) index.restrictSource(source, permitted);
+      else index.redact(source, REMOVED_SOURCE_TEXT);
+    }
+    for (const child of derivatives) {
+      if (lineage.has(child)) continue;
+      for (const linked of index.children(child)) derivatives.add(linked);
+      for (const derivative of index.bySource(child)) index.deleteEntry(derivative.id);
+      index.redact(child, REMOVED_SOURCE_TEXT);
+    }
+    index.set("hasErasures", true);
+    index.pendingScrub();
+  }
+  nextRetention(id: string) {
+    const index = this.#open(id);
+    return index.get("pendingErase", false) ? new Date().toISOString() : index.nextDeadline();
+  }
+
+  #scopeEntries(index: TaskMemoryIndex, query: string) {
+    const shared = index.shared();
+    const named = mentionedProjects(
+      query,
+      shared.flatMap((reference) => (reference.project ? [reference.project] : [])),
+    );
+    const explicit = projectScope(query);
+    if (explicit) {
+      const key = scopeKey(explicit);
+      if (![...named].some((name) => name.startsWith(key + " "))) {
+        for (const name of named)
+          if (
+            key.startsWith(name + " ") &&
+            !mentionedProjects(query.replace(explicit, ""), [name]).size
+          )
+            named.delete(name);
+        named.add(key);
+      }
+    }
+    if (!named.size && !explicit) {
+      const active = index.get<string | null>("activeProject", null);
+      if (active) named.add(active);
+    }
+    const asksFormat =
+      /\b(?:relat[óo]rios?|informes?|resumos?|formato|preferências?|prefiro|escrev[ae]|redija|prepare|apresente|formate)\b/iu.test(
+        query,
+      );
+    const result: TaskMemoryEntry[] = [];
+    if (!index.get("enabled", true)) return result;
+    for (const pointer of shared) {
+      if (pointer.project && !named.has(pointer.project)) continue;
+      if (pointer.subject.startsWith("preferencia-") && !/\bpreferências?\b/iu.test(query)) {
+        const topic = pointer.subject.split(":")[0].slice("preferencia-".length);
+        if (topic === "formato" ? !asksFormat : !memoryTerms(query).has(topic)) continue;
+      }
+      const owner = pointer.owner === index.owner?.id ? index : this.#open(pointer.owner);
+      if (!owner.get("enabled", true)) continue;
+      const item = owner.readEntry(pointer.entry);
+      if (item) result.push(item);
+    }
+    const local = new Set(
+      result
+        .filter((e) => e.kind === "preference" && e.project)
+        .map((e) => e.subject.split(":")[0]),
+    );
+    return result.filter((e) => e.scope !== "personal" || !local.has(e.subject.split(":")[0]));
+  }
+
   #view(index: TaskMemoryIndex): TaskMemoryView {
-    return { enabled: index.get("enabled", true), entries: index.entries() };
+    const shared = new Set(index.shared().map((e) => e.entry));
+    return {
+      enabled: index.get("enabled", true),
+      entries: index.entries().filter((e) => !e.scope || shared.has(e.id)),
+    };
   }
   close() {
     for (const index of this.#loaded.values()) index.db.close();
     this.#loaded.clear();
   }
   async inspect(id: string) {
-    return this.#view(this.#open(id));
+    const index = this.#open(id);
+    return {
+      ...this.#view(index),
+      sharedReferences: this.#scopeEntries(index, "preferências")
+        .filter((entry) => !index.readEntry(entry.id))
+        .map((entry) => ({
+          sourceId: entry.sourceId,
+          text: entry.sourceExcerpt ?? entry.text,
+          retainUntil: entry.retainUntil,
+        })),
+    };
   }
   async history(id: string) {
     return this.#open(id).history();
@@ -695,15 +1203,38 @@ export class TaskMemory {
   }
   async referenceText(id: string, messageId: string, original?: string) {
     const index = this.#open(id);
+    if (!index.getMessage(messageId)) {
+      const shared = this.#scopeEntries(index, "preferências").find(
+        (item) => item.sourceId === messageId,
+      );
+      if (shared) return shared.sourceExcerpt ?? shared.text;
+    }
+    const claims = index.bySource(messageId);
+    if (claims.some((entry) => entry.scope)) {
+      const active = new Set(index.shared().map((pointer) => pointer.entry));
+      const permitted = claims.filter((entry) => !entry.scope || active.has(entry.id));
+      if (permitted.length !== claims.length)
+        return permitted.map((entry) => entry.sourceExcerpt ?? entry.text).join("\n") || null;
+    }
     const blocked = index.isBlocked(messageId);
     if (blocked?.erased) return null;
+    if (index.excerpt(messageId)) return index.getMessage(messageId)?.text ?? null;
     const boundary = index.get("contextStart", 0);
     if (!blocked && (!boundary || index.indexOf(messageId) > boundary))
       return original || index.getMessage(messageId)?.text || null;
+    const originalMessage = index.getMessage(messageId);
+    if (
+      !blocked &&
+      index.get("enabled", true) &&
+      index.indexOf(messageId) > index.get("privacyFloor", 0) &&
+      originalMessage &&
+      candidates(originalMessage).length === 0
+    )
+      return originalMessage.text;
     return index.get("enabled", true)
       ? index
           .bySource(messageId)
-          .map((e) => e.text)
+          .map((e) => e.sourceExcerpt ?? e.text)
           .join("\n") || null
       : null;
   }
@@ -714,6 +1245,13 @@ export class TaskMemory {
   }
   async remove(id: string) {
     const index = this.#open(id);
+    index.transaction(() => {
+      for (const item of index.entries())
+        if (item.scope) {
+          index.revokeShared(item.sourceId, true);
+          index.deleteEntry(item.id);
+        }
+    });
     index.db.close();
     this.#loaded.delete(id);
     const path = join(this.#directory, id + ".sqlite");
@@ -721,21 +1259,40 @@ export class TaskMemory {
   }
   async pendingErasure(id: string) {
     const index = this.#open(id);
-    return index.get("pendingErase", false) ? index.erased() : [];
+    return index.get("pendingErase", false)
+      ? [...new Set([...index.erased(), ...index.excerptIds()])]
+      : [];
   }
-  async markErasureApplied(id: string, applied: string[]) {
+  erasureVersion(id: string) {
+    return this.#open(id).get("erasureVersion", 0);
+  }
+  async markErasureApplied(id: string, applied: string[], version?: number) {
     const index = this.#open(id);
     if (
       index.get("pendingErase", false) &&
-      index.erased().every((source) => applied.includes(source))
+      (version === undefined || index.get("erasureVersion", 0) === version) &&
+      [...index.erased(), ...index.excerptIds()].every((source) => applied.includes(source))
     )
       index.set("pendingErase", false);
   }
-  redact(id: string, messages: ConversationMessage[]) {
+  redact(id: string, messages: Pick<ConversationMessage, "id" | "text">[]) {
     const index = this.#loaded.get(id);
+    if (index) this.#expire(index);
     if (!index?.get("hasErasures", false) && !index?.get("imported", false)) return;
     const erased = new Set(index.erased());
-    for (const msg of messages) if (erased.has(msg.id)) msg.text = REMOVED_SOURCE_TEXT;
+    const excerpts = new Set(index.excerptIds());
+    for (const msg of messages) {
+      if (erased.has(msg.id)) msg.text = REMOVED_SOURCE_TEXT;
+      else if (excerpts.has(msg.id))
+        msg.text = index.getMessage(msg.id)?.text ?? REMOVED_SOURCE_TEXT;
+    }
+  }
+  safePreview(id: string, fallback: string) {
+    const index = this.#loaded.get(id);
+    if (!index) return fallback;
+    this.#expire(index);
+    if (!index.get("pendingErase", false)) return fallback;
+    return index.recent(0, "").at(-1)?.text.slice(0, 180) ?? "No messages yet";
   }
   async empty(id: string) {
     const index = this.#open(id);
@@ -748,6 +1305,7 @@ export class TaskMemory {
   }
   #retire(index: TaskMemoryIndex, previous: TaskMemoryEntry, thread: string | null) {
     const sources = new Set<string>();
+    if (previous.scope) index.revokeShared(previous.sourceId, false);
     index.deleteEntry(previous.id);
     const affected = new Set([previous.sourceId]);
     for (const source of affected) {
@@ -763,20 +1321,37 @@ export class TaskMemory {
     this.#invalidate(index, thread);
     return [...sources];
   }
+  #matchesSupplier(index: TaskMemoryIndex, offer: TaskMemoryEntry, supplier: string) {
+    const message = index.getMessage(offer.sourceId);
+    const excerpt =
+      offer.sourceExcerpt ??
+      (message && candidates(message).find((c) => c.subject === offer.subject)?.sourceExcerpt);
+    return matchesOfferSupplier(excerpt, supplier);
+  }
   #put(
     index: TaskMemoryIndex,
     c: Candidate,
     msg: ConversationMessage,
     thread: string | null,
     parents: string[],
+    at?: number,
   ) {
     if (msg.author === "system") return;
     let relatesToSourceId: string | undefined;
     let relatesToOfferId: string | undefined;
     let previousDisposition: TaskMemoryEntry | undefined;
+    if (c.subject.split(":")[0] === "vistoria") {
+      const offers = index.offers(c.subject.split(":")[1], at);
+      const grant = offers.length === 1 && index.disposition(offers[0]);
+      if (!grant || !grant.authority?.inspection) return;
+      c = { ...c, subject: "vistoria:" + grant.id };
+    }
     if (c.subject.split(":")[0] === "compra" && msg.author === "user") {
-      const offers = index.offers(c.subject.split(":")[1]);
-      if (offers.length === 1) {
+      const offers = index.offers(c.subject.split(":")[1], at);
+      if (
+        offers.length === 1 &&
+        (!c.authority?.supplier || this.#matchesSupplier(index, offers[0], c.authority.supplier))
+      ) {
         relatesToSourceId = offers[0].sourceId;
         relatesToOfferId = offers[0].id;
         previousDisposition = index.disposition(offers[0]);
@@ -813,6 +1388,30 @@ export class TaskMemory {
       !index.get("enabled", true)
     )
       return;
+    if (msg.author === "user") {
+      const declaration = scopeStatement(statementLines(msg.text)[0] ?? "");
+      const stated =
+        declaration?.scope === "personal"
+          ? undefined
+          : (declaration?.project ?? projectScope(msg.text));
+      if (stated && index.get<string | null>("activeProject", null) !== scopeKey(stated)) {
+        if (index.get("activeProject", null)) index.set("invalidThread", thread);
+        index.set("activeProject", scopeKey(stated));
+      }
+      const firstClause = msg.text.split(/[.!?;\n]/u, 1)[0].trim();
+      const closed =
+        /^(?:encerramos|encerrei|encerre|fechamos|finalizamos)\s+(?:o\s+)?projeto\s+(.+?)[.!]?$/iu.exec(
+          firstClause,
+        ) ??
+        /^(?:o\s+)?projeto\s+(.+?)\s+(?:foi|está)\s+(?:encerrado|finalizado|fechado)[.!]?$/iu.exec(
+          firstClause,
+        );
+      if (closed) {
+        index.closeProject(scopeKey(closed[1]));
+        this.#invalidate(index, thread);
+      }
+    }
+    if (msg.author === "user") retentionInstructions(index, msg);
     const extracted = candidates(msg);
     const parents = new Set<string>();
     if (msg.author !== "user") {
@@ -875,21 +1474,70 @@ export class TaskMemory {
           if (change.action === "forget") return this.#view(index);
           throw new Error("This memory entry is no longer current.");
         }
-        const previousSourceIds = old ? this.#retire(index, old, thread) : [];
-        if (old) index.set("privacyFloor", index.end);
-        if (change.action === "forget" && change.eraseOriginal) {
-          const erased = new Set(previousSourceIds);
-          for (const source of erased) {
-            // Walk older corrections only for an explicit original-source erasure.
-            for (const prior of index.predecessors(source)) erased.add(prior);
-            for (const child of index.children(source)) erased.add(child);
-            for (const item of index.bySource(source))
-              for (const affected of this.#retire(index, item, thread)) erased.add(affected);
-            index.redact(source, REMOVED_SOURCE_TEXT);
+        if (change.action === "retention" && old) {
+          const until = retentionDeadline(change.retainUntil);
+          index.setDeadline(old, until);
+          if (until && until <= new Date().toISOString()) {
+            this.#eraseClaim(index, old);
+            this.#invalidate(index, thread);
           }
-          index.set("hasErasures", true);
-          index.set("pendingErase", true);
+          return this.#view(index);
         }
+        if (change.action === "retention")
+          throw new Error("This memory entry is no longer current.");
+        if (change.action === "consume-purchase") {
+          const offer = old?.relatesToOfferId && index.readEntry(old.relatesToOfferId);
+          if (
+            !index.get("enabled", true) ||
+            !old ||
+            old.author !== "user" ||
+            !offer ||
+            (offer.subject.includes(":") &&
+              index.closedProjects().includes(offer.subject.split(":")[1])) ||
+            index.disposition(offer)?.id !== old.id ||
+            !old.authority
+          )
+            throw new Error("No current operator authorization for this offer.");
+          const verdict = purchaseState(index, old, old.authority, Date.now());
+          if (verdict.state !== "aprovada") throw new Error(verdict.reason);
+          const sourceId = randomUUID();
+          const createdAt = new Date().toISOString();
+          const receipt =
+            "Compra sintética registrada. " +
+            (offer.sourceExcerpt ?? offer.text.replace(pendingOfferText, "").trim()) +
+            " Recibo " +
+            sourceId +
+            ".";
+          index.addMessage({
+            id: sourceId,
+            author: "user",
+            source: "user",
+            text: receipt,
+            createdAt,
+            status: "completed",
+            itemType: "local-purchase-receipt",
+          });
+          index.addEntry({
+            id: randomUUID(),
+            sourceId,
+            author: "user",
+            subject: "recibo-compra:" + old.id,
+            kind: "observation",
+            text: receipt,
+            project: offer.subject.includes(":") ? offer.subject.split(":")[1] : undefined,
+          });
+          // Keep the spent marker independent of the receipt's retention period.
+          index.set("spent:" + old.id, true);
+          this.#invalidatePurchaseClaims(index, old, thread);
+          return this.#view(index);
+        }
+        if (change.action === "forget" && change.eraseOriginal && old) {
+          this.#eraseClaim(index, old);
+          this.#invalidate(index, thread);
+          return this.#view(index);
+        }
+        // Independent operator messages before this edit remain searchable, including ordinary prose.
+        const previousSourceIds = old ? this.#retire(index, old, thread) : [];
         if (change.action !== "forget") {
           const sourceId = randomUUID();
           const kind = change.action === "add" ? change.kind : old?.kind;
@@ -906,6 +1554,10 @@ export class TaskMemory {
           index.addEntry({
             id: randomUUID(),
             subject: old?.subject ?? sourceId,
+            scope: old?.scope,
+            project: old?.project,
+            retainUntil: old?.retainUntil,
+            sourceExcerpt: change.text,
             text: change.text,
             kind,
             author: "user",
@@ -937,10 +1589,24 @@ export class TaskMemory {
     budget: number,
     query = "",
     explicitReply = false,
-    allowSourceSelection = false,
-    suppliedResearch?: { urls: readonly string[]; text: string },
+    sourceSelectionEnabled = false,
+    suppliedResearch?: {
+      urls: readonly string[];
+      text: string;
+      findings?: readonly { quote: string }[];
+    },
+    operatorRequest = true,
   ) {
+    // An internal lookup schema cannot publish extra keys requested by the operator.
+    const allowSourceSelection = sourceSelectionEnabled && !requestsCustomJson(query);
     const index = this.#open(id);
+    const scoped =
+      operatorRequest && !isSelfContainedRequest(query) ? this.#scopeEntries(index, query) : [];
+    const activeEntries = new Set(scoped.map((entry) => entry.id));
+    const activeSources = new Set(scoped.map((entry) => entry.sourceId));
+    const usesOtherScope = (source: string) =>
+      index.scopedAncestors(source).some((parent) => !activeSources.has(parent));
+    const closed = new Set(index.closedProjects());
     return index.transaction(() => {
       const enabled = index.get("enabled", true);
       const boundary = index.get("contextStart", 0);
@@ -957,16 +1623,22 @@ export class TaskMemory {
           query.trim(),
         );
       const historicalQuery = asksAboutHistory(query);
+      const asksNow = /\b(?:posso|podemos|pode) comprar\b/iu.test(query);
+      const asksBought =
+        /^(?:o que (?:já )?foi comprad[oa]|quais compras foram (?:feitas|realizadas)|qual (?:foi )?o recibo (?:da|de) compra)\b/iu.test(
+          query.trim(),
+        );
       const asksPurchaseFact =
         allowSourceSelection &&
         !historicalQuery &&
         !writingRequested &&
         !reasoningRequested &&
         (!explicitReply || Boolean(suppliedResearch)) &&
-        purchaseTopic.test(query) &&
-        /\b(?:situação|estado|status|aval|pendente[s]?|aprova[\p{L}]*|autoriz[\p{L}]*|aprovo|recus[\p{L}]*|approval|approved|authorized|pending)\b/iu.test(
-          query,
-        ) &&
+        (asksNow || purchaseTopic.test(query)) &&
+        (asksNow ||
+          /\b(?:situação|estado|status|aval|pendente[s]?|aprova[\p{L}]*|autoriz[\p{L}]*|aprovo|recus[\p{L}]*|approval|approved|authorized|pending)\b/iu.test(
+            query,
+          )) &&
         (/\?/u.test(query) ||
           /^(?:informe|mostre|confirme|verifique|liste|diga|tell|show)\b/iu.test(query.trim()));
       const needsConversation = explicitReply || !isSelfContainedRequest(query);
@@ -996,10 +1668,12 @@ export class TaskMemory {
         }
       } else if (enabled && needsConversation) {
         const expression = matchExpression(query);
-        const matches = index.search(expression);
+        const matches = [...index.search(expression), ...scoped];
+        if (asksNow || asksPurchaseFact)
+          matches.push(...index.offers(projectScope(query)?.toLocaleLowerCase("pt-BR")));
         // Full message IDs are authoritative references even if their segments are numeric or
         // the lexical search puts a different passage first.
-        const ids = query.match(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/giu) ?? [];
+        const ids: string[] = query.match(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/giu) ?? [];
         for (const requested of new Set(ids.slice(0, 16))) {
           const item = index.readEntry(requested);
           if (item) matches.push(item);
@@ -1036,16 +1710,20 @@ export class TaskMemory {
             )
             .map((e) => e.subject.split(":")[1]),
         );
-        const tokens =
-          " " + query.toLocaleLowerCase("pt-BR").replace(/[^\p{L}\p{N}_-]+/gu, " ") + " ";
-        const mentioned = [...scopes].filter((name) => tokens.includes(" " + name + " "));
-        if (mentioned.length) {
-          const allowed = new Set(mentioned);
+        const mentioned = mentionedProjects(query, [
+          ...scopes,
+          ...entries.flatMap((e) => (e.project ? [e.project] : [])),
+        ]);
+        const explicitProject = projectScope(query);
+        if (explicitProject && !mentioned.size) mentioned.add(scopeKey(explicitProject));
+        if (mentioned.size) {
+          const allowed = mentioned;
           const otherEntries = new Set(
             entries
               .filter(
                 (e) =>
                   e.subject.includes(":") &&
+                  e.scope !== "personal" &&
                   !e.relatesToSourceId &&
                   !allowed.has(e.subject.split(":")[1]),
               )
@@ -1057,16 +1735,121 @@ export class TaskMemory {
               (!e.relatesToOfferId || !otherEntries.has(e.relatesToOfferId)),
           );
           const permitted = new Set(entries.map((e) => e.sourceId));
+          const questionTerms = new Set(
+            searchTerms(query.split(/\bresponda\b|\breturn (?:only |a )?json/iu)[0]),
+          );
           for (let i = relevant.length - 1; i >= 0; i--) {
             const other = projectScope(relevant[i].text);
-            if (other && !allowed.has(scopeKey(other)) && !permitted.has(relevant[i].id))
-              relevant.splice(i, 1);
+            const msg = relevant[i];
+            if (permitted.has(msg.id) || ids.includes(msg.id) || historicalQuery) continue;
+            if (other) {
+              if (!allowed.has(scopeKey(other))) relevant.splice(i, 1);
+            } else if (!mentionedProjects(msg.text, allowed).size) {
+              // A generic noun or a repeated instruction is insufficient to attach unrelated
+              // prose to a named project's facts. Keep multi-term corroboration from the chat.
+              const shared = new Set(
+                searchTerms(msg.text).filter((term) => questionTerms.has(term)),
+              );
+              if (shared.size < 2) relevant.splice(i, 1);
+            }
           }
         }
         if (continuation) history.push(...index.recent(boundary, currentMessageId));
         for (const msg of relevant.reverse()) {
           if (!history.some((m) => m.id === msg.id)) history.push(msg);
         }
+      }
+      if (
+        asksBought &&
+        allowSourceSelection &&
+        !explicitReply &&
+        !writingRequested &&
+        !reasoningRequested
+      ) {
+        const scope = projectScope(query);
+        const receipts = enabled ? index.purchaseReceipts(scope ? scopeKey(scope) : undefined) : [];
+        const sources: MemorySource[] = [];
+        let receiptBytes = 0;
+        for (const receipt of receipts) {
+          receiptBytes += Buffer.byteLength(receipt.text) + 1;
+          if (receiptBytes > budget)
+            throw new Error(
+              "The retained purchase receipts exceed the context budget. Narrow the question to one project.",
+            );
+          sources.push({
+            key: "r" + (sources.length + 1),
+            id: receipt.sourceId,
+            text: receipt.text,
+            label: "Recibo local",
+          });
+        }
+        const selectedSourceIds = sources.map((s) => s.id);
+        if (currentMessageId && index.indexOf(currentMessageId))
+          index.select(currentMessageId, selectedSourceIds);
+        return {
+          selectedSourceIds,
+          text: sources.map((s) => s.text).join("\n"),
+          sources,
+          allowExplanation: false,
+          canonicalLookup: true,
+          canonicalGaps: undefined,
+          factualPurchase: {
+            receipts: sources.map((s) => s.key),
+            fields: undefined,
+            state: null,
+            ceilings: [],
+            offers: [],
+            dispositions: [],
+            asksCeiling: false,
+            asksSigner: false,
+          } as FactualPurchase,
+        };
+      }
+      const inspectionEvidence = new Map<string, string>();
+      const projectedStates = new Map<string, FactualPurchase["state"]>();
+      entries = entries.map((entry) => {
+        if (!entry.relatesToSourceId || entry.author !== "user") return entry;
+        const original = index.getMessage(entry.sourceId);
+        const terms =
+          entry.authority ??
+          (original &&
+            purchaseTerms(
+              withoutProjectPrefix(entry.text),
+              original.createdAt,
+              projectScope(entry.text),
+            ));
+        if (!terms) return entry;
+        const verdict = purchaseState(index, entry, terms, Date.now());
+        projectedStates.set(entry.id, verdict.state);
+        if (verdict.proof) inspectionEvidence.set(entry.id, verdict.proof.sourceId);
+        return verdict.reason
+          ? {
+              ...entry,
+              text: verdict.reason + (verdict.proof ? " [" + verdict.proof.sourceId + "]" : ""),
+            }
+          : entry;
+      });
+      entries = entries.filter(
+        (entry) =>
+          (!entry.scope || activeEntries.has(entry.id)) &&
+          (entry.author === "user" || !usesOtherScope(entry.sourceId)) &&
+          !(entry.project && closed.has(entry.project)) &&
+          !(
+            closed.size &&
+            entry.relatesToOfferId &&
+            closed.has(index.readEntry(entry.relatesToOfferId)?.subject.split(":")[1] ?? "")
+          ) &&
+          !(entry.subject.includes(":") && closed.has(entry.subject.split(":")[1])),
+      );
+      for (let pos = history.length - 1; pos >= 0; pos--) {
+        const message = history[pos];
+        const project = projectScope(message.text);
+        if (
+          (project && closed.has(scopeKey(project))) ||
+          (message.author !== "user" && usesOtherScope(message.id)) ||
+          index.bySource(message.id).some((e) => e.scope && !activeEntries.has(e.id))
+        )
+          history.splice(pos, 1);
       }
       // A past request and a previous answer quoting the very same pages are not
       // independent evidence. The operator can still explicitly ask to revisit that answer.
@@ -1112,6 +1895,9 @@ export class TaskMemory {
       const reports: string[] = [];
       const operatorReports: string[] = [];
       const operatorFacts: string[] = [];
+      const citations = suppliedResearch?.findings?.length
+        ? researchPassages(suppliedResearch.findings)
+        : undefined;
       function include(
         value: { text: string; author: ConversationMessage["author"]; [key: string]: unknown },
         claim?: "current operator fact" | "operator report",
@@ -1155,10 +1941,13 @@ export class TaskMemory {
             ...(purchase.kind === "offer" && requiredForStatus && { authorization: "pending" }),
           };
         }
+        // Retain the source text for publication. Only the model's copy points to
+        // a passage already supplied with this turn's research.
+        const visible = citations ? { ...value, text: citations.refer(value.text) } : value;
         let line = purchase
-          ? JSON.stringify(value)
-          : JSON.stringify({ ...value, reais: amountsInReais(value.text) });
-        if (Buffer.byteLength(line) + 1 > available) line = JSON.stringify(value);
+          ? JSON.stringify(visible)
+          : JSON.stringify({ ...visible, reais: amountsInReais(visible.text) });
+        if (Buffer.byteLength(line) + 1 > available) line = JSON.stringify(visible);
         const bytes = Buffer.byteLength(line) + 1;
         if (bytes <= available) {
           if (claim === "current operator fact") operatorFacts.push(line);
@@ -1320,12 +2109,51 @@ export class TaskMemory {
               qualifier ===
                 entry.subject.replace(/^\S+\s+(?:d[aeo]|para)\s+/u, "").normalize("NFC")),
         );
+      // A mixed lookup can have one live claim and one expired claim from the very same message.
+      const asksBoth =
+        allowSourceSelection &&
+        !explicitReply &&
+        !historicalQuery &&
+        /^(?:(?:qual|quais|informe|diga|mostre|recupere|relembre)\b|o teto\b)/iu.test(
+          query.trim(),
+        ) &&
+        /\b(?:teto|limite|orçamento)\b/iu.test(query) &&
+        /\b(?:marcador|identificador|código)\b/iu.test(query) &&
+        query
+          .toLowerCase()
+          .replace(/[?!.,]/gu, " ")
+          .split(/\s+/u)
+          .filter(Boolean)
+          .every((word) =>
+            /^(?:qual|quais|é|são|era|eram|foi|foram|o|a|os|as|e|do|da|de|nosso|meu|projeto|atual|vigente|temporário|teto|limite|orçamento|marcador|identificador|código|informe|diga|mostre|recupere|relembre|fonte|origem|com|cite|mensagem)$/u.test(
+              word,
+            ),
+          );
+      const mixed = asksBoth
+        ? current.filter(
+            (entry) =>
+              entry.author === "user" &&
+              (entry.subject.split(":")[0] === "teto" ||
+                /^reference-(?:marcador|identificador|código)\b/u.test(entry.subject)),
+          )
+        : undefined;
+      const missing = mixed
+        ? [
+            ...(!mixed.some((entry) => entry.subject.split(":")[0] === "teto")
+              ? ["Teto indisponível."]
+              : []),
+            ...(!mixed.some((entry) => entry.subject.startsWith("reference-"))
+              ? ["Marcador indisponível."]
+              : []),
+          ]
+        : undefined;
       const canonicalRecords =
-        allowSourceSelection && !explicitReply && !historicalQuery
+        mixed ??
+        (allowSourceSelection && !explicitReply && !historicalQuery
           ? referenceRecords?.length === 1
             ? referenceRecords
             : purchaseLookupRecords(query, current, requiredStates, dispositions.length > 0)
-          : undefined;
+          : undefined);
       const offers = current.filter((e) => e.author === "user" && isPendingOffer(e));
       const offerHandles = new Map(
         offers.map((offer, i) => {
@@ -1444,6 +2272,8 @@ export class TaskMemory {
           status,
           purchaseRecords.get(entry.id),
         );
+        const proofId = inspectionEvidence.get(entry.id);
+        if (proofId && selectedIds.has(entry.sourceId)) selectedIds.add(proofId);
         if (key && asksPurchaseFact) selectedEntryKeys.set(entry.id, key);
       }
       const excluded = new Set([currentMessageId, ...current.map((entry) => entry.sourceId)]);
@@ -1510,19 +2340,33 @@ export class TaskMemory {
               .toLowerCase()
               .match(/\p{L}+/gu),
           );
-          fields = (["teto", "fonte", "oferta", "compra", "signatario"] as const).filter((field) =>
-            names.has(field),
-          );
+          fields = purchaseFields.filter((field) => names.has(field));
           if (!/\bcampos?\b/iu.test(query)) {
             if (asksCeiling && !fields.includes("teto")) fields.push("teto");
             if (asksSigner && !fields.includes("signatario")) fields.push("signatario");
             if (!fields.includes("compra")) fields.push("compra");
           }
         }
+        const signers: { key: string; name: string }[] = [];
         let hasPending = false;
         const outcomes: FactualPurchase["state"][] = [];
         for (const entry of current) {
           const key = selectedEntryKeys.get(entry.id);
+          if (
+            key &&
+            asksSigner &&
+            entry.author === "user" &&
+            entry.subject.split(":")[0] === "signatario"
+          ) {
+            const scope = entry.subject.split(":")[1];
+            const name = contractSigner(withoutProjectPrefix(entry.text));
+            if (
+              name &&
+              (!namedProject || scope === scopeKey(projectScope(query) ?? "")) &&
+              index.offers(scope).length <= 1
+            )
+              signers.push({ key, name });
+          }
           const record = key && purchaseRecord(entry, boundOffers);
           if (
             !key ||
@@ -1536,14 +2380,18 @@ export class TaskMemory {
             const offer = boundOffers.get(entry.id);
             if (offer && selectedEntryKeys.has(offer.id)) {
               dispositions.push(key);
-              outcomes.push(purchaseDisposition(withoutProjectPrefix(entry.text)) ?? null);
+              outcomes.push(
+                projectedStates.get(entry.id) ??
+                  purchaseDisposition(withoutProjectPrefix(entry.text)) ??
+                  null,
+              );
             }
           } else if (record.kind === "offer") {
             offers.push(key);
             if (requiredStates.has(entry.id) && !superseded.has(entry.id)) hasPending = true;
           }
         }
-        if (!hasPending || dispositions.length || fields?.length)
+        if (!hasPending || dispositions.length || fields?.length || asksSigner || asksNow)
           factualPurchase = {
             ceilings,
             dispositions,
@@ -1557,10 +2405,12 @@ export class TaskMemory {
             offers,
             asksCeiling,
             asksSigner,
+            signer: signers.length === 1 ? signers[0] : undefined,
           };
       }
       return {
         factualPurchase,
+        canonicalGaps: missing,
         selectedSourceIds: [...selectedIds],
         text: lines.length ? header + lines.join("\n") : "",
         sources: selectSources ? sources : undefined,

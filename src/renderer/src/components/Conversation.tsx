@@ -1,4 +1,13 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import type {
   AgentEvent,
   AgentModelId,
@@ -490,6 +499,7 @@ function ExchangeSystemRow(props: {
 
 function MessageBody(props: {
   sourceIds: ReadonlySet<string>;
+  onSharedSource: (sourceId: string) => void;
   message: BotMessage;
   referencedMessage?: BotMessage;
   bots: BotProfile[];
@@ -513,6 +523,7 @@ function MessageBody(props: {
           <RichMessageText
             body={props.message.body}
             sourceIds={props.sourceIds}
+            onSharedSource={props.onSharedSource}
             bots={props.bots}
             onSelectAgent={props.onSelectAgent}
             onOpenLink={props.onOpenLink}
@@ -645,6 +656,7 @@ function MessageActions(props: {
 
 function RichMessageText(props: {
   sourceIds: ReadonlySet<string>;
+  onSharedSource: (sourceId: string) => void;
   body: string;
   bots: BotProfile[];
   onSelectAgent: (botId: string) => void;
@@ -664,6 +676,7 @@ function RichMessageText(props: {
               onClick={(event) => {
                 event.preventDefault();
                 const original = document.getElementById(localId);
+                if (!original && part.source) props.onSharedSource(part.source);
                 original?.focus({ preventScroll: true });
                 original?.scrollIntoView?.({ block: "center" });
               }}
@@ -879,7 +892,40 @@ function ThinkingDisclosure(props: { message: BotMessage }) {
 }
 
 export function Conversation(props: ConversationProps) {
-  const sourceIds = createMemo(() => new Set(props.messages.map((message) => message.id)));
+  const localSourceIds = createMemo(() => new Set(props.messages.map((message) => message.id)));
+  const [sharedIds] = createResource(
+    () => {
+      const id = props.bot?.id;
+      if (
+        !id ||
+        !props.messages.some(
+          (message) =>
+            message.author === "bot" &&
+            [...message.body.matchAll(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/giu)].some(
+              (match) => !localSourceIds().has(match[0]),
+            ),
+        )
+      )
+        return false;
+      return { id, count: props.messages.length };
+    },
+    async ({ id }) => ({
+      id,
+      sources:
+        (await window.openbot.agent.readTaskMemory(id)).sharedReferences?.map(
+          (source) => source.sourceId,
+        ) ?? [],
+    }),
+  );
+  const sourceIds = createMemo(
+    () =>
+      new Set([
+        ...localSourceIds(),
+        ...(sharedIds()?.id === props.bot?.id ? (sharedIds()?.sources ?? []) : []),
+      ]),
+  );
+  const [sharedSource, setSharedSource] = createSignal<{ owner: string; source: string }>();
+
   const agentReady = () => props.agentStatus.phase === "ready";
   const [drafts, setDrafts] = createSignal<Record<string, ComposerDraft>>({});
   const [showAttachments, setShowAttachments] = createSignal(false);
@@ -1916,6 +1962,15 @@ export function Conversation(props: ConversationProps) {
                               <MessageBody
                                 message={message}
                                 sourceIds={sourceIds()}
+                                onSharedSource={(source) => {
+                                  const owner = props.bot?.id;
+                                  if (!owner) return;
+                                  setSharedSource({ owner, source });
+                                  setRightPanels((current) => ({
+                                    ...current,
+                                    [owner]: "settings",
+                                  }));
+                                }}
                                 referencedMessage={props.messages.find(
                                   (candidate) => candidate.id === message.replyToMessageId,
                                 )}
@@ -2684,7 +2739,15 @@ export function Conversation(props: ConversationProps) {
               </div>
             </section>
             <Show when={props.bot?.id} keyed>
-              {(botId) => <TaskMemoryPanel botId={botId} messages={props.messages} />}
+              {(botId) => (
+                <TaskMemoryPanel
+                  botId={botId}
+                  messages={props.messages}
+                  openSourceId={
+                    sharedSource()?.owner === botId ? sharedSource()?.source : undefined
+                  }
+                />
+              )}
             </Show>
             <Show when={window.openbot.routines && props.bot?.id} keyed>
               {(owner) => (

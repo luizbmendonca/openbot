@@ -594,6 +594,35 @@ describe("OpenBot connected desktop shell", () => {
     expect(window.openbot.openUrl).not.toHaveBeenCalled();
   });
 
+  it("opens a cited shared operator preference in the memory panel", async () => {
+    const source = "308ebc91-7485-4d44-bdf2-b1278eba7a7f";
+    const text = "Prefiro relatórios em tópicos.";
+    vi.mocked(window.openbot.agent.readTaskMemory).mockResolvedValue({
+      enabled: true,
+      entries: [],
+      sharedReferences: [{ sourceId: source, text }],
+    });
+    vi.mocked(window.openbot.agent.readConversation).mockResolvedValueOnce({
+      botId: "chief",
+      threadId: "t",
+      activeTurnId: null,
+      revision: 1,
+      messages: [
+        {
+          id: "answer",
+          author: "assistant",
+          text: `Segundo sua preferência [${source}].`,
+          status: "completed",
+          createdAt: "2026-12-10T00:00:01Z",
+        },
+      ],
+    });
+    render(() => <App />);
+    await fireEvent.click(await screen.findByRole("link", { name: source }));
+    expect((await screen.findByText(text)).closest("details")).toHaveAttribute("open");
+    expect(window.openbot.openUrl).not.toHaveBeenCalled();
+  });
+
   it("renders message links and opens them in the embedded browser", async () => {
     vi.mocked(window.openbot.agent.readConversation).mockResolvedValueOnce({
       botId: "chief",

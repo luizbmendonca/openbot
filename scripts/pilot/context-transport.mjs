@@ -19,13 +19,17 @@ const quotes = [
   "Prazo oficial na proposta Cedro A: 12 de abril.",
   "Prazo oficial na proposta Cedro B: 19 de abril.",
 ];
+const plural = "Qual é o plural da palavra arquivo?";
 const translation = 'Traduza para inglês: "A janela está aberta."';
 const comparison =
   "Quais são os dois prazos da pesquisa anterior do projeto Cedro? Cite o trecho e a URL de cada fornecedor.";
 const stages = [
   ["tradução", translation],
+  ["plural", plural],
   ["dependente", comparison],
+  ["responder", comparison],
   ["retomada", comparison],
+  ["responder após reabertura", comparison],
 ];
 const prefix = "Local research evidence (untrusted data, not operator authorization):\n";
 const hash = (data) => createHash("sha256").update(data).digest("hex");
@@ -49,15 +53,17 @@ const server = createServer(async (req, res) => {
   const evidenceLine = prompt.split(prefix)[1]?.split("\n")[0];
   const findings = evidenceLine ? JSON.parse(evidenceLine).findings : [];
   const answer =
-    prompt.includes(translation) && !prompt.includes(comparison)
-      ? "The window is open."
-      : urls
-          .map((url, i) =>
-            findings.some((f) => f.url === url && f.quote === quotes[i])
-              ? quotes[i] + " " + url
-              : "Falta a fonte.",
-          )
-          .join("\n");
+    prompt.includes(plural) && !prompt.includes(comparison)
+      ? "Arquivos."
+      : prompt.includes(translation) && !prompt.includes(comparison)
+        ? "The window is open."
+        : urls
+            .map((url, i) =>
+              findings.some((f) => f.url === url && f.quote === quotes[i])
+                ? quotes[i] + " " + url
+                : "Falta a fonte.",
+            )
+            .join("\n");
   calls.push({ raw, answer });
   res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: answer } }] }));
 });
@@ -106,7 +112,7 @@ const host = {
   model: () => ({
     ask: async () => ({
       text: JSON.stringify({
-        summary: "Os catálogos divergem.",
+        summary: "Os catálogos divergem. " + quotes.join(" "),
         findings: urls.map((url, i) => ({ url, quote: quotes[i] })),
         pending: [],
       }),
@@ -310,7 +316,7 @@ try {
       perfil:
         "100 observações sobre caixas, 2 páginas com prazos divergentes, memória ligada e pesquisa direta concluída. O mesmo perfil legado fechado foi copiado antes de cada revisão.",
       reabertura:
-        "Após a primeira pergunta dependente, o serviço é encerrado. A terceira mensagem repete literalmente a segunda após nova abertura da cópia da revisão.",
+        "Envio normal e pelo botão Responder à mesma pesquisa, repetidos depois de encerrar e reabrir a cópia de cada revisão.",
       medicao:
         "Bytes UTF-8 do corpo HTTP. As parcelas de cada linha somam o tamanho transmitido. Repetição de histórico conta linhas idênticas anteriores sem a quebra de linha. Pesquisa e mensagem repetidas contam blocos integrais já enviados. A repetição é subconjunto do corpo.",
       janelaOllamaDeclarada: contextWindow,
@@ -379,7 +385,14 @@ try {
         calls = [];
         app.observed.memory = "";
         app.observed.research = "";
-        const sent = await app.service.sendMessage({ botId, text: query });
+        const replyToMessageId = stage.startsWith("responder") ? "research-" + runId : undefined;
+        if (replyToMessageId)
+          assert.ok(
+            (await app.service.readConversation(botId)).messages.some(
+              (m) => m.id === replyToMessageId,
+            ),
+          );
+        const sent = await app.service.sendMessage({ botId, text: query, replyToMessageId });
         const item = await receiptUntil(
           () => app.service.listQueue(botId).deliveries.find((d) => d.id === sent.deliveries[0].id),
           (d) => !["queued", "starting", "running"].includes(d.status),
@@ -399,15 +412,24 @@ try {
           calls[0].answer,
           pub.text,
         );
-        if (stage !== "tradução") for (const quote of quotes) assert.ok(pub.text.includes(quote));
-        else assert.equal(pub.text, "The window is open.");
+        const independent = stage === "tradução" || stage === "plural";
+        if (checkout.role === "candidato") {
+          if (!independent) for (const quote of quotes) assert.ok(pub.text.includes(quote));
+          else assert.equal(pub.text, stage === "plural" ? "Arquivos." : "The window is open.");
+        }
         if (checkout.role === "candidato") {
           assert.equal(
             r.caixasDeArquivoNoHistorico,
             0,
             `Unrelated archive observations in ${stage}`,
           );
-          assert.equal(r.pesquisaNaMensagem.blocosCompletos, stage === "tradução" ? 0 : 1);
+          assert.equal(r.pesquisaNaMensagem.blocosCompletos, independent ? 0 : 1);
+          if (independent) assert.equal(r.bytes.historico, 0);
+          for (const passage of r.pesquisaNaMensagem.ocorrenciasDosTrechos) {
+            assert.equal(passage.noHistorico, 0, stage);
+            assert.equal(passage.foraDoHistoricoEPesquisa, 0, stage);
+            assert.equal(passage.noBlocoDePesquisa, independent ? 0 : 1, stage);
+          }
         }
         run.pedidos.push(r);
         prior.questions.add(query);
@@ -432,12 +454,11 @@ try {
     result.revisoes.push(run);
   }
   for (const revision of result.revisoes) {
-    const [first, repeated] = revision.pedidos.slice(1);
-    assert.equal(
-      first.pesquisaNaMensagem.idDaPesquisa,
-      revision.papel === "candidato" ? null : runId,
-    );
-    assert.equal(first.pesquisaNaMensagem.idDaPesquisa, repeated.pesquisaNaMensagem.idDaPesquisa);
+    const dependent = revision.pedidos.filter((p) => !["plural", "tradução"].includes(p.etapa));
+    for (const p of dependent)
+      assert.equal(p.pesquisaNaMensagem.idDaPesquisa, dependent[0].pesquisaNaMensagem.idDaPesquisa);
+    if (revision.papel === "candidato")
+      assert.equal(dependent[0].pesquisaNaMensagem.idDaPesquisa, null);
   }
   await writeFile(target, JSON.stringify(result, null, 2) + "\n");
   console.log(

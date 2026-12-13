@@ -130,6 +130,12 @@ export class ChatAgentClient
             sources,
             {
               allowExplanation: isRecord(params) && params.memoryExplanation === true,
+              canonicalGaps:
+                isRecord(params) && Array.isArray(params.memoryCanonicalGaps)
+                  ? params.memoryCanonicalGaps.filter(
+                      (value): value is string => typeof value === "string",
+                    )
+                  : undefined,
               canonicalLookup: isRecord(params) && params.memoryCanonicalLookup === true,
               factualPurchase: isRecord(params)
                 ? (params.memoryFactualPurchase as MemoryAnswerOptions["factualPurchase"])

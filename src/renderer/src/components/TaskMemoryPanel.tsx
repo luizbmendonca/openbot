@@ -1,12 +1,32 @@
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { type MemoryKind, memoryKinds, type TaskMemoryChange } from "../../../shared/task-memory";
 import type { BotMessage } from "../data";
 
-export function TaskMemoryPanel(props: { botId: string; messages: BotMessage[] }) {
+export function TaskMemoryPanel(props: {
+  botId: string;
+  messages: BotMessage[];
+  openSourceId?: string;
+}) {
   const [view, { refetch }] = createResource(
     () => ({ id: props.botId, count: props.messages.length }),
     ({ id }) => window.openbot.agent.readTaskMemory(id),
   );
+  const [now, setNow] = createSignal(Date.now());
+  createEffect(() => {
+    const current = Date.now();
+    const deadlines = [...(view()?.entries ?? []), ...(view()?.sharedReferences ?? [])].flatMap(
+      (item) => (item.retainUntil ? [Date.parse(item.retainUntil)] : []),
+    );
+    if (!deadlines.length) return;
+    const timer = setTimeout(
+      () => {
+        setNow(Date.now());
+        void refetch();
+      },
+      Math.max(0, Math.min(2_147_483_647, Math.min(...deadlines) - current)),
+    );
+    onCleanup(() => clearTimeout(timer));
+  });
   const [search, setSearch] = createSignal("");
   const [kind, setKind] = createSignal<MemoryKind>("decision");
   const [text, setText] = createSignal("");
@@ -79,16 +99,55 @@ export function TaskMemoryPanel(props: { botId: string; messages: BotMessage[] }
               </Show>
             </Show>
             <For
-              each={memory().entries.filter((entry) =>
-                [entry.text, entry.sourceId, entry.kind].some((value) =>
-                  value.toLocaleLowerCase().includes(search().trim().toLocaleLowerCase()),
-                ),
+              each={memory().entries.filter(
+                (entry) =>
+                  (!entry.retainUntil || Date.parse(entry.retainUntil) > now()) &&
+                  [entry.text, entry.sourceId, entry.kind].some((value) =>
+                    value.toLocaleLowerCase().includes(search().trim().toLocaleLowerCase()),
+                  ),
               )}
             >
               {(entry) => (
                 <div class="task-memory-entry">
                   <strong>{entry.kind}</strong>
                   <p>{entry.text}</p>
+                  <label>
+                    Keep until{" "}
+                    <input
+                      type="datetime-local"
+                      aria-label="Retention deadline"
+                      disabled={busy()}
+                      value={
+                        entry.retainUntil
+                          ? new Date(
+                              Date.parse(entry.retainUntil) -
+                                new Date(entry.retainUntil).getTimezoneOffset() * 60000,
+                            )
+                              .toISOString()
+                              .slice(0, 16)
+                          : ""
+                      }
+                      onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        void apply({
+                          action: "retention",
+                          entryId: entry.id,
+                          retainUntil: value ? new Date(value).toISOString() : null,
+                        });
+                      }}
+                    />
+                  </label>
+                  <Show
+                    when={entry.authority && entry.relatesToOfferId && !entry.authority.revoked}
+                  >
+                    <button
+                      type="button"
+                      disabled={busy()}
+                      onClick={() => void apply({ action: "consume-purchase", entryId: entry.id })}
+                    >
+                      Record synthetic purchase
+                    </button>
+                  </Show>
                   <details>
                     <summary>Source · {entry.author}</summary>
                     <p>
@@ -147,6 +206,24 @@ export function TaskMemoryPanel(props: { botId: string; messages: BotMessage[] }
                     </button>
                   </Show>
                 </div>
+              )}
+            </For>
+            <For
+              each={memory().sharedReferences?.filter(
+                (ref) => !ref.retainUntil || Date.parse(ref.retainUntil) > now(),
+              )}
+            >
+              {(reference) => (
+                <details
+                  open={reference.sourceId === props.openSourceId}
+                  ref={(element) => {
+                    if (reference.sourceId === props.openSourceId)
+                      queueMicrotask(() => element.scrollIntoView?.({ block: "center" }));
+                  }}
+                >
+                  <summary>Shared operator source · {reference.sourceId}</summary>
+                  <p>{reference.text}</p>
+                </details>
               )}
             </For>
             <form

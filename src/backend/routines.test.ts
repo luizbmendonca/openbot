@@ -415,3 +415,56 @@ describe("individual workflows", () => {
     expect((await service.publish(owner, run.id)).receipt).toBe(result.receipt);
   });
 });
+
+it.each(["deadline", "withdrawal", "one-use"])(
+  "M02/R03 checks %s at dispatch for unchanged queued publications",
+  async (scenario) => {
+    await service.close();
+    const effects: string[] = [];
+    const publisher: RoutinePublisher = {
+      publish: vi.fn(async (input) => {
+        effects.push(input.id);
+        return { receipt: "receipt-" + input.id };
+      }),
+      reconcile: vi.fn(),
+    };
+    service = new RoutineService(root, publisher, () => now);
+    const flow = service.save(owner, null, 0, {
+      ...draft,
+      destination: "connector:" + randomUUID(),
+    });
+    const first = service.trigger(owner, flow.id, randomUUID());
+    const second = service.trigger(owner, flow.id, randomUUID());
+    const expiresAt = now + 1000;
+    service.approve(owner, first.id, first.sha256, { expiresAt, alternativeRunId: second.id });
+    await service.close();
+    service = new RoutineService(root, publisher, () => now);
+    if (scenario === "deadline") now = expiresAt;
+    if (scenario === "withdrawal") service.revokeApproval(owner, first.id);
+    const dispatch = await Promise.allSettled([
+      service.publish(owner, first.id),
+      service.publish(owner, second.id),
+    ]);
+    if (scenario === "one-use") {
+      expect(dispatch.every((item) => item.status === "fulfilled")).toBe(true);
+      expect(publisher.publish).toHaveBeenCalledTimes(1);
+      expect(effects).toHaveLength(1);
+      const runs = service.list(owner).runs;
+      expect(runs.find((run) => run.id === effects[0])).toMatchObject({
+        state: "delivered",
+        receipt: "receipt-" + effects[0],
+      });
+      expect(runs.find((run) => run.id !== effects[0])?.detail).toMatch(/already used/);
+    } else {
+      expect(publisher.publish).toHaveBeenCalledTimes(0);
+      expect(effects).toHaveLength(0);
+      const runs = service.list(owner).runs;
+      expect(
+        runs.every((run) => run.sha256 === first.sha256 && run.state === "awaiting-approval"),
+      ).toBe(true);
+      expect(
+        runs.every((run) => run.detail?.includes(scenario === "deadline" ? "expired" : "revoked")),
+      ).toBe(true);
+    }
+  },
+);

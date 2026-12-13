@@ -1,6 +1,6 @@
 import { type BrowserWindow, dialog } from "electron";
 import type { RoutineService } from "../backend/routines";
-import type { RoutineDraft } from "../shared/routines";
+import type { ApprovalOptions, RoutineDraft } from "../shared/routines";
 import { handleTrusted } from "./trusted-ipc";
 
 export function registerRoutineIpc(
@@ -30,8 +30,11 @@ export function registerRoutineIpc(
   handleTrusted("routine:webhook", (bot, id: string, key: string | null) =>
     service.configureWebhook(owner(bot), id, key),
   );
-  handleTrusted("routine:approve", (bot, id: string, hash: string) =>
-    service.approve(owner(bot), id, hash),
+  handleTrusted("routine:approve", (bot, id: string, hash: string, options?: ApprovalOptions) =>
+    service.approve(owner(bot), id, hash, options),
+  );
+  handleTrusted("routine:revoke-approval", (bot, id: string) =>
+    service.revokeApproval(owner(bot), id),
   );
   handleTrusted("routine:publish", (bot, id: string) => service.publish(owner(bot), id));
   handleTrusted("routine:record-receipt", (bot, id: string, receipt: string) =>

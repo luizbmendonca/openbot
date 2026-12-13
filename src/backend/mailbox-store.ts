@@ -44,6 +44,7 @@ interface StoredDelivery {
   nativeMemoryLookup?: boolean;
   nativeMemoryThread?: string;
   sourceErased?: boolean;
+  retainedText?: string;
   id: string;
   messageId: string;
   recipientBotId: string;
@@ -406,12 +407,17 @@ export class MailboxStore {
     return messages;
   }
 
-  async eraseSourceTexts(botId: string, sourceIds: string[]) {
+  async eraseSourceTexts(
+    botId: string,
+    sourceIds: string[],
+    excerpts: ReadonlyMap<string, string> = new Map(),
+  ) {
     const sources = new Set(sourceIds);
     const changed = new Set<string>();
     for (const delivery of this.#state.deliveries) {
       if (delivery.recipientBotId === botId && sources.has(delivery.id)) {
         delivery.sourceErased = true;
+        delivery.retainedText = excerpts.get(delivery.id);
         changed.add(delivery.messageId);
       }
     }
@@ -423,7 +429,9 @@ export class MailboxStore {
         message.sender.kind === "user" &&
         this.#state.deliveries.every((d) => d.messageId !== message.id || d.sourceErased)
       )
-        message.text = REMOVED_SOURCE_TEXT;
+        message.text =
+          this.#state.deliveries.find((d) => d.messageId === message.id && d.retainedText)
+            ?.retainedText ?? REMOVED_SOURCE_TEXT;
     }
     await this.#persist();
   }
@@ -706,7 +714,7 @@ export class MailboxStore {
     return {
       ...delivery,
       sender: structuredClone(message.sender),
-      text: delivery.sourceErased ? REMOVED_SOURCE_TEXT : message.text,
+      text: delivery.sourceErased ? (delivery.retainedText ?? REMOVED_SOURCE_TEXT) : message.text,
       attachments: message.attachments.map(toAttachmentSummary),
       replyToMessageId: message.replyToMessageId,
       position: delivery.status === "queued" ? (positions.get(delivery.id) ?? null) : null,

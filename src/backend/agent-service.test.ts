@@ -375,6 +375,88 @@ O documento descreve variações sazonais.`);
     expect((await service.readTaskMemory("chief")).entries).toEqual([]);
   });
 
+  it("M03 retains the permitted source excerpt in the open conversation, provider turn and mailbox after a restart", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Recebido.";
+    let deps = stores();
+    service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+    await service.initialize();
+    const original = "Aprovei o teto de R$ 8 mil. O marcador temporário é GAMELEIRA-73.";
+    const question = "Qual é o teto e qual é o marcador?";
+    async function complete(text: string) {
+      const {
+        deliveries: [{ id }],
+      } = await service!.sendMessage({ botId: "chief", text });
+      await waitFor(
+        () =>
+          service!.listQueue("chief").deliveries.find((item) => item.id === id)?.status ===
+          "completed",
+      );
+      return id;
+    }
+    const origin = await complete(original);
+    const first = await complete(question);
+    expect(
+      (await service.readConversation("chief")).messages.some(
+        (message) => message.author === "assistant" && message.text.includes("GAMELEIRA-73"),
+      ),
+    ).toBe(true);
+    const entries = (await service.readTaskMemory("chief")).entries;
+    const start = Date.now();
+    await service.changeTaskMemory("chief", {
+      action: "retention",
+      entryId: entries.find((e) => e.subject === "teto")!.id,
+      retainUntil: new Date(start + 86_400_000).toISOString(),
+    });
+    await service.changeTaskMemory("chief", {
+      action: "retention",
+      entryId: entries.find((e) => e.subject.startsWith("reference-"))!.id,
+      retainUntil: new Date(start + 60_000).toISOString(),
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(start + 61_000);
+      // Only the clock moved. The already-open mailbox still has its old bytes on disk.
+      expect(await readFile(join(root, "user-data", "mailbox.json"), "utf8")).toContain(
+        "GAMELEIRA-73",
+      );
+      expect(service.listQueue("chief").deliveries.find((item) => item.id === origin)?.text).toBe(
+        "Aprovei o teto de R$ 8 mil.",
+      );
+      const oldThread = (await protocolMessages()).filter((m) => m.method === "turn/start").at(-1)
+        ?.params as { threadId?: string };
+      for (let pass = 0; pass < 2; pass++) {
+        const snapshot = await service.readConversation("chief");
+        expect(JSON.stringify(snapshot)).not.toContain("GAMELEIRA-73");
+        expect(snapshot.messages.find((m) => m.id === origin)?.text).toBe(
+          "Aprovei o teto de R$ 8 mil.",
+        );
+        await complete(question);
+        const actual = (await protocolMessages()).filter((m) => m.method === "turn/start").at(-1)
+          ?.params as { threadId?: string };
+        expect(actual.threadId).not.toBe(oldThread.threadId);
+        expect(JSON.stringify(actual)).toContain("8 mil");
+        expect(JSON.stringify(actual)).not.toContain("GAMELEIRA");
+        expect(
+          (await service.readConversation("chief")).messages
+            .filter((m) => m.author === "assistant")
+            .at(-1)?.text,
+        ).toMatch(/8 mil[\s\S]+Marcador indisponível/);
+        if (pass === 0) {
+          await service.stop();
+          deps = stores();
+          service = new AgentService(deps.store, deps.mailbox, fakeBrowser());
+          await service.initialize();
+          expect(await readFile(join(root, "user-data", "mailbox.json"), "utf8")).not.toContain(
+            "GAMELEIRA",
+          );
+        }
+      }
+      expect(first).not.toBe(origin);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("P01 carries the current decision and its message to each of twelve directed adapter handoffs", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Registrado.";
     process.env.OPENBOT_CLAUDE_PATH = await createFakeClaude(root);

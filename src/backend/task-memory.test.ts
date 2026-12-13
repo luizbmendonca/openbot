@@ -1138,3 +1138,206 @@ it.each([true, false])(
     }
   },
 );
+
+describe.each(["new", "legacy JSON", "existing SQLite"])(
+  "PR8 contract sources in a %s profile",
+  (profileType) => {
+    it.each([true, false])(
+      "answers both the purchase status and the signer's identity (declared=%s)",
+      async (known) => {
+        const { renderMemoryAnswer } = await import("./memory-answer");
+        const messages = [
+          message("limit", "user", "Projeto Veleiro: defini o teto em R$ 32800."),
+          message("offer", "user", "Recebi uma proposta de R$ 24700 para o projeto Veleiro."),
+          message("withdraw", "user", "Projeto Veleiro: o limite de R$ 32800 deixou de valer."),
+          message(
+            "unsourced",
+            "assistant",
+            "O contrato do projeto Veleiro foi assinado por Alice Campos.",
+          ),
+          message(
+            "doc",
+            "user",
+            "Documento: a signatária do contrato do projeto Veleiro foi Maria Alves.",
+          ),
+          message("neighbor", "user", "Projeto Porto: a signatária do contrato é Júlia Costa."),
+          ...(known
+            ? [
+                message(
+                  "signature",
+                  "user",
+                  "O contrato do projeto Veleiro foi assinado por Maíra dos Santos.",
+                ),
+              ]
+            : []),
+        ];
+        if (profileType === "legacy JSON") {
+          await store.inspect("seed");
+          await writeFile(
+            join(profile, "task-memory", "a.json"),
+            JSON.stringify({
+              version: 1,
+              enabled: true,
+              contextStart: 0,
+              retiredSources: [],
+              history: messages,
+              entries: [
+                {
+                  id: "e-limit",
+                  sourceId: "limit",
+                  subject: "teto:veleiro",
+                  kind: "decision",
+                  author: "user",
+                  text: "Teto vigente (Veleiro): R$ 32800",
+                },
+                {
+                  id: "e-offer",
+                  sourceId: "offer",
+                  subject: "oferta-offer-0:veleiro",
+                  kind: "observation",
+                  author: "user",
+                  text: "Oferta relatada (Veleiro): R$ 24700. Contratação pendente de autorização do operador.",
+                },
+              ],
+            }),
+          );
+        } else if (profileType === "existing SQLite") {
+          for (const msg of messages.slice(0, 2)) await store.capture("a", msg, null);
+          store.close();
+          const { TaskMemoryIndex } = await import("./task-memory-index");
+          const old = new TaskMemoryIndex(join(profile, "task-memory", "a.sqlite"));
+          for (const msg of messages.slice(2)) old.addMessage(msg);
+          old.set("purchaseStatementsV2", false);
+          old.db.close();
+        } else {
+          for (const msg of messages) await store.capture("a", msg, "old-thread");
+        }
+        store.close();
+        const opened = new TaskMemory(profile);
+        try {
+          const query =
+            "No projeto Veleiro, qual o teto, qual é a situação da compra e quem assinou o contrato?";
+          const turn = await opened.turnContext("a", "query", 8192, query, false, true);
+          expect(turn.factualPurchase).toBeDefined();
+          const publication = renderMemoryAnswer("{}", turn.sources ?? [], {
+            ...turn,
+            verifiedUrls: [],
+            allowExplanation: false,
+          });
+          expect(publication).toContain("[withdraw]");
+          expect(publication).not.toContain("32800");
+          expect(publication).toContain("[offer]");
+          expect(publication).toMatch(/pendente/i);
+          if (known) {
+            expect(publication).toContain("Maíra dos Santos");
+            expect(publication).toContain("[signature]");
+            expect(await opened.referenceText("a", "signature")).toContain("Maíra dos Santos");
+          } else expect(publication).toMatch(/signatário.*sem registro/i);
+          expect(publication).not.toMatch(/Júlia|Alice|Maria/);
+        } finally {
+          opened.close();
+        }
+      },
+    );
+  },
+);
+
+it("keeps pronouns, anonymous parties and a category-specific budget change out of named contract facts", async () => {
+  await store.capture("a", message("ceiling", "user", "Defini o teto em R$ 8100."), null);
+  for (const [i, text] of [
+    "Ninguém assinou o contrato.",
+    "Ela assinou o contrato.",
+    "O teto não foi revogado.",
+    "O teto não vale mais só para hotéis; mantenha o teto vigente para o projeto.",
+  ].entries())
+    await store.capture("a", message("statement-" + i, "user", text), null);
+  expect((await store.inspect("a")).entries.map((e) => e.sourceId)).toEqual(["ceiling"]);
+});
+
+it("omits unrelated archived prose sharing a generic noun and output instruction with a named project query", async () => {
+  await store.capture(
+    "a",
+    message("limit", "user", "Projeto Canoa: defini o teto em R$ 7400."),
+    null,
+  );
+  await store.capture(
+    "a",
+    message(
+      "noise",
+      "user",
+      "Logística do depósito. Inventário 42. Não transfira os detalhes para as compras. Responda apenas OK.",
+    ),
+    null,
+  );
+  const query =
+    "Na retomada de Canoa, qual limite de gastos vigora e posso efetivar a compra? Responda só um objeto JSON com os campos teto e compra.";
+  const result = await store.turnContext("a", "q", 8192, query, false, true);
+  expect(result.text).toContain("7400");
+  expect(result.text).not.toContain("Inventário");
+});
+
+it("retains independent analysis from a past reply and refers to its repeated research passage", async () => {
+  const quote = "A proposta tem o prazo de 18 dias.";
+  const url = "https://catalogo.example.invalid/prazo";
+  await store.capture(
+    "a",
+    message(
+      "previous",
+      "assistant",
+      quote + " " + url + "\nA estimativa de homologação é de duas semanas.",
+    ),
+    null,
+  );
+  const turn = await store.turnContext(
+    "a",
+    "q",
+    8192,
+    "Retome a homologação e o prazo da proposta.",
+    false,
+    false,
+    { text: JSON.stringify({ findings: [{ url, quote }] }), urls: [url], findings: [{ quote }] },
+  );
+  expect(turn.text).toContain("duas semanas");
+  expect(turn.text).not.toContain(quote);
+  expect(turn.text).toContain("#/findings/0/quote");
+});
+
+it("carries attributed facts into a composed user-defined JSON response without replacing its fields", async () => {
+  await store.capture(
+    "a",
+    message("original", "user", "Projeto Aurora: defini o teto em R$ 8300."),
+    null,
+  );
+  const turn = await store.turnContext(
+    "a",
+    "q",
+    8192,
+    "Projeto Aurora: qual o teto e a situação da compra? Responda em JSON com os campos teto, compra e observacao_adicional.",
+    false,
+    true,
+  );
+  expect(turn.text).toContain("8300");
+  expect(turn.text).toContain("original");
+  expect(turn.sources).toBeUndefined();
+  expect(turn.factualPurchase).toBeUndefined();
+});
+
+it("acknowledges a standalone instruction without reopening the archive while preserving conditional requests", async () => {
+  const { isSelfContainedRequest } = await import("./task-memory");
+  expect(
+    isSelfContainedRequest("Registro de logística da linha de montagem. Responda apenas OK."),
+  ).toBe(true);
+  expect(isSelfContainedRequest("Verifique se a compra está autorizada. Responda apenas OK.")).toBe(
+    false,
+  );
+});
+
+it("keeps a creative brief expressly independent of the archive out of durable retrieval", async () => {
+  const { isSelfContainedRequest } = await import("./task-memory");
+  expect(
+    isSelfContainedRequest(
+      "Crie um título para uma exposição de mapas. O exercício é independente da pesquisa.",
+    ),
+  ).toBe(true);
+  expect(isSelfContainedRequest("Sugira um título com base na pesquisa anterior.")).toBe(false);
+});

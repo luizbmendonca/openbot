@@ -23,6 +23,8 @@ export function RoutinePanel(props: { owner: string; api: RoutinesApi }) {
   const [receipt, setReceipt] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const [deadline, setDeadline] = createSignal("");
+  const [alternative, setAlternative] = createSignal("");
   const [review, setReview] = createSignal<string | null>(null);
   onMount(() => {
     const timer = setInterval(() => void refetch(), 8_000);
@@ -413,7 +415,11 @@ export function RoutinePanel(props: { owner: string; api: RoutinesApi }) {
             <button
               type="button"
               aria-expanded={review() === run.id}
-              onClick={() => setReview(review() === run.id ? null : run.id)}
+              onClick={() => {
+                setReview(review() === run.id ? null : run.id);
+                setDeadline("");
+                setAlternative("");
+              }}
             >
               {run.name} · v{run.version} · {run.state}
             </button>
@@ -440,15 +446,74 @@ export function RoutinePanel(props: { owner: string; api: RoutinesApi }) {
                 </button>
               </Show>
               <Show when={run.state === "awaiting-approval"}>
+                <label>
+                  Approval deadline (optional)
+                  <input
+                    type="datetime-local"
+                    value={deadline()}
+                    onInput={(e) => setDeadline(e.currentTarget.value)}
+                  />
+                </label>
+                <Show
+                  when={board()?.runs.some(
+                    (other) =>
+                      other.id !== run.id &&
+                      other.routineId === run.routineId &&
+                      other.sha256 === run.sha256 &&
+                      other.state === "awaiting-approval",
+                  )}
+                >
+                  <label>
+                    Allow one publication from either occurrence
+                    <select
+                      value={alternative()}
+                      onChange={(e) => setAlternative(e.currentTarget.value)}
+                    >
+                      <option value="">This occurrence only</option>
+                      <For
+                        each={board()?.runs.filter(
+                          (other) =>
+                            other.id !== run.id &&
+                            other.routineId === run.routineId &&
+                            other.sha256 === run.sha256 &&
+                            other.state === "awaiting-approval",
+                        )}
+                      >
+                        {(other) => (
+                          <option value={other.id}>
+                            {other.trigger} · {other.id}
+                          </option>
+                        )}
+                      </For>
+                    </select>
+                  </label>
+                </Show>
                 <button
                   disabled={busy()}
                   type="button"
-                  onClick={() => void act(() => props.api.approve(props.owner, run.id, run.sha256))}
+                  onClick={() =>
+                    void act(() =>
+                      props.api.approve(props.owner, run.id, run.sha256, {
+                        expiresAt: deadline() ? new Date(deadline()).getTime() : undefined,
+                        alternativeRunId: alternative() || undefined,
+                      }),
+                    )
+                  }
                 >
                   Approve this content and destination
                 </button>
               </Show>
               <Show when={run.state === "approved"}>
+                <Show when={run.approval?.expiresAt}>
+                  {(until) => <small>Approved until {new Date(until()).toLocaleString()}</small>}
+                </Show>
+                <button
+                  type="button"
+                  disabled={busy()}
+                  onClick={() => void act(() => props.api.revokeApproval(props.owner, run.id))}
+                >
+                  Revoke approval
+                </button>
                 <button
                   disabled={busy()}
                   type="button"

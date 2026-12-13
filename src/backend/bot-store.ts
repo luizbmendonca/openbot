@@ -81,7 +81,10 @@ export class BotStore {
   }
 
   list(): BotSummary[] {
-    return this.#state.bots.map((bot) => ({ ...bot }));
+    return this.#state.bots.map((bot) => ({
+      ...bot,
+      preview: this.taskMemory.safePreview(bot.id, bot.preview),
+    }));
   }
 
   async createBot(defaults?: Pick<BotSummary, "model" | "reasoningEffort">): Promise<BotSummary> {

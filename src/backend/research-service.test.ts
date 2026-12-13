@@ -302,6 +302,11 @@ it("G04 selects the related receipt or the explicit reply while keeping a standa
   expect(service.select("main", "Mostre os dois trechos")?.id).toBe(second?.id);
   expect(service.select("main", "Traduza para francês: Compare deadlines.")).toBeUndefined();
   expect(service.select("main", "How tall is Everest?")).toBeUndefined();
+  expect(service.select("main", "Qual o plural da palavra deadlines?")).toBeUndefined();
+  expect(service.select("main", "O que significa a palavra deadlines?")).toBeUndefined();
+  expect(
+    service.select("other", "What were the deadlines?", `research-${first?.id}`),
+  ).toBeUndefined();
   expect(service.select("main", "Explain", `research-${first?.id}`)?.id).toBe(first?.id);
   expect(service.select("other", "Explain", `research-${first?.id}`)).toBeUndefined();
 });
@@ -384,4 +389,35 @@ it("G06 runs the same saved specialist from two conversations with only that req
       expect(prompt).not.toContain(otherMark);
     }
   }
+});
+
+it("references repeated and nested research passages by Unicode position", async () => {
+  const { researchPassages } = await import("./research-passages");
+  const snippets = [
+    { quote: "15 dias" },
+    { quote: "🟠 Entrega em 15 dias." },
+    { quote: "15 dias" },
+  ];
+  const { locations, refer } = researchPassages(snippets);
+  const short = locations.get("15 dias");
+  expect(short).toEqual({ quoteRef: "#/findings/1/quote", range: [13, 20] });
+  expect(refer("Pelo contrato: 🟠 Entrega em 15 dias. O prazo é de 15 dias.")).toBe(
+    "Pelo contrato: #/findings/1/quote O prazo é de #/findings/1/quote [13,20).",
+  );
+});
+
+it("requires topical overlap beyond a homonym before reusing a research receipt", async () => {
+  const run = await finished(
+    service.start({
+      ...request,
+      question: "Arquivo digital da cotação de fornecedores do projeto Farol.",
+    }),
+  );
+  expect(
+    service.select("main", "Qual equipamento é necessário para digitalizar um arquivo de papel?"),
+  ).toBeUndefined();
+  expect(service.select("main", "Onde fica o hotel Farol em Recife?")).toBeUndefined();
+  expect(
+    service.select("main", "Quais fornecedores enviaram cotação para o projeto Farol?")?.id,
+  ).toBe(run?.id);
 });

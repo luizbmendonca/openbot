@@ -3,7 +3,13 @@ import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync } from "
 import { createServer, type Server } from "node:http";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Routine, RoutineBoard, RoutineDraft, RoutineRun } from "../shared/routines";
+import type {
+  ApprovalOptions,
+  Routine,
+  RoutineBoard,
+  RoutineDraft,
+  RoutineRun,
+} from "../shared/routines";
 import type { BrowserHost } from "./browser-host";
 import { PilotInbox, PublicationFailure, type RoutinePublisher } from "./routine-publisher";
 import { lastDailyOccurrence } from "./routine-schedule";
@@ -100,6 +106,7 @@ export class RoutineService {
       CREATE TABLE IF NOT EXISTS run_log(id TEXT PRIMARY KEY,routine TEXT NOT NULL,owner TEXT NOT NULL,occurrence TEXT NOT NULL,body TEXT NOT NULL,UNIQUE(routine,occurrence));
       CREATE TABLE IF NOT EXISTS inputs(id TEXT PRIMARY KEY,owner TEXT NOT NULL,path TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS webhook_events(routine TEXT NOT NULL,event TEXT NOT NULL,bodyHash TEXT NOT NULL,run TEXT NOT NULL,PRIMARY KEY(routine,event));
+      CREATE TABLE IF NOT EXISTS publication_grants(id TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER, revoked INTEGER, claimed TEXT);
       CREATE TABLE IF NOT EXISTS routine_settings(name TEXT PRIMARY KEY,value INTEGER);
     `);
     const inputColumns = this.#db.prepare("PRAGMA table_info(inputs)").all();
@@ -505,24 +512,67 @@ export class RoutineService {
       throw new Error("This publication already reached the destination boundary.");
     return this.#snapshot(run, true);
   }
-  approve(owner: string, id: string, seen: string) {
-    const run = this.#run(owner, id);
-    if (!["awaiting-approval", "approved"].includes(run.state))
-      throw new Error("Run is not awaiting approval.");
-    const checked = this.#snapshot(run, false);
-    if (checked.state === "blocked" || checked.sha256 !== seen)
-      throw new Error("Source or destination changed. Review the current publication.");
-    return this.#write({
-      ...checked,
-      state: "approved",
-      approval: {
-        actor: "operator",
-        at: this.#clock(),
-        version: checked.version,
-        destination: checked.destination,
-        sha256: checked.sha256,
-      },
-      detail: null,
+  approve(owner: string, id: string, seen: string, options: ApprovalOptions = {}) {
+    return this.#tx(() => {
+      const now = this.#clock();
+      const { expiresAt, alternativeRunId } = options;
+      if (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= now))
+        throw new Error("Select a future approval deadline.");
+      const first = this.#run(owner, id);
+      const runs = [first];
+      if (alternativeRunId && alternativeRunId !== id)
+        runs.push(this.#run(owner, alternativeRunId));
+      for (const run of runs) {
+        if (!["awaiting-approval", "approved"].includes(run.state))
+          throw new Error("Run is not awaiting approval.");
+        const checked = this.#snapshot(run, false);
+        if (
+          checked.state === "blocked" ||
+          checked.sha256 !== seen ||
+          checked.sha256 !== run.sha256 ||
+          checked.routineId !== first.routineId ||
+          checked.version !== first.version ||
+          checked.destination !== first.destination
+        )
+          throw new Error("Source or destination changed. Review the current publication.");
+      }
+      const grantId = randomUUID();
+      this.#db
+        .prepare("INSERT INTO publication_grants(id,owner,expires) VALUES(?,?,?)")
+        .run(grantId, owner, expiresAt ?? null);
+      for (const run of runs)
+        this.#write({
+          ...run,
+          state: "approved",
+          approval: {
+            actor: "operator",
+            at: now,
+            version: run.version,
+            destination: run.destination,
+            sha256: seen,
+            grantId,
+            expiresAt,
+          },
+          detail: null,
+        });
+      return this.#run(owner, id);
+    });
+  }
+  revokeApproval(owner: string, id: string) {
+    return this.#tx(() => {
+      const run = this.#run(owner, id);
+      if (run.state !== "approved") throw new Error("There is no pending approval to revoke.");
+      const grant = run.approval?.grantId;
+      if (grant)
+        this.#db
+          .prepare("UPDATE publication_grants SET revoked=? WHERE id=? AND owner=?")
+          .run(this.#clock(), grant, owner);
+      return this.#write({
+        ...run,
+        approval: undefined,
+        state: "awaiting-approval",
+        detail: "The operator revoked this approval.",
+      });
     });
   }
   #publication(run: RoutineRun) {
@@ -547,17 +597,49 @@ export class RoutineService {
     return this.#track(() => this.#publish(owner, id));
   }
   async #publish(owner: string, id: string) {
-    const run = this.#run(owner, id);
-    if (run.state === "delivered") return run;
+    const run = this.#tx(() => {
+      const current = this.#run(owner, id);
+      if (current.state === "delivered" || current.state === "uncertain") return current;
+      if (current.state !== "approved")
+        throw new Error("An approval for this exact version is required.");
+      const refreshed = this.#snapshot(current, false);
+      if (refreshed.state !== "approved") return refreshed;
+      const approval = refreshed.approval;
+      let detail: string | null = null;
+      if (
+        approval?.actor !== "operator" ||
+        approval.sha256 !== refreshed.sha256 ||
+        approval.destination !== refreshed.destination ||
+        approval.version !== refreshed.version
+      )
+        detail = "The approved publication no longer matches this occurrence.";
+      if (!detail && approval?.grantId) {
+        const grant = this.#db
+          .prepare("SELECT expires,revoked,claimed FROM publication_grants WHERE id=? AND owner=?")
+          .get(approval.grantId, owner);
+        if (!grant || grant.revoked !== null) detail = "The operator revoked this approval.";
+        else if (grant.expires !== null && this.#clock() >= Number(grant.expires))
+          detail = "This approval expired before dispatch.";
+        else if (grant.claimed !== null)
+          detail = "Another occurrence already used this one-time approval.";
+        else
+          this.#db
+            .prepare("UPDATE publication_grants SET claimed=? WHERE id=?")
+            .run(id, approval.grantId);
+      }
+      if (detail)
+        return this.#write({
+          ...refreshed,
+          approval: undefined,
+          state: "awaiting-approval",
+          detail,
+        });
+      return this.#write({ ...refreshed, state: "sending", detail: null });
+    });
     if (run.state === "uncertain") return this.reconcile(owner, id);
-    if (run.state !== "approved")
-      throw new Error("An approval for this exact version is required.");
-    const refreshed = this.#snapshot(run, false);
-    if (refreshed.state !== "approved") return refreshed;
-    const publisher = this.#publisher(run.destination);
-    this.#write({ ...run, state: "sending", detail: null });
+    if (run.state !== "sending") return run;
     try {
-      const { receipt } = await publisher.publish(this.#publication(run));
+      const { receipt } = await this.#publisher(run.destination).publish(this.#publication(run));
       return this.#write({ ...run, state: "delivered", receipt, detail: null });
     } catch (error) {
       if (error instanceof PublicationFailure) return this.#failure(run, error);
@@ -569,17 +651,24 @@ export class RoutineService {
     }
   }
   #failure(run: RoutineRun, failure: PublicationFailure) {
-    if (failure.outcome === "rejected")
-      return this.#write({ ...run, state: "rejected", detail: failure.message });
-    const approval = run.approval;
-    const stillApproved =
-      approval?.version === run.version &&
-      approval.destination === run.destination &&
-      approval.sha256 === run.sha256;
-    return this.#write({
-      ...run,
-      state: stillApproved ? "approved" : "awaiting-approval",
-      detail: failure.message,
+    return this.#tx(() => {
+      // Only a definitive zero-effect outcome releases the grant for another attempt.
+      if (run.approval?.grantId)
+        this.#db
+          .prepare("UPDATE publication_grants SET claimed=NULL WHERE id=? AND claimed=?")
+          .run(run.approval.grantId, run.id);
+      if (failure.outcome === "rejected")
+        return this.#write({ ...run, state: "rejected", detail: failure.message });
+      const approval = run.approval;
+      const stillApproved =
+        approval?.version === run.version &&
+        approval.destination === run.destination &&
+        approval.sha256 === run.sha256;
+      return this.#write({
+        ...run,
+        state: stillApproved ? "approved" : "awaiting-approval",
+        detail: failure.message,
+      });
     });
   }
   reconcile(owner: string, id: string) {

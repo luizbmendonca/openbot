@@ -27,6 +27,10 @@ export type RunState =
   | "uncertain"
   | "delivered"
   | "blocked";
+export interface ApprovalOptions {
+  expiresAt?: number;
+  alternativeRunId?: string;
+}
 export interface RoutineRun {
   id: string;
   routineId: string;
@@ -49,6 +53,8 @@ export interface RoutineRun {
     revision?: number;
   }[];
   approval?: {
+    grantId?: string;
+    expiresAt?: number;
     actor: "operator";
     at: number;
     version: number;
@@ -72,7 +78,13 @@ export interface RoutinesApi {
   trigger(owner: string, routine: string, requestId: string): Promise<RoutineRun>;
   advanceBrowser(owner: string, run: string): Promise<RoutineRun>;
   webhook(owner: string, routine: string, publicKey: string | null): Promise<void>;
-  approve(owner: string, run: string, sha256: string): Promise<RoutineRun>;
+  revokeApproval(owner: string, run: string): Promise<RoutineRun>;
+  approve(
+    owner: string,
+    run: string,
+    sha256: string,
+    options?: ApprovalOptions,
+  ): Promise<RoutineRun>;
   publish(owner: string, run: string): Promise<RoutineRun>;
   recordReceipt(owner: string, run: string, receipt: string): Promise<RoutineRun>;
   reconcile(owner: string, run: string): Promise<RoutineRun>;

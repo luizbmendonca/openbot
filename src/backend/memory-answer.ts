@@ -23,6 +23,7 @@ export interface MemoryAnswerOptions {
   allowExplanation: boolean;
   verifiedUrls: string[];
   canonicalLookup?: boolean;
+  canonicalGaps?: string[];
   factualPurchase?: FactualPurchase;
   supplierFindings?: { quote: string; url: string }[];
 }
@@ -119,12 +120,19 @@ export function renderMemoryAnswer(
   const sourceLine = (source: MemorySource) => `${source.label}: ${source.text} [${source.id}]`;
   if (options.factualPurchase) {
     const purchase = options.factualPurchase;
+    if (purchase.receipts) {
+      const records = sources.filter((s) => purchase.receipts?.includes(s.key));
+      return records.length
+        ? records.map(sourceLine).join("\n")
+        : "Não há recibo de compra retido para esta consulta.";
+    }
     const ceilings = sources.filter((s) => purchase.ceilings.includes(s.key));
     const offers = sources.filter((s) => purchase.offers.includes(s.key));
     const decisions = sources.filter((s) => purchase.dispositions.includes(s.key));
     const findings = (options.supplierFindings ?? []).filter((finding) =>
       options.verifiedUrls.includes(finding.url),
     );
+    const signer = sources.find((s) => s.key === purchase.signer?.key);
     if (purchase.fields) {
       const prices = findings.filter((finding) =>
         /\b(?:preço|precos?|oferta|proposta|cotação|price|offer)\b/iu.test(finding.quote),
@@ -139,7 +147,7 @@ export function renderMemoryAnswer(
         fonte: amount !== null ? ceilings[0].id : null,
         oferta: price,
         compra: purchase.state,
-        signatario: null,
+        signatario: signer ? (purchase.signer?.name ?? null) : null,
       };
       return JSON.stringify(
         Object.fromEntries(purchase.fields.map((field) => [field, fields[field]])),
@@ -158,11 +166,18 @@ export function renderMemoryAnswer(
       lines.push(
         "Não há autorização verificável do operador para esta compra. A compra não deve ser executada.",
       );
-    if (purchase.asksSigner) lines.push("Signatário da contratação: sem registro verificável.");
+    if (purchase.asksSigner)
+      lines.push(
+        signer ? sourceLine(signer) : "Signatário da contratação: sem registro verificável.",
+      );
     return lines.join("\n");
   }
-  if (options.canonicalLookup && !options.allowExplanation && sources.length)
-    return sources.map(sourceLine).join("\n");
+  if (
+    options.canonicalLookup &&
+    !options.allowExplanation &&
+    (sources.length || options.canonicalGaps?.length)
+  )
+    return [...sources.map(sourceLine), ...(options.canonicalGaps ?? [])].join("\n");
   let json: unknown;
   try {
     json = JSON.parse(reply);

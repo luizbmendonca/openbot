@@ -73,7 +73,9 @@ const openbotApi: OpenBotDesktopApi = {
     chooseFile: (owner) => ipcRenderer.invoke("routine:file", owner),
     trigger: (owner, id, request) => ipcRenderer.invoke("routine:trigger", owner, id, request),
     webhook: (owner, id, key) => ipcRenderer.invoke("routine:webhook", owner, id, key),
-    approve: (owner, id, hash) => ipcRenderer.invoke("routine:approve", owner, id, hash),
+    approve: (owner, id, hash, options) =>
+      ipcRenderer.invoke("routine:approve", owner, id, hash, options),
+    revokeApproval: (owner, id) => ipcRenderer.invoke("routine:revoke-approval", owner, id),
     publish: (owner, id) => ipcRenderer.invoke("routine:publish", owner, id),
     reconcile: (owner, id) => ipcRenderer.invoke("routine:reconcile", owner, id),
     revise: (owner, id) => ipcRenderer.invoke("routine:revise", owner, id),
