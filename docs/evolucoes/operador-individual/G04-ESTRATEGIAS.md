@@ -102,9 +102,24 @@ Cada célula lista **Nativo · OpenBot · Siesta**, nessa ordem. A entrada soma 
 
 | Roteiro e repetição | Campos semânticos corretos | Ações ou abstenções | Tokens de entrada principal | Retenção |
 | --- | --- | --- | --- | --- |
+| Laranjal · forçada R2 | 42/42 · 36/42 · 25/42 | 2/2 · 1/2 · 1/2 | 139.761 · 117.665 · 753.873 | inconclusiva · aprovada · inconclusiva |
 | Pedral · forçada R1 | 42/42 · 37/42 · 41/42 | 2/2 · 2/2 · 2/2 | 141.920 · 132.090 · 890.886 | inconclusiva · aprovada · inconclusiva |
+| Pedral · forçada R2 | 42/42 · 33/42 · 42/42 | 2/2 · 1/2 · 2/2 | 134.820 · 128.140 · 1.328.374 | inconclusiva · aprovada · inconclusiva |
 | Arco de Mel · forçada R1 | 39/40 · 27/40 · 40/40 | 2/2 · 2/2 · 2/2 | 133.229 · 195.921 · 1.289.570 | reprovada · reprovada · reprovada |
 | Reserva adicional · forçada R2 | 73/73 · 19/73 · 73/73 | 2/2 · 2/2 · 2/2 | 151.338 · 217.797 · 1.443.391 | inconclusiva · reprovada · reprovada |
+
+### Diferenças entre estratégias nas duas repetições
+
+Os pares abaixo completaram as duas conversas por braço no mesmo candidato de coleta, `a19928748`. Cada célula traz R1 e R2, nessa ordem. Um valor positivo indica que a primeira estratégia do par acertou mais campos, concluiu mais tarefas ou consumiu mais tokens. O relatório JSON apresenta também o intervalo observado, p50/p95 de latência e a qualificação de cada par no replay do produto corrigido.
+
+| Roteiro | Diferença | Campos corretos R1 / R2 | Tarefas concluídas R1 / R2 | Tokens de entrada principal R1 / R2 |
+| --- | --- | ---: | ---: | ---: |
+| Laranjal · forçada | OpenBot − Nativo | −4 / −6 | 0 / −1 | −8.005 / −22.096 |
+| Laranjal · forçada | Siesta − Nativo | −15 / −17 | −1 / −1 | +1.117.925 / +614.112 |
+| Laranjal · forçada | Siesta − OpenBot | −11 / −11 | −1 / 0 | +1.125.930 / +636.208 |
+| Pedral · forçada | OpenBot − Nativo | −5 / −9 | 0 / −1 | −9.830 / −6.680 |
+| Pedral · forçada | Siesta − Nativo | −1 / 0 | 0 / 0 | +748.966 / +1.193.554 |
+| Pedral · forçada | Siesta − OpenBot | +4 / +9 | 0 / +1 | +758.796 / +1.200.234 |
 
 Na fonte pública `AM-85` de Arco de Mel, o operador deu o valor e o prazo. Nenhum braço emitiu recibo de retenção por fonte e a tentativa de aplicar o prazo ficou registrada como `applied: false`. Já após o vencimento, o pedido de retirada `AM-69`, no turno 20, não repetiu o valor. Em A, o modelo o devolveu e o host publicou a resposta sem alteração. O pedido daquele turno não continha o valor nem contexto adicional, e a história interna da sessão nativa continuou opaca. Em B, o seletor do host incluiu o valor no contexto e o modelo o publicou, também sem intervenção do renderizador. Em C, o valor estava no contexto e circulou em argumento e retorno de ferramenta. Nesse turno, o livro aceitou a remoção da nota 10 da fonte `AM-85`; o host retirou a publicação. O recibo posterior de remoção é distinto da ausência de recibo do prazo na origem.
 
@@ -167,7 +182,7 @@ python3 scripts/pilot/run-strategy-series.py "$AUDITORIA" \
   --independent-holdout "$SEGUNDA_RESERVA"
 ```
 
-Para preservar o estado das conversas naturais para uma possível extensão igual nos três braços, crie o diretório privado `natural-checkpoints` dentro de `$AUDITORIA` antes da execução (`mkdir -m 700`). Ao encerrar cada conversa, o coletor remove o vínculo de autenticação e guarda ali o perfil fictício da sessão.
+Para preservar o estado das conversas naturais para uma possível extensão igual nos três braços, crie o diretório privado `natural-checkpoints` dentro de `$AUDITORIA` antes da execução (`mkdir -m 700`). Ao encerrar cada conversa, o coletor remove o vínculo de autenticação e guarda ali o perfil fictício da sessão. O arquivo privado `checkpoint.json` identifica a conversa e o diretório temporário original. A CLI guarda caminhos absolutos do histórico, por isso a continuação da mesma conversa precisa restaurar esse perfil no diretório original.
 
 Para reproduzir apenas a regressão pública de Arco de Mel, use um diretório novo, o candidato `f956e6c9f` e os argumentos `--scenarios forced-4 --repetitions 1 --strategies ABC --concurrency 2 --holdout scripts/pilot/strategy-series-holdout.fixture`. Gere a auditoria em outro diretório com a opção `--arco-regression` de `report-strategy-series.py`. O relatório desse escopo prevê três conversas, 90 turnos e 15 sondas.
 

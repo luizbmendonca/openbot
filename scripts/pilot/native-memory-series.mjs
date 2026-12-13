@@ -1177,6 +1177,16 @@ try {
         directory.isDirectory() && (directory.mode & 0o077) === 0,
         "Private checkpoint directory required",
       );
+      // Codex stores absolute rollout and working-directory paths in its state database.
+      await writeFile(
+        join(scratch, "checkpoint.json"),
+        JSON.stringify({
+          originalDirectory: scratch,
+          nativeThread: thread,
+          auditFile: basename(rawPath),
+        }),
+        { flag: "wx", mode: 0o600 },
+      );
       await rename(scratch, destination).catch(async (error) => {
         if (error.code !== "EXDEV") throw error;
         await cp(scratch, destination, { recursive: true, errorOnExist: true, force: false });
