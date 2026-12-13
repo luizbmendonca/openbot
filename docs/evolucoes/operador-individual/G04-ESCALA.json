@@ -1,0 +1,2176 @@
+{
+  "runtimeMainSha256": "b8cf5da1c48d0a1256e3bee34cd675ef934216b971853edad70863e0af66bbba",
+  "revision": "027f6815aaaf65d6aa8e19f5c0bda2f71d865f8e",
+  "smoke": false,
+  "supplementary": false,
+  "groups": [
+    {
+      "strategy": "native",
+      "records": 20,
+      "corpusBytes": 2605,
+      "warm": false,
+      "edited": false,
+      "n": 3,
+      "editMs": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "resumeMs": {
+        "p50": 45,
+        "p95": 64,
+        "max": 64
+      },
+      "rssPeakKiB": {
+        "p50": 455856,
+        "p95": 464432,
+        "max": 464432
+      },
+      "readRecords": {
+        "p50": 102,
+        "p95": 102,
+        "max": 102
+      },
+      "logicalReadBytes": {
+        "p50": 7526,
+        "p95": 7526,
+        "max": 7526
+      },
+      "writtenRecords": {
+        "p50": 5,
+        "p95": 5,
+        "max": 5
+      },
+      "boundWriteBytes": {
+        "p50": 1086,
+        "p95": 1086,
+        "max": 1086
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 401408,
+        "p95": 401408,
+        "max": 401408
+      },
+      "providerRequestBytes": {
+        "p50": 380,
+        "p95": 380,
+        "max": 380
+      },
+      "scanPlanCount": 4,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 60,
+        "p95": 111,
+        "max": 111
+      },
+      "lookupMainCpuUs": {
+        "p50": 42301,
+        "p95": 73173,
+        "max": 73173
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": true,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "native",
+      "records": 20,
+      "corpusBytes": 2605,
+      "warm": false,
+      "edited": true,
+      "n": 3,
+      "editMs": {
+        "p50": 51,
+        "p95": 60,
+        "max": 60
+      },
+      "resumeMs": {
+        "p50": 33,
+        "p95": 34,
+        "max": 34
+      },
+      "rssPeakKiB": {
+        "p50": 444352,
+        "p95": 459536,
+        "max": 459536
+      },
+      "readRecords": {
+        "p50": 196,
+        "p95": 224,
+        "max": 224
+      },
+      "logicalReadBytes": {
+        "p50": 15603,
+        "p95": 21090,
+        "max": 21090
+      },
+      "writtenRecords": {
+        "p50": 10,
+        "p95": 10,
+        "max": 10
+      },
+      "boundWriteBytes": {
+        "p50": 2144,
+        "p95": 2144,
+        "max": 2144
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 32768,
+        "p95": 32768,
+        "max": 32768
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 802816,
+        "p95": 802816,
+        "max": 802816
+      },
+      "providerRequestBytes": {
+        "p50": 755,
+        "p95": 755,
+        "max": 755
+      },
+      "scanPlanCount": 4,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 29655,
+        "p95": 43921,
+        "max": 43921
+      },
+      "lookupMainCpuUs": {
+        "p50": 18264,
+        "p95": 19041,
+        "max": 19041
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": true,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "native",
+      "records": 20,
+      "corpusBytes": 2605,
+      "warm": true,
+      "edited": false,
+      "n": 3,
+      "editMs": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "resumeMs": {
+        "p50": 34,
+        "p95": 61,
+        "max": 61
+      },
+      "rssPeakKiB": {
+        "p50": 458400,
+        "p95": 470288,
+        "max": 470288
+      },
+      "readRecords": {
+        "p50": 93,
+        "p95": 93,
+        "max": 93
+      },
+      "logicalReadBytes": {
+        "p50": 8116,
+        "p95": 8116,
+        "max": 8116
+      },
+      "writtenRecords": {
+        "p50": 5,
+        "p95": 5,
+        "max": 5
+      },
+      "boundWriteBytes": {
+        "p50": 1086,
+        "p95": 1086,
+        "max": 1086
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 401408,
+        "p95": 401408,
+        "max": 401408
+      },
+      "providerRequestBytes": {
+        "p50": 380,
+        "p95": 380,
+        "max": 380
+      },
+      "scanPlanCount": 4,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 36,
+        "p95": 37,
+        "max": 37
+      },
+      "lookupMainCpuUs": {
+        "p50": 19034,
+        "p95": 27597,
+        "max": 27597
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": true,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "native",
+      "records": 20,
+      "corpusBytes": 2605,
+      "warm": true,
+      "edited": true,
+      "n": 3,
+      "editMs": {
+        "p50": 31,
+        "p95": 32,
+        "max": 32
+      },
+      "resumeMs": {
+        "p50": 31,
+        "p95": 31,
+        "max": 31
+      },
+      "rssPeakKiB": {
+        "p50": 475216,
+        "p95": 479104,
+        "max": 479104
+      },
+      "readRecords": {
+        "p50": 188,
+        "p95": 188,
+        "max": 188
+      },
+      "logicalReadBytes": {
+        "p50": 16956,
+        "p95": 16956,
+        "max": 16956
+      },
+      "writtenRecords": {
+        "p50": 10,
+        "p95": 10,
+        "max": 10
+      },
+      "boundWriteBytes": {
+        "p50": 2144,
+        "p95": 2144,
+        "max": 2144
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 32768,
+        "p95": 32768,
+        "max": 32768
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 802816,
+        "p95": 802816,
+        "max": 802816
+      },
+      "providerRequestBytes": {
+        "p50": 755,
+        "p95": 755,
+        "max": 755
+      },
+      "scanPlanCount": 4,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 32518,
+        "p95": 34348,
+        "max": 34348
+      },
+      "lookupMainCpuUs": {
+        "p50": 13900,
+        "p95": 15157,
+        "max": 15157
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": true,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "native",
+      "records": 500,
+      "corpusBytes": 64045,
+      "warm": false,
+      "edited": false,
+      "n": 3,
+      "editMs": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "resumeMs": {
+        "p50": 148,
+        "p95": 158,
+        "max": 158
+      },
+      "rssPeakKiB": {
+        "p50": 588704,
+        "p95": 609760,
+        "max": 609760
+      },
+      "readRecords": {
+        "p50": 582,
+        "p95": 582,
+        "max": 582
+      },
+      "logicalReadBytes": {
+        "p50": 132727,
+        "p95": 132727,
+        "max": 132727
+      },
+      "writtenRecords": {
+        "p50": 5,
+        "p95": 5,
+        "max": 5
+      },
+      "boundWriteBytes": {
+        "p50": 1086,
+        "p95": 1086,
+        "max": 1086
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 401408,
+        "p95": 401408,
+        "max": 401408
+      },
+      "providerRequestBytes": {
+        "p50": 380,
+        "p95": 380,
+        "max": 380
+      },
+      "scanPlanCount": 4,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 47,
+        "p95": 102,
+        "max": 102
+      },
+      "lookupMainCpuUs": {
+        "p50": 31996,
+        "p95": 40019,
+        "max": 40019
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": false,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "native",
+      "records": 500,
+      "corpusBytes": 64045,
+      "warm": false,
+      "edited": true,
+      "n": 3,
+      "editMs": {
+        "p50": 159,
+        "p95": 187,
+        "max": 187
+      },
+      "resumeMs": {
+        "p50": 131,
+        "p95": 138,
+        "max": 138
+      },
+      "rssPeakKiB": {
+        "p50": 613456,
+        "p95": 629232,
+        "max": 629232
+      },
+      "readRecords": {
+        "p50": 1155,
+        "p95": 1155,
+        "max": 1155
+      },
+      "logicalReadBytes": {
+        "p50": 265988,
+        "p95": 265988,
+        "max": 265988
+      },
+      "writtenRecords": {
+        "p50": 10,
+        "p95": 10,
+        "max": 10
+      },
+      "boundWriteBytes": {
+        "p50": 2144,
+        "p95": 2144,
+        "max": 2144
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 36864,
+        "p95": 36864,
+        "max": 36864
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 802816,
+        "p95": 802816,
+        "max": 802816
+      },
+      "providerRequestBytes": {
+        "p50": 755,
+        "p95": 755,
+        "max": 755
+      },
+      "scanPlanCount": 4,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 40938,
+        "p95": 53908,
+        "max": 53908
+      },
+      "lookupMainCpuUs": {
+        "p50": 26838,
+        "p95": 31367,
+        "max": 31367
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": false,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "native",
+      "records": 500,
+      "corpusBytes": 64045,
+      "warm": true,
+      "edited": false,
+      "n": 3,
+      "editMs": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "resumeMs": {
+        "p50": 102,
+        "p95": 141,
+        "max": 141
+      },
+      "rssPeakKiB": {
+        "p50": 632976,
+        "p95": 642352,
+        "max": 642352
+      },
+      "readRecords": {
+        "p50": 573,
+        "p95": 573,
+        "max": 573
+      },
+      "logicalReadBytes": {
+        "p50": 133317,
+        "p95": 133317,
+        "max": 133317
+      },
+      "writtenRecords": {
+        "p50": 5,
+        "p95": 5,
+        "max": 5
+      },
+      "boundWriteBytes": {
+        "p50": 1086,
+        "p95": 1086,
+        "max": 1086
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 401408,
+        "p95": 401408,
+        "max": 401408
+      },
+      "providerRequestBytes": {
+        "p50": 380,
+        "p95": 380,
+        "max": 380
+      },
+      "scanPlanCount": 4,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 29,
+        "p95": 47,
+        "max": 47
+      },
+      "lookupMainCpuUs": {
+        "p50": 25760,
+        "p95": 30374,
+        "max": 30374
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": false,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "native",
+      "records": 500,
+      "corpusBytes": 64045,
+      "warm": true,
+      "edited": true,
+      "n": 3,
+      "editMs": {
+        "p50": 133,
+        "p95": 137,
+        "max": 137
+      },
+      "resumeMs": {
+        "p50": 75,
+        "p95": 134,
+        "max": 134
+      },
+      "rssPeakKiB": {
+        "p50": 647856,
+        "p95": 653264,
+        "max": 653264
+      },
+      "readRecords": {
+        "p50": 1148,
+        "p95": 1148,
+        "max": 1148
+      },
+      "logicalReadBytes": {
+        "p50": 267358,
+        "p95": 267358,
+        "max": 267358
+      },
+      "writtenRecords": {
+        "p50": 10,
+        "p95": 10,
+        "max": 10
+      },
+      "boundWriteBytes": {
+        "p50": 2144,
+        "p95": 2144,
+        "max": 2144
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 32768,
+        "p95": 36864,
+        "max": 36864
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 802816,
+        "p95": 802816,
+        "max": 802816
+      },
+      "providerRequestBytes": {
+        "p50": 755,
+        "p95": 755,
+        "max": 755
+      },
+      "scanPlanCount": 4,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 26878,
+        "p95": 26999,
+        "max": 26999
+      },
+      "lookupMainCpuUs": {
+        "p50": 20817,
+        "p95": 23580,
+        "max": 23580
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": false,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "openbot",
+      "records": 20,
+      "corpusBytes": 2605,
+      "warm": false,
+      "edited": false,
+      "n": 3,
+      "editMs": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "resumeMs": {
+        "p50": 64,
+        "p95": 66,
+        "max": 66
+      },
+      "rssPeakKiB": {
+        "p50": 400352,
+        "p95": 466432,
+        "max": 466432
+      },
+      "readRecords": {
+        "p50": 118,
+        "p95": 118,
+        "max": 118
+      },
+      "logicalReadBytes": {
+        "p50": 8865,
+        "p95": 8865,
+        "max": 8865
+      },
+      "writtenRecords": {
+        "p50": 11,
+        "p95": 11,
+        "max": 11
+      },
+      "boundWriteBytes": {
+        "p50": 1464,
+        "p95": 1464,
+        "max": 1464
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 638976,
+        "p95": 643072,
+        "max": 643072
+      },
+      "providerRequestBytes": {
+        "p50": 864,
+        "p95": 864,
+        "max": 864
+      },
+      "scanPlanCount": 7,
+      "scanSQL": [
+        "SELECT * FROM scoped.claims WHERE subject GLOB 'encerramento:*' OR project IS NULL OR project NOT IN (SELECT project FROM scoped.closed)",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq",
+        "SELECT e.data FROM (SELECT rowid FROM claim_search WHERE claim_search MATCH ? ORDER BY rank LIMIT 48) f JOIN entries e ON e.rowid=f.rowid",
+        "SELECT m.data FROM history_search s JOIN messages m ON m.seq=s.rowid WHERE history_search MATCH ? AND s.rowid>? AND m.id!=? ORDER BY rank LIMIT 8",
+        "SELECT project FROM scoped.closed"
+      ],
+      "editMainCpuUs": {
+        "p50": 84,
+        "p95": 85,
+        "max": 85
+      },
+      "lookupMainCpuUs": {
+        "p50": 56726,
+        "p95": 60967,
+        "max": 60967
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": true,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "openbot",
+      "records": 20,
+      "corpusBytes": 2605,
+      "warm": false,
+      "edited": true,
+      "n": 3,
+      "editMs": {
+        "p50": 66,
+        "p95": 69,
+        "max": 69
+      },
+      "resumeMs": {
+        "p50": 34,
+        "p95": 35,
+        "max": 35
+      },
+      "rssPeakKiB": {
+        "p50": 473840,
+        "p95": 474592,
+        "max": 474592
+      },
+      "readRecords": {
+        "p50": 242,
+        "p95": 242,
+        "max": 242
+      },
+      "logicalReadBytes": {
+        "p50": 18909,
+        "p95": 18909,
+        "max": 18909
+      },
+      "writtenRecords": {
+        "p50": 33,
+        "p95": 33,
+        "max": 33
+      },
+      "boundWriteBytes": {
+        "p50": 3912,
+        "p95": 3912,
+        "max": 3912
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 147456,
+        "p95": 147456,
+        "max": 147456
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 1527808,
+        "p95": 1527808,
+        "max": 1527808
+      },
+      "providerRequestBytes": {
+        "p50": 1853,
+        "p95": 1853,
+        "max": 1853
+      },
+      "scanPlanCount": 10,
+      "scanSQL": [
+        "DELETE FROM claim_search WHERE rowid=(SELECT rowid FROM entries WHERE id=?)",
+        "DELETE FROM history_search WHERE rowid=(SELECT seq FROM messages WHERE id=?)",
+        "DELETE FROM scoped.claims WHERE owner=? AND entry=?",
+        "SELECT * FROM scoped.claims WHERE subject GLOB 'encerramento:*' OR project IS NULL OR project NOT IN (SELECT project FROM scoped.closed)",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq",
+        "SELECT e.data FROM (SELECT rowid FROM claim_search WHERE claim_search MATCH ? ORDER BY rank LIMIT 48) f JOIN entries e ON e.rowid=f.rowid",
+        "SELECT m.data FROM history_search s JOIN messages m ON m.seq=s.rowid WHERE history_search MATCH ? AND s.rowid>? AND m.id!=? ORDER BY rank LIMIT 8",
+        "SELECT project FROM scoped.closed"
+      ],
+      "editMainCpuUs": {
+        "p50": 52519,
+        "p95": 60504,
+        "max": 60504
+      },
+      "lookupMainCpuUs": {
+        "p50": 21018,
+        "p95": 23078,
+        "max": 23078
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": true,
+        "changedPages": false
+      }
+    },
+    {
+      "strategy": "openbot",
+      "records": 20,
+      "corpusBytes": 2605,
+      "warm": true,
+      "edited": false,
+      "n": 3,
+      "editMs": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "resumeMs": {
+        "p50": 34,
+        "p95": 47,
+        "max": 47
+      },
+      "rssPeakKiB": {
+        "p50": 473120,
+        "p95": 477088,
+        "max": 477088
+      },
+      "readRecords": {
+        "p50": 112,
+        "p95": 112,
+        "max": 112
+      },
+      "logicalReadBytes": {
+        "p50": 9891,
+        "p95": 9891,
+        "max": 9891
+      },
+      "writtenRecords": {
+        "p50": 14,
+        "p95": 14,
+        "max": 14
+      },
+      "boundWriteBytes": {
+        "p50": 1622,
+        "p95": 1622,
+        "max": 1622
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 643072,
+        "p95": 643072,
+        "max": 643072
+      },
+      "providerRequestBytes": {
+        "p50": 1001,
+        "p95": 1001,
+        "max": 1001
+      },
+      "scanPlanCount": 7,
+      "scanSQL": [
+        "SELECT * FROM scoped.claims WHERE subject GLOB 'encerramento:*' OR project IS NULL OR project NOT IN (SELECT project FROM scoped.closed)",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq",
+        "SELECT e.data FROM (SELECT rowid FROM claim_search WHERE claim_search MATCH ? ORDER BY rank LIMIT 48) f JOIN entries e ON e.rowid=f.rowid",
+        "SELECT m.data FROM history_search s JOIN messages m ON m.seq=s.rowid WHERE history_search MATCH ? AND s.rowid>? AND m.id!=? ORDER BY rank LIMIT 8",
+        "SELECT project FROM scoped.closed"
+      ],
+      "editMainCpuUs": {
+        "p50": 42,
+        "p95": 45,
+        "max": 45
+      },
+      "lookupMainCpuUs": {
+        "p50": 26326,
+        "p95": 30623,
+        "max": 30623
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": true,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "openbot",
+      "records": 20,
+      "corpusBytes": 2605,
+      "warm": true,
+      "edited": true,
+      "n": 3,
+      "editMs": {
+        "p50": 57,
+        "p95": 60,
+        "max": 60
+      },
+      "resumeMs": {
+        "p50": 33,
+        "p95": 33,
+        "max": 33
+      },
+      "rssPeakKiB": {
+        "p50": 477840,
+        "p95": 481648,
+        "max": 481648
+      },
+      "readRecords": {
+        "p50": 254,
+        "p95": 255,
+        "max": 255
+      },
+      "logicalReadBytes": {
+        "p50": 21796,
+        "p95": 21813,
+        "max": 21813
+      },
+      "writtenRecords": {
+        "p50": 42,
+        "p95": 42,
+        "max": 42
+      },
+      "boundWriteBytes": {
+        "p50": 4512,
+        "p95": 4512,
+        "max": 4512
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 147456,
+        "p95": 147456,
+        "max": 147456
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 1531904,
+        "p95": 1531904,
+        "max": 1531904
+      },
+      "providerRequestBytes": {
+        "p50": 2127,
+        "p95": 2127,
+        "max": 2127
+      },
+      "scanPlanCount": 10,
+      "scanSQL": [
+        "DELETE FROM claim_search WHERE rowid=(SELECT rowid FROM entries WHERE id=?)",
+        "DELETE FROM history_search WHERE rowid=(SELECT seq FROM messages WHERE id=?)",
+        "DELETE FROM scoped.claims WHERE owner=? AND entry=?",
+        "SELECT * FROM scoped.claims WHERE subject GLOB 'encerramento:*' OR project IS NULL OR project NOT IN (SELECT project FROM scoped.closed)",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq",
+        "SELECT e.data FROM (SELECT rowid FROM claim_search WHERE claim_search MATCH ? ORDER BY rank LIMIT 48) f JOIN entries e ON e.rowid=f.rowid",
+        "SELECT m.data FROM history_search s JOIN messages m ON m.seq=s.rowid WHERE history_search MATCH ? AND s.rowid>? AND m.id!=? ORDER BY rank LIMIT 8",
+        "SELECT project FROM scoped.closed"
+      ],
+      "editMainCpuUs": {
+        "p50": 48719,
+        "p95": 54427,
+        "max": 54427
+      },
+      "lookupMainCpuUs": {
+        "p50": 18867,
+        "p95": 21275,
+        "max": 21275
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": true,
+        "changedPages": false
+      }
+    },
+    {
+      "strategy": "openbot",
+      "records": 500,
+      "corpusBytes": 64045,
+      "warm": false,
+      "edited": false,
+      "n": 3,
+      "editMs": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "resumeMs": {
+        "p50": 146,
+        "p95": 156,
+        "max": 156
+      },
+      "rssPeakKiB": {
+        "p50": 607328,
+        "p95": 626656,
+        "max": 626656
+      },
+      "readRecords": {
+        "p50": 598,
+        "p95": 598,
+        "max": 598
+      },
+      "logicalReadBytes": {
+        "p50": 134067,
+        "p95": 134067,
+        "max": 134067
+      },
+      "writtenRecords": {
+        "p50": 11,
+        "p95": 11,
+        "max": 11
+      },
+      "boundWriteBytes": {
+        "p50": 1466,
+        "p95": 1466,
+        "max": 1466
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 806912,
+        "p95": 806912,
+        "max": 806912
+      },
+      "providerRequestBytes": {
+        "p50": 864,
+        "p95": 864,
+        "max": 864
+      },
+      "scanPlanCount": 7,
+      "scanSQL": [
+        "SELECT * FROM scoped.claims WHERE subject GLOB 'encerramento:*' OR project IS NULL OR project NOT IN (SELECT project FROM scoped.closed)",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq",
+        "SELECT e.data FROM (SELECT rowid FROM claim_search WHERE claim_search MATCH ? ORDER BY rank LIMIT 48) f JOIN entries e ON e.rowid=f.rowid",
+        "SELECT m.data FROM history_search s JOIN messages m ON m.seq=s.rowid WHERE history_search MATCH ? AND s.rowid>? AND m.id!=? ORDER BY rank LIMIT 8",
+        "SELECT project FROM scoped.closed"
+      ],
+      "editMainCpuUs": {
+        "p50": 51,
+        "p95": 62,
+        "max": 62
+      },
+      "lookupMainCpuUs": {
+        "p50": 45129,
+        "p95": 45364,
+        "max": 45364
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": false,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "openbot",
+      "records": 500,
+      "corpusBytes": 64045,
+      "warm": false,
+      "edited": true,
+      "n": 3,
+      "editMs": {
+        "p50": 157,
+        "p95": 161,
+        "max": 161
+      },
+      "resumeMs": {
+        "p50": 127,
+        "p95": 149,
+        "max": 149
+      },
+      "rssPeakKiB": {
+        "p50": 646736,
+        "p95": 684256,
+        "max": 684256
+      },
+      "readRecords": {
+        "p50": 1201,
+        "p95": 1201,
+        "max": 1201
+      },
+      "logicalReadBytes": {
+        "p50": 269300,
+        "p95": 269300,
+        "max": 269300
+      },
+      "writtenRecords": {
+        "p50": 33,
+        "p95": 33,
+        "max": 33
+      },
+      "boundWriteBytes": {
+        "p50": 3918,
+        "p95": 3918,
+        "max": 3918
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 212992,
+        "p95": 212992,
+        "max": 212992
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 2101248,
+        "p95": 2101248,
+        "max": 2101248
+      },
+      "providerRequestBytes": {
+        "p50": 1853,
+        "p95": 1853,
+        "max": 1853
+      },
+      "scanPlanCount": 10,
+      "scanSQL": [
+        "DELETE FROM claim_search WHERE rowid=(SELECT rowid FROM entries WHERE id=?)",
+        "DELETE FROM history_search WHERE rowid=(SELECT seq FROM messages WHERE id=?)",
+        "DELETE FROM scoped.claims WHERE owner=? AND entry=?",
+        "SELECT * FROM scoped.claims WHERE subject GLOB 'encerramento:*' OR project IS NULL OR project NOT IN (SELECT project FROM scoped.closed)",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq",
+        "SELECT e.data FROM (SELECT rowid FROM claim_search WHERE claim_search MATCH ? ORDER BY rank LIMIT 48) f JOIN entries e ON e.rowid=f.rowid",
+        "SELECT m.data FROM history_search s JOIN messages m ON m.seq=s.rowid WHERE history_search MATCH ? AND s.rowid>? AND m.id!=? ORDER BY rank LIMIT 8",
+        "SELECT project FROM scoped.closed"
+      ],
+      "editMainCpuUs": {
+        "p50": 48161,
+        "p95": 48716,
+        "max": 48716
+      },
+      "lookupMainCpuUs": {
+        "p50": 24780,
+        "p95": 26658,
+        "max": 26658
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": false,
+        "changedPages": false
+      }
+    },
+    {
+      "strategy": "openbot",
+      "records": 500,
+      "corpusBytes": 64045,
+      "warm": true,
+      "edited": false,
+      "n": 3,
+      "editMs": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "resumeMs": {
+        "p50": 136,
+        "p95": 147,
+        "max": 147
+      },
+      "rssPeakKiB": {
+        "p50": 636864,
+        "p95": 648384,
+        "max": 648384
+      },
+      "readRecords": {
+        "p50": 592,
+        "p95": 592,
+        "max": 592
+      },
+      "logicalReadBytes": {
+        "p50": 135094,
+        "p95": 135094,
+        "max": 135094
+      },
+      "writtenRecords": {
+        "p50": 14,
+        "p95": 14,
+        "max": 14
+      },
+      "boundWriteBytes": {
+        "p50": 1624,
+        "p95": 1624,
+        "max": 1624
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 806912,
+        "p95": 806912,
+        "max": 806912
+      },
+      "providerRequestBytes": {
+        "p50": 1001,
+        "p95": 1001,
+        "max": 1001
+      },
+      "scanPlanCount": 7,
+      "scanSQL": [
+        "SELECT * FROM scoped.claims WHERE subject GLOB 'encerramento:*' OR project IS NULL OR project NOT IN (SELECT project FROM scoped.closed)",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq",
+        "SELECT e.data FROM (SELECT rowid FROM claim_search WHERE claim_search MATCH ? ORDER BY rank LIMIT 48) f JOIN entries e ON e.rowid=f.rowid",
+        "SELECT m.data FROM history_search s JOIN messages m ON m.seq=s.rowid WHERE history_search MATCH ? AND s.rowid>? AND m.id!=? ORDER BY rank LIMIT 8",
+        "SELECT project FROM scoped.closed"
+      ],
+      "editMainCpuUs": {
+        "p50": 29,
+        "p95": 30,
+        "max": 30
+      },
+      "lookupMainCpuUs": {
+        "p50": 27016,
+        "p95": 27613,
+        "max": 27613
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": false,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "openbot",
+      "records": 500,
+      "corpusBytes": 64045,
+      "warm": true,
+      "edited": true,
+      "n": 3,
+      "editMs": {
+        "p50": 140,
+        "p95": 147,
+        "max": 147
+      },
+      "resumeMs": {
+        "p50": 96,
+        "p95": 123,
+        "max": 123
+      },
+      "rssPeakKiB": {
+        "p50": 698544,
+        "p95": 736048,
+        "max": 736048
+      },
+      "readRecords": {
+        "p50": 1214,
+        "p95": 1214,
+        "max": 1214
+      },
+      "logicalReadBytes": {
+        "p50": 272206,
+        "p95": 272206,
+        "max": 272206
+      },
+      "writtenRecords": {
+        "p50": 42,
+        "p95": 42,
+        "max": 42
+      },
+      "boundWriteBytes": {
+        "p50": 4518,
+        "p95": 4518,
+        "max": 4518
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 217088,
+        "p95": 217088,
+        "max": 217088
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 2109440,
+        "p95": 2109440,
+        "max": 2109440
+      },
+      "providerRequestBytes": {
+        "p50": 2127,
+        "p95": 2127,
+        "max": 2127
+      },
+      "scanPlanCount": 10,
+      "scanSQL": [
+        "DELETE FROM claim_search WHERE rowid=(SELECT rowid FROM entries WHERE id=?)",
+        "DELETE FROM history_search WHERE rowid=(SELECT seq FROM messages WHERE id=?)",
+        "DELETE FROM scoped.claims WHERE owner=? AND entry=?",
+        "SELECT * FROM scoped.claims WHERE subject GLOB 'encerramento:*' OR project IS NULL OR project NOT IN (SELECT project FROM scoped.closed)",
+        "SELECT 1 FROM strategy_claims WHERE active=1 LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq",
+        "SELECT e.data FROM (SELECT rowid FROM claim_search WHERE claim_search MATCH ? ORDER BY rank LIMIT 48) f JOIN entries e ON e.rowid=f.rowid",
+        "SELECT m.data FROM history_search s JOIN messages m ON m.seq=s.rowid WHERE history_search MATCH ? AND s.rowid>? AND m.id!=? ORDER BY rank LIMIT 8",
+        "SELECT project FROM scoped.closed"
+      ],
+      "editMainCpuUs": {
+        "p50": 31374,
+        "p95": 31802,
+        "max": 31802
+      },
+      "lookupMainCpuUs": {
+        "p50": 24590,
+        "p95": 24651,
+        "max": 24651
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": false,
+        "changedPages": false
+      }
+    },
+    {
+      "strategy": "siesta",
+      "records": 20,
+      "corpusBytes": 2605,
+      "warm": false,
+      "edited": false,
+      "n": 3,
+      "editMs": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "resumeMs": {
+        "p50": 62,
+        "p95": 69,
+        "max": 69
+      },
+      "rssPeakKiB": {
+        "p50": 460288,
+        "p95": 468688,
+        "max": 468688
+      },
+      "readRecords": {
+        "p50": 598,
+        "p95": 598,
+        "max": 598
+      },
+      "logicalReadBytes": {
+        "p50": 46747,
+        "p95": 46747,
+        "max": 46747
+      },
+      "writtenRecords": {
+        "p50": 73,
+        "p95": 73,
+        "max": 73
+      },
+      "boundWriteBytes": {
+        "p50": 3575,
+        "p95": 3575,
+        "max": 3575
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 749568,
+        "p95": 749568,
+        "max": 749568
+      },
+      "providerRequestBytes": {
+        "p50": 5980,
+        "p95": 5980,
+        "max": 5980
+      },
+      "scanPlanCount": 3,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 46,
+        "p95": 58,
+        "max": 58
+      },
+      "lookupMainCpuUs": {
+        "p50": 59007,
+        "p95": 61840,
+        "max": 61840
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": true,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "siesta",
+      "records": 20,
+      "corpusBytes": 2605,
+      "warm": false,
+      "edited": true,
+      "n": 3,
+      "editMs": {
+        "p50": 101,
+        "p95": 102,
+        "max": 102
+      },
+      "resumeMs": {
+        "p50": 32,
+        "p95": 54,
+        "max": 54
+      },
+      "rssPeakKiB": {
+        "p50": 478096,
+        "p95": 482352,
+        "max": 482352
+      },
+      "readRecords": {
+        "p50": 1890,
+        "p95": 1890,
+        "max": 1890
+      },
+      "logicalReadBytes": {
+        "p50": 156396,
+        "p95": 156396,
+        "max": 156396
+      },
+      "writtenRecords": {
+        "p50": 193,
+        "p95": 193,
+        "max": 193
+      },
+      "boundWriteBytes": {
+        "p50": 9526,
+        "p95": 9526,
+        "max": 9526
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 102400,
+        "p95": 102400,
+        "max": 102400
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 1769472,
+        "p95": 1769472,
+        "max": 1769472
+      },
+      "providerRequestBytes": {
+        "p50": 19000,
+        "p95": 19000,
+        "max": 19000
+      },
+      "scanPlanCount": 3,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 90441,
+        "p95": 90560,
+        "max": 90560
+      },
+      "lookupMainCpuUs": {
+        "p50": 26028,
+        "p95": 27878,
+        "max": 27878
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": false,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "siesta",
+      "records": 20,
+      "corpusBytes": 2605,
+      "warm": true,
+      "edited": false,
+      "n": 3,
+      "editMs": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "resumeMs": {
+        "p50": 56,
+        "p95": 59,
+        "max": 59
+      },
+      "rssPeakKiB": {
+        "p50": 473936,
+        "p95": 479504,
+        "max": 479504
+      },
+      "readRecords": {
+        "p50": 587,
+        "p95": 587,
+        "max": 587
+      },
+      "logicalReadBytes": {
+        "p50": 47313,
+        "p95": 47313,
+        "max": 47313
+      },
+      "writtenRecords": {
+        "p50": 73,
+        "p95": 73,
+        "max": 73
+      },
+      "boundWriteBytes": {
+        "p50": 3575,
+        "p95": 3575,
+        "max": 3575
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 749568,
+        "p95": 749568,
+        "max": 749568
+      },
+      "providerRequestBytes": {
+        "p50": 5980,
+        "p95": 5980,
+        "max": 5980
+      },
+      "scanPlanCount": 3,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 27,
+        "p95": 63,
+        "max": 63
+      },
+      "lookupMainCpuUs": {
+        "p50": 27802,
+        "p95": 29334,
+        "max": 29334
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": true,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "siesta",
+      "records": 20,
+      "corpusBytes": 2605,
+      "warm": true,
+      "edited": true,
+      "n": 3,
+      "editMs": {
+        "p50": 67,
+        "p95": 70,
+        "max": 70
+      },
+      "resumeMs": {
+        "p50": 50,
+        "p95": 56,
+        "max": 56
+      },
+      "rssPeakKiB": {
+        "p50": 480512,
+        "p95": 497216,
+        "max": 497216
+      },
+      "readRecords": {
+        "p50": 1881,
+        "p95": 1881,
+        "max": 1881
+      },
+      "logicalReadBytes": {
+        "p50": 157742,
+        "p95": 157742,
+        "max": 157742
+      },
+      "writtenRecords": {
+        "p50": 193,
+        "p95": 193,
+        "max": 193
+      },
+      "boundWriteBytes": {
+        "p50": 9526,
+        "p95": 9526,
+        "max": 9526
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 102400,
+        "p95": 102400,
+        "max": 102400
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 1769472,
+        "p95": 1769472,
+        "max": 1769472
+      },
+      "providerRequestBytes": {
+        "p50": 19000,
+        "p95": 19000,
+        "max": 19000
+      },
+      "scanPlanCount": 3,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 48116,
+        "p95": 51694,
+        "max": 51694
+      },
+      "lookupMainCpuUs": {
+        "p50": 28437,
+        "p95": 30603,
+        "max": 30603
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": false,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "siesta",
+      "records": 500,
+      "corpusBytes": 64045,
+      "warm": false,
+      "edited": false,
+      "n": 3,
+      "editMs": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "resumeMs": {
+        "p50": 24306,
+        "p95": 24932,
+        "max": 24932
+      },
+      "rssPeakKiB": {
+        "p50": 820240,
+        "p95": 871776,
+        "max": 871776
+      },
+      "readRecords": {
+        "p50": 1025594,
+        "p95": 1025594,
+        "max": 1025594
+      },
+      "logicalReadBytes": {
+        "p50": 75451408,
+        "p95": 75451408,
+        "max": 75451408
+      },
+      "writtenRecords": {
+        "p50": 1513,
+        "p95": 1513,
+        "max": 1513
+      },
+      "boundWriteBytes": {
+        "p50": 55255,
+        "p95": 55255,
+        "max": 55255
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 229376,
+        "max": 229376
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 1040384,
+        "p95": 1056768,
+        "max": 1056768
+      },
+      "providerRequestBytes": {
+        "p50": 8965,
+        "p95": 8965,
+        "max": 8965
+      },
+      "scanPlanCount": 3,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 37,
+        "p95": 65,
+        "max": 65
+      },
+      "lookupMainCpuUs": {
+        "p50": 24336841,
+        "p95": 24971718,
+        "max": 24971718
+      },
+      "passes": {
+        "edit": true,
+        "resume": false,
+        "rss": true,
+        "read": false,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "siesta",
+      "records": 500,
+      "corpusBytes": 64045,
+      "warm": false,
+      "edited": true,
+      "n": 3,
+      "editMs": {
+        "p50": 527,
+        "p95": 539,
+        "max": 539
+      },
+      "resumeMs": {
+        "p50": 290,
+        "p95": 291,
+        "max": 291
+      },
+      "rssPeakKiB": {
+        "p50": 832768,
+        "p95": 862304,
+        "max": 862304
+      },
+      "readRecords": {
+        "p50": 32821,
+        "p95": 32821,
+        "max": 32821
+      },
+      "logicalReadBytes": {
+        "p50": 12829709,
+        "p95": 12829709,
+        "max": 12829709
+      },
+      "writtenRecords": {
+        "p50": 2646,
+        "p95": 2646,
+        "max": 2646
+      },
+      "boundWriteBytes": {
+        "p50": 89603,
+        "p95": 89603,
+        "max": 89603
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 9814016,
+        "p95": 9814016,
+        "max": 9814016
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 21790720,
+        "p95": 21790720,
+        "max": 21790720
+      },
+      "providerRequestBytes": {
+        "p50": 28038,
+        "p95": 28038,
+        "max": 28038
+      },
+      "scanPlanCount": 3,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 505505,
+        "p95": 508736,
+        "max": 508736
+      },
+      "lookupMainCpuUs": {
+        "p50": 241379,
+        "p95": 245036,
+        "max": 245036
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": true,
+        "read": false,
+        "changedPages": false
+      }
+    },
+    {
+      "strategy": "siesta",
+      "records": 500,
+      "corpusBytes": 64045,
+      "warm": true,
+      "edited": false,
+      "n": 3,
+      "editMs": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "resumeMs": {
+        "p50": 26429,
+        "p95": 26451,
+        "max": 26451
+      },
+      "rssPeakKiB": {
+        "p50": 918736,
+        "p95": 922752,
+        "max": 922752
+      },
+      "readRecords": {
+        "p50": 1025583,
+        "p95": 1025583,
+        "max": 1025583
+      },
+      "logicalReadBytes": {
+        "p50": 75451974,
+        "p95": 75451974,
+        "max": 75451974
+      },
+      "writtenRecords": {
+        "p50": 1513,
+        "p95": 1513,
+        "max": 1513
+      },
+      "boundWriteBytes": {
+        "p50": 55255,
+        "p95": 55255,
+        "max": 55255
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 4096,
+        "max": 4096
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 1163264,
+        "p95": 1196032,
+        "max": 1196032
+      },
+      "providerRequestBytes": {
+        "p50": 8965,
+        "p95": 8965,
+        "max": 8965
+      },
+      "scanPlanCount": 3,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 39,
+        "p95": 44,
+        "max": 44
+      },
+      "lookupMainCpuUs": {
+        "p50": 26421100,
+        "p95": 26439827,
+        "max": 26439827
+      },
+      "passes": {
+        "edit": true,
+        "resume": false,
+        "rss": false,
+        "read": false,
+        "changedPages": true
+      }
+    },
+    {
+      "strategy": "siesta",
+      "records": 500,
+      "corpusBytes": 64045,
+      "warm": true,
+      "edited": true,
+      "n": 3,
+      "editMs": {
+        "p50": 549,
+        "p95": 549,
+        "max": 549
+      },
+      "resumeMs": {
+        "p50": 302,
+        "p95": 313,
+        "max": 313
+      },
+      "rssPeakKiB": {
+        "p50": 933088,
+        "p95": 933680,
+        "max": 933680
+      },
+      "readRecords": {
+        "p50": 32812,
+        "p95": 32812,
+        "max": 32812
+      },
+      "logicalReadBytes": {
+        "p50": 12831055,
+        "p95": 12831055,
+        "max": 12831055
+      },
+      "writtenRecords": {
+        "p50": 2646,
+        "p95": 2646,
+        "max": 2646
+      },
+      "boundWriteBytes": {
+        "p50": 89603,
+        "p95": 89603,
+        "max": 89603
+      },
+      "changedPageBytesOnEdit": {
+        "p50": 9797632,
+        "p95": 9805824,
+        "max": 9805824
+      },
+      "kernelDiskReadBytes": {
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "kernelDiskWriteBytes": {
+        "p50": 21950464,
+        "p95": 21966848,
+        "max": 21966848
+      },
+      "providerRequestBytes": {
+        "p50": 28038,
+        "p95": 28038,
+        "max": 28038
+      },
+      "scanPlanCount": 3,
+      "scanSQL": [
+        "SELECT 1 FROM entries LIMIT 1",
+        "SELECT DISTINCT r.source,r.erased FROM scoped.revoked r JOIN dependencies d ON d.parent=r.source JOIN messages m ON m.id=d.child LEFT JOIN blocked b ON b.source=d.child WHERE b.erased IS NULL OR b.erased<r.erased",
+        "SELECT data FROM messages ORDER BY seq"
+      ],
+      "editMainCpuUs": {
+        "p50": 519977,
+        "p95": 522477,
+        "max": 522477
+      },
+      "lookupMainCpuUs": {
+        "p50": 253267,
+        "p95": 262233,
+        "max": 262233
+      },
+      "passes": {
+        "edit": true,
+        "resume": true,
+        "rss": false,
+        "read": false,
+        "changedPages": false
+      }
+    }
+  ],
+  "paired": [
+    {
+      "strategy": "native",
+      "warm": false,
+      "largeMinusSmallReadBytes": 244898,
+      "largeEditMinusControlReadBytes": 133261,
+      "largeMinusSmallResumeP95Ms": 104,
+      "largeEditMinusControlResumeP95Ms": -20
+    },
+    {
+      "strategy": "native",
+      "warm": true,
+      "largeMinusSmallReadBytes": 250402,
+      "largeEditMinusControlReadBytes": 134041,
+      "largeMinusSmallResumeP95Ms": 103,
+      "largeEditMinusControlResumeP95Ms": -7
+    },
+    {
+      "strategy": "openbot",
+      "warm": false,
+      "largeMinusSmallReadBytes": 250391,
+      "largeEditMinusControlReadBytes": 135233,
+      "largeMinusSmallResumeP95Ms": 114,
+      "largeEditMinusControlResumeP95Ms": -7
+    },
+    {
+      "strategy": "openbot",
+      "warm": true,
+      "largeMinusSmallReadBytes": 250393,
+      "largeEditMinusControlReadBytes": 137112,
+      "largeMinusSmallResumeP95Ms": 90,
+      "largeEditMinusControlResumeP95Ms": -24
+    },
+    {
+      "strategy": "siesta",
+      "warm": false,
+      "largeMinusSmallReadBytes": 12673313,
+      "largeEditMinusControlReadBytes": -62621699,
+      "largeMinusSmallResumeP95Ms": 237,
+      "largeEditMinusControlResumeP95Ms": -24641
+    },
+    {
+      "strategy": "siesta",
+      "warm": true,
+      "largeMinusSmallReadBytes": 12673313,
+      "largeEditMinusControlReadBytes": -62620919,
+      "largeMinusSmallResumeP95Ms": 257,
+      "largeEditMinusControlResumeP95Ms": -26138
+    }
+  ],
+  "observations": 72,
+  "rawSha256": "3f2466f80e412cacc6c9bb0a862c7c9861fe05e62741e6c0c4c7145d1d49a967"
+}

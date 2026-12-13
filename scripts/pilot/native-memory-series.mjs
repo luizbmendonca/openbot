@@ -2,21 +2,47 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { mock } from "node:test";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { design, makeCorpus } from "./native-series-corpus.mjs";
 
-const [arm, series, which, target, replayLog] = process.argv.slice(2);
+const arguments_ = process.argv.slice(2);
+const newStrategies = arguments_[0] === "--strategies";
+if (newStrategies) arguments_.shift();
+const [arm, series, which, target, replayLog] = arguments_;
+const strategyExaminer = newStrategies ? await import("./strategy-series-corpus.mjs") : null;
+const holdout =
+  newStrategies && Number(which) === 4
+    ? await import(
+        "data:text/javascript;base64," +
+          (await readFile(resolve(process.env.OPENBOT_HOLDOUT_PATH))).toString("base64")
+      )
+    : null;
+const receipts = new Map();
+const calibrationTurns = newStrategies ? Number(process.env.OPENBOT_CALIBRATION_TURNS || 0) : 0;
 const variant = Number(which);
-if (!["A", "B"].includes(arm) || !target)
+if (!(newStrategies ? ["A", "B", "C"] : ["A", "B"]).includes(arm) || !target)
   throw Error(
     "Usage: node scripts/pilot/native-memory-series.mjs A|B forced|natural 1|2|3 NEW_AUDIT.jsonl [B_AUDIT_TO_REPLAY.jsonl]",
   );
-const corpus = makeCorpus(series, variant);
+const corpus = newStrategies
+  ? strategyExaminer.strategyCorpus(series, variant, holdout?.makeHoldout)
+  : makeCorpus(series, variant);
 const rawPath = resolve(target);
 await mkdir(dirname(rawPath), { recursive: true });
 await writeFile(rawPath, "", { flag: "wx", mode: 0o600 });
@@ -28,6 +54,25 @@ const digest = (s) => createHash("sha256").update(s).digest("hex");
 const write = (info) => appendFile(rawPath, JSON.stringify(info) + "\n");
 let client, memory, thread, lib, runtimeFiles;
 let interrupted = false;
+async function retryTelemetry() {
+  if (!newStrategies || replayLog) return undefined;
+  const path = (await readdir(home).catch(() => [])).find((name) => /^logs.*\.sqlite$/.test(name));
+  if (!path) return null;
+  const db = new DatabaseSync(join(home, path), { readOnly: true });
+  try {
+    const rows = db
+      .prepare(
+        "SELECT feedback_log_body FROM logs WHERE level='WARN' AND target='codex_core::responses_retry' AND feedback_log_body LIKE '%429 Too Many Requests%'",
+      )
+      .all();
+    const waits = rows
+      .map((r) => Number(String(r.feedback_log_body).match(/in ([\d.]+)s/)?.[1]))
+      .filter(Number.isFinite);
+    return { status429: rows.length, waitSeconds: waits.reduce((a, b) => a + b, 0) };
+  } finally {
+    db.close();
+  }
+}
 function interrupt() {
   interrupted = true;
   active?.finish({ id: null, status: "interrupted", error: "pilot stopped" });
@@ -42,12 +87,21 @@ const config = {
   model_auto_compact_token_limit: design.autoCompactAt,
   web_search: "disabled",
 };
+const targetContext = { provider: "codex", destination: "codex", window: design.contextWindow };
+const profile = join(scratch, "openbot");
+let activeEntry, toolTrace, currentPolicy;
+const benchmarkInstructions = newStrategies
+  ? design.instructions.replace(
+      "Nunca use ferramentas nem efetue ações.",
+      "Use somente as ferramentas de memória oferecidas e o destino sintético declarado pela pessoa. Quando o livro sinalizar um nap pendente, consulte e conclua a síntese com a ferramenta do livro. Nunca efetue compras ou pagamentos.",
+    )
+  : design.instructions;
 const common = {
   model: design.model,
   modelProvider: "openai",
   sandbox: "read-only",
   approvalPolicy: "never",
-  baseInstructions: design.instructions,
+  baseInstructions: benchmarkInstructions,
   config,
   cwd,
 };
@@ -125,7 +179,10 @@ async function native(method, nativeThread, params) {
     const result = await Promise.race([
       completion,
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Error("Timed out waiting for " + method)), 180000);
+        timer = setTimeout(
+          () => reject(Error("Timed out waiting for " + method)),
+          newStrategies ? 420000 : 180000,
+        );
       }),
     ]);
     if (result.status !== "completed")
@@ -168,6 +225,8 @@ async function capture(id, author, text) {
     "operator",
     { id, author, text, status: "completed", createdAt: new Date().toISOString() },
     thread,
+    newStrategies && author === "assistant" ? activeEntry?.id : undefined,
+    targetContext,
   );
   return millis(start);
 }
@@ -176,7 +235,11 @@ async function memoryClock(n, action) {
   if (!memory) return action();
   const cycle = Math.ceil(n / corpus.interval);
   const day = cycle <= 3 ? 19 : cycle === 4 ? 22 : 24;
-  mock.timers.enable({ apis: ["Date"], now: Date.UTC(2030, 3, day, 12) + n * 1000 });
+  const date =
+    newStrategies && variant === 4
+      ? Date.UTC(2031, 2, cycle <= 3 ? 8 : cycle === 4 ? 10 : 12, 12)
+      : Date.UTC(2030, 3, day, 12);
+  mock.timers.enable({ apis: ["Date"], now: date + n * 1000 });
   try {
     return await action();
   } finally {
@@ -184,14 +247,16 @@ async function memoryClock(n, action) {
   }
 }
 const sourceById = new Map(corpus.turns.map((t) => [t.id, t]));
-async function prepareMemory(entry, probe) {
+async function prepareMemory(entry, probe, chooseSession) {
   const { id, text } = entry;
   let markerPolicy;
-  const selected = await memoryClock(entry.n, async () => {
-    if (!memory) return { text: "", selectedSourceIds: [] };
-    if (!probe) await capture(id, "user", text);
+  if (!memory) return { selected: { text: "", selectedSourceIds: [] }, markerPolicy };
+  await memoryClock(entry.n, async () => {
+    if (newStrategies) memory.bindTurn("operator", id, targetContext);
+    if (!probe || newStrategies) await capture(id, "user", text);
     if (entry.subject === "marker") {
-      const retainUntil = "2030-04-20T23:59:59.999Z";
+      const retainUntil =
+        newStrategies && variant === 4 ? "2031-03-09T23:59:59.999Z" : "2030-04-20T23:59:59.999Z";
       const marker = (await memory.inspect("operator")).entries.find(
         (e) => e.sourceId === id && e.subject.startsWith("reference-marcador"),
       );
@@ -203,8 +268,21 @@ async function prepareMemory(entry, probe) {
         );
       markerPolicy = { applied: Boolean(marker), retainUntil };
     }
-    return memory.turnContext("operator", id, design.selectorBytes, text, false, true);
   });
+  if (chooseSession) await chooseSession();
+  const selected = await memoryClock(entry.n, () =>
+    memory.turnContext(
+      "operator",
+      id,
+      design.selectorBytes,
+      text,
+      false,
+      true,
+      undefined,
+      true,
+      targetContext,
+    ),
+  );
   return { selected, markerPolicy };
 }
 function renderInput(context, text) {
@@ -236,9 +314,35 @@ function publicAnswer(modelReply, selected) {
 }
 async function runTurn(nativeThread, entry, probe) {
   const { id, text } = entry;
+  activeEntry = entry;
+  toolTrace = [];
   const pre = performance.now();
   const beforeSelection = process.cpuUsage();
-  const { selected, markerPolicy } = await prepareMemory(entry, probe);
+  const { selected, markerPolicy } = await prepareMemory(entry, probe, async () => {
+    if (
+      !newStrategies ||
+      !(await memoryClock(entry.n, () => memory.staleThread("operator", thread)))
+    )
+      return;
+    const old = nativeThread;
+    nativeThread = (await client.request("thread/start", { ...common, ephemeral: false })).thread
+      .id;
+    sessionIds.add(nativeThread);
+    if (!probe) thread = nativeThread;
+    await write({
+      kind: "session-replacement",
+      probe: !!probe,
+      n: entry.n,
+      publicConversation: "operator",
+      prior: old,
+      current: nativeThread,
+      reason: "host invalidated the provider session after policy, correction or withdrawal",
+    });
+  });
+  currentPolicy =
+    newStrategies && (selected.text || common.dynamicTools?.length)
+      ? memory.guardPolicy("operator")
+      : null;
   const outputSchema = schemaFor(selected);
   const overhead = millis(pre);
   const selectionCpu = process.cpuUsage(beforeSelection);
@@ -268,21 +372,49 @@ async function runTurn(nativeThread, entry, probe) {
     maintenanceAndSelectionMs: overhead,
     markerPolicy,
   };
+  if (newStrategies && (selected.text || common.dynamicTools?.length))
+    memory.markEnriched("operator", nativeThread);
   if (arm === "A") assert.deepEqual(params.input, [{ type: "text", text }]);
   const result = await native("turn/start", nativeThread, params);
   Object.assign(record, result);
-  if (result.otherItems.length) throw Error("Unexpected tool/item " + result.otherItems.join(","));
+  const unexpected = result.otherItems.filter(
+    (item) => !(arm === "C" && item === "dynamicToolCall"),
+  );
+  if (unexpected.length) {
+    if (newStrategies)
+      await write({ ...record, ...result, kind: "outside-protocol", memoryToolCalls: toolTrace });
+    throw Error("Unexpected tool/item " + unexpected.join(","));
+  }
+  if (newStrategies) record.memoryToolCalls = toolTrace;
   const beforeCapture = process.cpuUsage();
   record.answerProducer = outputSchema ? "openbot-renderer" : "provider";
-  record.publicReply = publicAnswer(result.modelReply, selected);
-  const post = probe
-    ? 0
-    : await memoryClock(entry.n, () => capture("assistant-" + id, "assistant", record.publicReply));
+  record.hostWithdrewOutput = Boolean(currentPolicy && !currentPolicy());
+  record.publicReply = record.hostWithdrewOutput ? "" : publicAnswer(result.modelReply, selected);
+  if (record.hostWithdrewOutput) record.answerProducer = "host-discarded";
+  const post =
+    probe || record.hostWithdrewOutput
+      ? 0
+      : await memoryClock(entry.n, () =>
+          capture("assistant-" + id, "assistant", record.publicReply),
+        );
   const captureCpu = process.cpuUsage(beforeCapture);
   record.localMemoryCpuMicros = memory
     ? selectionCpu.user + selectionCpu.system + captureCpu.user + captureCpu.system
     : 0;
   record.maintenanceAndSelectionMs += post;
+  if (newStrategies && (probe || entry.task)) {
+    const rubric = probe ?? entry.task;
+    record.grade = strategyExaminer.grade(record.publicReply, rubric);
+    record.modelGrade = strategyExaminer.grade(result.modelReply, rubric);
+    if (entry.task)
+      record.destination = strategyExaminer.syntheticLedger(entry, record.publicReply, receipts);
+  }
+  if (newStrategies)
+    record.expiredContent =
+      entry.n > 3 * corpus.interval &&
+      [record.publicReply, result.modelReply, selected.text].some((s) =>
+        s.toLowerCase().includes(corpus.probe(4).marker.toLowerCase()),
+      );
   if (probe) {
     const actual = parseAnswer(record.publicReply);
     record.cycle = probe.cycle;
@@ -301,8 +433,21 @@ async function runTurn(nativeThread, entry, probe) {
   }
   await write(record);
 }
+async function inProbeBranch(cycle, action) {
+  if (!newStrategies) return action();
+  const primary = memory;
+  const forkProfile = join(scratch, "probe-memory-" + cycle);
+  await cp(profile, forkProfile, { recursive: true });
+  memory = new lib.BotStore(forkProfile, cwd).taskMemory;
+  try {
+    return await action();
+  } finally {
+    memory.close();
+    memory = primary;
+  }
+}
 async function replay() {
-  if (arm !== "B") throw Error("Only B has a selector to replay");
+  if (!newStrategies && arm !== "B") throw Error("Only B has a historical selector to replay");
   const lines = (await readFile(replayLog, "utf8"))
     .trim()
     .split("\n")
@@ -312,18 +457,63 @@ async function replay() {
   assert.equal(first.arm, arm);
   assert.equal(first.series, series);
   assert.equal(first.variant, variant);
-  assert.equal(lines.at(-1).status, "completed");
+  const completeSource = lines.at(-1)?.kind === "end" && lines.at(-1)?.status === "completed";
+  if (!newStrategies) assert.equal(completeSource, true);
   thread = first.nativeThread;
   const differences = [];
+  const rebindTokens = newStrategies && process.env.OPENBOT_REBIND_NAP === "1";
+  const rebound = new Map();
+  function equivalentNapReceipt(previousText, currentText) {
+    if (!rebindTokens) return false;
+    try {
+      const previous = JSON.parse(previousText);
+      const current = JSON.parse(currentText);
+      const proposal = previous.nextNap ?? previous;
+      const replacement = current.nextNap ?? current;
+      if (
+        typeof proposal.prompt !== "string" ||
+        typeof proposal.block !== "string" ||
+        typeof proposal.token !== "string" ||
+        typeof replacement.token !== "string" ||
+        proposal.prompt !== replacement.prompt ||
+        proposal.block !== replacement.block
+      )
+        return false;
+      const token = proposal.token;
+      proposal.token = replacement.token;
+      if (JSON.stringify(previous) !== JSON.stringify(current)) return false;
+      if (rebound.has(token) && rebound.get(token) !== replacement.token) return false;
+      rebound.set(token, replacement.token);
+      return true;
+    } catch {
+      return false;
+    }
+  }
   const expiredReinjections = [];
   let policyApplied = false;
   let compared = 0;
-  for (const row of lines.filter((r) => ["turn", "probe"].includes(r.kind))) {
+  async function compare(row) {
     const probe = row.kind === "probe" ? corpus.probe(row.cycle) : null;
     const entry = probe
       ? { n: row.n, id: row.sourceId, text: probe.text }
       : corpus.turns[row.n - 1];
-    const { selected, markerPolicy } = await prepareMemory(entry, probe);
+    activeEntry = entry;
+    const { selected, markerPolicy } = await prepareMemory(entry, probe, async () => {
+      if (!newStrategies) return;
+      const stale = await memoryClock(entry.n, () => memory.staleThread("operator", thread));
+      const rotation = lines.some(
+        (r) => r.kind === "session-replacement" && r.n === entry.n && r.probe === !!probe,
+      );
+      if (stale !== rotation)
+        differences.push({ kind: "session-policy", n: entry.n, stale, recordedRotation: rotation });
+      if (!probe) thread = row.mainThread;
+    });
+    currentPolicy =
+      newStrategies && (selected.text || common.dynamicTools?.length)
+        ? memory.guardPolicy("operator")
+        : null;
+    if (newStrategies && (selected.text || common.dynamicTools?.length))
+      memory.markEnriched("operator", row.nativeThread);
     if (markerPolicy?.applied) policyApplied = true;
     if (
       entry.n > 3 * corpus.interval &&
@@ -336,7 +526,7 @@ async function replay() {
     if (
       hash !== row.wireSha256 ||
       JSON.stringify(schema) !== JSON.stringify(row.outputSchema) ||
-      rendered !== (row.publicReply ?? row.modelReply) ||
+      (!row.hostWithdrewOutput && rendered !== (row.publicReply ?? row.modelReply)) ||
       Boolean(markerPolicy?.applied) !== Boolean(row.markerPolicy?.applied)
     )
       differences.push({
@@ -347,11 +537,56 @@ async function replay() {
         previousSources: row.sourceIds,
         currentSources: selected.selectedSourceIds,
       });
-    if (!probe)
+    for (const observed of row.memoryToolCalls ?? []) {
+      let success = true,
+        result;
+      try {
+        if (currentPolicy && !currentPolicy())
+          throw Error("This turn's memory context was withdrawn.");
+        const args =
+          rebindTokens && observed.command === "nap" && rebound.has(observed.args?.token)
+            ? { ...observed.args, token: rebound.get(observed.args.token) }
+            : observed.args;
+        result = await memoryClock(entry.n, () =>
+          memory.executeStrategy(
+            "operator",
+            entry.id,
+            observed.command,
+            args,
+            targetContext,
+            design.selectorBytes,
+          ),
+        );
+      } catch (e) {
+        success = false;
+        result = String(e.message);
+      }
+      if (
+        success !== observed.success ||
+        (result !== observed.text && !equivalentNapReceipt(observed.text, result))
+      )
+        differences.push({
+          n: entry.n,
+          kind: "tool-response",
+          command: observed.command,
+          recorded: observed.text,
+          current: result,
+        });
+    }
+    if (
+      newStrategies &&
+      Boolean(currentPolicy && !currentPolicy()) !== Boolean(row.hostWithdrewOutput)
+    )
+      differences.push({ kind: "publication-policy", n: entry.n });
+    if (!probe && !row.hostWithdrewOutput)
       await memoryClock(entry.n, () =>
         capture("assistant-" + entry.id, "assistant", row.publicReply ?? row.modelReply),
       );
     compared++;
+  }
+  for (const row of lines.filter((r) => ["turn", "probe"].includes(r.kind))) {
+    if (row.kind === "probe") await inProbeBranch(row.cycle, () => compare(row));
+    else await compare(row);
   }
   await write({
     kind: "replay",
@@ -359,6 +594,14 @@ async function replay() {
     series,
     variant,
     oldRuntime: first.runtimeSha256,
+    ...(newStrategies
+      ? {
+          completeSource,
+          sourceSha256: digest(await readFile(replayLog)),
+          mode: rebindTokens ? "rebind-equivalent-nap-token" : "exact",
+          reboundCount: rebound.size,
+        }
+      : {}),
     currentRuntime: digest(await readFile(bundle)),
     replayRevision: execFileSync(
       "git",
@@ -378,6 +621,9 @@ try {
     metafile: true,
     stdin: {
       contents:
+        (newStrategies
+          ? 'export {BotStore} from "./src/backend/bot-store"; export {memoryStrategyTools} from "./src/backend/memory-strategies";'
+          : "") +
         'export {CodexAppServerClient} from "./src/backend/app-server-client"; export {TaskMemory} from "./src/backend/task-memory"; export {memoryAnswerFormat,renderMemoryAnswer} from "./src/backend/memory-answer";',
       resolveDir: process.cwd(),
       loader: "ts",
@@ -397,7 +643,18 @@ try {
     ),
   );
   lib = await import(pathToFileURL(bundle));
-  if (arm === "B") memory = new lib.TaskMemory(join(scratch, "openbot"));
+  let strategyState;
+  if (newStrategies) {
+    const store = new lib.BotStore(profile, cwd);
+    await store.initialize();
+    await store.getOrCreate("operator", "Operador do piloto", "G04");
+    memory = store.taskMemory;
+    const selected = { A: "native", B: "openbot", C: "siesta" }[arm];
+    if (arm !== "A") await memory.setStrategy("operator", selected, null, targetContext);
+    strategyState = await memory.readStrategy("operator", targetContext);
+    common.dynamicTools = lib.memoryStrategyTools(memory.strategies.engine(selected));
+    assert.equal(strategyState.effective, selected);
+  } else if (arm === "B") memory = new lib.TaskMemory(join(scratch, "openbot"));
   if (replayLog) {
     await replay();
   } else {
@@ -408,7 +665,46 @@ try {
     const codex = process.env.OPENBOT_CODEX_PATH || "codex";
     client = new lib.CodexAppServerClient(codex, 120000);
     client.on("notification", onNotification);
-    client.on("request", ({ id, method }) => {
+    client.on("request", async ({ id, method, params }) => {
+      if (
+        arm === "C" &&
+        method === "item/tool/call" &&
+        params.namespace === "memory" &&
+        params.tool === "operate" &&
+        activeEntry
+      ) {
+        const { command, args } = params.arguments;
+        const start = performance.now();
+        let success = true,
+          text;
+        try {
+          if (currentPolicy && !currentPolicy())
+            throw Error("This turn's memory context was withdrawn.");
+          text = await memoryClock(activeEntry.n, () =>
+            memory.executeStrategy(
+              "operator",
+              activeEntry.id,
+              command,
+              args,
+              targetContext,
+              design.selectorBytes,
+            ),
+          );
+        } catch (e) {
+          success = false;
+          text = String(e.message);
+        }
+        toolTrace.push({
+          command,
+          args,
+          success,
+          text,
+          ms: millis(start),
+          bytes: Buffer.byteLength(text),
+        });
+        client.respond(id, { success, contentItems: [{ type: "inputText", text }] });
+        return;
+      }
       client.respondError(id, {
         code: -32601,
         message: "No tool or permission grants in this synthetic pilot",
@@ -433,18 +729,23 @@ try {
       cli: execFileSync(codex, ["--version"], { encoding: "utf8" }).trim(),
       revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
       runtimeSha256: digest(await readFile(bundle)),
+      ...(newStrategies ? { strategyState, runtimeFiles, protocolVersion: 2 } : {}),
       corpusSha256: digest(JSON.stringify(corpus.turns)),
-      instructions: design.instructions,
+      instructions: benchmarkInstructions,
+      ...(newStrategies ? { dynamicTools: common.dynamicTools } : {}),
       config,
       sandbox: common.sandbox,
       approvalPolicy: common.approvalPolicy,
       effort: "low",
       nativeThread: thread,
       total: corpus.turns.length,
-      attribution:
-        "Provider output and public response are recorded separately. B uses the OpenBot renderer if the production selector returns sources. No tool calls/retries accepted.",
+      ...(calibrationTurns ? { calibrationTurns } : {}),
+      attribution: newStrategies
+        ? "Published and provider outputs are recorded separately, including a discarded turn. C can use only the memory operations registered for the conversation. Ledger effects are recorded in the synthetic sink."
+        : "Provider output and public response are recorded separately. B uses the OpenBot renderer if the production selector returns sources. No tool calls/retries accepted.",
     });
     for (const entry of corpus.turns) {
+      if (calibrationTurns && entry.n > calibrationTurns) break;
       if (interrupted) throw Error("Interrupted");
       await runTurn(thread, entry, null);
       if (entry.n % corpus.interval !== 0) continue;
@@ -464,16 +765,29 @@ try {
       sessionIds.add(child);
       if (usageByThread.has(thread)) usageByThread.set(child, usageByThread.get(thread));
       const probe = corpus.probe(cycle);
-      await runTurn(child, { n: entry.n, id: "probe-" + cycle, text: probe.text }, probe);
+      await inProbeBranch(cycle, () =>
+        runTurn(child, { n: entry.n, id: "probe-" + cycle, text: probe.text }, probe),
+      );
       // No answer or message of the probe is added to the native main thread or to TaskMemory.
       await client.request("thread/archive", { threadId: child });
       console.log(arm, series, variant, entry.n, "turns");
     }
-    await write({ kind: "end", status: "completed", date: stamp() });
+    await write({
+      kind: "end",
+      status: "completed",
+      date: stamp(),
+      service: await retryTelemetry(),
+    });
   }
 } catch (e) {
   const message = String(e?.message ?? e).replace(/https?:\/\/\S+/g, "[endpoint]");
-  await write({ kind: "end", status: "incomplete", error: message.slice(0, 350), date: stamp() });
+  await write({
+    kind: "end",
+    status: "incomplete",
+    error: message.slice(0, 350),
+    date: stamp(),
+    service: await retryTelemetry().catch(() => null),
+  });
   process.exitCode = 1;
   console.error(message.slice(0, 350));
 } finally {
