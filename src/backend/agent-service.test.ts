@@ -1233,7 +1233,11 @@ O documento descreve variações sazonais.`);
     await service.initialize();
 
     await service.sendMessage({ botId: "chief", text: "Start" });
-    await waitFor(() => events.some((event) => event.type === "turn-started"));
+    await waitFor(
+      () =>
+        events.some((event) => event.type === "turn-started") &&
+        service?.listQueue("chief").deliveries[0]?.status === "running",
+    );
     const active = events.find((event) => event.type === "turn-started");
     if (active?.type !== "turn-started") throw new Error("Turn did not start.");
     await service.sendMessage({ botId: "chief", text: "Run after the first task" });
@@ -1251,11 +1255,10 @@ O documento descreve variações sazonais.`);
     expect(queue.deliveries[1]?.status).toBe("queued");
 
     await service.setQueuePaused("chief", false);
-    await waitFor(
-      async () =>
-        (await protocolMessages()).filter((item) => item.method === "turn/start").length === 2,
+    await waitFor(() => service?.listQueue("chief").deliveries[1]?.status === "running");
+    expect((await protocolMessages()).filter((item) => item.method === "turn/start")).toHaveLength(
+      2,
     );
-    expect(service.listQueue("chief").deliveries[1]?.status).toBe("running");
 
     const conversationSignatures = events
       .filter((event) => event.type === "conversation" && event.snapshot.botId === "chief")
