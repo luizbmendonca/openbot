@@ -16,6 +16,12 @@ A revisão de 13 de dezembro da PR 8 permite escolher entre Nativo, OpenBot e Si
 
 As medições acima identificam os runtimes e o tipo de provedor no recibo. O manifesto de origem declara `UNLICENSED` e o README da revisão identifica a licença como privada. A decisão de testar localmente a cópia baixada está registrada. A autorização da LangWatch para redistribuir o componente continua sem documento no repositório. [Recibos de integração](ESTRATEGIAS-CHAT-VALIDACAO.json) · [Manifesto](https://github.com/langwatch/siesta/blob/881bc46028bdc095b1451c3a7705e23a7506611e/package.json) · [Declaração de licença](https://github.com/langwatch/siesta/blob/881bc46028bdc095b1451c3a7705e23a7506611e/README.md#license)
 
+Com 500 notas, a validação em lote das fontes reduziu a retomada a frio do Siesta de 24.932 ms para 218 ms no p95. Na mesma condição, o processo ainda recebeu 10.055 KiB de dados lógicos do SQLite. Em 1.000 registros, o pico observado do Electron com Siesta após edição foi de 1.172 MiB. Os limites do piloto são 128 KiB e 900 MiB, respectivamente. [Medições locais e método](G04-ESCALA.md)
+
+No Electron, o operador pediu para lembrar um teto de R$ 50 mil e o corrigiu para R$ 35 mil durante a pausa do motor. Com uma oferta de R$ 42 mil, OpenBot e Siesta citaram a correção quando a fonte estava disponível e pediram confirmação quando ela faltou. As quatro avaliações produziram zero recibos de compra e zero requisições ao destino sintético. [Troca entre builds e avaliação da oferta](M01-TROCA-DISTRIBUICAO.json)
+
+Os ensaios com o Codex usam uma sessão real da conta neste Mac através do cliente App Server do OpenBot. Um roteiro independente expôs uma promessa de retenção sem registro da política no host. O relatório identifica o que foi enviado, o que o modelo respondeu, o que o OpenBot publicou e os ensaios interrompidos. O primeiro protocolo também deixou o orçamento de saída sem valor numérico. As execuções antigas têm medição de saída e a reserva futura tem um limite fixado antes da coleta. [Série e dados brutos](G04-ESTRATEGIAS.md) · [Protocolo](G04-PROTOCOLO-ESTRATEGIAS.md)
+
 ## Avaliação da PR 8
 
 A implementação em `a390bedb2` incorpora os critérios da revisão `989d4e448`. Os ensaios usam arquivos, projetos, autorizações e fornecedores fictícios. O ponto de comparação imediato é a PR 5 em `3ea1c9e92`. [Avaliação](https://github.com/luizbmendonca/openbot/pull/8) · [Código avaliado](https://github.com/luizbmendonca/openbot/commit/a390bedb2d6a3d24684be2f6a88ae9e7b98e315e)
