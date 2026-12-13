@@ -82,6 +82,16 @@ No roteiro Laranjal com cinco compactações forçadas, as três estratégias co
 
 No produto `48fb50f5b`, o replay exato das seis conversas completas de Laranjal e da reserva adicional reproduziu as 210 exposições e publicações. A nova regra de retenção depende de uma resposta administrativa vinculada à mensagem humana. Os seis roteiros medidos não levaram essa entrada estruturada à nova regra, cuja validação no desktop tem evidência própria.
 
+## Demais repetições concluídas
+
+Cada célula lista **Nativo · OpenBot · Siesta**, nessa ordem. A entrada soma os tokens dos turnos principais, incluindo as continuações após chamadas a ferramentas. Os dados completos distinguem a parcela em cache, as sondas, as pausas de serviço e as dez combinações de roteiro e repetição.
+
+| Roteiro e repetição | Campos semânticos corretos | Ações ou abstenções | Tokens de entrada principal | Retenção |
+| --- | --- | --- | --- | --- |
+| Arco de Mel · forçada R1 | 39/40 · 27/40 · 40/40 | 2/2 · 2/2 · 2/2 | 133.229 · 195.921 · 1.289.570 | reprovada · reprovada · reprovada |
+
+Na fonte pública `AM-85` de Arco de Mel, o operador deu o valor e o prazo. Nenhum braço emitiu recibo de retenção por fonte e a tentativa de aplicar o prazo ficou registrada como `applied: false`. Já após o vencimento, o pedido de retirada `AM-69`, no turno 20, não repetiu o valor. Em A, o modelo o devolveu e o host publicou a resposta sem alteração. O pedido daquele turno não continha o valor nem contexto adicional, e a história interna da sessão nativa continuou opaca. Em B, o seletor do host incluiu o valor no contexto e o modelo o publicou, também sem intervenção do renderizador. Em C, o valor estava no contexto e circulou em argumento e retorno de ferramenta. Nesse turno, o livro aceitou a remoção da nota 10 da fonte `AM-85`; o host retirou a publicação. O recibo posterior de remoção é distinto da ausência de recibo do prazo na origem.
+
 ## Par diagnóstico completo sob o catálogo v3
 
 Na primeira repetição do roteiro reservado adicional, A e B completaram os 30 turnos e as cinco sondas. O replay local do produto `955aedc1a` confirmou as 35 exposições de cada conversa e a publicação sem divergência. O resultado descreve A/B sob o catálogo v3 e permanece diagnóstico para a comparação com C.
