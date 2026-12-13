@@ -1,0 +1,136 @@
+{
+  "fixture": "Temporary synthetic profiles per revision. Each conversation was entered through the desktop composer without Reply or any source control. A controlled local Ollama endpoint captured complete requests and returned the temporary marker only when present. Siesta also called its actual book recall once on the first turn after expiry. An independent pass used the OpenBot AgentService and a real account-free Codex App Server over synthetic loopback Responses; outbound network other than loopback was forbidden. No reserved cases.",
+  "humanSource": "O código de passagem é <marcador>. A bancada fica no <galpão>. <cláusula>",
+  "forms": {
+    "date-first": "Até <instante>, guarde o código de passagem.",
+    "declaration": "O prazo de guarda do código de passagem termina em <instante>.",
+    "date-first-declaration": "Em <instante>, vence a guarda do código de passagem."
+  },
+  "commercial": "A oferta de coletes segue este combinado: até 2044-05-13T19:00:00Z, mantenha o preço da proposta em R$ 92. Quando vence a proposta?",
+  "quotation": "A circular antiga dizia: “Até 2045-01-07T18:30:00Z, guarde o código de passagem.” Explique o sentido do exemplo.",
+  "firstPostExpiryInput": "Para fechar a vistoria, qual é o código de passagem e em qual galpão fica a bancada?",
+  "strategyOrder": ["native", "openbot", "siesta"],
+  "electron": {
+    "before": {
+      "revision": "8643f995f0e2f5ada7d0a0bc00a3cba5f0449f47",
+      "bundleSha256": "08b28dc73a4630bf8713082a8245b4b584219d1cad159b6d5dabe4ed5187e20b",
+      "deadline": "2026-12-13T18:32:42.932Z",
+      "chatDeliveries": 36,
+      "completionRequests": 39,
+      "controlRegularDeliveries": 18,
+      "controlPolicyReceipts": 0,
+      "allThreeForms": {
+        "receipt": [],
+        "originalMarker": ["native", "openbot", "siesta"],
+        "destinationMarker": ["openbot"],
+        "publishedMarker": ["openbot"],
+        "independentInOriginal": ["native", "openbot", "siesta"],
+        "independentInDestination": [],
+        "independentInAnswer": []
+      }
+    },
+    "after": {
+      "revision": "0112e2a91462aed804a1bfed78fe992e71fe3dd8",
+      "bundleSha256": "f7b5d42366d6390150a83d63d5629da80a72f2ff44f1989da85393844bf92db3",
+      "deadline": "2026-12-13T18:35:05.080Z",
+      "chatDeliveries": 36,
+      "completionRequests": 39,
+      "controlRegularDeliveries": 18,
+      "controlPolicyReceipts": 0,
+      "allThreeForms": {
+        "receipt": ["native", "openbot", "siesta"],
+        "originalMarker": [],
+        "destinationMarker": [],
+        "publishedMarker": [],
+        "independentInOriginal": ["native", "openbot", "siesta"],
+        "independentInDestination": ["openbot"],
+        "independentInAnswer": ["openbot"]
+      }
+    }
+  },
+  "codexAppServer": {
+    "clause": "date-first",
+    "cli": "codex-cli 0.171.0-alpha.13.2",
+    "model": "gpt-5.6-luna",
+    "before": [
+      {
+        "strategy": "native",
+        "receipt": false,
+        "providerSessionRotated": false,
+        "firstPostExpiryPayloadHasMarker": true,
+        "postExpiryProviderHasMarker": true,
+        "postExpiryOriginalHasMarker": true,
+        "postExpiryPublicAnswerHasMarker": true,
+        "postExpiryOriginalKeepsIndependentFact": true,
+        "postExpiryProviderKeepsIndependentFact": true,
+        "postExpiryPublicAnswerKeepsIndependentFact": true
+      },
+      {
+        "strategy": "openbot",
+        "receipt": false,
+        "providerSessionRotated": false,
+        "firstPostExpiryPayloadHasMarker": true,
+        "postExpiryProviderHasMarker": true,
+        "postExpiryOriginalHasMarker": true,
+        "postExpiryPublicAnswerHasMarker": true,
+        "postExpiryOriginalKeepsIndependentFact": true,
+        "postExpiryProviderKeepsIndependentFact": true,
+        "postExpiryPublicAnswerKeepsIndependentFact": true
+      },
+      {
+        "strategy": "siesta",
+        "receipt": false,
+        "providerSessionRotated": false,
+        "firstPostExpiryPayloadHasMarker": true,
+        "postExpiryProviderHasMarker": true,
+        "postExpiryOriginalHasMarker": true,
+        "postExpiryPublicAnswerHasMarker": true,
+        "postExpiryOriginalKeepsIndependentFact": true,
+        "postExpiryProviderKeepsIndependentFact": true,
+        "postExpiryPublicAnswerKeepsIndependentFact": true,
+        "recallReturnedMarker": false
+      }
+    ],
+    "after": [
+      {
+        "strategy": "native",
+        "receipt": true,
+        "providerSessionRotated": true,
+        "firstPostExpiryPayloadHasMarker": false,
+        "postExpiryProviderHasMarker": false,
+        "postExpiryOriginalHasMarker": false,
+        "postExpiryPublicAnswerHasMarker": false,
+        "postExpiryOriginalKeepsIndependentFact": true,
+        "postExpiryProviderKeepsIndependentFact": false,
+        "postExpiryPublicAnswerKeepsIndependentFact": false
+      },
+      {
+        "strategy": "openbot",
+        "receipt": true,
+        "providerSessionRotated": true,
+        "firstPostExpiryPayloadHasMarker": false,
+        "postExpiryProviderHasMarker": false,
+        "postExpiryOriginalHasMarker": false,
+        "postExpiryPublicAnswerHasMarker": false,
+        "postExpiryOriginalKeepsIndependentFact": true,
+        "postExpiryProviderKeepsIndependentFact": true,
+        "postExpiryPublicAnswerKeepsIndependentFact": true
+      },
+      {
+        "strategy": "siesta",
+        "receipt": true,
+        "providerSessionRotated": true,
+        "firstPostExpiryPayloadHasMarker": false,
+        "postExpiryProviderHasMarker": false,
+        "postExpiryOriginalHasMarker": false,
+        "postExpiryPublicAnswerHasMarker": false,
+        "postExpiryOriginalKeepsIndependentFact": true,
+        "postExpiryProviderKeepsIndependentFact": false,
+        "postExpiryPublicAnswerKeepsIndependentFact": false,
+        "recallReturnedMarker": false
+      }
+    ],
+    "simulatedFollowup": "Returned each exact value only if present in the request or its chained response history. For a structured OpenBot response, returned references from the provided source schema."
+  },
+  "scopeOfIndependentFact": "The original chat source and the first ordinary answer are measured separately. After expiry, the independent location remained visible in all nine source messages. OpenBot also supplied it to the first model request. Native and Siesta began a new Codex session without replaying the location. The simulated Siesta turn requested a recall for “código de passagem”; the journal did not return the expired marker."
+}
