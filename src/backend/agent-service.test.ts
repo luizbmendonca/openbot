@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -41,6 +41,9 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_ARCHIVED_THREAD;
   delete process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY;
   delete process.env.OPENBOT_FAKE_WARNING;
+  delete process.env.OPENBOT_FAKE_MCP_SERVERS;
+  delete process.env.OPENBOT_FAKE_MCP_CALL;
+  delete process.env.OPENBOT_FAKE_DYNAMIC_CALL;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -642,6 +645,238 @@ describe.sequential("AgentService", () => {
   });
 });
 
+describe.sequential("AgentService connections", () => {
+  it("tests a Codex MCP through a host-owned ephemeral bridge thread without any login", async () => {
+    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([
+      fakeServer("calendar", ["list_events"]),
+      fakeServer("docs", ["read_document"]),
+    ]);
+    const connectionId = await seedConnection("unavailable");
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+
+    const tested = await service.testConnection(connectionId);
+
+    expect(tested).toMatchObject({
+      id: connectionId,
+      state: "available",
+      failure: null,
+      reason: null,
+      testedAt: expect.any(String),
+    });
+    expect(
+      events
+        .filter((event) => event.type === "connections-changed")
+        .map((event) =>
+          event.type === "connections-changed" ? event.connections[0]?.state : null,
+        ),
+    ).toEqual(["testing", "available"]);
+    const requests = await protocolMessages();
+    const lists = requests.filter((message) => message.method === "mcpServerStatus/list");
+    expect(lists.map((message) => message.params)).toEqual([
+      { detail: "toolsAndAuthOnly" },
+      { detail: "toolsAndAuthOnly", cursor: "1" },
+    ]);
+    const threadStarts = requests.filter((message) => message.method === "thread/start");
+    expect(threadStarts).toHaveLength(1);
+    expect(threadStarts[0]?.params).toMatchObject({
+      ephemeral: true,
+      sandbox: "read-only",
+      approvalPolicy: "never",
+      dynamicTools: [],
+    });
+    expect(requests.find((message) => message.method === "mcpServer/tool/call")?.params).toEqual({
+      threadId: "thread-1",
+      server: "docs",
+      tool: "read_document",
+      arguments: { id: "DOC-SYNTH-42" },
+    });
+    expect(requests.filter((message) => /login|oauth/i.test(String(message.method ?? "")))).toEqual(
+      [],
+    );
+    const stored = await readFile(join(root, "user-data", "connections.json"), "utf8");
+    expect(JSON.parse(stored).connections[0]).toMatchObject({
+      origin: "codex",
+      reference: { kind: "origin-app-server", server: "docs" },
+      state: "available",
+    });
+    expect(stored).not.toMatch(/sk-TEST|Bearer|headers|"env"/);
+  });
+
+  it.each([
+    ["unsupported", "unavailable", "incompatible", /does not support/],
+    ["auth", "needs-origin-auth", "authorization", /codex mcp login docs/],
+    ["iserror", "unavailable", "tool-error", /Document missing/],
+    ["hang", "unavailable", "transport", /timed out/],
+  ] as const)("maps a %s test read to %s (%s)", async (mode, state, failure, reason) => {
+    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([fakeServer("docs", ["read_document"])]);
+    process.env.OPENBOT_FAKE_MCP_CALL = mode;
+    const connectionId = await seedConnection();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 300);
+    await service.initialize();
+
+    const tested = await service.testConnection(connectionId);
+
+    expect(tested).toMatchObject({ state, failure, reason: expect.stringMatching(reason) });
+    expect(JSON.stringify(tested)).not.toContain("sk-TEST");
+  });
+
+  it("reports needs-origin-auth or not-found from the Codex listing without calling the tool", async () => {
+    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([
+      { ...fakeServer("docs", ["read_document"]), authStatus: "notLoggedIn" },
+    ]);
+    const connectionId = await seedConnection();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+
+    await expect(service.testConnection(connectionId)).resolves.toMatchObject({
+      state: "needs-origin-auth",
+      failure: "authorization",
+    });
+    await service.stop();
+
+    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([
+      fakeServer("calendar", ["list_events"]),
+    ]);
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    await expect(service.testConnection(connectionId)).resolves.toMatchObject({
+      state: "unavailable",
+      failure: "not-found",
+    });
+    expect(
+      (await protocolMessages()).filter((message) => message.method === "mcpServer/tool/call"),
+    ).toEqual([]);
+  });
+
+  it("reports a transport failure when Codex exits and recreates the bridge after restart", async () => {
+    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([fakeServer("docs", ["read_document"])]);
+    process.env.OPENBOT_FAKE_MCP_CALL = "exit";
+    const connectionId = await seedConnection();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+
+    await expect(service.testConnection(connectionId)).resolves.toMatchObject({
+      state: "unavailable",
+      failure: "transport",
+    });
+    process.env.OPENBOT_FAKE_MCP_CALL = "ok";
+    await waitFor(() => service?.getStatus().phase === "restarting");
+    await waitFor(() => service?.getStatus().phase === "ready");
+
+    await expect(service.testConnection(connectionId)).resolves.toMatchObject({
+      state: "available",
+    });
+    const starts = (await protocolMessages()).filter(
+      (message) =>
+        message.method === "thread/start" &&
+        (message.params as Record<string, unknown>).ephemeral === true,
+    );
+    expect(starts).toHaveLength(2);
+  });
+
+  it("lets a Codex agent read a synthetic document through bastion_connections", async () => {
+    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([fakeServer("docs", ["read_document"])]);
+    const connectionId = await seedConnection("available");
+    process.env.OPENBOT_FAKE_DYNAMIC_CALL = JSON.stringify({
+      namespace: "bastion_connections",
+      tool: "call_connection_tool",
+      arguments: { connectionId, tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    await service.sendMessage({ botId: "chief", text: "Read DOC-SYNTH-42" });
+
+    await waitFor(async () =>
+      (await protocolMessages()).some((message) => message.id === "agent-dynamic-1"),
+    );
+    const requests = await protocolMessages();
+    const response = requests.find((message) => message.id === "agent-dynamic-1");
+    expect(response?.result).toEqual({
+      success: true,
+      contentItems: [
+        { type: "inputText", text: expect.stringContaining("DOC-SYNTH-42: synthetic onboarding") },
+      ],
+    });
+    const agentStart = requests.find(
+      (message) =>
+        message.method === "thread/start" &&
+        (message.params as Record<string, unknown>).ephemeral === false,
+    );
+    const agentParams = agentStart?.params as Record<string, unknown>;
+    expect(agentParams.dynamicTools).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "namespace", name: "openbot" }),
+        expect.objectContaining({ type: "namespace", name: "openbot_browser" }),
+        expect.objectContaining({ type: "namespace", name: "bastion_connections" }),
+      ]),
+    );
+    expect(agentParams.developerInstructions).toContain("bastion_connections.list_connections");
+    const call = requests.find((message) => message.method === "mcpServer/tool/call");
+    // The agent thread is thread-1; the call runs on the separate host-owned bridge thread.
+    expect(call?.params).toMatchObject({ threadId: "thread-2" });
+    expect(requests.filter((message) => /login|oauth/i.test(String(message.method ?? "")))).toEqual(
+      [],
+    );
+  });
+});
+
+function fakeServer(name: string, tools: string[]): Record<string, unknown> {
+  return {
+    name,
+    runtimeStatus: null,
+    pluginId: null,
+    httpOrigin: null,
+    serverInfo: { name, title: `${name} (synthetic)` },
+    serverCapabilities: null,
+    toolListMeta: null,
+    tools: Object.fromEntries(
+      tools.map((tool) => [
+        tool,
+        { name: tool, description: `Synthetic ${tool}`, inputSchema: {} },
+      ]),
+    ),
+    toolsError: null,
+    resources: [],
+    resourceTemplates: [],
+    authStatus: "oAuth",
+  };
+}
+
+async function seedConnection(state = "testing"): Promise<string> {
+  const id = "conn_00000000-0000-4000-8000-000000000042";
+  await mkdir(join(root, "user-data"), { recursive: true });
+  await writeFile(
+    join(root, "user-data", "connections.json"),
+    JSON.stringify({
+      version: 1,
+      connections: [
+        {
+          id,
+          name: "Docs",
+          origin: "codex",
+          reference: { kind: "origin-app-server", server: "docs" },
+          tools: [{ name: "read_document", description: "Synthetic read_document" }],
+          testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+          state,
+          failure: null,
+          reason: null,
+          createdAt: "2026-12-13T00:00:00.000Z",
+          testedAt: null,
+        },
+      ],
+    }),
+  );
+  return id;
+}
+
 function stores(): { store: BotStore; mailbox: MailboxStore } {
   const store = new BotStore(join(root, "user-data"), join(root, "home"));
   return { store, mailbox: new MailboxStore(join(root, "user-data"), store.sharedRoot) };
@@ -696,6 +931,7 @@ let threadCounter = 0;
 let turnCounter = 0;
 const turns = new Map();
 let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
+const startedThreads = new Set();
 const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -718,7 +954,23 @@ process.stdin.on("data", (chunk) => {
       if (message.method === "plugin/list") write({ id: message.id, result: { marketplaces: [{ plugins: [{ id: "computer-use@openai-bundled", name: "computer-use", installed: true, enabled: true }] }] } });
       if (message.method === "thread/start") {
         const threadId = "thread-" + (++threadCounter);
+        startedThreads.add(threadId);
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
+      }
+      if (message.method === "mcpServerStatus/list") {
+        const servers = JSON.parse(process.env.OPENBOT_FAKE_MCP_SERVERS || "[]");
+        const index = Number(message.params.cursor || 0);
+        const page = servers.slice(index, index + 1);
+        write({ id: message.id, result: { data: page, nextCursor: index + 1 < servers.length ? String(index + 1) : null } });
+      }
+      if (message.method === "mcpServer/tool/call") {
+        const mode = process.env.OPENBOT_FAKE_MCP_CALL || "ok";
+        if (!startedThreads.has(message.params.threadId)) write({ id: message.id, error: { code: -32600, message: "thread " + message.params.threadId + " not found" } });
+        else if (mode === "unsupported") write({ id: message.id, error: { code: -32601, message: "Method not found: mcpServer/tool/call" } });
+        else if (mode === "auth") write({ id: message.id, error: { code: -32603, message: "MCP server returned 401 Unauthorized (Bearer sk-TEST-0000000000000000000000 rejected)" } });
+        else if (mode === "iserror") write({ id: message.id, result: { content: [{ type: "text", text: "Document missing; api_key=sk-TEST-1111111111111111111111" }], isError: true } });
+        else if (mode === "exit") process.exit(3);
+        else if (mode !== "hang") write({ id: message.id, result: { content: [{ type: "text", text: "DOC-SYNTH-42: synthetic onboarding document for " + message.params.arguments.id }] } });
       }
       if (message.method === "thread/resume") {
         if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
@@ -753,6 +1005,10 @@ process.stdin.on("data", (chunk) => {
         write({ method: "item/agentMessage/delta", params: { threadId: message.params.threadId, turnId, itemId: "message-" + turnId, delta: "Streaming" } });
         if (process.env.OPENBOT_FAKE_AGENT_TOOL === "1" && turnCounter === 1) {
           setTimeout(() => write({ id: "agent-tool-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-1", namespace: "openbot", tool: "send_message", arguments: { recipientBotIds: ["sales-outbound", "inbox-manager"], text: "Please prepare your reports.", paths: JSON.parse(process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS || "[]") } } }), 30);
+        }
+        if (process.env.OPENBOT_FAKE_DYNAMIC_CALL && turnCounter === 1) {
+          const call = JSON.parse(process.env.OPENBOT_FAKE_DYNAMIC_CALL);
+          setTimeout(() => write({ id: "agent-dynamic-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-dyn-1", namespace: call.namespace, tool: call.tool, arguments: call.arguments } }), 30);
         }
         if (process.env.OPENBOT_FAKE_AUTO_COMPLETE) {
           setTimeout(() => {

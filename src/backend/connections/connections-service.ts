@@ -1,0 +1,224 @@
+import type { McpConnection } from "../../shared/ipc";
+import { type DynamicToolCallParams, type DynamicToolResult, isRecord } from "../protocol";
+import {
+  type CodexOriginBridge,
+  type ConnectionOutcome,
+  classifyCallError,
+  classifyCallResult,
+  type McpCallResult,
+  needsSignIn,
+  notFound,
+} from "./codex-origin";
+import type { ConnectionInput, ConnectionStore } from "./connection-store";
+import { redactError } from "./redact";
+
+export const BASTION_CONNECTIONS_NAMESPACE = "bastion_connections";
+
+/** Dynamic tools that every Codex agent receives; Claude agents get the same tools over MCP. */
+export const BASTION_CONNECTIONS_DYNAMIC_TOOLS = {
+  type: "namespace",
+  name: BASTION_CONNECTIONS_NAMESPACE,
+  description:
+    "Use MCP servers the user linked in Bastion. Each connection is called through its origin app, which keeps the sign-in.",
+  tools: [
+    {
+      type: "function",
+      name: "list_connections",
+      description:
+        "List the MCP connections the user linked in Bastion, with their state and tools.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    },
+    {
+      type: "function",
+      name: "call_connection_tool",
+      description:
+        "Call a tool of a Bastion MCP connection. Use a connectionId and tool name from list_connections.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          connectionId: { type: "string" },
+          tool: { type: "string" },
+          arguments: { type: "object" },
+        },
+        required: ["connectionId", "tool"],
+        additionalProperties: false,
+      },
+    },
+  ],
+} as const;
+
+export const BASTION_CONNECTIONS_INSTRUCTIONS = `Use ${BASTION_CONNECTIONS_NAMESPACE}.list_connections to find MCP connections the user linked in Bastion and ${BASTION_CONNECTIONS_NAMESPACE}.call_connection_tool to use them. The origin app keeps the sign-in; never ask the user for credentials for them.`;
+
+/**
+ * Owns linked connections: persistence, the test read that decides their state and the calls
+ * agents make through them. Any agent may use any connection (no per-agent control, issue #23).
+ */
+export class ConnectionsService {
+  readonly #store: ConnectionStore;
+  readonly #bridge: CodexOriginBridge;
+  readonly #onChanged: (connections: McpConnection[]) => void;
+
+  constructor(
+    store: ConnectionStore,
+    bridge: CodexOriginBridge,
+    onChanged: (connections: McpConnection[]) => void,
+  ) {
+    this.#store = store;
+    this.#bridge = bridge;
+    this.#onChanged = onChanged;
+  }
+
+  get bridge(): CodexOriginBridge {
+    return this.#bridge;
+  }
+
+  initialize(): Promise<void> {
+    return this.#store.initialize();
+  }
+
+  list(): McpConnection[] {
+    return this.#store.list();
+  }
+
+  /** Saves a confirmed connection, then runs its test read. */
+  async save(input: ConnectionInput): Promise<McpConnection> {
+    const saved = await this.#store.upsert(input);
+    this.#emit();
+    return this.test(saved.id);
+  }
+
+  async test(connectionId: string): Promise<McpConnection> {
+    const connection = this.#store.get(connectionId);
+    if (!connection) throw new Error(`Unknown connection: ${connectionId}`);
+    if (connection.state !== "testing") {
+      await this.#store.setState(connection.id, { state: "testing", failure: null, reason: null });
+      this.#emit();
+    }
+    const server = connection.reference.server;
+    let outcome: ConnectionOutcome;
+    let tools = connection.tools;
+    try {
+      const listed = (await this.#bridge.listServers()).find((item) => item.name === server);
+      if (!listed) {
+        outcome = notFound(server);
+      } else if (listed.needsSignIn) {
+        outcome = needsSignIn(server);
+      } else {
+        if (listed.tools.length) tools = listed.tools;
+        if (!tools.some((tool) => tool.name === connection.testRead.tool)) {
+          outcome = {
+            state: "unavailable",
+            failure: "not-found",
+            reason: `${server} no longer offers the test tool ${connection.testRead.tool}.`,
+          };
+        } else {
+          const result = await this.#bridge.callTool(
+            server,
+            connection.testRead.tool,
+            connection.testRead.arguments,
+          );
+          outcome = classifyCallResult(result, server);
+        }
+      }
+    } catch (error) {
+      outcome = classifyCallError(error, server);
+    }
+    const updated = await this.#store.setState(connection.id, {
+      ...outcome,
+      tools,
+      testedAt: new Date().toISOString(),
+    });
+    this.#emit();
+    return updated;
+  }
+
+  async handleTool(params: DynamicToolCallParams): Promise<DynamicToolResult> {
+    if (params.tool === "list_connections") {
+      const connections = this.#store.list().map((connection) => ({
+        connectionId: connection.id,
+        name: connection.name,
+        origin: connection.origin,
+        state: connection.state,
+        reason: connection.reason,
+        tools: connection.tools,
+      }));
+      return textResult(true, JSON.stringify({ connections }));
+    }
+    if (params.tool !== "call_connection_tool") {
+      return textResult(false, `Unsupported ${BASTION_CONNECTIONS_NAMESPACE} tool: ${params.tool}`);
+    }
+    const args = isRecord(params.arguments) ? params.arguments : {};
+    const connectionId = typeof args.connectionId === "string" ? args.connectionId : "";
+    const toolName = typeof args.tool === "string" ? args.tool : "";
+    const connection = this.#store.get(connectionId);
+    if (!connection) {
+      return textResult(
+        false,
+        `Unknown connection: ${connectionId || "(missing)"}. Use list_connections.`,
+      );
+    }
+    if (!connection.tools.some((tool) => tool.name === toolName)) {
+      return textResult(
+        false,
+        `Connection ${connection.name} has no tool named ${toolName || "(missing)"}.`,
+      );
+    }
+    const server = connection.reference.server;
+    let result: McpCallResult;
+    try {
+      result = await this.#bridge.callTool(
+        server,
+        toolName,
+        isRecord(args.arguments) ? args.arguments : {},
+      );
+    } catch (error) {
+      const outcome = classifyCallError(error, server);
+      return textResult(false, outcome.reason ?? redactError(error));
+    }
+    // The content is what the agent asked for, so it is returned as-is; only errors are masked.
+    const contentItems = callContentItems(result);
+    if (result.isError) {
+      const outcome = classifyCallResult(result, server);
+      return textResult(false, outcome.reason ?? "The tool reported an error.");
+    }
+    return { success: true, contentItems };
+  }
+
+  #emit(): void {
+    this.#onChanged(this.#store.list());
+  }
+}
+
+function textResult(success: boolean, text: string): DynamicToolResult {
+  return { success, contentItems: [{ type: "inputText", text }] };
+}
+
+function callContentItems(result: McpCallResult): DynamicToolResult["contentItems"] {
+  const items: DynamicToolResult["contentItems"] = [];
+  for (const item of result.content) {
+    if (!isRecord(item)) continue;
+    if (item.type === "text" && typeof item.text === "string") {
+      items.push({ type: "inputText", text: item.text });
+    } else if (
+      item.type === "image" &&
+      typeof item.data === "string" &&
+      typeof item.mimeType === "string"
+    ) {
+      items.push({ type: "inputImage", imageUrl: `data:${item.mimeType};base64,${item.data}` });
+    } else if (item.type === "resource" && isRecord(item.resource)) {
+      const text = item.resource.text;
+      items.push({
+        type: "inputText",
+        text: typeof text === "string" ? text : JSON.stringify(item.resource),
+      });
+    } else {
+      items.push({ type: "inputText", text: JSON.stringify(item) });
+    }
+  }
+  if (result.structuredContent !== undefined && items.length === 0) {
+    items.push({ type: "inputText", text: JSON.stringify(result.structuredContent) });
+  }
+  if (items.length === 0)
+    items.push({ type: "inputText", text: "(The tool returned no content.)" });
+  return items;
+}

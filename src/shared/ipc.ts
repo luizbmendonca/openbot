@@ -33,6 +33,8 @@ export const IPC_CHANNELS = {
   agentInterrupt: "agent:interrupt",
   agentRespondToPrompt: "agent:respond-to-prompt",
   agentEvent: "agent:event",
+  connectionsList: "connections:list",
+  connectionsTest: "connections:test",
   browserOpen: "browser:open",
   browserActivate: "browser:activate",
   browserClose: "browser:close",
@@ -447,7 +449,48 @@ export type AgentEvent =
     }
   | { type: "browser-changed"; tabs: BrowserTab[]; activeTabId: string | null }
   | { type: "browser-control-changed"; state: BrowserControlState }
+  | { type: "connections-changed"; connections: McpConnection[] }
   | { type: "error"; botId?: string; code: string; message: string };
+
+/** Where a connection's MCP server is configured and authenticated. Only Codex in phase 01. */
+export type ConnectionOrigin = "codex";
+
+export type ConnectionState = "testing" | "available" | "needs-origin-auth" | "unavailable";
+
+export type ConnectionFailure =
+  | "transport"
+  | "incompatible"
+  | "authorization"
+  | "tool-error"
+  | "not-found";
+
+export interface ConnectionTool {
+  name: string;
+  description: string;
+}
+
+export interface ConnectionTestRead {
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
+/**
+ * A link to an MCP server that stays configured and authenticated in its origin app. Bastion
+ * stores only this reference: never tokens, headers or environment values.
+ */
+export interface McpConnection {
+  id: string;
+  name: string;
+  origin: ConnectionOrigin;
+  reference: { kind: "origin-app-server"; server: string };
+  tools: ConnectionTool[];
+  testRead: ConnectionTestRead;
+  state: ConnectionState;
+  failure: ConnectionFailure | null;
+  reason: string | null;
+  createdAt: string;
+  testedAt: string | null;
+}
 
 export interface BrowserTab {
   id: string;
@@ -552,6 +595,11 @@ export interface MaintenanceDesktopApi {
   exportDiagnostics: () => Promise<ExportResult>;
 }
 
+export interface ConnectionsDesktopApi {
+  list: () => Promise<McpConnection[]>;
+  test: (connectionId: string) => Promise<McpConnection>;
+}
+
 export interface OpenBotDesktopApi {
   getAppInfo: () => Promise<AppInfo>;
   getSetupState: () => Promise<AppSetupState>;
@@ -561,6 +609,7 @@ export interface OpenBotDesktopApi {
   openExternal: (destination: ExternalDestination) => Promise<void>;
   openUrl: (url: string) => Promise<void>;
   agent: AgentDesktopApi;
+  connections: ConnectionsDesktopApi;
   browser: BrowserDesktopApi;
   update: UpdateDesktopApi;
   maintenance: MaintenanceDesktopApi;

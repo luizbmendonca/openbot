@@ -1,0 +1,193 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type {
+  ConnectionFailure,
+  ConnectionState,
+  ConnectionTestRead,
+  ConnectionTool,
+  McpConnection,
+} from "../../shared/ipc";
+import { isRecord } from "../protocol";
+import { redactSecrets, redactText } from "./redact";
+
+interface StoredState {
+  version: 1;
+  connections: McpConnection[];
+}
+
+export interface ConnectionInput {
+  name: string;
+  server: string;
+  tools: ConnectionTool[];
+  testRead: ConnectionTestRead;
+}
+
+export interface ConnectionStatePatch {
+  state: ConnectionState;
+  failure: ConnectionFailure | null;
+  reason: string | null;
+  tools?: ConnectionTool[];
+  testedAt?: string | null;
+}
+
+const STATES: readonly ConnectionState[] = [
+  "testing",
+  "available",
+  "needs-origin-auth",
+  "unavailable",
+];
+const FAILURES: readonly ConnectionFailure[] = [
+  "transport",
+  "incompatible",
+  "authorization",
+  "tool-error",
+  "not-found",
+];
+
+/**
+ * Persists connection references in userData/connections.json. A record names the origin and the
+ * server registered there; credentials stay in the origin.
+ */
+export class ConnectionStore {
+  readonly #statePath: string;
+  #state: StoredState = { version: 1, connections: [] };
+  #writeQueue: Promise<void> = Promise.resolve();
+
+  constructor(userDataPath: string) {
+    this.#statePath = join(userDataPath, "connections.json");
+  }
+
+  get path(): string {
+    return this.#statePath;
+  }
+
+  async initialize(): Promise<void> {
+    await mkdir(dirname(this.#statePath), { recursive: true, mode: 0o700 });
+    this.#state = await this.#readState();
+  }
+
+  list(): McpConnection[] {
+    return structuredClone(this.#state.connections);
+  }
+
+  get(id: string): McpConnection | null {
+    const connection = this.#state.connections.find((candidate) => candidate.id === id);
+    return connection ? structuredClone(connection) : null;
+  }
+
+  /** Adds a Codex connection, or refreshes the one already linked to the same origin server. */
+  async upsert(input: ConnectionInput): Promise<McpConnection> {
+    const clean = redactSecrets(input);
+    const existing = this.#state.connections.find(
+      (candidate) => candidate.origin === "codex" && candidate.reference.server === clean.server,
+    );
+    const record: McpConnection = {
+      id: existing?.id ?? `conn_${randomUUID()}`,
+      name: requiredText(clean.name, "Connection name", 120),
+      origin: "codex",
+      reference: { kind: "origin-app-server", server: requiredText(clean.server, "Server", 200) },
+      tools: clean.tools.map(cleanTool),
+      testRead: {
+        tool: requiredText(clean.testRead.tool, "Test tool", 200),
+        arguments: clean.testRead.arguments,
+      },
+      state: "testing",
+      failure: null,
+      reason: null,
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+      testedAt: existing?.testedAt ?? null,
+    };
+    if (existing) {
+      this.#state.connections = this.#state.connections.map((candidate) =>
+        candidate.id === existing.id ? record : candidate,
+      );
+    } else {
+      this.#state.connections.push(record);
+    }
+    await this.#persist();
+    return structuredClone(record);
+  }
+
+  async setState(id: string, patch: ConnectionStatePatch): Promise<McpConnection> {
+    const connection = this.#state.connections.find((candidate) => candidate.id === id);
+    if (!connection) throw new Error(`Unknown connection: ${id}`);
+    connection.state = patch.state;
+    connection.failure = patch.failure;
+    connection.reason = patch.reason === null ? null : redactText(patch.reason).slice(0, 500);
+    if (patch.tools) connection.tools = redactSecrets(patch.tools).map(cleanTool);
+    if (patch.testedAt !== undefined) connection.testedAt = patch.testedAt;
+    await this.#persist();
+    return structuredClone(connection);
+  }
+
+  async #readState(): Promise<StoredState> {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(this.#statePath, "utf8"));
+      if (
+        !isRecord(parsed) ||
+        parsed.version !== 1 ||
+        !Array.isArray(parsed.connections) ||
+        !parsed.connections.every(isStoredConnection)
+      ) {
+        throw new Error(
+          "Connection state is corrupt or from a newer version; refusing to overwrite it.",
+        );
+      }
+      return { version: 1, connections: structuredClone(parsed.connections) };
+    } catch (error) {
+      if (isRecord(error) && error.code === "ENOENT") return { version: 1, connections: [] };
+      throw error;
+    }
+  }
+
+  async #persist(): Promise<void> {
+    const serialized = `${JSON.stringify(this.#state, null, 2)}\n`;
+    const temporaryPath = `${this.#statePath}.${process.pid}.${randomUUID()}.tmp`;
+    this.#writeQueue = this.#writeQueue
+      .catch(() => undefined)
+      .then(async () => {
+        await writeFile(temporaryPath, serialized, { encoding: "utf8", mode: 0o600 });
+        await rename(temporaryPath, this.#statePath);
+      });
+    await this.#writeQueue;
+  }
+}
+
+function cleanTool(tool: ConnectionTool): ConnectionTool {
+  return {
+    name: requiredText(tool.name, "Tool name", 200),
+    description: (tool.description ?? "").trim().slice(0, 1_000),
+  };
+}
+
+function requiredText(value: string, label: string, maxLength: number): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text) throw new Error(`${label} is required.`);
+  return text.slice(0, maxLength);
+}
+
+function isStoredConnection(value: unknown): value is McpConnection {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.name === "string" &&
+    value.origin === "codex" &&
+    isRecord(value.reference) &&
+    value.reference.kind === "origin-app-server" &&
+    typeof value.reference.server === "string" &&
+    Array.isArray(value.tools) &&
+    value.tools.every(
+      (tool) =>
+        isRecord(tool) && typeof tool.name === "string" && typeof tool.description === "string",
+    ) &&
+    isRecord(value.testRead) &&
+    typeof value.testRead.tool === "string" &&
+    isRecord(value.testRead.arguments) &&
+    STATES.includes(value.state as ConnectionState) &&
+    (value.failure === null || FAILURES.includes(value.failure as ConnectionFailure)) &&
+    (value.reason === null || typeof value.reason === "string") &&
+    typeof value.createdAt === "string" &&
+    (value.testedAt === null || typeof value.testedAt === "string")
+  );
+}

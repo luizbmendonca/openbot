@@ -228,6 +228,11 @@ function registerIpcHandlers(
     service.respondToPrompt(parsePromptResponse(input)),
   );
 
+  handleTrusted(IPC_CHANNELS.connectionsList, () => service.listConnections());
+  handleTrusted(IPC_CHANNELS.connectionsTest, (connectionId: unknown) =>
+    service.testConnection(requireString(connectionId, "connectionId")),
+  );
+
   handleTrusted(IPC_CHANNELS.browserOpen, (input: unknown) => {
     const parsed = parseBrowserOpen(input);
     return browser.open(parsed.url, parsed.ownerThreadId ?? null, parsed.ownerBotId ?? null);

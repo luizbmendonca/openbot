@@ -483,6 +483,28 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           ),
         ],
       }),
+      bastion_connections: createSdkMcpServer({
+        name: "bastion_connections",
+        version: "0.1.0",
+        tools: [
+          tool(
+            "list_connections",
+            "List the MCP connections the user linked in Bastion, with their state and tools.",
+            {},
+            (args) => call("bastion_connections", "list_connections", args),
+          ),
+          tool(
+            "call_connection_tool",
+            "Call a tool of a Bastion MCP connection. Use a connectionId and tool name from list_connections.",
+            {
+              connectionId: z.string(),
+              tool: z.string(),
+              arguments: z.record(z.string(), z.unknown()).optional(),
+            },
+            (args) => call("bastion_connections", "call_connection_tool", args),
+          ),
+        ],
+      }),
     };
   }
 

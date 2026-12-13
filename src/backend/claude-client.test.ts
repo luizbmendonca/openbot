@@ -3,7 +3,14 @@
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  McpSdkServerConfigWithInstance,
+  Query,
+  SDKMessage,
+  SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { ClaudeAgentClient } from "./claude-client";
 
@@ -145,6 +152,83 @@ fi
 
     expect(notificationDeltas(notifications)).toEqual(["Hello"]);
     expect(completedText(notifications)).toBe("Hello");
+    await client.stop();
+  });
+});
+
+describe("ClaudeAgentClient bastion_connections", () => {
+  it("routes connection tools through the same host dynamic-tool dispatch as Codex", async () => {
+    root = await mkdtemp(join(tmpdir(), "openbot-claude-client-"));
+    const output = new TestQueue<SDKMessage>();
+    const generator = output[Symbol.asyncIterator]() as Query;
+    Object.assign(generator, {
+      [Symbol.asyncIterator]: () => generator,
+      interrupt: async () => undefined,
+      close: () => output.close(),
+    });
+    let servers: Record<string, unknown> = {};
+    const client = new ClaudeAgentClient(
+      { executable: "/bin/true", version: "2.1.231" },
+      (params) => {
+        servers = (params.options?.mcpServers ?? {}) as Record<string, unknown>;
+        return generator;
+      },
+    );
+    const requests: Array<{ id: string | number; method: string; params: unknown }> = [];
+    client.on("request", (request) => {
+      requests.push(request);
+      client.respond(request.id, {
+        success: true,
+        contentItems: [{ type: "inputText", text: "DOC-SYNTH-42: synthetic document" }],
+      });
+    });
+    client.start();
+    const thread = await client.request<{ thread: { id: string } }>("thread/start", {
+      cwd: root,
+      model: "claude-sonnet-5",
+      developerInstructions: "Be concise.",
+    });
+
+    expect(Object.keys(servers)).toEqual(["openbot_browser", "openbot", "bastion_connections"]);
+    const server = servers.bastion_connections as McpSdkServerConfigWithInstance;
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.instance.connect(serverTransport);
+    const mcp = new Client({ name: "test", version: "0.0.0" });
+    await mcp.connect(clientTransport);
+
+    expect((await mcp.listTools()).tools.map((tool) => tool.name)).toEqual([
+      "list_connections",
+      "call_connection_tool",
+    ]);
+    const result = await mcp.callTool({
+      name: "call_connection_tool",
+      arguments: {
+        connectionId: "conn_synthetic",
+        tool: "read_document",
+        arguments: { id: "DOC-SYNTH-42" },
+      },
+    });
+
+    expect(result).toMatchObject({
+      content: [{ type: "text", text: "DOC-SYNTH-42: synthetic document" }],
+      isError: false,
+    });
+    expect(requests).toEqual([
+      expect.objectContaining({
+        method: "item/tool/call",
+        params: expect.objectContaining({
+          threadId: thread.thread.id,
+          namespace: "bastion_connections",
+          tool: "call_connection_tool",
+          arguments: {
+            connectionId: "conn_synthetic",
+            tool: "read_document",
+            arguments: { id: "DOC-SYNTH-42" },
+          },
+        }),
+      }),
+    ]);
+    await mcp.close();
     await client.stop();
   });
 });

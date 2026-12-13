@@ -30,6 +30,7 @@ export const DEFAULT_AGENT_MODEL: AgentModelId = "gpt-5.6-luna";
 export const DEFAULT_REASONING_EFFORT: AgentReasoningEffort = "medium";
 
 export class BotStore {
+  readonly #userDataPath: string;
   readonly #statePath: string;
   readonly #botsRoot: string;
   readonly #sharedRoot: string;
@@ -39,10 +40,15 @@ export class BotStore {
 
   constructor(userDataPath: string, homePath: string) {
     const openbotRoot = join(homePath, "OpenBot");
+    this.#userDataPath = userDataPath;
     this.#statePath = join(userDataPath, "bots.json");
     this.#botsRoot = join(openbotRoot, "Bots");
     this.#sharedRoot = join(openbotRoot, "Shared");
     this.#downloadsRoot = join(openbotRoot, "Downloads");
+  }
+
+  get userDataPath(): string {
+    return this.#userDataPath;
   }
 
   get sharedRoot(): string {

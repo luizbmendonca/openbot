@@ -1,0 +1,56 @@
+// @vitest-environment node
+
+import { describe, expect, it } from "vitest";
+import { redactSecrets, redactText, SECRET_MASK } from "./redact";
+
+describe("redact", () => {
+  it("masks secret-looking values in free text", () => {
+    const text = [
+      "Authorization: Bearer abc.def.ghi",
+      "key sk-TEST-0123456789abcdefABCDEF",
+      "gh ghp_TEST0123456789abcdefghijkl",
+      "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJURVNUIn0.c2lnbmF0dXJl",
+      "token=TEST-plain-value",
+      "url https://synthetic-user:TEST-pass@mcp.example.test/sse",
+      "hex 0123456789abcdef0123456789abcdef01",
+    ].join("\n");
+    const masked = redactText(text);
+    for (const secret of [
+      "abc.def.ghi",
+      "sk-TEST-0123456789abcdefABCDEF",
+      "ghp_TEST0123456789abcdefghijkl",
+      "eyJhbGciOiJIUzI1NiJ9",
+      "TEST-plain-value",
+      "TEST-pass",
+      "0123456789abcdef0123456789abcdef01",
+    ]) {
+      expect(masked).not.toContain(secret);
+    }
+    expect(masked).toContain(SECRET_MASK);
+  });
+
+  it("keeps ordinary text, document ids and paths readable", () => {
+    const text = "Read DOC-SYNTH-42 from /Users/synthetic/Documents/onboarding-guide.md via docs";
+    expect(redactText(text)).toBe(text);
+  });
+
+  it("masks values under secret keys anywhere in a structure", () => {
+    const value = {
+      name: "docs",
+      headers: { "X-Api-Key": "TEST-header" },
+      env: { DOCS_TOKEN: "TEST-env" },
+      nested: [{ apiKey: "TEST-key", password: "TEST-password", note: "Bearer TEST-bearer-1" }],
+      count: 3,
+    };
+    const masked = redactSecrets(value);
+    expect(masked).toEqual({
+      name: "docs",
+      headers: SECRET_MASK,
+      env: SECRET_MASK,
+      nested: [{ apiKey: SECRET_MASK, password: SECRET_MASK, note: `Bearer ${SECRET_MASK}` }],
+      count: 3,
+    });
+    expect(JSON.stringify(masked)).not.toContain("TEST-");
+    expect(value.headers["X-Api-Key"]).toBe("TEST-header");
+  });
+});
