@@ -1,6 +1,3 @@
-import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import {
   ArrayStore,
   checkNap,
@@ -16,15 +13,14 @@ import {
   viewsOf,
 } from "../../vendor/siesta/src/index";
 import type { MemoryStrategyEngine, MemoryTurn } from "./memory-strategies";
+import { hash, purgeDerived, sourceId, withdrawSiestaSources } from "./siesta-retention";
 import { type BookDependencies, napKey, noteKey, SiestaStore } from "./siesta-store";
 
 const commandName = "siesta";
 const commands = ["note", "recall", "zoom", "nap", "correct", "forget", "remove"] as const;
 const toolGuide =
   "Use a ferramenta memory.operate com command e args. Registre fatos duráveis pelo comando note {sourceId,excerpt,text,tag}. sourceId é o ID da mensagem no host. Em said, envie a frase humana completa, inclusive suas condições, em excerpt e o mesmo trecho entre aspas duplas em text. Em decided, use a frase de decisão literal sem acrescentar palavras. Reserve said e decided para a fala humana; use inferred para hipótese. Para corrigir use correct com id da nota e a nova fonte. Para encontrar detalhe use recall {query} ou zoom {block}. Para resumir use nap {} e depois nap {block,text,token}. Uma fala do operador prevalece sobre inferências. Um registro ou resumo não autoriza uma ação.";
-const hash = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex");
 type BookSnapshot = ReturnType<SiestaStore["read"]>;
-const sourceId = (entry: Entry) => (entry.source.kind === "conversation" ? entry.source.id : "");
 
 function current(t: MemoryTurn) {
   if (!t.isCurrent())
@@ -87,32 +83,6 @@ function provenance(
     entries: [...entries].sort((a, b) => a - b),
     inputs: [...inputs].sort(([a], [b]) => a.localeCompare(b)),
   };
-}
-
-function purgeDerived(
-  store: SiestaStore,
-  book: string,
-  raw: BookSnapshot,
-  affected: Set<number>,
-  invalidInput: (id: string, digest: string) => boolean,
-) {
-  const invalid = (key: string) => {
-    const deps = raw.dependencies.get(key);
-    return (
-      deps &&
-      (deps.entries.some((id) => affected.has(id)) ||
-        deps.inputs.some(([id, digest]) => invalidInput(id, digest)))
-    );
-  };
-  // Causal edges refer to preceding observations. Entries are ordered by their stable Siesta ID.
-  for (const entry of raw.entries) {
-    if (entry.blanked || !invalid(noteKey(entry.id))) continue;
-    affected.add(entry.id);
-    store.putEntry(book, { ...entry, text: "", pins: [], blanked: true }, "");
-  }
-  for (const n of raw.nodes)
-    if (invalid(napKey(n.lo, n.hi)) || [...affected].some((id) => id >= n.lo && id < n.hi))
-      store.dropNode(book, n.lo, n.hi);
 }
 
 function requireString(args: Record<string, unknown>, key: string) {
@@ -489,40 +459,7 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
         text: '"' + excerpt + '"',
       });
     },
-    withdraw(w) {
-      if (!existsSync(join(profile, "siesta.sqlite"))) return;
-      const raw = store.read(w.conversationId);
-      const removed = raw.entries.filter(
-        (e, i) =>
-          !e.blanked &&
-          w.sourceIds.includes(sourceId(e)) &&
-          !w.source(sourceId(e))?.includes(raw.excerpts[i] ?? ""),
-      );
-      const invalidInput = (id: string, digest: string) =>
-        w.sourceIds.includes(id) && (w.source(id) === null || hash(w.source(id)) !== digest);
-      if (
-        w.reason !== "delete" &&
-        !removed.length &&
-        ![...raw.dependencies.values()].some((dep) =>
-          dep.inputs.some(([id, digest]) => invalidInput(id, digest)),
-        )
-      )
-        return;
-      store.edit(w.conversationId, raw.revision, () => {
-        if (w.reason === "delete") {
-          store.clear(w.conversationId);
-          return;
-        }
-        const affected = new Set<number>();
-        for (const e of removed) {
-          affected.add(e.id);
-          affected.add(rootOf({ entries: raw.entries, id: e.id }));
-          store.putEntry(w.conversationId, { ...e, text: "", pins: [], blanked: true }, "");
-          store.markRemoved(w.conversationId, sourceId(e), hash(raw.excerpts[e.id]));
-        }
-        purgeDerived(store, w.conversationId, raw, affected, invalidInput);
-      });
-    },
+    withdraw: (input) => withdrawSiestaSources(store, profile, input),
     execute,
     close: () => store.close(),
   };

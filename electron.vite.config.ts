@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, externalizeDepsPlugin } from "electron-vite";
 import solidPlugin from "vite-plugin-solid";
@@ -27,23 +28,52 @@ function buildRevision(): string | null {
   }
 }
 
-export default defineConfig({
-  main: {
-    define: { __OPENBOT_BUILD_REVISION__: JSON.stringify(buildRevision()) },
-    plugins: [externalizeDepsPlugin()],
-  },
-  preload: {
-    plugins: [externalizeDepsPlugin()],
-    build: {
-      rollupOptions: {
-        output: {
-          format: "cjs",
-          entryFileNames: "[name].cjs",
+export default defineConfig(({ command, mode }) => {
+  const distribution = command === "build" && mode !== "pilot";
+  return {
+    main: {
+      define: { __OPENBOT_BUILD_REVISION__: JSON.stringify(buildRevision()) },
+      resolve: {
+        alias: distribution
+          ? [
+              {
+                find: /^\.\/siesta-strategy$/,
+                replacement: fileURLToPath(
+                  new URL("./src/backend/siesta-distribution.ts", import.meta.url),
+                ),
+              },
+            ]
+          : [],
+      },
+      plugins: [
+        externalizeDepsPlugin(),
+        {
+          name: "verify-siesta-distribution",
+          generateBundle() {
+            if (
+              distribution &&
+              Array.from(this.getModuleIds()).some((id) =>
+                id.replaceAll("\\", "/").includes("/vendor/siesta/"),
+              )
+            )
+              this.error("The distributed bundle contains the local Siesta engine.");
+          },
+        },
+      ],
+    },
+    preload: {
+      plugins: [externalizeDepsPlugin()],
+      build: {
+        rollupOptions: {
+          output: {
+            format: "cjs",
+            entryFileNames: "[name].cjs",
+          },
         },
       },
     },
-  },
-  renderer: {
-    plugins: [solidPlugin(), tailwindcss()],
-  },
+    renderer: {
+      plugins: [solidPlugin(), tailwindcss()],
+    },
+  };
 });

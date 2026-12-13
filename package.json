@@ -37,6 +37,7 @@
     "dev": "electron-vite dev --watch",
     "dev:reset": "bun scripts/reset-dev-state.ts",
     "build": "electron-vite build",
+    "build:pilot": "electron-vite build --mode pilot",
     "preview": "electron-vite preview",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:renderer": "tsc --noEmit -p tsconfig.web.json",
