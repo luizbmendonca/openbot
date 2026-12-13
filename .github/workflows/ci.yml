@@ -115,7 +115,14 @@ jobs:
           lane api '^(apps/(auth-api|site-router)|src/renderer|resources)/|^(apps/mobile/)?CHANGELOG\.md$'
           lane remote '^(remote|scripts)/|^src/main/(team-webrtc-host-gateway|host-live-connection)\.ts$'
           lane storybook '^(src|apps/(auth-api|status)|\.storybook|resources|marketplace|build)/'
-          lane schema '^(src/backend/|scripts/released-schema-fixtures\.ts$)'
+          # This check reads archived release trees. Workflow and packaging changes cannot
+          # affect those trees, so only schema inputs should require them in a pull request.
+          if [[ "$EVENT_NAME" != "pull_request" ]] ||
+            grep -Eq '^(src/backend/|scripts/released-schema-fixtures\.ts$|biome\.json$)' <<<"$changed"; then
+            echo "schema=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "schema=false" >> "$GITHUB_OUTPUT"
+          fi
           lane surfaces '^(apps/(browser-extension|mobile|mobile-updates|site-router|status)|remote|scripts)/'
           cat "$GITHUB_OUTPUT"
 

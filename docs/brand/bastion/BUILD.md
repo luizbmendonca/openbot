@@ -21,10 +21,10 @@ O [manifesto do fork](../../../bastion-overlay.json) lista os 52 caminhos de bui
 | --- | --- |
 | Electron macOS | ICNS do app e do DMG, PNGs da área segura do Dock, opções de cor do ícone e PNGs monocromáticos da bandeja. |
 | Electron Windows | ICO do aplicativo e dos instaladores NSIS, PNGs usados pelo aplicativo. |
-| Electron Linux | PNG do AppImage e do lançador, PNGs usados pelo aplicativo. |
+| Electron Linux | PNG transparente do AppImage e do lançador, PNGs usados pelo aplicativo. O piloto usa a versão com fundo branco. |
 | Android, iOS e Wear OS | Diretórios `apps/mobile/assets/icons/` e `apps/mobile/wear/src/main/res/mipmap-*/`, incluindo o ícone adaptativo e os formatos nativos do iOS. |
-| Site e app web | Favicons, Apple touch icon e ícones do manifesto em `apps/auth-api/public/`. |
-| Extensão do navegador | Ícones de 16, 32, 48 e 128 px em `apps/browser-extension/public/icons/`. |
+| Site e app web | Favicons, Apple touch icon e ícones com fundo branco do manifesto em `apps/auth-api/public/`. |
+| Extensão do navegador | Ícones transparentes de 16, 32, 48 e 128 px em `apps/browser-extension/public/icons/`. |
 
 No Electron, `electron-builder.yml` chama [o preparador](../../../scripts/prepare-bastion-overlay.mjs) antes de empacotar. O cache em `.openbot-build/bastion/` fica fora do controle de versão. O executável legado no Windows, os nomes de arquivo esperados pelos atualizadores desta linha, o armazenamento local e os identificadores de instalação mantêm os valores anteriores.
 
