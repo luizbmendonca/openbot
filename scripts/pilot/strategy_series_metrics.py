@@ -442,65 +442,109 @@ def forced_compaction_answers(main, probes, compact):
     return events
 
 
+def _natural_event(row, capture, completed):
+    start, end = capture.get("startedEpochMs"), capture.get("completedEpochMs")
+    duration = capture.get("ms")
+    if duration is None and start is not None and end is not None and end >= start:
+        duration = end - start
+    return {
+        "turn": row["n"], "sourceId": row.get("sourceId"), "nativeThread": row.get("nativeThread"),
+        "turnId": row.get("turnId"), "eventId": capture["item"], "turnCompleted": completed,
+        "startedEpochMs": start, "completedEpochMs": end, "durationMs": duration,
+    }
+
+
+def _natural_event_intervals(events):
+    # Each operator turn precedes the next one. Within a turn the notifications
+    # arrive in completion order, which may differ from the order of starts.
+    groups = {}
+    for event in events:
+        groups.setdefault(event["turn"], []).append(event)
+    result = []
+    previous = None
+    previous_order_known = True
+    for turn in sorted(groups, key=lambda n: (n is None, n)):
+        group = groups[turn]
+        starts_known = all(e["startedEpochMs"] is not None for e in group)
+        order_known = turn is not None and (len(group) == 1 or starts_known)
+        # Preserve the capture slots of untimed events, but display the timed
+        # subset by start. No predecessor identity is asserted in such a group.
+        timed = iter(sorted((e for e in group if e["startedEpochMs"] is not None),
+                            key=lambda e: e["startedEpochMs"]))
+        group = [next(timed) if e["startedEpochMs"] is not None else e for e in group]
+        for index, event in enumerate(group):
+            event["startOrderKnownWithinTurn"] = order_known
+            event["previousMainEventId"] = None
+            event["turnsSincePriorEvent"] = None
+            event["msBetweenStarts"] = None
+            if previous and order_known and None not in groups:
+                # Even if the previous turn contained an ambiguous ordering,
+                # its ordinal is known. Its last event's identity may be unknown.
+                event["turnsSincePriorEvent"] = turn - previous["turn"]
+                if index or previous_order_known:
+                    event["previousMainEventId"] = previous["eventId"]
+                    now, then = event["startedEpochMs"], previous["startedEpochMs"]
+                    if now is not None and then is not None and now >= then:
+                        event["msBetweenStarts"] = now - then
+            result.append(event)
+            previous = event
+        previous_order_known = order_known
+    return result
+
+
 def natural_cycles(main, probes, incomplete=()):
-    """Count confirmed events on the public main trajectory; probes run on independent forks."""
-    events = []
+    """Report main-trajectory intervals and the separate rate for completed operator turns."""
+    def identity(row, capture):
+        return row.get("n"), row.get("nativeThread"), row.get("turnId"), capture["item"]
+
+    main_events = []
+    counted = set()
     for i, row in enumerate(main):
-        for compaction in row.get("nativeCompactions", []):
-            previous = events[-1] if events else None
-            started = compaction.get("startedEpochMs")
-            answer_item = compaction.get("firstAnswerItemId")
-            # Old captures lack the provider item order within a turn.
+        for capture in row.get("nativeCompactions", []):
+            key = identity(row, capture)
+            if key in counted:
+                continue
+            counted.add(key)
+            event = _natural_event(row, capture, True)
             answer = None
-            if "firstAnswerItemId" in compaction:
+            if "firstAnswerItemId" in capture:
+                answer_item = capture["firstAnswerItemId"]
                 next_row = row if answer_item else next(
                     (r for r in main[i + 1:] if r.get("turnId") and r.get("modelReply")), None
                 )
                 if next_row:
                     answer = {
-                        "sourceId": next_row["sourceId"],
-                        "turnId": next_row.get("turnId"),
+                        "sourceId": next_row["sourceId"], "turnId": next_row.get("turnId"),
                         "sameTurnItemId": answer_item,
                     }
-            interval_ms = None
-            if previous and started is not None and previous["startedEpochMs"] is not None:
-                interval_ms = started - previous["startedEpochMs"]
-            events.append({
-                "turn": row["n"],
-                "eventId": compaction["item"],
-                "startedEpochMs": started,
-                "completedEpochMs": compaction.get("completedEpochMs"),
-                "durationMs": compaction.get("ms"),
-                "turnsSincePriorEvent": row["n"] - previous["turn"] if previous else None,
-                "msBetweenStarts": interval_ms,
-                "firstSubsequentProviderAnswer": answer,
-            })
-    lost_events = {"main": [], "fork": []}
-    counted = {
-        (r.get("nativeThread"), r.get("turnId"), c["item"])
-        for r in [*main, *probes] for c in r.get("nativeCompactions", [])
-    }
+            event["firstSubsequentProviderAnswer"] = answer
+            main_events.append(event)
+
+    fork_keys = {identity(r, c) for r in probes for c in r.get("nativeCompactions", [])}
+    completed_forks = len(fork_keys)
+    lost_fork = []
     for row in incomplete:
         if row.get("method") != "turn/start" or not row.get("sourceId"):
             continue
-        phase = "fork" if row["sourceId"].startswith("probe-") else "main"
-        for c in row.get("nativeCompactions", []):
-            key = (row.get("nativeThread"), row.get("turnId"), c["item"])
-            if key in counted:
+        is_fork = row["sourceId"].startswith("probe-")
+        seen = fork_keys if is_fork else counted
+        for capture in row.get("nativeCompactions", []):
+            key = identity(row, capture)
+            if key in seen:
                 continue
-            counted.add(key)
-            lost_events[phase].append({
-                "turn": row["n"], "sourceId": row["sourceId"], "nativeThread": row.get("nativeThread"),
-                "turnId": row.get("turnId"), "eventId": c["item"], "durationMs": c.get("ms"),
-                "startedEpochMs": c.get("startedEpochMs"), "completedEpochMs": c.get("completedEpochMs"),
-            })
+            seen.add(key)
+            (lost_fork if is_fork else main_events).append(_natural_event(row, capture, False))
+
+    trajectory = _natural_event_intervals(main_events)
+    completed = [e for e in trajectory if e["turnCompleted"]]
     return {
         "observedMainTurns": len(main),
-        "confirmedMainEvents": len(events),
-        "eventsPer100ObservedMainTurns": 100 * len(events) / len(main) if main else None,
-        "independentForkEvents": sum(len(r.get("nativeCompactions", [])) for r in probes),
-        "incompleteMainTurnEvents": lost_events["main"],
-        "incompleteForkEvents": lost_events["fork"],
-        "allConfirmedMainTrajectoryEvents": len(events) + len(lost_events["main"]),
-        "events": events,
+        "confirmedMainEvents": len(completed),
+        "eventsPer100ObservedMainTurns": 100 * len(completed) / len(main) if main else None,
+        "independentForkEvents": completed_forks,
+        "incompleteMainTurnEvents": [e for e in trajectory if not e["turnCompleted"]],
+        "incompleteForkEvents": lost_fork,
+        "allConfirmedMainTrajectoryEvents": len(trajectory),
+        "mainTrajectoryEvents": trajectory,
+        "events": completed,
     }

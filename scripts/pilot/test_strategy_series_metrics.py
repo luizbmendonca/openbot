@@ -60,6 +60,59 @@ class SeriesMetricsTests(unittest.TestCase):
         self.assertEqual(second["msBetweenStarts"], 500)
         self.assertIsNone(second["durationMs"])
 
+    def test_natural_timeline_includes_two_events_from_a_recovered_turn_without_charging_the_rate(self):
+        def capture(item, start, end):
+            return {"item": item, "startedEpochMs": start, "completedEpochMs": end}
+        main = [{"n": n, "sourceId": f"s{n}", "nativeThread": "main", "turnId": f"t{n}",
+                 "nativeCompactions": []} for n in range(1, 201) if n != 24]
+        main[22]["nativeCompactions"] = [capture("a", 100, 130)]
+        main[23]["nativeCompactions"] = [capture("d", 1000, 1020), capture("e", 1100, 1130)]
+        loss = {"n": 24, "sourceId": "s24", "nativeThread": "main", "turnId": "t24", "method": "turn/start",
+                "nativeCompactions": [capture("b", 300, 330), capture("c", 800, 850)]}
+        fork = {"n": 24, "nativeThread": "fork", "turnId": "fork24", "nativeCompactions": [capture("fork", 500, 510)]}
+        measured = natural_cycles(main, [fork], [loss, loss])
+        timeline = measured["mainTrajectoryEvents"]
+        self.assertEqual([e["eventId"] for e in timeline], list("abcde"))
+        self.assertEqual([e["previousMainEventId"] for e in timeline], [None, "a", "b", "c", "d"])
+        self.assertEqual([e["turnsSincePriorEvent"] for e in timeline], [None, 1, 0, 1, 0])
+        self.assertEqual([e["msBetweenStarts"] for e in timeline], [None, 200, 500, 200, 100])
+        self.assertEqual([e["durationMs"] for e in timeline], [30, 30, 50, 20, 30])
+        self.assertEqual([e["turnCompleted"] for e in timeline], [True, False, False, True, True])
+        self.assertEqual([e["eventId"] for e in measured["events"]], list("ade"))
+        self.assertEqual([e["eventId"] for e in measured["incompleteMainTurnEvents"]], list("bc"))
+        self.assertEqual((measured["observedMainTurns"], measured["confirmedMainEvents"],
+                          measured["allConfirmedMainTrajectoryEvents"], measured["independentForkEvents"]),
+                         (199, 3, 5, 1))
+        self.assertAlmostEqual(measured["eventsPer100ObservedMainTurns"], 300 / 199)
+
+    def test_overlapping_natural_events_follow_start_order_and_keep_their_own_durations(self):
+        events = [
+            {"item": "second", "startedEpochMs": 200, "completedEpochMs": 250, "ms": 50},
+            {"item": "first", "startedEpochMs": 100, "completedEpochMs": 300, "ms": 200},
+        ]
+        first, second = natural_cycles([{"n": 12, "nativeCompactions": events}], [])["events"]
+        self.assertEqual((first["eventId"], first["durationMs"]), ("first", 200))
+        self.assertEqual((second["eventId"], second["durationMs"]), ("second", 50))
+        self.assertEqual((second["turnsSincePriorEvent"], second["msBetweenStarts"]), (0, 100))
+
+    def test_missing_natural_start_times_preserve_unknown_predecessors_and_measured_zero(self):
+        main = [
+            {"n": 3, "nativeCompactions": [
+                {"item": "late", "startedEpochMs": 30}, {"item": "unknown", "completedEpochMs": 26},
+                {"item": "early", "startedEpochMs": 10, "completedEpochMs": 10},
+            ]},
+            {"n": 4, "nativeCompactions": [{"item": "untimed", "ms": 17}]},
+            {"n": 5, "nativeCompactions": [{"item": "later", "startedEpochMs": 80, "completedEpochMs": 81}]},
+        ]
+        events = natural_cycles(main, [])["mainTrajectoryEvents"]
+        self.assertEqual([e["eventId"] for e in events], ["early", "unknown", "late", "untimed", "later"])
+        self.assertEqual([e["durationMs"] for e in events], [0, None, None, 17, 1])
+        self.assertTrue(all(e["msBetweenStarts"] is None for e in events))
+        self.assertTrue(all(not e["startOrderKnownWithinTurn"] for e in events[:3]))
+        self.assertIsNone(events[3]["previousMainEventId"])
+        self.assertEqual(events[3]["turnsSincePriorEvent"], 1)
+        self.assertEqual(events[4]["previousMainEventId"], "untimed")
+
     def test_unknown_and_measured_zero_remain_distinct(self):
         data = usage([logged({"inputTokens": 0}), logged({"inputTokens": 9}), logged()])
         self.assertIsNone(data["inputTokens"])

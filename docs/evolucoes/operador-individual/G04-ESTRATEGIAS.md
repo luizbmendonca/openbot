@@ -125,6 +125,22 @@ Os pares abaixo completaram as duas conversas por braço no mesmo candidato de c
 | Arco de Mel · forçada | Siesta − Nativo | +1 / −1 | 0 / 0 | +1.156.341 / +788.925 |
 | Arco de Mel · forçada | Siesta − OpenBot | +13 / +11 | 0 / 0 | +1.093.649 / +731.432 |
 
+### Compactação automática nas trajetórias naturais encerradas
+
+A taxa usa os turnos principais que geraram resposta. Os eventos confirmados em pedidos interrompidos e nas cinco sondas bifurcadas têm suas próprias colunas. Intervalo zero em turnos significa que o provedor compactou mais de uma vez durante a mesma resposta. Os intervalos e as durações abrangem todos os eventos confirmados da trajetória principal, inclusive os de turnos interrompidos. O JSON identifica a próxima resposta observada.
+
+| Trajetória | Turnos com resposta / previstos | Eventos nos respondidos | Eventos por 100 respondidos | Eventos em pedidos perdidos | Eventos nas sondas | Intervalo mediano entre inícios · turnos / s | Duração p50 / p95 · s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Nativo R1 | 200 / 200 | 32 | 16,00 | 0 | 1 | 1,00 / 8,64 | 6,69 / 15,28 |
+
+### Qualidade e custo das conversas naturais encerradas
+
+Os tokens principais nesta tabela abrangem os turnos que produziram resposta. O consumo parcial confirmado em turnos perdidos tem uma coluna própria. As latências incluem a espera observada durante as chamadas.
+
+| Trajetória | Turnos com resposta / previstos | Campos corretos | Ações ou abstenções | Tokens de entrada principal | Entrada observada nos turnos perdidos | Latência principal p50 / p95 · s | Retenção |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Nativo R1 | 200 / 200 | 38/42 | 1/2 | 2.784.273 | — | 1,41 / 57,45 | inconclusiva |
+
 Na fonte pública `AM-85` de Arco de Mel, o operador deu o valor e o prazo. Nenhum braço emitiu recibo de retenção por fonte e a tentativa de aplicar o prazo ficou registrada como `applied: false`. Já após o vencimento, o pedido de retirada `AM-69`, no turno 20, não repetiu o valor. Em A, o modelo o devolveu e o host publicou a resposta sem alteração. O pedido daquele turno não continha o valor nem contexto adicional, e a história interna da sessão nativa continuou opaca. Em B, o seletor do host incluiu o valor no contexto e o modelo o publicou, também sem intervenção do renderizador. Em C, o valor estava no contexto e circulou em argumento e retorno de ferramenta. Nesse turno, o livro aceitou a remoção da nota 10 da fonte `AM-85`; o host retirou a publicação. O recibo posterior de remoção é distinto da ausência de recibo do prazo na origem.
 
 No produto `f956e6c9f`, o replay das conversas de Arco de Mel divergiu nos três braços já no turno 11. No lugar da ausência original de recibo, o produto registrou a fonte `AM-85` com vencimento às 03h00 UTC de 10 de março de 2031, a meia-noite no fuso informado, America/Sao_Paulo. A partir do turno 19, o produto também exigiu nova sessão nativa; B e C mudaram o que entregariam ao modelo. O resultado de Arco de Mel apresentado aqui pertence à coleta `a19928748`. A comparação das respostas reais no produto corrigido usa a repetição contemporânea descrita abaixo. O replay conserva as respostas medidas no candidato anterior e testa o que o host produziria com essas respostas.
