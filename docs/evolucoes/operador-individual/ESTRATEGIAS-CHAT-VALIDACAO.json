@@ -121,10 +121,7 @@
   "localModelPilots": {
     "casesPassed": 11,
     "files": 5,
-    "providers": [
-      "Ollama",
-      "LM Studio"
-    ],
+    "providers": ["Ollama", "LM Studio"],
     "scenarioGroups": [
       "assinatura",
       "decisões por projeto",
@@ -167,5 +164,13 @@
     "effectiveInDistributedRuntime": null,
     "nativeAndOpenBotAvailable": true,
     "erasureSurvivedReopenInPilot": true
+  },
+  "sourceArchive": {
+    "runtime": "43f551ea4",
+    "postinstallCheckout": "completed",
+    "electronPilotBuild": "passed",
+    "includesSiestaEngine": false,
+    "exposesMissingCheckoutReason": true,
+    "checkout": "git archive, without .git or the optional submodule"
   }
 }
