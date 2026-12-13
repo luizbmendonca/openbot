@@ -40,6 +40,7 @@ it("preserves the installed bundled Computer Use capability when permitted along
     code_mode_host: true,
     code_mode: false,
     goals: false,
+    image_generation: false,
     plugins: true,
     computer_use: true,
   });

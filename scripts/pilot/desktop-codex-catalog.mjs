@@ -62,7 +62,7 @@ try {
   );
   await writeFile(
     join(home, "config.toml"),
-    `web_search="live"\nmodel_provider="test"\n[model_providers.test]\nname="test"\nbase_url="http://127.0.0.1:9/v1"\nwire_api="responses"\n[features]\napps=true\nplugins=true\nshell_tool=true\nunified_exec=true\n[mcp_servers.operator_fixture]\ncommand=${JSON.stringify(process.execPath)}\nargs=[${JSON.stringify(mcp)},"outside"]\n`,
+    `web_search="live"\nmodel_provider="test"\n[model_providers.test]\nname="test"\nbase_url="http://127.0.0.1:9/v1"\nwire_api="responses"\n[features]\napps=true\nplugins=true\nimage_generation=true\nshell_tool=true\nunified_exec=true\n[mcp_servers.operator_fixture]\ncommand=${JSON.stringify(process.execPath)}\nargs=[${JSON.stringify(mcp)},"outside"]\n`,
   );
   const marketplace = join(root, "marketplace"),
     plugin = join(marketplace, "plugins", "computer-use");
@@ -125,6 +125,8 @@ try {
         assert.equal(config.agents.enabled, false);
         assert.equal(effective.features.code_mode_host, true);
         assert.equal(config.features.code_mode_host, true);
+        assert.equal(effective.features.image_generation, false);
+        assert.equal(config.features.image_generation, false);
         const declared = effective.features;
         assert.equal(declared.shell_tool, true);
         assert.equal(declared.unified_exec, true);
@@ -182,6 +184,7 @@ try {
           computerPermission: computer,
           effectiveComputerUse: config.features.computer_use,
           method,
+          hostedImageGeneration: config.features.image_generation,
           active,
           dynamicTools: persisted,
         });

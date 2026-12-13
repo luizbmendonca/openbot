@@ -13,6 +13,7 @@ const disabledFeatures = [
   "enable_mcp_apps",
   "code_mode",
   "goals",
+  "image_generation",
   "in_app_browser",
   "in_app_local_automation",
   "tool_suggest",
@@ -53,7 +54,7 @@ async function catalogRequest(client: AgentClient, method: string, params: unkno
 
 export function codexToolSignature(dynamicTools: unknown, allowComputerUse: boolean) {
   return createHash("sha256")
-    .update(JSON.stringify([3, disabledFeatures, webSearch, dynamicTools, allowComputerUse]))
+    .update(JSON.stringify([4, disabledFeatures, webSearch, dynamicTools, allowComputerUse]))
     .digest("hex");
 }
 

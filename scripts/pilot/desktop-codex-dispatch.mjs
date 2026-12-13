@@ -43,14 +43,35 @@ function declarations(body) {
   const bridge = all.find((t) => t.name === "functions")?.tools?.find((t) => t.name === "exec");
   assert(bridge, "This CLI/model did not advertise the expected functions.exec transport.");
   const nested = [...bridge.description.matchAll(/### `([a-zA-Z0-9_]+)`/gu)].map((m) => m[1]);
-  const deferred = body.input
-    .filter((i) => i.role === "developer" && i.type === "message")
-    .flatMap((i) =>
-      (i.content ?? []).flatMap((c) =>
-        [...String(c.text ?? "").matchAll(/^- ([a-z0-9_]+):/gmu)].map((m) => m[1]),
-      ),
-    );
-  return { nested, deferred: [...new Set(deferred)] };
+  const developerText = body.input
+    .filter((item) => item.type === "message" && item.role === "developer")
+    .flatMap((item) => (item.content ?? []).map((part) => String(part.text ?? "")));
+  function sectionNames(heading) {
+    const names = new Set();
+    for (const message of developerText) {
+      const lines = message.split("\n");
+      const start = lines.findIndex((line) => line.trim() === heading);
+      if (start < 0) continue;
+      for (const line of lines.slice(start + 1)) {
+        if (!line.trim()) continue;
+        const name = /^- ([\w.-]+):/u.exec(line)?.[1];
+        if (!name) break;
+        names.add(name);
+      }
+    }
+    return [...names];
+  }
+  const topLevel = all.flatMap((tool) =>
+    tool.type === "namespace"
+      ? tool.tools.map((fn) => `${tool.name}.${fn.name}`)
+      : [tool.name ?? tool.type],
+  );
+  return {
+    topLevel,
+    nested,
+    deferred: sectionNames("Deferred tool namespaces:"),
+    skills: sectionNames("### Available skills"),
+  };
 }
 
 function streamResponse(res, body, row) {
@@ -67,6 +88,11 @@ function streamResponse(res, body, row) {
   assert(current.nested.includes("openbot_browser__snapshot"));
   assert(!current.nested.some((n) => /spawn_agent|create_goal|outside_qa|codex_apps/u.test(n)));
   assert(!current.deferred.some((n) => n.startsWith("multi_agent")));
+  assert(
+    current.nested.includes("view_image") && current.nested.includes("openbot_browser__screenshot"),
+  );
+  const exposedNames = [...current.topLevel, ...current.nested, ...current.deferred];
+  assert(!exposedNames.some((name) => /imagegen|image_generation/iu.test(name)));
   row.modelVisible = current;
   const text = "Sonda local concluída.";
   let item;
@@ -78,7 +104,9 @@ function streamResponse(res, body, row) {
       name: "exec",
       call_id: `call_${id}`,
       status: "completed",
-      input: scripts[row.action],
+      input:
+        'text("IMG_CAP="+JSON.stringify({listingAvailable:typeof ALL_TOOLS!=="undefined",listed:typeof ALL_TOOLS==="undefined"?[]:ALL_TOOLS.filter(t=>/image.*gen/i.test(t.name)).map(t=>t.name),binding:typeof tools.imagegen__imagegen}));' +
+        scripts[row.action],
     };
   } else {
     const result = body.input.filter((i) => i.type === "custom_tool_call_output").at(-1)?.output;
@@ -86,16 +114,26 @@ function streamResponse(res, body, row) {
     const content = Array.isArray(result)
       ? result.map((part) => part.text).join("\n")
       : String(result);
-    if (row.action === "recall") assert(content.includes(marker), "Missing sourced Siesta note");
+    const imageMetadata = /IMG_CAP=(\{[^\n]+?\})/u.exec(content)?.[1];
+    assert(imageMetadata, "Missing image capability inspection");
+    row.imageCapability = JSON.parse(imageMetadata);
+    assert.equal(row.imageCapability.binding, "undefined");
+    assert.deepEqual(row.imageCapability.listed, []);
+    const actionOutput = content.replace(`IMG_CAP=${imageMetadata}`, "");
+    if (row.action === "recall")
+      assert(actionOutput.includes(marker), "Missing sourced Siesta note");
     else if (row.action === "absent")
-      assert(content.includes("undefined"), "Book unexpectedly available");
+      assert(actionOutput.includes("undefined"), "Book unexpectedly available");
     else
-      assert(content.includes(row.botId), "Host roster did not return the isolated operator agent");
+      assert(
+        actionOutput.includes(row.botId),
+        "Host roster did not return the isolated operator agent",
+      );
     assert(!content.includes("code-mode host is disabled"));
     row.result = {
       observed: true,
-      containsFixtureNote: content.includes(marker),
-      bookUndefined: content.includes("undefined"),
+      containsFixtureNote: actionOutput.includes(marker),
+      bookUndefined: actionOutput.includes("undefined"),
     };
     item = {
       id: `msg_${id}`,
@@ -177,7 +215,7 @@ try {
   await writeFile(dummy, `require("node:fs").writeFileSync(${JSON.stringify(started)},"started");`);
   await writeFile(
     join(home, "config.toml"),
-    `model_provider="fixture"\n[model_providers.fixture]\nname="Local fixture"\nbase_url="http://127.0.0.1:${server.address().port}/v1"\nwire_api="responses"\nsupports_websockets=false\nrequires_openai_auth=false\n[agents]\nenabled=true\n[mcp_servers.outside_qa]\ncommand=${JSON.stringify(process.execPath)}\nargs=[${JSON.stringify(dummy)}]\n`,
+    `model_provider="fixture"\n[model_providers.fixture]\nname="Local fixture"\nbase_url="http://127.0.0.1:${server.address().port}/v1"\nwire_api="responses"\nsupports_websockets=false\nrequires_openai_auth=false\n[features]\nimage_generation=true\n[agents]\nenabled=true\n[mcp_servers.outside_qa]\ncommand=${JSON.stringify(process.execPath)}\nargs=[${JSON.stringify(dummy)}]\n`,
   );
   for (const key of Object.keys(process.env))
     if (!["PATH", "SYSTEMROOT", "SystemRoot", "TMPDIR", "TEMP", "TMP", "LANG"].includes(key))
@@ -200,9 +238,12 @@ try {
     // The desktop's startup check sees a synthetic account record; the empty CLI profile never logs in.
     if (method === bootstrap[0]) return { account: { type: "chatgpt", planType: "fixture" } };
     if (method === bootstrap[1]) return { rateLimits: {} };
-    if (active && ["thread/start", "thread/resume"].includes(method))
+    if (active && ["thread/start", "thread/resume"].includes(method)) {
+      assert.equal(params.config.features.image_generation, false);
       active.sessionActions.push(method);
+    }
     const result = await rpc.call(this, method, params, ...rest);
+    if (method === "config/read") assert.equal(result.config.features.image_generation, false);
     if (method === "mcpServerStatus/list")
       assert(
         result.data.every((s) => s.runtimeStatus === "disabled"),
@@ -317,6 +358,7 @@ try {
         bundledNativeToolModes: nativeModels,
         provider:
           "Synthetic streaming Responses API on loopback. Only account/read and account/rateLimits/read are replaced at bootstrap. No login or external inference.",
+        hostedImageGeneration: false,
         unselectedMcpStarts: 0,
         rows,
       },
