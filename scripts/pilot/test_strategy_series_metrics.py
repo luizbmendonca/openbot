@@ -1,9 +1,16 @@
+import gzip
+import json
+import runpy
+import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from strategy_series_metrics import (
-    DIAGNOSTIC_CATALOG, FORMAL_CATALOG, PAIRS, compare_replicates, finished_conversation,
-    forced_compaction_answers, natural_cycles, outcome, paired_results, replay_qualification,
-    scenario_outcomes, usage,
+    DIAGNOSTIC_CATALOG, FORMAL_CATALOG, PAIRS, TOKEN_METRICS, compare_replicates, cost_of, finished_conversation,
+    forced_compaction_answers, incomplete_native_calls, natural_cycles, outcome, paired_results, replay_qualification,
+    scenario_outcomes, service_retry_lower_bounds, usage,
 )
 
 
@@ -236,6 +243,112 @@ class SeriesMetricsTests(unittest.TestCase):
         del request["nativeCompactions"][0]["firstAnswerItemId"]
         legacy, = forced_compaction_answers(main, [], [request])
         self.assertIsNone(legacy["firstSubsequentMainProviderAnswer"])
+
+    def test_legacy_timeout_is_one_unknown_call_and_has_no_invented_turn_identity(self):
+        end = {"kind": "end", "status": "incomplete", "error": "Timed out waiting for turn/start"}
+        prior = {"kind": "turn", **logged({"inputTokens": 6})}
+        legacy, = incomplete_native_calls([prior, end])
+        self.assertEqual(legacy["trace"], "legacy-timeout")
+        self.assertIsNone(legacy["sourceId"])
+        self.assertIsNone(legacy["acceptedByAppServer"])
+        partial_cost = usage([legacy])
+        self.assertEqual(partial_cost["callsWithoutUsage"], 1)
+        for metric in TOKEN_METRICS:
+            self.assertIsNone(partial_cost[metric])
+            self.assertIsNone(partial_cost["observedTokenSubtotals"][metric])
+            self.assertEqual(partial_cost["callsMissingMetric"][metric], 1)
+        partial = {**legacy, "kind": "incomplete-native-call", "acceptedByAppServer": True}
+        tagged, = incomplete_native_calls([prior, partial, end])
+        self.assertEqual(tagged["trace"], "partial")
+        unrelated = {**end, "error": "different error"}
+        self.assertEqual(incomplete_native_calls([prior, unrelated]), [])
+
+    def test_partial_tokens_stay_a_subtotal_separate_from_completed_work(self):
+        prior = {"kind": "turn", **logged({"inputTokens": 12, "outputTokens": 4})}
+        row = {"kind": "incomplete-native-call", "method": "turn/start", "sourceId": "test",
+               "acceptedByAppServer": True, **logged({"inputTokens": 3, "outputTokens": 0}, {"inputTokens": 2})}
+        partial = usage(incomplete_native_calls([prior, row]))
+        self.assertEqual(partial["calls"], 1)
+        self.assertEqual(partial["callsWithoutUsage"], 0)
+        cohort = cost_of({"attempt": {"tokens": {"main": usage([prior]), "incompleteNativeCalls": partial},
+                                     "turns": 1}})
+        self.assertEqual(cohort["observedMainTurns"], 1)
+        phases = cohort["phases"]
+        self.assertEqual(phases["main"]["inputTokens"], 12)
+        self.assertEqual(phases["incompleteNativeCalls"]["attemptedCalls"], 1)
+        self.assertIsNone(phases["incompleteNativeCalls"]["providerCalls"])
+        self.assertEqual(partial["observedTokenSubtotals"]["inputTokens"], 5)
+        self.assertEqual(partial["observedTokenSubtotals"]["outputTokens"], 0)
+        for metric in TOKEN_METRICS:
+            self.assertIsNone(phases["incompleteNativeCalls"][metric])
+            self.assertEqual(partial["callsMissingMetric"][metric], 1)
+
+    def test_interrupted_fork_does_not_charge_the_parent_token_update_again(self):
+        parent_update = {"cumulative": {"input": 7}, "last": {"input": 2}, "delta": {"inputTokens": 2}}
+        prior = {"kind": "turn", "usage": [parent_update]}
+        fork = {"kind": "incomplete-native-call", "method": "turn/start", "sourceId": "probe-2",
+                "usage": [parent_update]}
+        self.assertEqual(incomplete_native_calls([prior, fork])[0]["usage"], [])
+        fork["usage"].append({"cumulative": {"input": 11}, "last": {"input": 4}, "delta": {"inputTokens": 4}})
+        observed = usage(incomplete_native_calls([prior, fork]))["observedTokenSubtotals"]
+        self.assertEqual(observed["inputTokens"], 4)
+
+    def test_retry_samples_follow_physical_identity_and_reconcile_newer_snapshot(self):
+        dates = {"active": "1970-01-01T00:01:40.250Z", "new": "1970-01-01T00:01:40.250Z",
+                 "historical-loss/active": "1970-01-01T00:01:30Z", "historical-loss/other": "1970-01-01T00:01:30Z"}
+        def sampled(ts, count):
+            return {"snapshotUtc": ts, "status429": count, "waitSeconds": count, "maxWaitSeconds": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp)
+            archived = raw / "historical-loss"
+            archived.mkdir()
+            filename = "provider-retries-sampled.json"
+            (raw / filename).write_text(json.dumps({
+                "active": sampled(100.249, 18), "new": sampled(100.250, 1), "absent": sampled(121, 15),
+                "historical-loss/active": sampled(99.2, 17), "historical-loss/other": sampled(98.5, 2),
+            }))
+            (archived / filename).write_text(json.dumps({"active.jsonl": sampled(98, 16), "other": sampled(99.1, 3)}))
+            result = service_retry_lower_bounds(raw, dates)
+            self.assertEqual(result, {"new": sampled(100.25, 1), "historical-loss/active": sampled(99.2, 17),
+                                      "historical-loss/other": sampled(99.1, 3)})
+
+    def test_report_redacts_partial_independent_trace_and_does_not_grade_or_count_it(self):
+        # Stub the examiner so even the corpus loader and fixtures are never opened.
+        report_script = Path(__file__).with_name("report-strategy-series.py")
+        spec = {"forced5": {"hash": "synthetic", "questions": [], "marker": "synthetic-marker",
+                            "operatorMentionsMarker": {}, "probes": []}}
+        start = {"kind": "start", "date": "1970-01-01T00:01:40Z", "series": "forced", "variant": 5,
+                 "arm": "A", "total": 30, "nativeThread": "local-test", "strategyState": {"effective": "native"},
+                 "corpusSha256": "synthetic", "runtimeSha256": "mock", "runtimeFiles": {},
+                 "fixtureSha256": "12a88112d27476ed91ab382cf0762e7cf2176b500ce6e3557754ad1040da3c46",
+                 "outputTokenBudgetPerTurn": 2048, "config": {"features": {"shell_tool": False}}}
+        partial = {"kind": "incomplete-native-call", "n": 27, "sourceId": "never-publish-source",
+                   "nativeThread": "local-test", "method": "turn/start", "acceptedByAppServer": True,
+                   "turnId": "never-publish-turn", "partialModelReply": "never-publish-answer",
+                   "wire": [{"text": "never-publish-wire"}], "outputSchema": None, "memoryToolCalls": [],
+                   "usage": [{"delta": {"inputTokens": 8, "outputTokens": 4}}]}
+        end = {"kind": "end", "status": "incomplete", "error": "Timed out waiting for turn/start"}
+        with tempfile.TemporaryDirectory() as tmp:
+            raw, output = Path(tmp) / "raw", Path(tmp) / "out"
+            raw.mkdir()
+            name = "forced-5-r1-A"
+            (raw / (name + ".jsonl")).write_text("".join(json.dumps(row) + "\n" for row in [start, partial, end]))
+            argv = [str(report_script), str(raw), str(output), "--withhold-independent-details"]
+            with patch.object(sys, "argv", argv), patch("subprocess.check_output", return_value=json.dumps(spec)):
+                runpy.run_path(str(report_script), run_name="__main__")
+            published = (output / "G04-ESTRATEGIAS.json").read_text()
+            self.assertNotIn("never-publish-", published)
+            self.assertEqual(gzip.decompress((output / "G04-ESTRATEGIAS-CHAMADAS.jsonl.gz").read_bytes()), b"")
+            data = json.loads(published)
+            run = data["runs"][name]
+            self.assertEqual((run["turns"], run["probes"], run["published"]["semantic"]), (0, 0, [0, 0]))
+            self.assertEqual(run["outputBudgetSummary"]["unknownCalls"], 1)
+            self.assertIsNone(run["outputBudgetSummary"]["largestMeasuredOutput"])
+            self.assertEqual(run["outputBudgetSummary"]["largestObservedPartialOutput"], 4)
+            incomplete = data["consumptionByCohort"]["additionalIndependent"]["phases"]["incompleteNativeCalls"]
+            self.assertEqual(incomplete["observedTokenSubtotals"]["inputTokens"], 8)
+            self.assertIsNone(incomplete["inputTokens"])
+            self.assertEqual(incomplete["attemptedCalls"], 1)
 
     def test_last_turn_is_not_a_conversation_completion(self):
         for kind in ("turn", "probe", "compact-request"):

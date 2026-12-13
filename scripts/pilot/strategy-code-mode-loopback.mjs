@@ -1,7 +1,18 @@
 // Exercise the native dispatcher with a local Responses HTTP fixture and no account credentials.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -15,6 +26,7 @@ import {
   installCatalog,
   isolatedFeatures,
 } from "./strategy-model-catalog.mjs";
+import { preserveSeriesCheckpoint } from "./strategy-profile-checkpoint.mjs";
 
 const inventoryFixture = {
   type: "mcpToolCall",
@@ -36,7 +48,7 @@ for (const changed of [
 ]) {
   assert.equal(auditedEmptyInventory("item/completed", { ...inventoryFixture, ...changed }), null);
 }
-const [reportPath, catalogPath] = process.argv.slice(2);
+const [reportPath, catalogPath, checkpointCheck] = process.argv.slice(2);
 assert.ok(
   reportPath,
   "Usage: node scripts/pilot/strategy-code-mode-loopback.mjs REPORT.json [models_cache.json]",
@@ -110,6 +122,12 @@ const server = createServer(async (req, res) => {
       phase.advertised = advertised;
     }
     phase.requests++;
+    if (phase.holdUntilStop) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(": synthetic provider accepted the request and is waiting\n\n");
+      phase.forwarded();
+      return;
+    }
     const callId = phase.callId;
     if (phase.requests === 2) {
       const receipt = (body.input ?? []).find(
@@ -265,6 +283,8 @@ try {
     await checkConfig(client);
   };
   const results = [];
+  let lastMainThread;
+  let checkpoint;
   const check = async (arm, stage, thread, tools) => {
     const inventory = await checkThreadCatalog(client, thread.id, arm, tools);
     let finish;
@@ -377,9 +397,88 @@ try {
       const restored = (await client.request("thread/resume", { ...common, threadId: main.id }))
         .thread;
       await check(arm, "resume", restored, tools);
+      lastMainThread = main.id;
     }
   } finally {
     store.taskMemory.close();
+  }
+  if (checkpointCheck === "--verify-checkpoint") {
+    const audit = await mkdtemp(join(tmpdir(), "openbot-g04-checkpoint-"));
+    const marker = "Reconcile this single synthetic input.";
+    try {
+      let forwarded;
+      const received = new Promise((resolve) => {
+        forwarded = resolve;
+      });
+      phase = { holdUntilStop: true, requests: 0, forwarded, finish() {} };
+      const ack = await client.request("turn/start", {
+        threadId: lastMainThread,
+        input: [{ type: "text", text: marker }],
+        environments: [],
+      });
+      let timeout;
+      try {
+        await Promise.race([
+          received,
+          new Promise((_, reject) => {
+            timeout = setTimeout(
+              () => reject(Error("Local provider did not receive the test request")),
+              15000,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(timeout);
+      }
+      await client.stop();
+      await mkdir(join(audit, "incomplete-checkpoints"), { mode: 0o700 });
+      const sentinel = join(audit, "synthetic-auth-sentinel");
+      await writeFile(sentinel, "synthetic", { mode: 0o600 });
+      await symlink(sentinel, join(home, "auth.json"));
+      await preserveSeriesCheckpoint({
+        scratch: root,
+        home,
+        rawPath: join(audit, "test.jsonl"),
+        series: "forced",
+        incomplete: true,
+        thread: lastMainThread,
+      });
+      const saved = join(audit, "incomplete-checkpoints", "test");
+      const descriptor = JSON.parse(await readFile(join(saved, "checkpoint.json"), "utf8"));
+      assert.equal(descriptor.status, "incomplete");
+      assert.equal(descriptor.nativeThread, lastMainThread);
+      assert.equal(descriptor.originalDirectory, root);
+      await assert.rejects(lstat(join(saved, "codex", "auth.json")), { code: "ENOENT" });
+      assert.equal(await readFile(sentinel, "utf8"), "synthetic");
+      await rename(saved, descriptor.originalDirectory);
+      await start();
+      const reconciled = await client.request("thread/read", {
+        threadId: lastMainThread,
+        includeTurns: true,
+      });
+      const turn = reconciled.thread.turns.find((item) => item.id === ack.turn.id);
+      assert.ok(turn);
+      const userInputs = turn.items.filter(
+        (item) => item.type === "userMessage" && item.content?.some((part) => part.text === marker),
+      );
+      assert.equal(userInputs.length, 1);
+      assert.equal(turn.items.filter((item) => item.type === "agentMessage").length, 0);
+      assert.equal(phase.requests, 1);
+      checkpoint = {
+        sameNativeThread: true,
+        sameTurnId: true,
+        statusAfterRestart: turn.status,
+        recordedMatchingOperatorInputs: userInputs.length,
+        operatorInputResent: false,
+        recordedProviderAnswers: 0,
+        credentialLinkAbsent: true,
+        absolutePathRestored: true,
+        localProviderRequests: phase.requests,
+      };
+      phase = undefined;
+    } finally {
+      await rm(audit, { recursive: true, force: true });
+    }
   }
   const report = {
     revision,
@@ -390,6 +489,7 @@ try {
     upstreamModelCalls: 0,
     upstreamToolCalls: 0,
     credentialsCopied: false,
+    ...(checkpoint ? { incompleteCheckpoint: checkpoint } : {}),
     results,
   };
   await writeFile(resultPath, JSON.stringify(report, null, 2) + "\n");

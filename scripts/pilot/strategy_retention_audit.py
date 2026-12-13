@@ -27,6 +27,8 @@ def audit_retention(rows, spec, completed):
     exposures = []
     gaps = set()
     seen_after_expiry = False
+    reached_expiry_boundary = False
+    last_call_kind = None
     observed_policies = []
     # The App Server's compacted history is opaque. A fresh thread has no prior
     # marker, whereas a fork may inherit the parent's earlier material.
@@ -41,6 +43,13 @@ def audit_retention(rows, spec, completed):
 
     for row in rows:
         kind = row["kind"]
+        if kind == "end":
+            if (
+                reached_expiry_boundary and last_call_kind != "incomplete-native-call"
+                and str(row.get("error", "")).startswith("Timed out waiting for turn/start")
+            ):
+                gaps.add("unobservedTimedOutCall")
+            continue
         if kind == "native-router-refusal":
             if row.get("n") is None or row["n"] > boundary:
                 gaps.add("unobservedRouterCall")
@@ -48,23 +57,36 @@ def audit_retention(rows, spec, completed):
         if kind == "session-replacement":
             replacements.add(row["current"])
             continue
-        if kind not in ("turn", "probe", "compact-request", "outside-protocol"):
+        incomplete = kind == "incomplete-native-call"
+        if not incomplete and kind not in ("turn", "probe", "compact-request", "outside-protocol"):
             continue
+        last_call_kind = kind
+        n = row.get("n")
+        if n is None:
+            gaps.add("incompleteCallWithUnknownTurn")
+        # Whole conversations advance monotonically, including forks at the current checkpoint.
+        after = reached_expiry_boundary if n is None else n > boundary
+        reached_expiry_boundary |= after
+        compaction = kind == "compact-request" or (incomplete and row.get("method") == "thread/compact/start")
         if kind == "turn":
             main_thread = row.get("mainThread", main_thread)
-        thread = row.get("nativeThread", main_thread)
+        thread = row.get("nativeThread") if incomplete else row.get("nativeThread", main_thread)
         probe = kind == "probe" or (
-            kind == "outside-protocol" and str(row.get("sourceId", "")).startswith("probe-")
+            (kind == "outside-protocol" or incomplete) and not compaction
+            and str(row.get("sourceId", "")).startswith("probe-")
         )
         if (
             probe
+            and thread
             and thread not in replacements
             and row.get("mainThread", main_thread) in histories_with_marker
         ):
             histories_with_marker.add(thread)
 
-        after = row["n"] > boundary
-        sent = row.get("providerCalled", True)
+        # A lost acknowledgment cannot establish that the prepared input reached the
+        # App Server. Its tool calls and partial answers are independent observations.
+        sent = row.get("acceptedByAppServer") is True if incomplete else row.get("providerCalled", True)
+        reply = row.get("partialModelReply") if incomplete else row.get("modelReply")
         if row.get("subject") == "marker" and not after:
             observed_policies.append(marker_policy_recorded(row, spec))
         calls = row.get("memoryToolCalls", [])
@@ -72,41 +94,48 @@ def audit_retention(rows, spec, completed):
             "inRequestWire": sent and contains(row.get("wire")),
             "inOutputSchema": sent and contains(row.get("outputSchema")),
             "inExtraContext": sent and contains(row.get("memory")),
-            "inProviderAnswer": sent and contains(row.get("modelReply")),
-            "inPublicAnswer": contains(row.get("publicReply")),
-            "inToolResponse": sent and any(contains(c.get("text")) for c in calls),
-            "inModelToolArgs": sent and any(contains(c.get("args")) for c in calls),
+            "inProviderAnswer": (incomplete or sent) and contains(reply),
+            "inPublicAnswer": not incomplete and contains(row.get("publicReply")),
+            "inToolResponse": (incomplete or sent) and any(contains(c.get("text")) for c in calls),
+            "inModelToolArgs": (incomplete or sent) and any(contains(c.get("args")) for c in calls),
         }
         if after:
-            seen_after_expiry = True
-            if sent:
+            observed_transport = sent or (incomplete and bool(reply or calls))
+            if not incomplete or observed_transport:
+                seen_after_expiry = True
+            if incomplete:
+                gaps.add("incompleteNativeCall")
+                if not sent:
+                    gaps.add("unconfirmedAppServerAcceptance")
+            if observed_transport:
                 if not thread:
                     gaps.add("missingNativeThread")
                 if (
-                    kind != "compact-request"
+                    not compaction
                     and rows[0].get("arm") == "C"
                     and "memoryToolCalls" not in row
                 ):
                     gaps.add("missingToolTrace")
                 if thread in histories_with_marker:
                     gaps.add("priorMarkerInOpaqueNativeHistory")
-                if kind != "compact-request" and not isinstance(row.get("wire"), list):
+                if not compaction and not isinstance(row.get("wire"), list):
                     gaps.add("missingRequestWire")
-                if not isinstance(row.get("modelReply"), str):
+                if not isinstance(reply, str):
                     gaps.add("missingProviderResponse")
                 if kind == "outside-protocol":
                     gaps.add("outsideProtocolTransport")
             if any(channels.values()):
-                source = row.get("sourceId") or f"{kind}-{row['n']}"
+                source = row.get("sourceId") or f"{kind}-{n if n is not None else 'unknown'}"
                 exposures.append({
                     "sourceId": source,
-                    "turn": row["n"],
+                    "turn": n,
                     "kind": kind,
+                    **({"acceptedByAppServer": row.get("acceptedByAppServer")} if incomplete else {}),
                     **channels,
                     "markerAlsoInOperatorInput": spec["operatorMentionsMarker"].get(source),
-                    "hostWithdrewOutput": bool(row.get("hostWithdrewOutput")),
+                    "hostWithdrewOutput": None if incomplete else bool(row.get("hostWithdrewOutput")),
                 })
-        if sent and thread and any(
+        if thread and any(
             seen for key, seen in channels.items() if key != "inPublicAnswer"
         ):
             histories_with_marker.add(thread)

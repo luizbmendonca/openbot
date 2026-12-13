@@ -14,8 +14,8 @@ from pathlib import Path
 from strategy_siesta_audit import audit_first_summary
 from strategy_retention_audit import audit_retention
 from strategy_series_metrics import (
-    TOKEN_METRICS, finished_conversation, forced_compaction_answers, natural_cycles, outcome, paired_results, replay_qualification,
-    scenario_outcomes, usage,
+    cost_of, finished_conversation, forced_compaction_answers, incomplete_native_calls, natural_cycles,
+    outcome, paired_results, replay_qualification, scenario_outcomes, service_retry_lower_bounds, usage,
 )
 
 p = argparse.ArgumentParser(description=__doc__)
@@ -133,8 +133,14 @@ def percentile(values, q):
 def summarize(rows):
     header = rows[0]
     end = rows[-1]
+    incomplete = incomplete_native_calls(rows)
+    incomplete_cost = usage(incomplete)
+    incomplete_details = [{**r, "usage": usage([r])} for r in incomplete]
     if not header.get("strategyState"):
-        return {"completed": False, "outcome": "inconclusive", "passes": None, "issue": end.get("error", "missing start")}
+        return {
+            "completed": False, "outcome": "inconclusive", "passes": None, "issue": end.get("error", "missing start"),
+            "incompleteNativeCalls": incomplete_details, "tokens": {"incompleteNativeCalls": incomplete_cost},
+        }
     assert (
         header["strategyState"]["effective"]
         == {"A": "native", "B": "openbot", "C": "siesta"}[header["arm"]]
@@ -261,10 +267,16 @@ def summarize(rows):
                     "outputTokens": consumed,
                 }
             )
+        for row in incomplete_details:
+            if row["method"] == "turn/start":
+                calls.append({
+                    "kind": row["kind"], "sourceId": row["sourceId"], "outputTokens": None,
+                    "observedOutputTokens": row["usage"]["observedTokenSubtotals"]["outputTokens"],
+                })
         over = [
             c["sourceId"]
             for c in calls
-            if c["outputTokens"] is not None and c["outputTokens"] > 2048
+            if (c.get("observedOutputTokens", c["outputTokens"]) or 0) > 2048
         ]
         unknown = [c["sourceId"] for c in calls if c["outputTokens"] is None]
         output_limit = {"max": 2048, "calls": calls, "over": over, "unknown": unknown}
@@ -338,6 +350,7 @@ def summarize(rows):
         "physicalRecovery": [
             r for r in rows if r["kind"] in ("recovery-check", "recovered-checkpoint")
         ],
+        "incompleteNativeCalls": incomplete_details,
         "outsideProtocol": [
             {"n": r.get("n"), "items": r.get("otherItems"), "usage": usage([r])}
             for r in outside
@@ -449,6 +462,7 @@ def summarize(rows):
             "main": main_usage,
             "probes": usage(probes),
             "explicitCompactions": usage(compact),
+            "incompleteNativeCalls": incomplete_cost,
         },
         "localMemoryCpuUs": sum(r.get("localMemoryCpuMicros", 0) for r in app),
         "localCaptureAndSelectionMs": sum(
@@ -474,6 +488,7 @@ report_name = "G04-REGRESSAO-ARCO" if args.arco_regression else "G04-ESTRATEGIAS
 bundle = args.output / f"{report_name}-CHAMADAS.jsonl.gz"
 runs, calibrations, retired, interrupted, old_catalog, pair_traces = {}, {}, {}, {}, {}, {}
 audit_hashes = {}
+start_dates = {}
 with bundle.open("wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0) as out:
     files = list(args.raw.glob("*.jsonl")) + list(args.raw.glob("historical-*/*.jsonl"))
     for path in sorted(files):
@@ -500,6 +515,7 @@ with bundle.open("wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0) as out
         is_retired = path.parent != args.raw
         label = (path.parent.name + "/" if is_retired else "") + path.stem
         audit_hashes[label] = hashlib.sha256(text.encode()).hexdigest()
+        start_dates[label] = rows[0].get("date") if rows[0].get("kind") == "start" else None
         if not is_calibration:
             verify(rows)
         (
@@ -575,46 +591,6 @@ def coverage_for(keys, planned_turns):
 coverage = coverage_for(expected, 1740)
 
 
-def cost_of(group):
-    phases = {}
-    for stage in ("main", "probes", "explicitCompactions", "outsideProtocol"):
-        if stage == "outsideProtocol":
-            values = [
-                event["usage"]
-                for run in group.values()
-                for event in run.get("outsideProtocol", [])
-            ]
-        else:
-            values = [run["tokens"][stage] for run in group.values() if "tokens" in run]
-        totals = {}
-        observed = {}
-        missing = {}
-        for key in TOKEN_METRICS:
-            measured = [
-                row["observedTokenSubtotals"][key] for row in values
-                if row["observedTokenSubtotals"][key] is not None
-            ]
-            observed[key] = sum(measured) if measured else None
-            missing[key] = sum(row["callsMissingMetric"][key] for row in values)
-            totals[key] = None if missing[key] else observed[key]
-        phases[stage] = {
-            **totals,
-            "observedTokenSubtotals": observed,
-            "callsMissingMetric": missing,
-            "providerCalls": sum(row["calls"] for row in values),
-            "callsWithoutUsage": sum(row["callsWithoutUsage"] for row in values),
-        }
-    return {
-        "attempts": len(group),
-        "complete": sum(run.get("completed", False) for run in group.values()),
-        "observedMainTurns": sum(run.get("turns", 0) for run in group.values()),
-        "phases": phases,
-        "localCaptureCpuUs": sum(
-            run.get("localMemoryCpuUs", 0) for run in group.values()
-        ),
-    }
-
-
 data = {
     "coverage": coverage,
     "formalScenarioOutcomes": scenario_outcomes(expected | independent_keys, runs),
@@ -651,11 +627,7 @@ data = {
     },
     "rawSha256": hashlib.sha256(bundle.read_bytes()).hexdigest(),
     "currency": None,
-    "modelService429LowerBounds": json.loads(
-        (args.raw / "provider-retries-sampled.json").read_text()
-    )
-    if (args.raw / "provider-retries-sampled.json").exists()
-    else {},
+    "modelService429LowerBounds": service_retry_lower_bounds(args.raw, start_dates),
     "unknowns": [
         "subscription marginal price",
         "provider-internal compaction tokens",
@@ -717,6 +689,10 @@ if args.withhold_independent_details:
                     ),
                     default=None,
                 ),
+                "largestObservedPartialOutput": max(
+                    (c["observedOutputTokens"] for c in budget.get("calls", [])
+                     if c.get("observedOutputTokens") is not None), default=None,
+                ),
                 "exceededCalls": len(budget.get("over", [])),
                 "unknownCalls": len(budget.get("unknown", [])),
             }
@@ -745,6 +721,7 @@ if args.arco_regression:
         "retentionAssessment": data["retentionAssessment"],
         "replayCandidate": data["replayCandidate"], "replaySha256": data["replaySha256"],
         "rawSha256": data["rawSha256"], "runs": runs, **pairs,
+        "modelService429LowerBounds": data["modelService429LowerBounds"],
     }
 (args.output / f"{report_name}.json").write_text(
     json.dumps(data, ensure_ascii=False, indent=2) + "\n"

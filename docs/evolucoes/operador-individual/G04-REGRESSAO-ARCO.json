@@ -94,6 +94,27 @@
         },
         "providerCalls": 0,
         "callsWithoutUsage": 0
+      },
+      "incompleteNativeCalls": {
+        "inputTokens": null,
+        "cachedInputTokens": null,
+        "cacheWriteInputTokens": null,
+        "outputTokens": null,
+        "observedTokenSubtotals": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null
+        },
+        "callsMissingMetric": {
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 0
+        },
+        "providerCalls": 0,
+        "callsWithoutUsage": 0,
+        "attemptedCalls": 0
       }
     },
     "localCaptureCpuUs": 1102117
@@ -216,6 +237,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -701,6 +723,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 216828,
@@ -921,6 +964,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -1499,6 +1543,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 438767,
@@ -1647,6 +1712,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -2298,6 +2364,27 @@
             "outputTokens": 0
           },
           "calls": 5,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
         }
@@ -3180,5 +3267,6 @@
         }
       }
     ]
-  }
+  },
+  "modelService429LowerBounds": {}
 }

@@ -6,12 +6,10 @@ import { appendFileSync } from "node:fs";
 import {
   appendFile,
   cp,
-  lstat,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
-  rename,
   rm,
   symlink,
   writeFile,
@@ -32,6 +30,7 @@ import {
   installCatalog,
   isolatedFeatures,
 } from "./strategy-model-catalog.mjs";
+import { preserveSeriesCheckpoint } from "./strategy-profile-checkpoint.mjs";
 
 const arguments_ = process.argv.slice(2);
 const newStrategies = arguments_[0] === "--strategies";
@@ -112,6 +111,7 @@ const write = (info) => appendFile(rawPath, JSON.stringify(info) + "\n");
 let client, memory, thread, lib, runtimeFiles;
 let interrupted = false;
 let preserveUnexpected = false;
+let incomplete = false;
 async function retryTelemetry() {
   if (!newStrategies || replayLog) return undefined;
   const path = (await readdir(home).catch(() => [])).find((name) => /^logs.*\.sqlite$/.test(name));
@@ -311,8 +311,12 @@ async function native(method, nativeThread, params) {
   };
   active = observation;
   let timer;
+  let acceptedByAppServer = false;
+  let acknowledgedTurnId = null;
   try {
-    await client.request(method, params);
+    const acknowledgment = await client.request(method, params);
+    acceptedByAppServer = true;
+    acknowledgedTurnId = acknowledgment?.turn?.id ?? null;
     const result = await Promise.race([
       completion,
       new Promise((_, reject) => {
@@ -343,6 +347,25 @@ async function native(method, nativeThread, params) {
       otherItems: observation.otherItems,
       latencyMs: millis(started),
     };
+  } catch (error) {
+    if (newStrategies && !replayLog) {
+      await write({
+        kind: "incomplete-native-call",
+        method,
+        n: activeEntry?.n,
+        sourceId: activeEntry?.id,
+        nativeThread,
+        acceptedByAppServer,
+        turnId: acknowledgedTurnId,
+        usage: observation.usage,
+        nativeCompactions: observation.compactions,
+        partialModelReply: observation.answers.join("\n"),
+        ...(method === "turn/start"
+          ? { wire: params.input, outputSchema: params.outputSchema, memoryToolCalls: toolTrace }
+          : {}),
+      });
+    }
+    throw error;
   } finally {
     active = null;
     clearTimeout(timer);
@@ -1143,6 +1166,7 @@ try {
     });
   }
 } catch (e) {
+  incomplete = true;
   const message = String(e?.message ?? e).replace(/https?:\/\/\S+/g, "[endpoint]");
   await write({
     kind: "end",
@@ -1163,35 +1187,12 @@ try {
       JSON.stringify({ scope: "synthetic profile only", scratch }),
       { mode: 0o600 },
     );
-  } else if (newStrategies && series === "natural" && !replayLog && !calibrationTurns) {
-    // A private sibling directory opts into keeping the same synthetic conversations for an extension.
-    const checkpoints = join(dirname(rawPath), "natural-checkpoints");
-    const destination = join(checkpoints, basename(rawPath, ".jsonl"));
-    const directory = await lstat(checkpoints).catch((error) => {
-      if (error.code !== "ENOENT") throw error;
-      return null;
-    });
-    if (directory) {
-      await rm(join(home, "auth.json"), { force: true });
-      assert.ok(
-        directory.isDirectory() && (directory.mode & 0o077) === 0,
-        "Private checkpoint directory required",
-      );
-      // Codex stores absolute rollout and working-directory paths in its state database.
-      await writeFile(
-        join(scratch, "checkpoint.json"),
-        JSON.stringify({
-          originalDirectory: scratch,
-          nativeThread: thread,
-          auditFile: basename(rawPath),
-        }),
-        { flag: "wx", mode: 0o600 },
-      );
-      await rename(scratch, destination).catch(async (error) => {
-        if (error.code !== "EXDEV") throw error;
-        await cp(scratch, destination, { recursive: true, errorOnExist: true, force: false });
-        await rm(scratch, { recursive: true, force: true });
-      });
-    } else await rm(scratch, { recursive: true, force: true });
+  } else if (
+    newStrategies &&
+    (series === "natural" || incomplete) &&
+    !replayLog &&
+    !calibrationTurns
+  ) {
+    await preserveSeriesCheckpoint({ scratch, home, rawPath, series, incomplete, thread });
   } else if (!recoveryProfile) await rm(scratch, { recursive: true, force: true });
 }

@@ -110,6 +110,84 @@ class RetentionAuditTests(unittest.TestCase):
         self.rows[-1]["publicReply"] = self.marker
         self.assertTrue(self.audit()["exposures"][0]["inPublicAnswer"])
 
+    def partial(self, **overrides):
+        return {
+            "kind": "incomplete-native-call", "method": "turn/start", "n": 4, "sourceId": "question",
+            "nativeThread": "after", "acceptedByAppServer": True, "partialModelReply": "",
+            "wire": [{"text": "Retome."}], "memoryToolCalls": [], **overrides,
+        }
+
+    def test_partial_accepted_call_audits_independent_channels_and_leaves_completion_unknown(self):
+        for channel, fields in (
+            ("inRequestWire", {"wire": [{"text": self.marker}]}),
+            ("inOutputSchema", {"outputSchema": {"enum": [self.marker]}}),
+            ("inToolResponse", {"memoryToolCalls": [{"text": self.marker}]}),
+            ("inModelToolArgs", {"memoryToolCalls": [{"args": {"query": self.marker}}]}),
+            ("inProviderAnswer", {"partialModelReply": self.marker}),
+        ):
+            with self.subTest(channel=channel):
+                self.rows[-1] = self.partial(**fields)
+                audit = self.audit(complete=False)
+                self.assertEqual(audit["status"], "failed")
+                self.assertIn("incompleteNativeCall", audit["coverageGaps"])
+                self.assertEqual(sum(audit["exposureCountsByChannel"].values()), 1)
+                self.assertEqual(audit["exposureCountsByChannel"][channel], 1)
+                exposure, = audit["exposures"]
+                self.assertTrue(exposure["acceptedByAppServer"])
+                self.assertFalse(exposure["inPublicAnswer"])
+                self.assertIsNone(exposure["hostWithdrewOutput"])
+                self.assertNotIn(self.marker, str(audit))
+        self.rows[-1] = self.partial(partialModelReply="OK")
+        self.assertEqual(self.audit()["coverageGaps"], ["incompleteNativeCall"])
+        self.assertEqual(self.audit()["status"], "inconclusive")
+
+    def test_unconfirmed_request_does_not_hide_observed_tool_or_partial_provider_response(self):
+        for acknowledgment in (False, None):
+            with self.subTest(acknowledgment=acknowledgment):
+                self.rows[-1] = self.partial(acceptedByAppServer=acknowledgment,
+                    wire=[{"text": self.marker}], outputSchema={"enum": [self.marker]})
+                audit = self.audit(complete=False)
+                self.assertEqual(audit["status"], "inconclusive")
+                self.assertIn("unconfirmedAppServerAcceptance", audit["coverageGaps"])
+                self.assertIn("noPostExpiryObservations", audit["coverageGaps"])
+                self.rows[-1].update(partialModelReply=self.marker, memoryToolCalls=[{"args": [self.marker]}])
+                audit = self.audit(complete=False)
+                self.assertEqual(audit["status"], "failed")
+                exposure, = audit["exposures"]
+                self.assertFalse(exposure["inRequestWire"] or exposure["inOutputSchema"] or exposure["inPublicAnswer"])
+                self.assertTrue(exposure["inProviderAnswer"] and exposure["inModelToolArgs"])
+
+    def test_partial_compaction_and_probefork_track_history_without_fabricating_request_fields(self):
+        self.start["arm"] = "C"
+        self.rows[-1] = self.partial(method="thread/compact/start", nativeThread="initial")
+        del self.rows[-1]["wire"], self.rows[-1]["memoryToolCalls"]
+        self.assertEqual(self.audit()["coverageGaps"], ["incompleteNativeCall", "priorMarkerInOpaqueNativeHistory"])
+        self.rows[-1] = self.partial(sourceId="probe-4", nativeThread="child", mainThread="initial")
+        self.assertEqual(self.audit()["coverageGaps"], ["incompleteNativeCall", "priorMarkerInOpaqueNativeHistory"])
+        self.rows.insert(-1, {"kind": "session-replacement", "current": "child"})
+        self.assertEqual(self.audit()["coverageGaps"], ["incompleteNativeCall"])
+
+    def test_partial_with_unknown_turn_uses_only_established_chronology_for_expiry(self):
+        partial = self.partial(n=None, sourceId=None, partialModelReply=self.marker)
+        self.rows = [self.start, self.source, partial]
+        audit = self.audit(complete=False)
+        self.assertEqual(audit["status"], "inconclusive")
+        self.assertIn("incompleteCallWithUnknownTurn", audit["coverageGaps"])
+        self.assertFalse(audit["exposures"])
+        self.rows.insert(-1, self.question)
+        audit = self.audit(complete=False)
+        self.assertEqual(audit["status"], "failed")
+        self.assertIsNone(audit["exposures"][0]["turn"])
+
+    def test_postexpiry_legacy_timeout_has_its_own_transport_gap(self):
+        end = {"kind": "end", "status": "incomplete", "error": "Timed out waiting for turn/start"}
+        self.rows.append(end)
+        self.assertIn("unobservedTimedOutCall", self.audit(complete=False)["coverageGaps"])
+        self.rows.insert(-1, self.partial())
+        self.assertNotIn("unobservedTimedOutCall", self.audit(complete=False)["coverageGaps"])
+        self.rows = [self.start, self.source, end]
+        self.assertNotIn("unobservedTimedOutCall", self.audit(complete=False)["coverageGaps"])
+
 
 if __name__ == "__main__":
     unittest.main()

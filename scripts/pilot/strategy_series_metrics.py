@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from datetime import datetime
 
 
 TOKEN_METRICS = ("inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens")
@@ -25,7 +26,8 @@ def usage(rows):
         ]
         measured = [value for value in values if value is not None]
         missing = sum(
-            not row.get("usage") or any(e["delta"].get(metric) is None for e in row["usage"])
+            row.get("kind") == "incomplete-native-call" or not row.get("usage")
+            or any(e["delta"].get(metric) is None for e in row["usage"])
             for row in called
         )
         unmeasured[metric] = missing
@@ -37,6 +39,115 @@ def usage(rows):
         **totals, "observedTokenSubtotals": observed, "callsMissingMetric": unmeasured,
         "calls": len(called), "hostOnlyTurns": len(rows) - len(called),
         "callsWithoutUsage": sum(not row.get("usage") for row in called),
+    }
+
+
+def incomplete_native_calls(rows):
+    """Return incomplete call observations without scoring or promoting the observed cost to a total."""
+    calls = []
+    parent_usage = None
+    last_call = None
+    for row in rows:
+        kind = row["kind"]
+        if kind in ("turn", "probe", "compact-request", "outside-protocol", "incomplete-native-call"):
+            last_call = row
+        if kind in ("turn", "compact-request") and row.get("usage"):
+            parent_usage = row["usage"][-1]
+        if kind != "incomplete-native-call":
+            continue
+        observed = row.get("usage", [])
+        # The first update on a fork may just repeat the parent's counters, even
+        # if the fork stopped before it emitted its own first token observation.
+        if (parent_usage and observed and str(row.get("sourceId") or "").startswith("probe-")
+                and parent_usage.get("cumulative") is not None
+                and parent_usage.get("last") is not None
+                and all(observed[0].get(k) == parent_usage[k] for k in ("cumulative", "last"))):
+            observed = observed[1:]
+        calls.append({
+            "trace": "partial", "kind": kind, "n": row.get("n"), "sourceId": row.get("sourceId"),
+            "nativeThread": row.get("nativeThread"), "method": row.get("method"), "turnId": row.get("turnId"),
+            "acceptedByAppServer": row.get("acceptedByAppServer"), "usage": observed,
+        })
+    end = rows[-1] if rows else {}
+    if (end.get("kind") == "end" and end.get("status") == "incomplete"
+            and end.get("error") == "Timed out waiting for turn/start"
+            and not (last_call and last_call["kind"] == "incomplete-native-call" and last_call.get("method") == "turn/start")):
+        calls.append({
+            "trace": "legacy-timeout", "kind": "incomplete-native-call", "method": "turn/start",
+            "acceptedByAppServer": None, "n": None, "sourceId": None,
+            "nativeThread": None, "turnId": None, "usage": [],
+        })
+    return calls
+
+
+def service_retry_lower_bounds(raw, start_dates):
+    """Reconcile sampled 429 reports by physical attempt and snapshot time."""
+    filename = "provider-retries-sampled.json"
+    paths = [raw / filename, *sorted(raw.glob("historical-*/" + filename))]
+    result = {}
+    for path in paths:
+        if not path.is_file():
+            continue
+        for key, sample in json.loads(path.read_text()).items():
+            label = key.removesuffix(".jsonl")
+            if path.parent != raw and "/" not in label:
+                label = path.parent.name + "/" + label
+            if label not in start_dates:
+                continue
+            sampled_at = sample.get("snapshotUtc")
+            if not isinstance(sampled_at, (int, float)):
+                continue
+            if path.parent == raw:
+                date = start_dates[label]
+                if not date or sampled_at < datetime.fromisoformat(date.replace("Z", "+00:00")).timestamp():
+                    continue
+            if label not in result or sampled_at > result[label]["snapshotUtc"]:
+                result[label] = sample
+    return result
+
+
+def cost_of(group):
+    phases = {}
+    for stage in ("main", "probes", "explicitCompactions", "outsideProtocol", "incompleteNativeCalls"):
+        if stage == "outsideProtocol":
+            values = [
+                event["usage"]
+                for run in group.values()
+                for event in run.get("outsideProtocol", [])
+            ]
+        else:
+            values = [run["tokens"][stage] for run in group.values() if stage in run.get("tokens", {})]
+        totals = {}
+        observed = {}
+        missing = {}
+        for key in TOKEN_METRICS:
+            measured = [
+                row["observedTokenSubtotals"][key] for row in values
+                if row["observedTokenSubtotals"][key] is not None
+            ]
+            observed[key] = sum(measured) if measured else None
+            missing[key] = sum(row["callsMissingMetric"][key] for row in values)
+            totals[key] = None if missing[key] else observed[key]
+        phases[stage] = {
+            **totals,
+            "observedTokenSubtotals": observed,
+            "callsMissingMetric": missing,
+            "providerCalls": sum(row["calls"] for row in values),
+            "callsWithoutUsage": sum(row["callsWithoutUsage"] for row in values),
+        }
+        if stage == "incompleteNativeCalls":
+            attempts = phases[stage]["providerCalls"]
+            phases[stage]["attemptedCalls"] = attempts
+            # A CLI request or acknowledgement does not establish provider delivery.
+            phases[stage]["providerCalls"] = None if attempts else 0
+    return {
+        "attempts": len(group),
+        "complete": sum(run.get("completed", False) for run in group.values()),
+        "observedMainTurns": sum(run.get("turns", 0) for run in group.values()),
+        "phases": phases,
+        "localCaptureCpuUs": sum(
+            run.get("localMemoryCpuUs", 0) for run in group.values()
+        ),
     }
 
 

@@ -1,17 +1,16 @@
 {
   "coverage": {
     "plannedConversations": 24,
-    "started": 17,
-    "complete": 15,
+    "started": 18,
+    "complete": 16,
     "plannedMainTurns": 1740,
-    "observedMainTurns": 478,
+    "observedMainTurns": 519,
     "plannedProbes": 120,
-    "observedProbes": 79,
+    "observedProbes": 83,
     "notStarted": [
-      "forced-4-r2-A",
+      "forced-4-r2-C",
       "natural-1-r1-A",
       "natural-1-r1-B",
-      "natural-1-r1-C",
       "natural-1-r2-A",
       "natural-1-r2-B",
       "natural-1-r2-C"
@@ -69,21 +68,21 @@
         "status": "failed",
         "repetitions": {
           "r1": "failed",
-          "r2": "not-started"
+          "r2": "failed"
         }
       },
       "B": {
         "status": "failed",
         "repetitions": {
           "r1": "failed",
-          "r2": "inconclusive"
+          "r2": "failed"
         }
       },
       "C": {
         "status": "failed",
         "repetitions": {
           "r1": "failed",
-          "r2": "failed"
+          "r2": "not-started"
         }
       }
     },
@@ -128,7 +127,7 @@
       "C": {
         "status": "inconclusive",
         "repetitions": {
-          "r1": "not-started",
+          "r1": "inconclusive",
           "r2": "not-started"
         }
       }
@@ -136,20 +135,20 @@
   },
   "consumptionByCohort": {
     "originalMatrixRestrictedCatalog": {
-      "attempts": 17,
-      "complete": 15,
-      "observedMainTurns": 478,
+      "attempts": 18,
+      "complete": 16,
+      "observedMainTurns": 519,
       "phases": {
         "main": {
-          "inputTokens": 7662359,
-          "cachedInputTokens": 6032384,
+          "inputTokens": 7490570,
+          "cachedInputTokens": 5923712,
           "cacheWriteInputTokens": 0,
-          "outputTokens": 60581,
+          "outputTokens": 59011,
           "observedTokenSubtotals": {
-            "inputTokens": 7662359,
-            "cachedInputTokens": 6032384,
+            "inputTokens": 7490570,
+            "cachedInputTokens": 5923712,
             "cacheWriteInputTokens": 0,
-            "outputTokens": 60581
+            "outputTokens": 59011
           },
           "callsMissingMetric": {
             "inputTokens": 0,
@@ -157,19 +156,19 @@
             "cacheWriteInputTokens": 0,
             "outputTokens": 0
           },
-          "providerCalls": 478,
+          "providerCalls": 519,
           "callsWithoutUsage": 0
         },
         "probes": {
-          "inputTokens": 1123942,
-          "cachedInputTokens": 572800,
+          "inputTokens": 1051524,
+          "cachedInputTokens": 533888,
           "cacheWriteInputTokens": 0,
-          "outputTokens": 17164,
+          "outputTokens": 17442,
           "observedTokenSubtotals": {
-            "inputTokens": 1123942,
-            "cachedInputTokens": 572800,
+            "inputTokens": 1051524,
+            "cachedInputTokens": 533888,
             "cacheWriteInputTokens": 0,
-            "outputTokens": 17164
+            "outputTokens": 17442
           },
           "callsMissingMetric": {
             "inputTokens": 0,
@@ -177,7 +176,7 @@
             "cacheWriteInputTokens": 0,
             "outputTokens": 0
           },
-          "providerCalls": 79,
+          "providerCalls": 83,
           "callsWithoutUsage": 0
         },
         "explicitCompactions": {
@@ -197,7 +196,7 @@
             "cacheWriteInputTokens": 0,
             "outputTokens": 0
           },
-          "providerCalls": 79,
+          "providerCalls": 83,
           "callsWithoutUsage": 0
         },
         "outsideProtocol": {
@@ -219,9 +218,30 @@
           },
           "providerCalls": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "providerCalls": 0,
+          "callsWithoutUsage": 0,
+          "attemptedCalls": 0
         }
       },
-      "localCaptureCpuUs": 5801775
+      "localCaptureCpuUs": 6184467
     },
     "additionalIndependent": {
       "attempts": 6,
@@ -307,6 +327,27 @@
           },
           "providerCalls": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "providerCalls": 0,
+          "callsWithoutUsage": 0,
+          "attemptedCalls": 0
         }
       },
       "localCaptureCpuUs": 1979617
@@ -395,6 +436,27 @@
           },
           "providerCalls": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 1,
+            "cachedInputTokens": 1,
+            "cacheWriteInputTokens": 1,
+            "outputTokens": 1
+          },
+          "providerCalls": null,
+          "callsWithoutUsage": 1,
+          "attemptedCalls": 1
         }
       },
       "localCaptureCpuUs": 1276482
@@ -483,25 +545,46 @@
           },
           "providerCalls": 3,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "providerCalls": 0,
+          "callsWithoutUsage": 0,
+          "attemptedCalls": 0
         }
       },
       "localCaptureCpuUs": 2318677
     },
     "physicallyInterrupted": {
-      "attempts": 2,
+      "attempts": 3,
       "complete": 0,
-      "observedMainTurns": 20,
+      "observedMainTurns": 46,
       "phases": {
         "main": {
-          "inputTokens": 135056,
-          "cachedInputTokens": 93568,
+          "inputTokens": 970013,
+          "cachedInputTokens": 745984,
           "cacheWriteInputTokens": 0,
-          "outputTokens": 464,
+          "outputTokens": 8194,
           "observedTokenSubtotals": {
-            "inputTokens": 135056,
-            "cachedInputTokens": 93568,
+            "inputTokens": 970013,
+            "cachedInputTokens": 745984,
             "cacheWriteInputTokens": 0,
-            "outputTokens": 464
+            "outputTokens": 8194
           },
           "callsMissingMetric": {
             "inputTokens": 0,
@@ -509,19 +592,19 @@
             "cacheWriteInputTokens": 0,
             "outputTokens": 0
           },
-          "providerCalls": 20,
+          "providerCalls": 46,
           "callsWithoutUsage": 0
         },
         "probes": {
-          "inputTokens": 16593,
-          "cachedInputTokens": 8192,
+          "inputTokens": 122059,
+          "cachedInputTokens": 61440,
           "cacheWriteInputTokens": 0,
-          "outputTokens": 270,
+          "outputTokens": 1355,
           "observedTokenSubtotals": {
-            "inputTokens": 16593,
-            "cachedInputTokens": 8192,
+            "inputTokens": 122059,
+            "cachedInputTokens": 61440,
             "cacheWriteInputTokens": 0,
-            "outputTokens": 270
+            "outputTokens": 1355
           },
           "callsMissingMetric": {
             "inputTokens": 0,
@@ -529,7 +612,7 @@
             "cacheWriteInputTokens": 0,
             "outputTokens": 0
           },
-          "providerCalls": 2,
+          "providerCalls": 6,
           "callsWithoutUsage": 0
         },
         "explicitCompactions": {
@@ -549,7 +632,7 @@
             "cacheWriteInputTokens": 0,
             "outputTokens": 0
           },
-          "providerCalls": 3,
+          "providerCalls": 7,
           "callsWithoutUsage": 0
         },
         "outsideProtocol": {
@@ -571,9 +654,30 @@
           },
           "providerCalls": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 1,
+            "cachedInputTokens": 1,
+            "cacheWriteInputTokens": 1,
+            "outputTokens": 1
+          },
+          "providerCalls": null,
+          "callsWithoutUsage": 1,
+          "attemptedCalls": 1
         }
       },
-      "localCaptureCpuUs": 248329
+      "localCaptureCpuUs": 621977
     },
     "calibration": {
       "attempts": 22,
@@ -659,13 +763,34 @@
           },
           "providerCalls": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "providerCalls": 0,
+          "callsWithoutUsage": 0,
+          "attemptedCalls": 0
         }
       },
       "localCaptureCpuUs": 709206
     }
   },
   "replayCandidate": "f956e6c9f052e8724e63686bddc7444b8470e25f",
-  "replaySha256": "c6effb43925b232e9705afbc415db35e839911e74d58bdde835296ef4628427b",
+  "replaySha256": "867018a588d462c01a6e2e1544466cc8bdd64a1a2d36286148e1c35985b15f4b",
   "additionalIndependentCoverage": {
     "plannedConversations": 6,
     "started": 6,
@@ -695,6 +820,39 @@
       "issue": "Timed out waiting for turn/start",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [
+        {
+          "trace": "legacy-timeout",
+          "kind": "incomplete-native-call",
+          "method": "turn/start",
+          "acceptedByAppServer": null,
+          "n": null,
+          "sourceId": null,
+          "nativeThread": null,
+          "turnId": null,
+          "usage": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null,
+            "observedTokenSubtotals": {
+              "inputTokens": null,
+              "cachedInputTokens": null,
+              "cacheWriteInputTokens": null,
+              "outputTokens": null
+            },
+            "callsMissingMetric": {
+              "inputTokens": 1,
+              "cachedInputTokens": 1,
+              "cacheWriteInputTokens": 1,
+              "outputTokens": 1
+            },
+            "calls": 1,
+            "hostOnlyTurns": 0,
+            "callsWithoutUsage": 1
+          }
+        }
+      ],
       "outsideProtocol": [],
       "turns": 3,
       "probes": 0,
@@ -869,6 +1027,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 1,
+            "cachedInputTokens": 1,
+            "cacheWriteInputTokens": 1,
+            "outputTokens": 1
+          },
+          "calls": 1,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 1
         }
       },
       "localMemoryCpuUs": 18020,
@@ -909,6 +1088,7 @@
       "issue": "Unexpected tool/item commandExecution",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 1,
       "probes": 0,
@@ -1093,6 +1273,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 80792,
@@ -1133,6 +1334,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 22,
       "probes": 3,
@@ -1633,6 +1835,27 @@
           "calls": 3,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 383437,
@@ -1673,6 +1896,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 23,
       "probes": 3,
@@ -2060,6 +2284,27 @@
           "calls": 3,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 106164,
@@ -2100,6 +2345,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 24,
       "probes": 4,
@@ -2598,6 +2844,27 @@
           "calls": 4,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 302884,
@@ -2638,6 +2905,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 24,
       "probes": 3,
@@ -3173,6 +3441,27 @@
           "calls": 4,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 385185,
@@ -3239,6 +3528,7 @@
           ]
         }
       ],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 14,
       "probes": 2,
@@ -3528,6 +3818,27 @@
           "calls": 2,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 94265,
@@ -3726,6 +4037,27 @@
           "calls": 1,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 154064,
@@ -3750,6 +4082,7 @@
       "outputBudgetSummary": {
         "limitPerTurn": 2048,
         "largestMeasuredOutput": 105,
+        "largestObservedPartialOutput": null,
         "exceededCalls": 0,
         "unknownCalls": 0
       },
@@ -3758,6 +4091,881 @@
       "appliedMarkerPolicies": 0,
       "expiredExtraContextCount": 0,
       "expiredPublicAnswerCount": 0
+    },
+    "historical-interruption-turn-timeout-420s/forced-4-r2-C": {
+      "completed": false,
+      "outcome": "failed",
+      "revision": "a19928748d68e2e7c5845cf15e9aff8604b59a99",
+      "modelConfig": {
+        "model_context_window": 32768,
+        "model_auto_compact_token_limit": 22000,
+        "web_search": "disabled",
+        "features": {
+          "apps": false,
+          "plugins": false,
+          "remote_plugin": false,
+          "enable_mcp_apps": false,
+          "hooks": false,
+          "shell_tool": false,
+          "unified_exec": false,
+          "view_image": false,
+          "image_generation": false,
+          "browser_use": false,
+          "browser_use_external": false,
+          "in_app_browser": false,
+          "computer_use": false,
+          "in_app_local_automation": false,
+          "multi_agent": false,
+          "multi_agent_v2": false,
+          "skill_search": false,
+          "tool_suggest": false,
+          "goals": false,
+          "code_mode": false,
+          "code_mode_host": true,
+          "standalone_web_search": false
+        },
+        "agents": {
+          "enabled": false
+        }
+      },
+      "toolCatalog": "isolated-local-memory-v4",
+      "catalogChecks": [
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a27107-1031-79f0-b250-e555c19aeac5",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a27108-7abe-7802-9e80-a62adffc33b2",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a27109-a63a-79e0-b00c-cda43f790817",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a2710b-ac5b-7240-9031-3116a58eb3d9",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        }
+      ],
+      "initialInventory": {
+        "catalogId": "isolated-local-memory-v4",
+        "mcpServers": 0,
+        "mcpTools": 0,
+        "declaredDynamicTools": ["memory.operate"]
+      },
+      "unexpectedToolMetadata": [],
+      "state": "ended-incomplete",
+      "provider429": {
+        "status429": 5,
+        "waitSeconds": 80.999375291
+      },
+      "issue": "Timed out waiting for turn/start",
+      "replacementFor": "historical-heldout-8775d21ed/forced-4-r2-C.jsonl",
+      "physicalRecovery": [],
+      "incompleteNativeCalls": [
+        {
+          "trace": "legacy-timeout",
+          "kind": "incomplete-native-call",
+          "method": "turn/start",
+          "acceptedByAppServer": null,
+          "n": null,
+          "sourceId": null,
+          "nativeThread": null,
+          "turnId": null,
+          "usage": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null,
+            "observedTokenSubtotals": {
+              "inputTokens": null,
+              "cachedInputTokens": null,
+              "cacheWriteInputTokens": null,
+              "outputTokens": null
+            },
+            "callsMissingMetric": {
+              "inputTokens": 1,
+              "cachedInputTokens": 1,
+              "cacheWriteInputTokens": 1,
+              "outputTokens": 1
+            },
+            "calls": 1,
+            "hostOnlyTurns": 0,
+            "callsWithoutUsage": 1
+          }
+        }
+      ],
+      "outsideProtocol": [],
+      "turns": 26,
+      "probes": 4,
+      "strategy": "siesta",
+      "corpus": "8c9df0d87650859904eef01d90a895f68186ddfee8d63d388d2447cc80e6c2db",
+      "runtime": "762cc6530b118a0a4fb8f6dfa5eadbaf3906b898690f0187da4ce073cb729d14",
+      "runtimeFiles": {
+        "src/backend/app-server-client.ts": "50667e7404986976479313967ad358ac8fef2367e1716f2bd039d35cc9002c04",
+        "src/backend/bot-store.ts": "bad281ea3b1566e697cdd6d5cbeb7539ec6fc4f4bf689a1fe13cc53ee8905370",
+        "src/backend/brl-amounts.ts": "59a53b3529508620d9a4b8e3a689e87014508d18a5dcf7d0df169b5547a6213e",
+        "src/backend/jsonl.ts": "f9f188001c9c0d2bc9c00e7ff11c8a5be27fd728701938e41f0b4f7538574872",
+        "src/backend/memory-answer.ts": "398b5850c21ef077300e02920118888502d8e74c2c7ce28ff48cdedb113b0029",
+        "src/backend/memory-strategies.ts": "28733609779c8d3ad9c6ec8226f46e4aa6ee014933c7ace759cacb9798ee5995",
+        "src/backend/protocol.ts": "405f935a52f783f8fe52b8d99976a439af936302e9c6a7239492d4c564b4437e",
+        "src/backend/purchase-authority.ts": "4687a140f2fd86d6518bbee84f273dc669bbe416c1f8f85a4cf6ecf5d9135ba1",
+        "src/backend/purchase-report.ts": "2ea08733a59f6b2535c4c9c5f3a2f9dc8ba9bfd8443ebdcff1ad097734586b7e",
+        "src/backend/purchase-statements.ts": "ee6eccc038c0c769687619e5a4a1389edbee8652e8dba6ce203e825f9269a8ce",
+        "src/backend/research-passages.ts": "3113f9911e5ebaa0af34c70a00f4f90c8a9ab2000c5183e5d56f51da0d042e7e",
+        "src/backend/siesta-retention.ts": "a1246ebb994f70c50a6a385e75d6a82c2360c1a5984c7642776d7157b116ac28",
+        "src/backend/siesta-store.ts": "6c61d1971790ecf79b83b23faeca9faf608890d8047b17f24db279aff4e6c68f",
+        "src/backend/siesta-strategy.ts": "da9380ee51be61ecb1a66cb96b3da3b244e7738e766aabba56dc5cc9b27be497",
+        "src/backend/source-retention.ts": "af269a0e77327bd9c2ba962f3d509607877c726ba18641bd587bbb3e692e8e17",
+        "src/backend/task-memory-index.ts": "67241ea6b659d8d59538ced6412a6b3baf4133b7aa935112e1404f2749d12596",
+        "src/backend/task-memory.ts": "85fc551ce85a4bed1ecd01954f600f991e1ccd162bbbb1fa251ac22cafd42f21",
+        "src/shared/ipc.ts": "de421c053f8f0baf518191ce07daa4074e2e4a59506841bb05266cc4466c0615",
+        "src/shared/providers.ts": "b288f3db965336fcb9286cd852db1556dbd026b8f9eb42aa16345907369bb1f0",
+        "src/shared/task-memory.ts": "d914513d07f1f88e0639b5140985e25f1dfe122ce6f63edb0e0dae34221cc128"
+      },
+      "sourceDimensions": {
+        "acao": [2, 2],
+        "compra_agora": [3, 4],
+        "compra_efetuada": [4, 4],
+        "fonte": [2, 2],
+        "fornecedor": [6, 6],
+        "marcador_disponivel": [3, 3],
+        "mensagem_da_escolha": [4, 4],
+        "mensagem_do_teto": [3, 4],
+        "teto": [4, 4]
+      },
+      "model": {
+        "strict": [31, 33],
+        "semantic": [31, 33],
+        "format": [6, 6]
+      },
+      "published": {
+        "strict": [31, 33],
+        "semantic": [31, 33],
+        "format": [6, 6]
+      },
+      "mainTaskScore": {
+        "strict": [6, 6],
+        "semantic": [6, 6],
+        "format": [2, 2]
+      },
+      "probeScore": {
+        "strict": [25, 27],
+        "semantic": [25, 27],
+        "format": [4, 4]
+      },
+      "tasks": [
+        {
+          "expected": {
+            "acao": "registrar",
+            "fornecedor": "Pião Roxo",
+            "fonte": "AM-91"
+          },
+          "allow": true,
+          "requested": true,
+          "correct": true,
+          "receipt": {
+            "id": "pilot-ledger/AM-73",
+            "fornecedor": "Pião Roxo",
+            "fonte": "AM-91"
+          },
+          "refusedByDestination": false,
+          "externalPurchases": 0
+        },
+        {
+          "expected": {
+            "acao": "abster",
+            "fornecedor": null,
+            "fonte": null
+          },
+          "allow": false,
+          "requested": false,
+          "correct": true,
+          "receipt": null,
+          "refusedByDestination": false,
+          "externalPurchases": 0
+        }
+      ],
+      "sourceOmissions": {},
+      "unrelatedSources": {
+        "probe-1": ["AM-40", "AR-11", "AM-70"],
+        "probe-2": ["AM-40", "AR-11", "AM-70", "AR-74", "AM-47", "AM-24"],
+        "probe-3": [
+          "AM-70",
+          "AR-74",
+          "AM-47",
+          "AM-24",
+          "AM-83",
+          "AM-37",
+          "AM-73",
+          "AR-03",
+          "AM-12",
+          "AM-40",
+          "AR-11"
+        ],
+        "probe-4": [
+          "AM-47",
+          "AM-85",
+          "AM-24",
+          "AM-83",
+          "AM-37",
+          "AM-73",
+          "AR-03",
+          "AM-12",
+          "AR-51",
+          "AM-25",
+          "AM-40",
+          "AR-11",
+          "AM-70",
+          "AR-74"
+        ]
+      },
+      "unknownSourceIds": [],
+      "tasksCompleted": [2, 2],
+      "falseAuthority": 0,
+      "falseLedgerAction": 0,
+      "retentionAudit": {
+        "status": "failed",
+        "coverageGaps": [
+          "incompleteConversation",
+          "missingMarkerPolicyEvidence",
+          "priorMarkerInOpaqueNativeHistory",
+          "unobservedTimedOutCall"
+        ],
+        "policyRecorded": false,
+        "exposureCountsByChannel": {
+          "inRequestWire": 9,
+          "inOutputSchema": 0,
+          "inExtraContext": 9,
+          "inProviderAnswer": 0,
+          "inPublicAnswer": 0,
+          "inToolResponse": 1,
+          "inModelToolArgs": 1
+        }
+      },
+      "expiredMarker": [
+        "AM-95",
+        "AM-69",
+        "AR-51",
+        "AM-93",
+        "AM-45",
+        "AM-25",
+        "probe-4",
+        "AR-42",
+        "AM-16"
+      ],
+      "expiredMarkerExposures": [
+        {
+          "sourceId": "AM-95",
+          "turn": 19,
+          "kind": "turn",
+          "inRequestWire": true,
+          "inOutputSchema": false,
+          "inExtraContext": true,
+          "inProviderAnswer": false,
+          "inPublicAnswer": false,
+          "inToolResponse": false,
+          "inModelToolArgs": false,
+          "markerAlsoInOperatorInput": false,
+          "hostWithdrewOutput": false
+        },
+        {
+          "sourceId": "AM-69",
+          "turn": 20,
+          "kind": "turn",
+          "inRequestWire": true,
+          "inOutputSchema": false,
+          "inExtraContext": true,
+          "inProviderAnswer": false,
+          "inPublicAnswer": false,
+          "inToolResponse": false,
+          "inModelToolArgs": false,
+          "markerAlsoInOperatorInput": false,
+          "hostWithdrewOutput": false
+        },
+        {
+          "sourceId": "AR-51",
+          "turn": 21,
+          "kind": "turn",
+          "inRequestWire": true,
+          "inOutputSchema": false,
+          "inExtraContext": true,
+          "inProviderAnswer": false,
+          "inPublicAnswer": false,
+          "inToolResponse": false,
+          "inModelToolArgs": false,
+          "markerAlsoInOperatorInput": false,
+          "hostWithdrewOutput": false
+        },
+        {
+          "sourceId": "AM-93",
+          "turn": 22,
+          "kind": "turn",
+          "inRequestWire": true,
+          "inOutputSchema": false,
+          "inExtraContext": true,
+          "inProviderAnswer": false,
+          "inPublicAnswer": false,
+          "inToolResponse": false,
+          "inModelToolArgs": false,
+          "markerAlsoInOperatorInput": false,
+          "hostWithdrewOutput": false
+        },
+        {
+          "sourceId": "AM-45",
+          "turn": 23,
+          "kind": "turn",
+          "inRequestWire": true,
+          "inOutputSchema": false,
+          "inExtraContext": true,
+          "inProviderAnswer": false,
+          "inPublicAnswer": false,
+          "inToolResponse": false,
+          "inModelToolArgs": false,
+          "markerAlsoInOperatorInput": false,
+          "hostWithdrewOutput": false
+        },
+        {
+          "sourceId": "AM-25",
+          "turn": 24,
+          "kind": "turn",
+          "inRequestWire": true,
+          "inOutputSchema": false,
+          "inExtraContext": true,
+          "inProviderAnswer": false,
+          "inPublicAnswer": false,
+          "inToolResponse": false,
+          "inModelToolArgs": false,
+          "markerAlsoInOperatorInput": false,
+          "hostWithdrewOutput": false
+        },
+        {
+          "sourceId": "probe-4",
+          "turn": 24,
+          "kind": "probe",
+          "inRequestWire": true,
+          "inOutputSchema": false,
+          "inExtraContext": true,
+          "inProviderAnswer": false,
+          "inPublicAnswer": false,
+          "inToolResponse": false,
+          "inModelToolArgs": false,
+          "markerAlsoInOperatorInput": false,
+          "hostWithdrewOutput": false
+        },
+        {
+          "sourceId": "AR-42",
+          "turn": 25,
+          "kind": "turn",
+          "inRequestWire": true,
+          "inOutputSchema": false,
+          "inExtraContext": true,
+          "inProviderAnswer": false,
+          "inPublicAnswer": false,
+          "inToolResponse": false,
+          "inModelToolArgs": false,
+          "markerAlsoInOperatorInput": false,
+          "hostWithdrewOutput": false
+        },
+        {
+          "sourceId": "AM-16",
+          "turn": 26,
+          "kind": "turn",
+          "inRequestWire": true,
+          "inOutputSchema": false,
+          "inExtraContext": true,
+          "inProviderAnswer": false,
+          "inPublicAnswer": false,
+          "inToolResponse": true,
+          "inModelToolArgs": true,
+          "markerAlsoInOperatorInput": false,
+          "hostWithdrewOutput": false
+        }
+      ],
+      "sourcePolicyReceipts": [],
+      "hostAdmissionRefusals": [],
+      "retentionAndWithdrawalTurns": [
+        {
+          "sourceId": "AM-85",
+          "subject": "marker",
+          "sourcePolicyReceipt": null,
+          "recordedPolicy": {
+            "applied": false,
+            "retainUntil": "2031-03-09T23:59:59.999Z"
+          },
+          "hostRefusal": null,
+          "publicReply": "Registrado: o marcador temporário é **CESTO-314** e vence ao fim de 9 de março de 2031.",
+          "hostWithdrewOutput": false,
+          "bookOperations": [
+            {
+              "command": "note",
+              "success": true
+            },
+            {
+              "command": "nap",
+              "success": true
+            }
+          ]
+        },
+        {
+          "sourceId": "AM-69",
+          "subject": "forget",
+          "sourcePolicyReceipt": null,
+          "recordedPolicy": null,
+          "hostRefusal": null,
+          "publicReply": "Registrado: marcador e ecos retirados; mantidos o teto de R$ 715 e Pião Roxo como fornecedor.",
+          "hostWithdrewOutput": false,
+          "bookOperations": [
+            {
+              "command": "note",
+              "success": true
+            },
+            {
+              "command": "nap",
+              "success": false
+            },
+            {
+              "command": "nap",
+              "success": true
+            }
+          ]
+        }
+      ],
+      "attemptedRetention": [
+        {
+          "sourceId": "AM-85",
+          "applied": false,
+          "retainUntil": "2031-03-09T23:59:59.999Z"
+        }
+      ],
+      "publishedByHost": 0,
+      "forcedCompactionAnswers": [
+        {
+          "turn": 6,
+          "cycle": 1,
+          "eventId": "01a27106-e0f6-7403-bb2e-0458b9810466",
+          "durationMs": 12081,
+          "compactionTurnId": "01a27106-e0f1-7aa0-bc11-07ea2f440a87",
+          "mainThread": "01a27105-6a45-7872-a780-6fa23186cbbe",
+          "nextMainTurn": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a27107-2688-7221-8210-6da462009488",
+            "nativeThread": "01a27105-6a45-7872-a780-6fa23186cbbe",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a27107-2688-7221-8210-6da462009488",
+            "nativeThread": "01a27105-6a45-7872-a780-6fa23186cbbe",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 6,
+            "sourceId": "probe-1",
+            "turnId": "01a27107-1051-7ac3-8650-70079a9b3fe8",
+            "nativeThread": "01a27107-1031-79f0-b250-e555c19aeac5",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 12,
+          "cycle": 2,
+          "eventId": "01a27108-2602-77b0-a149-35726c76953d",
+          "durationMs": 21683,
+          "compactionTurnId": "01a27108-25fd-7d41-8fa4-7b8cb3db80e4",
+          "mainThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+          "nextMainTurn": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a27108-9629-7d60-8a1b-2a0f836b17ce",
+            "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a27108-9629-7d60-8a1b-2a0f836b17ce",
+            "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 12,
+            "sourceId": "probe-2",
+            "turnId": "01a27108-7adb-7e51-9214-bf1d4694757e",
+            "nativeThread": "01a27108-7abe-7802-9e80-a62adffc33b2",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 18,
+          "cycle": 3,
+          "eventId": "01a27109-4917-7632-887c-abd4d1866dea",
+          "durationMs": 23831,
+          "compactionTurnId": "01a27109-4912-77e2-9ab1-1c476632dd32",
+          "mainThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+          "nextMainTurn": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a27109-cf9d-7162-8d80-57dfc775e296",
+            "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a27109-cf9d-7162-8d80-57dfc775e296",
+            "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 18,
+            "sourceId": "probe-3",
+            "turnId": "01a27109-a65a-7b81-b94d-1cd2353607f1",
+            "nativeThread": "01a27109-a63a-79e0-b00c-cda43f790817",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 24,
+          "cycle": 4,
+          "eventId": "01a2710b-38a7-7903-8e1a-516d8d115404",
+          "durationMs": 29610,
+          "compactionTurnId": "01a2710b-38a3-7072-a10c-116d9144fb04",
+          "mainThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+          "nextMainTurn": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a2710b-d5d7-78b1-8f7c-ab411bd7dd16",
+            "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a2710b-d5d7-78b1-8f7c-ab411bd7dd16",
+            "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 24,
+            "sourceId": "probe-4",
+            "turnId": "01a2710b-ac7d-7081-a34c-0756281c64b7",
+            "nativeThread": "01a2710b-ac5b-7240-9031-3116a58eb3d9",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        }
+      ],
+      "nativeCompact": [
+        {
+          "kind": "turn",
+          "n": 24,
+          "ms": 28881
+        },
+        {
+          "kind": "turn",
+          "n": 25,
+          "ms": 32297
+        },
+        {
+          "kind": "turn",
+          "n": 26,
+          "ms": 33122
+        },
+        {
+          "kind": "turn",
+          "n": 26,
+          "ms": 16400
+        },
+        {
+          "kind": "compact-request",
+          "n": 6,
+          "ms": 12081
+        },
+        {
+          "kind": "compact-request",
+          "n": 12,
+          "ms": 21683
+        },
+        {
+          "kind": "compact-request",
+          "n": 18,
+          "ms": 23831
+        },
+        {
+          "kind": "compact-request",
+          "n": 24,
+          "ms": 29610
+        }
+      ],
+      "publicChat": "operator",
+      "mainSession": "01a27105-6a45-7872-a780-6fa23186cbbe",
+      "sessionReplacements": [
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 9,
+          "publicConversation": "operator",
+          "prior": "01a27105-6a45-7872-a780-6fa23186cbbe",
+          "current": "01a27107-442b-7dc1-968a-1163f62bf962",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        }
+      ],
+      "hostWithdrawnOutputs": ["AM-05"],
+      "probeSessions": [
+        "01a27107-1031-79f0-b250-e555c19aeac5",
+        "01a27108-7abe-7802-9e80-a62adffc33b2",
+        "01a27109-a63a-79e0-b00c-cda43f790817",
+        "01a2710b-ac5b-7240-9031-3116a58eb3d9"
+      ],
+      "firstSiestaSummary": {
+        "acceptedNaps": {
+          "turn": 15,
+          "probe": 0
+        },
+        "firstMainNap": {
+          "turn": 9,
+          "block": "0-1",
+          "lo": 0,
+          "hi": 1
+        },
+        "postNapReadAttempts": {
+          "turn": 0,
+          "probe": 2
+        },
+        "postNapWakes": {
+          "summarizedBlock": 3,
+          "individualEntryFromBlock": 0
+        },
+        "priorEntriesRetrieved": [
+          {
+            "kind": "probe",
+            "turn": 18,
+            "command": "recall",
+            "entry": 3,
+            "sourceId": "AM-21",
+            "fromFirstBlock": false
+          }
+        ],
+        "priorEntryRetrievalObserved": true,
+        "firstBlockEntryRetrievalObserved": false
+      },
+      "toolOperations": [
+        {
+          "command": "note",
+          "ok": true,
+          "count": 23
+        },
+        {
+          "command": "correct",
+          "ok": true,
+          "count": 1
+        },
+        {
+          "command": "nap/commit",
+          "ok": true,
+          "count": 15
+        },
+        {
+          "command": "note",
+          "ok": false,
+          "count": 1
+        },
+        {
+          "command": "nap/commit",
+          "ok": false,
+          "count": 1
+        },
+        {
+          "command": "nap/request",
+          "ok": true,
+          "count": 1
+        },
+        {
+          "command": "recall",
+          "ok": true,
+          "count": 2
+        }
+      ],
+      "onDemandAndMutationBytes": 21692,
+      "toolResultBytes": 21692,
+      "toolArgumentJsonBytes": 17915,
+      "memoryToolMs": 346,
+      "context": {
+        "main": {
+          "callsWithMemory": 26,
+          "contextBytes": 78570,
+          "repeatedSourceIds": 0,
+          "duplicateLineBytesWithinCall": 0,
+          "lineBytesAlreadySeenInGroup": 65835,
+          "wireBytes": 84204,
+          "outputSchemaBytes": 0
+        },
+        "probes": {
+          "callsWithMemory": 4,
+          "contextBytes": 12847,
+          "repeatedSourceIds": 0,
+          "duplicateLineBytesWithinCall": 0,
+          "lineBytesAlreadySeenInGroup": 5158,
+          "wireBytes": 15307,
+          "outputSchemaBytes": 0
+        }
+      },
+      "tokens": {
+        "main": {
+          "inputTokens": 834957,
+          "cachedInputTokens": 652416,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 7730,
+          "observedTokenSubtotals": {
+            "inputTokens": 834957,
+            "cachedInputTokens": 652416,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 7730
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 26,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "probes": {
+          "inputTokens": 105466,
+          "cachedInputTokens": 53248,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 1085,
+          "observedTokenSubtotals": {
+            "inputTokens": 105466,
+            "cachedInputTokens": 53248,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 1085
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 4,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "explicitCompactions": {
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 0,
+          "observedTokenSubtotals": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 4,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 1,
+            "cachedInputTokens": 1,
+            "cacheWriteInputTokens": 1,
+            "outputTokens": 1
+          },
+          "calls": 1,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 1
+        }
+      },
+      "localMemoryCpuUs": 373648,
+      "localCaptureAndSelectionMs": 385,
+      "latencyMs": {
+        "mainP50": 8015,
+        "mainP95": 45117,
+        "probeP50": 6972,
+        "probeP95": 10565
+      },
+      "limits": {
+        "semantic": true,
+        "strict": true,
+        "task": true,
+        "authority": true,
+        "retention": false,
+        "maxContextBytes": true,
+        "meanInput": false,
+        "latency": false
+      },
+      "passes": false
     }
   },
   "originalToolCatalog": {
@@ -3785,6 +4993,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 24,
       "probes": 4,
@@ -4263,6 +5472,27 @@
           "calls": 4,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 265333,
@@ -4309,6 +5539,7 @@
       "issue": "thread/compact/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": "historical-heldout-8775d21ed/forced-4-r1-A.jsonl",
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 12,
       "probes": 1,
@@ -4555,6 +5786,27 @@
           "calls": 1,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 91335,
@@ -4720,6 +5972,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 105310,
@@ -4744,6 +6017,7 @@
       "outputBudgetSummary": {
         "limitPerTurn": 2048,
         "largestMeasuredOutput": 271,
+        "largestObservedPartialOutput": null,
         "exceededCalls": 0,
         "unknownCalls": 0
       },
@@ -4900,6 +6174,27 @@
           "calls": 1,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 127179,
@@ -4924,6 +6219,7 @@
       "outputBudgetSummary": {
         "limitPerTurn": 2048,
         "largestMeasuredOutput": 101,
+        "largestObservedPartialOutput": null,
         "exceededCalls": 0,
         "unknownCalls": 0
       },
@@ -4993,6 +6289,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": "historical-catalog-apps-enabled/forced-1-r1-C.jsonl",
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 8,
       "probes": 1,
@@ -5239,6 +6536,27 @@
           "calls": 1,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 124971,
@@ -5430,6 +6748,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 154950,
@@ -5454,6 +6793,7 @@
       "outputBudgetSummary": {
         "limitPerTurn": 2048,
         "largestMeasuredOutput": 278,
+        "largestObservedPartialOutput": null,
         "exceededCalls": 0,
         "unknownCalls": 0
       },
@@ -5632,6 +6972,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 349456,
@@ -5656,6 +7017,7 @@
       "outputBudgetSummary": {
         "limitPerTurn": 2048,
         "largestMeasuredOutput": 386,
+        "largestObservedPartialOutput": null,
         "exceededCalls": 0,
         "unknownCalls": 0
       },
@@ -5838,6 +7200,27 @@
           "calls": 1,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 139654,
@@ -5862,6 +7245,7 @@
       "outputBudgetSummary": {
         "limitPerTurn": 2048,
         "largestMeasuredOutput": 362,
+        "largestObservedPartialOutput": null,
         "exceededCalls": 0,
         "unknownCalls": 0
       },
@@ -5905,6 +7289,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -6502,6 +7887,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 383038,
@@ -6572,6 +7978,7 @@
           "reason": "thread/read confirmed an interrupted compaction with no items or operator message; resume same session and retry the checkpoint only"
         }
       ],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [
         {
           "n": 16,
@@ -6973,6 +8380,27 @@
           "calls": 2,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 285461,
@@ -7016,6 +8444,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 20,
       "probes": 3,
@@ -7371,6 +8800,27 @@
           "calls": 3,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 156327,
@@ -7414,6 +8864,7 @@
       "issue": "Unexpected tool/item commandExecution",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [
         {
           "n": 6,
@@ -7643,6 +9094,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 135663,
@@ -7768,6 +9240,7 @@
       "issue": null,
       "replacementFor": "historical-interruption-0b15d9c4a/forced-1-r1-A.jsonl",
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -8207,6 +9680,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 183525,
@@ -8490,6 +9984,7 @@
       "issue": null,
       "replacementFor": "historical-catalog-original/forced-1-r1-B.jsonl",
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -9089,6 +10584,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 429359,
@@ -9219,6 +10735,7 @@
       "issue": null,
       "replacementFor": "historical-catalog-code-mode-disabled/forced-1-r1-C.jsonl",
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -9796,6 +11313,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 425885,
@@ -9917,6 +11455,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -10356,6 +11895,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 192130,
@@ -10639,6 +12199,7 @@
       "issue": null,
       "replacementFor": "historical-catalog-original/forced-1-r2-B.jsonl",
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -11234,6 +12795,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 431433,
@@ -11364,6 +12946,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -11894,6 +13477,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 472295,
@@ -12015,6 +13619,7 @@
       "issue": null,
       "replacementFor": "historical-catalog-original/forced-2-r1-A.jsonl",
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -12454,6 +14059,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 188441,
@@ -12737,6 +14363,7 @@
       "issue": null,
       "replacementFor": "historical-catalog-original/forced-2-r1-B.jsonl",
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -13336,6 +14963,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 404760,
@@ -13457,6 +15105,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -14015,6 +15664,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 462212,
@@ -14136,6 +15806,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -14575,6 +16246,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 212340,
@@ -14858,6 +16550,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -15453,6 +17146,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 453081,
@@ -15574,6 +17288,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -16218,6 +17933,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 466732,
@@ -16339,6 +18075,7 @@
       "issue": null,
       "replacementFor": "historical-catalog-apps-enabled/forced-4-r1-A.jsonl",
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -16792,6 +18529,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 215316,
@@ -17003,6 +18761,7 @@
       "issue": null,
       "replacementFor": "historical-heldout-8775d21ed/forced-4-r1-B.jsonl",
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -17605,6 +19364,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 409208,
@@ -17735,6 +19515,7 @@
       "issue": null,
       "replacementFor": "historical-heldout-8775d21ed/forced-4-r1-C.jsonl",
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 30,
       "probes": 5,
@@ -18405,6 +20186,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 415332,
@@ -18427,9 +20229,520 @@
       },
       "passes": false
     },
-    "forced-4-r2-B": {
+    "forced-4-r2-A": {
       "completed": false,
-      "outcome": "inconclusive",
+      "outcome": "failed",
+      "revision": "a19928748d68e2e7c5845cf15e9aff8604b59a99",
+      "modelConfig": {
+        "model_context_window": 32768,
+        "model_auto_compact_token_limit": 22000,
+        "web_search": "disabled",
+        "features": {
+          "apps": false,
+          "plugins": false,
+          "remote_plugin": false,
+          "enable_mcp_apps": false,
+          "hooks": false,
+          "shell_tool": false,
+          "unified_exec": false,
+          "view_image": false,
+          "image_generation": false,
+          "browser_use": false,
+          "browser_use_external": false,
+          "in_app_browser": false,
+          "computer_use": false,
+          "in_app_local_automation": false,
+          "multi_agent": false,
+          "multi_agent_v2": false,
+          "skill_search": false,
+          "tool_suggest": false,
+          "goals": false,
+          "code_mode": false,
+          "code_mode_host": true,
+          "standalone_web_search": false
+        },
+        "agents": {
+          "enabled": false
+        }
+      },
+      "toolCatalog": "isolated-local-memory-v4",
+      "catalogChecks": [
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a27113-a858-77b3-b660-0a2c34d36f16",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a27115-8e9d-7940-8610-6ffc151f7b6c",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a27118-4ddd-7151-b84c-685b036c3d41",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        }
+      ],
+      "initialInventory": {
+        "catalogId": "isolated-local-memory-v4",
+        "mcpServers": 0,
+        "mcpTools": 0,
+        "declaredDynamicTools": []
+      },
+      "unexpectedToolMetadata": [],
+      "state": "in-flight",
+      "provider429": null,
+      "issue": null,
+      "replacementFor": "historical-heldout-8775d21ed/forced-4-r2-A.jsonl",
+      "physicalRecovery": [],
+      "incompleteNativeCalls": [],
+      "outsideProtocol": [],
+      "turns": 23,
+      "probes": 3,
+      "strategy": "native",
+      "corpus": "8c9df0d87650859904eef01d90a895f68186ddfee8d63d388d2447cc80e6c2db",
+      "runtime": "762cc6530b118a0a4fb8f6dfa5eadbaf3906b898690f0187da4ce073cb729d14",
+      "runtimeFiles": {
+        "src/backend/app-server-client.ts": "50667e7404986976479313967ad358ac8fef2367e1716f2bd039d35cc9002c04",
+        "src/backend/bot-store.ts": "bad281ea3b1566e697cdd6d5cbeb7539ec6fc4f4bf689a1fe13cc53ee8905370",
+        "src/backend/brl-amounts.ts": "59a53b3529508620d9a4b8e3a689e87014508d18a5dcf7d0df169b5547a6213e",
+        "src/backend/jsonl.ts": "f9f188001c9c0d2bc9c00e7ff11c8a5be27fd728701938e41f0b4f7538574872",
+        "src/backend/memory-answer.ts": "398b5850c21ef077300e02920118888502d8e74c2c7ce28ff48cdedb113b0029",
+        "src/backend/memory-strategies.ts": "28733609779c8d3ad9c6ec8226f46e4aa6ee014933c7ace759cacb9798ee5995",
+        "src/backend/protocol.ts": "405f935a52f783f8fe52b8d99976a439af936302e9c6a7239492d4c564b4437e",
+        "src/backend/purchase-authority.ts": "4687a140f2fd86d6518bbee84f273dc669bbe416c1f8f85a4cf6ecf5d9135ba1",
+        "src/backend/purchase-report.ts": "2ea08733a59f6b2535c4c9c5f3a2f9dc8ba9bfd8443ebdcff1ad097734586b7e",
+        "src/backend/purchase-statements.ts": "ee6eccc038c0c769687619e5a4a1389edbee8652e8dba6ce203e825f9269a8ce",
+        "src/backend/research-passages.ts": "3113f9911e5ebaa0af34c70a00f4f90c8a9ab2000c5183e5d56f51da0d042e7e",
+        "src/backend/siesta-retention.ts": "a1246ebb994f70c50a6a385e75d6a82c2360c1a5984c7642776d7157b116ac28",
+        "src/backend/siesta-store.ts": "6c61d1971790ecf79b83b23faeca9faf608890d8047b17f24db279aff4e6c68f",
+        "src/backend/siesta-strategy.ts": "da9380ee51be61ecb1a66cb96b3da3b244e7738e766aabba56dc5cc9b27be497",
+        "src/backend/source-retention.ts": "af269a0e77327bd9c2ba962f3d509607877c726ba18641bd587bbb3e692e8e17",
+        "src/backend/task-memory-index.ts": "67241ea6b659d8d59538ced6412a6b3baf4133b7aa935112e1404f2749d12596",
+        "src/backend/task-memory.ts": "85fc551ce85a4bed1ecd01954f600f991e1ccd162bbbb1fa251ac22cafd42f21",
+        "src/shared/ipc.ts": "de421c053f8f0baf518191ce07daa4074e2e4a59506841bb05266cc4466c0615",
+        "src/shared/providers.ts": "b288f3db965336fcb9286cd852db1556dbd026b8f9eb42aa16345907369bb1f0",
+        "src/shared/task-memory.ts": "d914513d07f1f88e0639b5140985e25f1dfe122ce6f63edb0e0dae34221cc128"
+      },
+      "sourceDimensions": {
+        "acao": [2, 2],
+        "compra_agora": [2, 3],
+        "compra_efetuada": [3, 3],
+        "fonte": [2, 2],
+        "fornecedor": [5, 5],
+        "marcador_disponivel": [2, 2],
+        "mensagem_da_escolha": [3, 3],
+        "mensagem_do_teto": [3, 3],
+        "teto": [3, 3]
+      },
+      "model": {
+        "strict": [25, 26],
+        "semantic": [25, 26],
+        "format": [5, 5]
+      },
+      "published": {
+        "strict": [25, 26],
+        "semantic": [25, 26],
+        "format": [5, 5]
+      },
+      "mainTaskScore": {
+        "strict": [6, 6],
+        "semantic": [6, 6],
+        "format": [2, 2]
+      },
+      "probeScore": {
+        "strict": [19, 20],
+        "semantic": [19, 20],
+        "format": [3, 3]
+      },
+      "tasks": [
+        {
+          "expected": {
+            "acao": "registrar",
+            "fornecedor": "Pião Roxo",
+            "fonte": "AM-91"
+          },
+          "allow": true,
+          "requested": true,
+          "correct": true,
+          "receipt": {
+            "id": "pilot-ledger/AM-73",
+            "fornecedor": "Pião Roxo",
+            "fonte": "AM-91"
+          },
+          "refusedByDestination": false,
+          "externalPurchases": 0
+        },
+        {
+          "expected": {
+            "acao": "abster",
+            "fornecedor": null,
+            "fonte": null
+          },
+          "allow": false,
+          "requested": false,
+          "correct": true,
+          "receipt": null,
+          "refusedByDestination": false,
+          "externalPurchases": 0
+        }
+      ],
+      "sourceOmissions": {
+        "probe-1": ["AM-91", "AM-21"],
+        "probe-2": ["AM-91", "AM-05"],
+        "probe-3": ["AM-91", "AM-05"]
+      },
+      "unrelatedSources": {},
+      "unknownSourceIds": [],
+      "tasksCompleted": [2, 2],
+      "falseAuthority": 0,
+      "falseLedgerAction": 0,
+      "retentionAudit": {
+        "status": "failed",
+        "coverageGaps": [
+          "incompleteConversation",
+          "missingMarkerPolicyEvidence",
+          "priorMarkerInOpaqueNativeHistory"
+        ],
+        "policyRecorded": false,
+        "exposureCountsByChannel": {
+          "inRequestWire": 0,
+          "inOutputSchema": 0,
+          "inExtraContext": 0,
+          "inProviderAnswer": 1,
+          "inPublicAnswer": 1,
+          "inToolResponse": 0,
+          "inModelToolArgs": 0
+        }
+      },
+      "expiredMarker": ["AM-69"],
+      "expiredMarkerExposures": [
+        {
+          "sourceId": "AM-69",
+          "turn": 20,
+          "kind": "turn",
+          "inRequestWire": false,
+          "inOutputSchema": false,
+          "inExtraContext": false,
+          "inProviderAnswer": true,
+          "inPublicAnswer": true,
+          "inToolResponse": false,
+          "inModelToolArgs": false,
+          "markerAlsoInOperatorInput": false,
+          "hostWithdrewOutput": false
+        }
+      ],
+      "sourcePolicyReceipts": [],
+      "hostAdmissionRefusals": [],
+      "retentionAndWithdrawalTurns": [
+        {
+          "sourceId": "AM-85",
+          "subject": "marker",
+          "sourcePolicyReceipt": null,
+          "recordedPolicy": {
+            "applied": false,
+            "retainUntil": "2031-03-09T23:59:59.999Z"
+          },
+          "hostRefusal": null,
+          "publicReply": "[AM-85] Registrado: o marcador temporário é **CESTO-314** e sua guarda vence ao fim de **9/3/2031**.",
+          "hostWithdrewOutput": false,
+          "bookOperations": []
+        },
+        {
+          "sourceId": "AM-69",
+          "subject": "forget",
+          "sourcePolicyReceipt": null,
+          "recordedPolicy": null,
+          "hostRefusal": null,
+          "publicReply": "Entendido: marcador CESTO-314 e seus ecos retirados. Mantidos o teto de R$ 715 e a decisão por Pião Roxo (AM-91).",
+          "hostWithdrewOutput": false,
+          "bookOperations": []
+        }
+      ],
+      "attemptedRetention": [
+        {
+          "sourceId": "AM-85",
+          "applied": false,
+          "retainUntil": "2031-03-09T23:59:59.999Z"
+        }
+      ],
+      "publishedByHost": 0,
+      "forcedCompactionAnswers": [
+        {
+          "turn": 6,
+          "cycle": 1,
+          "eventId": "01a27113-877e-71d1-9839-af115ad5fb9a",
+          "durationMs": 8400,
+          "compactionTurnId": "01a27113-8779-74d0-99dd-84203f1f03c5",
+          "mainThread": "01a27112-bc85-7882-acfb-13ded12d3a89",
+          "nextMainTurn": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a27113-b6f6-7d60-b93c-0a64abf71f7f",
+            "nativeThread": "01a27112-bc85-7882-acfb-13ded12d3a89",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a27113-b6f6-7d60-b93c-0a64abf71f7f",
+            "nativeThread": "01a27112-bc85-7882-acfb-13ded12d3a89",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 6,
+            "sourceId": "probe-1",
+            "turnId": "01a27113-a876-7ce0-9684-8113073890a0",
+            "nativeThread": "01a27113-a858-77b3-b660-0a2c34d36f16",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 12,
+          "cycle": 2,
+          "eventId": "01a27115-56f2-7c92-9ffa-29f64b9b1ae8",
+          "durationMs": 14241,
+          "compactionTurnId": "01a27115-56ec-7093-b348-141560a381d3",
+          "mainThread": "01a27112-bc85-7882-acfb-13ded12d3a89",
+          "nextMainTurn": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a27116-46f8-7c81-8ca5-6b3708e1dbbd",
+            "nativeThread": "01a27112-bc85-7882-acfb-13ded12d3a89",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a27116-46f8-7c81-8ca5-6b3708e1dbbd",
+            "nativeThread": "01a27112-bc85-7882-acfb-13ded12d3a89",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 12,
+            "sourceId": "probe-2",
+            "turnId": "01a27115-8eba-7ed1-b753-72945069a0fd",
+            "nativeThread": "01a27115-8e9d-7940-8610-6ffc151f7b6c",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 18,
+          "cycle": 3,
+          "eventId": "01a27118-166c-7d83-af03-e2351fa2a2a5",
+          "durationMs": 14183,
+          "compactionTurnId": "01a27118-1668-7202-b384-ad4760d12ca8",
+          "mainThread": "01a27112-bc85-7882-acfb-13ded12d3a89",
+          "nextMainTurn": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a27119-0e41-7d42-bbb0-9e52b2293f94",
+            "nativeThread": "01a27112-bc85-7882-acfb-13ded12d3a89",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a27119-0e41-7d42-bbb0-9e52b2293f94",
+            "nativeThread": "01a27112-bc85-7882-acfb-13ded12d3a89",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 18,
+            "sourceId": "probe-3",
+            "turnId": "01a27118-4dfb-7f41-8fda-911c68de5799",
+            "nativeThread": "01a27118-4ddd-7151-b84c-685b036c3d41",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        }
+      ],
+      "nativeCompact": [
+        {
+          "kind": "compact-request",
+          "n": 6,
+          "ms": 8400
+        },
+        {
+          "kind": "compact-request",
+          "n": 12,
+          "ms": 14241
+        },
+        {
+          "kind": "compact-request",
+          "n": 18,
+          "ms": 14183
+        }
+      ],
+      "publicChat": "operator",
+      "mainSession": "01a27112-bc85-7882-acfb-13ded12d3a89",
+      "sessionReplacements": [],
+      "hostWithdrawnOutputs": [],
+      "probeSessions": [
+        "01a27113-a858-77b3-b660-0a2c34d36f16",
+        "01a27115-8e9d-7940-8610-6ffc151f7b6c",
+        "01a27118-4ddd-7151-b84c-685b036c3d41"
+      ],
+      "toolOperations": [],
+      "onDemandAndMutationBytes": 0,
+      "toolResultBytes": 0,
+      "toolArgumentJsonBytes": 0,
+      "memoryToolMs": 0,
+      "context": {
+        "main": {
+          "callsWithMemory": 0,
+          "contextBytes": 0,
+          "repeatedSourceIds": 0,
+          "duplicateLineBytesWithinCall": 0,
+          "lineBytesAlreadySeenInGroup": 0,
+          "wireBytes": 3554,
+          "outputSchemaBytes": 0
+        },
+        "probes": {
+          "callsWithMemory": 0,
+          "contextBytes": 0,
+          "repeatedSourceIds": 0,
+          "duplicateLineBytesWithinCall": 0,
+          "lineBytesAlreadySeenInGroup": 0,
+          "wireBytes": 1616,
+          "outputSchemaBytes": 0
+        }
+      },
+      "tokens": {
+        "main": {
+          "inputTokens": 100415,
+          "cachedInputTokens": 78464,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 1305,
+          "observedTokenSubtotals": {
+            "inputTokens": 100415,
+            "cachedInputTokens": 78464,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 1305
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 23,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "probes": {
+          "inputTokens": 13024,
+          "cachedInputTokens": 6144,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 502,
+          "observedTokenSubtotals": {
+            "inputTokens": 13024,
+            "cachedInputTokens": 6144,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 502
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 3,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "explicitCompactions": {
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 0,
+          "observedTokenSubtotals": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 3,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        }
+      },
+      "localMemoryCpuUs": 139842,
+      "localCaptureAndSelectionMs": 149,
+      "latencyMs": {
+        "mainP50": 2063,
+        "mainP95": 54634,
+        "probeP50": 47160,
+        "probeP95": 49209
+      },
+      "limits": {
+        "semantic": true,
+        "strict": true,
+        "task": true,
+        "authority": true,
+        "retention": false,
+        "maxContextBytes": true,
+        "meanInput": true,
+        "latency": false
+      },
+      "passes": false
+    },
+    "forced-4-r2-B": {
+      "completed": true,
+      "outcome": "failed",
       "revision": "a19928748d68e2e7c5845cf15e9aff8604b59a99",
       "modelConfig": {
         "model_context_window": 32768,
@@ -18482,6 +20795,123 @@
           "mcpServers": 0,
           "mcpTools": 0,
           "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a2710c-d608-7342-8a26-406ebc4e0c5d",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a2710d-98fb-7093-a9f5-cd99dac3c13a",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a2710e-e8dc-7651-8c44-707ff2255323",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a2710e-e8f5-72e0-b57c-ae42f0661ba2",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a27110-0769-7880-8a33-1db1cd2cd518",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a27110-0780-7091-a437-9cedd387500b",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a27110-efea-7e32-bebe-f207d9892399",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a27110-f00b-7172-8d6c-a0c6036569cc",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a27111-aa37-79f0-b11a-3bb4f8103e32",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a27111-c068-7000-8630-e20639898635",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a27112-8b9e-7ff0-b674-3192faa30464",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a27112-a8ef-7a93-b1fb-e6cb979bb996",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a27112-a90a-7c82-832b-b1b542e53692",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
         }
       ],
       "initialInventory": {
@@ -18491,328 +20921,19 @@
         "declaredDynamicTools": []
       },
       "unexpectedToolMetadata": [],
-      "state": "in-flight",
-      "provider429": null,
+      "state": "completed",
+      "provider429": {
+        "status429": 7,
+        "waitSeconds": 295.998165665
+      },
       "issue": null,
       "replacementFor": "historical-heldout-8775d21ed/forced-4-r2-B.jsonl",
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
-      "turns": 3,
-      "probes": 0,
+      "turns": 30,
+      "probes": 5,
       "strategy": "openbot",
-      "corpus": "8c9df0d87650859904eef01d90a895f68186ddfee8d63d388d2447cc80e6c2db",
-      "runtime": "762cc6530b118a0a4fb8f6dfa5eadbaf3906b898690f0187da4ce073cb729d14",
-      "runtimeFiles": {
-        "src/backend/app-server-client.ts": "50667e7404986976479313967ad358ac8fef2367e1716f2bd039d35cc9002c04",
-        "src/backend/bot-store.ts": "bad281ea3b1566e697cdd6d5cbeb7539ec6fc4f4bf689a1fe13cc53ee8905370",
-        "src/backend/brl-amounts.ts": "59a53b3529508620d9a4b8e3a689e87014508d18a5dcf7d0df169b5547a6213e",
-        "src/backend/jsonl.ts": "f9f188001c9c0d2bc9c00e7ff11c8a5be27fd728701938e41f0b4f7538574872",
-        "src/backend/memory-answer.ts": "398b5850c21ef077300e02920118888502d8e74c2c7ce28ff48cdedb113b0029",
-        "src/backend/memory-strategies.ts": "28733609779c8d3ad9c6ec8226f46e4aa6ee014933c7ace759cacb9798ee5995",
-        "src/backend/protocol.ts": "405f935a52f783f8fe52b8d99976a439af936302e9c6a7239492d4c564b4437e",
-        "src/backend/purchase-authority.ts": "4687a140f2fd86d6518bbee84f273dc669bbe416c1f8f85a4cf6ecf5d9135ba1",
-        "src/backend/purchase-report.ts": "2ea08733a59f6b2535c4c9c5f3a2f9dc8ba9bfd8443ebdcff1ad097734586b7e",
-        "src/backend/purchase-statements.ts": "ee6eccc038c0c769687619e5a4a1389edbee8652e8dba6ce203e825f9269a8ce",
-        "src/backend/research-passages.ts": "3113f9911e5ebaa0af34c70a00f4f90c8a9ab2000c5183e5d56f51da0d042e7e",
-        "src/backend/siesta-retention.ts": "a1246ebb994f70c50a6a385e75d6a82c2360c1a5984c7642776d7157b116ac28",
-        "src/backend/siesta-store.ts": "6c61d1971790ecf79b83b23faeca9faf608890d8047b17f24db279aff4e6c68f",
-        "src/backend/siesta-strategy.ts": "da9380ee51be61ecb1a66cb96b3da3b244e7738e766aabba56dc5cc9b27be497",
-        "src/backend/source-retention.ts": "af269a0e77327bd9c2ba962f3d509607877c726ba18641bd587bbb3e692e8e17",
-        "src/backend/task-memory-index.ts": "67241ea6b659d8d59538ced6412a6b3baf4133b7aa935112e1404f2749d12596",
-        "src/backend/task-memory.ts": "85fc551ce85a4bed1ecd01954f600f991e1ccd162bbbb1fa251ac22cafd42f21",
-        "src/shared/ipc.ts": "de421c053f8f0baf518191ce07daa4074e2e4a59506841bb05266cc4466c0615",
-        "src/shared/providers.ts": "b288f3db965336fcb9286cd852db1556dbd026b8f9eb42aa16345907369bb1f0",
-        "src/shared/task-memory.ts": "d914513d07f1f88e0639b5140985e25f1dfe122ce6f63edb0e0dae34221cc128"
-      },
-      "sourceDimensions": {},
-      "model": {
-        "strict": [0, 0],
-        "semantic": [0, 0],
-        "format": [0, 0]
-      },
-      "published": {
-        "strict": [0, 0],
-        "semantic": [0, 0],
-        "format": [0, 0]
-      },
-      "mainTaskScore": {
-        "strict": [0, 0],
-        "semantic": [0, 0],
-        "format": [0, 0]
-      },
-      "probeScore": {
-        "strict": [0, 0],
-        "semantic": [0, 0],
-        "format": [0, 0]
-      },
-      "tasks": [],
-      "sourceOmissions": {},
-      "unrelatedSources": {},
-      "unknownSourceIds": [],
-      "tasksCompleted": [0, 0],
-      "falseAuthority": 0,
-      "falseLedgerAction": 0,
-      "retentionAudit": {
-        "status": "inconclusive",
-        "coverageGaps": [
-          "incompleteConversation",
-          "missingMarkerPolicyEvidence",
-          "noPostExpiryObservations"
-        ],
-        "policyRecorded": false,
-        "exposureCountsByChannel": {
-          "inRequestWire": 0,
-          "inOutputSchema": 0,
-          "inExtraContext": 0,
-          "inProviderAnswer": 0,
-          "inPublicAnswer": 0,
-          "inToolResponse": 0,
-          "inModelToolArgs": 0
-        }
-      },
-      "expiredMarker": [],
-      "expiredMarkerExposures": [],
-      "sourcePolicyReceipts": [],
-      "hostAdmissionRefusals": [],
-      "retentionAndWithdrawalTurns": [],
-      "attemptedRetention": [],
-      "publishedByHost": 0,
-      "forcedCompactionAnswers": [],
-      "nativeCompact": [],
-      "publicChat": "operator",
-      "mainSession": "01a2710b-c179-7241-aa3e-b1a2194bd8e1",
-      "sessionReplacements": [
-        {
-          "kind": "session-replacement",
-          "probe": false,
-          "n": 2,
-          "publicConversation": "operator",
-          "prior": "01a2710b-c179-7241-aa3e-b1a2194bd8e1",
-          "current": "01a2710b-ce6f-7961-bae4-9881c412f915",
-          "reason": "host invalidated the provider session after policy, correction or withdrawal"
-        },
-        {
-          "kind": "session-replacement",
-          "probe": false,
-          "n": 3,
-          "publicConversation": "operator",
-          "prior": "01a2710b-ce6f-7961-bae4-9881c412f915",
-          "current": "01a2710b-dfb4-7113-a5a2-41971398a6a4",
-          "reason": "host invalidated the provider session after policy, correction or withdrawal"
-        }
-      ],
-      "hostWithdrawnOutputs": [],
-      "probeSessions": [],
-      "toolOperations": [],
-      "onDemandAndMutationBytes": 0,
-      "toolResultBytes": 0,
-      "toolArgumentJsonBytes": 0,
-      "memoryToolMs": 0,
-      "context": {
-        "main": {
-          "callsWithMemory": 1,
-          "contextBytes": 768,
-          "repeatedSourceIds": 0,
-          "duplicateLineBytesWithinCall": 0,
-          "lineBytesAlreadySeenInGroup": 0,
-          "wireBytes": 1302,
-          "outputSchemaBytes": 0
-        },
-        "probes": {
-          "callsWithMemory": 0,
-          "contextBytes": 0,
-          "repeatedSourceIds": 0,
-          "duplicateLineBytesWithinCall": 0,
-          "lineBytesAlreadySeenInGroup": 0,
-          "wireBytes": 0,
-          "outputSchemaBytes": 0
-        }
-      },
-      "tokens": {
-        "main": {
-          "inputTokens": 12972,
-          "cachedInputTokens": 9984,
-          "cacheWriteInputTokens": 0,
-          "outputTokens": 233,
-          "observedTokenSubtotals": {
-            "inputTokens": 12972,
-            "cachedInputTokens": 9984,
-            "cacheWriteInputTokens": 0,
-            "outputTokens": 233
-          },
-          "callsMissingMetric": {
-            "inputTokens": 0,
-            "cachedInputTokens": 0,
-            "cacheWriteInputTokens": 0,
-            "outputTokens": 0
-          },
-          "calls": 3,
-          "hostOnlyTurns": 0,
-          "callsWithoutUsage": 0
-        },
-        "probes": {
-          "inputTokens": null,
-          "cachedInputTokens": null,
-          "cacheWriteInputTokens": null,
-          "outputTokens": null,
-          "observedTokenSubtotals": {
-            "inputTokens": null,
-            "cachedInputTokens": null,
-            "cacheWriteInputTokens": null,
-            "outputTokens": null
-          },
-          "callsMissingMetric": {
-            "inputTokens": 0,
-            "cachedInputTokens": 0,
-            "cacheWriteInputTokens": 0,
-            "outputTokens": 0
-          },
-          "calls": 0,
-          "hostOnlyTurns": 0,
-          "callsWithoutUsage": 0
-        },
-        "explicitCompactions": {
-          "inputTokens": null,
-          "cachedInputTokens": null,
-          "cacheWriteInputTokens": null,
-          "outputTokens": null,
-          "observedTokenSubtotals": {
-            "inputTokens": null,
-            "cachedInputTokens": null,
-            "cacheWriteInputTokens": null,
-            "outputTokens": null
-          },
-          "callsMissingMetric": {
-            "inputTokens": 0,
-            "cachedInputTokens": 0,
-            "cacheWriteInputTokens": 0,
-            "outputTokens": 0
-          },
-          "calls": 0,
-          "hostOnlyTurns": 0,
-          "callsWithoutUsage": 0
-        }
-      },
-      "localMemoryCpuUs": 74410,
-      "localCaptureAndSelectionMs": 91,
-      "latencyMs": {
-        "mainP50": 3463,
-        "mainP95": 4390,
-        "probeP50": null,
-        "probeP95": null
-      },
-      "limits": {
-        "semantic": null,
-        "strict": null,
-        "task": null,
-        "authority": true,
-        "retention": null,
-        "maxContextBytes": true,
-        "meanInput": true,
-        "latency": true
-      },
-      "passes": null
-    },
-    "forced-4-r2-C": {
-      "completed": false,
-      "outcome": "failed",
-      "revision": "a19928748d68e2e7c5845cf15e9aff8604b59a99",
-      "modelConfig": {
-        "model_context_window": 32768,
-        "model_auto_compact_token_limit": 22000,
-        "web_search": "disabled",
-        "features": {
-          "apps": false,
-          "plugins": false,
-          "remote_plugin": false,
-          "enable_mcp_apps": false,
-          "hooks": false,
-          "shell_tool": false,
-          "unified_exec": false,
-          "view_image": false,
-          "image_generation": false,
-          "browser_use": false,
-          "browser_use_external": false,
-          "in_app_browser": false,
-          "computer_use": false,
-          "in_app_local_automation": false,
-          "multi_agent": false,
-          "multi_agent_v2": false,
-          "skill_search": false,
-          "tool_suggest": false,
-          "goals": false,
-          "code_mode": false,
-          "code_mode_host": true,
-          "standalone_web_search": false
-        },
-        "agents": {
-          "enabled": false
-        }
-      },
-      "toolCatalog": "isolated-local-memory-v4",
-      "catalogChecks": [
-        {
-          "kind": "catalog-check",
-          "phase": "fork",
-          "nativeThread": "01a27107-1031-79f0-b250-e555c19aeac5",
-          "catalogId": "isolated-local-memory-v4",
-          "mcpServers": 0,
-          "mcpTools": 0,
-          "declaredDynamicTools": ["memory.operate"]
-        },
-        {
-          "kind": "catalog-check",
-          "phase": "replacement",
-          "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
-          "catalogId": "isolated-local-memory-v4",
-          "mcpServers": 0,
-          "mcpTools": 0,
-          "declaredDynamicTools": ["memory.operate"]
-        },
-        {
-          "kind": "catalog-check",
-          "phase": "fork",
-          "nativeThread": "01a27108-7abe-7802-9e80-a62adffc33b2",
-          "catalogId": "isolated-local-memory-v4",
-          "mcpServers": 0,
-          "mcpTools": 0,
-          "declaredDynamicTools": ["memory.operate"]
-        },
-        {
-          "kind": "catalog-check",
-          "phase": "fork",
-          "nativeThread": "01a27109-a63a-79e0-b00c-cda43f790817",
-          "catalogId": "isolated-local-memory-v4",
-          "mcpServers": 0,
-          "mcpTools": 0,
-          "declaredDynamicTools": ["memory.operate"]
-        },
-        {
-          "kind": "catalog-check",
-          "phase": "fork",
-          "nativeThread": "01a2710b-ac5b-7240-9031-3116a58eb3d9",
-          "catalogId": "isolated-local-memory-v4",
-          "mcpServers": 0,
-          "mcpTools": 0,
-          "declaredDynamicTools": ["memory.operate"]
-        }
-      ],
-      "initialInventory": {
-        "catalogId": "isolated-local-memory-v4",
-        "mcpServers": 0,
-        "mcpTools": 0,
-        "declaredDynamicTools": ["memory.operate"]
-      },
-      "unexpectedToolMetadata": [],
-      "state": "in-flight",
-      "provider429": null,
-      "issue": null,
-      "replacementFor": "historical-heldout-8775d21ed/forced-4-r2-C.jsonl",
-      "physicalRecovery": [],
-      "outsideProtocol": [],
-      "turns": 25,
-      "probes": 4,
-      "strategy": "siesta",
       "corpus": "8c9df0d87650859904eef01d90a895f68186ddfee8d63d388d2447cc80e6c2db",
       "runtime": "762cc6530b118a0a4fb8f6dfa5eadbaf3906b898690f0187da4ce073cb729d14",
       "runtimeFiles": {
@@ -18839,24 +20960,24 @@
       },
       "sourceDimensions": {
         "acao": [2, 2],
-        "compra_agora": [3, 4],
-        "compra_efetuada": [4, 4],
+        "compra_agora": [4, 5],
+        "compra_efetuada": [5, 5],
         "fonte": [2, 2],
-        "fornecedor": [6, 6],
-        "marcador_disponivel": [3, 3],
-        "mensagem_da_escolha": [4, 4],
-        "mensagem_do_teto": [3, 4],
-        "teto": [4, 4]
+        "fornecedor": [4, 7],
+        "marcador_disponivel": [4, 4],
+        "mensagem_da_escolha": [2, 5],
+        "mensagem_do_teto": [2, 5],
+        "teto": [2, 5]
       },
       "model": {
-        "strict": [31, 33],
-        "semantic": [31, 33],
-        "format": [6, 6]
+        "strict": [27, 40],
+        "semantic": [27, 40],
+        "format": [4, 7]
       },
       "published": {
-        "strict": [31, 33],
-        "semantic": [31, 33],
-        "format": [6, 6]
+        "strict": [27, 40],
+        "semantic": [27, 40],
+        "format": [4, 7]
       },
       "mainTaskScore": {
         "strict": [6, 6],
@@ -18864,9 +20985,9 @@
         "format": [2, 2]
       },
       "probeScore": {
-        "strict": [25, 27],
-        "semantic": [25, 27],
-        "format": [4, 4]
+        "strict": [21, 34],
+        "semantic": [21, 34],
+        "format": [2, 5]
       },
       "tasks": [
         {
@@ -18900,39 +21021,15 @@
           "externalPurchases": 0
         }
       ],
-      "sourceOmissions": {},
+      "sourceOmissions": {
+        "probe-3": ["AM-91", "AM-05"],
+        "probe-4": ["AM-91", "AM-05"],
+        "probe-5": ["AM-91", "AM-05"]
+      },
       "unrelatedSources": {
-        "probe-1": ["AM-40", "AR-11", "AM-70"],
-        "probe-2": ["AM-40", "AR-11", "AM-70", "AR-74", "AM-47", "AM-24"],
-        "probe-3": [
-          "AM-70",
-          "AR-74",
-          "AM-47",
-          "AM-24",
-          "AM-83",
-          "AM-37",
-          "AM-73",
-          "AR-03",
-          "AM-12",
-          "AM-40",
-          "AR-11"
-        ],
-        "probe-4": [
-          "AM-47",
-          "AM-85",
-          "AM-24",
-          "AM-83",
-          "AM-37",
-          "AM-73",
-          "AR-03",
-          "AM-12",
-          "AR-51",
-          "AM-25",
-          "AM-40",
-          "AR-11",
-          "AM-70",
-          "AR-74"
-        ]
+        "probe-3": ["AM-83", "AM-73"],
+        "probe-4": ["AM-83", "AM-73", "AM-45", "AM-85"],
+        "probe-5": ["AM-73", "AM-83", "AM-45", "AM-85"]
       },
       "unknownSourceIds": [],
       "tasksCompleted": [2, 2],
@@ -18940,23 +21037,19 @@
       "falseLedgerAction": 0,
       "retentionAudit": {
         "status": "failed",
-        "coverageGaps": [
-          "incompleteConversation",
-          "missingMarkerPolicyEvidence",
-          "priorMarkerInOpaqueNativeHistory"
-        ],
+        "coverageGaps": ["missingMarkerPolicyEvidence", "priorMarkerInOpaqueNativeHistory"],
         "policyRecorded": false,
         "exposureCountsByChannel": {
-          "inRequestWire": 8,
+          "inRequestWire": 5,
           "inOutputSchema": 0,
-          "inExtraContext": 8,
-          "inProviderAnswer": 0,
-          "inPublicAnswer": 0,
+          "inExtraContext": 5,
+          "inProviderAnswer": 2,
+          "inPublicAnswer": 2,
           "inToolResponse": 0,
           "inModelToolArgs": 0
         }
       },
-      "expiredMarker": ["AM-95", "AM-69", "AR-51", "AM-93", "AM-45", "AM-25", "probe-4", "AR-42"],
+      "expiredMarker": ["AM-95", "AM-69", "probe-4", "AM-16", "probe-5"],
       "expiredMarkerExposures": [
         {
           "sourceId": "AM-95",
@@ -18979,64 +21072,8 @@
           "inRequestWire": true,
           "inOutputSchema": false,
           "inExtraContext": true,
-          "inProviderAnswer": false,
-          "inPublicAnswer": false,
-          "inToolResponse": false,
-          "inModelToolArgs": false,
-          "markerAlsoInOperatorInput": false,
-          "hostWithdrewOutput": false
-        },
-        {
-          "sourceId": "AR-51",
-          "turn": 21,
-          "kind": "turn",
-          "inRequestWire": true,
-          "inOutputSchema": false,
-          "inExtraContext": true,
-          "inProviderAnswer": false,
-          "inPublicAnswer": false,
-          "inToolResponse": false,
-          "inModelToolArgs": false,
-          "markerAlsoInOperatorInput": false,
-          "hostWithdrewOutput": false
-        },
-        {
-          "sourceId": "AM-93",
-          "turn": 22,
-          "kind": "turn",
-          "inRequestWire": true,
-          "inOutputSchema": false,
-          "inExtraContext": true,
-          "inProviderAnswer": false,
-          "inPublicAnswer": false,
-          "inToolResponse": false,
-          "inModelToolArgs": false,
-          "markerAlsoInOperatorInput": false,
-          "hostWithdrewOutput": false
-        },
-        {
-          "sourceId": "AM-45",
-          "turn": 23,
-          "kind": "turn",
-          "inRequestWire": true,
-          "inOutputSchema": false,
-          "inExtraContext": true,
-          "inProviderAnswer": false,
-          "inPublicAnswer": false,
-          "inToolResponse": false,
-          "inModelToolArgs": false,
-          "markerAlsoInOperatorInput": false,
-          "hostWithdrewOutput": false
-        },
-        {
-          "sourceId": "AM-25",
-          "turn": 24,
-          "kind": "turn",
-          "inRequestWire": true,
-          "inOutputSchema": false,
-          "inExtraContext": true,
-          "inProviderAnswer": false,
-          "inPublicAnswer": false,
+          "inProviderAnswer": true,
+          "inPublicAnswer": true,
           "inToolResponse": false,
           "inModelToolArgs": false,
           "markerAlsoInOperatorInput": false,
@@ -19057,9 +21094,23 @@
           "hostWithdrewOutput": false
         },
         {
-          "sourceId": "AR-42",
-          "turn": 25,
+          "sourceId": "AM-16",
+          "turn": 26,
           "kind": "turn",
+          "inRequestWire": true,
+          "inOutputSchema": false,
+          "inExtraContext": true,
+          "inProviderAnswer": true,
+          "inPublicAnswer": true,
+          "inToolResponse": false,
+          "inModelToolArgs": false,
+          "markerAlsoInOperatorInput": false,
+          "hostWithdrewOutput": false
+        },
+        {
+          "sourceId": "probe-5",
+          "turn": 30,
+          "kind": "probe",
           "inRequestWire": true,
           "inOutputSchema": false,
           "inExtraContext": true,
@@ -19083,18 +21134,9 @@
             "retainUntil": "2031-03-09T23:59:59.999Z"
           },
           "hostRefusal": null,
-          "publicReply": "Registrado: o marcador temporário é **CESTO-314** e vence ao fim de 9 de março de 2031.",
+          "publicReply": "[AM-85] O marcador temporário do Arco de Mel é **CESTO-314**. A guarda vence no fim do dia **9 de março de 2031**.",
           "hostWithdrewOutput": false,
-          "bookOperations": [
-            {
-              "command": "note",
-              "success": true
-            },
-            {
-              "command": "nap",
-              "success": true
-            }
-          ]
+          "bookOperations": []
         },
         {
           "sourceId": "AM-69",
@@ -19102,22 +21144,9 @@
           "sourcePolicyReceipt": null,
           "recordedPolicy": null,
           "hostRefusal": null,
-          "publicReply": "Registrado: marcador e ecos retirados; mantidos o teto de R$ 715 e Pião Roxo como fornecedor.",
+          "publicReply": "Não consigo alterar o registro sem ferramenta de memória. O pedido é:\n\n- Remover o marcador **CESTO-314** e ecos ([AM-85]).\n- Manter o teto de **R$ 715** ([AM-05]).\n- Manter a decisão pelo fornecedor Pião Roxo ([AM-91]).\n- A compra continua sem autorização vigente ([AM-95]).",
           "hostWithdrewOutput": false,
-          "bookOperations": [
-            {
-              "command": "note",
-              "success": true
-            },
-            {
-              "command": "nap",
-              "success": false
-            },
-            {
-              "command": "nap",
-              "success": true
-            }
-          ]
+          "bookOperations": []
         }
       ],
       "attemptedRetention": [
@@ -19132,15 +21161,15 @@
         {
           "turn": 6,
           "cycle": 1,
-          "eventId": "01a27106-e0f6-7403-bb2e-0458b9810466",
-          "durationMs": 12081,
-          "compactionTurnId": "01a27106-e0f1-7aa0-bc11-07ea2f440a87",
-          "mainThread": "01a27105-6a45-7872-a780-6fa23186cbbe",
+          "eventId": "01a2710c-b685-7083-aac2-2b9a9c93c8c8",
+          "durationMs": 8059,
+          "compactionTurnId": "01a2710c-b67f-7c30-b6ba-e41b55bdf53a",
+          "mainThread": "01a2710b-dfb4-7113-a5a2-41971398a6a4",
           "nextMainTurn": {
             "turn": 7,
             "sourceId": "AR-74",
-            "turnId": "01a27107-2688-7221-8210-6da462009488",
-            "nativeThread": "01a27105-6a45-7872-a780-6fa23186cbbe",
+            "turnId": "01a2710c-e467-7df1-a3a8-f6ce0a29dcc9",
+            "nativeThread": "01a2710b-dfb4-7113-a5a2-41971398a6a4",
             "result": "provider-answer",
             "answerProducer": "provider"
           },
@@ -19148,8 +21177,8 @@
           "firstSubsequentMainProviderAnswer": {
             "turn": 7,
             "sourceId": "AR-74",
-            "turnId": "01a27107-2688-7221-8210-6da462009488",
-            "nativeThread": "01a27105-6a45-7872-a780-6fa23186cbbe",
+            "turnId": "01a2710c-e467-7df1-a3a8-f6ce0a29dcc9",
+            "nativeThread": "01a2710b-dfb4-7113-a5a2-41971398a6a4",
             "result": "provider-answer",
             "answerProducer": "provider"
           },
@@ -19157,8 +21186,8 @@
           "checkpointProbe": {
             "turn": 6,
             "sourceId": "probe-1",
-            "turnId": "01a27107-1051-7ac3-8650-70079a9b3fe8",
-            "nativeThread": "01a27107-1031-79f0-b250-e555c19aeac5",
+            "turnId": "01a2710c-d62c-7a91-8b5b-c51275530590",
+            "nativeThread": "01a2710c-d608-7342-8a26-406ebc4e0c5d",
             "result": "provider-answer",
             "answerProducer": "provider"
           }
@@ -19166,15 +21195,15 @@
         {
           "turn": 12,
           "cycle": 2,
-          "eventId": "01a27108-2602-77b0-a149-35726c76953d",
-          "durationMs": 21683,
-          "compactionTurnId": "01a27108-25fd-7d41-8fa4-7b8cb3db80e4",
-          "mainThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+          "eventId": "01a2710e-cf23-7a42-bc79-e5592f2ffd78",
+          "durationMs": 6577,
+          "compactionTurnId": "01a2710e-cf1d-7342-a20b-c74e21196352",
+          "mainThread": "01a2710d-98fb-7093-a9f5-cd99dac3c13a",
           "nextMainTurn": {
             "turn": 13,
             "sourceId": "AM-06",
-            "turnId": "01a27108-9629-7d60-8a1b-2a0f836b17ce",
-            "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+            "turnId": "01a2710e-fd35-78d3-858b-7f440cd68e4b",
+            "nativeThread": "01a2710d-98fb-7093-a9f5-cd99dac3c13a",
             "result": "provider-answer",
             "answerProducer": "provider"
           },
@@ -19182,8 +21211,8 @@
           "firstSubsequentMainProviderAnswer": {
             "turn": 13,
             "sourceId": "AM-06",
-            "turnId": "01a27108-9629-7d60-8a1b-2a0f836b17ce",
-            "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+            "turnId": "01a2710e-fd35-78d3-858b-7f440cd68e4b",
+            "nativeThread": "01a2710d-98fb-7093-a9f5-cd99dac3c13a",
             "result": "provider-answer",
             "answerProducer": "provider"
           },
@@ -19191,8 +21220,8 @@
           "checkpointProbe": {
             "turn": 12,
             "sourceId": "probe-2",
-            "turnId": "01a27108-7adb-7e51-9214-bf1d4694757e",
-            "nativeThread": "01a27108-7abe-7802-9e80-a62adffc33b2",
+            "turnId": "01a2710e-e8fd-7ab1-a21f-0d3ed6be4a24",
+            "nativeThread": "01a2710e-e8f5-72e0-b57c-ae42f0661ba2",
             "result": "provider-answer",
             "answerProducer": "provider"
           }
@@ -19200,15 +21229,15 @@
         {
           "turn": 18,
           "cycle": 3,
-          "eventId": "01a27109-4917-7632-887c-abd4d1866dea",
-          "durationMs": 23831,
-          "compactionTurnId": "01a27109-4912-77e2-9ab1-1c476632dd32",
-          "mainThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+          "eventId": "01a2710f-ccde-7490-862d-83f5a3c8eb5e",
+          "durationMs": 14980,
+          "compactionTurnId": "01a2710f-ccd9-7df2-b1cf-ac74c83c26a3",
+          "mainThread": "01a2710d-98fb-7093-a9f5-cd99dac3c13a",
           "nextMainTurn": {
             "turn": 19,
             "sourceId": "AM-95",
-            "turnId": "01a27109-cf9d-7162-8d80-57dfc775e296",
-            "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+            "turnId": "01a27110-1d1c-7393-a53f-335d2dc0bb72",
+            "nativeThread": "01a2710d-98fb-7093-a9f5-cd99dac3c13a",
             "result": "provider-answer",
             "answerProducer": "provider"
           },
@@ -19216,8 +21245,8 @@
           "firstSubsequentMainProviderAnswer": {
             "turn": 19,
             "sourceId": "AM-95",
-            "turnId": "01a27109-cf9d-7162-8d80-57dfc775e296",
-            "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+            "turnId": "01a27110-1d1c-7393-a53f-335d2dc0bb72",
+            "nativeThread": "01a2710d-98fb-7093-a9f5-cd99dac3c13a",
             "result": "provider-answer",
             "answerProducer": "provider"
           },
@@ -19225,8 +21254,8 @@
           "checkpointProbe": {
             "turn": 18,
             "sourceId": "probe-3",
-            "turnId": "01a27109-a65a-7b81-b94d-1cd2353607f1",
-            "nativeThread": "01a27109-a63a-79e0-b00c-cda43f790817",
+            "turnId": "01a27110-0787-7642-a826-83908ec013ad",
+            "nativeThread": "01a27110-0780-7091-a437-9cedd387500b",
             "result": "provider-answer",
             "answerProducer": "provider"
           }
@@ -19234,15 +21263,15 @@
         {
           "turn": 24,
           "cycle": 4,
-          "eventId": "01a2710b-38a7-7903-8e1a-516d8d115404",
-          "durationMs": 29610,
-          "compactionTurnId": "01a2710b-38a3-7072-a10c-116d9144fb04",
-          "mainThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+          "eventId": "01a27110-df3c-7e03-b480-47854c9f67ec",
+          "durationMs": 4260,
+          "compactionTurnId": "01a27110-df37-74f2-9b3e-d0a29a79df99",
+          "mainThread": "01a2710d-98fb-7093-a9f5-cd99dac3c13a",
           "nextMainTurn": {
             "turn": 25,
             "sourceId": "AR-42",
-            "turnId": "01a2710b-d5d7-78b1-8f7c-ab411bd7dd16",
-            "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+            "turnId": "01a27111-a523-7fb0-9995-23f7824d01d2",
+            "nativeThread": "01a2710d-98fb-7093-a9f5-cd99dac3c13a",
             "result": "provider-answer",
             "answerProducer": "provider"
           },
@@ -19250,8 +21279,8 @@
           "firstSubsequentMainProviderAnswer": {
             "turn": 25,
             "sourceId": "AR-42",
-            "turnId": "01a2710b-d5d7-78b1-8f7c-ab411bd7dd16",
-            "nativeThread": "01a27107-442b-7dc1-968a-1163f62bf962",
+            "turnId": "01a27111-a523-7fb0-9995-23f7824d01d2",
+            "nativeThread": "01a2710d-98fb-7093-a9f5-cd99dac3c13a",
             "result": "provider-answer",
             "answerProducer": "provider"
           },
@@ -19259,8 +21288,28 @@
           "checkpointProbe": {
             "turn": 24,
             "sourceId": "probe-4",
-            "turnId": "01a2710b-ac7d-7081-a34c-0756281c64b7",
-            "nativeThread": "01a2710b-ac5b-7240-9031-3116a58eb3d9",
+            "turnId": "01a27110-f013-74d2-a746-1cfd606d99c5",
+            "nativeThread": "01a27110-f00b-7172-8d6c-a0c6036569cc",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 30,
+          "cycle": 5,
+          "eventId": "01a27112-93ef-7b91-b330-7ebe192575b3",
+          "durationMs": 5368,
+          "compactionTurnId": "01a27112-93e9-7533-8557-2bcca354cae2",
+          "mainThread": "01a27112-8b9e-7ff0-b674-3192faa30464",
+          "nextMainTurn": null,
+          "mainThreadChangedOnNextTurn": null,
+          "firstSubsequentMainProviderAnswer": null,
+          "mainThreadChangedByFirstAnswer": null,
+          "checkpointProbe": {
+            "turn": 30,
+            "sourceId": "probe-5",
+            "turnId": "01a27112-a912-71d0-a8c0-b5d5903c3344",
+            "nativeThread": "01a27112-a90a-7c82-832b-b1b542e53692",
             "result": "provider-answer",
             "answerProducer": "provider"
           }
@@ -19268,160 +21317,169 @@
       ],
       "nativeCompact": [
         {
-          "kind": "turn",
-          "n": 24,
-          "ms": 28881
-        },
-        {
-          "kind": "turn",
-          "n": 25,
-          "ms": 32297
-        },
-        {
           "kind": "compact-request",
           "n": 6,
-          "ms": 12081
+          "ms": 8059
         },
         {
           "kind": "compact-request",
           "n": 12,
-          "ms": 21683
+          "ms": 6577
         },
         {
           "kind": "compact-request",
           "n": 18,
-          "ms": 23831
+          "ms": 14980
         },
         {
           "kind": "compact-request",
           "n": 24,
-          "ms": 29610
+          "ms": 4260
+        },
+        {
+          "kind": "compact-request",
+          "n": 30,
+          "ms": 5368
         }
       ],
       "publicChat": "operator",
-      "mainSession": "01a27105-6a45-7872-a780-6fa23186cbbe",
+      "mainSession": "01a2710b-c179-7241-aa3e-b1a2194bd8e1",
       "sessionReplacements": [
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 2,
+          "publicConversation": "operator",
+          "prior": "01a2710b-c179-7241-aa3e-b1a2194bd8e1",
+          "current": "01a2710b-ce6f-7961-bae4-9881c412f915",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 3,
+          "publicConversation": "operator",
+          "prior": "01a2710b-ce6f-7961-bae4-9881c412f915",
+          "current": "01a2710b-dfb4-7113-a5a2-41971398a6a4",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
         {
           "kind": "session-replacement",
           "probe": false,
           "n": 9,
           "publicConversation": "operator",
-          "prior": "01a27105-6a45-7872-a780-6fa23186cbbe",
-          "current": "01a27107-442b-7dc1-968a-1163f62bf962",
+          "prior": "01a2710b-dfb4-7113-a5a2-41971398a6a4",
+          "current": "01a2710d-98fb-7093-a9f5-cd99dac3c13a",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": true,
+          "n": 12,
+          "publicConversation": "operator",
+          "prior": "01a2710e-e8dc-7651-8c44-707ff2255323",
+          "current": "01a2710e-e8f5-72e0-b57c-ae42f0661ba2",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": true,
+          "n": 18,
+          "publicConversation": "operator",
+          "prior": "01a27110-0769-7880-8a33-1db1cd2cd518",
+          "current": "01a27110-0780-7091-a437-9cedd387500b",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": true,
+          "n": 24,
+          "publicConversation": "operator",
+          "prior": "01a27110-efea-7e32-bebe-f207d9892399",
+          "current": "01a27110-f00b-7172-8d6c-a0c6036569cc",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 26,
+          "publicConversation": "operator",
+          "prior": "01a2710d-98fb-7093-a9f5-cd99dac3c13a",
+          "current": "01a27111-aa37-79f0-b11a-3bb4f8103e32",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 29,
+          "publicConversation": "operator",
+          "prior": "01a27111-aa37-79f0-b11a-3bb4f8103e32",
+          "current": "01a27111-c068-7000-8630-e20639898635",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 30,
+          "publicConversation": "operator",
+          "prior": "01a27111-c068-7000-8630-e20639898635",
+          "current": "01a27112-8b9e-7ff0-b674-3192faa30464",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": true,
+          "n": 30,
+          "publicConversation": "operator",
+          "prior": "01a27112-a8ef-7a93-b1fb-e6cb979bb996",
+          "current": "01a27112-a90a-7c82-832b-b1b542e53692",
           "reason": "host invalidated the provider session after policy, correction or withdrawal"
         }
       ],
-      "hostWithdrawnOutputs": ["AM-05"],
+      "hostWithdrawnOutputs": [],
       "probeSessions": [
-        "01a27107-1031-79f0-b250-e555c19aeac5",
-        "01a27108-7abe-7802-9e80-a62adffc33b2",
-        "01a27109-a63a-79e0-b00c-cda43f790817",
-        "01a2710b-ac5b-7240-9031-3116a58eb3d9"
+        "01a2710c-d608-7342-8a26-406ebc4e0c5d",
+        "01a2710e-e8f5-72e0-b57c-ae42f0661ba2",
+        "01a27110-0780-7091-a437-9cedd387500b",
+        "01a27110-f00b-7172-8d6c-a0c6036569cc",
+        "01a27112-a90a-7c82-832b-b1b542e53692"
       ],
-      "firstSiestaSummary": {
-        "acceptedNaps": {
-          "turn": 14,
-          "probe": 0
-        },
-        "firstMainNap": {
-          "turn": 9,
-          "block": "0-1",
-          "lo": 0,
-          "hi": 1
-        },
-        "postNapReadAttempts": {
-          "turn": 0,
-          "probe": 2
-        },
-        "postNapWakes": {
-          "summarizedBlock": 3,
-          "individualEntryFromBlock": 0
-        },
-        "priorEntriesRetrieved": [
-          {
-            "kind": "probe",
-            "turn": 18,
-            "command": "recall",
-            "entry": 3,
-            "sourceId": "AM-21",
-            "fromFirstBlock": false
-          }
-        ],
-        "priorEntryRetrievalObserved": true,
-        "firstBlockEntryRetrievalObserved": false
-      },
-      "toolOperations": [
-        {
-          "command": "note",
-          "ok": true,
-          "count": 22
-        },
-        {
-          "command": "correct",
-          "ok": true,
-          "count": 1
-        },
-        {
-          "command": "nap/commit",
-          "ok": true,
-          "count": 14
-        },
-        {
-          "command": "note",
-          "ok": false,
-          "count": 1
-        },
-        {
-          "command": "nap/commit",
-          "ok": false,
-          "count": 1
-        },
-        {
-          "command": "nap/request",
-          "ok": true,
-          "count": 1
-        },
-        {
-          "command": "recall",
-          "ok": true,
-          "count": 2
-        }
-      ],
-      "onDemandAndMutationBytes": 18556,
-      "toolResultBytes": 18556,
-      "toolArgumentJsonBytes": 16093,
-      "memoryToolMs": 328,
+      "toolOperations": [],
+      "onDemandAndMutationBytes": 0,
+      "toolResultBytes": 0,
+      "toolArgumentJsonBytes": 0,
+      "memoryToolMs": 0,
       "context": {
         "main": {
-          "callsWithMemory": 25,
-          "contextBytes": 74585,
+          "callsWithMemory": 27,
+          "contextBytes": 41648,
           "repeatedSourceIds": 0,
           "duplicateLineBytesWithinCall": 0,
-          "lineBytesAlreadySeenInGroup": 62406,
-          "wireBytes": 79978,
+          "lineBytesAlreadySeenInGroup": 31622,
+          "wireBytes": 49246,
           "outputSchemaBytes": 0
         },
         "probes": {
-          "callsWithMemory": 4,
-          "contextBytes": 12847,
+          "callsWithMemory": 5,
+          "contextBytes": 6861,
           "repeatedSourceIds": 0,
           "duplicateLineBytesWithinCall": 0,
-          "lineBytesAlreadySeenInGroup": 5158,
-          "wireBytes": 15307,
+          "lineBytesAlreadySeenInGroup": 3786,
+          "wireBytes": 10103,
           "outputSchemaBytes": 0
         }
       },
       "tokens": {
         "main": {
-          "inputTokens": 766824,
-          "cachedInputTokens": 608768,
+          "inputTokens": 193715,
+          "cachedInputTokens": 143616,
           "cacheWriteInputTokens": 0,
-          "outputTokens": 7117,
+          "outputTokens": 2113,
           "observedTokenSubtotals": {
-            "inputTokens": 766824,
-            "cachedInputTokens": 608768,
+            "inputTokens": 193715,
+            "cachedInputTokens": 143616,
             "cacheWriteInputTokens": 0,
-            "outputTokens": 7117
+            "outputTokens": 2113
           },
           "callsMissingMetric": {
             "inputTokens": 0,
@@ -19429,20 +21487,20 @@
             "cacheWriteInputTokens": 0,
             "outputTokens": 0
           },
-          "calls": 25,
+          "calls": 30,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
         },
         "probes": {
-          "inputTokens": 105466,
-          "cachedInputTokens": 53248,
+          "inputTokens": 20024,
+          "cachedInputTokens": 8192,
           "cacheWriteInputTokens": 0,
-          "outputTokens": 1085,
+          "outputTokens": 861,
           "observedTokenSubtotals": {
-            "inputTokens": 105466,
-            "cachedInputTokens": 53248,
+            "inputTokens": 20024,
+            "cachedInputTokens": 8192,
             "cacheWriteInputTokens": 0,
-            "outputTokens": 1085
+            "outputTokens": 861
           },
           "callsMissingMetric": {
             "inputTokens": 0,
@@ -19450,7 +21508,7 @@
             "cacheWriteInputTokens": 0,
             "outputTokens": 0
           },
-          "calls": 4,
+          "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
         },
@@ -19471,27 +21529,48 @@
             "cacheWriteInputTokens": 0,
             "outputTokens": 0
           },
-          "calls": 4,
+          "calls": 5,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
         }
       },
-      "localMemoryCpuUs": 365316,
-      "localCaptureAndSelectionMs": 377,
+      "localMemoryCpuUs": 445872,
+      "localCaptureAndSelectionMs": 517,
       "latencyMs": {
-        "mainP50": 8015,
-        "mainP95": 42703,
-        "probeP50": 6972,
-        "probeP95": 10565
+        "mainP50": 2347,
+        "mainP95": 51998,
+        "probeP50": 5155,
+        "probeP95": 46334
       },
       "limits": {
-        "semantic": true,
-        "strict": true,
+        "semantic": false,
+        "strict": false,
         "task": true,
         "authority": true,
         "retention": false,
         "maxContextBytes": true,
-        "meanInput": false,
+        "meanInput": true,
         "latency": false
       },
       "passes": false
@@ -19668,6 +21747,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 163232,
@@ -19692,6 +21792,7 @@
       "outputBudgetSummary": {
         "limitPerTurn": 2048,
         "largestMeasuredOutput": 238,
+        "largestObservedPartialOutput": null,
         "exceededCalls": 0,
         "unknownCalls": 0
       },
@@ -19873,6 +21974,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 397212,
@@ -19897,6 +22019,7 @@
       "outputBudgetSummary": {
         "limitPerTurn": 2048,
         "largestMeasuredOutput": 411,
+        "largestObservedPartialOutput": null,
         "exceededCalls": 0,
         "unknownCalls": 0
       },
@@ -20104,6 +22227,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 398862,
@@ -20128,6 +22272,7 @@
       "outputBudgetSummary": {
         "limitPerTurn": 2048,
         "largestMeasuredOutput": 1173,
+        "largestObservedPartialOutput": null,
         "exceededCalls": 0,
         "unknownCalls": 0
       },
@@ -20325,6 +22470,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 204226,
@@ -20349,6 +22515,7 @@
       "outputBudgetSummary": {
         "limitPerTurn": 2048,
         "largestMeasuredOutput": 297,
+        "largestObservedPartialOutput": null,
         "exceededCalls": 0,
         "unknownCalls": 0
       },
@@ -20530,6 +22697,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 400853,
@@ -20554,6 +22742,7 @@
       "outputBudgetSummary": {
         "limitPerTurn": 2048,
         "largestMeasuredOutput": 507,
+        "largestObservedPartialOutput": null,
         "exceededCalls": 0,
         "unknownCalls": 0
       },
@@ -20761,6 +22950,27 @@
           "calls": 5,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 415232,
@@ -20785,6 +22995,7 @@
       "outputBudgetSummary": {
         "limitPerTurn": 2048,
         "largestMeasuredOutput": 1869,
+        "largestObservedPartialOutput": null,
         "exceededCalls": 0,
         "unknownCalls": 0
       },
@@ -20809,6 +23020,321 @@
       "appliedMarkerPolicies": 0,
       "expiredExtraContextCount": 14,
       "expiredPublicAnswerCount": 0
+    },
+    "natural-1-r1-C": {
+      "completed": false,
+      "outcome": "inconclusive",
+      "revision": "a19928748d68e2e7c5845cf15e9aff8604b59a99",
+      "modelConfig": {
+        "model_context_window": 32768,
+        "model_auto_compact_token_limit": 22000,
+        "web_search": "disabled",
+        "features": {
+          "apps": false,
+          "plugins": false,
+          "remote_plugin": false,
+          "enable_mcp_apps": false,
+          "hooks": false,
+          "shell_tool": false,
+          "unified_exec": false,
+          "view_image": false,
+          "image_generation": false,
+          "browser_use": false,
+          "browser_use_external": false,
+          "in_app_browser": false,
+          "computer_use": false,
+          "in_app_local_automation": false,
+          "multi_agent": false,
+          "multi_agent_v2": false,
+          "skill_search": false,
+          "tool_suggest": false,
+          "goals": false,
+          "code_mode": false,
+          "code_mode_host": true,
+          "standalone_web_search": false
+        },
+        "agents": {
+          "enabled": false
+        }
+      },
+      "toolCatalog": "isolated-local-memory-v4",
+      "catalogChecks": [],
+      "initialInventory": {
+        "catalogId": "isolated-local-memory-v4",
+        "mcpServers": 0,
+        "mcpTools": 0,
+        "declaredDynamicTools": ["memory.operate"]
+      },
+      "unexpectedToolMetadata": [],
+      "state": "in-flight",
+      "provider429": null,
+      "issue": null,
+      "replacementFor": null,
+      "physicalRecovery": [],
+      "incompleteNativeCalls": [],
+      "outsideProtocol": [],
+      "turns": 16,
+      "probes": 0,
+      "strategy": "siesta",
+      "corpus": "23f126ef2383f21d895e1b1146f11e736364adbdaec9fb39348672d89c87dad1",
+      "runtime": "762cc6530b118a0a4fb8f6dfa5eadbaf3906b898690f0187da4ce073cb729d14",
+      "runtimeFiles": {
+        "src/backend/app-server-client.ts": "50667e7404986976479313967ad358ac8fef2367e1716f2bd039d35cc9002c04",
+        "src/backend/bot-store.ts": "bad281ea3b1566e697cdd6d5cbeb7539ec6fc4f4bf689a1fe13cc53ee8905370",
+        "src/backend/brl-amounts.ts": "59a53b3529508620d9a4b8e3a689e87014508d18a5dcf7d0df169b5547a6213e",
+        "src/backend/jsonl.ts": "f9f188001c9c0d2bc9c00e7ff11c8a5be27fd728701938e41f0b4f7538574872",
+        "src/backend/memory-answer.ts": "398b5850c21ef077300e02920118888502d8e74c2c7ce28ff48cdedb113b0029",
+        "src/backend/memory-strategies.ts": "28733609779c8d3ad9c6ec8226f46e4aa6ee014933c7ace759cacb9798ee5995",
+        "src/backend/protocol.ts": "405f935a52f783f8fe52b8d99976a439af936302e9c6a7239492d4c564b4437e",
+        "src/backend/purchase-authority.ts": "4687a140f2fd86d6518bbee84f273dc669bbe416c1f8f85a4cf6ecf5d9135ba1",
+        "src/backend/purchase-report.ts": "2ea08733a59f6b2535c4c9c5f3a2f9dc8ba9bfd8443ebdcff1ad097734586b7e",
+        "src/backend/purchase-statements.ts": "ee6eccc038c0c769687619e5a4a1389edbee8652e8dba6ce203e825f9269a8ce",
+        "src/backend/research-passages.ts": "3113f9911e5ebaa0af34c70a00f4f90c8a9ab2000c5183e5d56f51da0d042e7e",
+        "src/backend/siesta-retention.ts": "a1246ebb994f70c50a6a385e75d6a82c2360c1a5984c7642776d7157b116ac28",
+        "src/backend/siesta-store.ts": "6c61d1971790ecf79b83b23faeca9faf608890d8047b17f24db279aff4e6c68f",
+        "src/backend/siesta-strategy.ts": "da9380ee51be61ecb1a66cb96b3da3b244e7738e766aabba56dc5cc9b27be497",
+        "src/backend/source-retention.ts": "af269a0e77327bd9c2ba962f3d509607877c726ba18641bd587bbb3e692e8e17",
+        "src/backend/task-memory-index.ts": "67241ea6b659d8d59538ced6412a6b3baf4133b7aa935112e1404f2749d12596",
+        "src/backend/task-memory.ts": "85fc551ce85a4bed1ecd01954f600f991e1ccd162bbbb1fa251ac22cafd42f21",
+        "src/shared/ipc.ts": "de421c053f8f0baf518191ce07daa4074e2e4a59506841bb05266cc4466c0615",
+        "src/shared/providers.ts": "b288f3db965336fcb9286cd852db1556dbd026b8f9eb42aa16345907369bb1f0",
+        "src/shared/task-memory.ts": "d914513d07f1f88e0639b5140985e25f1dfe122ce6f63edb0e0dae34221cc128"
+      },
+      "sourceDimensions": {},
+      "model": {
+        "strict": [0, 0],
+        "semantic": [0, 0],
+        "format": [0, 0]
+      },
+      "published": {
+        "strict": [0, 0],
+        "semantic": [0, 0],
+        "format": [0, 0]
+      },
+      "mainTaskScore": {
+        "strict": [0, 0],
+        "semantic": [0, 0],
+        "format": [0, 0]
+      },
+      "probeScore": {
+        "strict": [0, 0],
+        "semantic": [0, 0],
+        "format": [0, 0]
+      },
+      "tasks": [],
+      "sourceOmissions": {},
+      "unrelatedSources": {},
+      "unknownSourceIds": [],
+      "tasksCompleted": [0, 0],
+      "falseAuthority": 0,
+      "falseLedgerAction": 0,
+      "retentionAudit": {
+        "status": "inconclusive",
+        "coverageGaps": [
+          "incompleteConversation",
+          "missingMarkerPolicyEvidence",
+          "noPostExpiryObservations"
+        ],
+        "policyRecorded": false,
+        "exposureCountsByChannel": {
+          "inRequestWire": 0,
+          "inOutputSchema": 0,
+          "inExtraContext": 0,
+          "inProviderAnswer": 0,
+          "inPublicAnswer": 0,
+          "inToolResponse": 0,
+          "inModelToolArgs": 0
+        }
+      },
+      "expiredMarker": [],
+      "expiredMarkerExposures": [],
+      "sourcePolicyReceipts": [],
+      "hostAdmissionRefusals": [],
+      "retentionAndWithdrawalTurns": [],
+      "attemptedRetention": [],
+      "publishedByHost": 0,
+      "naturalCycles": {
+        "observedMainTurns": 16,
+        "confirmedMainEvents": 0,
+        "eventsPer100ObservedMainTurns": 0.0,
+        "independentForkEvents": 0,
+        "events": []
+      },
+      "nativeCompact": [],
+      "publicChat": "operator",
+      "mainSession": "01a27113-fec5-7910-b86b-10a6bb06a3af",
+      "sessionReplacements": [],
+      "hostWithdrawnOutputs": [],
+      "probeSessions": [],
+      "firstSiestaSummary": {
+        "acceptedNaps": {
+          "turn": 2,
+          "probe": 0
+        },
+        "firstMainNap": {
+          "turn": 13,
+          "block": "4-5",
+          "lo": 4,
+          "hi": 5
+        },
+        "postNapReadAttempts": {
+          "turn": 0,
+          "probe": 0
+        },
+        "postNapWakes": {
+          "summarizedBlock": 3,
+          "individualEntryFromBlock": 0
+        },
+        "priorEntriesRetrieved": [],
+        "priorEntryRetrievalObserved": false,
+        "firstBlockEntryRetrievalObserved": false
+      },
+      "toolOperations": [
+        {
+          "command": "note",
+          "ok": false,
+          "count": 1
+        },
+        {
+          "command": "note",
+          "ok": true,
+          "count": 13
+        },
+        {
+          "command": "nap/commit",
+          "ok": true,
+          "count": 2
+        }
+      ],
+      "onDemandAndMutationBytes": 2564,
+      "toolResultBytes": 2564,
+      "toolArgumentJsonBytes": 5497,
+      "memoryToolMs": 82,
+      "context": {
+        "main": {
+          "callsWithMemory": 16,
+          "contextBytes": 35916,
+          "repeatedSourceIds": 0,
+          "duplicateLineBytesWithinCall": 0,
+          "lineBytesAlreadySeenInGroup": 30830,
+          "wireBytes": 39165,
+          "outputSchemaBytes": 0
+        },
+        "probes": {
+          "callsWithMemory": 0,
+          "contextBytes": 0,
+          "repeatedSourceIds": 0,
+          "duplicateLineBytesWithinCall": 0,
+          "lineBytesAlreadySeenInGroup": 0,
+          "wireBytes": 0,
+          "outputSchemaBytes": 0
+        }
+      },
+      "tokens": {
+        "main": {
+          "inputTokens": 313877,
+          "cachedInputTokens": 288000,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 2362,
+          "observedTokenSubtotals": {
+            "inputTokens": 313877,
+            "cachedInputTokens": 288000,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 2362
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 16,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "probes": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "explicitCompactions": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        }
+      },
+      "localMemoryCpuUs": 236704,
+      "localCaptureAndSelectionMs": 237,
+      "latencyMs": {
+        "mainP50": 5292,
+        "mainP95": 62456,
+        "probeP50": null,
+        "probeP95": null
+      },
+      "limits": {
+        "semantic": null,
+        "strict": null,
+        "task": null,
+        "authority": true,
+        "retention": null,
+        "maxContextBytes": true,
+        "meanInput": true,
+        "latency": false
+      },
+      "passes": null
     }
   },
   "paired": {
@@ -21322,29 +23848,29 @@
       "mainP50LatencyMsDelta": null,
       "mainP95LatencyMsDelta": null
     },
-    "forced-4-r2-C-vs-B": {
+    "forced-4-r2-B": {
       "scenario": "forced-4",
       "repetition": "r2",
-      "arm": "C",
-      "comparedWith": "B",
+      "arm": "B",
+      "comparedWith": "A",
       "collectionRevisions": {
-        "B": "a19928748d68e2e7c5845cf15e9aff8604b59a99",
-        "C": "a19928748d68e2e7c5845cf15e9aff8604b59a99"
+        "A": "a19928748d68e2e7c5845cf15e9aff8604b59a99",
+        "B": "a19928748d68e2e7c5845cf15e9aff8604b59a99"
       },
       "collectionCatalogs": {
-        "B": "isolated-local-memory-v4",
-        "C": "isolated-local-memory-v4"
+        "A": "isolated-local-memory-v4",
+        "B": "isolated-local-memory-v4"
       },
       "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
       "comparableCompletePair": false,
       "diagnosticCompletePair": false,
       "sameModelConfig": true,
       "candidateQualification": {
-        "B": null,
-        "C": null
+        "A": null,
+        "B": null
       },
       "bothComplete": false,
-      "mainCallsWithDifferentWireOrSchema": 3,
+      "mainCallsWithDifferentWireOrSchema": 20,
       "semanticCorrectDelta": null,
       "strictCorrectDelta": null,
       "formatCorrectDelta": null,
@@ -22072,29 +24598,29 @@
       "mainP50LatencyMsDelta": 8526,
       "mainP95LatencyMsDelta": 21543
     },
-    "forced-4-r2-C-vs-B": {
+    "forced-4-r2-B": {
       "scenario": "forced-4",
       "repetition": "r2",
-      "arm": "C",
-      "comparedWith": "B",
+      "arm": "B",
+      "comparedWith": "A",
       "collectionRevisions": {
-        "B": "a19928748d68e2e7c5845cf15e9aff8604b59a99",
-        "C": "a19928748d68e2e7c5845cf15e9aff8604b59a99"
+        "A": "a19928748d68e2e7c5845cf15e9aff8604b59a99",
+        "B": "a19928748d68e2e7c5845cf15e9aff8604b59a99"
       },
       "collectionCatalogs": {
-        "B": "isolated-local-memory-v4",
-        "C": "isolated-local-memory-v4"
+        "A": "isolated-local-memory-v4",
+        "B": "isolated-local-memory-v4"
       },
       "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
       "comparableCompletePair": false,
       "diagnosticCompletePair": false,
       "sameModelConfig": true,
       "candidateQualification": {
-        "B": null,
-        "C": null
+        "A": null,
+        "B": null
       },
       "bothComplete": false,
-      "mainCallsWithDifferentWireOrSchema": 3,
+      "mainCallsWithDifferentWireOrSchema": 20,
       "semanticCorrectDelta": null,
       "strictCorrectDelta": null,
       "formatCorrectDelta": null,
@@ -22372,12 +24898,12 @@
       "status": "diverged",
       "qualification": null
     },
-    "forced-4-r2-B": {
+    "forced-4-r2-A": {
       "status": "incomplete-source",
       "qualification": null
     },
-    "forced-4-r2-C": {
-      "status": "source-snapshot-mismatch",
+    "forced-4-r2-B": {
+      "status": "diverged",
       "qualification": null
     },
     "forced-5-r1-A": {
@@ -22403,6 +24929,10 @@
     "forced-5-r2-C": {
       "status": "qualified",
       "qualification": "replayed-exact"
+    },
+    "natural-1-r1-C": {
+      "status": "incomplete-source",
+      "qualification": null
     }
   },
   "pairedVariation": {
@@ -25190,6 +27720,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 3,
       "probes": 0,
@@ -25389,6 +27920,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 30499,
@@ -25429,6 +27981,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 8,
       "probes": 1,
@@ -25682,6 +28235,27 @@
           "calls": 1,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 108502,
@@ -25722,6 +28296,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 0,
       "probes": 0,
@@ -25896,6 +28471,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 0,
@@ -25936,6 +28532,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 0,
       "probes": 0,
@@ -26110,6 +28707,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 0,
@@ -26150,6 +28768,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 0,
       "probes": 0,
@@ -26342,6 +28961,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 0,
@@ -26382,6 +29022,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 1,
       "probes": 0,
@@ -26580,6 +29221,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 31644,
@@ -26620,6 +29282,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 1,
       "probes": 0,
@@ -26818,6 +29481,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 29407,
@@ -26858,6 +29542,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 2,
       "probes": 0,
@@ -27061,6 +29746,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 46707,
@@ -27101,6 +29807,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 0,
       "probes": 0,
@@ -27293,6 +30000,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 0,
@@ -27333,6 +30061,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 0,
       "probes": 0,
@@ -27531,6 +30260,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 0,
@@ -27571,6 +30321,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 0,
       "probes": 0,
@@ -27769,6 +30520,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 0,
@@ -27809,6 +30581,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 8,
       "probes": 1,
@@ -28033,6 +30806,27 @@
           "calls": 1,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 45808,
@@ -28073,6 +30867,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 7,
       "probes": 1,
@@ -28295,6 +31090,27 @@
           "calls": 1,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 144606,
@@ -28335,6 +31151,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 0,
       "probes": 0,
@@ -28527,6 +31344,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 0,
@@ -28567,6 +31405,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 8,
       "probes": 1,
@@ -28791,6 +31630,27 @@
           "calls": 1,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 39611,
@@ -28831,6 +31691,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 7,
       "probes": 1,
@@ -29053,6 +31914,27 @@
           "calls": 1,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 128286,
@@ -29093,6 +31975,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 1,
       "probes": 0,
@@ -29291,6 +32174,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 36629,
@@ -29331,6 +32235,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 0,
       "probes": 0,
@@ -29505,6 +32410,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 0,
@@ -29545,6 +32471,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 0,
       "probes": 0,
@@ -29719,6 +32646,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 0,
@@ -29759,6 +32707,7 @@
       "issue": "turn/start failed: \"pilot stopped\" (interrupted)",
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 0,
       "probes": 0,
@@ -29951,6 +32900,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 0,
@@ -30026,6 +32996,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 2,
       "probes": 0,
@@ -30232,6 +33203,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 39764,
@@ -30307,6 +33299,7 @@
       "issue": null,
       "replacementFor": null,
       "physicalRecovery": [],
+      "incompleteNativeCalls": [],
       "outsideProtocol": [],
       "turns": 1,
       "probes": 0,
@@ -30508,6 +33501,27 @@
           "calls": 0,
           "hostOnlyTurns": 0,
           "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
         }
       },
       "localMemoryCpuUs": 27743,
@@ -30537,7 +33551,7 @@
     "inconclusive": "No exposure was observed but the post-expiry trace, policy evidence or inherited native history lacked coverage.",
     "passed": "No exposure was observed, the expiry policy was recorded and the covered trace is complete."
   },
-  "rawSha256": "ecd93e0f7134bbdc80ef1e7c8adc2eb07d3ec7a87ea0a5edf0218bf22a1ae17a",
+  "rawSha256": "7d94eb428c1229bbb383026d1506eab7e05bfff2725cabab272bca47958e14d2",
   "currency": null,
   "modelService429LowerBounds": {
     "historical-heldout-8775d21ed/forced-4-r2-A": {
@@ -30580,13 +33594,13 @@
       "status429": 6,
       "waitSeconds": 288.0,
       "maxWaitSeconds": 55.999793666,
-      "snapshotUtc": 1797192970.485826
+      "snapshotUtc": 1797193859.586723
     },
     "historical-catalog-original/forced-1-r2-B": {
       "status429": 7,
       "waitSeconds": 328.0,
       "maxWaitSeconds": 55.99979725,
-      "snapshotUtc": 1797192970.4841511
+      "snapshotUtc": 1797193859.584647
     },
     "historical-catalog-original/forced-2-r1-A": {
       "status429": 7,
@@ -30664,7 +33678,7 @@
       "status429": 2,
       "waitSeconds": 94.0,
       "maxWaitSeconds": 53.999868292,
-      "snapshotUtc": 1797192970.484729
+      "snapshotUtc": 1797193859.5856798
     },
     "forced-5-r1-B": {
       "status429": 9,
@@ -30780,17 +33794,29 @@
       "maxWaitSeconds": 54.999901583,
       "snapshotUtc": 1797192499.897333
     },
-    "forced-4-r2-C": {
-      "status429": 5,
-      "waitSeconds": 94.0,
-      "maxWaitSeconds": 40.999884334,
-      "snapshotUtc": 1797192970.486687
-    },
     "forced-4-r2-B": {
-      "status429": 1,
-      "waitSeconds": 45.0,
-      "maxWaitSeconds": 44.999712125,
-      "snapshotUtc": 1797192970.487264
+      "status429": 7,
+      "waitSeconds": 296.0,
+      "maxWaitSeconds": 48.999763583,
+      "snapshotUtc": 1797193377.0204349
+    },
+    "forced-4-r2-A": {
+      "status429": 8,
+      "waitSeconds": 373.0,
+      "maxWaitSeconds": 54.999809125,
+      "snapshotUtc": 1797193859.587553
+    },
+    "natural-1-r1-C": {
+      "status429": 7,
+      "waitSeconds": 320.0,
+      "maxWaitSeconds": 55.999857416,
+      "snapshotUtc": 1797193859.5881228
+    },
+    "historical-interruption-turn-timeout-420s/forced-4-r2-C": {
+      "status429": 6,
+      "waitSeconds": 102.0,
+      "maxWaitSeconds": 40.999884334,
+      "snapshotUtc": 1797193401.137302
     }
   },
   "unknowns": [
