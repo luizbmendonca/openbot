@@ -117,7 +117,28 @@
         },
         "providerCalls": 0,
         "callsWithoutUsage": 0,
-        "attemptedCalls": 0
+        "attemptedCalls": 0,
+        "observedCosts": {
+          "acceptedWireJsonBytes": null,
+          "acceptedMemoryContextBytes": null,
+          "observedToolOperations": null,
+          "toolArgumentJsonBytes": null,
+          "toolResultBytes": null,
+          "memoryToolMs": null,
+          "callsWithMeasurement": {
+            "acceptedWireJsonBytes": 0,
+            "acceptedMemoryContextBytes": 0,
+            "observedToolOperations": 0,
+            "toolArgumentJsonBytes": 0,
+            "toolResultBytes": 0,
+            "memoryToolMs": 0
+          },
+          "operationsWithMeasurement": {
+            "toolArgumentJsonBytes": 0,
+            "toolResultBytes": 0,
+            "memoryToolMs": 0
+          }
+        }
       }
     },
     "localCaptureCpuUs": 1102117
@@ -128,8 +149,8 @@
     "inconclusive": "No exposure was observed but the post-expiry trace, policy evidence or inherited native history lacked coverage.",
     "passed": "No exposure was observed, the expiry policy was recorded and the covered trace is complete."
   },
-  "replayCandidate": "f956e6c9f052e8724e63686bddc7444b8470e25f",
-  "replaySha256": "7fbbb3f532370fbdfeb9f6e8d3679f21743da3046528562a96a7ddb848631e41",
+  "replayCandidate": "ff6d9a15bc9410d851ab906d194891faeb7f648a",
+  "replaySha256": "01fe3df4f06b0bca3de83052c0b35e6987f7b3fac8c6e41ed5da6df73425a31e",
   "rawSha256": "7db741c3e1c3ced295d195f99ec76fc3941a99016a3e5c840fad603cfab6f898",
   "runs": {
     "forced-4-r1-A": {
@@ -649,6 +670,7 @@
         "01a270be-cddc-7d83-8e35-ed4c2f0cd583",
         "01a270c0-a4c2-7161-842e-90ad8d1e5e0d"
       ],
+      "toolAndContextCostScope": "completed-main-turns-and-probes",
       "toolOperations": [],
       "onDemandAndMutationBytes": 0,
       "toolResultBytes": 0,
@@ -1480,6 +1502,7 @@
         "01a270be-eae2-7ac0-ba80-62bb0908a21b",
         "01a270c1-8fa7-7170-8431-75a284758804"
       ],
+      "toolAndContextCostScope": "completed-main-turns-and-probes",
       "toolOperations": [],
       "onDemandAndMutationBytes": 0,
       "toolResultBytes": 0,
@@ -2258,6 +2281,7 @@
         "priorEntryRetrievalObserved": false,
         "firstBlockEntryRetrievalObserved": false
       },
+      "toolAndContextCostScope": "completed-main-turns-and-probes",
       "toolOperations": [
         {
           "command": "note",
@@ -2465,8 +2489,8 @@
       "diagnosticCompletePair": false,
       "sameModelConfig": true,
       "candidateQualification": {
-        "A": "direct",
-        "B": "direct"
+        "A": "replayed-exact",
+        "B": "replayed-exact"
       },
       "bothComplete": true,
       "mainCallsWithDifferentWireOrSchema": 27,
@@ -2499,8 +2523,8 @@
       "diagnosticCompletePair": false,
       "sameModelConfig": true,
       "candidateQualification": {
-        "A": "direct",
-        "C": "direct"
+        "A": "replayed-exact",
+        "C": "replayed-exact"
       },
       "bothComplete": true,
       "mainCallsWithDifferentWireOrSchema": 30,
@@ -2533,8 +2557,8 @@
       "diagnosticCompletePair": false,
       "sameModelConfig": true,
       "candidateQualification": {
-        "B": "direct",
-        "C": "direct"
+        "B": "replayed-exact",
+        "C": "replayed-exact"
       },
       "bothComplete": true,
       "mainCallsWithDifferentWireOrSchema": 30,
@@ -2656,16 +2680,16 @@
   },
   "replayQualificationByRun": {
     "forced-4-r1-A": {
-      "status": "direct",
-      "qualification": "direct"
+      "status": "qualified",
+      "qualification": "replayed-exact"
     },
     "forced-4-r1-B": {
-      "status": "direct",
-      "qualification": "direct"
+      "status": "qualified",
+      "qualification": "replayed-exact"
     },
     "forced-4-r1-C": {
-      "status": "direct",
-      "qualification": "direct"
+      "status": "qualified",
+      "qualification": "replayed-exact"
     }
   },
   "pairedVariation": {

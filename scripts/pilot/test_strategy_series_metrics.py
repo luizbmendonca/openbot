@@ -53,7 +53,7 @@ class SeriesMetricsTests(unittest.TestCase):
             {"n":3, "sourceId":"host-only", "turnId":None, "modelReply":""},
             {"n":4, "sourceId":"four", "turnId":"turn-four", "modelReply":"OK"},
         ]
-        first,second = natural_cycles(main, [])["events"]
+        first,second = natural_cycles([{**r, "nativeThread": "main"} for r in main], [])["events"]
         self.assertEqual(first["firstSubsequentProviderAnswer"]["sameTurnItemId"], "reply")
         self.assertEqual(second["firstSubsequentProviderAnswer"]["sourceId"], "four")
         self.assertEqual(second["turnsSincePriorEvent"], 1)

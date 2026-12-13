@@ -42,6 +42,51 @@ class LossReconciliationTests(unittest.TestCase):
         self.assertEqual(cycles["allConfirmedMainTrajectoryEvents"], 3)
         self.assertEqual([e["durationMs"] for e in cycles["incompleteMainTurnEvents"]], [20240, 15754])
 
+    def test_partial_operation_costs_are_measured_subtotals_and_preserve_unknowns(self):
+        wire = [{"type": "text", "text": "é"}]
+        call = loss(wire=wire, memory="é", memoryToolCalls=[
+            {"command": "note", "args": {"text": "ação"}, "text": "á", "ms": 0, "success": True},
+            {"command": "recall", "args": {}, "bytes": 7, "ms": None, "success": False},
+        ])
+        partial, = incomplete_native_calls([call])
+        costs = partial["observedCosts"]
+        self.assertEqual(costs["acceptedWireJsonBytes"], len('[{"type":"text","text":"é"}]'.encode()))
+        self.assertEqual(costs["acceptedMemoryContextBytes"], 2)
+        self.assertEqual(costs["toolArgumentJsonBytes"],
+                         len('{"command":"note","args":{"text":"ação"}}{"command":"recall","args":{}}'.encode()))
+        self.assertEqual((costs["toolResultBytes"], costs["memoryToolMs"]), (9, 0))
+        self.assertEqual(costs["operationsWithMeasurement"]["memoryToolMs"], 1)
+        self.assertEqual(costs["observedToolOperations"], 2)
+        unknown, = incomplete_native_calls([TIMEOUT])
+        self.assertIsNone(unknown["observedCosts"]["toolResultBytes"])
+        self.assertIsNone(unknown["observedCosts"]["observedToolOperations"])
+        not_accepted, = incomplete_native_calls([loss(wire=wire, acceptedByAppServer=False, memoryToolCalls=[])])
+        self.assertIsNone(not_accepted["observedCosts"]["acceptedWireJsonBytes"])
+        self.assertEqual(not_accepted["observedCosts"]["toolResultBytes"], 0)
+
+    def test_recovered_events_link_only_to_a_proven_main_reply_in_the_same_session(self):
+        recovered = loss(kind="reconciled-incomplete-turn", partialModelReply="", nativeCompactions=[{"item": "a"}, {"item": "b"}])
+        incomplete = incomplete_native_calls(reconcile_loss_records([recovered]))
+        next_main = {"n": 25, "nativeThread": "main", "turnId": "t25", "sourceId": "s25", "modelReply": "ok"}
+        fork = {**next_main, "n": 24, "sourceId": "probe", "nativeThread": "fork"}
+        def answers(turns, *, calls=incomplete, rotations=()):
+            cycles = natural_cycles(turns, [fork], calls, rotations)
+            return [e["firstSubsequentProviderAnswer"] for e in cycles["incompleteMainTurnEvents"]]
+        actual = {"sourceId": "s25", "turnId": "t25", "nativeThread": "main", "sameTurnItemId": None}
+        self.assertEqual(answers([next_main]), [actual, actual])
+        self.assertEqual(answers([]), [None, None])
+        self.assertEqual(answers([{**next_main, "nativeThread": "new"}]), [None, None])
+        self.assertEqual(answers([{**next_main, "n": 26}]), [None, None])
+        self.assertEqual(answers([next_main], rotations=[{"n": 25, "probe": False}]), [None, None])
+        self.assertEqual(answers([next_main], rotations=[{"n": 25, "probe": True}]), [actual, actual])
+        partial = incomplete_native_calls([loss(partialModelReply="", nativeCompactions=[{"item": "x"}])])
+        self.assertEqual(answers([next_main], calls=partial), [None])
+        host_only = {**next_main, "turnId": None, "modelReply": "", "providerCalled": False}
+        step = {**next_main, "n": 26, "sourceId": "s26", "turnId": "t26"}
+        self.assertTrue(all(ref["sourceId"] == "s26" for ref in answers([host_only, step])))
+        partial_next = incomplete_native_calls([loss(n=25, partialModelReply="")])
+        self.assertEqual(answers([step], calls=incomplete + partial_next), [None, None])
+
     def test_live_and_persisted_observations_do_not_double_count_overlapping_intervals(self):
         live = loss(usage=[{"delta": {"inputTokens": 11, "outputTokens": 6}}])
         persisted = loss(kind="reconciled-incomplete-turn", usage=[
@@ -153,5 +198,16 @@ class LossReconciliationTests(unittest.TestCase):
         self.assertEqual(run["naturalCycles"]["eventsPer100ObservedMainTurns"], 0)
         self.assertEqual(run["naturalCycles"]["allConfirmedMainTrajectoryEvents"], 2)
         self.assertEqual(run["firstSiestaSummary"]["acceptedNaps"]["incompleteMain"], 1)
+        self.assertEqual(run["toolAndContextCostScope"], "completed-main-turns-and-probes")
+        self.assertEqual(run["toolArgumentJsonBytes"], 0)
+        partial_cost = run["incompleteNativeCalls"][0]["observedCosts"]
+        self.assertGreater(partial_cost["toolArgumentJsonBytes"], 0)
+        self.assertEqual(partial_cost["observedToolOperations"], 2)
+        self.assertIsNone(partial_cost["memoryToolMs"])
+        cohort = data["consumptionByCohort"]["originalMatrixRestrictedCatalog"]["phases"]["incompleteNativeCalls"]
+        self.assertEqual(cohort["observedCosts"]["toolResultBytes"], partial_cost["toolResultBytes"])
+        self.assertIsNone(cohort["observedCosts"]["memoryToolMs"])
+        self.assertEqual([e["firstSubsequentProviderAnswer"]["sourceId"]
+                          for e in run["naturalCycles"]["incompleteMainTurnEvents"]], ["s25", "s25"])
         self.assertEqual(data["coverage"]["finishedWithTurnLoss"], 1)
         self.assertEqual(data["coverage"]["complete"], 0)

@@ -135,6 +135,9 @@ A taxa usa os turnos principais que geraram resposta. Os eventos confirmados em 
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Nativo R1 | 200 / 200 | 32 | 16,00 | 0 | 1 | 0 / 0 | 1,00 / 8,64 | 6,69 / 15,28 |
 | OpenBot R1 | 200 / 200 | 0 | 0,00 | 0 | 0 | 15 / 3 | — | — |
+| Siesta R1 | 199 / 200 | 348 | 174,87 | 2 | 26 | 0 / 0 | 1,00 / 15,33 | 10,73 / 20,00 |
+| Nativo R2 | 200 / 200 | 32 | 16,00 | 0 | 1 | 0 / 0 | 1,00 / 8,82 | 6,98 / 15,39 |
+| OpenBot R2 | 200 / 200 | 0 | 0,00 | 0 | 0 | 15 / 3 | — | — |
 
 ### Qualidade e custo das conversas naturais encerradas
 
@@ -144,6 +147,9 @@ Os tokens principais nesta tabela abrangem os turnos que produziram resposta. O 
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Nativo R1 | 200 / 200 | 38/42 | 1/2 | 2.784.273 | — | 1,41 / 57,45 | inconclusiva |
 | OpenBot R1 | 200 / 200 | 35/42 | 1/2 | 1.139.540 | — | 1,13 / 57,28 | aprovada |
+| Siesta R1 | 199 / 200 | 24/42 | 1/2 | 23.979.508 | 69.781 | 28,87 / 62,46 | reprovada |
+| Nativo R2 | 200 / 200 | 38/42 | 1/2 | 2.689.643 | — | 1,10 / 43,95 | inconclusiva |
+| OpenBot R2 | 200 / 200 | 36/42 | 1/2 | 997.500 | — | 1,07 / 55,20 | aprovada |
 
 Na primeira repetição natural, OpenBot acertou três campos a menos que Nativo, ambos concluíram uma das duas tarefas e OpenBot consumiu 1.644.733 tokens de entrada principal a menos. Os dois braços divergiram no pedido ou no esquema de resposta em dois dos 200 turnos principais. OpenBot fez 15 trocas de sessão principal e três nas sondas. Nativo conservou uma sessão principal. A diferença entre 0 e 32 compactações inclui a mudança de sessão e o comportamento do provedor.
 
@@ -153,7 +159,7 @@ No produto `f956e6c9f`, o replay das conversas de Arco de Mel divergiu nos três
 
 Na segunda repetição de Arco em `a19928748`, A publicou o marcador vencido no turno 20. B o publicou nos turnos 20 e 26. O operador não repetiu o valor nesses pedidos e a declaração inicial continuava sem recibo de prazo nos três braços. A enviou o turno 20 sem memória extra. Em B, o seletor enviou o valor nas duas ocasiões, e a publicação exibiu o que o modelo respondeu. Em C, houve reexposição no pedido e em um argumento da ferramenta, sem publicação do valor. A nova conversa C que concluiu a repetição usa um perfil distinto da tentativa perdida no turno 27.
 
-O Siesta permite distinguir o resumo apresentado a cada turno da abertura de uma nota pelo modelo. Na primeira repetição de Laranjal e Pedral, o livro mostrou entradas individuais do primeiro bloco após a síntese em dez e 14 pedidos, respectivamente. As consultas posteriores não devolveram essas entradas. Na primeira repetição de Arco de Mel, a sonda do turno 24 abriu as notas anteriores 2 e 3 com suas fontes, de um bloco diferente do primeiro bloco sintetizado, 0–1. Os registros por conversa identificam a operação, o ramo da sessão e os retornos verificáveis.
+O Siesta permite distinguir o resumo apresentado a cada turno da abertura de uma nota pelo modelo. Na primeira repetição de Laranjal e Pedral, o livro mostrou entradas individuais do primeiro bloco após a síntese em dez e 14 pedidos, respectivamente. As consultas posteriores não devolveram essas entradas. Na primeira repetição de Arco de Mel, a sonda do turno 24 abriu as notas anteriores 2 e 3 com suas fontes, de um bloco diferente do primeiro bloco sintetizado, 0–1. Os registros por conversa identificam a operação, o ramo da sessão e os retornos verificáveis. Em um ensaio determinístico separado, o adaptador reabriu o perfil e recuperou a fonte de uma nota do primeiro bloco sintetizado por meio de `recall` e `zoom`. O filtro de escopo excluiu uma fonte de outra conversa. Essa prova usa o livro real sem uma chamada ao modelo. [Recibo de recuperação após o primeiro nap](G04-PRIMEIRO-NAP.json)
 
 ### Reexecução de Arco de Mel no produto corrigido
 

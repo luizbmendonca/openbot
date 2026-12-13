@@ -211,6 +211,7 @@ def summarize(rows):
     public = grade(scored, "grade")
     effective = header["strategyState"]["effective"]
     expected_length = header.get("calibrationTurns", header["total"])
+    replacements = [r for r in rows if r["kind"] == "session-replacement"]
     trajectory = trajectory_coverage(rows, main, probes, incomplete, expected_length)
     completed = finished_conversation(end, trajectory["completedMainTurns"], expected_length)
     retention = audit_retention(rows, spec, completed)
@@ -444,7 +445,7 @@ def summarize(rows):
         "publishedByHost": sum(
             r.get("answerProducer") == "openbot-renderer" for r in app
         ),
-        **({"naturalCycles": natural_cycles(main, probes, incomplete)} if header["series"] == "natural" else {}),
+        **({"naturalCycles": natural_cycles(main, probes, incomplete, replacements)} if header["series"] == "natural" else {}),
         **({"forcedCompactionAnswers": forced_compaction_answers(main, probes, compact)}
            if header["series"] == "forced" else {}),
         "nativeCompact": [
@@ -454,12 +455,13 @@ def summarize(rows):
         ],
         "publicChat": "operator",
         "mainSession": header["nativeThread"],
-        "sessionReplacements": [r for r in rows if r["kind"] == "session-replacement"],
+        "sessionReplacements": replacements,
         "hostWithdrawnOutputs": [
             r["sourceId"] for r in app if r.get("hostWithdrewOutput")
         ],
         "probeSessions": [r["nativeThread"] for r in probes],
         **({"firstSiestaSummary": audit_first_summary(rows)} if effective == "siesta" else {}),
+        "toolAndContextCostScope": "completed-main-turns-and-probes",
         "toolOperations": [
             {"command": c, "ok": ok, "count": n}
             for (c, ok), n in operation_types.items()
@@ -695,6 +697,7 @@ if args.withhold_independent_details:
         "falseAuthority",
         "falseLedgerAction",
         "publishedByHost",
+        "toolAndContextCostScope",
         "toolOperations",
         "toolResultBytes",
         "toolArgumentJsonBytes",

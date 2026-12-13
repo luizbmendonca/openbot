@@ -68,6 +68,36 @@ def partial_usage_events(row, parent):
     return [{"delta": measured, "provenance": "maximum observed partial subtotal by metric"}]
 
 
+def _json_bytes(value):
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def observed_incomplete_costs(row):
+    """Only sizes/timings supported by the captured request or an observed tool operation."""
+    ack = row.get("acceptedByAppServer") is True
+    ops = row.get("memoryToolCalls")
+    context_bytes = row.get("bytes")
+    if context_bytes is None and isinstance(row.get("memory"), str):
+        context_bytes = len(row["memory"].encode())
+    values = {"toolArgumentJsonBytes": [], "toolResultBytes": [], "memoryToolMs": []}
+    for op in ops or []:
+        if isinstance(op.get("command"), str) and isinstance(op.get("args"), dict):
+            values["toolArgumentJsonBytes"].append(_json_bytes({"command": op["command"], "args": op["args"]}))
+        if op.get("bytes") is not None:
+            values["toolResultBytes"].append(op["bytes"])
+        elif isinstance(op.get("text"), str):
+            values["toolResultBytes"].append(len(op["text"].encode()))
+        if op.get("ms") is not None:
+            values["memoryToolMs"].append(op["ms"])
+    return {
+        "acceptedWireJsonBytes": _json_bytes(row["wire"]) if ack and isinstance(row.get("wire"), list) else None,
+        "acceptedMemoryContextBytes": context_bytes if ack else None,
+        "observedToolOperations": len(ops) if isinstance(ops, list) else None,
+        "operationsWithMeasurement": {key: len(measured) for key, measured in values.items()},
+        **{key: sum(measured) if measured or ops == [] else None for key, measured in values.items()},
+    }
+
+
 def incomplete_native_calls(rows):
     """Return incomplete call observations without scoring or promoting the observed cost to a total."""
     calls = []
@@ -87,7 +117,7 @@ def incomplete_native_calls(rows):
             calls.append({
                 "trace": "legacy-timeout", "kind": "incomplete-native-call", "method": "turn/start",
                 "acceptedByAppServer": None, "n": None, "sourceId": None,
-                "nativeThread": None, "turnId": None, "usage": [],
+                "nativeThread": None, "turnId": None, "usage": [], "observedCosts": observed_incomplete_costs({}),
             })
         if kind != "incomplete-native-call":
             continue
@@ -96,7 +126,7 @@ def incomplete_native_calls(rows):
         for op in row.get("memoryToolCalls", []):
             command = op["command"]
             if command == "nap":
-                command += "/commit" if "text" in op["args"] else "/request"
+                command += "/commit" if "text" in (op.get("args") or {}) else "/request"
             key = (command, op.get("success"))
             operations[key] = operations.get(key, 0) + 1
         calls.append({
@@ -105,6 +135,10 @@ def incomplete_native_calls(rows):
             "nativeThread": row.get("nativeThread"), "method": row.get("method"), "turnId": row.get("turnId"),
             "acceptedByAppServer": row.get("acceptedByAppServer"), "usage": observed,
             "nativeCompactions": row.get("nativeCompactions", []),
+            "observedCosts": observed_incomplete_costs(row),
+            "reconciledWithoutProviderAnswer": row.get("trace") == "reconciled"
+            and row.get("partialModelReply") == ""
+            and not any(obs.get("partialModelReply") for obs in row.get("lossObservations", [])),
             "observedToolOperations": [
                 {"command": command, "ok": ok, "count": count} for (command, ok), count in operations.items()
             ],
@@ -170,6 +204,20 @@ def cost_of(group):
         if stage == "incompleteNativeCalls":
             attempts = phases[stage]["providerCalls"]
             phases[stage]["attemptedCalls"] = attempts
+            costs = [call["observedCosts"] for run in group.values()
+                     for call in run.get("incompleteNativeCalls", []) if "observedCosts" in call]
+            subtotals, coverage = {}, {}
+            for metric in ("acceptedWireJsonBytes", "acceptedMemoryContextBytes", "observedToolOperations",
+                           "toolArgumentJsonBytes", "toolResultBytes", "memoryToolMs"):
+                measured = [c[metric] for c in costs if c[metric] is not None]
+                subtotals[metric] = sum(measured) if measured else None
+                coverage[metric] = len(measured)
+            subtotals["callsWithMeasurement"] = coverage
+            subtotals["operationsWithMeasurement"] = {
+                k: sum(c["operationsWithMeasurement"][k] for c in costs)
+                for k in ("toolArgumentJsonBytes", "toolResultBytes", "memoryToolMs")
+            }
+            phases[stage]["observedCosts"] = subtotals
             # A CLI request or acknowledgement does not establish provider delivery.
             phases[stage]["providerCalls"] = None if attempts else 0
     return {
@@ -492,14 +540,50 @@ def _natural_event_intervals(events):
     return result
 
 
-def natural_cycles(main, probes, incomplete=()):
+def _following_main_answers(main, incomplete, replacements):
+    """Prove the next provider answer using contiguous main turns on a single native session."""
+    rows = list(main)
+    for call in incomplete:
+        if call.get("method") == "turn/start" and not str(call.get("sourceId") or "").startswith("probe-"):
+            rows.append(call)
+    by_turn = {}
+    for row in rows:
+        n = row.get("n")
+        if n is None:
+            return {}
+        by_turn.setdefault(n, []).append(row)
+    switches = {r.get("n") for r in replacements if not r.get("probe")}
+    if None in switches:
+        return {}
+    following = {}
+    next_n = next_thread = next_answer = None
+    for n in sorted(by_turn, reverse=True):
+        records = by_turn[n]
+        row = records[0]
+        thread = row.get("nativeThread") if len(records) == 1 else None
+        if thread and next_n == n + 1 and next_n not in switches and next_thread == thread:
+            following[n] = next_answer
+        text = row.get("modelReply")
+        if thread and row.get("turnId") and row.get("providerCalled", True) and isinstance(text, str) and text.strip():
+            next_answer = {"sourceId": row["sourceId"], "turnId": row["turnId"],
+                           "nativeThread": thread, "sameTurnItemId": None}
+        elif row.get("reconciledWithoutProviderAnswer") or row.get("providerCalled") is False or text == "":
+            next_answer = following.get(n)
+        else:
+            next_answer = None
+        next_n, next_thread = n, thread
+    return following
+
+
+def natural_cycles(main, probes, incomplete=(), replacements=()):
     """Report main-trajectory intervals and the separate rate for completed operator turns."""
     def identity(row, capture):
         return row.get("n"), row.get("nativeThread"), row.get("turnId"), capture["item"]
 
     main_events = []
     counted = set()
-    for i, row in enumerate(main):
+    following = _following_main_answers(main, incomplete, replacements)
+    for row in main:
         for capture in row.get("nativeCompactions", []):
             key = identity(row, capture)
             if key in counted:
@@ -509,14 +593,11 @@ def natural_cycles(main, probes, incomplete=()):
             answer = None
             if "firstAnswerItemId" in capture:
                 answer_item = capture["firstAnswerItemId"]
-                next_row = row if answer_item else next(
-                    (r for r in main[i + 1:] if r.get("turnId") and r.get("modelReply")), None
-                )
-                if next_row:
-                    answer = {
-                        "sourceId": next_row["sourceId"], "turnId": next_row.get("turnId"),
-                        "sameTurnItemId": answer_item,
-                    }
+                if answer_item:
+                    answer = {"sourceId": row["sourceId"], "turnId": row.get("turnId"),
+                              "nativeThread": row.get("nativeThread"), "sameTurnItemId": answer_item}
+                else:
+                    answer = following.get(row["n"])
             event["firstSubsequentProviderAnswer"] = answer
             main_events.append(event)
 
@@ -533,7 +614,11 @@ def natural_cycles(main, probes, incomplete=()):
             if key in seen:
                 continue
             seen.add(key)
-            (lost_fork if is_fork else main_events).append(_natural_event(row, capture, False))
+            event = _natural_event(row, capture, False)
+            event["firstSubsequentProviderAnswer"] = (
+                following.get(row["n"]) if not is_fork and row.get("reconciledWithoutProviderAnswer") else None
+            )
+            (lost_fork if is_fork else main_events).append(event)
 
     trajectory = _natural_event_intervals(main_events)
     completed = [e for e in trajectory if e["turnCompleted"]]
