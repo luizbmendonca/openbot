@@ -1,0 +1,777 @@
+name: Shipflow CI Sandbox
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Integrated main SHA; every new dispatch rebuilds and republishes"
+        required: true
+        type: string
+
+concurrency:
+  group: shipflow-ci-sandbox
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-source:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      observed_main: ${{ steps.source.outputs.observed_main }}
+    steps:
+      - name: Check out observed main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+          clean: true
+          persist-credentials: false
+      - name: Resolve an integrated source SHA
+        id: source
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_SHA: ${{ github.sha }}
+          REQUESTED_SHA: ${{ inputs.sha || '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          observed_main="$(git rev-parse HEAD)"
+          selected_sha="$PUSH_SHA"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            selected_sha="$REQUESTED_SHA"
+          fi
+          if [[ ! "$selected_sha" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+            echo "selected SHA must contain exactly 40 hexadecimal characters" >&2
+            exit 1
+          fi
+          selected_sha="${selected_sha,,}"
+          git cat-file -e "${selected_sha}^{commit}"
+          if ! git merge-base --is-ancestor "$selected_sha" "$observed_main"; then
+            echo "selected SHA is not an ancestor of observed main" >&2
+            exit 1
+          fi
+          if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+            echo "observed main checkout has tracked changes" >&2
+            exit 1
+          fi
+          echo "sha=$selected_sha" >> "$GITHUB_OUTPUT"
+          echo "observed_main=$observed_main" >> "$GITHUB_OUTPUT"
+
+  verify-source:
+    needs: resolve-source
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check out selected source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.resolve-source.outputs.sha }}
+          fetch-depth: 1
+          clean: true
+          persist-credentials: false
+      - name: Verify clean selected checkout
+        env:
+          SOURCE_SHA: ${{ needs.resolve-source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+            echo "selected source checkout has tracked changes" >&2
+            exit 1
+          fi
+      - name: Inspect and verify source
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          inspection_file="$(mktemp "${RUNNER_TEMP}/shipflow-ci-verify.XXXXXX")"
+          cleanup() { rm -f -- "$inspection_file"; }
+          trap cleanup EXIT
+          chmod 600 "$inspection_file"
+          python3 -I -B .agents/skills/shipflow-ci/scripts/inspect_ci.py \
+            --target "$GITHUB_WORKSPACE" > "$inspection_file"
+          INSPECTION_FILE="$inspection_file" python3 -I -B - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path, PurePosixPath
+
+          def unique_object(pairs):
+              value = {}
+              for key, item in pairs:
+                  if key in value:
+                      raise ValueError('duplicate JSON key')
+                  value[key] = item
+              return value
+
+          def reject_constant(_value):
+              raise ValueError('non-standard JSON constant')
+
+          def exact_object(value, keys, label):
+              if not isinstance(value, dict) or set(value) != set(keys):
+                  raise SystemExit(f'invalid inspector {label}')
+              return value
+
+          def valid_relative(value, allow_dot=False):
+              if not isinstance(value, str) or not value or '\\' in value:
+                  return False
+              if any(ord(character) < 32 or ord(character) == 127 for character in value):
+                  return False
+              if value == '.':
+                  return allow_dot
+              path = PurePosixPath(value)
+              return (
+                  not path.is_absolute()
+                  and '..' not in path.parts
+                  and '.' not in path.parts
+                  and path.as_posix() == value
+              )
+
+          def valid_readiness_path(value):
+              return (
+                  isinstance(value, str)
+                  and re.fullmatch(
+                      r"/(?!/)(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%[0-9A-Fa-f]{2})*",
+                      value,
+                  ) is not None
+              )
+
+          try:
+              envelope = json.loads(
+                  Path(os.environ['INSPECTION_FILE']).read_text(encoding='utf-8'),
+                  object_pairs_hook=unique_object,
+                  parse_constant=reject_constant,
+              )
+          except (OSError, UnicodeError, ValueError) as exc:
+              raise SystemExit('invalid inspector JSON envelope') from exc
+
+          exact_object(
+              envelope,
+              {
+                  'schema_version', 'operation', 'status', 'target',
+                  'target_state', 'context', 'runtime', 'workflow', 'config',
+                  'product_contract', 'next_local_gate', 'external_state',
+                  'writes_performed',
+              },
+              'envelope',
+          )
+          expected_scalars = {
+              'schema_version': '1.0',
+              'operation': 'shipflow.inspect-ci',
+              'status': 'ok',
+              'target_state': 'safe',
+              'next_local_gate': 'external_state_required',
+              'external_state': 'not_inspected',
+              'writes_performed': 0,
+          }
+          if any(envelope[key] != value for key, value in expected_scalars.items()):
+              raise SystemExit('inspector envelope is not release-ready')
+          if type(envelope['writes_performed']) is not int:
+              raise SystemExit('invalid inspector writes count')
+          try:
+              inspected_target = Path(envelope['target']).resolve(strict=True)
+              workspace = Path(os.environ['GITHUB_WORKSPACE']).resolve(strict=True)
+          except (OSError, TypeError, ValueError) as exc:
+              raise SystemExit('invalid inspector target') from exc
+          if inspected_target != workspace:
+              raise SystemExit('inspector target does not match GITHUB_WORKSPACE')
+          inspected_context = exact_object(
+              envelope['context'], {'kind', 'live_operations_allowed'}, 'context'
+          )
+          if (
+              inspected_context.get('kind') != 'product'
+              or inspected_context.get('live_operations_allowed') is not True
+          ):
+              raise SystemExit('inspector context is not a product scope')
+          runtime = exact_object(envelope['runtime'], {'path', 'present', 'state'}, 'runtime')
+          if (
+              runtime.get('path') != '.agents/skills/shipflow-ci'
+              or runtime.get('present') is not True
+              or runtime.get('state') != 'present'
+          ):
+              raise SystemExit('installed CI runtime is not complete')
+          workflow = exact_object(envelope['workflow'], {'path', 'state'}, 'workflow')
+          if workflow != {
+              'path': '.github/workflows/shipflow-ci.yml',
+              'state': 'canonical',
+          }:
+              raise SystemExit('workflow is not canonical')
+          config = exact_object(envelope['config'], {'path', 'state'}, 'config')
+          if config != {'path': '.shipflow/ci/config.json', 'state': 'valid'}:
+              raise SystemExit('CI configuration is not valid')
+
+          product = exact_object(
+              envelope['product_contract'],
+              {'verify_command', 'dockerfile', 'context', 'port', 'readiness_path'},
+              'product contract',
+          )
+          dockerfile = exact_object(product['dockerfile'], {'path', 'state'}, 'Dockerfile')
+          context = exact_object(product['context'], {'path', 'state'}, 'build context')
+          if (
+              dockerfile.get('state') != 'present'
+              or context.get('state') != 'present'
+              or not valid_relative(dockerfile.get('path'))
+              or not valid_relative(context.get('path'), allow_dot=True)
+          ):
+              raise SystemExit('product build artifacts are not present')
+          command = product['verify_command']
+          if (
+              not isinstance(command, str)
+              or not command
+              or command != command.strip()
+              or any(ord(character) < 32 or ord(character) == 127 for character in command)
+              or len(command.encode('utf-8')) > 4096
+              or type(product['port']) is not int
+              or not 1 <= product['port'] <= 65535
+              or not valid_readiness_path(product['readiness_path'])
+          ):
+              raise SystemExit('invalid verification command contract')
+          os.execvp('bash', ['bash', '-euo', 'pipefail', '-c', command])
+          PY
+      - name: Reject verification writes to tracked source
+        if: ${{ always() }}
+        env:
+          SOURCE_SHA: ${{ needs.resolve-source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+            git status --short --untracked-files=no >&2
+            echo "verification modified tracked source" >&2
+            exit 1
+          fi
+
+  build-publish:
+    needs:
+      - resolve-source
+      - verify-source
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_path: ${{ steps.publish.outputs.image_path }}
+      digest: ${{ steps.publish.outputs.digest }}
+      publication_attempt: ${{ steps.publish.outputs.publication_attempt }}
+      readiness_path: ${{ steps.contract.outputs.readiness_path }}
+    steps:
+      - name: Check out selected source for build
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.resolve-source.outputs.sha }}
+          fetch-depth: 1
+          clean: true
+          persist-credentials: false
+      - name: Verify clean selected checkout for build
+        env:
+          SOURCE_SHA: ${{ needs.resolve-source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+            echo "selected build checkout has tracked changes" >&2
+            exit 1
+          fi
+      - name: Inspect validated build contract
+        id: contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          inspection_file="$(mktemp "${RUNNER_TEMP}/shipflow-ci-build.XXXXXX")"
+          cleanup() { rm -f -- "$inspection_file"; }
+          trap cleanup EXIT
+          chmod 600 "$inspection_file"
+          python3 -I -B .agents/skills/shipflow-ci/scripts/inspect_ci.py \
+            --target "$GITHUB_WORKSPACE" > "$inspection_file"
+          INSPECTION_FILE="$inspection_file" python3 -I -B - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path, PurePosixPath
+
+          def unique_object(pairs):
+              value = {}
+              for key, item in pairs:
+                  if key in value:
+                      raise ValueError('duplicate JSON key')
+                  value[key] = item
+              return value
+
+          def reject_constant(_value):
+              raise ValueError('non-standard JSON constant')
+
+          def exact_object(value, keys, label):
+              if not isinstance(value, dict) or set(value) != set(keys):
+                  raise SystemExit(f'invalid inspector {label}')
+              return value
+
+          def valid_relative(value, allow_dot=False):
+              if not isinstance(value, str) or not value or '\\' in value:
+                  return False
+              if any(ord(character) < 32 or ord(character) == 127 for character in value):
+                  return False
+              if value == '.':
+                  return allow_dot
+              path = PurePosixPath(value)
+              return (
+                  not path.is_absolute()
+                  and '..' not in path.parts
+                  and '.' not in path.parts
+                  and path.as_posix() == value
+              )
+
+          def valid_readiness_path(value):
+              return (
+                  isinstance(value, str)
+                  and re.fullmatch(
+                      r"/(?!/)(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%[0-9A-Fa-f]{2})*",
+                      value,
+                  ) is not None
+              )
+
+          try:
+              envelope = json.loads(
+                  Path(os.environ['INSPECTION_FILE']).read_text(encoding='utf-8'),
+                  object_pairs_hook=unique_object,
+                  parse_constant=reject_constant,
+              )
+          except (OSError, UnicodeError, ValueError) as exc:
+              raise SystemExit('invalid inspector JSON envelope') from exc
+
+          exact_object(
+              envelope,
+              {
+                  'schema_version', 'operation', 'status', 'target',
+                  'target_state', 'context', 'runtime', 'workflow', 'config',
+                  'product_contract', 'next_local_gate', 'external_state',
+                  'writes_performed',
+              },
+              'envelope',
+          )
+          expected_scalars = {
+              'schema_version': '1.0',
+              'operation': 'shipflow.inspect-ci',
+              'status': 'ok',
+              'target_state': 'safe',
+              'next_local_gate': 'external_state_required',
+              'external_state': 'not_inspected',
+              'writes_performed': 0,
+          }
+          if any(envelope[key] != value for key, value in expected_scalars.items()):
+              raise SystemExit('inspector envelope is not release-ready')
+          if type(envelope['writes_performed']) is not int:
+              raise SystemExit('invalid inspector writes count')
+          try:
+              inspected_target = Path(envelope['target']).resolve(strict=True)
+              workspace = Path(os.environ['GITHUB_WORKSPACE']).resolve(strict=True)
+          except (OSError, TypeError, ValueError) as exc:
+              raise SystemExit('invalid inspector target') from exc
+          if inspected_target != workspace:
+              raise SystemExit('inspector target does not match GITHUB_WORKSPACE')
+          inspected_context = exact_object(
+              envelope['context'], {'kind', 'live_operations_allowed'}, 'context'
+          )
+          if (
+              inspected_context.get('kind') != 'product'
+              or inspected_context.get('live_operations_allowed') is not True
+          ):
+              raise SystemExit('inspector context is not a product scope')
+          runtime = exact_object(envelope['runtime'], {'path', 'present', 'state'}, 'runtime')
+          if (
+              runtime.get('path') != '.agents/skills/shipflow-ci'
+              or runtime.get('present') is not True
+              or runtime.get('state') != 'present'
+          ):
+              raise SystemExit('installed CI runtime is not complete')
+          workflow = exact_object(envelope['workflow'], {'path', 'state'}, 'workflow')
+          if workflow != {
+              'path': '.github/workflows/shipflow-ci.yml',
+              'state': 'canonical',
+          }:
+              raise SystemExit('workflow is not canonical')
+          config = exact_object(envelope['config'], {'path', 'state'}, 'config')
+          if config != {'path': '.shipflow/ci/config.json', 'state': 'valid'}:
+              raise SystemExit('CI configuration is not valid')
+
+          product = exact_object(
+              envelope['product_contract'],
+              {'verify_command', 'dockerfile', 'context', 'port', 'readiness_path'},
+              'product contract',
+          )
+          dockerfile = exact_object(product['dockerfile'], {'path', 'state'}, 'Dockerfile')
+          context = exact_object(product['context'], {'path', 'state'}, 'build context')
+          command = product['verify_command']
+          if (
+              dockerfile.get('state') != 'present'
+              or context.get('state') != 'present'
+              or not valid_relative(dockerfile.get('path'))
+              or not valid_relative(context.get('path'), allow_dot=True)
+              or not isinstance(command, str)
+              or not command
+              or command != command.strip()
+              or any(ord(character) < 32 or ord(character) == 127 for character in command)
+              or len(command.encode('utf-8')) > 4096
+              or type(product['port']) is not int
+              or not 1 <= product['port'] <= 65535
+              or not valid_readiness_path(product['readiness_path'])
+          ):
+              raise SystemExit('invalid product build contract')
+
+          exports = {
+              'DOCKERFILE': dockerfile['path'],
+              'CONTEXT': context['path'],
+              'CONTAINER_PORT': str(product['port']),
+              'READINESS_PATH': product['readiness_path'],
+          }
+          if any(
+              not isinstance(value, str)
+              or not value
+              or any(ord(character) < 32 or ord(character) == 127 for character in value)
+              for value in exports.values()
+          ):
+              raise SystemExit('invalid build environment value')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as handle:
+              for name, value in exports.items():
+                  handle.write(f'{name}={value}\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as handle:
+              handle.write(f"readiness_path={exports['READINESS_PATH']}\n")
+          PY
+      - name: Build canonical container
+        env:
+          SOURCE_SHA: ${{ needs.resolve-source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image_repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build --file "$DOCKERFILE" --tag "${image_repository}:sha-${SOURCE_SHA}" "$CONTEXT"
+      - name: Smoke canonical container locally
+        env:
+          SOURCE_SHA: ${{ needs.resolve-source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image_repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          container_id="$(docker run --detach --publish "127.0.0.1:${CONTAINER_PORT}:${CONTAINER_PORT}" "${image_repository}:sha-${SOURCE_SHA}")"
+          cleanup() { docker rm --force "$container_id" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          ready=false
+          for _attempt in $(seq 1 30); do
+            if http_status="$(curl --globoff --path-as-is --silent --show-error \
+              --output /dev/null --write-out '%{http_code}' \
+              "http://127.0.0.1:${CONTAINER_PORT}${READINESS_PATH}")" \
+              && [[ "$http_status" =~ ^2[0-9]{2}$ ]]; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$ready" != "true" ]]; then
+            docker logs "$container_id" || true
+            exit 1
+          fi
+      - name: Publish and capture immutable digest
+        id: publish
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ needs.resolve-source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "GitHub run attempt must be a positive integer" >&2
+            exit 1
+          fi
+          image_repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image_tag="${image_repository}:sha-${SOURCE_SHA}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          push_output="$(docker push "$image_tag" 2>&1)"
+          printf '%s\n' "$push_output"
+          digest="$(printf '%s\n' "$push_output" | sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -n 1)"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "GHCR did not return a canonical sha256 digest" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "image_path=${image_repository}@${digest}" >> "$GITHUB_OUTPUT"
+          echo "publication_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  deploy-sandbox:
+    needs:
+      - resolve-source
+      - build-publish
+    runs-on: ubuntu-24.04
+    environment: sandbox
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      artifact_status: ${{ steps.artifact.outputs.artifact_status }}
+      artifact_origin: ${{ steps.artifact.outputs.artifact_origin }}
+      publication_attempt: ${{ steps.artifact.outputs.publication_attempt }}
+      deployment_attempt: ${{ steps.artifact.outputs.deployment_attempt }}
+      verified_digest: ${{ steps.artifact.outputs.verified_digest }}
+      verified_image_path: ${{ steps.artifact.outputs.verified_image_path }}
+      environment: ${{ steps.deploy.outputs.environment }}
+      readiness_path: ${{ steps.deploy.outputs.readiness_path }}
+      readiness_url: ${{ steps.deploy.outputs.readiness_url }}
+      deployment_status: ${{ steps.deploy.outputs.deployment_status }}
+    steps:
+      - name: Check out selected source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.resolve-source.outputs.sha }}
+          fetch-depth: 1
+          clean: true
+          persist-credentials: false
+      - name: Verify clean selected checkout for deploy
+        env:
+          SOURCE_SHA: ${{ needs.resolve-source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+            echo "selected deploy checkout has tracked changes" >&2
+            exit 1
+          fi
+      - name: Verify immutable GHCR artifact
+        id: artifact
+        env:
+          DEPLOYMENT_ATTEMPT: ${{ github.run_attempt }}
+          DIGEST: ${{ needs.build-publish.outputs.digest }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_PATH: ${{ needs.build-publish.outputs.image_path }}
+          PUBLICATION_ATTEMPT: ${{ needs.build-publish.outputs.publication_attempt }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ needs.resolve-source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          docker_config=""
+          artifact_file=""
+          cleanup() {
+            unset GHCR_TOKEN
+            if [[ -n "$artifact_file" ]]; then
+              rm -f -- "$artifact_file"
+            fi
+            if [[ -n "$docker_config" ]]; then
+              rm -rf -- "$docker_config"
+            fi
+          }
+          trap cleanup EXIT
+          docker_config="$(mktemp -d "${RUNNER_TEMP}/shipflow-ci-docker.XXXXXX")"
+          artifact_file="$(mktemp "${RUNNER_TEMP}/shipflow-ci-artifact.XXXXXX")"
+          chmod 700 "$docker_config"
+          chmod 600 "$artifact_file"
+          export DOCKER_CONFIG="$docker_config"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io \
+            --username "$GITHUB_ACTOR" --password-stdin >/dev/null
+          unset GHCR_TOKEN
+          python3 -I -B .agents/skills/shipflow-ci/scripts/verify_ghcr.py \
+            --repository "$REPOSITORY" \
+            --source-sha "$SOURCE_SHA" \
+            --image-path "$IMAGE_PATH" \
+            --digest "$DIGEST" \
+            --publication-attempt "$PUBLICATION_ATTEMPT" \
+            --deployment-attempt "$DEPLOYMENT_ATTEMPT" > "$artifact_file"
+          ARTIFACT_FILE="$artifact_file" python3 -I -B - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          def unique_object(pairs):
+              value = {}
+              for key, item in pairs:
+                  if key in value:
+                      raise ValueError('duplicate JSON key')
+                  value[key] = item
+              return value
+
+          def reject_constant(_value):
+              raise ValueError('non-standard JSON constant')
+
+          try:
+              value = json.loads(
+                  Path(os.environ['ARTIFACT_FILE']).read_text(encoding='utf-8'),
+                  object_pairs_hook=unique_object,
+                  parse_constant=reject_constant,
+              )
+          except (OSError, UnicodeError, ValueError) as exc:
+              raise SystemExit('invalid GHCR artifact result') from exc
+          expected_keys = {
+              'schema_version', 'status', 'artifact_status', 'artifact_origin',
+              'publication_attempt', 'deployment_attempt', 'source_sha',
+              'digest', 'image_path', 'verified_digest', 'verified_image_path',
+          }
+          if not isinstance(value, dict) or set(value) != expected_keys:
+              raise SystemExit('invalid GHCR artifact result')
+          publication_text = os.environ['PUBLICATION_ATTEMPT']
+          deployment_text = os.environ['DEPLOYMENT_ATTEMPT']
+          if (
+              re.fullmatch(r'[1-9][0-9]*', publication_text) is None
+              or re.fullmatch(r'[1-9][0-9]*', deployment_text) is None
+          ):
+              raise SystemExit('invalid GHCR artifact result')
+          publication_attempt = int(publication_text)
+          deployment_attempt = int(deployment_text)
+          if deployment_attempt == publication_attempt:
+              artifact_origin = 'published-this-attempt'
+          elif deployment_attempt == publication_attempt + 1:
+              artifact_origin = f'reused-from-attempt-{publication_attempt}'
+          else:
+              raise SystemExit('invalid GHCR artifact result')
+          expected = {
+              'schema_version': '1.0',
+              'status': 'verified',
+              'artifact_status': 'verified',
+              'artifact_origin': artifact_origin,
+              'publication_attempt': publication_attempt,
+              'deployment_attempt': deployment_attempt,
+              'source_sha': os.environ['SOURCE_SHA'],
+              'digest': os.environ['DIGEST'],
+              'image_path': os.environ['IMAGE_PATH'],
+              'verified_digest': os.environ['DIGEST'],
+              'verified_image_path': os.environ['IMAGE_PATH'],
+          }
+          if value != expected:
+              raise SystemExit('invalid GHCR artifact result')
+          outputs = {
+              'artifact_status': value['artifact_status'],
+              'artifact_origin': value['artifact_origin'],
+              'publication_attempt': str(value['publication_attempt']),
+              'deployment_attempt': str(value['deployment_attempt']),
+              'verified_digest': value['verified_digest'],
+              'verified_image_path': value['verified_image_path'],
+          }
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as handle:
+              for key, item in outputs.items():
+                  handle.write(f'{key}={item}\n')
+          PY
+      - name: Deploy exact digest and verify readiness
+        id: deploy
+        env:
+          IMAGE_PATH: ${{ steps.artifact.outputs.verified_image_path }}
+          NORTHFLANK_API_TOKEN: ${{ secrets.NORTHFLANK_API_TOKEN }}
+          NORTHFLANK_PROJECT_ID: ${{ vars.NORTHFLANK_PROJECT_ID }}
+          NORTHFLANK_REGISTRY_CREDENTIAL_ID: ${{ vars.NORTHFLANK_REGISTRY_CREDENTIAL_ID }}
+          NORTHFLANK_SERVICE_ID: ${{ vars.NORTHFLANK_SERVICE_ID }}
+          NORTHFLANK_READINESS_URL: ${{ vars.NORTHFLANK_READINESS_URL }}
+          READINESS_PATH: ${{ needs.build-publish.outputs.readiness_path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          deploy_json="$(python3 -I -B .agents/skills/shipflow-ci/scripts/northflank.py \
+            --project-id "$NORTHFLANK_PROJECT_ID" \
+            --service-id "$NORTHFLANK_SERVICE_ID" \
+            --image "$IMAGE_PATH" \
+            --registry-credential-id "$NORTHFLANK_REGISTRY_CREDENTIAL_ID" \
+            --readiness-path "$READINESS_PATH" \
+            --readiness-url "$NORTHFLANK_READINESS_URL")"
+          printf '%s\n' "$deploy_json"
+          DEPLOY_JSON="$deploy_json" python3 - <<'PY'
+          import json
+          import os
+
+          value = json.loads(os.environ['DEPLOY_JSON'])
+          expected = {
+              'status': 'deployed',
+              'environment': 'sandbox',
+              'deployment_status': 'COMPLETED',
+          }
+          if any(value.get(key) != item for key, item in expected.items()):
+              raise SystemExit('invalid Northflank deployment result')
+          readiness_path = value.get('readiness_path')
+          readiness_url = value.get('readiness_url')
+          if (
+              readiness_path != os.environ['READINESS_PATH']
+              or readiness_url != os.environ['NORTHFLANK_READINESS_URL']
+          ):
+              raise SystemExit('invalid Northflank readiness result')
+          outputs = {
+              'environment': value['environment'],
+              'readiness_path': readiness_path,
+              'readiness_url': readiness_url,
+              'deployment_status': value['deployment_status'],
+          }
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as handle:
+              for key, item in outputs.items():
+                  handle.write(f'{key}={item}\n')
+          PY
+
+  summary:
+    if: ${{ always() }}
+    needs:
+      - resolve-source
+      - verify-source
+      - build-publish
+      - deploy-sandbox
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Write run summary
+        env:
+          ARTIFACT_ORIGIN: ${{ needs.deploy-sandbox.outputs.artifact_origin }}
+          ARTIFACT_STATUS: ${{ needs.deploy-sandbox.outputs.artifact_status }}
+          BUILD_RESULT: ${{ needs.build-publish.result }}
+          DEPLOYMENT_ATTEMPT: ${{ needs.deploy-sandbox.outputs.deployment_attempt }}
+          DEPLOY_RESULT: ${{ needs.deploy-sandbox.result }}
+          DEPLOYMENT_STATUS: ${{ needs.deploy-sandbox.outputs.deployment_status }}
+          DIGEST: ${{ needs.deploy-sandbox.outputs.verified_digest }}
+          ENVIRONMENT: ${{ needs.deploy-sandbox.outputs.environment }}
+          IMAGE_PATH: ${{ needs.deploy-sandbox.outputs.verified_image_path }}
+          PUBLICATION_ATTEMPT: ${{ needs.deploy-sandbox.outputs.publication_attempt }}
+          READINESS_PATH: ${{ needs.deploy-sandbox.outputs.readiness_path }}
+          READINESS_URL: ${{ needs.deploy-sandbox.outputs.readiness_url }}
+          RUN_ID: ${{ github.run_id }}
+          SOURCE_RESULT: ${{ needs.resolve-source.result }}
+          SOURCE_SHA: ${{ needs.resolve-source.outputs.sha }}
+          SUMMARY_ATTEMPT: ${{ github.run_attempt }}
+          VERIFY_RESULT: ${{ needs.verify-source.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          overall_result="failure"
+          if [[ "$SOURCE_RESULT" == "success" && "$VERIFY_RESULT" == "success" && "$BUILD_RESULT" == "success" && "$DEPLOY_RESULT" == "success" && "$ARTIFACT_STATUS" == "verified" && "$DEPLOYMENT_STATUS" == "COMPLETED" ]]; then
+            overall_result="success"
+          fi
+          {
+            echo "## Shipflow CI Sandbox"
+            echo
+            echo "- Overall result: ${overall_result}"
+            echo "- Workflow run ID: ${RUN_ID}"
+            echo "- Summary attempt: ${SUMMARY_ATTEMPT}"
+            echo "- Source: ${SOURCE_SHA:-unresolved} (${SOURCE_RESULT})"
+            echo "- Source verification: ${VERIFY_RESULT}"
+            echo "- Build/publish: ${BUILD_RESULT}"
+            echo "- Artifact verification: ${ARTIFACT_STATUS:-unavailable}"
+            echo "- Artifact origin: ${ARTIFACT_ORIGIN:-unavailable}"
+            echo "- Publication attempt: ${PUBLICATION_ATTEMPT:-unavailable}"
+            echo "- Deployment attempt: ${DEPLOYMENT_ATTEMPT:-unavailable}"
+            echo "- Digest: ${DIGEST:-unavailable}"
+            echo "- Image: ${IMAGE_PATH:-unavailable}"
+            echo "- Environment: ${ENVIRONMENT:-sandbox}"
+            echo "- Readiness path: ${READINESS_PATH:-unavailable}"
+            echo "- Readiness URL: ${READINESS_URL:-unavailable}"
+            echo "- Deployment status: ${DEPLOYMENT_STATUS:-unavailable}"
+            echo "- Sandbox deploy job: ${DEPLOY_RESULT}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$overall_result" != "success" ]]; then
+            echo "Shipflow CI did not satisfy every release gate" >&2
+            exit 1
+          fi

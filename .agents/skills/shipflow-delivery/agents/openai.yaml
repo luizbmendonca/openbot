@@ -1,0 +1,4 @@
+interface:
+  display_name: "Shipflow Delivery"
+  short_description: "Deliver one Product Progression phase"
+  default_prompt: "Use $shipflow-delivery with the mandatory initial repository-relative Product Progression index path and stable phase slug: read the applicable product authority and repository, map internal vertical specs, then build and independently validate the selected phase. A later unambiguous follow-up may reuse the addressed Progression; do not auto-next or absorb sibling context."

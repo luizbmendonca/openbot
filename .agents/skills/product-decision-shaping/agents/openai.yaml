@@ -1,0 +1,7 @@
+interface:
+  display_name: "Product Discovery, Evolution, Technical Direction & Progression"
+  short_description: "Define produto, evolução, direção e progressão"
+  default_prompt: "Use $product-decision-shaping to shape this initial product or explicit bounded evolution, create advisory Technical Direction when requested or materially useful, and map the complete subject into small cumulative usable and testable phases when requested."
+
+policy:
+  allow_implicit_invocation: true
