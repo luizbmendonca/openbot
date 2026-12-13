@@ -300,6 +300,7 @@ it.each(["openbot", "siesta"])(
           : await memory.context(id, "", 8000);
       expect(retained).not.toMatch(/8\.378|6\.459/u);
       expect(retained).toContain("CANARIO-86");
+      expect(await memory.referenceText(id, "new")).toContain("6.459");
       if (engine === "siesta")
         expect(readFileSync(join(root, "siesta.sqlite")).includes(Buffer.from("8.378"))).toBe(
           false,

@@ -1282,6 +1282,8 @@ export class TaskMemory {
         for (const c of candidates(msg)) if (last.has(c.subject)) last.set(c.subject, msg.id);
       }
       const withdrawn = new Set<string>();
+      const previousBoundary = index.get("contextStart", 0);
+      let firstCorrection = index.end + 1;
       for (const { msg, book, entry, claim, excerpt } of records) {
         const current = last.get(claim.subject) === msg.id;
         if (entry) {
@@ -1314,11 +1316,15 @@ export class TaskMemory {
             )
             .run(msg.id, excerpt);
         }
-        if (!current) withdrawn.add(msg.id);
+        if (!current) {
+          withdrawn.add(msg.id);
+          firstCorrection = Math.min(firstCorrection, index.indexOf(last.get(claim.subject)!));
+        }
       }
       if (withdrawn.size) {
         this.#withdraw(index, [...withdrawn], "withdraw");
         this.#invalidate(index, null);
+        index.set("contextStart", Math.max(previousBoundary, firstCorrection - 1));
         index.set("resetMigratedThread", true);
       }
     }
@@ -2234,6 +2240,9 @@ export class TaskMemory {
           // The native session may itself contain the operator's correction.
           const previous = index.get<string | null>("invalidThread", null);
           this.#retire(index, old, thread);
+          // This correction was just appended. The withdrawn records precede it;
+          // an explicit reply can still cite its text without indexing a paused turn.
+          index.set("contextStart", index.indexOf(msg.id) - 1);
           if (index.get("enrichedThread", null) !== thread) index.set("invalidThread", previous);
         }
     }
