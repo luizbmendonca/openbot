@@ -351,6 +351,12 @@ def summarize(rows):
         "completed": completed,
         "revision": header.get("revision"),
         "modelConfig": header.get("config"),
+        "toolCatalog": header.get("toolCatalog", "legacy-unspecified"),
+        "catalogChecks": [row for row in rows if row["kind"] == "catalog-check"],
+        "initialInventory": header.get("inventory"),
+        "unexpectedToolMetadata": [
+            row for row in rows if row["kind"] == "unexpected-tool-metadata"
+        ],
         "state": (
             "completed"
             if completed
@@ -583,7 +589,13 @@ for k, arms in paired.items():
         if arm == "A":
             continue
         b = runs[k + "-" + arm]
-        shared_config = a["modelConfig"] == b["modelConfig"]
+        shared_config = (
+            a["modelConfig"] == b["modelConfig"]
+            and a["toolCatalog"] == b["toolCatalog"] == "isolated-local-memory-v3"
+            and all(
+                run.get("initialInventory", {}).get("mcpServers") == 0 for run in (a, b)
+            )
+        )
         evidence_a, evidence_b = qualification(k + "-A"), qualification(k + "-" + arm)
         same_runtime = (
             bool(evidence_a and evidence_b)
@@ -736,6 +748,8 @@ if args.withhold_independent_details:
         "strategy",
         "revision",
         "modelConfig",
+        "toolCatalog",
+        "initialInventory",
         "sourcePolicyReceiptCount",
         "hostAdmissionRefusalCount",
         "appliedMarkerPolicies",
@@ -761,27 +775,28 @@ if args.withhold_independent_details:
         "passes",
         "outputBudgetSummary",
     }
-    for name, run in list(runs.items()):
-        if name not in independent_keys:
-            continue
-        budget = run.get("independentOutputBudget", {})
-        run["outputBudgetSummary"] = {
-            "maximum": budget.get("max"),
-            "exceededCalls": len(budget.get("over", [])),
-            "unknownCalls": len(budget.get("unknown", [])),
-        }
-        run["sourcePolicyReceiptCount"] = len(run.get("sourcePolicyReceipts", []))
-        run["hostAdmissionRefusalCount"] = len(run.get("hostAdmissionRefusals", []))
-        run["appliedMarkerPolicies"] = sum(
-            r.get("applied", False) for r in run.get("attemptedRetention", [])
-        )
-        run["expiredExtraContextCount"] = sum(
-            r["inExtraContext"] for r in run.get("expiredMarkerExposures", [])
-        )
-        run["expiredPublicAnswerCount"] = sum(
-            r["inPublicAnswer"] for r in run.get("expiredMarkerExposures", [])
-        )
-        runs[name] = {key: value for key, value in run.items() if key in allowed}
+    for group in (runs, old_catalog, retired, interrupted):
+        for name, run in list(group.items()):
+            if Path(name).name not in independent_keys:
+                continue
+            budget = run.get("independentOutputBudget", {})
+            run["outputBudgetSummary"] = {
+                "maximum": budget.get("max"),
+                "exceededCalls": len(budget.get("over", [])),
+                "unknownCalls": len(budget.get("unknown", [])),
+            }
+            run["sourcePolicyReceiptCount"] = len(run.get("sourcePolicyReceipts", []))
+            run["hostAdmissionRefusalCount"] = len(run.get("hostAdmissionRefusals", []))
+            run["appliedMarkerPolicies"] = sum(
+                r.get("applied", False) for r in run.get("attemptedRetention", [])
+            )
+            run["expiredExtraContextCount"] = sum(
+                r["inExtraContext"] for r in run.get("expiredMarkerExposures", [])
+            )
+            run["expiredPublicAnswerCount"] = sum(
+                r["inPublicAnswer"] for r in run.get("expiredMarkerExposures", [])
+            )
+            group[name] = {key: value for key, value in run.items() if key in allowed}
 (args.output / "G04-ESTRATEGIAS.json").write_text(
     json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 )

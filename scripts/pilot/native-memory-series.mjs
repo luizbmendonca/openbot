@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { appendFileSync } from "node:fs";
 import {
   appendFile,
   cp,
@@ -20,6 +21,14 @@ import { mock } from "node:test";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { design, makeCorpus } from "./native-series-corpus.mjs";
+import {
+  catalogId,
+  checkConfig,
+  checkDynamic,
+  checkThreadCatalog,
+  installCatalog,
+  isolatedFeatures,
+} from "./strategy-model-catalog.mjs";
 
 const arguments_ = process.argv.slice(2);
 const newStrategies = arguments_[0] === "--strategies";
@@ -81,6 +90,7 @@ const digest = (s) => createHash("sha256").update(s).digest("hex");
 const write = (info) => appendFile(rawPath, JSON.stringify(info) + "\n");
 let client, memory, thread, lib, runtimeFiles;
 let interrupted = false;
+let preserveUnexpected = false;
 async function retryTelemetry() {
   if (!newStrategies || replayLog) return undefined;
   const path = (await readdir(home).catch(() => [])).find((name) => /^logs.*\.sqlite$/.test(name));
@@ -113,7 +123,7 @@ const config = {
   model_context_window: design.contextWindow,
   model_auto_compact_token_limit: design.autoCompactAt,
   web_search: "disabled",
-  ...(newStrategies ? { features: { shell_tool: false } } : {}),
+  ...(newStrategies ? { features: isolatedFeatures } : {}),
 };
 const targetContext = { provider: "codex", destination: "codex", window: design.contextWindow };
 const profile = join(scratch, "openbot");
@@ -136,9 +146,53 @@ const common = {
 const sessionIds = new Set(),
   usageByThread = new Map();
 let active = null;
+async function inspectThread(threadId, phase) {
+  if (!newStrategies) return undefined;
+  const inventory = await checkThreadCatalog(client, threadId, arm, common.dynamicTools);
+  if (phase !== "initial")
+    await write({ kind: "catalog-check", phase, nativeThread: threadId, ...inventory });
+  return inventory;
+}
 function onNotification({ method, params }) {
   if (!active || params.threadId !== active.thread) return;
   const { item, turn, tokenUsage } = params;
+  if (
+    newStrategies &&
+    ["item/started", "item/completed"].includes(method) &&
+    [
+      "mcpToolCall",
+      "commandExecution",
+      "webSearch",
+      "fileChange",
+      "imageGeneration",
+      "collabAgentToolCall",
+    ].includes(item.type)
+  ) {
+    preserveUnexpected = true;
+    const safeName = (value) =>
+      typeof value === "string" && /^[a-zA-Z0-9_.-]{1,140}$/.test(value) ? value : null;
+    appendFileSync(
+      rawPath,
+      JSON.stringify({
+        kind: "unexpected-tool-metadata",
+        phase: method,
+        itemType: item.type,
+        itemId: item.id,
+        threadId: params.threadId,
+        turnId: params.turnId,
+        server: safeName(item.server),
+        tool: safeName(item.tool),
+        status: safeName(item.status),
+        hasResult: item.result != null,
+        hasError: item.error != null,
+        usage: active.usage,
+      }) + "\n",
+    );
+    if (method === "item/started")
+      client
+        .request("turn/interrupt", { threadId: params.threadId, turnId: params.turnId })
+        .catch(() => {});
+  }
   if (method === "item/completed" && item.type === "agentMessage") active.answers.push(item.text);
   if (method === "item/started" && item.type === "contextCompaction")
     active.starts.set(item.id, performance.now());
@@ -394,6 +448,7 @@ async function runTurn(nativeThread, entry, probe) {
       const old = nativeThread;
       nativeThread = (await client.request("thread/start", { ...common, ephemeral: false })).thread
         .id;
+      await inspectThread(nativeThread, "replacement");
       sessionIds.add(nativeThread);
       if (!probe) thread = nativeThread;
       await write({
@@ -461,7 +516,8 @@ async function runTurn(nativeThread, entry, probe) {
   const unexpected = result.otherItems.filter(
     (item) => !(arm === "C" && item === "dynamicToolCall"),
   );
-  if (unexpected.length) {
+  if (unexpected.length || preserveUnexpected) {
+    preserveUnexpected = true;
     if (newStrategies)
       await write({ ...record, ...result, kind: "outside-protocol", memoryToolCalls: toolTrace });
     throw Error("Unexpected tool/item " + unexpected.join(","));
@@ -771,6 +827,7 @@ try {
       await memory.setStrategy("operator", selected, null, targetContext);
     strategyState = await memory.readStrategy("operator", targetContext);
     common.dynamicTools = lib.memoryStrategyTools(memory.strategies.engine(selected));
+    checkDynamic(arm, common.dynamicTools);
     assert.equal(strategyState.effective, selected);
   } else if (arm === "B") memory = new lib.TaskMemory(join(scratch, "openbot"));
   if (replayLog) {
@@ -781,6 +838,7 @@ try {
       const originalAuth = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json");
       await symlink(originalAuth, join(home, "auth.json"));
     }
+    if (newStrategies) await installCatalog(home);
     process.env.CODEX_HOME = home;
     const codex = process.env.OPENBOT_CODEX_PATH || "codex";
     client = new lib.CodexAppServerClient(codex, 120000);
@@ -837,6 +895,7 @@ try {
       capabilities: { experimentalApi: true },
     });
     client.notify("initialized");
+    if (newStrategies) await checkConfig(client);
     let through = 0;
     if (previous) {
       assert.deepEqual(previous[0].runtimeFiles, runtimeFiles);
@@ -852,7 +911,9 @@ try {
       assert.equal(pending[0].id, receipt.providerAfter[0].id);
       assert.equal(pending[0].status, "interrupted");
       assert.deepEqual(pending[0].items, []);
+      assert.equal(previous[0].toolCatalog, catalogId);
       await client.request("thread/resume", { threadId: thread, ...common });
+      await inspectThread(thread, "resume");
       for (const row of previous) {
         if (row.destination?.receipt) receipts.set(row.sourceId, row.destination.receipt);
         const lastUsage = row.usage?.at(-1)?.cumulative;
@@ -877,6 +938,7 @@ try {
     } else {
       thread = (await client.request("thread/start", { ...common, ephemeral: false })).thread.id;
       sessionIds.add(thread);
+      const inventory = await inspectThread(thread, "initial");
       await write({
         kind: "start",
         arm,
@@ -888,7 +950,7 @@ try {
         revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
         runtimeSha256: digest(await readFile(bundle)),
         ...(newStrategies
-          ? { strategyState, runtimeFiles, protocolVersion: 2, toolCatalog: "memory-only" }
+          ? { strategyState, runtimeFiles, protocolVersion: 3, toolCatalog: catalogId, inventory }
           : {}),
         ...(newStrategies
           ? {
@@ -935,6 +997,7 @@ try {
       }
       const child = (await client.request("thread/fork", { ...common, threadId: thread })).thread
         .id;
+      await inspectThread(child, "fork");
       assert.ok(!sessionIds.has(child));
       sessionIds.add(child);
       if (usageByThread.has(thread)) usageByThread.set(child, usageByThread.get(thread));
@@ -967,5 +1030,12 @@ try {
 } finally {
   memory?.close();
   await client?.stop();
-  if (!recoveryProfile) await rm(scratch, { recursive: true, force: true });
+  if (preserveUnexpected) {
+    await rm(join(home, "auth.json"), { force: true });
+    await writeFile(
+      rawPath + ".preserved.json",
+      JSON.stringify({ scope: "synthetic profile only", scratch }),
+      { mode: 0o600 },
+    );
+  } else if (!recoveryProfile) await rm(scratch, { recursive: true, force: true });
 }

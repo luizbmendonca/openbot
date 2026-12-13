@@ -1,0 +1,117 @@
+{
+  "catalogId": "isolated-local-memory-v3",
+  "cli": "codex-cli 0.171.0-alpha.13.2",
+  "testedAt": "2026-12-13T16:47:14.662Z",
+  "revision": "05305e9817d1f9ba6fb2c31e944bb9c4468eaaec",
+  "modelTurns": 0,
+  "toolInvocations": 0,
+  "usesAuthorizedSession": true,
+  "webSearch": "disabled",
+  "disabledFeatures": [
+    "apps",
+    "plugins",
+    "remote_plugin",
+    "enable_mcp_apps",
+    "hooks",
+    "shell_tool",
+    "unified_exec",
+    "view_image",
+    "image_generation",
+    "browser_use",
+    "browser_use_external",
+    "in_app_browser",
+    "computer_use",
+    "in_app_local_automation",
+    "multi_agent",
+    "multi_agent_v2",
+    "skill_search",
+    "tool_suggest",
+    "goals",
+    "code_mode",
+    "code_mode_host",
+    "standalone_web_search"
+  ],
+  "results": [
+    {
+      "arm": "A",
+      "phase": "start",
+      "catalogId": "isolated-local-memory-v3",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": [],
+      "persistedDynamicTools": []
+    },
+    {
+      "arm": "A",
+      "phase": "fork",
+      "catalogId": "isolated-local-memory-v3",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": [],
+      "persistedDynamicTools": []
+    },
+    {
+      "arm": "A",
+      "phase": "resume-after-process-restart",
+      "catalogId": "isolated-local-memory-v3",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": [],
+      "persistedDynamicTools": []
+    },
+    {
+      "arm": "B",
+      "phase": "start",
+      "catalogId": "isolated-local-memory-v3",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": [],
+      "persistedDynamicTools": []
+    },
+    {
+      "arm": "B",
+      "phase": "fork",
+      "catalogId": "isolated-local-memory-v3",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": [],
+      "persistedDynamicTools": []
+    },
+    {
+      "arm": "B",
+      "phase": "resume-after-process-restart",
+      "catalogId": "isolated-local-memory-v3",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": [],
+      "persistedDynamicTools": []
+    },
+    {
+      "arm": "C",
+      "phase": "start",
+      "catalogId": "isolated-local-memory-v3",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": ["memory.operate"],
+      "persistedDynamicTools": ["memory.operate"]
+    },
+    {
+      "arm": "C",
+      "phase": "fork",
+      "catalogId": "isolated-local-memory-v3",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": ["memory.operate"],
+      "persistedDynamicTools": ["memory.operate"]
+    },
+    {
+      "arm": "C",
+      "phase": "resume-after-process-restart",
+      "catalogId": "isolated-local-memory-v3",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": ["memory.operate"],
+      "persistedDynamicTools": ["memory.operate"]
+    }
+  ]
+}
