@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { APP_NAME } from "../../../shared/branding";
 import type {
   AgentProviderId,
   AgentProviderState,
@@ -9,6 +10,7 @@ import type {
   MacPermissionsState,
 } from "../../../shared/ipc";
 import { isChatProvider, PROVIDERS as PROVIDER_NAMES } from "../../../shared/providers";
+import { BastionMark } from "./BastionMark";
 import { ProviderConnections } from "./ProviderConnections";
 import { ProviderPicker, type ProviderPickerOption } from "./ProviderPicker";
 
@@ -99,7 +101,7 @@ export function InitialSetup(props: InitialSetupProps) {
     try {
       setPermissions(await window.openbot.getMacPermissions());
     } catch (cause) {
-      setError(errorMessage(cause, "OpenBot could not read macOS permissions."));
+      setError(errorMessage(cause, "Bastion could not read macOS permissions."));
     }
   }
 
@@ -117,7 +119,7 @@ export function InitialSetup(props: InitialSetupProps) {
     try {
       setPermissions(await window.openbot.requestMacPermission(permission));
     } catch (cause) {
-      setError(errorMessage(cause, "OpenBot could not open this macOS permission."));
+      setError(errorMessage(cause, "Bastion could not open this macOS permission."));
     } finally {
       setPermissionBusy(null);
     }
@@ -131,7 +133,7 @@ export function InitialSetup(props: InitialSetupProps) {
     try {
       await props.onSave(provider);
     } catch (cause) {
-      setError(errorMessage(cause, "OpenBot could not save your provider."));
+      setError(errorMessage(cause, "Bastion could not save your provider."));
       setSaving(false);
     }
   }
@@ -146,7 +148,10 @@ export function InitialSetup(props: InitialSetupProps) {
         aria-describedby="initial-setup-description"
       >
         <header class="initial-setup-header">
-          <p class="initial-setup-eyebrow">OpenBot setup</p>
+          <p class="initial-setup-eyebrow">
+            <BastionMark />
+            {APP_NAME} setup
+          </p>
           <h1 id="initial-setup-title">
             {props.reviewing ? "Providers & permissions" : "Choose your provider"}
           </h1>

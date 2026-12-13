@@ -27,6 +27,7 @@ import { runIsolatedChat } from "../backend/provider-chat";
 import { ProviderSettingsStore } from "../backend/provider-settings";
 import { ResearchService } from "../backend/research-service";
 import { RoutineService } from "../backend/routines";
+import { APP_NAME } from "../shared/branding";
 import {
   type AgentEvent,
   type AgentProviderId,
@@ -67,6 +68,7 @@ import { isTrustedRendererUrl } from "./trusted-renderer";
 import { supportsInstalledUpdates, UpdateService } from "./update-service";
 
 declare const __OPENBOT_BUILD_REVISION__: string | null;
+app.setName(APP_NAME);
 const profile = operatorProfile(
   app.getPath("appData"),
   app.getPath("home"),
@@ -77,6 +79,9 @@ app.setPath("userData", profile.userData);
 app.enableSandbox();
 if (process.platform === "win32") app.setAppUserModelId("br.com.luizbmendonca.openbot.operador");
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
+const applicationIcon = app.isPackaged
+  ? join(process.resourcesPath, "bastion", "icon.png")
+  : join(app.getAppPath(), "build", "bastion", "renderer", "icon.png");
 protocol.registerSchemesAsPrivileged([
   {
     scheme: "openbot-app",
@@ -323,7 +328,10 @@ function createWindow(): BrowserWindow {
     minHeight: 640,
     show: false,
     backgroundColor: "#0b0d0e",
-    title: "OpenBot Operador",
+    title: APP_NAME,
+    ...(process.platform !== "darwin" && existsSync(applicationIcon)
+      ? { icon: applicationIcon }
+      : {}),
     ...(process.platform === "darwin"
       ? { titleBarStyle: "hidden" as const, trafficLightPosition: { x: 13, y: 14 } }
       : {}),
@@ -428,6 +436,7 @@ if (!hasSingleInstanceLock) {
   void app
     .whenReady()
     .then(async () => {
+      if (!app.isPackaged && existsSync(applicationIcon)) app.dock?.setIcon(applicationIcon);
       configureContentSecurityPolicy();
       mainWindow = createWindow();
       const store = new BotStore(profile.userData, profile.workspaceParent, profile.workspaceName);
@@ -589,9 +598,9 @@ if (!hasSingleInstanceLock) {
     })
     .catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
-      console.error("OpenBot failed to start:", error);
+      console.error(`${APP_NAME} failed to start:`, error);
       dialog.showErrorBox(
-        "OpenBot couldn’t start",
+        `${APP_NAME} couldn’t start`,
         `${message}\n\nYour local data was not reset or overwritten. See the troubleshooting guide for recovery steps.`,
       );
       app.quit();

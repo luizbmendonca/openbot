@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,11 +10,11 @@ import { waitForPackageProfile } from "./package-profile-ready";
 const FUSE_DISABLED = 48;
 const FUSE_ENABLED = 49;
 
-const appPath = resolve(process.argv[2] ?? "dist/mac-arm64/OpenBot Operador.app");
+const appPath = resolve(process.argv[2] ?? "dist/mac-arm64/Bastion.app");
 const expectedArch = process.argv.includes("--x64") ? "x86_64" : "arm64";
 const translatedLaunch = expectedArch === "x86_64" && process.arch === "arm64";
 const contentsPath = resolve(appPath, "Contents");
-const executablePath = resolve(contentsPath, "MacOS/OpenBot Operador");
+const executablePath = resolve(contentsPath, "MacOS/Bastion");
 const resourcesPath = resolve(contentsPath, "Resources");
 const plistPath = resolve(contentsPath, "Info.plist");
 
@@ -30,10 +31,18 @@ const plist = JSON.parse(run("plutil", ["-convert", "json", "-o", "-", plistPath
   string,
   unknown
 >;
-expectEqual(plist.CFBundleDisplayName, "OpenBot Operador", "display name");
-expectEqual(plist.CFBundleExecutable, "OpenBot Operador", "executable name");
+expectEqual(plist.CFBundleDisplayName, "Bastion", "display name");
+expectEqual(plist.CFBundleExecutable, "Bastion", "executable name");
 expectEqual(plist.CFBundleIdentifier, "br.com.luizbmendonca.openbot.operador", "bundle identifier");
 expectEqual(plist.CFBundleIconFile, "icon.icns", "application icon");
+assert.deepEqual(
+  await readFile(resolve(resourcesPath, "icon.icns")),
+  await readFile("build/bastion/icon.icns"),
+);
+assert.deepEqual(
+  await readFile(resolve(resourcesPath, "bastion/icon.png")),
+  await readFile("build/bastion/renderer/icon.png"),
+);
 expectEqual(plist.LSMinimumSystemVersion, "12.0", "minimum macOS version");
 if (!plist.ElectronAsarIntegrity) throw new Error("ASAR integrity metadata is missing.");
 
@@ -72,7 +81,7 @@ await verifyLaunch(executablePath);
 
 console.log(`Verified ${appPath}`);
 console.log(
-  `OpenBot ${String(packageJson.version)} · ${expectedArch} · Copilot runtime · icon · licenses · ASAR integrity · hardened fuses · launch`,
+  `Bastion ${String(packageJson.version)} · ${expectedArch} · Copilot runtime · icon · licenses · ASAR integrity · hardened fuses · launch`,
 );
 
 function expectEqual(actual: unknown, expected: unknown, label: string): void {
@@ -108,7 +117,7 @@ async function verifyLaunch(executable: string): Promise<void> {
         child.once("exit", (code, signal) => {
           reject(
             new Error(
-              `Packaged OpenBot exited during launch (${signal ?? `code ${String(code)}`}): ${stderr.trim()}`,
+              `Packaged Bastion exited during launch (${signal ?? `code ${String(code)}`}): ${stderr.trim()}`,
             ),
           );
         });

@@ -1863,7 +1863,7 @@ export function Conversation(props: ConversationProps) {
                 </strong>
                 <p>
                   {props.agentStatus.message ??
-                    "Install and sign in to Codex CLI or Claude CLI, then restart OpenBot."}
+                    "Install and sign in to Codex CLI or Claude CLI, then restart Bastion."}
                 </p>
               </div>
               <Show

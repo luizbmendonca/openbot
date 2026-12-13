@@ -115,8 +115,9 @@ def main():
             if sign(root, candidate, signer, "independent") == requirements[0]:
                 raise RuntimeError("Negative fixture must have an independent publisher.")
             run("ditto", "-c", "-k", "--keepParent", candidate, foreign)
-            executable = installed / "Contents/MacOS/OpenBot Operador"
             for stage, artifact in (("bad-hash", good), ("other-signer", foreign), ("accepted", good), ("reopened", good)):
+                app_info = plistlib.loads((installed / "Contents/Info.plist").read_bytes())
+                executable = installed / "Contents/MacOS" / app_info["CFBundleExecutable"]
                 checksum = bytes(64) if stage == "bad-hash" else digest(artifact, "sha512")
                 sha512 = base64.b64encode(checksum).decode()
                 manifest = {"version": versions[1], "files": [{"url": artifact.name, "sha512": sha512, "size": artifact.stat().st_size}],

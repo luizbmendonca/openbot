@@ -1,5 +1,6 @@
 import { batch, createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
+import { APP_NAME } from "../../shared/branding";
 import type {
   AccountUsage,
   AgentEvent,
@@ -162,7 +163,7 @@ export function App() {
       window.openbot
         .getAppInfo()
         .then(setAppInfo)
-        .catch(() => setAppInfo({ name: "OpenBot", version: "unavailable", platform: "darwin" })),
+        .catch(() => setAppInfo({ name: APP_NAME, version: "unavailable", platform: "darwin" })),
       window.openbot.agent
         .getStatus()
         .then(setAgentStatus)
@@ -626,7 +627,9 @@ export function App() {
   return (
     <Show
       when={setupLoaded() && appInfo() !== null}
-      fallback={<div class="initial-setup-screen" role="status" aria-label="Loading OpenBot" />}
+      fallback={
+        <div class="initial-setup-screen" role="status" aria-label={`Loading ${APP_NAME}`} />
+      }
     >
       <Show
         when={setupState()?.completed}

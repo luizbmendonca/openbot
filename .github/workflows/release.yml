@@ -10,6 +10,9 @@ permissions:
   id-token: write
   attestations: write
 
+env:
+  BASTION_BRAND_URL: ${{ vars.BASTION_BRAND_URL }}
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -107,7 +110,7 @@ jobs:
       - name: Verify application signature and notarization
         shell: bash
         run: |
-          app_path="dist/mac-arm64/OpenBot Operador.app"
+          app_path="dist/mac-arm64/Bastion.app"
           test -d "$app_path"
           codesign --verify --deep --strict --verbose=2 "$app_path"
           spctl --assess --type execute --verbose=2 "$app_path"
@@ -139,10 +142,10 @@ jobs:
       - name: Generate macOS release SBOM
         uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
         with:
-          path: dist/mac-arm64/OpenBot Operador.app
+          path: dist/mac-arm64/Bastion.app
           format: spdx-json
-          output-file: dist/OpenBot-${{ env.RELEASE_VERSION }}-macos.spdx.json
-          artifact-name: OpenBot-${{ env.RELEASE_VERSION }}-macOS-SBOM
+          output-file: dist/Bastion-${{ env.RELEASE_VERSION }}-macos.spdx.json
+          artifact-name: Bastion-${{ env.RELEASE_VERSION }}-macOS-SBOM
           upload-artifact: false
           upload-release-assets: false
 
@@ -220,8 +223,8 @@ jobs:
         with:
           path: dist/win-unpacked
           format: spdx-json
-          output-file: dist/OpenBot-${{ env.RELEASE_VERSION }}-windows.spdx.json
-          artifact-name: OpenBot-${{ env.RELEASE_VERSION }}-Windows-SBOM
+          output-file: dist/Bastion-${{ env.RELEASE_VERSION }}-windows.spdx.json
+          artifact-name: Bastion-${{ env.RELEASE_VERSION }}-Windows-SBOM
           upload-artifact: false
           upload-release-assets: false
 
@@ -276,7 +279,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           bun scripts/package-platform.ts darwin --signed
-          app="dist/macos-intel/mac/OpenBot Operador.app"
+          app="dist/macos-intel/mac/Bastion.app"
           codesign --verify --deep --strict "$app"
           spctl --assess --type execute "$app"
           xcrun stapler validate "$app"
@@ -286,7 +289,7 @@ jobs:
         name: Build and open the Linux desktop
         run: |
           bun scripts/package-platform.ts linux
-          xvfb-run -a bash scripts/pilot/open-linux-package.sh "dist/linux-x64/linux-unpacked/openbot-operador"
+          xvfb-run -a bash scripts/pilot/open-linux-package.sh "dist/linux-x64/linux-unpacked/bastion"
       - name: Compute platform checksums
         working-directory: ${{ matrix.output }}
         shell: bash
@@ -356,5 +359,5 @@ jobs:
               --generate-notes \
               --latest \
               --repo "$GITHUB_REPOSITORY" \
-              --title "OpenBot $RELEASE_TAG"
+              --title "Bastion $RELEASE_TAG"
           fi

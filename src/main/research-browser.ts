@@ -1,4 +1,5 @@
 import { BrowserWindow, session } from "electron";
+import { APP_NAME } from "../shared/branding";
 
 export async function readResearchPage(
   runId: string,
@@ -26,7 +27,7 @@ export async function readResearchPage(
   const window = new BrowserWindow({
     width: 760,
     height: 540,
-    title: "OpenBot · Research",
+    title: `${APP_NAME} · Research`,
     show: false,
     webPreferences: {
       session: isolated,

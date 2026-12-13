@@ -15,12 +15,12 @@ assert(
 );
 const installers = process.argv.slice(2).map((file) => resolve(file));
 assert.equal(installers.length, 2, "Supply previous and new NSIS installers.");
-const versions = installers.map((file) => {
-  const match = /^OpenBot-Operador-(\d+\.\d+\.\d+)-x64\.exe$/.exec(basename(file));
+const builds = installers.map((file) => {
+  const match = /^(OpenBot-Operador|Bastion)-(\d+\.\d+\.\d+)-x64\.exe$/.exec(basename(file));
   assert(match, `Unexpected installer name: ${basename(file)}`);
-  return match[1];
+  return { app: match[1] === "Bastion" ? "Bastion" : "OpenBot Operador", version: match[2] };
 });
-assert.notEqual(versions[0], versions[1]);
+assert.notEqual(builds[0].version, builds[1].version);
 for (const file of installers) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(file)) hash.update(chunk);
@@ -28,7 +28,6 @@ for (const file of installers) {
 }
 const work = await mkdtemp(join(tmpdir(), "openbot-e01-"));
 const installed = join(work, "Installed OpenBot");
-const exe = join(installed, "OpenBot Operador.exe");
 const realModel = process.env.OPENBOT_PILOT_OLLAMA_MODEL;
 const fixture = realModel
   ? await observeDesktopPilotModel(process.env.OPENBOT_PILOT_OLLAMA_ENDPOINT)
@@ -43,17 +42,23 @@ async function run(program, args, options = {}) {
   assert.equal(code, 0, `${basename(program)} ${args[0]} exited with ${code ?? signal}`);
 }
 const failures = [];
-async function smoke(phase, profile, version) {
+async function smoke(phase, profile, { app, version }) {
   console.log(`Testing ${transport} ${phase} on ${version} (${profile}).`);
   try {
     await run(
       process.execPath,
-      ["scripts/pilot/installed-desktop.mjs", phase, exe, join(work, profile), version],
+      [
+        "scripts/pilot/installed-desktop.mjs",
+        phase,
+        join(installed, app + ".exe"),
+        join(work, profile),
+        version,
+      ],
       {
         env: {
           ...process.env,
           ...fixture?.env,
-          OPENBOT_PILOT_MANUAL_WINDOWS_UPDATE: version === versions[1] ? "1" : "0",
+          OPENBOT_PILOT_MANUAL_WINDOWS_UPDATE: version === builds[1].version ? "1" : "0",
         },
       },
     );
@@ -70,13 +75,14 @@ try {
     await run(installer, ["/S", "/currentuser", `/D=${installed}`], {
       windowsVerbatimArguments: true,
     });
-    await access(exe);
+    const build = builds[i];
+    await access(join(installed, build.app + ".exe"));
     if (i === 0) {
-      seeded = await smoke("seed", "upgrade-profile", versions[i]);
+      seeded = await smoke("seed", "upgrade-profile", build);
     } else {
-      if (seeded) await smoke("reopen", "upgrade-profile", versions[i]);
-      if (await smoke("seed", "clean-profile", versions[i]))
-        await smoke("reopen", "clean-profile", versions[i]);
+      if (seeded) await smoke("reopen", "upgrade-profile", build);
+      if (await smoke("seed", "clean-profile", build))
+        await smoke("reopen", "clean-profile", build);
     }
   }
   assert.equal(failures.length, 0, failures.join("\n"));
