@@ -207,6 +207,63 @@ it("retries a failed explicit save with its original source identity after resta
   expect((await memory.history("a")).map((m) => m.id)).toEqual(["origin"]);
 });
 
+it("opens the first napped source after restarting and isolates another conversation", async () => {
+  memory = open(createSiestaStrategy(root));
+  const local = { ...target, window: 16384 };
+  const operate = (chat: string, message: string, command: string, args: object) =>
+    memory.executeStrategy(chat, message, command, args, local, 16384);
+  const record = async (chat: string, sourceId: string, text: string) => {
+    memory.bindTurn(chat, sourceId, local);
+    await memory.capture(chat, msg(sourceId, text), null, undefined, local);
+    return JSON.parse(
+      await operate(chat, sourceId, "note", { sourceId, text, excerpt: text, tag: "observed" }),
+    );
+  };
+  const first = "A placa Manacá precisa do pigmento amora.";
+  const privateText = "O lote reservado é JOANINHA-732.";
+  const privateId = "canhoto-terceiro";
+  memory.setStrategy("terceiros", "siesta", null, local);
+  await record("terceiros", privateId, privateText);
+  memory.setStrategy("oficina", "siesta", null, local);
+  let message = "placa-00";
+  expect(await record("oficina", message, first)).toMatchObject({ id: 0, saved: true });
+  for (let n = 1; n < 39; n++) {
+    message = `placa-${String(n).padStart(2, "0")}`;
+    await record("oficina", message, `A etiqueta da outra estante tem o número ${n}.`);
+  }
+  const inBook = (command: string, args: object) => operate("oficina", message, command, args);
+  const proposal = JSON.parse(await inBook("nap", {}));
+  expect(proposal).toMatchObject({
+    block: "0-1",
+    prompt: expect.stringContaining(first),
+    token: expect.any(String),
+  });
+  const summary = "A oficina conferiu o estoque de pigmentos e as etiquetas.";
+  expect(
+    JSON.parse(await inBook("nap", { block: proposal.block, token: proposal.token, text: summary }))
+      .saved,
+  ).toBe(true);
+  memory.close();
+  memory = open(createSiestaStrategy(root));
+
+  const hit = await inBook("recall", { query: "pigmento amora" });
+  const block = await inBook("zoom", { block: proposal.block });
+  expect(block).toContain(summary);
+  for (const result of [hit, block]) {
+    expect(result).toMatch(/#0 [^\n]*\[#placa-00\]/);
+    expect(result).toContain(first);
+    expect(result).not.toContain(privateText);
+  }
+  const sourceId = hit.match(/\[#([^\]]+)\]/)?.[1] ?? "";
+  expect(await memory.referenceText("oficina", sourceId)).toBe(first);
+  expect(await operate("terceiros", privateId, "recall", { query: "JOANINHA-732" })).toContain(
+    privateText,
+  );
+  expect(await memory.referenceText("terceiros", privateId)).toBe(privateText);
+  expect(await inBook("recall", { query: "JOANINHA-732" })).toBe("No match.");
+  expect(await memory.referenceText("oficina", privateId)).toBeNull();
+});
+
 it("withdraws one expired assertion from a paused book and its descendants before resuming", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
