@@ -152,6 +152,106 @@ it.each(["native", "openbot", "siesta"])(
   },
 );
 
+it.each(["native", "openbot", "siesta"])(
+  "schedules an explicit retention setting on the replied-to source in %s without model generation",
+  async (strategy) => {
+    root = await mkdtemp(join(tmpdir(), "reply-source-deadline-"));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(before));
+    const generate = vi.fn(() =>
+      Response.json({ choices: [{ message: { role: "assistant", content: "Recebido." } }] }),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        String(url).includes("/chat/completions") ? generate() : synthetic(),
+      ),
+    );
+    const { app, store } = await open();
+    await connect(app);
+    const id = (await app.createBot()).id;
+    await app.updateBot({ botId: id, model: "ollama/fixture" });
+    await app.setMemoryStrategy(id, strategy);
+    const original = await send(app, id, "O rascunho da feira fica no arquivo LIMEIRA-407.");
+    const independent = await send(app, id, "O relatório de abril fica na gaveta.");
+    const fragments = await send(app, id, "O teto é R$ 3 mil. O código de sequência é ACERO-918.");
+    const ambiguousSource = await send(
+      app,
+      id,
+      "O selo azul está na pasta. O selo verde está na caixa.",
+    );
+    const calls = generate.mock.calls.length;
+    const refusal = await send(
+      app,
+      id,
+      "Quero configurar o prazo de guarda desta fonte até 03/04.",
+      original.id,
+    );
+    expect(refusal.status).toBe("failed");
+    expect(refusal.error).toContain(original.id);
+    expect(refusal.error).toContain("data, a hora e o fuso");
+    expect(store.taskMemory.nextRetention(id)).toBeFalsy();
+    const ambiguousPart = await send(
+      app,
+      id,
+      "Configure a retenção do selo até " + due + ".",
+      ambiguousSource.id,
+    );
+    expect(ambiguousPart.status).toBe("failed");
+    expect(ambiguousPart.error).toContain(ambiguousSource.id);
+    const segment = await send(
+      app,
+      id,
+      "Defina o prazo de guarda do código desta anotação até " + due + ".",
+      fragments.id,
+    );
+    expect(segment.status).toBe("completed");
+    const applied = await send(
+      app,
+      id,
+      "Quero definir a retenção desta mensagem até " + due + ".",
+      original.id,
+    );
+    expect(applied.status).toBe("completed");
+    expect(generate).toHaveBeenCalledTimes(calls);
+    expect(store.taskMemory.nextRetention(id)).toBe(due);
+    const receipt = (await app.readConversation(id)).messages.find(
+      (m) => m.itemType === "retention-receipt" && m.replyToMessageId === original.id,
+    );
+    expect(receipt).toMatchObject({ author: "system", replyToMessageId: original.id });
+    expect(receipt?.text).toContain(original.id);
+    expect(receipt?.text).toContain(due);
+    vi.setSystemTime(new Date(due));
+    expect(await store.taskMemory.referenceText(id, original.id)).toBeNull();
+    expect(await store.taskMemory.referenceText(id, independent.id)).toContain("gaveta");
+    expect(await store.taskMemory.referenceText(id, fragments.id)).toContain("3 mil");
+    expect(await store.taskMemory.referenceText(id, fragments.id)).not.toContain("ACERO-918");
+    expect(await store.taskMemory.referenceText(id, ambiguousSource.id)).toContain("selo verde");
+  },
+);
+
+it("only treats an operator's explicit reply about source retention as a setting", () => {
+  const scope = "human-source-2034";
+  const request = "Configure a retenção desta mensagem até " + due;
+  for (const text of [
+    request + "?",
+    "Não " + request,
+    "Se necessário, " + request,
+    "Como configurar a retenção desta mensagem até " + due + "?",
+    "No documento está escrito: “" + request + ".”",
+    "Quero definir a validade da proposta até " + due + ".",
+    "Quero configurar a retenção do contrato até " + due + ".",
+  ])
+    expect(sourceRetentionRequest(text, before, scope)).toBeUndefined();
+  expect(sourceRetentionRequest(request, before)).toBeUndefined();
+  for (const text of [
+    "Quero definir a retenção desta mensagem.",
+    request + ", mas só para o selo.",
+    request + ". Aplique somente a primeira frase.",
+  ])
+    expect(() => sourceRetentionRequest(text, before, scope)).toThrow(scope);
+});
+
 it("requires a calendar instant for a temporary source and does not shorten retention from a quoted policy or an offer's validity", () => {
   expect(
     sourceRetentionRequest("O selo GAROA-726 tem validade até 2034-08-16T16:10:00Z.", before)

@@ -1601,8 +1601,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           this.#emitConversation(conversation);
         }
         this.#scheduleRetention(bot.id);
-        if (policy && Date.parse(policy.deadline) <= Date.now()) {
-          await this.#applyMemoryErasure(bot.id);
+        const due = policy && Date.parse(policy.deadline) <= Date.now();
+        if (policy && (policy.hostOnly || due)) {
+          if (due) await this.#applyMemoryErasure(bot.id);
           await this.#mailbox.markRunning(delivery.id, "retention-" + delivery.id);
           await this.#mailbox.markTerminal(delivery.id, "completed");
           await this.readConversation(bot.id);

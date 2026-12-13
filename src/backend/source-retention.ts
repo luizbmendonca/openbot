@@ -5,13 +5,22 @@ export const segmentDigest = (text: string) =>
   createHash("sha256").update(text.trim()).digest("hex");
 const retentionVerb =
   /^(?:(?:por favor|depois(?: da validade| desse prazo)?)[, ]*\s*)?(?:retenha|guarde|mantenha|conserve|apague|remova|esqueça|descarte|exclua|elimine|retenção|guarda)\b/iu;
+// A first-person request or an imperative changes retention only when a human source is selected.
+const configureRetention =
+  /^(?:por favor[, ]+)?(?:(?:eu )?(?:quero|preciso|desejo|gostaria de) (?:definir|configurar|alterar|ajustar)|defina|configure|altere|ajuste) (?:(?:[oa]|um|uma) )?(?:prazo de )?(?:retenção|guarda)\b/iu;
+const repliedSource =
+  /^(?:desta|dessa|da|(?:de|para) (?:esta|essa)) (?:mensagem|fonte|declaração)(?: original)?\b/iu;
 const deadline =
   /\b(?:até|expira(?:rá)?(?:\s+em)?|vence(?:rá)?(?:\s+em)?|validade\s+(?:termina\s+em|até)|(?:apague|remova|descarte|esqueça|exclua|elimine)\b.{0,80}?\s(?:em|às|no dia))\s*:?\s*/iu;
 const temporary =
   /\b(?:marcador|código|identificador|selo|referência|dado|chave|token|teto|limite|orçamento)\b/iu;
 const entireSource = /\b(?:esta|essa|a)\s+(?:mensagem|fonte|declaração)\b/iu;
 const invalidDeadline =
-  "O prazo de guarda não foi registrado. Informe a data, a hora e o fuso, por exemplo 2030-09-24T17:00:00-03:00.";
+  "Informe a data, a hora e o fuso para o prazo de guarda, por exemplo 2030-09-24T17:00:00-03:00.";
+
+export function retentionRefusal(detail: string, sourceId?: string) {
+  return Error(`Prazo não registrado. ${sourceId ? `Fonte [${sourceId}]. ` : ""}${detail}`);
+}
 const months = [
   "janeiro",
   "fevereiro",
@@ -50,23 +59,35 @@ function endOfLocalDay(text: string) {
   return new Date(year, month - 1, day + 1).getTime();
 }
 
-function instant(text: string) {
+function instant(text: string, exact = false) {
+  const complete = (matched: string) => !exact || /^[.!,\s]*$/u.test(text.slice(matched.length));
   if (/\b(?:ou|talvez|aproximadamente)\b/iu.test(text)) return;
   const iso =
     /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)(?=$|[\s.,;!])/iu.exec(
       text,
     )?.[0];
-  if (iso) return parseMemoryInstant(iso.replace(" ", "T"));
+  if (iso && complete(iso)) return parseMemoryInstant(iso.replace(" ", "T"));
   const day =
     /^(\d{1,2})\s+de\s+(\p{L}+)\s+de\s+(\d{4})\s+(?:às\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?\s+(?:UTC|GMT)([+-]\d\d:\d\d)?(?=$|[\s.,;!])/iu.exec(
       text,
     );
-  if (!day) return;
+  if (!day || !complete(day[0])) return;
   const month = months.indexOf(day[2].toLocaleLowerCase("pt-BR")) + 1;
   if (!month) return;
   return parseMemoryInstant(
     `${day[3]}-${String(month).padStart(2, "0")}-${day[1].padStart(2, "0")}T${day[4].padStart(2, "0")}:${day[5]}:${day[6] ?? "00"}${day[7] ?? "Z"}`,
   );
+}
+
+function resolveDeadline(date: string, sourceId?: string, exact = false) {
+  const localEnd = endOfLocalDay(date);
+  const value = localEnd ?? instant(date, exact);
+  if (value === undefined) throw retentionRefusal(invalidDeadline, sourceId);
+  return {
+    deadline: new Date(value).toISOString(),
+    calendarZone:
+      localEnd === undefined ? undefined : Intl.DateTimeFormat().resolvedOptions().timeZone,
+  };
 }
 
 // The host schedules only an operator request to forget data. An offer's validity,
@@ -94,14 +115,63 @@ export function operatorRetentionSegments(raw: string) {
     );
   });
 }
-export function sourceRetentionRequest(raw: string, createdAt: string) {
+export interface SourceRetentionRequest {
+  deadline: string;
+  calendarZone?: string;
+  noun?: string;
+  whole: boolean;
+  commands: string[];
+  hostOnly?: true;
+}
+
+function repliedRetentionSetting(
+  line: string,
+  sourceId: string,
+  singleInstruction: boolean,
+): SourceRetentionRequest | undefined {
+  const action = configureRetention.exec(line.replace(/\s+/gu, " "));
+  if (!action) return;
+  const target = action.input.slice(action[0].length).trim();
+  const whole = repliedSource.exec(target);
+  const part = /^(?:do|da|de) (\p{L}+)(?: (?:desta|dessa) \p{L}+)?\b/iu.exec(target);
+  const noun = part && temporary.test(part[1]) ? part[1] : undefined;
+  if (part && !whole && !noun && !/ (?:desta|dessa) /iu.test(part[0])) return; // Another object's policy.
+  const remainder = target.slice((whole ?? part)?.[0].length ?? 0).trim();
+  const date = /^(?:até|para)\s*:?\s*(.+)$/iu.exec(remainder)?.[1];
+  if ((!whole && !noun) || !singleInstruction || !date)
+    throw retentionRefusal(
+      "Indique o trecho ou a fonte inteira e o prazo de guarda numa só resposta. Para a fonte inteira, também é possível usar Source retention no menu da mensagem.",
+      sourceId,
+    );
+  return {
+    ...resolveDeadline(date, sourceId, true),
+    whole: Boolean(whole),
+    noun: whole ? undefined : noun,
+    commands: [line],
+    hostOnly: true,
+  };
+}
+
+export function sourceRetentionRequest(
+  raw: string,
+  createdAt: string,
+  replyTo?: string,
+): SourceRetentionRequest | undefined {
   const lines = operatorRetentionSegments(raw);
-  const commands = lines.filter(
-    (line) =>
-      retentionVerb.test(line) &&
-      !/\b(?:não|nunca|talvez|se|caso)\b/iu.test(line) &&
-      !line.endsWith("?"),
+  const affirmed = lines.filter(
+    (line) => !/\b(?:não|nunca|talvez|se|caso)\b/iu.test(line) && !line.endsWith("?"),
   );
+  if (replyTo) {
+    for (const line of affirmed) {
+      const setting = repliedRetentionSetting(
+        line,
+        replyTo,
+        lines.length === 1 && retentionSegments(raw).length === 1,
+      );
+      if (setting) return setting;
+    }
+  }
+  const commands = affirmed.filter((line) => retentionVerb.test(line));
   const declared = lines.filter(
     (line) =>
       /^(?:(?:o|a|este|esta|esse|essa|meu|minha)\s+)?(?:marcador|código|selo|identificador|token|referência|dado|chave)\b/iu.test(
@@ -142,18 +212,7 @@ export function sourceRetentionRequest(raw: string, createdAt: string) {
     return match ? [line.slice(match.index + match[0].length).trim()] : [];
   });
   if (!timed.length) return;
-  if (timed.length > 1) throw Error("Informe um prazo de guarda por solicitação.");
-  const localEnd = endOfLocalDay(timed[0]);
-  const value = localEnd ?? instant(timed[0]);
-  if (value === undefined) throw Error(invalidDeadline);
-  return {
-    deadline: new Date(value).toISOString(),
-    noun,
-    whole,
-    commands,
-    calendarZone:
-      localEnd === undefined ? undefined : Intl.DateTimeFormat().resolvedOptions().timeZone,
-  };
+  if (timed.length > 1)
+    throw retentionRefusal("Informe um prazo de guarda por solicitação.", replyTo);
+  return { ...resolveDeadline(timed[0], replyTo), noun, whole, commands };
 }
-
-export type SourceRetentionRequest = NonNullable<ReturnType<typeof sourceRetentionRequest>>;

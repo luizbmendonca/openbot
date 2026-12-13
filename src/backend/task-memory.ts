@@ -26,6 +26,7 @@ import { contractSigner, withdrawsCeiling } from "./purchase-statements";
 import { researchPassages } from "./research-passages";
 import {
   operatorRetentionSegments,
+  retentionRefusal,
   retentionSegments,
   type SourceRetentionRequest,
   segmentDigest,
@@ -1453,7 +1454,10 @@ export class TaskMemory {
   #sourcePolicy(index: TaskMemoryIndex, msg: ConversationMessage, request: SourceRetentionRequest) {
     const source = msg.replyToMessageId ? index.getMessage(msg.replyToMessageId) : msg;
     if (!source || source.author !== "user" || index.isBlocked(source.id))
-      throw Error("Prazo não registrado. Use Responder na mensagem original disponível.");
+      throw retentionRefusal(
+        "Use Responder na mensagem original disponível.",
+        msg.replyToMessageId ?? msg.id,
+      );
     let segment = "*";
     const parts = operatorRetentionSegments(statementBody(source));
     if (!request.whole) {
@@ -1466,12 +1470,13 @@ export class TaskMemory {
           line.toLocaleLowerCase("pt-BR").includes(noun),
       );
       if (matches.length !== 1)
-        throw Error(
-          "Prazo não registrado. Use Responder na fonte e indique o trecho ou peça a retirada de toda a mensagem.",
+        throw retentionRefusal(
+          "Use Responder na fonte e indique o trecho ou peça a retirada de toda a mensagem.",
+          source.id,
         );
       segment = segmentDigest(matches[0]);
     } else if (source.id === msg.id && parts.every((line) => request.commands.includes(line)))
-      throw Error("Prazo não registrado. Use Responder para identificar a fonte original.");
+      throw retentionRefusal("Use Responder para identificar a fonte original.", msg.id);
     const terms =
       source.id === msg.id && !request.whole
         ? request.commands.filter((line) => parts.includes(line)).map(segmentDigest)
@@ -1526,7 +1531,7 @@ export class TaskMemory {
           !existing.expired
         )
           return;
-        throw Error("O prazo de guarda não foi registrado. A fonte foi retirada.");
+        throw retentionRefusal("A fonte já foi retirada.", policy.source);
       }
       for (const term of policy.terms ?? [])
         index.db
@@ -2295,11 +2300,17 @@ export class TaskMemory {
     target: MemoryTarget = {},
   ) {
     const request =
-      msg.author === "user" && sourceRetentionRequest(statementBody(msg), msg.createdAt);
+      msg.author === "user" &&
+      sourceRetentionRequest(statementBody(msg), msg.createdAt, msg.replyToMessageId ?? undefined);
     const index = this.#open(id);
     const policy = request ? this.#sourcePolicy(index, msg, request) : undefined;
     await this.#captureMessage(index, id, msg, thread, deliveryId, target);
-    if (policy) return { ...policy, receipt: this.#persistSourcePolicy(index, msg, policy) };
+    if (policy)
+      return {
+        ...policy,
+        ...(request && request.hostOnly ? { hostOnly: true } : {}),
+        receipt: this.#persistSourcePolicy(index, msg, policy),
+      };
   }
 
   async #captureMessage(
