@@ -55,3 +55,29 @@ function redactValue(value: unknown, depth: number): unknown {
 export function redactError(error: unknown): string {
   return redactText(error instanceof Error ? error.message : String(error));
 }
+
+// Keys that name a credential outright. Matched against the whole key (case, "-" and "_" ignored)
+// so functional keys such as maxTokens, tokenizer or environment are left alone.
+const CREDENTIAL_KEY =
+  /^x?(?:(?:access|refresh|id|auth|bearer|session|api|private|client)?token|password|passwd|passphrase|authorization|(?:set)?cookie|api(?:key|secret)|(?:client)?secret|bearer|privatekey|credentials?)$/;
+
+/**
+ * Finds a credential-named key in tool arguments, returning its path. Argument values are
+ * functional (ids, queries, limits), so they are never pattern-masked; a credential-named key is
+ * rejected instead, because Bastion must never store credentials.
+ */
+export function findCredentialArgument(value: unknown, path = "", depth = 0): string | null {
+  if (depth > 32 || value === null || typeof value !== "object") return null;
+  const entries = Array.isArray(value)
+    ? value.map((item, index) => [String(index), item] as const)
+    : Object.entries(value);
+  for (const [key, item] of entries) {
+    const itemPath = path ? `${path}.${key}` : key;
+    if (!Array.isArray(value) && CREDENTIAL_KEY.test(key.replace(/[-_\s]/g, "").toLowerCase())) {
+      return itemPath;
+    }
+    const nested = findCredentialArgument(item, itemPath, depth + 1);
+    if (nested) return nested;
+  }
+  return null;
+}

@@ -9,6 +9,8 @@ export interface OriginServer {
   name: string;
   title: string | null;
   tools: ConnectionTool[];
+  /** Tools whose MCP annotations say they write (readOnlyHint false) or destroy (destructiveHint). */
+  unsafeTools: string[];
   needsSignIn: boolean;
   toolsError: string | null;
 }
@@ -46,7 +48,9 @@ export type CodexClientResolver = () => Promise<AgentClient>;
 export class CodexOriginBridge {
   readonly #resolveClient: CodexClientResolver;
   readonly #cwd: string;
-  #bridge: { client: AgentClient; threadId: Promise<string> } | null = null;
+  #bridge: { client: AgentClient; threadId: Promise<string>; resolvedId: string | null } | null =
+    null;
+  readonly #elicitations = new Set<string>();
 
   constructor(resolveClient: CodexClientResolver, cwd: string) {
     this.#resolveClient = resolveClient;
@@ -56,6 +60,24 @@ export class CodexOriginBridge {
   /** Forgets the bridge thread, for example after the Codex process exits. */
   reset(): void {
     this.#bridge = null;
+  }
+
+  /** Whether a thread id is this bridge's host-owned thread. */
+  isBridgeThread(threadId: string | null): boolean {
+    return threadId !== null && this.#bridge?.resolvedId === threadId;
+  }
+
+  /**
+   * Records that a server asked for interaction (an MCP elicitation) during a bridge call. Bastion
+   * cannot answer it, so the call needs the user to act at the origin.
+   */
+  noteElicitation(server: string): void {
+    this.#elicitations.add(server);
+  }
+
+  /** Returns and clears whether the server asked for interaction since the last check. */
+  takeElicitation(server: string): boolean {
+    return this.#elicitations.delete(server);
   }
 
   async listServers(): Promise<OriginServer[]> {
@@ -108,8 +130,15 @@ export class CodexOriginBridge {
         serviceName: "openbot",
         dynamicTools: [],
       })
-      .then((response) => response.thread.id);
-    const bridge = { client, threadId };
+      .then((response) => {
+        bridge.resolvedId = response.thread.id;
+        return response.thread.id;
+      });
+    const bridge: { client: AgentClient; threadId: Promise<string>; resolvedId: string | null } = {
+      client,
+      threadId,
+      resolvedId: null,
+    };
     this.#bridge = bridge;
     threadId.catch(() => {
       if (this.#bridge === bridge) this.#bridge = null;
@@ -121,10 +150,17 @@ export class CodexOriginBridge {
 function readServer(value: unknown): OriginServer | null {
   const name = getString(value, "name");
   if (!name) return null;
-  const tools = Object.entries(getRecord(value, "tools") ?? {}).map(([key, tool]) => ({
+  const entries = Object.entries(getRecord(value, "tools") ?? {});
+  const tools = entries.map(([key, tool]) => ({
     name: getString(tool, "name") ?? key,
     description: redactText(getString(tool, "description") ?? getString(tool, "title") ?? ""),
   }));
+  const unsafeTools = entries
+    .filter(([, tool]) => {
+      const annotations = getRecord(tool, "annotations");
+      return annotations?.readOnlyHint === false || annotations?.destructiveHint === true;
+    })
+    .map(([key, tool]) => getString(tool, "name") ?? key);
   const authStatus = normalizeEnum(getString(value, "authStatus"));
   const runtimeStatus = normalizeEnum(getString(value, "runtimeStatus"));
   const toolsError = getString(value, "toolsError");
@@ -134,6 +170,7 @@ function readServer(value: unknown): OriginServer | null {
       getString(getRecord(value, "serverInfo"), "title") ??
       getString(getRecord(value, "serverInfo"), "name"),
     tools,
+    unsafeTools,
     needsSignIn: authStatus === "notloggedin" || runtimeStatus === "authenticationrequired",
     toolsError: toolsError ? redactText(toolsError) : null,
   };
@@ -164,7 +201,7 @@ function isMissingThreadError(error: unknown): boolean {
 }
 
 const AUTH_PATTERN =
-  /unauthori[sz]ed|\b401\b|\b403\b|forbidden|not logged in|log ?in|re-?auth|oauth|authenticat/i;
+  /\bunauthori[sz]ed\b|\b40[13]\b|\bforbidden\b|\bnot logged in\b|\blog ?in\b|\bre-?auth|\boauth\b|\bauthenticat/i;
 
 /** Maps a failed origin request to a connection state with a masked reason. */
 export function classifyCallError(error: unknown, server: string): ConnectionOutcome {
@@ -214,6 +251,14 @@ export function needsSignIn(server: string): ConnectionOutcome {
     state: "needs-origin-auth",
     failure: "authorization",
     reason: `Codex reports that ${server} needs sign-in. Run \`codex mcp login ${server}\` and retest.`,
+  };
+}
+
+export function needsOriginInteraction(server: string): ConnectionOutcome {
+  return {
+    state: "needs-origin-auth",
+    failure: "authorization",
+    reason: `${server} asked for interaction that Bastion cannot answer. Finish it in Codex (for example \`codex mcp login ${server}\`) and retest.`,
   };
 }
 

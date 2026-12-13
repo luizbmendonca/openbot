@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { describe, expect, it } from "vitest";
-import { redactSecrets, redactText, SECRET_MASK } from "./redact";
+import { findCredentialArgument, redactSecrets, redactText, SECRET_MASK } from "./redact";
 
 describe("redact", () => {
   it("masks secret-looking values in free text", () => {
@@ -52,5 +52,31 @@ describe("redact", () => {
     });
     expect(JSON.stringify(masked)).not.toContain("TEST-");
     expect(value.headers["X-Api-Key"]).toBe("TEST-header");
+  });
+});
+
+describe("findCredentialArgument", () => {
+  it("leaves functional argument keys alone", () => {
+    expect(
+      findCredentialArgument({
+        pageId: "0123456789abcdef0123456789abcdef",
+        maxTokens: 5,
+        environment: "staging",
+        tokenizer: "cl100k",
+        filter: { query: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh" },
+      }),
+    ).toBeNull();
+  });
+
+  it("finds credential-named keys at any depth", () => {
+    expect(findCredentialArgument({ api_key: "sk-TEST-0000000000000000" })).toBe("api_key");
+    expect(findCredentialArgument({ apiKey: "x" })).toBe("apiKey");
+    expect(findCredentialArgument({ auth: { access_token: "x" } })).toBe("auth.access_token");
+    expect(findCredentialArgument({ headers: [{ Authorization: "x" }] })).toBe(
+      "headers.0.Authorization",
+    );
+    for (const key of ["token", "password", "cookie", "secret", "bearer", "X-Api-Key"]) {
+      expect(findCredentialArgument({ [key]: "x" })).toBe(key);
+    }
   });
 });

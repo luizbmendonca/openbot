@@ -29,7 +29,8 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   const [sending, setSending] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [saveError, setSaveError] = createSignal("");
-  const [savedName, setSavedName] = createSignal<string | null>(null);
+  // The connection the user just saved, looked up live so the note follows its test read.
+  const [savedTarget, setSavedTarget] = createSignal<{ name: string; server: string } | null>(null);
   const [dismissedProposal, setDismissedProposal] = createSignal<string | null>(null);
   const [retesting, setRetesting] = createSignal<string | null>(null);
 
@@ -41,6 +42,14 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
       : "Configure needs Codex installed and signed in.";
   });
   const chatOpen = () => props.setup?.open === true;
+  const savedConnection = createMemo(() => {
+    const target = savedTarget();
+    if (!target) return null;
+    const connection = props.connections.find(
+      (candidate) => candidate.reference.server === target.server,
+    );
+    return connection ? { name: target.name, connection } : null;
+  });
   const preview = () => {
     const current = props.setup?.preview ?? null;
     return current && current.proposalId !== dismissedProposal() ? current : null;
@@ -57,7 +66,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     if (starting() || codexBlocker()) return;
     setStarting(true);
     setError("");
-    setSavedName(null);
+    setSavedTarget(null);
     try {
       props.onSetupChange(await window.openbot.connections.startSetup());
     } catch (cause) {
@@ -87,11 +96,17 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     if (!current || saving()) return;
     setSaving(true);
     setSaveError("");
+    setSavedTarget({ name: current.name, server: current.server });
     try {
-      await window.openbot.connections.confirmProposal(current.proposalId);
-      setSavedName(current.name);
+      const tested = await window.openbot.connections.confirmProposal(current.proposalId);
       setDismissedProposal(current.proposalId);
+      props.onConnectionsChange(
+        props.connections.some((candidate) => candidate.id === tested.id)
+          ? props.connections.map((candidate) => (candidate.id === tested.id ? tested : candidate))
+          : [...props.connections, tested],
+      );
     } catch (cause) {
+      if (props.setup?.preview?.proposalId === current.proposalId) setSavedTarget(null);
       setSaveError(errorMessage(cause, "Bastion could not save this connection."));
     } finally {
       setSaving(false);
@@ -166,7 +181,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                           type="button"
                           class="mac-permission-action"
                           aria-label={`Retest ${connection.name}`}
-                          disabled={retesting() !== null || connection.state === "testing"}
+                          disabled={retesting() !== null}
                           onClick={() => void retest(connection.id)}
                         >
                           {retesting() === connection.id ? "Testing…" : "Retest"}
@@ -176,14 +191,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                   </For>
                 </ul>
               </Show>
-              <Show when={savedName()}>
-                {(name) => (
-                  <p class="connections-note" role="status">
-                    Saved {name()}. Agents with an open conversation may need a new or resumed
-                    conversation to see it.
-                  </p>
-                )}
-              </Show>
+              <SavedNote saved={savedConnection()} />
               <Show when={codexBlocker()}>
                 {(reason) => <p class="connections-note">{reason()}</p>}
               </Show>
@@ -254,13 +262,11 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
               )}
             </Show>
 
-            <Show when={savedName()}>
-              {(name) => (
-                <p class="connections-note" role="status">
-                  Saved {name()}. Agents with an open conversation may need a new or resumed
-                  conversation to see it.
-                </p>
-              )}
+            <SavedNote saved={savedConnection()} />
+            <Show when={!preview() && saveError()}>
+              <p class="initial-setup-error" role="alert">
+                {saveError()}
+              </p>
             </Show>
             <Show when={props.setup?.error}>
               {(message) => (
@@ -336,6 +342,35 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
         </div>
       </section>
     </main>
+  );
+}
+
+function SavedNote(props: { saved: { name: string; connection: McpConnection } | null }) {
+  return (
+    <Show when={props.saved}>
+      {(saved) => (
+        <p class="connections-note" role="status">
+          <Show
+            when={saved().connection.state !== "testing"}
+            fallback={<>Saved {saved().name}. Testing the connection…</>}
+          >
+            <Show
+              when={saved().connection.state === "available"}
+              fallback={
+                <>
+                  Saved {saved().name}, but the test read did not succeed:{" "}
+                  {STATE_LABELS[saved().connection.state]}. {saved().connection.reason ?? ""} Fix it
+                  at the origin, then use Retest.
+                </>
+              }
+            >
+              Saved {saved().name}. The test read succeeded and it is available to every agent.
+              Agents with an open conversation may need a new or resumed conversation to see it.
+            </Show>
+          </Show>
+        </p>
+      )}
+    </Show>
   );
 }
 

@@ -138,6 +138,58 @@ describe("ConnectionsPanel", () => {
     expect(screen.getByRole("region", { name: "Connection preview" })).toBeInTheDocument();
   });
 
+  it("shows the test read result after Save, including a failure reason", async () => {
+    vi.mocked(window.openbot.connections.confirmProposal).mockImplementationOnce(async () => {
+      // The backend clears the preview once the connection is stored, then tests it.
+      setSetup({ ...PREVIEW_SESSION, preview: null });
+      return {
+        ...CONNECTION,
+        state: "unavailable",
+        failure: "tool-error",
+        reason: "Document missing",
+      };
+    });
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    setSetup(PREVIEW_SESSION);
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    await fireEvent.click(within(preview).getByRole("button", { name: "Save" }));
+
+    const note = await screen.findByRole("status");
+    await waitFor(() => expect(note).toHaveTextContent("test read did not succeed"));
+    expect(note).toHaveTextContent("Unavailable");
+    expect(note).toHaveTextContent("Document missing");
+    expect(note).not.toHaveTextContent("available to every agent");
+  });
+
+  it("shows an error raised after the preview was stored where the user can see it", async () => {
+    vi.mocked(window.openbot.connections.confirmProposal).mockImplementationOnce(async () => {
+      setSetup({ ...PREVIEW_SESSION, preview: null });
+      throw new Error("Codex stopped during the test read.");
+    });
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    setSetup(PREVIEW_SESSION);
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    await fireEvent.click(within(preview).getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Codex stopped during the test read.",
+    );
+  });
+
+  it("lets the user retest a connection left in the testing state", async () => {
+    const stuck: McpConnection = { ...CONNECTION, state: "testing", failure: null, reason: null };
+    vi.mocked(window.openbot.connections.list).mockResolvedValueOnce([stuck]);
+    renderPanel(READY, [stuck]);
+    await waitFor(() => expect(window.openbot.connections.list).toHaveBeenCalled());
+    const row = (await screen.findByText("Docs")).closest("li") as HTMLElement;
+    const retest = within(row).getByRole("button", { name: "Retest Docs" });
+    expect(retest).toBeEnabled();
+    await fireEvent.click(retest);
+    expect(window.openbot.connections.test).toHaveBeenCalledWith("conn_synthetic");
+  });
+
   it("disables Configure with the reason when Codex is not ready", async () => {
     renderPanel({
       ...READY,

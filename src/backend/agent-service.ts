@@ -884,13 +884,28 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         case "item/tool/requestUserInput":
           this.#surfacePrompt(client, request);
           return;
-        case "mcpServer/elicitation/request":
+        case "mcpServer/elicitation/request": {
           client.respond(request.id, { action: "decline", content: null, _meta: null });
+          const serverName = getString(request.params, "serverName");
+          if (
+            serverName &&
+            this.#connections.bridge.isBridgeThread(getString(request.params, "threadId"))
+          ) {
+            // A linked connection asked for interaction while Bastion called it; the user has to
+            // finish it at the origin.
+            this.#connections.bridge.noteElicitation(serverName);
+            this.#emitError(
+              "connection_needs_origin_interaction",
+              `${serverName} asked for interaction that Bastion cannot answer. Finish it in Codex and retest the connection.`,
+            );
+            return;
+          }
           this.#emitError(
             "mcp_safety_handoff",
             "A local plugin requested a security hand-off that OpenBot cannot auto-approve.",
           );
           return;
+        }
         case "currentTime/read":
           client.respond(request.id, { currentTimeAt: Math.floor(Date.now() / 1_000) });
           return;

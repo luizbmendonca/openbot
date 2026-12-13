@@ -26,7 +26,7 @@ describe("ConnectionStore", () => {
       tools: [{ name: "read_document", description: "Read a doc. token=TEST-in-description" }],
       testRead: {
         tool: "read_document",
-        arguments: { id: "DOC-SYNTH-42", apiKey: "sk-TEST-0000000000000000" },
+        arguments: { id: "DOC-SYNTH-42" },
       },
     });
     expect(first).toMatchObject({
@@ -68,6 +68,54 @@ describe("ConnectionStore", () => {
         reason: expect.not.stringContaining("sk-TEST"),
       }),
     ]);
+  });
+
+  it("stores test-read arguments verbatim and refuses credential-named ones", async () => {
+    const store = new ConnectionStore(root);
+    await store.initialize();
+    const pageId = "0123456789abcdef0123456789abcdef";
+    const saved = await store.upsert({
+      name: "Notion",
+      server: "notion",
+      tools: [{ name: "get_page", description: "Read a page" }],
+      testRead: {
+        tool: "get_page",
+        arguments: { pageId, maxTokens: 200, environment: "synthetic" },
+      },
+    });
+    expect(saved.testRead.arguments).toEqual({ pageId, maxTokens: 200, environment: "synthetic" });
+    expect(await readFile(store.path, "utf8")).toContain(pageId);
+
+    await expect(
+      store.upsert({
+        name: "Docs",
+        server: "docs",
+        tools: [],
+        testRead: { tool: "read_document", arguments: { api_key: "sk-TEST-0000000000000000" } },
+      }),
+    ).rejects.toThrow(/api_key.*credential/);
+    expect(await readFile(store.path, "utf8")).not.toContain("sk-TEST");
+  });
+
+  it("marks a test interrupted by a restart as unavailable so it can be retested", async () => {
+    const store = new ConnectionStore(root);
+    await store.initialize();
+    await store.upsert({
+      name: "Docs",
+      server: "docs",
+      tools: [],
+      testRead: { tool: "read_document", arguments: {} },
+    });
+    expect(store.list()[0]?.state).toBe("testing");
+
+    const reopened = new ConnectionStore(root);
+    await reopened.initialize();
+    expect(reopened.list()[0]).toMatchObject({
+      state: "unavailable",
+      failure: "transport",
+      reason: "Test was interrupted; retest.",
+    });
+    expect(JSON.parse(await readFile(store.path, "utf8")).connections[0].state).toBe("unavailable");
   });
 
   it("refuses to overwrite a corrupt state file", async () => {

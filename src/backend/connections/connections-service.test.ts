@@ -4,7 +4,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { CodexOriginBridge, McpCallResult } from "./codex-origin";
+import {
+  type CodexOriginBridge,
+  classifyCallError,
+  classifyCallResult,
+  type McpCallResult,
+} from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
 import { ConnectionsService } from "./connections-service";
 
@@ -86,7 +91,50 @@ describe("ConnectionsService agent tools", () => {
   });
 });
 
-async function createService(calls: string[]): Promise<ConnectionsService> {
+describe("ConnectionsService test reads", () => {
+  it("joins a test already in flight instead of starting a second read", async () => {
+    const calls: string[] = [];
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const service = await createService(calls, gate);
+    const saved = await service.add({
+      name: "Docs",
+      server: "docs",
+      tools: [{ name: "read_document", description: "Read a document" }],
+      testRead: { tool: "read_document", arguments: {} },
+    });
+
+    const first = service.test(saved.id);
+    const second = service.test(saved.id);
+    expect(second).toBe(first);
+    release();
+    await expect(first).resolves.toMatchObject({ state: "available" });
+    expect(calls).toEqual(["docs.read_document"]);
+    await expect(service.test(saved.id)).resolves.toMatchObject({ state: "available" });
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe("connection outcome classification", () => {
+  it("does not mistake ordinary words for sign-in problems", () => {
+    expect(
+      classifyCallResult(
+        { content: [{ type: "text", text: "No catalog in this workspace." }], isError: true },
+        "docs",
+      ),
+    ).toMatchObject({ state: "unavailable", failure: "tool-error" });
+    expect(
+      classifyCallError(new Error("Failed to log in: OAuth token expired"), "docs"),
+    ).toMatchObject({ state: "needs-origin-auth", failure: "authorization" });
+    expect(classifyCallError(new Error("HTTP 403 Forbidden"), "docs")).toMatchObject({
+      state: "needs-origin-auth",
+    });
+  });
+});
+
+async function createService(calls: string[], gate?: Promise<void>): Promise<ConnectionsService> {
   const bridge = {
     reset: () => undefined,
     listServers: async () => [
@@ -94,12 +142,15 @@ async function createService(calls: string[]): Promise<ConnectionsService> {
         name: "docs",
         title: "Docs",
         tools: [{ name: "read_document", description: "Read a document" }],
+        unsafeTools: [],
         needsSignIn: false,
         toolsError: null,
       },
     ],
+    takeElicitation: () => false,
     callTool: async (server: string, tool: string): Promise<McpCallResult> => {
       calls.push(`${server}.${tool}`);
+      await gate;
       return { content: [{ type: "text", text: "DOC-SYNTH-42 body" }] };
     },
   } as unknown as CodexOriginBridge;

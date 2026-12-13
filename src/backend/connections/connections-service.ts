@@ -6,6 +6,7 @@ import {
   classifyCallError,
   classifyCallResult,
   type McpCallResult,
+  needsOriginInteraction,
   needsSignIn,
   notFound,
 } from "./codex-origin";
@@ -57,6 +58,7 @@ export class ConnectionsService {
   readonly #store: ConnectionStore;
   readonly #bridge: CodexOriginBridge;
   readonly #onChanged: (connections: McpConnection[]) => void;
+  readonly #inFlight = new Map<string, Promise<McpConnection>>();
 
   constructor(
     store: ConnectionStore,
@@ -80,14 +82,30 @@ export class ConnectionsService {
     return this.#store.list();
   }
 
-  /** Saves a confirmed connection, then runs its test read. */
-  async save(input: ConnectionInput): Promise<McpConnection> {
+  /** Stores a confirmed connection in the "testing" state; call test() to run its test read. */
+  async add(input: ConnectionInput): Promise<McpConnection> {
     const saved = await this.#store.upsert(input);
     this.#emit();
-    return this.test(saved.id);
+    return saved;
   }
 
-  async test(connectionId: string): Promise<McpConnection> {
+  /** Saves a confirmed connection, then runs its test read. */
+  async save(input: ConnectionInput): Promise<McpConnection> {
+    return this.test((await this.add(input)).id);
+  }
+
+  /** Runs a connection's test read; a second request while one runs joins it. */
+  test(connectionId: string): Promise<McpConnection> {
+    const running = this.#inFlight.get(connectionId);
+    if (running) return running;
+    const test = this.#runTest(connectionId).finally(() => {
+      if (this.#inFlight.get(connectionId) === test) this.#inFlight.delete(connectionId);
+    });
+    this.#inFlight.set(connectionId, test);
+    return test;
+  }
+
+  async #runTest(connectionId: string): Promise<McpConnection> {
     const connection = this.#store.get(connectionId);
     if (!connection) throw new Error(`Unknown connection: ${connectionId}`);
     if (connection.state !== "testing") {
@@ -112,6 +130,7 @@ export class ConnectionsService {
             reason: `${server} no longer offers the test tool ${connection.testRead.tool}.`,
           };
         } else {
+          this.#bridge.takeElicitation(server);
           const result = await this.#bridge.callTool(
             server,
             connection.testRead.tool,
@@ -122,6 +141,10 @@ export class ConnectionsService {
       }
     } catch (error) {
       outcome = classifyCallError(error, server);
+    }
+    // The server asked for interaction (an MCP elicitation) that Bastion declined.
+    if (this.#bridge.takeElicitation(server) && outcome.state !== "available") {
+      outcome = needsOriginInteraction(server);
     }
     const updated = await this.#store.setState(connection.id, {
       ...outcome,

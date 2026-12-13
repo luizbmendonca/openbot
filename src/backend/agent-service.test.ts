@@ -713,6 +713,7 @@ describe.sequential("AgentService connections", () => {
     ["auth", "needs-origin-auth", "authorization", /codex mcp login docs/],
     ["iserror", "unavailable", "tool-error", /Document missing/],
     ["hang", "unavailable", "transport", /timed out/],
+    ["elicit", "needs-origin-auth", "authorization", /interaction .*Finish it in Codex/],
   ] as const)("maps a %s test read to %s (%s)", async (mode, state, failure, reason) => {
     process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([fakeServer("docs", ["read_document"])]);
     process.env.OPENBOT_FAKE_MCP_CALL = mode;
@@ -725,6 +726,11 @@ describe.sequential("AgentService connections", () => {
 
     expect(tested).toMatchObject({ state, failure, reason: expect.stringMatching(reason) });
     expect(JSON.stringify(tested)).not.toContain("sk-TEST");
+    if (mode === "elicit") {
+      expect(
+        (await protocolMessages()).find((message) => message.id === "elicit-1")?.result,
+      ).toMatchObject({ action: "decline" });
+    }
   });
 
   it("reports needs-origin-auth or not-found from the Codex listing without calling the tool", async () => {
@@ -887,7 +893,13 @@ describe.sequential("AgentService connection setup assistant", () => {
       ephemeral: true,
       sandbox: "read-only",
       approvalPolicy: "never",
-      config: { "features.shell_tool": false, "features.unified_exec": false },
+      config: {
+        "features.shell_tool": false,
+        "features.unified_exec": false,
+        "features.multi_agent": false,
+        "mcp_servers.calendar.enabled": false,
+        "mcp_servers.docs.enabled": false,
+      },
       dynamicTools: [expect.objectContaining({ type: "namespace", name: "bastion_setup" })],
       developerInstructions: expect.stringContaining("bastion_setup.list_codex_mcp_servers"),
     });
@@ -1182,6 +1194,10 @@ process.stdin.on("data", (chunk) => {
         else if (mode === "auth") write({ id: message.id, error: { code: -32603, message: "MCP server returned 401 Unauthorized (Bearer sk-TEST-0000000000000000000000 rejected)" } });
         else if (mode === "iserror") write({ id: message.id, result: { content: [{ type: "text", text: "Document missing; api_key=sk-TEST-1111111111111111111111" }], isError: true } });
         else if (mode === "exit") process.exit(3);
+        else if (mode === "elicit") {
+          write({ id: "elicit-1", method: "mcpServer/elicitation/request", params: { threadId: message.params.threadId, serverName: message.params.server, turnId: null, mode: "url", elicitationId: "e1", message: "Approve access", url: "https://mcp.example.test/approve" } });
+          setTimeout(() => write({ id: message.id, result: { content: [{ type: "text", text: "Request declined by client" }], isError: true } }), 50);
+        }
         else if (mode !== "hang") write({ id: message.id, result: { content: [{ type: "text", text: "DOC-SYNTH-42: synthetic onboarding document for " + message.params.arguments.id }] } });
       }
       if (message.method === "thread/resume") {

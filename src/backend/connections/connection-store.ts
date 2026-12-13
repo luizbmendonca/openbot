@@ -9,7 +9,7 @@ import type {
   McpConnection,
 } from "../../shared/ipc";
 import { isRecord } from "../protocol";
-import { redactSecrets, redactText } from "./redact";
+import { findCredentialArgument, redactSecrets, redactText } from "./redact";
 
 interface StoredState {
   version: 1;
@@ -30,6 +30,8 @@ export interface ConnectionStatePatch {
   tools?: ConnectionTool[];
   testedAt?: string | null;
 }
+
+export const INTERRUPTED_REASON = "Test was interrupted; retest.";
 
 const STATES: readonly ConnectionState[] = [
   "testing",
@@ -65,6 +67,16 @@ export class ConnectionStore {
   async initialize(): Promise<void> {
     await mkdir(dirname(this.#statePath), { recursive: true, mode: 0o700 });
     this.#state = await this.#readState();
+    // A test read cannot survive a restart, so a stored "testing" state means it was interrupted.
+    let interrupted = false;
+    for (const connection of this.#state.connections) {
+      if (connection.state !== "testing") continue;
+      connection.state = "unavailable";
+      connection.failure = "transport";
+      connection.reason = INTERRUPTED_REASON;
+      interrupted = true;
+    }
+    if (interrupted) await this.#persist();
   }
 
   list(): McpConnection[] {
@@ -78,7 +90,15 @@ export class ConnectionStore {
 
   /** Adds a Codex connection, or refreshes the one already linked to the same origin server. */
   async upsert(input: ConnectionInput): Promise<McpConnection> {
-    const clean = redactSecrets(input);
+    // Test-read arguments are functional values (ids, queries, limits) and are stored verbatim;
+    // a credential-named argument is refused instead of masked.
+    const credential = findCredentialArgument(input.testRead.arguments);
+    if (credential) {
+      throw new Error(
+        `The test read argument "${credential}" looks like a credential. Bastion never stores credentials; the origin keeps the sign-in.`,
+      );
+    }
+    const clean = { ...redactSecrets({ ...input, testRead: null }), testRead: input.testRead };
     const existing = this.#state.connections.find(
       (candidate) => candidate.origin === "codex" && candidate.reference.server === clean.server,
     );
@@ -90,7 +110,7 @@ export class ConnectionStore {
       tools: clean.tools.map(cleanTool),
       testRead: {
         tool: requiredText(clean.testRead.tool, "Test tool", 200),
-        arguments: clean.testRead.arguments,
+        arguments: structuredClone(clean.testRead.arguments),
       },
       state: "testing",
       failure: null,

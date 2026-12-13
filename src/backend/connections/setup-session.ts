@@ -18,7 +18,7 @@ import {
 } from "../protocol";
 import type { CodexClientResolver, CodexOriginBridge, OriginServer } from "./codex-origin";
 import type { ConnectionsService } from "./connections-service";
-import { redactError, redactSecrets, redactText } from "./redact";
+import { findCredentialArgument, redactError, redactSecrets, redactText } from "./redact";
 
 export const BASTION_SETUP_NAMESPACE = "bastion_setup";
 
@@ -76,12 +76,30 @@ export const SETUP_INSTRUCTIONS = [
 ].join("\n");
 
 // The setup thread only needs its own dynamic tools. Turning off command execution keeps the
-// model from reading origin config files (which would bypass Bastion's secret masking).
-const SETUP_CONFIG_OVERRIDES = {
+// model from reading origin config files (which would bypass Bastion's secret masking), and
+// turning off sub-agents keeps it from reaching a shell through them. Verified against Codex
+// 0.144.1: these keys remove exec_command/write_stdin and multi_agent_v1 from the model's tools.
+export const SETUP_CONFIG_OVERRIDES: Readonly<Record<string, boolean>> = {
   "features.shell_tool": false,
   "features.unified_exec": false,
-  "features.apply_patch_freeform": false,
+  "features.multi_agent": false,
 };
+
+// Codex MCP server names are plain identifiers; anything else cannot be a dotted config key.
+const CONFIG_SAFE_SERVER = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Also disables every Codex MCP server on the setup thread, so the assistant cannot call the
+ * user's MCP tools (including writing ones) directly. Listing and test reads use the bridge
+ * thread, which keeps them enabled.
+ */
+export function setupConfig(servers: readonly OriginServer[]): Record<string, boolean> {
+  const config: Record<string, boolean> = { ...SETUP_CONFIG_OVERRIDES };
+  for (const server of servers) {
+    if (CONFIG_SAFE_SERVER.test(server.name)) config[`mcp_servers.${server.name}.enabled`] = false;
+  }
+  return config;
+}
 
 interface Proposal {
   preview: ConnectionPreview;
@@ -141,6 +159,7 @@ export class ConnectionSetupSession {
     if (this.#open && this.#threadId && this.#client?.running) return this.snapshot();
     this.#reset();
     const client = await this.#options.resolveClient();
+    const servers = await this.#options.bridge.listServers().catch(() => []);
     const response = await client.request<ThreadResponse>("thread/start", {
       model: this.#options.model(),
       cwd: this.#options.cwd,
@@ -149,7 +168,7 @@ export class ConnectionSetupSession {
       ephemeral: true,
       serviceName: "openbot",
       developerInstructions: SETUP_INSTRUCTIONS,
-      config: SETUP_CONFIG_OVERRIDES,
+      config: setupConfig(servers),
       dynamicTools: [BASTION_SETUP_DYNAMIC_TOOLS],
     });
     this.#client = client;
@@ -196,15 +215,19 @@ export class ConnectionSetupSession {
     if (!this.#open || !proposal || proposal.preview.proposalId !== proposalId) {
       throw new Error("This preview is no longer current. Ask the assistant for a new one.");
     }
-    this.#proposal = null;
-    this.#emit();
     const { preview } = proposal;
-    return this.#options.connections.save({
+    // The proposal stays until the connection is stored, so a failed save can be retried.
+    const saved = await this.#options.connections.add({
       name: preview.name,
       server: preview.server,
       tools: preview.tools,
       testRead: preview.testRead,
     });
+    if (this.#proposal === proposal) {
+      this.#proposal = null;
+      this.#emit();
+    }
+    return this.#options.connections.test(saved.id);
   }
 
   async close(): Promise<void> {
@@ -275,8 +298,12 @@ export class ConnectionSetupSession {
         return;
       }
       case "error": {
+        if (isRecord(params) && params.willRetry === true) return;
+        // Codex 0.144.1 sends { error: { message } }; older versions sent { message }.
         this.#error = redactText(
-          getString(params, "message") ?? "The assistant reported an error.",
+          getString(getRecord(params, "error"), "message") ??
+            getString(params, "message") ??
+            "The assistant reported an error.",
         );
         this.#emit();
         return;
@@ -330,19 +357,33 @@ export class ConnectionSetupSession {
         `${server.name} has no tool named "${testTool}". Its tools: ${server.tools.map((tool) => tool.name).join(", ") || "none"}.`,
       );
     }
+    if (server.unsafeTools.includes(testTool)) {
+      return textResult(
+        false,
+        `${testTool} is marked by ${server.name} as a tool that changes or deletes data. Choose a read-only tool (one that lists, gets, reads or searches) for the test read.`,
+      );
+    }
+    const testArguments = isRecord(args.testArguments) ? args.testArguments : {};
+    const credential = findCredentialArgument(testArguments);
+    if (credential) {
+      return textResult(
+        false,
+        `The test argument "${credential}" looks like a credential. Bastion never stores credentials: Codex keeps the sign-in. Propose the test read again without credential arguments.`,
+      );
+    }
     const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : null;
-    const preview: ConnectionPreview = redactSecrets({
-      proposalId: `proposal_${randomUUID()}`,
-      name: (name ?? server.title ?? server.name).slice(0, 120),
-      origin: "codex",
-      server: server.name,
-      via: VIA_CODEX,
-      tools: server.tools,
-      testRead: {
-        tool: testTool,
-        arguments: isRecord(args.testArguments) ? args.testArguments : {},
-      },
-    });
+    // Test arguments are functional values (ids, queries, limits): kept verbatim, never masked.
+    const preview: ConnectionPreview = {
+      ...redactSecrets({
+        proposalId: `proposal_${randomUUID()}`,
+        name: (name ?? server.title ?? server.name).slice(0, 120),
+        origin: "codex" as const,
+        server: server.name,
+        via: VIA_CODEX,
+        tools: server.tools,
+      }),
+      testRead: { tool: testTool, arguments: structuredClone(testArguments) },
+    };
     this.#proposal = { preview };
     this.#emit();
     return textResult(
