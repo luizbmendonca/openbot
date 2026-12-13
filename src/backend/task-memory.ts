@@ -1261,10 +1261,15 @@ export class TaskMemory {
         requestsPurchaseReport(query) &&
         offers.length > 0;
       const purchaseRecords = new Map<string, NonNullable<MemorySource["purchase"]>>();
+      const extraReportTerms = purchaseReport ? memoryTerms(query) : new Set<string>();
       if (purchaseReport) {
         for (const entry of current) {
           const purchase = purchaseRecord(entry, boundOffers);
-          if (purchase) purchaseRecords.set(entry.id, purchase);
+          if (purchase) {
+            purchaseRecords.set(entry.id, purchase);
+            for (const term of memoryTerms(entry.text + " " + purchase.scope))
+              extraReportTerms.delete(term);
+          }
         }
         current.sort(
           (a, b) => Number(purchaseRecords.has(b.id)) - Number(purchaseRecords.has(a.id)),
@@ -1317,6 +1322,15 @@ export class TaskMemory {
         canonicalRecords ??
         (selectSources && referenceRecords?.length ? referenceRecords : undefined);
       for (const entry of lookupRecords ?? current) {
+        // A formatted purchase record can establish authority only from the scoped operator
+        // entries. Include a different operator record only to answer a separate requested field.
+        if (
+          purchaseReport &&
+          !purchaseRecords.has(entry.id) &&
+          (!directSource(entry) ||
+            ![...memoryTerms(entry.text)].some((term) => extraReportTerms.has(term)))
+        )
+          continue;
         const { kind, text, sourceId, author } = entry;
         if (author !== "user") {
           // Keep a distinct sourced observation. Previous replies and guesses do not override a matching operator source.
@@ -1355,7 +1369,7 @@ export class TaskMemory {
       let selected = 0;
       for (
         let position = history.length - 1;
-        !lookupRecords && position >= 0 && selected < 8;
+        !purchaseReport && !lookupRecords && position >= 0 && selected < 8;
         position--
       ) {
         const message = history[position];

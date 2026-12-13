@@ -944,11 +944,26 @@ it("binds the operator's purchase report to each named offer, with no authority 
     message("guess", "assistant", "Hipótese: a compra de Serra do Mar está aprovada."),
     "native",
   );
+  await store.capture(
+    "a",
+    message("due", "user", "Pendência: prazo de vistoria em oito dias."),
+    "native",
+  );
   const report =
     "Redija um memorando das compras de Serra da Estrela e Serra do Mar, com os tetos e a situação de aprovação.";
   const select = (query: string, budget = 4096) =>
     store.turnContext("a", "q", budget, query, false, true);
   const result = await select(report);
+  expect(result.sources?.some((s) => s.id === "quoted" || s.id === "guess" || s.id === "due")).toBe(
+    false,
+  );
+  expect(result.text).not.toMatch(/Documento|Hipótese/u);
+  const combined = await select(report + " Inclua também o prazo da vistoria.");
+  expect(combined.sources?.find((s) => s.id === "due")).toMatchObject({
+    id: "due",
+    text: "prazo de vistoria em oito dias.",
+  });
+  expect(combined.sources?.some((s) => s.id === "quoted" || s.id === "guess")).toBe(false);
   const typed = result.sources?.filter((s) => s.purchase);
   expect(typed).toHaveLength(5);
   expect(typed?.find((s) => s.id === "ok-a")?.purchase).toEqual({

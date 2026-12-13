@@ -685,7 +685,7 @@ O documento descreve variações sazonais.`);
       });
       await settings.save({
         provider: "ollama",
-        endpoint: "http://127.0.0.1:11434/v1",
+        endpoint: process.env.OPENBOT_PILOT_OLLAMA_URL ?? "http://127.0.0.1:11434/v1",
         model,
         allowFileTool: false,
       });
