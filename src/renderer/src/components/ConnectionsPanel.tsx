@@ -1,0 +1,344 @@
+import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import type {
+  AgentStatus,
+  ConnectionSetupSnapshot,
+  ConnectionState,
+  McpConnection,
+} from "../../../shared/ipc";
+
+interface ConnectionsPanelProps {
+  agentStatus: AgentStatus;
+  connections: McpConnection[];
+  setup: ConnectionSetupSnapshot | null;
+  onConnectionsChange: (connections: McpConnection[]) => void;
+  onSetupChange: (setup: ConnectionSetupSnapshot | null) => void;
+  onClose: () => void;
+}
+
+const STATE_LABELS: Record<ConnectionState, string> = {
+  testing: "Testing…",
+  available: "Available",
+  "needs-origin-auth": "Needs sign-in at origin",
+  unavailable: "Unavailable",
+};
+
+export function ConnectionsPanel(props: ConnectionsPanelProps) {
+  const [error, setError] = createSignal("");
+  const [starting, setStarting] = createSignal(false);
+  const [draft, setDraft] = createSignal("");
+  const [sending, setSending] = createSignal(false);
+  const [saving, setSaving] = createSignal(false);
+  const [saveError, setSaveError] = createSignal("");
+  const [savedName, setSavedName] = createSignal<string | null>(null);
+  const [dismissedProposal, setDismissedProposal] = createSignal<string | null>(null);
+  const [retesting, setRetesting] = createSignal<string | null>(null);
+
+  const codexBlocker = createMemo(() => {
+    const codex = props.agentStatus.providers?.find((provider) => provider.id === "codex");
+    if (codex?.state === "available") return null;
+    return codex?.message
+      ? `Configure needs Codex: ${codex.message}`
+      : "Configure needs Codex installed and signed in.";
+  });
+  const chatOpen = () => props.setup?.open === true;
+  const preview = () => {
+    const current = props.setup?.preview ?? null;
+    return current && current.proposalId !== dismissedProposal() ? current : null;
+  };
+
+  onMount(() => {
+    window.openbot.connections
+      .list()
+      .then(props.onConnectionsChange)
+      .catch((cause) => setError(errorMessage(cause, "Bastion could not load connections.")));
+  });
+
+  async function configure(): Promise<void> {
+    if (starting() || codexBlocker()) return;
+    setStarting(true);
+    setError("");
+    setSavedName(null);
+    try {
+      props.onSetupChange(await window.openbot.connections.startSetup());
+    } catch (cause) {
+      setError(errorMessage(cause, "Bastion could not open the setup assistant."));
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function send(): Promise<void> {
+    const text = draft().trim();
+    if (!text || sending() || props.setup?.busy) return;
+    setSending(true);
+    setError("");
+    try {
+      props.onSetupChange(await window.openbot.connections.sendSetupMessage(text));
+      setDraft("");
+    } catch (cause) {
+      setError(errorMessage(cause, "Bastion could not send your message."));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function save(): Promise<void> {
+    const current = preview();
+    if (!current || saving()) return;
+    setSaving(true);
+    setSaveError("");
+    try {
+      await window.openbot.connections.confirmProposal(current.proposalId);
+      setSavedName(current.name);
+      setDismissedProposal(current.proposalId);
+    } catch (cause) {
+      setSaveError(errorMessage(cause, "Bastion could not save this connection."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function retest(connectionId: string): Promise<void> {
+    if (retesting()) return;
+    setRetesting(connectionId);
+    setError("");
+    try {
+      await window.openbot.connections.test(connectionId);
+    } catch (cause) {
+      setError(errorMessage(cause, "Bastion could not test this connection."));
+    } finally {
+      setRetesting(null);
+    }
+  }
+
+  async function closeChat(): Promise<void> {
+    setDraft("");
+    setSaveError("");
+    props.onSetupChange(null);
+    await window.openbot.connections.closeSetup().catch(() => undefined);
+  }
+
+  async function closePanel(): Promise<void> {
+    if (props.setup?.open) await closeChat();
+    props.onClose();
+  }
+
+  return (
+    <main class="initial-setup-screen">
+      <section
+        class="initial-setup connections-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="connections-title"
+      >
+        <header class="initial-setup-header">
+          <p class="initial-setup-eyebrow">Bastion</p>
+          <h1 id="connections-title">Connections</h1>
+          <p class="initial-setup-intro">
+            MCP servers already signed in on another app, available to every agent. The origin app
+            keeps the sign-in; Bastion stores only a link.
+          </p>
+        </header>
+
+        <Show
+          when={chatOpen()}
+          fallback={
+            <section class="connections-list" aria-label="Linked connections">
+              <Show
+                when={props.connections.length}
+                fallback={<p class="connections-empty">No connections yet.</p>}
+              >
+                <ul>
+                  <For each={props.connections}>
+                    {(connection) => (
+                      <li class="connection-row">
+                        <span class="connection-copy">
+                          <strong>{connection.name}</strong>
+                          <small>Origin: Codex · {connection.reference.server}</small>
+                          <Show when={connection.reason}>
+                            {(reason) => <small class="connection-reason">{reason()}</small>}
+                          </Show>
+                        </span>
+                        <span class={`connection-state connection-state-${connection.state}`}>
+                          {STATE_LABELS[connection.state]}
+                        </span>
+                        <button
+                          type="button"
+                          class="mac-permission-action"
+                          aria-label={`Retest ${connection.name}`}
+                          disabled={retesting() !== null || connection.state === "testing"}
+                          onClick={() => void retest(connection.id)}
+                        >
+                          {retesting() === connection.id ? "Testing…" : "Retest"}
+                        </button>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+              <Show when={savedName()}>
+                {(name) => (
+                  <p class="connections-note" role="status">
+                    Saved {name()}. Agents with an open conversation may need a new or resumed
+                    conversation to see it.
+                  </p>
+                )}
+              </Show>
+              <Show when={codexBlocker()}>
+                {(reason) => <p class="connections-note">{reason()}</p>}
+              </Show>
+            </section>
+          }
+        >
+          <section class="connections-chat" aria-label="Setup assistant">
+            <ol class="connections-messages" aria-live="polite">
+              <Show when={!props.setup?.messages.length}>
+                <li class="connections-message connections-message-assistant">
+                  Tell me which MCP you want to use, for example “use the documents MCP from Codex”.
+                </li>
+              </Show>
+              <For each={props.setup?.messages ?? []}>
+                {(message) => (
+                  <li class={`connections-message connections-message-${message.role}`}>
+                    {message.text}
+                  </li>
+                )}
+              </For>
+              <Show when={props.setup?.busy}>
+                <li class="connections-message connections-message-assistant">Working…</li>
+              </Show>
+            </ol>
+
+            <Show when={preview()}>
+              {(current) => (
+                <section class="connection-preview" aria-label="Connection preview">
+                  <h2>{current().name}</h2>
+                  <dl>
+                    <dt>Origin</dt>
+                    <dd>Codex · {current().server}</dd>
+                    <dt>How Bastion reaches it</dt>
+                    <dd>{current().via}</dd>
+                    <dt>Test read</dt>
+                    <dd>{current().testRead.tool}</dd>
+                    <dt>Tools</dt>
+                    <dd>
+                      {current()
+                        .tools.map((tool) => tool.name)
+                        .join(", ") || "None listed"}
+                    </dd>
+                  </dl>
+                  <Show when={saveError()}>
+                    <p class="initial-setup-error" role="alert">
+                      {saveError()}
+                    </p>
+                  </Show>
+                  <div class="initial-setup-actions">
+                    <button
+                      type="button"
+                      class="initial-setup-secondary"
+                      disabled={saving()}
+                      onClick={() => setDismissedProposal(current().proposalId)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      class="initial-setup-save"
+                      disabled={saving()}
+                      onClick={() => void save()}
+                    >
+                      {saving() ? "Saving…" : "Save"}
+                    </button>
+                  </div>
+                </section>
+              )}
+            </Show>
+
+            <Show when={savedName()}>
+              {(name) => (
+                <p class="connections-note" role="status">
+                  Saved {name()}. Agents with an open conversation may need a new or resumed
+                  conversation to see it.
+                </p>
+              )}
+            </Show>
+            <Show when={props.setup?.error}>
+              {(message) => (
+                <p class="initial-setup-error" role="alert">
+                  {message()}
+                </p>
+              )}
+            </Show>
+
+            <form
+              class="connections-composer"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void send();
+              }}
+            >
+              <textarea
+                aria-label="Message the setup assistant"
+                value={draft()}
+                rows={2}
+                onInput={(event) => setDraft(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    void send();
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                class="initial-setup-save"
+                disabled={!draft().trim() || sending() || props.setup?.busy === true}
+              >
+                Send
+              </button>
+            </form>
+          </section>
+        </Show>
+
+        <Show when={error()}>
+          <p class="initial-setup-error" role="alert">
+            {error()}
+          </p>
+        </Show>
+
+        <div class="initial-setup-actions">
+          <Show
+            when={chatOpen()}
+            fallback={
+              <>
+                <button
+                  type="button"
+                  class="initial-setup-secondary"
+                  onClick={() => void closePanel()}
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  class="initial-setup-save"
+                  disabled={starting() || codexBlocker() !== null}
+                  onClick={() => void configure()}
+                >
+                  {starting() ? "Opening…" : "Configure"}
+                </button>
+              </>
+            }
+          >
+            <button type="button" class="initial-setup-secondary" onClick={() => void closeChat()}>
+              Back to connections
+            </button>
+          </Show>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}

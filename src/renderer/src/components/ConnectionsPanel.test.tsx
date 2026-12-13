@@ -1,0 +1,161 @@
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentStatus, ConnectionSetupSnapshot, McpConnection } from "../../../shared/ipc";
+import { ConnectionsPanel } from "./ConnectionsPanel";
+
+const READY: AgentStatus = {
+  phase: "ready",
+  cliVersion: "0.144.1",
+  auth: { kind: "chatgpt", email: "synthetic@example.test" },
+  providers: [{ id: "codex", state: "available", version: "0.144.1", message: null }],
+  capabilities: { chat: "ready", browser: "ready", computerUse: "ready" },
+  message: null,
+  fullAccess: true,
+};
+
+const CONNECTION: McpConnection = {
+  id: "conn_synthetic",
+  name: "Docs",
+  origin: "codex",
+  reference: { kind: "origin-app-server", server: "docs" },
+  tools: [{ name: "read_document", description: "Read a synthetic document" }],
+  testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+  state: "needs-origin-auth",
+  failure: "authorization",
+  reason: "Codex reports that docs needs sign-in. Run `codex mcp login docs` and retest.",
+  createdAt: "2026-12-13T00:00:00.000Z",
+  testedAt: "2026-12-13T00:00:00.000Z",
+};
+
+const PREVIEW_SESSION: ConnectionSetupSnapshot = {
+  open: true,
+  busy: false,
+  messages: [
+    { id: "u1", role: "user", text: "Use the docs MCP from Codex", status: "completed" },
+    { id: "a1", role: "assistant", text: "Review the preview card.", status: "completed" },
+  ],
+  preview: {
+    proposalId: "proposal_synthetic",
+    name: "Docs",
+    origin: "codex",
+    server: "docs",
+    via: "Through origin: Codex App Server",
+    tools: [{ name: "read_document", description: "Read a synthetic document" }],
+    testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+  },
+  error: null,
+};
+
+let setSetup: (value: ConnectionSetupSnapshot | null) => void = () => undefined;
+
+function renderPanel(status: AgentStatus = READY, initial: McpConnection[] = []) {
+  const onClose = vi.fn();
+  render(() => {
+    const [connections, setConnections] = createSignal<McpConnection[]>(initial);
+    const [setup, setSetupSignal] = createSignal<ConnectionSetupSnapshot | null>(null);
+    setSetup = setSetupSignal;
+    return (
+      <ConnectionsPanel
+        agentStatus={status}
+        connections={connections()}
+        setup={setup()}
+        onConnectionsChange={setConnections}
+        onSetupChange={setSetupSignal}
+        onClose={onClose}
+      />
+    );
+  });
+  return { onClose };
+}
+
+beforeEach(() => {
+  Object.defineProperty(window, "openbot", {
+    configurable: true,
+    value: {
+      connections: {
+        list: vi.fn().mockResolvedValue([CONNECTION]),
+        test: vi.fn().mockResolvedValue({ ...CONNECTION, state: "available" }),
+        startSetup: vi.fn().mockResolvedValue({ ...PREVIEW_SESSION, messages: [], preview: null }),
+        sendSetupMessage: vi
+          .fn()
+          .mockResolvedValue({ ...PREVIEW_SESSION, busy: true, preview: null }),
+        confirmProposal: vi.fn().mockResolvedValue({ ...CONNECTION, state: "available" }),
+        closeSetup: vi.fn().mockResolvedValue(undefined),
+      },
+    },
+  });
+});
+
+describe("ConnectionsPanel", () => {
+  it("lists connections with origin, state, reason and retest", async () => {
+    renderPanel();
+
+    const row = (await screen.findByText("Docs")).closest("li") as HTMLElement;
+    expect(within(row).getByText("Origin: Codex · docs")).toBeInTheDocument();
+    expect(within(row).getByText("Needs sign-in at origin")).toBeInTheDocument();
+    expect(within(row).getByText(/codex mcp login docs/)).toBeInTheDocument();
+    await fireEvent.click(within(row).getByRole("button", { name: "Retest Docs" }));
+    expect(window.openbot.connections.test).toHaveBeenCalledWith("conn_synthetic");
+  });
+
+  it("chats with the assistant, previews and saves only on Save", async () => {
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    const box = await screen.findByRole("textbox", { name: "Message the setup assistant" });
+    await fireEvent.input(box, { target: { value: "Use the docs MCP from Codex" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(window.openbot.connections.sendSetupMessage).toHaveBeenCalledWith(
+      "Use the docs MCP from Codex",
+    );
+    expect(window.openbot.connections.confirmProposal).not.toHaveBeenCalled();
+
+    setSetup(PREVIEW_SESSION);
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(within(preview).getByText("Codex · docs")).toBeInTheDocument();
+    expect(within(preview).getByText("Through origin: Codex App Server")).toBeInTheDocument();
+    expect(within(preview).getAllByText("read_document")).toHaveLength(2);
+    await fireEvent.click(within(preview).getByRole("button", { name: "Save" }));
+
+    expect(window.openbot.connections.confirmProposal).toHaveBeenCalledWith("proposal_synthetic");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "may need a new or resumed conversation",
+    );
+    expect(screen.queryByRole("region", { name: "Connection preview" })).not.toBeInTheDocument();
+  });
+
+  it("shows a save error inline and keeps the preview", async () => {
+    vi.mocked(window.openbot.connections.confirmProposal).mockRejectedValueOnce(
+      new Error("This preview is no longer current. Ask the assistant for a new one."),
+    );
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    setSetup(PREVIEW_SESSION);
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    await fireEvent.click(within(preview).getByRole("button", { name: "Save" }));
+
+    expect(await within(preview).findByRole("alert")).toHaveTextContent("no longer current");
+    expect(screen.getByRole("region", { name: "Connection preview" })).toBeInTheDocument();
+  });
+
+  it("disables Configure with the reason when Codex is not ready", async () => {
+    renderPanel({
+      ...READY,
+      providers: [
+        {
+          id: "codex",
+          state: "sign-in-required",
+          version: "0.144.1",
+          message: "Run `codex login` to use Codex.",
+        },
+      ],
+    });
+
+    expect(await screen.findByRole("button", { name: "Configure" })).toBeDisabled();
+    expect(
+      screen.getByText("Configure needs Codex: Run `codex login` to use Codex."),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(window.openbot.connections.list).toHaveBeenCalled());
+    expect(window.openbot.connections.startSetup).not.toHaveBeenCalled();
+  });
+});
