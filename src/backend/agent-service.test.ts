@@ -422,10 +422,15 @@ describe.sequential("AgentService", () => {
       ]),
     );
 
-    const starts = (await protocolMessages()).filter((message) => message.method === "turn/start");
-    const salesStart = starts.find((message) =>
-      String((message.params as Record<string, unknown>).cwd).endsWith("/sales-outbound"),
-    );
+    const findSalesStart = async () =>
+      (await protocolMessages()).find(
+        (message) =>
+          message.method === "turn/start" &&
+          String((message.params as Record<string, unknown>).cwd).endsWith("/sales-outbound"),
+      );
+    // The incoming exchange is recorded before the delivery's turn/start reaches Codex.
+    await waitFor(async () => Boolean(await findSalesStart()));
+    const salesStart = await findSalesStart();
     const salesInput = (salesStart?.params as Record<string, unknown> | undefined)?.input as
       | Array<Record<string, unknown>>
       | undefined;
