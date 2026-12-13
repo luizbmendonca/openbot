@@ -2,12 +2,12 @@
 schema_version: "technical-direction/1"
 product_id: "openbot"
 execution_policy: "advisory_non_blocking"
-updated_at: "2026-12-12T22:34:00-03:00"
+updated_at: "2026-12-12T23:07:28-03:00"
 ---
 
 # Direção técnica do OpenBot · Operador individual
 
-**O operador conversa livremente e pode retomar uma decisão quando precisar.** Uma pergunta sobre o orçamento pode exigir que o aplicativo recupere a correção e sua fonte. Uma pergunta sobre outro assunto pode exigir zero memória adicional. O operador também pode pedir uma sugestão, explorar uma hipótese ou mudar de ideia. Essas mensagens continuam fazendo sentido como conversa, inclusive quando nada justifica promover seu conteúdo a memória durável.
+**O operador pode continuar na mesma conversa por tempo indeterminado.** Compactações, reinícios e trocas de modelo fazem parte da vida dessa conversa. O OpenBot conserva sua identidade e recupera o que ainda é válido para o assunto retomado. Uma pergunta sobre o orçamento pode exigir que o aplicativo recupere a correção e sua fonte. Uma pergunta sobre outro assunto pode exigir zero memória adicional. O operador também pode pedir uma sugestão, explorar uma hipótese ou mudar de ideia. Essas mensagens continuam fazendo sentido como conversa, inclusive quando nada justifica promover seu conteúdo a memória durável.
 
 O caso que orienta o desenvolvimento é simples. O operador reduz o teto de R$ 50 mil para R$ 35 mil. Um agente encontra uma oferta de R$ 32 mil. Ao reabrir a conversa, o operador precisa recuperar o novo teto, abrir a mensagem da correção e ver que a contratação continua pendente. A oferta cabe no orçamento. Autorizar a compra é outra decisão. Perder qualquer uma dessas distinções muda a resposta que o produto entrega.
 
@@ -50,6 +50,22 @@ O modelo pode sugerir um fato em português. O aplicativo conserva a diferença 
 
 O Siesta oferece uma referência de comportamento para correções e proveniência. O manifesto da revisão citada declara `UNLICENSED`. A direção da PR é uma implementação própria na linha Apache. Os 33 testes registrados no plano pertencem ao Siesta. Os 14% relatados pelos autores dizem respeito a fatos utilizados após compactação em **uma sessão do antecessor OptMem**. Essa observação motiva o caso de retomada do piloto e deixa em aberto seu resultado no OpenBot. [Manifesto do Siesta][siesta] · [Relato do OptMem][optmem]
 
+### A mesma conversa por tempo indeterminado
+
+Imagine que o operador discutiu software, passou meses cuidando de hardware e voltou com a pergunta “quem reduziu o teto do software e por quê?”. Ele continua na mesma conversa, mesmo que o provedor já tenha compactado o histórico várias vezes ou encerrado a sessão original. O OpenBot recupera a correção de software, quem a fez e o trecho que a sustenta. Se a pessoa registrou o novo valor e nunca explicou o motivo, o valor tem fonte e o motivo continua desconhecido.
+
+**Identidade e recuperação.** Recomendo que a conversa tenha identidade estável no OpenBot e possa atravessar várias sessões de provedor. Dentro dela, cada assunto ou tarefa conserva suas decisões vigentes, pendências, fontes autorizadas e recibos de ações. Se a sessão nativa expirar, o OpenBot pode abrir outra sem obrigar o operador a criar um chat e recontar o trabalho. A cada retomada, o aplicativo pode reconstruir uma entrada útil a partir desses registros e das mensagens recentes permitidas. O primeiro turno depois de uma compactação merece esse mesmo cuidado, inclusive quando o provedor demora a informar a nova ocupação da janela. Retomar uma pendência com resultado incerto leva à reconciliação pelo recibo antes de repetir a ação.
+
+**O que sobrevive à compactação.** Um resumo ajuda a localizar o assunto. Uma afirmação material continua ligada à mensagem ou ao artefato que a sustenta, inclusive se o resumo também tiver sido compactado. No Siesta, o operador pode partir da síntese e abrir seus detalhes, e uma correção invalida sínteses afetadas. Para o OpenBot, a propriedade a preservar é conseguir voltar à evidência retida e autorizada, mesmo quando o último resumo omitiu a decisão. Uma correção ou retirada precisa alcançar os derivados daquele fato, preservando fatos independentes e suas fontes. Se a retenção, o esquecimento ou a revogação de acesso impedir a consulta, o aplicativo identifica a lacuna. [Sínteses, correções e acesso às fontes no Siesta][siesta-resumos]
+
+**Recuperação após uma interrupção.** Recomendo que o aplicativo saiba até qual mensagem uma síntese ou um índice foi atualizado. Se o processo parar depois de gravar a correção e antes de atualizar o resumo, a reabertura retoma do último ponto consistente. Enquanto houver trabalho pendente, uma leitura pode recorrer às mensagens autorizadas posteriores àquele ponto. Para responder qual valor vale hoje, a correção mais recente do operador prevalece sobre o resumo anterior. Um índice pode ser reconstruído a partir das fontes que a política ainda conserva. A retomada respeita as exclusões e as permissões atuais também durante essa reconstrução.
+
+**Crescimento do acervo e custo do turno.** O histórico em disco pode crescer com o uso e com a retenção escolhida. Para registrar mais uma mensagem, recomendo processar a alteração e os derivados que ela afeta. Para responder, recuperar somente os trechos necessários à pergunta. Reler ou regravar o acervo inteiro e mantê-lo todo em RAM a cada turno tornaria o tempo de conversa um limite prático do produto. Na implementação de referência, a captura clona o registro da tarefa e a persistência o serializa por inteiro. O custo de reconstruir um índice excepcionalmente merece medição separada do custo cotidiano. Se faltar espaço para gravar uma decisão, o operador precisa saber que a gravação ficou pendente. [Captura na PR #5][captura5] · [Persistência na PR #5][persistencia5]
+
+**Limite de cada chamada.** A janela é finita em todas as idades da conversa. Ao montar cada pedido, inclusive a continuação depois de uma ferramenta, considerar instruções, histórico efetivamente presente, mensagem atual, memória, esquemas e resultados de ferramenta, além da reserva de saída. Se o material exceder o espaço disponível, uma opção é abrir o trecho relevante por referência. Quando o pedido exigir o conteúdo integral e ele não couber, explicar o limite ao operador e preservar a tarefa para retomada. Com telemetria ausente ou atrasada, usar uma margem conservadora identificada como estimativa. Uma segunda chamada pode exceder a janela mesmo quando a primeira coube. [Montagem do turno na PR #5][turno5] · [Continuação após leitura de arquivo][ferramenta5]
+
+Depois de cada ciclo, a conversa deve conservar sua identidade, permitir recuperar a decisão vigente sob a política do operador e montar o próximo pedido dentro da janela disponível. Os cenários D02, M03, P01 e G04 observam essas transições em condições controladas. A escolha da estrutura de armazenamento, dos índices e da estratégia de compactação fica com Desenvolvimento. [D02][d] · [M03][m] · [P01][p] · [G04][g]
+
 ### Quanto da conversa precisa voltar ao modelo?
 
 **Guardar a fonte e selecionar o contexto são decisões independentes.** No fluxo comum, usar a mensagem atual e o histórico recente que o provedor já conhece. Se o pedido for autossuficiente, como reescrever um parágrafo que o operador acabou de colar, a contribuição esperada da memória durável é zero. Se a pessoa perguntar “até quanto podemos gastar com software?”, procurar a decisão vigente **desse assunto**, acrescentar o trecho necessário e manter o original acessível por referência. Quando o pedido passar a ser “por que mudamos o teto?”, a origem e a conversa em volta podem ser necessárias. Conferir escopo, retenção e permissão a cada abertura. A interface pode mostrar a fonte quando fizer diferença sem exigir que o operador rotule cada mensagem ou preencha campos. Os roteiros de aceite ficam no repositório. O host guarda recibos e relações de origem e expõe ao modelo somente o que ajuda a responder ao pedido. Uma pergunta simples pode terminar em um único turno. Se dois tetos se aplicam e a escolha muda a resposta, a conversa pode exibir ambos ou fazer uma pergunta curta sobre o assunto.
@@ -81,7 +97,9 @@ Uma aprovação narrada é informação sobre a tarefa. Uma publicação precisa
 
 ### Como decidir se vale acrescentar recuperação ou extração
 
-Comparar, em cópias da mesma conversa, o comportamento nativo do provedor com a recuperação seletiva e, se houver uma falha específica, com a alternativa proposta para corrigi-la. Manter modelo e versão, janela disponível, ferramentas, pergunta e gabarito comparáveis. Repetir no turno normal, depois de reabrir, depois de uma compactação observada e após trocar de modelo. Registrar pressão simulada quando ela for a única variação disponível. No piloto da PR #5, D02 observou no máximo 14,4% da janela real da CLI, enquanto a pressão de 82% foi simulada. [Evidência de D02][d02-5]
+Comparar em cópias da mesma conversa a sessão nativa com o histórico que o provedor de fato conserva, o comportamento do OpenBot em `ecf6dcc` e o candidato. Quando o adaptador só oferece chamadas sem estado, registrar essa limitação no controle nativo. O ensaio histórico de G04 montou o contexto no OpenBot e usou inferência sem estado. [Condições do G04 anterior][controle5]
+
+Manter modelo e versão, janela disponível, ferramentas, pergunta e gabarito comparáveis. Repetir no turno normal, depois de reabrir, depois de uma compactação observada e após trocar de modelo. Registrar pressão simulada quando ela for a única variação disponível. No piloto da PR #5, D02 observou no máximo 14,4% da janela real da CLI, enquanto a pressão de 82% foi simulada. [Evidência de D02][d02-5]
 
 Incluir conversas curtas sem dependência anterior, perguntas com e sem fonte, paráfrases inéditas, decisões independentes e tarefas longas que retomam uma correção. Identificar a origem da resposta exibida. Para certas perguntas exatas do instalador, a PR #5 chama o modelo e monta a resposta com os registros selecionados pelo próprio aplicativo. Isso comprova a recuperação e a atribuição exibidas ao operador. Para avaliar se o modelo consegue aplicar a decisão, usar também uma pergunta fora desse caminho, como comparar duas propostas contra seus respectivos tetos e explicar qual evidência ainda falta. [Perguntas do instalador][install5] · [Resposta por consulta exata][canonical5]
 
@@ -141,6 +159,12 @@ Executar uma rotina **com o notebook desligado** é uma decisão diferente de di
 - **Ao registrar resultados**, usar ID do cenário e variação, revisão, ambiente, provedor/modelo, conexão real ou simulada e evidência sintética sanitizada. Nos casos A+M, manter o resultado automatizado separado da experiência manual. Um ensaio real impedido por falta de conta ou ambiente fica bloqueado mesmo quando a simulação passa. Os estados planejado, aprovado, falhou e bloqueado pertencem à execução do catálogo. [Convenções de evidência][catalogo]
 
 [pr]: https://github.com/luizbmendonca/openbot/pull/1
+[siesta-resumos]: https://github.com/langwatch/siesta/blob/881bc46028bdc095b1451c3a7705e23a7506611e/README.md#use
+[captura5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/task-memory.ts#L548-L581
+[persistencia5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/task-memory.ts#L445-L455
+[turno5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/agent-service.ts#L1394-L1429
+[ferramenta5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/provider-chat.ts#L325-L344
+[controle5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/scripts/pilot/continuity-matrix.ts#L62-L70
 [pr5]: https://github.com/luizbmendonca/openbot/pull/5
 [exec5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/docs/evolucoes/operador-individual/EXECUCAO.md#resultados-por-cen%C3%A1rio
 [subject5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/task-memory.ts#L128-L144
