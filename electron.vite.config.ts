@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, externalizeDepsPlugin } from "electron-vite";
@@ -30,20 +31,25 @@ function buildRevision(): string | null {
 
 export default defineConfig(({ command, mode }) => {
   const distribution = command === "build" && mode !== "pilot";
+  const missingEngine = !existsSync(new URL("./vendor/siesta/src/index.ts", import.meta.url));
   return {
     main: {
-      define: { __OPENBOT_BUILD_REVISION__: JSON.stringify(buildRevision()) },
+      define: {
+        __OPENBOT_BUILD_REVISION__: JSON.stringify(buildRevision()),
+        __OPENBOT_SIESTA_CHECKOUT_MISSING__: !distribution && missingEngine,
+      },
       resolve: {
-        alias: distribution
-          ? [
-              {
-                find: /^\.\/siesta-strategy$/,
-                replacement: fileURLToPath(
-                  new URL("./src/backend/siesta-distribution.ts", import.meta.url),
-                ),
-              },
-            ]
-          : [],
+        alias:
+          distribution || missingEngine
+            ? [
+                {
+                  find: /^\.\/siesta-strategy$/,
+                  replacement: fileURLToPath(
+                    new URL("./src/backend/siesta-distribution.ts", import.meta.url),
+                  ),
+                },
+              ]
+            : [],
       },
       plugins: [
         externalizeDepsPlugin(),

@@ -1,11 +1,17 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
-if (!existsSync(new URL("../vendor/siesta/src/index.ts", import.meta.url))) {
-  execFileSync("git", ["submodule", "update", "--init", "--", "vendor/siesta"], {
-    cwd: root,
+const root = new URL("../", import.meta.url);
+const engine = new URL("vendor/siesta/src/index.ts", root);
+if (!existsSync(engine) && existsSync(new URL(".git", root))) {
+  spawnSync("git", ["submodule", "update", "--init", "--", "vendor/siesta"], {
+    cwd: fileURLToPath(root),
     stdio: "inherit",
   });
+}
+if (!existsSync(engine)) {
+  console.warn(
+    "The optional Siesta checkout is missing. Native and OpenBot remain available. To run the full pilot, initialize vendor/siesta in a Git checkout.",
+  );
 }

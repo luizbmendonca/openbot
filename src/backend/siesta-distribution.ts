@@ -2,8 +2,12 @@ import type { MemoryStrategyEngine } from "./memory-strategies";
 import { withdrawSiestaSources } from "./siesta-retention";
 import { SiestaStore } from "./siesta-store";
 
+declare const __OPENBOT_SIESTA_CHECKOUT_MISSING__: boolean;
+
 const reason =
-  "Siesta is available in the local pilot. This installer has no documented permission to redistribute the engine.";
+  typeof __OPENBOT_SIESTA_CHECKOUT_MISSING__ !== "undefined" && __OPENBOT_SIESTA_CHECKOUT_MISSING__
+    ? "The local Siesta engine is missing. Initialize the vendor/siesta submodule and rebuild the pilot."
+    : "Siesta is available in the local pilot. This installer has no documented permission to redistribute the engine.";
 
 export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
   const store = new SiestaStore(profile);
