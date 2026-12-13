@@ -8,6 +8,7 @@ import { app, type BrowserWindow, dialog } from "electron";
 import type { AgentService } from "../backend/agent-service";
 import type { BrowserHost } from "../backend/browser-host";
 import type { MailboxStore } from "../backend/mailbox-store";
+import { APP_NAME } from "../shared/branding";
 import type { BotSummary, ExportResult } from "../shared/ipc";
 import type { UpdateService } from "./update-service";
 
@@ -26,13 +27,13 @@ export async function exportOpenBotData(
 ): Promise<ExportResult> {
   const destination = await chooseExportDestination(
     context.parentWindow,
-    `OpenBot-backup-${new Date().toISOString().slice(0, 10)}.zip`,
+    `${APP_NAME}-backup-${new Date().toISOString().slice(0, 10)}.zip`,
     [{ name: "ZIP archive", extensions: ["zip"] }],
   );
   if (!destination) return { saved: false };
 
   const temporaryRoot = await mkdtemp(join(tmpdir(), "openbot-export-"));
-  const exportRoot = join(temporaryRoot, "OpenBot Backup");
+  const exportRoot = join(temporaryRoot, `${APP_NAME} Backup`);
   const archiveCandidate = `${destination}.${randomUUID()}.tmp.zip`;
   try {
     await mkdir(exportRoot, { recursive: true, mode: 0o700 });
@@ -45,7 +46,7 @@ export async function exportOpenBotData(
     const manifest = {
       schemaVersion: 1,
       exportedAt: new Date().toISOString(),
-      application: { name: "OpenBot", version: app.getVersion() },
+      application: { name: APP_NAME, version: app.getVersion() },
       scope: {
         includes: ["agent profiles", "conversation snapshots", "queues", "attachments"],
         excludes: ["Codex credentials", "browser cookies", "agent workspace files"],
@@ -99,7 +100,7 @@ export async function exportDiagnostics(
 ): Promise<ExportResult> {
   const destination = await chooseExportDestination(
     context.parentWindow,
-    `OpenBot-diagnostics-${new Date().toISOString().slice(0, 10)}.json`,
+    `${APP_NAME}-diagnostics-${new Date().toISOString().slice(0, 10)}.json`,
     [{ name: "JSON document", extensions: ["json"] }],
   );
   if (!destination) return { saved: false };

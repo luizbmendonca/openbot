@@ -10,6 +10,7 @@ import {
   type WebContents,
   WebContentsView,
 } from "electron";
+import { APP_NAME } from "../shared/branding";
 import type {
   BrowserBounds,
   BrowserControlAction,
@@ -79,7 +80,7 @@ export const BROWSER_DYNAMIC_TOOLS = [
   {
     type: "namespace",
     name: OPENBOT_BROWSER_NAMESPACE,
-    description: "Operate OpenBot's private, persistent local browser.",
+    description: `Operate ${APP_NAME}'s private, persistent local browser.`,
     tools: [
       functionTool("open", "Open an HTTP(S) URL in a new tab.", {
         type: "object",

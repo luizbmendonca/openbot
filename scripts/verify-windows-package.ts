@@ -14,12 +14,13 @@ if (process.platform !== "win32") {
 const requireUpdateMetadata = process.argv.includes("--require-update-metadata");
 const appPathArgument = process.argv.slice(2).find((argument) => !argument.startsWith("--"));
 const appPath = resolve(appPathArgument ?? "dist/win-unpacked");
-const executablePath = resolve(appPath, "OpenBot.exe");
+const executablePath = resolve(appPath, "Bastion.exe");
 const resourcesPath = resolve(appPath, "resources");
 
 await Promise.all([
   access(executablePath),
   access(resolve(resourcesPath, "app.asar")),
+  access(resolve(resourcesPath, "bastion/icon.png")),
   access(resolve(resourcesPath, "licenses/Electron-LICENSE")),
   access(resolve(resourcesPath, "licenses/LICENSES.chromium.html")),
 ]);
@@ -50,8 +51,8 @@ const versionInfo = JSON.parse(
       "[pscustomobject]@{ ProductName = $value.ProductName; FileDescription = $value.FileDescription; ProductVersion = $value.ProductVersion } | ConvertTo-Json -Compress",
   ]),
 ) as Record<string, unknown>;
-expectEqual(versionInfo.ProductName, "OpenBot", "product name");
-expectEqual(versionInfo.FileDescription, "OpenBot", "file description");
+expectEqual(versionInfo.ProductName, "Bastion", "product name");
+expectEqual(versionInfo.FileDescription, "Bastion", "file description");
 if (!String(versionInfo.ProductVersion).startsWith(packageJson.version)) {
   throw new Error(
     `Unexpected product version: ${String(versionInfo.ProductVersion)} (expected ${packageJson.version})`,
@@ -90,7 +91,7 @@ await verifyLaunch(executablePath);
 
 console.log(`Verified ${appPath}`);
 console.log(
-  `OpenBot ${packageJson.version} · Windows x64 · metadata · licenses · ASAR integrity · hardened fuses · launch`,
+  `Bastion ${packageJson.version} · Windows x64 · metadata · licenses · ASAR integrity · hardened fuses · launch`,
 );
 
 function expectEqual(actual: unknown, expected: unknown, label: string): void {
@@ -130,7 +131,7 @@ async function verifyLaunch(executable: string): Promise<void> {
         child.once("exit", (code, signal) => {
           reject(
             new Error(
-              `Packaged OpenBot exited during launch (${signal ?? `code ${String(code)}`}): ${stderr.trim()}`,
+              `Packaged Bastion exited during launch (${signal ?? `code ${String(code)}`}): ${stderr.trim()}`,
             ),
           );
         });
@@ -179,11 +180,11 @@ async function verifySecondInstanceExits(executable: string, userDataPath: strin
   ]);
   if (!result) {
     second.kill();
-    throw new Error("A second OpenBot instance did not exit.");
+    throw new Error("A second Bastion instance did not exit.");
   }
   if (result.code !== 0 || result.signal) {
     throw new Error(
-      `A second OpenBot instance exited unexpectedly (${result.signal ?? `code ${String(result.code)}`}).`,
+      `A second Bastion instance exited unexpectedly (${result.signal ?? `code ${String(result.code)}`}).`,
     );
   }
 }

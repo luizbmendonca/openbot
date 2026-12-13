@@ -4,16 +4,15 @@ import { basename, dirname, join } from "node:path";
 import {
   type AgentModelId,
   type AgentReasoningEffort,
-  BOT_AVATAR_COLORS,
   BOT_AVATAR_SHAPES,
-  type BotAvatarColor,
   type BotAvatarShape,
   type BotSummary,
+  DEFAULT_AVATAR_SHAPE,
   isAgentModel,
   isAvatarColor,
-  isAvatarShape,
   isClaudeModel,
   isReasoningEffort,
+  normalizeAvatarShape,
   type UpdateBotInput,
 } from "../shared/ipc";
 import { isRecord } from "./protocol";
@@ -145,11 +144,11 @@ export class BotStore {
         !parsed.bots.every(isStoredBot)
       ) {
         throw new Error(
-          "Agent state is corrupt or from a newer OpenBot version; refusing to overwrite it.",
+          "Agent state is corrupt or from a newer Bastion version; refusing to overwrite it.",
         );
       }
 
-      const bots = parsed.bots.map((bot) => ({ ...bot }));
+      const bots = parsed.bots.map(migrateStoredBot);
       if (new Set(bots.map((bot) => bot.id)).size !== bots.length) {
         throw new Error("Agent state contains duplicate bot ids; refusing to overwrite it.");
       }
@@ -195,7 +194,7 @@ export class BotStore {
       preview: "No messages yet",
       updatedAt: null,
       avatarShape: defaultAvatarShape(id),
-      avatarColor: defaultAvatarColor(id),
+      avatarColor: "auto",
     };
   }
 
@@ -244,9 +243,18 @@ function isStoredBot(value: unknown): value is StoredBot {
     typeof value.workspacePath === "string" &&
     typeof value.preview === "string" &&
     (typeof value.updatedAt === "string" || value.updatedAt === null) &&
-    isAvatarShape(value.avatarShape) &&
+    normalizeAvatarShape(value.avatarShape) !== null &&
     isAvatarColor(value.avatarColor)
   );
+}
+
+/**
+ * Reads agents saved before the Bastion avatars: legacy shapes map to their Bastion shape. The
+ * stored color is never rewritten; only new agents start with `auto`.
+ */
+function migrateStoredBot(bot: StoredBot): StoredBot {
+  const storedShape: unknown = bot.avatarShape;
+  return { ...bot, avatarShape: normalizeAvatarShape(storedShape) ?? DEFAULT_AVATAR_SHAPE };
 }
 
 function avatarIndex(id: string): number {
@@ -256,9 +264,5 @@ function avatarIndex(id: string): number {
 }
 
 function defaultAvatarShape(id: string): BotAvatarShape {
-  return BOT_AVATAR_SHAPES[avatarIndex(id) % BOT_AVATAR_SHAPES.length] ?? "blob";
-}
-
-function defaultAvatarColor(id: string): BotAvatarColor {
-  return BOT_AVATAR_COLORS[avatarIndex(`${id}:color`) % BOT_AVATAR_COLORS.length] ?? "orange";
+  return BOT_AVATAR_SHAPES[avatarIndex(id) % BOT_AVATAR_SHAPES.length] ?? DEFAULT_AVATAR_SHAPE;
 }

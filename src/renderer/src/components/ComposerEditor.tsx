@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Portal } from "solid-js/web";
+import { avatarFill, namedAvatarColor } from "../avatar-art";
 import type { BotProfile } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
 
@@ -256,7 +257,8 @@ function createMentionToken(bot: BotProfile): HTMLSpanElement {
   token.dataset.mentionName = bot.name;
   token.setAttribute("aria-label", `Agent ${bot.name}`);
   const avatar = document.createElement("span");
-  avatar.className = `composer-mention-avatar bot-avatar-color-${bot.avatarColor} composer-mention-shape-${bot.avatarShape}`;
+  avatar.className = `composer-mention-avatar bot-avatar-color-${namedAvatarColor(bot.avatarShape, bot.avatarColor)} composer-mention-shape-${bot.avatarShape}`;
+  avatar.style.color = avatarFill(bot.avatarShape, bot.avatarColor);
   const name = document.createElement("span");
   name.textContent = bot.name;
   token.append(avatar, name);
@@ -284,7 +286,7 @@ function renderEditorValue(editor: HTMLDivElement, value: string, bots: BotProfi
           reasoningEffort: "medium",
           threadId: null,
           accent: "neutral",
-          avatarShape: "blob",
+          avatarShape: "cercle",
           avatarColor: "gray",
           time: "",
           preview: "",
