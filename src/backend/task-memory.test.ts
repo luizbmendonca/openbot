@@ -1207,7 +1207,7 @@ describe.each(["new", "legacy JSON", "existing SQLite"])(
           const { TaskMemoryIndex } = await import("./task-memory-index");
           const old = new TaskMemoryIndex(join(profile, "task-memory", "a.sqlite"));
           for (const msg of messages.slice(2)) old.addMessage(msg);
-          old.set("purchaseStatementsV2", false);
+          old.set("operatorStatementsV3", false);
           old.db.close();
         } else {
           for (const msg of messages) await store.capture("a", msg, "old-thread");
@@ -1340,4 +1340,67 @@ it("keeps a creative brief expressly independent of the archive out of durable r
     ),
   ).toBe(true);
   expect(isSelfContainedRequest("Sugira um título com base na pesquisa anterior.")).toBe(false);
+});
+
+it("recognizes the source's own transcript label and keeps the original excerpt under selective retention", async () => {
+  await store.capture(
+    "a",
+    message(
+      "m-4",
+      "user",
+      "[m-4] O marcador do projeto Porto é UMBU-44. O teto do projeto Porto é R$ 4 mil.",
+    ),
+    null,
+  );
+  await store.capture(
+    "a",
+    message("unrelated", "user", "[copied] O marcador do projeto Porto é FALSO."),
+    null,
+  );
+  const marker = (await store.inspect("a")).entries.find((e) => e.subject.startsWith("reference-"));
+  expect(marker?.sourceId).toBe("m-4");
+  expect(marker?.sourceExcerpt).toBe("[m-4] O marcador do projeto Porto é UMBU-44.");
+  if (!marker) throw Error("Missing operator declaration.");
+  await store.change(
+    "a",
+    { action: "retention", entryId: marker.id, retainUntil: new Date(0).toISOString() },
+    null,
+  );
+  const opened = await store.referenceText("a", "m-4");
+  expect(opened).toContain("R$ 4 mil");
+  expect(opened).not.toContain("UMBU-44");
+});
+
+it("restores an unindexed labelled marker from an older SQLite profile and removes its ordinary echo on expiry", async () => {
+  const { TaskMemoryIndex } = await import("./task-memory-index");
+  await store.inspect("a");
+  store.close();
+  const old = new TaskMemoryIndex(join(profile, "task-memory", "a.sqlite"));
+  old.addMessage(
+    message(
+      "transcript-source",
+      "user",
+      "[transcript-source] O marcador do projeto Rio é UMBU-831.",
+    ),
+  );
+  old.addMessage(message("reply", "assistant", "Anotei UMBU-831 nos apontamentos."));
+  old.set("operatorStatementsV3", false);
+  old.db.close();
+  const upgraded = new TaskMemory(profile);
+  try {
+    const item = (await upgraded.inspect("a")).entries.find((e) =>
+      e.subject.startsWith("reference-"),
+    );
+    expect(item?.sourceId).toBe("transcript-source");
+    if (!item) throw Error("Missing migrated marker.");
+    await upgraded.change(
+      "a",
+      { action: "retention", entryId: item.id, retainUntil: new Date(0).toISOString() },
+      null,
+    );
+    expect(await upgraded.referenceText("a", "reply")).toBeNull();
+    expect(await upgraded.referenceText("a", "transcript-source")).toBeNull();
+  } finally {
+    upgraded.close();
+  }
 });

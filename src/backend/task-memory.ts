@@ -276,11 +276,22 @@ function purchaseDisposition(statement: string) {
   return /^(?:autori|apro)/iu.test(authority[1]) ? "aprovada" : "recusada";
 }
 
+// An imported transcript may display the source ID at the start of its own
+// message. Remove that label for interpretation only when the stored ID agrees.
+function statementBody(message: ConversationMessage) {
+  const label = `[${message.id}] `;
+  return message.author === "user" && message.text.startsWith(label)
+    ? message.text.slice(label.length)
+    : message.text;
+}
+
 function candidates(message: ConversationMessage): Candidate[] {
   const result: Candidate[] = [];
   // Questions, quoted documents and tentative statements cannot establish a human decision.
   let priorScope: string | undefined;
-  for (const sentence of statementLines(message.text)) {
+  const body = statementBody(message);
+  const label = message.text.slice(0, message.text.length - body.length);
+  for (const [position, sentence] of statementLines(body).entries()) {
     if (
       !sentence ||
       sentence.endsWith("?") ||
@@ -289,7 +300,8 @@ function candidates(message: ConversationMessage): Candidate[] {
       )
     )
       continue;
-    const record = (value: Candidate) => result.push({ ...value, sourceExcerpt: sentence });
+    const sourceExcerpt = position === 0 && body.startsWith(sentence) ? label + sentence : sentence;
+    const record = (value: Candidate) => result.push({ ...value, sourceExcerpt });
     const human = message.author === "user";
     const scope: string | undefined = projectScope(sentence) ?? priorScope;
     priorScope = scope;
@@ -778,6 +790,11 @@ function requestsRecentConversation(query: string, explicitReply: boolean) {
   );
 }
 
+function referenceLiteral(sentence: string): string | undefined {
+  const value = /(?:[“"]([^”"]+)[”"]|([\p{L}\p{N}][\p{L}\p{N}_./#-]*?))[.!]?$/u.exec(sentence);
+  return value?.[1] ?? value?.[2];
+}
+
 function restoreLegacyDependencies(index: TaskMemoryIndex, history: ConversationMessage[]) {
   // Old profiles recorded claims but did not record the provenance of ordinary replies.
   // Match a quoted original or its declared literal only against earlier operator messages.
@@ -785,15 +802,11 @@ function restoreLegacyDependencies(index: TaskMemoryIndex, history: Conversation
     if (message.replyToMessageId) index.depend(message.replyToMessageId, message.id);
     if (message.author !== "user") continue;
     const literals = new Set<string>();
-    for (const sentence of statementLines(message.text)) {
+    for (const sentence of statementLines(statementBody(message))) {
       if (sentence === REMOVED_SOURCE_TEXT) continue;
       literals.add(sentence);
-      if (declaredReference(sentence)) {
-        const value = /(?:[“"]([^”"]+)[”"]|([\p{L}\p{N}][\p{L}\p{N}_./#-]*?))[.!]?$/u.exec(
-          sentence,
-        );
-        if (value) literals.add(value[1] ?? value[2]);
-      }
+      const literal = declaredReference(sentence) && referenceLiteral(sentence);
+      if (literal) literals.add(literal);
     }
     for (const item of candidates(message))
       if (!item.text.startsWith("Teto vigente")) literals.add(item.text.replace(/[.!]$/u, ""));
@@ -932,7 +945,7 @@ export class TaskMemory {
           index.set("purchaseGrantHistoryV2", true);
         });
       }
-      if (!index.get("purchaseStatementsV2", false))
+      if (!index.get("operatorStatementsV3", false))
         index.transaction(() => {
           if (index.get("enabled", true)) {
             const floor = index.get("privacyFloor", 0);
@@ -943,8 +956,15 @@ export class TaskMemory {
                 index.isBlocked(msg.id)
               )
                 continue;
+              const labelled = msg.text !== statementBody(msg);
               for (const c of candidates(msg)) {
+                const reference = labelled && c.subject.startsWith("reference-");
+                if (reference) {
+                  const literal = referenceLiteral(c.text);
+                  if (literal) index.linkLegacyEchoes(msg, new Set([literal, c.text]));
+                }
                 if (
+                  !reference &&
                   c.subject.split(":")[0] !== "signatario" &&
                   !(
                     c.subject.split(":")[0] === "teto" &&
@@ -959,7 +979,7 @@ export class TaskMemory {
               }
             }
           }
-          index.set("purchaseStatementsV2", true);
+          index.set("operatorStatementsV3", true);
         });
       if (!index.get("scopedClaimsV1", false))
         index.transaction(() => {
@@ -1388,17 +1408,18 @@ export class TaskMemory {
       !index.get("enabled", true)
     )
       return;
+    const body = statementBody(msg);
     if (msg.author === "user") {
       const declaration = scopeStatement(statementLines(msg.text)[0] ?? "");
       const stated =
         declaration?.scope === "personal"
           ? undefined
-          : (declaration?.project ?? projectScope(msg.text));
+          : (declaration?.project ?? projectScope(body));
       if (stated && index.get<string | null>("activeProject", null) !== scopeKey(stated)) {
         if (index.get("activeProject", null)) index.set("invalidThread", thread);
         index.set("activeProject", scopeKey(stated));
       }
-      const firstClause = msg.text.split(/[.!?;\n]/u, 1)[0].trim();
+      const firstClause = body.split(/[.!?;\n]/u, 1)[0].trim();
       const closed =
         /^(?:encerramos|encerrei|encerre|fechamos|finalizamos)\s+(?:o\s+)?projeto\s+(.+?)[.!]?$/iu.exec(
           firstClause,
@@ -1411,7 +1432,8 @@ export class TaskMemory {
         this.#invalidate(index, thread);
       }
     }
-    if (msg.author === "user") retentionInstructions(index, msg);
+    if (msg.author === "user")
+      retentionInstructions(index, body === msg.text ? msg : { ...msg, text: body });
     const extracted = candidates(msg);
     const parents = new Set<string>();
     if (msg.author !== "user") {
