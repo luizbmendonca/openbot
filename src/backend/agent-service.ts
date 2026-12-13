@@ -1495,7 +1495,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           );
         let excess = estimate() - windowSize;
         while (excess > 0 && budget > 0 && selected.text) {
-          budget = Math.max(0, budget - excess);
+          const selectedBytes = Math.min(budget, Buffer.byteLength(selected.text));
+          budget = Math.max(0, selectedBytes - excess);
           selected = await selectMemory(budget);
           text = compose();
           excess = estimate() - windowSize;

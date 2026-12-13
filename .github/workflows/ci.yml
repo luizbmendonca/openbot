@@ -43,6 +43,25 @@ jobs:
       - name: Build and verify unsigned macOS application
         run: bun run package:verify
 
+      - name: Build the downloadable macOS pilot
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          bun run dist:mac
+          cd dist
+          shasum -a 256 OpenBot-Operador-*-arm64.dmg > SHA256SUMS
+
+      - name: Publish the macOS pilot and its checksum in this workflow run
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-e01-arm64
+          path: |
+            dist/OpenBot-Operador-*-arm64.dmg
+            dist/SHA256SUMS
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
   windows:
     name: Windows x64
     runs-on: windows-2025
@@ -104,15 +123,18 @@ jobs:
           $stage = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'e01-installers')
           Copy-Item (Join-Path $env:RUNNER_TEMP 'OpenBot-Operador-0.2.2-x64.exe') $stage
           Copy-Item 'dist/OpenBot-Operador-*-x64.exe' $stage
+          Get-ChildItem $stage -Filter '*.exe' | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+          } | Set-Content (Join-Path $stage 'SHA256SUMS') -Encoding ascii
 
       - name: Hand off the two tested NSIS binaries
         if: inputs.windows_model
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-e01-installers
-          path: ${{ runner.temp }}/e01-installers/*.exe
+          path: ${{ runner.temp }}/e01-installers/
           compression-level: 0
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
   windows-local-model:

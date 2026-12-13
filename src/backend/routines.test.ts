@@ -73,7 +73,7 @@ describe("individual workflows", () => {
     expect(service.list("other").runs).toEqual([]);
   });
   it("R01 commits an already due v1 occurrence with an edit, then schedules only v2", async () => {
-    now = Date.parse("2026-09-10T08:59:40Z");
+    now = Date.parse("2026-12-10T08:59:40Z");
     const before = { ...draft, schedule: { time: "09:00", zone: "UTC", missed: "skip" as const } };
     const flow = service.save(owner, null, 0, before);
     now += 30_000;
@@ -85,23 +85,23 @@ describe("individual workflows", () => {
     service.tick();
     service.tick();
     expect(service.list(owner).runs.map((r) => [r.occurrence, r.name, r.version])).toEqual([
-      ["daily:UTC:2026-09-11 09:00", "New name", 2],
-      ["daily:UTC:2026-09-10 09:00", draft.name, 1],
+      ["daily:UTC:2026-12-11 09:00", "New name", 2],
+      ["daily:UTC:2026-12-10 09:00", draft.name, 1],
     ]);
   });
   it.each(["skip", "latest"] as const)(
     "R01 persists the %s policy across both a short and a long shutdown",
     async (missed) => {
-      now = Date.parse("2026-09-10T08:59:00Z");
+      now = Date.parse("2026-12-10T08:59:00Z");
       service.save(owner, null, 0, { ...draft, schedule: { time: "09:00", zone: "UTC", missed } });
-      for (const day of ["10", "15"]) {
+      for (const instant of ["2026-12-10T09:00:13Z", "2026-12-15T09:05:00Z"]) {
         await service.close();
-        now = Date.parse(`2026-09-${day}T09:05:00Z`);
+        now = Date.parse(instant);
         service = new RoutineService(root, undefined, () => now);
         service.tick();
       }
       expect(service.list(owner).runs.map((r) => r.occurrence)).toEqual(
-        missed === "latest" ? ["daily:UTC:2026-09-15 09:00", "daily:UTC:2026-09-10 09:00"] : [],
+        missed === "latest" ? ["daily:UTC:2026-12-15 09:00", "daily:UTC:2026-12-10 09:00"] : [],
       );
     },
   );

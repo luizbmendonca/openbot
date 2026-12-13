@@ -64,6 +64,7 @@ export class RoutineService {
   readonly #local: PilotInbox;
   readonly #external?: RoutinePublisher;
   readonly #clock: () => number;
+  readonly #openedAt: number;
   #server: Server | null = null;
   #origin: string | null = null;
   #startError: string | null = null;
@@ -109,6 +110,7 @@ export class RoutineService {
     this.#external = external;
     this.#local = new PilotInbox(this.#db);
     this.#clock = clock;
+    this.#openedAt = clock();
     const sending = this.#db
       .prepare("SELECT body FROM run_log WHERE json_extract(body,'$.state')='sending'")
       .all();
@@ -332,7 +334,8 @@ export class RoutineService {
   }
   #collectDue(flow: Routine, checked: number, now: number) {
     if (!flow.schedule || now <= checked) return;
-    const due = lastDailyOccurrence(flow.schedule, checked, now);
+    const from = flow.schedule.missed === "skip" ? Math.max(checked, this.#openedAt - 1) : checked;
+    const due = lastDailyOccurrence(flow.schedule, from, now);
     if (due) this.#materialize(flow, "schedule", `daily:${flow.schedule.zone}:${due.identity}`);
   }
   tick() {
