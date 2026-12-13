@@ -50,6 +50,18 @@ O modelo pode sugerir um fato em português. O aplicativo conserva a diferença 
 
 O Siesta oferece uma referência de comportamento para correções e proveniência. O manifesto da revisão citada declara `UNLICENSED`. A direção da PR é uma implementação própria na linha Apache. Os 33 testes registrados no plano pertencem ao Siesta. Os 14% relatados pelos autores dizem respeito a fatos utilizados após compactação em **uma sessão do antecessor OptMem**. Essa observação motiva o caso de retomada do piloto e deixa em aberto seu resultado no OpenBot. [Manifesto do Siesta][siesta] · [Relato do OptMem][optmem]
 
+### O que guardar e por quanto tempo
+
+Uma mensagem merece virar memória quando há um uso futuro identificável, uma fonte e um escopo em que ela se aplica. O pedido explícito para lembrar, uma definição adotada pelo projeto e uma preferência recorrente são bons exemplos. O aplicativo pode fazer essa seleção só quando surgir um candidato. A pessoa continua conversando normalmente.
+
+| O que a pessoa disse ou fez | O que deve acontecer depois |
+|---|---|
+| “Pesquise três fornecedores.” Depois, “Escolhemos B para o projeto Farol.” | A pesquisa fica acessível por referência. A escolha passa a orientar o Farol e aponta para a declaração do operador. Um assunto novo que compartilha uma palavra com a pesquisa pode seguir sem carregar seus resultados. |
+| “Prefiro relatórios em tópicos.” Ou, em outra conversa, “Para o Farol, use tópicos.” | A primeira preferência pode orientar outras tarefas da pessoa dentro do escopo autorizado. A segunda acompanha o Farol e deixa de orientar o trabalho quando o operador muda de projeto. Uma correção substitui a preferência a que se refere. |
+| “Pode comprar esta unidade até sexta, após a vistoria.” | A ação fica pendente até haver evidência da vistoria. A autorização se encerra no vencimento, na revogação ou após o uso. Depois disso, uma pergunta histórica pode recuperar a compra e o recibo enquanto a retenção permitir. Uma nova compra exige autorização própria. |
+
+**Vigência e retenção têm efeitos diferentes.** A vigência determina se um registro pode orientar a decisão de agora. A retenção determina até quando o aplicativo pode guardar e recuperar seu conteúdo. Usar os prazos declarados, os eventos da tarefa e a política escolhida para cada tipo de dado. Uma informação sem prazo explícito pode ser substituída por correção ou perder a utilidade ao encerrar o projeto. Aplicar a vigência ao recuperar uma lembrança e antes de executar a ação. A limpeza pode ocorrer em partes e continuar após um reinício. Desde o vencimento da guarda, o conteúdo deixa de ser recuperável. Remover o conteúdo alcançado pela política das fontes e cópias sob controle do aplicativo, inclusive índices, resumos e ecos recuperáveis. Conferir o efeito no próximo pedido e após reabrir ou migrar um perfil. Os fatos independentes conservam suas fontes. [Cenários M01–M03][m]
+
 ### A mesma conversa por tempo indeterminado
 
 Imagine que o operador discutiu software, passou meses cuidando de hardware e voltou com a pergunta “quem reduziu o teto do software e por quê?”. Ele continua na mesma conversa, mesmo que o provedor já tenha compactado o histórico várias vezes ou encerrado a sessão original. O OpenBot recupera a correção de software, quem a fez e o trecho que a sustenta. Se a pessoa registrou o novo valor e nunca explicou o motivo, o valor tem fonte e o motivo continua desconhecido.
@@ -97,9 +109,9 @@ Uma aprovação narrada é informação sobre a tarefa. Uma publicação precisa
 
 ### Como decidir se vale acrescentar recuperação ou extração
 
-Comparar em cópias da mesma conversa a sessão nativa com o histórico que o provedor de fato conserva, o comportamento do OpenBot em `ecf6dcc` e o candidato. Quando o adaptador só oferece chamadas sem estado, registrar essa limitação no controle nativo. O ensaio histórico de G04 montou o contexto no OpenBot e usou inferência sem estado. [Condições do G04 anterior][controle5]
+Para decidir onde a memória agrega valor, usar duas conversas novas com o mesmo roteiro. Uma depende do histórico ativo e da compactação do provedor. A outra acrescenta a memória do OpenBot. Conferir o pedido efetivo em ambas. Em `3ea1c9e`, o caminho de memória desligada ainda pode selecionar mensagens recentes. No histórico de G04, o Qwen3 8B acertou todos os campos em 8 de 8 tentativas com memória e em 4 de 8 sem memória, com chamadas independentes ao Ollama. Em outro roteiro, o Codex nativo recuperou os dois tetos e a ausência de autorização após três compactações. Os roteiros mediram capacidades diferentes. A comparação pareada longa permanece por executar. [Modo desligado no candidato](https://github.com/luizbmendonca/openbot/blob/3ea1c9e923a8bcb7a04965be65703d927e97ed4f/src/backend/task-memory.ts#L972-L996) · [Ensaio do Qwen](https://github.com/luizbmendonca/openbot/blob/3ea1c9e923a8bcb7a04965be65703d927e97ed4f/docs/evolucoes/operador-individual/EXECUCAO.md#L22) · [Controle nativo do Codex](https://github.com/luizbmendonca/openbot/blob/3ea1c9e923a8bcb7a04965be65703d927e97ed4f/docs/evolucoes/operador-individual/CONTINUIDADE-REVALIDACAO.json#L159-L253)
 
-Manter modelo e versão, janela disponível, ferramentas, pergunta e gabarito comparáveis. Repetir no turno normal, depois de reabrir, depois de uma compactação observada e após trocar de modelo. Registrar pressão simulada quando ela for a única variação disponível. No piloto da PR #5, D02 observou no máximo 14,4% da janela real da CLI, enquanto a pressão de 82% foi simulada. [Evidência de D02][d02-5]
+Repetir após compactações nos mesmos pontos do roteiro para medir o que sobrevive. Em outra rodada, deixar a pressão real disparar a compactação para descobrir com que frequência ela acontece. Medir separadamente o volume que a interface lê para mostrar a conversa, os bytes que o aplicativo envia ao provedor e os tokens de entrada que o provedor informa, inclusive a parcela atendida pelo cache. Reaproveitar um prefixo reduz o processamento e os tokens desse prefixo continuam ocupando a janela. Registrar reinício e troca de modelo como variações identificadas. [Ensaio permanente de G04](TESTES-OPERADOR.md#g04-serie-longa) · [Telemetria de entrada e cache no piloto](https://github.com/luizbmendonca/openbot/blob/3ea1c9e923a8bcb7a04965be65703d927e97ed4f/docs/evolucoes/operador-individual/CONTINUIDADE-REVALIDACAO.json#L35-L48)
 
 Incluir conversas curtas sem dependência anterior, perguntas com e sem fonte, paráfrases inéditas, decisões independentes e tarefas longas que retomam uma correção. Identificar a origem da resposta exibida. Para certas perguntas exatas do instalador, a PR #5 chama o modelo e monta a resposta com os registros selecionados pelo próprio aplicativo. Isso comprova a recuperação e a atribuição exibidas ao operador. Para avaliar se o modelo consegue aplicar a decisão, usar também uma pergunta fora desse caminho, como comparar duas propostas contra seus respectivos tetos e explicar qual evidência ainda falta. [Perguntas do instalador][install5] · [Resposta por consulta exata][canonical5]
 
@@ -164,7 +176,6 @@ Executar uma rotina **com o notebook desligado** é uma decisão diferente de di
 [persistencia5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/task-memory.ts#L445-L455
 [turno5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/agent-service.ts#L1394-L1429
 [ferramenta5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/provider-chat.ts#L325-L344
-[controle5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/scripts/pilot/continuity-matrix.ts#L62-L70
 [pr5]: https://github.com/luizbmendonca/openbot/pull/5
 [exec5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/docs/evolucoes/operador-individual/EXECUCAO.md#resultados-por-cen%C3%A1rio
 [subject5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/task-memory.ts#L128-L144
@@ -174,7 +185,6 @@ Executar uma rotina **com o notebook desligado** é uma decisão diferente de di
 [canonical5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/src/backend/memory-answer.ts#L83-L96
 [g05-exec]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/docs/evolucoes/operador-individual/EXECUCAO.md#L135-L146
 [g05-data]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/docs/evolucoes/operador-individual/G05-PILOTO.json
-[d02-5]: https://github.com/luizbmendonca/openbot/blob/ecf6dcca93bc88e83376300735b990acbb0c0edb/docs/evolucoes/operador-individual/BASELINE.md#L29-L40
 [longmem]: https://arxiv.org/html/2410.10813v2#S5.SS2
 [middle]: https://aclanthology.org/2024.tacl-1.9/
 [context-eng]: https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
