@@ -1918,7 +1918,6 @@ jobs:
           install: ignore-scripts
 
       - name: Prepare Bastion web icons
-        if: matrix.shard == 1 || matrix.shard == 5
         run: node scripts/prepare-bastion-overlay.mjs . web
 
       - name: Check API
