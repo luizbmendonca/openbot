@@ -3,7 +3,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionSetupSnapshot, McpConnection } from "../../shared/ipc";
 import type { AgentClient } from "../agent-client";
 import { CodexOriginBridge } from "./codex-origin";
@@ -138,7 +138,10 @@ async function createSession(
     connections?: ConnectionsService;
     snapshots?: ConnectionSetupSnapshot[];
     servers?: unknown[];
-    listError?: Error;
+    /** Server names config/read reports; "error" makes config/read fail. */
+    declared?: string[] | "error";
+    /** Server entries the thread-scoped list reports for the setup thread. */
+    threadServers?: unknown[];
     start?: boolean;
   } = {},
 ) {
@@ -152,8 +155,19 @@ async function createSession(
         if (params.developerInstructions) threadStarts.push(params);
         return { thread: { id: params.developerInstructions ? "setup-1" : "bridge-1" } };
       }
+      if (method === "config/read") {
+        if (overrides.declared === "error") throw new Error("unknown method config/read");
+        const names = overrides.declared ?? ["notion"];
+        return {
+          config: {
+            mcp_servers: Object.fromEntries(
+              names.map((name) => [name, { command: "synthetic", env: { TOKEN: "TEST" } }]),
+            ),
+          },
+        };
+      }
       if (method === "mcpServerStatus/list") {
-        if (overrides.listError) throw overrides.listError;
+        if (params.threadId) return { data: overrides.threadServers ?? [], nextCursor: null };
         return { data: overrides.servers ?? [notionServer()], nextCursor: null };
       }
       if (method === "mcpServer/tool/call") {
@@ -195,6 +209,57 @@ function propose(args: Record<string, unknown>) {
   };
 }
 
+function setupCall(tool: string, args: Record<string, unknown>) {
+  return { ...propose({}), tool, arguments: args };
+}
+
+function resultText(result: { contentItems: Array<{ type: string; text?: string }> }): string {
+  return result.contentItems[0]?.text ?? "";
+}
+
+function driveServer() {
+  return {
+    name: "drive",
+    authStatus: "oAuth",
+    tools: {
+      get_file: {
+        name: "get_file",
+        description: "Read a file",
+        inputSchema: {
+          type: "object",
+          properties: { fileId: { type: "string" }, api_key: { type: "string" } },
+          required: ["fileId"],
+        },
+        annotations: { readOnlyHint: true },
+      },
+    },
+  };
+}
+
+/** A synthetic Codex Apps server: tools of several apps, told apart by connector `_meta`. */
+function appsServer() {
+  const tool = (name: string, connector: string, label: string, writes = false) => ({
+    name,
+    description: `${label} ${name}`,
+    inputSchema: {
+      type: "object",
+      properties: { query: { type: "string" }, q: { type: "string" } },
+    },
+    annotations: { readOnlyHint: !writes },
+    _meta: { connector_id: connector, connector_name: label, connector_display_name: label },
+  });
+  return {
+    name: "codex_apps",
+    authStatus: "unsupported",
+    tools: {
+      google_drive_search: tool("google_drive_search", "connector_drive", "Google Drive"),
+      google_drive_fetch: tool("google_drive_fetch", "connector_drive", "Google Drive"),
+      gmail_search: tool("gmail_search", "connector_gmail", "Gmail"),
+      synthetic_pay_send: tool("synthetic_pay_send", "connector_pix", "Synthetic Pay", true),
+    },
+  };
+}
+
 function notionServer() {
   return {
     name: "notion",
@@ -222,57 +287,215 @@ function notionServer() {
 }
 
 describe("ConnectionSetupSession start", () => {
-  it("disables every listed Codex MCP server on the setup thread", async () => {
+  it("turns off only the servers declared in Codex's config, and plugins and apps by feature", async () => {
     const { threadStarts } = await createSession({
-      servers: [notionServer(), { ...notionServer(), name: "linear_v2" }],
+      declared: ["notion", "linear_v2"],
+      servers: [
+        notionServer(),
+        { ...notionServer(), name: "linear_v2" },
+        { ...notionServer(), name: "cua_repl", pluginId: "computer-use@openai-bundled" },
+        { ...notionServer(), name: "codex_apps" },
+      ],
     });
-    expect(threadStarts[0]?.config).toMatchObject({
+    const config = threadStarts[0]?.config as Record<string, unknown>;
+    expect(config).toMatchObject({
       "mcp_servers.notion.enabled": false,
       "mcp_servers.linear_v2.enabled": false,
+      "features.apps": false,
+      "features.plugins": false,
     });
+    // An override for a server that is not in config.toml makes Codex refuse the thread
+    // ("invalid transport in `mcp_servers.cua_repl`").
+    expect(Object.keys(config).filter((key) => key.startsWith("mcp_servers."))).toEqual([
+      "mcp_servers.notion.enabled",
+      "mcp_servers.linear_v2.enabled",
+    ]);
   });
 
-  it("starts the setup thread without shell, sub-agent, skills, file-edit or image tools", async () => {
+  it("starts the setup thread without shell, sub-agent, skills, file-edit, image, plugin or app tools", async () => {
     const { threadStarts } = await createSession();
     expect(SETUP_CONFIG_OVERRIDES).toEqual({
       "features.shell_tool": false,
       "features.unified_exec": false,
       "features.multi_agent": false,
       "orchestrator.skills.enabled": false,
+      "features.apps": false,
+      "features.plugins": false,
+      "features.computer_use": false,
+      "features.browser_use": false,
     });
     expect(threadStarts[0]?.config).toMatchObject(SETUP_CONFIG_OVERRIDES);
     // No environment: Codex 0.144.1 then offers neither apply_patch nor view_image.
     expect(threadStarts[0]?.environments).toEqual([]);
   });
 
-  it("does not start the setup thread when Codex's MCP servers cannot be listed", async () => {
-    const snapshots: ConnectionSetupSnapshot[] = [];
-    const { session, threadStarts } = await createSession({
-      snapshots,
-      start: false,
-      listError: new Error("mcp list failed token=TEST-synthetic-secret"),
-    });
-
-    await expect(session.start()).rejects.toThrow("Couldn't read Codex's MCP servers");
-    expect(threadStarts).toHaveLength(0);
-    const snapshot = snapshots.at(-1);
-    expect(snapshot?.open).toBe(false);
-    expect(snapshot?.error).toMatch(/^Couldn't read Codex's MCP servers: mcp list failed/);
-    expect(snapshot?.error).not.toContain("TEST-synthetic-secret");
+  it("still starts when Codex cannot report its configuration", async () => {
+    const { session, threadStarts } = await createSession({ declared: "error" });
+    expect(session.snapshot()).toMatchObject({ open: true, error: null });
+    expect(threadStarts[0]?.config).toEqual(SETUP_CONFIG_OVERRIDES);
   });
 
-  it("refuses to start when a server name cannot be turned off by config key", async () => {
-    const snapshots: ConnectionSetupSnapshot[] = [];
+  it("starts anyway and records servers it could not turn off", async () => {
     const { session, threadStarts } = await createSession({
-      snapshots,
-      start: false,
-      servers: [notionServer(), { ...notionServer(), name: "corp.tools" }],
+      declared: ["notion", "corp.tools"],
+      threadServers: [
+        { name: "notion", runtimeStatus: "disabled", tools: {} },
+        { name: "corp.tools", tools: { read: { name: "read" } } },
+        { name: "extension_server", runtimeStatus: "connected", tools: { x: { name: "x" } } },
+      ],
+    });
+    expect(session.snapshot().open).toBe(true);
+    const config = threadStarts[0]?.config as Record<string, unknown>;
+    expect(config["mcp_servers.notion.enabled"]).toBe(false);
+    expect(Object.keys(config).some((key) => key.includes("corp"))).toBe(false);
+    await vi.waitFor(() =>
+      expect(session.serversLeftEnabled).toEqual(["corp.tools", "extension_server"]),
+    );
+  });
+});
+
+describe("ConnectionSetupSession tool schemas", () => {
+  it("lists each tool's masked input schema", async () => {
+    const { session } = await createSession({ servers: [driveServer()], declared: [] });
+
+    const result = await session.handleTool(setupCall("list_codex_mcp_servers", {}));
+
+    const listed = JSON.parse(resultText(result));
+    expect(listed.servers[0].tools[0]).toEqual({
+      name: "get_file",
+      description: "Read a file",
+      inputSchema: {
+        type: "object",
+        properties: { fileId: { type: "string" }, api_key: "••••" },
+        required: ["fileId"],
+      },
+    });
+  });
+
+  it("rejects test arguments that miss required or use unknown keys, and tells the user", async () => {
+    const { session, snapshots } = await createSession({ servers: [driveServer()], declared: [] });
+
+    const result = await session.handleTool(
+      propose({ server: "drive", testTool: "get_file", testArguments: { file_id: "SYNTH-1" } }),
+    );
+
+    expect(result.success).toBe(false);
+    expect(resultText(result)).toContain("missing required fileId");
+    expect(resultText(result)).toContain("unknown file_id");
+    expect(snapshots.at(-1)?.preview ?? null).toBeNull();
+    expect(snapshots.at(-1)?.error).toMatch(/^No preview was created: .*fileId/);
+
+    const fixed = await session.handleTool(
+      propose({ server: "drive", testTool: "get_file", testArguments: { fileId: "SYNTH-1" } }),
+    );
+    expect(fixed.success).toBe(true);
+    expect(snapshots.at(-1)?.error).toBeNull();
+    expect(snapshots.at(-1)?.preview?.testRead).toEqual({
+      tool: "get_file",
+      arguments: { fileId: "SYNTH-1" },
+    });
+  });
+
+  it("describes one tool's full schema", async () => {
+    const { session } = await createSession({ servers: [driveServer()], declared: [] });
+    const result = await session.handleTool(
+      setupCall("describe_tool", { server: "drive", tool: "get_file" }),
+    );
+    expect(JSON.parse(resultText(result))).toMatchObject({
+      tool: "get_file",
+      inputSchema: { required: ["fileId"] },
+    });
+  });
+});
+
+describe("ConnectionSetupSession app scopes", () => {
+  it("lists a bundle server's apps instead of all its tools until an app is chosen", async () => {
+    const { session } = await createSession({ servers: [appsServer()], declared: [] });
+
+    const all = JSON.parse(
+      resultText(await session.handleTool(setupCall("list_codex_mcp_servers", {}))),
+    );
+    expect(all.servers[0]).toMatchObject({
+      name: "codex_apps",
+      bundlesApps: true,
+      apps: [
+        { id: "connector_drive", name: "Google Drive", tools: 2 },
+        { id: "connector_gmail", name: "Gmail", tools: 1 },
+        { id: "connector_pix", name: "Synthetic Pay", tools: 1 },
+      ],
+    });
+    expect(all.servers[0].tools).toBeUndefined();
+
+    const drive = JSON.parse(
+      resultText(
+        await session.handleTool(
+          setupCall("list_codex_mcp_servers", { server: "codex_apps", app: "google drive" }),
+        ),
+      ),
+    );
+    expect(drive.servers[0].tools.map((tool: { name: string }) => tool.name)).toEqual([
+      "google_drive_search",
+      "google_drive_fetch",
+    ]);
+  });
+
+  it("refuses to propose a whole bundle server and scopes the preview and saved connection to one app", async () => {
+    const { session, snapshots, calls } = await createSession({
+      servers: [appsServer()],
+      declared: [],
     });
 
-    await expect(session.start()).rejects.toThrow('"corp.tools"');
-    expect(threadStarts).toHaveLength(0);
-    expect(snapshots.at(-1)?.open).toBe(false);
-    expect(snapshots.at(-1)?.error).toContain("can't turn off");
+    const unscoped = await session.handleTool(
+      propose({
+        server: "codex_apps",
+        testTool: "google_drive_search",
+        testArguments: { query: "synthetic" },
+      }),
+    );
+    expect(unscoped.success).toBe(false);
+    expect(resultText(unscoped)).toContain("bundles several apps");
+    expect(resultText(unscoped)).toContain("Google Drive (connector_drive)");
+
+    const outside = await session.handleTool(
+      propose({
+        server: "codex_apps",
+        app: "connector_drive",
+        testTool: "gmail_search",
+        testArguments: { q: "x" },
+      }),
+    );
+    expect(outside.success).toBe(false);
+
+    const scoped = await session.handleTool(
+      propose({
+        server: "codex_apps",
+        app: "Google Drive",
+        testTool: "google_drive_search",
+        testArguments: { query: "synthetic" },
+      }),
+    );
+    expect(scoped.success).toBe(true);
+    const preview = snapshots.at(-1)?.preview;
+    expect(preview).toMatchObject({
+      name: "Google Drive",
+      server: "codex_apps",
+      app: { id: "connector_drive", name: "Google Drive" },
+    });
+    expect(preview?.tools.map((tool) => tool.name)).toEqual([
+      "google_drive_search",
+      "google_drive_fetch",
+    ]);
+
+    const saved = await session.confirm(preview?.proposalId ?? "");
+    expect(saved).toMatchObject({
+      state: "available",
+      reference: { server: "codex_apps", app: { id: "connector_drive", name: "Google Drive" } },
+    });
+    expect(saved.tools.map((tool) => tool.name)).toEqual([
+      "google_drive_search",
+      "google_drive_fetch",
+    ]);
+    expect(calls.at(-1)).toMatchObject({ server: "codex_apps", tool: "google_drive_search" });
   });
 });
 

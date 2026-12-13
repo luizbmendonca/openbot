@@ -1,14 +1,30 @@
-import type { ConnectionFailure, ConnectionState, ConnectionTool } from "../../shared/ipc";
+import type {
+  ConnectionAppScope,
+  ConnectionFailure,
+  ConnectionState,
+  ConnectionTool,
+} from "../../shared/ipc";
 import type { AgentClient } from "../agent-client";
 import { AppServerError } from "../app-server-client";
 import { getArray, getRecord, getString, isRecord, type ThreadResponse } from "../protocol";
-import { redactError, redactText } from "./redact";
+import { redactError, redactSecrets, redactText } from "./redact";
+
+/** A tool as the origin lists it. `inputSchema` is the raw schema; mask it before showing it. */
+export interface OriginTool extends Omit<ConnectionTool, "inputSchema"> {
+  /** The app this tool belongs to when the server bundles several apps (Codex Apps). */
+  app?: ConnectionAppScope;
+  inputSchema?: unknown;
+}
 
 /** A server as the Codex App Server lists it, reduced to what Bastion needs. */
 export interface OriginServer {
   name: string;
   title: string | null;
-  tools: ConnectionTool[];
+  /** The Codex plugin that provides the server (Codex 0.150+ reports it), if any. */
+  pluginId: string | null;
+  tools: OriginTool[];
+  /** The apps the server's tools belong to; two or more make it an aggregator. */
+  apps: Array<ConnectionAppScope & { tools: number }>;
   /** Tools whose MCP annotations say they write (readOnlyHint false) or destroy (destructiveHint). */
   unsafeTools: string[];
   needsSignIn: boolean;
@@ -99,6 +115,39 @@ export class CodexOriginBridge {
     return servers;
   }
 
+  /**
+   * Names of the MCP servers declared in the user's Codex configuration (config.toml and project
+   * layers). Servers that come from plugins or Codex Apps are not declared there. Returns null
+   * when this Codex cannot report its configuration. Only the names leave this method: the
+   * entries themselves can hold credentials.
+   */
+  async declaredServers(cwd: string): Promise<string[] | null> {
+    const client = await this.#resolveClient();
+    try {
+      // Short timeout: an unanswered config/read must not hold up opening the assistant.
+      const response: unknown = await client.request("config/read", { cwd }, 10_000);
+      const servers = getRecord(getRecord(response, "config"), "mcp_servers");
+      return servers ? Object.keys(servers) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Servers that still expose tools on a thread (thread-scoped mcpServerStatus/list). */
+  async enabledServersOnThread(threadId: string): Promise<string[]> {
+    const client = await this.#resolveClient();
+    const response: unknown = await client.request("mcpServerStatus/list", {
+      detail: "toolsAndAuthOnly",
+      threadId,
+    });
+    return getArray(response, "data").flatMap((entry) => {
+      const name = getString(entry, "name");
+      const tools = Object.keys(getRecord(entry, "tools") ?? {}).length;
+      const runtime = normalizeEnum(getString(entry, "runtimeStatus"));
+      return name && tools > 0 && runtime !== "disabled" ? [name] : [];
+    });
+  }
+
   async callTool(server: string, tool: string, args: unknown): Promise<McpCallResult> {
     const client = await this.#resolveClient();
     const call = async (threadId: string) =>
@@ -150,13 +199,18 @@ export class CodexOriginBridge {
 function readServer(value: unknown): OriginServer | null {
   const name = getString(value, "name");
   if (!name) return null;
-  const tools = Object.entries(getRecord(value, "tools") ?? {}).map(([key, tool]) => {
+  const tools: OriginTool[] = Object.entries(getRecord(value, "tools") ?? {}).map(([key, tool]) => {
     const annotations = getRecord(tool, "annotations");
     const writes = annotations?.readOnlyHint === false || annotations?.destructiveHint === true;
+    const toolName = getString(tool, "name") ?? key;
+    const app = toolApp(toolName, getRecord(tool, "_meta"));
+    const inputSchema = isRecord(tool) ? tool.inputSchema : undefined;
     return {
-      name: getString(tool, "name") ?? key,
+      name: toolName,
       description: redactText(getString(tool, "description") ?? getString(tool, "title") ?? ""),
       ...(writes ? { writes: true } : {}),
+      ...(app ? { app } : {}),
+      ...(inputSchema !== undefined && inputSchema !== null ? { inputSchema } : {}),
     };
   });
   const unsafeTools = tools.filter((tool) => tool.writes).map((tool) => tool.name);
@@ -168,11 +222,139 @@ function readServer(value: unknown): OriginServer | null {
     title:
       getString(getRecord(value, "serverInfo"), "title") ??
       getString(getRecord(value, "serverInfo"), "name"),
+    pluginId: getString(value, "pluginId"),
     tools,
+    apps: serverApps(tools),
     unsafeTools,
     needsSignIn: authStatus === "notloggedin" || runtimeStatus === "authenticationrequired",
     toolsError: toolsError ? redactText(toolsError) : null,
   };
+}
+
+/**
+ * The app a tool belongs to. Codex Apps (`codex_apps`) keeps each tool's connector in `_meta`
+ * (connector_id, connector_name, connector_display_name; Codex strips them from other servers).
+ * Without connector metadata, a dotted tool name (`google_drive.search`) names its app.
+ */
+export function toolApp(
+  toolName: string,
+  meta: Record<string, unknown> | null,
+): ConnectionAppScope | null {
+  const connectorId = typeof meta?.connector_id === "string" ? meta.connector_id.trim() : "";
+  if (connectorId) {
+    const label = [meta?.connector_display_name, meta?.connector_name].find(
+      (candidate): candidate is string => typeof candidate === "string" && !!candidate.trim(),
+    );
+    return { id: connectorId, name: (label ?? connectorId).trim() };
+  }
+  const dot = toolName.indexOf(".");
+  if (dot > 0 && dot < toolName.length - 1) {
+    const prefix = toolName.slice(0, dot);
+    return { id: prefix, name: prefix };
+  }
+  return null;
+}
+
+function serverApps(tools: readonly OriginTool[]): OriginServer["apps"] {
+  const apps = new Map<string, ConnectionAppScope & { tools: number }>();
+  for (const tool of tools) {
+    if (!tool.app) continue;
+    const app = apps.get(tool.app.id) ?? { ...tool.app, tools: 0 };
+    app.tools += 1;
+    apps.set(tool.app.id, app);
+  }
+  return [...apps.values()];
+}
+
+/** Whether a server bundles several apps, so a connection must be scoped to one of them. */
+export function isAggregator(server: OriginServer): boolean {
+  return server.apps.length > 1;
+}
+
+/** Finds a server's app by id or name (case-insensitive). */
+export function findApp(server: OriginServer, query: string): ConnectionAppScope | null {
+  const wanted = query.trim().toLowerCase();
+  if (!wanted) return null;
+  const app = server.apps.find(
+    (candidate) => candidate.id.toLowerCase() === wanted || candidate.name.toLowerCase() === wanted,
+  );
+  return app ? { id: app.id, name: app.name } : null;
+}
+
+/** The tools a connection may use: all of the server's, or only its app's when it is scoped. */
+export function scopedTools(
+  tools: readonly OriginTool[],
+  app: ConnectionAppScope | null | undefined,
+): OriginTool[] {
+  return app ? tools.filter((tool) => tool.app?.id === app.id) : [...tools];
+}
+
+const SCHEMA_LIMIT = 2_000;
+
+/**
+ * A masked input schema small enough to show the model. A schema over the limit is reduced to
+ * its property names, types and required list, which is what a caller needs to build arguments.
+ */
+export function compactSchema(
+  schema: unknown,
+  limit = SCHEMA_LIMIT,
+): Record<string, unknown> | null {
+  if (!isRecord(schema)) return null;
+  const masked = redactSecrets(schema);
+  if (JSON.stringify(masked).length <= limit) return masked;
+  const properties = isRecord(schema.properties) ? schema.properties : {};
+  const summary: Record<string, unknown> = {
+    type: "object",
+    properties: Object.fromEntries(
+      Object.entries(properties).map(([key, property]) => [
+        key,
+        isRecord(property) && typeof property.type === "string" ? { type: property.type } : {},
+      ]),
+    ),
+    ...(Array.isArray(schema.required) ? { required: schema.required } : {}),
+    truncated: true,
+  };
+  const reduced = redactSecrets(summary);
+  if (JSON.stringify(reduced).length <= limit) return reduced;
+  return redactSecrets({
+    type: "object",
+    propertyNames: Object.keys(properties).slice(0, 100),
+    ...(Array.isArray(schema.required) ? { required: schema.required } : {}),
+    truncated: true,
+  });
+}
+
+/** A ConnectionTool as stored and shown: masked, with a compact schema and no internal fields. */
+export function toConnectionTool(tool: OriginTool): ConnectionTool {
+  const inputSchema = compactSchema(tool.inputSchema);
+  return {
+    name: tool.name,
+    description: tool.description,
+    ...(tool.writes ? { writes: true } : {}),
+    ...(inputSchema ? { inputSchema } : {}),
+  };
+}
+
+/**
+ * Checks top-level arguments against a tool's input schema: required properties that are
+ * missing, and keys the schema does not declare (unless it allows additional properties).
+ */
+export function checkArguments(
+  schema: unknown,
+  args: Record<string, unknown>,
+): { missing: string[]; unknown: string[]; expected: string[] } {
+  if (!isRecord(schema)) return { missing: [], unknown: [], expected: [] };
+  const properties = isRecord(schema.properties) ? Object.keys(schema.properties) : [];
+  const required = Array.isArray(schema.required)
+    ? schema.required.filter((key): key is string => typeof key === "string")
+    : [];
+  const missing = required.filter((key) => args[key] === undefined || args[key] === null);
+  const allowsExtra = schema.additionalProperties === true || isRecord(schema.additionalProperties);
+  const unknown =
+    properties.length && !allowsExtra
+      ? Object.keys(args).filter((key) => !properties.includes(key))
+      : [];
+  return { missing, unknown, expected: properties };
 }
 
 function readCallResult(value: unknown): McpCallResult {
@@ -218,6 +400,9 @@ export function classifyCallError(error: unknown, server: string): ConnectionOut
     };
   }
   if (AUTH_PATTERN.test(message)) return needsSignIn(server);
+  if ((error instanceof AppServerError && error.code === -32602) || isInvalidArguments(message)) {
+    return invalidArguments(message);
+  }
   if (/unknown (mcp )?server|server .*not found|no such server/i.test(message)) {
     return notFound(server);
   }
@@ -233,6 +418,7 @@ export function classifyCallResult(result: McpCallResult, server: string): Conne
   if (result.isError) {
     const text = firstText(result) || "The tool reported an error.";
     if (AUTH_PATTERN.test(text)) return needsSignIn(server);
+    if (isInvalidArguments(text)) return invalidArguments(text);
     return { state: "unavailable", failure: "tool-error", reason: redactText(text).slice(0, 300) };
   }
   if (result.content.length > 0 || result.structuredContent !== undefined) {
@@ -242,6 +428,27 @@ export function classifyCallResult(result: McpCallResult, server: string): Conne
     state: "unavailable",
     failure: "tool-error",
     reason: "The test read returned no content.",
+  };
+}
+
+// Codex 0.171 relays an MCP server's JSON-RPC -32602 as the request's own error code; 0.144.1
+// wraps it as -32603 "Mcp error: -32602: …". Servers that answer with isError text usually say
+// "invalid argument", "missing required parameter" and the like.
+const INVALID_ARGUMENTS_PATTERN =
+  /-32602|\binvalid[ _-]?(?:params|parameters?|arguments?|input)\b|\bmissing (?:required )?(?:argument|parameter|param|field|property)|\b(?:argument|parameter|field|property)s? (?:is |are )?(?:required|missing)\b|\brequired (?:argument|parameter|field|property)|\bunknown (?:argument|parameter|field|property)|\bunexpected (?:argument|parameter|field|property|keyword argument)/i;
+
+/** Whether an error message says the tool rejected its arguments. */
+export function isInvalidArguments(message: string): boolean {
+  return INVALID_ARGUMENTS_PATTERN.test(message);
+}
+
+/** The test read's arguments were wrong: Bastion's proposal needs fixing, not the origin. */
+export function invalidArguments(message: string): ConnectionOutcome {
+  const masked = redactText(message).replace(/\s+/g, " ").trim().slice(0, 240);
+  return {
+    state: "unavailable",
+    failure: "invalid-arguments",
+    reason: `The test read's arguments were rejected: ${masked}. Ask the assistant for a new test.`,
   };
 }
 

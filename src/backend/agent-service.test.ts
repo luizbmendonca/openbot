@@ -859,7 +859,11 @@ describe.sequential("AgentService connection setup assistant", () => {
     ]);
 
   it("masks secrets, previews the Codex server and saves only after the user confirms", async () => {
-    process.env.OPENBOT_FAKE_MCP_SERVERS = docsWithSecrets();
+    // cua_repl comes from a plugin: it is not in config.toml, so it must not get an override.
+    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([
+      ...JSON.parse(docsWithSecrets()),
+      { ...fakeServer("cua_repl", ["repl"]), pluginId: "computer-use@openai-bundled" },
+    ]);
     process.env.OPENBOT_FAKE_SETUP_PROPOSAL = JSON.stringify({
       server: "docs",
       name: "Docs",
@@ -904,10 +908,13 @@ describe.sequential("AgentService connection setup assistant", () => {
         "features.multi_agent": false,
         "mcp_servers.calendar.enabled": false,
         "mcp_servers.docs.enabled": false,
+        "features.apps": false,
+        "features.plugins": false,
       },
       dynamicTools: [expect.objectContaining({ type: "namespace", name: "bastion_setup" })],
       developerInstructions: expect.stringContaining("bastion_setup.list_codex_mcp_servers"),
     });
+    expect(setupStart?.params).not.toHaveProperty(["config", "mcp_servers.cua_repl.enabled"]);
     // The setup assistant owns the first thread; no agent thread exists yet.
     const setupTurn = requests.find((message) => message.method === "turn/start");
     expect(setupTurn?.params).toMatchObject({
@@ -915,7 +922,7 @@ describe.sequential("AgentService connection setup assistant", () => {
       input: [{ type: "text", text: expect.stringContaining("My token is ••••") }],
     });
     const listResponse = requests.find((message) => message.id === "setup-list-setup-turn-1");
-    expect(JSON.stringify(listResponse?.result)).toContain("Codex App Server, 2 MCP servers");
+    expect(JSON.stringify(listResponse?.result)).toContain("Codex App Server, 3 MCP servers");
     expect(JSON.stringify(listResponse?.result)).toContain("read_document");
     const proposeResponse = requests.find((message) => message.id === "setup-propose-setup-turn-1");
     expect(proposeResponse?.result).toMatchObject({ success: true });
@@ -1186,7 +1193,13 @@ process.stdin.on("data", (chunk) => {
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "bastion_setup")) setupThreads.add(threadId);
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
       }
-      if (message.method === "mcpServerStatus/list") {
+      if (message.method === "config/read") {
+        const declared = JSON.parse(process.env.OPENBOT_FAKE_MCP_SERVERS || "[]").filter((server) => !server.pluginId);
+        write({ id: message.id, result: { config: { mcp_servers: Object.fromEntries(declared.map((server) => [server.name, { command: "synthetic" }])) } } });
+      }
+      if (message.method === "mcpServerStatus/list" && message.params.threadId) {
+        write({ id: message.id, result: { data: [], nextCursor: null } });
+      } else if (message.method === "mcpServerStatus/list") {
         const servers = JSON.parse(process.env.OPENBOT_FAKE_MCP_SERVERS || "[]");
         const index = Number(message.params.cursor || 0);
         const page = servers.slice(index, index + 1);

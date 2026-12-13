@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js";
 import type {
   AgentStatus,
   ConnectionSetupSnapshot,
@@ -19,8 +19,19 @@ interface ConnectionsPanelProps {
 // No access control yet: every agent can call every linked tool, so writing tools are only labeled.
 const WRITE_TOOLS_NOTE = "Every agent can call these tools, including the ones that write.";
 
+const TOOL_LIST_LIMIT = 30;
+
 function toolList(tools: readonly ConnectionTool[]): string {
-  return tools.map((tool) => (tool.writes ? `${tool.name} (writes)` : tool.name)).join(", ");
+  const names = tools
+    .slice(0, TOOL_LIST_LIMIT)
+    .map((tool) => (tool.writes ? `${tool.name} (writes)` : tool.name))
+    .join(", ");
+  const more = tools.length - TOOL_LIST_LIMIT;
+  return more > 0 ? `${names} and ${more} more` : names;
+}
+
+function originLabel(server: string, app: { name: string } | null | undefined): string {
+  return app ? `Codex · ${server} · only ${app.name}` : `Codex · ${server}`;
 }
 
 function hasWriteTools(tools: readonly ConnectionTool[]): boolean {
@@ -46,7 +57,11 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   const [saving, setSaving] = createSignal(false);
   const [saveError, setSaveError] = createSignal("");
   // The connection the user just saved, looked up live so the note follows its test read.
-  const [savedTarget, setSavedTarget] = createSignal<{ name: string; server: string } | null>(null);
+  const [savedTarget, setSavedTarget] = createSignal<{
+    name: string;
+    server: string;
+    appId: string | null;
+  } | null>(null);
   const [dismissedProposal, setDismissedProposal] = createSignal<string | null>(null);
   const [retesting, setRetesting] = createSignal<string | null>(null);
 
@@ -62,14 +77,30 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     const target = savedTarget();
     if (!target) return null;
     const connection = props.connections.find(
-      (candidate) => candidate.reference.server === target.server,
+      (candidate) =>
+        candidate.reference.server === target.server &&
+        (candidate.reference.app?.id ?? null) === target.appId,
     );
     return connection ? { name: target.name, connection } : null;
   });
+  // The current proposal is always shown; only the one the user cancelled or saved is hidden, and
+  // any newer proposal replaces it.
   const preview = () => {
     const current = props.setup?.preview ?? null;
     return current && current.proposalId !== dismissedProposal() ? current : null;
   };
+  let previewCard: HTMLElement | undefined;
+  createEffect(
+    on(
+      () => preview()?.proposalId,
+      (proposalId) => {
+        if (!proposalId) return;
+        setSaveError("");
+        // A long chat can push the card below the fold; bring each new one into view.
+        queueMicrotask(() => previewCard?.scrollIntoView?.({ block: "nearest" }));
+      },
+    ),
+  );
 
   onMount(() => {
     window.openbot.connections
@@ -115,7 +146,11 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     setSavedTarget(null);
     try {
       const tested = await window.openbot.connections.confirmProposal(current.proposalId);
-      setSavedTarget({ name: current.name, server: current.server });
+      setSavedTarget({
+        name: current.name,
+        server: current.server,
+        appId: current.app?.id ?? null,
+      });
       setDismissedProposal(current.proposalId);
       props.onConnectionsChange(
         props.connections.some((candidate) => candidate.id === tested.id)
@@ -185,7 +220,10 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                       <li class="connection-row">
                         <span class="connection-copy">
                           <strong>{connection.name}</strong>
-                          <small>Origin: Codex · {connection.reference.server}</small>
+                          <small>
+                            Origin:{" "}
+                            {originLabel(connection.reference.server, connection.reference.app)}
+                          </small>
                           <Show when={connection.tools.length}>
                             <small class="connection-tools">
                               Tools: {toolList(connection.tools)}
@@ -243,11 +281,15 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
 
             <Show when={preview()}>
               {(current) => (
-                <section class="connection-preview" aria-label="Connection preview">
+                <section
+                  ref={previewCard}
+                  class="connection-preview"
+                  aria-label="Connection preview"
+                >
                   <h2>{current().name}</h2>
                   <dl>
                     <dt>Origin</dt>
-                    <dd>Codex · {current().server}</dd>
+                    <dd>{originLabel(current().server, current().app)}</dd>
                     <dt>How Bastion reaches it</dt>
                     <dd>{current().via}</dd>
                     <dt>Test read</dt>
@@ -386,11 +428,19 @@ function SavedNote(props: { saved: { name: string; connection: McpConnection } |
             <Show
               when={saved().connection.state === "available"}
               fallback={
-                <>
+                <Show
+                  when={saved().connection.failure !== "invalid-arguments"}
+                  fallback={
+                    <>
+                      Saved {saved().name}, but the test read did not succeed.{" "}
+                      {saved().connection.reason ?? ""}
+                    </>
+                  }
+                >
                   Saved {saved().name}, but the test read did not succeed:{" "}
                   {STATE_LABELS[saved().connection.state]}. {saved().connection.reason ?? ""} Fix it
                   at the origin, then use Retest.
-                </>
+                </Show>
               }
             >
               Saved {saved().name}. The test read succeeded and it is available to every agent.

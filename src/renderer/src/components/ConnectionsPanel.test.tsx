@@ -40,6 +40,7 @@ const PREVIEW_SESSION: ConnectionSetupSnapshot = {
     name: "Docs",
     origin: "codex",
     server: "docs",
+    app: null,
     via: "Through origin: Codex App Server",
     tools: [{ name: "read_document", description: "Read a synthetic document" }],
     testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
@@ -242,6 +243,61 @@ describe("ConnectionsPanel", () => {
     expect(retest).toBeEnabled();
     await fireEvent.click(retest);
     expect(window.openbot.connections.test).toHaveBeenCalledWith("conn_synthetic");
+  });
+
+  it("shows a new proposal after an earlier one was saved", async () => {
+    vi.mocked(window.openbot.connections.confirmProposal).mockImplementationOnce(async () => {
+      setSetup({ ...PREVIEW_SESSION, preview: null });
+      return {
+        ...CONNECTION,
+        state: "unavailable",
+        failure: "invalid-arguments",
+        reason:
+          "The test read's arguments were rejected: missing fileId. Ask the assistant for a new test.",
+      };
+    });
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    setSetup(PREVIEW_SESSION);
+    const first = await screen.findByRole("region", { name: "Connection preview" });
+    await fireEvent.click(within(first).getByRole("button", { name: "Save" }));
+    const note = await screen.findByRole("status");
+    await waitFor(() => expect(note).toHaveTextContent("Ask the assistant for a new test."));
+    // A wrong test argument is not the origin's fault.
+    expect(note).not.toHaveTextContent("Fix it at the origin");
+    expect(screen.queryByRole("region", { name: "Connection preview" })).not.toBeInTheDocument();
+
+    const basePreview = PREVIEW_SESSION.preview as NonNullable<ConnectionSetupSnapshot["preview"]>;
+    setSetup({
+      ...PREVIEW_SESSION,
+      preview: {
+        ...basePreview,
+        proposalId: "proposal_second",
+        name: "Google Drive",
+        server: "codex_apps",
+        app: { id: "connector_drive", name: "Google Drive" },
+        testRead: { tool: "google_drive_fetch", arguments: { fileId: "SYNTH-1" } },
+      },
+    });
+    const second = await screen.findByRole("region", { name: "Connection preview" });
+    expect(within(second).getByText("Codex · codex_apps · only Google Drive")).toBeInTheDocument();
+    expect(within(second).getByRole("button", { name: "Save" })).toBeEnabled();
+    await fireEvent.click(within(second).getByRole("button", { name: "Save" }));
+    expect(window.openbot.connections.confirmProposal).toHaveBeenLastCalledWith("proposal_second");
+  });
+
+  it("shortens a long tool list", async () => {
+    const tools = Array.from({ length: 40 }, (_, index) => ({
+      name: `tool_${index}`,
+      description: "Synthetic",
+    }));
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    const basePreview = PREVIEW_SESSION.preview as NonNullable<ConnectionSetupSnapshot["preview"]>;
+    setSetup({ ...PREVIEW_SESSION, preview: { ...basePreview, tools } });
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(within(preview).getByText(/tool_29 and 10 more/)).toBeInTheDocument();
+    expect(within(preview).queryByText(/tool_30/)).not.toBeInTheDocument();
   });
 
   it("disables Configure with the reason when Codex is not ready", async () => {

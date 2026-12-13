@@ -5,13 +5,17 @@ import {
   type ConnectionOutcome,
   classifyCallError,
   classifyCallResult,
+  firstText,
+  isInvalidArguments,
   type McpCallResult,
   needsOriginInteraction,
   needsSignIn,
   notFound,
+  scopedTools,
+  toConnectionTool,
 } from "./codex-origin";
 import type { ConnectionInput, ConnectionStore } from "./connection-store";
-import { redactError } from "./redact";
+import { redactError, redactText } from "./redact";
 
 export const BASTION_CONNECTIONS_NAMESPACE = "bastion_connections";
 
@@ -26,7 +30,7 @@ export const BASTION_CONNECTIONS_DYNAMIC_TOOLS = {
       type: "function",
       name: "list_connections",
       description:
-        "List the MCP connections the user linked in Bastion, with their state and tools.",
+        "List the MCP connections the user linked in Bastion, with their state, app scope and tools (with input schemas).",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
     },
     {
@@ -113,6 +117,7 @@ export class ConnectionsService {
       this.#emit();
     }
     const server = connection.reference.server;
+    const app = connection.reference.app ?? null;
     let outcome: ConnectionOutcome;
     let tools = connection.tools;
     try {
@@ -121,8 +126,16 @@ export class ConnectionsService {
         outcome = notFound(server);
       } else if (listed.needsSignIn) {
         outcome = needsSignIn(server);
+      } else if (app && listed.tools.length && !scopedTools(listed.tools, app).length) {
+        outcome = {
+          state: "unavailable",
+          failure: "not-found",
+          reason: `${server} no longer offers tools for ${app.name}.`,
+        };
       } else {
-        if (listed.tools.length) tools = listed.tools;
+        // A scoped connection keeps only its app's tools, never the whole aggregated server.
+        const current = scopedTools(listed.tools, app);
+        if (current.length) tools = current.map(toConnectionTool);
         if (!tools.some((tool) => tool.name === connection.testRead.tool)) {
           outcome = {
             state: "unavailable",
@@ -163,6 +176,7 @@ export class ConnectionsService {
         origin: connection.origin,
         state: connection.state,
         reason: connection.reason,
+        ...(connection.reference.app ? { app: connection.reference.app.name } : {}),
         tools: connection.tools,
       }));
       return textResult(true, JSON.stringify({ connections }));
@@ -181,9 +195,12 @@ export class ConnectionsService {
       );
     }
     if (!connection.tools.some((tool) => tool.name === toolName)) {
+      const app = connection.reference.app;
       return textResult(
         false,
-        `Connection ${connection.name} has no tool named ${toolName || "(missing)"}.`,
+        app
+          ? `Connection ${connection.name} is limited to ${app.name} and ${toolName || "(missing)"} is not one of its tools. Use a tool from list_connections.`
+          : `Connection ${connection.name} has no tool named ${toolName || "(missing)"}.`,
       );
     }
     const server = connection.reference.server;
@@ -196,20 +213,28 @@ export class ConnectionsService {
       );
     } catch (error) {
       const outcome = classifyCallError(error, server);
+      if (outcome.failure === "invalid-arguments") {
+        return textResult(false, rejectedArguments(redactError(error)));
+      }
       return textResult(false, outcome.reason ?? redactError(error));
     }
-    // The content is what the agent asked for, so it is returned as-is; only errors are masked.
-    const contentItems = callContentItems(result);
     if (result.isError) {
+      const text = firstText(result);
+      if (isInvalidArguments(text)) return textResult(false, rejectedArguments(redactText(text)));
       const outcome = classifyCallResult(result, server);
       return textResult(false, outcome.reason ?? "The tool reported an error.");
     }
-    return { success: true, contentItems };
+    // The content is what the agent asked for, so it is returned as-is; only errors are masked.
+    return { success: true, contentItems: callContentItems(result) };
   }
 
   #emit(): void {
     this.#onChanged(this.#store.list());
   }
+}
+
+function rejectedArguments(message: string): string {
+  return `The tool rejected its arguments: ${message.slice(0, 500)}. Check the tool's inputSchema in list_connections and call it again.`;
 }
 
 function textResult(success: boolean, text: string): DynamicToolResult {
@@ -238,7 +263,9 @@ function callContentItems(result: McpCallResult): DynamicToolResult["contentItem
       items.push({ type: "inputText", text: JSON.stringify(item) });
     }
   }
-  if (result.structuredContent !== undefined && items.length === 0) {
+  // Codex Apps answers with a short text ("Action completed") and puts the data in
+  // structuredContent, so it is always forwarded.
+  if (result.structuredContent !== undefined) {
     items.push({ type: "inputText", text: JSON.stringify(result.structuredContent) });
   }
   if (items.length === 0)

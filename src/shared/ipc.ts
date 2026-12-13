@@ -467,13 +467,26 @@ export type ConnectionFailure =
   | "incompatible"
   | "authorization"
   | "tool-error"
-  | "not-found";
+  | "not-found"
+  /** The test read's arguments were rejected: Bastion's proposal needs fixing, not the origin. */
+  | "invalid-arguments";
 
 export interface ConnectionTool {
   name: string;
   description: string;
   /** Set when the server's MCP annotations say the tool writes or deletes data. */
   writes?: boolean;
+  /** The tool's input schema, masked and size-capped. */
+  inputSchema?: Record<string, unknown>;
+}
+
+/**
+ * One app of a server that bundles several (Codex Apps). A connection scoped to it sees and
+ * calls only that app's tools.
+ */
+export interface ConnectionAppScope {
+  id: string;
+  name: string;
 }
 
 export interface ConnectionTestRead {
@@ -489,7 +502,7 @@ export interface McpConnection {
   id: string;
   name: string;
   origin: ConnectionOrigin;
-  reference: { kind: "origin-app-server"; server: string };
+  reference: { kind: "origin-app-server"; server: string; app?: ConnectionAppScope };
   tools: ConnectionTool[];
   testRead: ConnectionTestRead;
   state: ConnectionState;
@@ -608,6 +621,8 @@ export interface ConnectionPreview {
   name: string;
   origin: ConnectionOrigin;
   server: string;
+  /** Set when the connection covers only one app of a server that bundles several. */
+  app: ConnectionAppScope | null;
   via: string;
   tools: ConnectionTool[];
   testRead: ConnectionTestRead;

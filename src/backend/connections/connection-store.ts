@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type {
+  ConnectionAppScope,
   ConnectionFailure,
   ConnectionState,
   ConnectionTestRead,
@@ -19,6 +20,8 @@ interface StoredState {
 export interface ConnectionInput {
   name: string;
   server: string;
+  /** Limits the connection to one app of a server that bundles several. */
+  app?: ConnectionAppScope | null;
   tools: ConnectionTool[];
   testRead: ConnectionTestRead;
 }
@@ -45,6 +48,7 @@ const FAILURES: readonly ConnectionFailure[] = [
   "authorization",
   "tool-error",
   "not-found",
+  "invalid-arguments",
 ];
 
 /**
@@ -88,7 +92,10 @@ export class ConnectionStore {
     return connection ? structuredClone(connection) : null;
   }
 
-  /** Adds a Codex connection, or refreshes the one already linked to the same origin server. */
+  /**
+   * Adds a Codex connection, or refreshes the one already linked to the same origin server and
+   * app scope: the id stays stable per origin, server and scope.
+   */
   async upsert(input: ConnectionInput): Promise<McpConnection> {
     // Test-read arguments are functional values (ids, queries, limits) and are stored verbatim;
     // a credential-named argument is refused instead of masked.
@@ -99,14 +106,27 @@ export class ConnectionStore {
       );
     }
     const clean = { ...redactSecrets({ ...input, testRead: null }), testRead: input.testRead };
+    const app = input.app
+      ? {
+          id: requiredText(input.app.id, "App", 200),
+          name: requiredText(redactText(input.app.name), "App name", 120),
+        }
+      : null;
     const existing = this.#state.connections.find(
-      (candidate) => candidate.origin === "codex" && candidate.reference.server === clean.server,
+      (candidate) =>
+        candidate.origin === "codex" &&
+        candidate.reference.server === clean.server &&
+        (candidate.reference.app?.id ?? null) === (app?.id ?? null),
     );
     const record: McpConnection = {
       id: existing?.id ?? `conn_${randomUUID()}`,
       name: requiredText(clean.name, "Connection name", 120),
       origin: "codex",
-      reference: { kind: "origin-app-server", server: requiredText(clean.server, "Server", 200) },
+      reference: {
+        kind: "origin-app-server",
+        server: requiredText(clean.server, "Server", 200),
+        ...(app ? { app } : {}),
+      },
       tools: clean.tools.map(cleanTool),
       testRead: {
         tool: requiredText(clean.testRead.tool, "Test tool", 200),
@@ -174,11 +194,18 @@ export class ConnectionStore {
   }
 }
 
+const SCHEMA_STORE_LIMIT = 4_000;
+
 function cleanTool(tool: ConnectionTool): ConnectionTool {
+  const schema =
+    isRecord(tool.inputSchema) && JSON.stringify(tool.inputSchema).length <= SCHEMA_STORE_LIMIT
+      ? structuredClone(tool.inputSchema)
+      : null;
   return {
     name: requiredText(tool.name, "Tool name", 200),
     description: (tool.description ?? "").trim().slice(0, 1_000),
     ...(tool.writes === true ? { writes: true } : {}),
+    ...(schema ? { inputSchema: schema } : {}),
   };
 }
 
@@ -197,6 +224,10 @@ function isStoredConnection(value: unknown): value is McpConnection {
     isRecord(value.reference) &&
     value.reference.kind === "origin-app-server" &&
     typeof value.reference.server === "string" &&
+    (value.reference.app === undefined ||
+      (isRecord(value.reference.app) &&
+        typeof value.reference.app.id === "string" &&
+        typeof value.reference.app.name === "string")) &&
     Array.isArray(value.tools) &&
     value.tools.every(
       (tool) =>

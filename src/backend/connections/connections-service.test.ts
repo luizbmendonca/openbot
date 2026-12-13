@@ -4,11 +4,14 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AppServerError } from "../app-server-client";
 import {
   type CodexOriginBridge,
   classifyCallError,
   classifyCallResult,
   type McpCallResult,
+  type OriginServer,
+  toolApp,
 } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
 import { ConnectionsService } from "./connections-service";
@@ -91,6 +94,108 @@ describe("ConnectionsService agent tools", () => {
   });
 });
 
+describe("ConnectionsService structured results", () => {
+  it("always forwards structuredContent, also next to a text item", async () => {
+    const service = await createService([], undefined, {
+      result: {
+        content: [{ type: "text", text: "Action completed" }],
+        structuredContent: { files: [{ id: "SYNTH-1", name: "Synthetic.txt" }] },
+      },
+    });
+    const saved = await service.save(DOCS);
+    expect(saved.state).toBe("available");
+
+    const read = await service.handleTool(
+      toolCall("call_connection_tool", { connectionId: saved.id, tool: "read_document" }),
+    );
+    expect(read).toEqual({
+      success: true,
+      contentItems: [
+        { type: "inputText", text: "Action completed" },
+        { type: "inputText", text: '{"files":[{"id":"SYNTH-1","name":"Synthetic.txt"}]}' },
+      ],
+    });
+  });
+
+  it("counts a structured-only test read as success", () => {
+    expect(
+      classifyCallResult({ content: [], structuredContent: { items: [] } }, "docs"),
+    ).toMatchObject({ state: "available" });
+  });
+});
+
+describe("ConnectionsService app scopes", () => {
+  it("tells a tool's app from Codex Apps connector metadata or a dotted name", () => {
+    expect(
+      toolApp("google_drive_search", {
+        connector_id: "connector_drive",
+        connector_name: "google_drive",
+        connector_display_name: "Google Drive",
+      }),
+    ).toEqual({ id: "connector_drive", name: "Google Drive" });
+    expect(toolApp("google_drive.search", null)).toEqual({
+      id: "google_drive",
+      name: "google_drive",
+    });
+    expect(toolApp("search", {})).toBeNull();
+  });
+
+  it("keeps a scoped connection to its app's tools and rejects calls outside it", async () => {
+    const calls: string[] = [];
+    const service = await createService(calls, undefined, { servers: [appsOrigin()] });
+    const saved = await service.save({
+      name: "Google Drive",
+      server: "codex_apps",
+      app: { id: "connector_drive", name: "Google Drive" },
+      tools: [{ name: "google_drive_search", description: "Search Drive" }],
+      testRead: { tool: "google_drive_search", arguments: { query: "synthetic" } },
+    });
+    expect(saved.state).toBe("available");
+    // The retest refreshes tools from the aggregated server, but only the scoped app's.
+    expect(saved.tools.map((tool) => tool.name)).toEqual([
+      "google_drive_search",
+      "google_drive_fetch",
+    ]);
+
+    const listed = await service.handleTool(toolCall("list_connections", {}));
+    const connection = JSON.parse((listed.contentItems[0] as { text: string }).text).connections[0];
+    expect(connection.app).toBe("Google Drive");
+    expect(connection.tools.map((tool: { name: string }) => tool.name)).toEqual([
+      "google_drive_search",
+      "google_drive_fetch",
+    ]);
+
+    calls.length = 0;
+    const outside = await service.handleTool(
+      toolCall("call_connection_tool", { connectionId: saved.id, tool: "synthetic_pay_send" }),
+    );
+    expect(outside.success).toBe(false);
+    expect(JSON.stringify(outside)).toContain("limited to Google Drive");
+    expect(calls).toEqual([]);
+  });
+
+  it("keeps one stable id per origin, server and app scope", async () => {
+    const service = await createService([], undefined, { servers: [appsOrigin()] });
+    const input = (id: string, name: string, tool: string) => ({
+      name,
+      server: "codex_apps",
+      app: { id, name },
+      tools: [{ name: tool, description: tool }],
+      testRead: { tool, arguments: {} },
+    });
+    const drive = await service.add(
+      input("connector_drive", "Google Drive", "google_drive_search"),
+    );
+    const gmail = await service.add(input("connector_gmail", "Gmail", "gmail_search"));
+    const driveAgain = await service.add(
+      input("connector_drive", "Google Drive", "google_drive_fetch"),
+    );
+    expect(gmail.id).not.toBe(drive.id);
+    expect(driveAgain.id).toBe(drive.id);
+    expect(service.list()).toHaveLength(2);
+  });
+});
+
 describe("ConnectionsService test reads", () => {
   it("joins a test already in flight instead of starting a second read", async () => {
     const calls: string[] = [];
@@ -118,6 +223,50 @@ describe("ConnectionsService test reads", () => {
 });
 
 describe("connection outcome classification", () => {
+  it("treats rejected test arguments as Bastion's problem, not the origin's", () => {
+    // Codex 0.171 relays the server's -32602; 0.144.1 wraps it as -32603 "Mcp error: -32602".
+    for (const error of [
+      new AppServerError("Invalid params: missing required argument fileId", -32602),
+      new AppServerError(
+        "tool call failed for `drive/get_file`: Mcp error: -32602: Invalid params: missing required argument fileId",
+        -32603,
+      ),
+    ]) {
+      const outcome = classifyCallError(error, "drive");
+      expect(outcome).toMatchObject({ state: "unavailable", failure: "invalid-arguments" });
+      expect(outcome.reason).toMatch(
+        /^The test read's arguments were rejected: .*fileId.*\. Ask the assistant for a new test\.$/,
+      );
+    }
+    expect(
+      classifyCallResult(
+        {
+          content: [{ type: "text", text: "Invalid argument: fileId is required (token=TEST-x)" }],
+          isError: true,
+        },
+        "drive",
+      ),
+    ).toMatchObject({
+      failure: "invalid-arguments",
+      reason: expect.not.stringContaining("TEST-x"),
+    });
+  });
+
+  it("tells an agent that the tool rejected its arguments", async () => {
+    const service = await createService([], undefined, {
+      result: {
+        content: [{ type: "text", text: "Missing required parameter fileId" }],
+        isError: true,
+      },
+    });
+    const saved = await service.add(DOCS);
+    const call = await service.handleTool(
+      toolCall("call_connection_tool", { connectionId: saved.id, tool: "read_document" }),
+    );
+    expect(call.success).toBe(false);
+    expect(JSON.stringify(call)).toContain("The tool rejected its arguments: Missing required");
+  });
+
   it("does not mistake ordinary words for sign-in problems", () => {
     expect(
       classifyCallResult(
@@ -134,24 +283,61 @@ describe("connection outcome classification", () => {
   });
 });
 
-async function createService(calls: string[], gate?: Promise<void>): Promise<ConnectionsService> {
+const DOCS = {
+  name: "Docs",
+  server: "docs",
+  tools: [{ name: "read_document", description: "Read a document" }],
+  testRead: { tool: "read_document", arguments: {} },
+};
+
+function appsOrigin(): OriginServer {
+  const tool = (name: string, id: string, label: string) => ({
+    name,
+    description: name,
+    app: { id, name: label },
+    inputSchema: { type: "object", properties: { query: { type: "string" } } },
+  });
+  const tools = [
+    tool("google_drive_search", "connector_drive", "Google Drive"),
+    tool("google_drive_fetch", "connector_drive", "Google Drive"),
+    tool("gmail_search", "connector_gmail", "Gmail"),
+    { ...tool("synthetic_pay_send", "connector_pix", "Synthetic Pay"), writes: true },
+  ];
+  return {
+    name: "codex_apps",
+    title: null,
+    pluginId: null,
+    tools,
+    apps: [],
+    unsafeTools: ["synthetic_pay_send"],
+    needsSignIn: false,
+    toolsError: null,
+  };
+}
+
+async function createService(
+  calls: string[],
+  gate?: Promise<void>,
+  options: { result?: McpCallResult; servers?: OriginServer[] } = {},
+): Promise<ConnectionsService> {
   const bridge = {
     reset: () => undefined,
-    listServers: async () => [
-      {
-        name: "docs",
-        title: "Docs",
-        tools: [{ name: "read_document", description: "Read a document" }],
-        unsafeTools: [],
-        needsSignIn: false,
-        toolsError: null,
-      },
-    ],
+    listServers: async () =>
+      options.servers ?? [
+        {
+          name: "docs",
+          title: "Docs",
+          tools: [{ name: "read_document", description: "Read a document" }],
+          unsafeTools: [],
+          needsSignIn: false,
+          toolsError: null,
+        },
+      ],
     takeElicitation: () => false,
     callTool: async (server: string, tool: string): Promise<McpCallResult> => {
       calls.push(`${server}.${tool}`);
       await gate;
-      return { content: [{ type: "text", text: "DOC-SYNTH-42 body" }] };
+      return options.result ?? { content: [{ type: "text", text: "DOC-SYNTH-42 body" }] };
     },
   } as unknown as CodexOriginBridge;
   const service = new ConnectionsService(new ConnectionStore(root), bridge, () => undefined);
