@@ -104,6 +104,11 @@ const openbotApi: OpenBotDesktopApi = {
   connections: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.connectionsList),
     test: (connectionId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsTest, connectionId),
+    startSetup: () => ipcRenderer.invoke(IPC_CHANNELS.connectionsStartSetup),
+    sendSetupMessage: (text) => ipcRenderer.invoke(IPC_CHANNELS.connectionsSendSetupMessage, text),
+    confirmProposal: (proposalId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsConfirmProposal, proposalId),
+    closeSetup: () => ipcRenderer.invoke(IPC_CHANNELS.connectionsCloseSetup),
   },
   browser: {
     open: (input) => ipcRenderer.invoke(IPC_CHANNELS.browserOpen, input),

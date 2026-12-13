@@ -232,6 +232,14 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.connectionsTest, (connectionId: unknown) =>
     service.testConnection(requireString(connectionId, "connectionId")),
   );
+  handleTrusted(IPC_CHANNELS.connectionsStartSetup, () => service.startConnectionSetup());
+  handleTrusted(IPC_CHANNELS.connectionsSendSetupMessage, (text: unknown) =>
+    service.sendConnectionSetupMessage(requireString(text, "text")),
+  );
+  handleTrusted(IPC_CHANNELS.connectionsConfirmProposal, (proposalId: unknown) =>
+    service.confirmConnectionProposal(requireString(proposalId, "proposalId")),
+  );
+  handleTrusted(IPC_CHANNELS.connectionsCloseSetup, () => service.closeConnectionSetup());
 
   handleTrusted(IPC_CHANNELS.browserOpen, (input: unknown) => {
     const parsed = parseBrowserOpen(input);

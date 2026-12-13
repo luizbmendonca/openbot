@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { AgentEvent } from "../shared/ipc";
+import type { AgentEvent, ConnectionSetupSnapshot } from "../shared/ipc";
 import { AgentService } from "./agent-service";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
@@ -44,6 +44,8 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_MCP_SERVERS;
   delete process.env.OPENBOT_FAKE_MCP_CALL;
   delete process.env.OPENBOT_FAKE_DYNAMIC_CALL;
+  delete process.env.OPENBOT_FAKE_SETUP_TOOL;
+  delete process.env.OPENBOT_FAKE_SETUP_PROPOSAL;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -828,6 +830,207 @@ describe.sequential("AgentService connections", () => {
   });
 });
 
+describe.sequential("AgentService connection setup assistant", () => {
+  const docsWithSecrets = () =>
+    JSON.stringify([
+      fakeServer("calendar", ["list_events"]),
+      {
+        ...fakeServer("docs", ["read_document"]),
+        tools: {
+          read_document: {
+            name: "read_document",
+            description: "Reads docs. Authorization: Bearer sk-TEST-2222222222222222222222",
+            inputSchema: {},
+          },
+        },
+        httpUrl: "https://mcp.example.test/docs?access_token=sk-TEST-5555555555555555555555",
+      },
+    ]);
+
+  it("masks secrets, previews the Codex server and saves only after the user confirms", async () => {
+    process.env.OPENBOT_FAKE_MCP_SERVERS = docsWithSecrets();
+    process.env.OPENBOT_FAKE_SETUP_PROPOSAL = JSON.stringify({
+      server: "docs",
+      name: "Docs",
+      testTool: "read_document",
+      testArguments: { id: "DOC-SYNTH-42" },
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const sessions: ConnectionSetupSnapshot[] = [];
+    service.on("event", (event) => {
+      if (event.type === "connection-setup") sessions.push(event.session);
+    });
+    await service.initialize();
+
+    await expect(service.startConnectionSetup()).resolves.toMatchObject({
+      open: true,
+      busy: false,
+      messages: [],
+      preview: null,
+    });
+    await service.sendConnectionSetupMessage(
+      "Use the docs MCP from Codex. My token is sk-TEST-3333333333333333333333",
+    );
+    await waitFor(() => {
+      const last = sessions.at(-1);
+      return Boolean(last?.preview && !last.busy);
+    });
+
+    const requests = await protocolMessages();
+    const setupStart = requests.find(
+      (message) =>
+        message.method === "thread/start" &&
+        JSON.stringify(message.params).includes("bastion_setup"),
+    );
+    expect(setupStart?.params).toMatchObject({
+      ephemeral: true,
+      sandbox: "read-only",
+      approvalPolicy: "never",
+      config: { "features.shell_tool": false, "features.unified_exec": false },
+      dynamicTools: [expect.objectContaining({ type: "namespace", name: "bastion_setup" })],
+      developerInstructions: expect.stringContaining("bastion_setup.list_codex_mcp_servers"),
+    });
+    // The setup assistant owns the first thread; no agent thread exists yet.
+    const setupTurn = requests.find((message) => message.method === "turn/start");
+    expect(setupTurn?.params).toMatchObject({
+      threadId: "thread-1",
+      input: [{ type: "text", text: expect.stringContaining("My token is ••••") }],
+    });
+    const listResponse = requests.find((message) => message.id === "setup-list-setup-turn-1");
+    expect(JSON.stringify(listResponse?.result)).toContain("Codex App Server, 2 MCP servers");
+    expect(JSON.stringify(listResponse?.result)).toContain("read_document");
+    const proposeResponse = requests.find((message) => message.id === "setup-propose-setup-turn-1");
+    expect(proposeResponse?.result).toMatchObject({ success: true });
+    expect(JSON.stringify(requests)).not.toContain("sk-TEST");
+
+    const session = sessions.at(-1) as ConnectionSetupSnapshot;
+    expect(session.preview).toMatchObject({
+      name: "Docs",
+      origin: "codex",
+      server: "docs",
+      via: "Through origin: Codex App Server",
+      tools: [{ name: "read_document", description: expect.stringContaining("Reads docs.") }],
+      testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+    });
+    expect(session.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+    expect(JSON.stringify(sessions)).not.toContain("sk-TEST");
+    expect(service.listConnections()).toEqual([]);
+
+    const proposalId = session.preview?.proposalId ?? "";
+    await expect(service.confirmConnectionProposal(proposalId)).resolves.toMatchObject({
+      name: "Docs",
+      origin: "codex",
+      reference: { kind: "origin-app-server", server: "docs" },
+      state: "available",
+    });
+    await expect(service.confirmConnectionProposal(proposalId)).rejects.toThrow(
+      "no longer current",
+    );
+    expect(service.listConnections()).toHaveLength(1);
+    const stored = await readFile(join(root, "user-data", "connections.json"), "utf8");
+    expect(stored).not.toContain("sk-TEST");
+    expect(stored).not.toContain("access_token");
+  });
+
+  it("explains a missing server, proposes nothing and saves nothing", async () => {
+    process.env.OPENBOT_FAKE_MCP_SERVERS = docsWithSecrets();
+    process.env.OPENBOT_FAKE_SETUP_PROPOSAL = JSON.stringify({
+      server: "wiki",
+      testTool: "read_page",
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const sessions: ConnectionSetupSnapshot[] = [];
+    service.on("event", (event) => {
+      if (event.type === "connection-setup") sessions.push(event.session);
+    });
+    await service.initialize();
+    await service.startConnectionSetup();
+    await service.sendConnectionSetupMessage("I want the wiki MCP from Codex");
+    await waitFor(async () =>
+      (await protocolMessages()).some((message) => message.id === "setup-propose-setup-turn-1"),
+    );
+    await waitFor(() => sessions.at(-1)?.busy === false);
+
+    const response = (await protocolMessages()).find(
+      (message) => message.id === "setup-propose-setup-turn-1",
+    );
+    expect(response?.result).toMatchObject({ success: false });
+    expect(JSON.stringify(response?.result)).toContain("calendar, docs");
+    expect(sessions.at(-1)?.preview).toBeNull();
+    expect(service.listConnections()).toEqual([]);
+  });
+
+  it("closing mid-turn interrupts the assistant and leaves no connection behind", async () => {
+    process.env.OPENBOT_FAKE_MCP_SERVERS = docsWithSecrets();
+    process.env.OPENBOT_FAKE_SETUP_TOOL = "propose-hold";
+    process.env.OPENBOT_FAKE_SETUP_PROPOSAL = JSON.stringify({
+      server: "docs",
+      testTool: "read_document",
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const sessions: ConnectionSetupSnapshot[] = [];
+    service.on("event", (event) => {
+      if (event.type === "connection-setup") sessions.push(event.session);
+    });
+    await service.initialize();
+    await service.startConnectionSetup();
+    await service.sendConnectionSetupMessage("Link docs");
+    await waitFor(() => Boolean(sessions.at(-1)?.preview));
+    const proposalId = sessions.at(-1)?.preview?.proposalId ?? "";
+    expect(sessions.at(-1)?.busy).toBe(true);
+
+    await service.closeConnectionSetup();
+
+    expect(sessions.at(-1)).toEqual({
+      open: false,
+      busy: false,
+      messages: [],
+      preview: null,
+      error: null,
+    });
+    expect(await protocolMessages()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          method: "turn/interrupt",
+          params: { threadId: "thread-1", turnId: "setup-turn-1" },
+        }),
+      ]),
+    );
+    await expect(service.confirmConnectionProposal(proposalId)).rejects.toThrow(
+      "no longer current",
+    );
+    expect(service.listConnections()).toEqual([]);
+  });
+
+  it("rejects setup tools from agent threads and refuses to start without Codex", async () => {
+    process.env.OPENBOT_FAKE_MCP_SERVERS = docsWithSecrets();
+    process.env.OPENBOT_FAKE_DYNAMIC_CALL = JSON.stringify({
+      namespace: "bastion_setup",
+      tool: "propose_connection",
+      arguments: { server: "docs", testTool: "read_document" },
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    await service.sendMessage({ botId: "chief", text: "Try to link docs yourself" });
+    await waitFor(async () =>
+      (await protocolMessages()).some((message) => message.id === "agent-dynamic-1"),
+    );
+    const response = (await protocolMessages()).find((message) => message.id === "agent-dynamic-1");
+    expect(response?.result).toMatchObject({ success: false });
+    expect(service.listConnections()).toEqual([]);
+    await service.stop();
+
+    process.env.OPENBOT_CODEX_PATH = join(root, "missing-codex");
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    await expect(service.startConnectionSetup()).rejects.toThrow(/Codex/);
+  });
+});
+
 function fakeServer(name: string, tools: string[]): Record<string, unknown> {
   return {
     name,
@@ -932,6 +1135,14 @@ let turnCounter = 0;
 const turns = new Map();
 let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
 const startedThreads = new Set();
+const setupThreads = new Set();
+const setupTurns = new Map();
+const finishSetupTurn = (threadId, turnId, text) => {
+  const item = { type: "agentMessage", id: "setup-message-" + turnId, text };
+  write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: item.id, delta: text } });
+  write({ method: "item/completed", params: { threadId, turnId, item } });
+  write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+};
 const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -955,6 +1166,7 @@ process.stdin.on("data", (chunk) => {
       if (message.method === "thread/start") {
         const threadId = "thread-" + (++threadCounter);
         startedThreads.add(threadId);
+        if ((message.params.dynamicTools || []).some((tool) => tool.name === "bastion_setup")) setupThreads.add(threadId);
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
       }
       if (message.method === "mcpServerStatus/list") {
@@ -987,7 +1199,28 @@ process.stdin.on("data", (chunk) => {
         if (delay > 0) setTimeout(respond, delay);
         else respond();
       }
-      if (message.method === "turn/start") {
+      if (typeof message.id === "string" && message.id.startsWith("setup-") && !message.method) {
+        const match = /^setup-(list|propose)-(.+)$/.exec(message.id);
+        const step = match && match[1];
+        const turnId = match && match[2];
+        const setup = setupTurns.get(turnId);
+        const mode = process.env.OPENBOT_FAKE_SETUP_TOOL || "propose";
+        if (setup && step === "list" && mode !== "list") {
+          write({ id: "setup-propose-" + turnId, method: "item/tool/call", params: { threadId: setup.threadId, turnId, callId: "propose-" + turnId, namespace: "bastion_setup", tool: "propose_connection", arguments: JSON.parse(process.env.OPENBOT_FAKE_SETUP_PROPOSAL || "{}") } });
+        } else if (setup && mode !== "propose-hold") {
+          finishSetupTurn(setup.threadId, turnId, "Review the preview card. You pasted Bearer sk-TEST-4444444444444444444444.");
+        }
+      }
+      if (message.method === "turn/start" && setupThreads.has(message.params.threadId)) {
+        const turnId = "setup-turn-" + (++turnCounter);
+        const threadId = message.params.threadId;
+        setupTurns.set(turnId, { threadId });
+        write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+        write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+        if (process.env.OPENBOT_FAKE_SETUP_TOOL !== "hold") {
+          write({ id: "setup-list-" + turnId, method: "item/tool/call", params: { threadId, turnId, callId: "list-" + turnId, namespace: "bastion_setup", tool: "list_codex_mcp_servers", arguments: {} } });
+        }
+      } else if (message.method === "turn/start") {
         const turnId = "turn-" + (++turnCounter);
         turns.set(turnId, { id: turnId, status: "inProgress", items: [] });
         const respondToStart = () => write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });

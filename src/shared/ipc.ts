@@ -35,6 +35,10 @@ export const IPC_CHANNELS = {
   agentEvent: "agent:event",
   connectionsList: "connections:list",
   connectionsTest: "connections:test",
+  connectionsStartSetup: "connections:start-setup",
+  connectionsSendSetupMessage: "connections:send-setup-message",
+  connectionsConfirmProposal: "connections:confirm-proposal",
+  connectionsCloseSetup: "connections:close-setup",
   browserOpen: "browser:open",
   browserActivate: "browser:activate",
   browserClose: "browser:close",
@@ -450,6 +454,7 @@ export type AgentEvent =
   | { type: "browser-changed"; tabs: BrowserTab[]; activeTabId: string | null }
   | { type: "browser-control-changed"; state: BrowserControlState }
   | { type: "connections-changed"; connections: McpConnection[] }
+  | { type: "connection-setup"; session: ConnectionSetupSnapshot }
   | { type: "error"; botId?: string; code: string; message: string };
 
 /** Where a connection's MCP server is configured and authenticated. Only Codex in phase 01. */
@@ -595,9 +600,39 @@ export interface MaintenanceDesktopApi {
   exportDiagnostics: () => Promise<ExportResult>;
 }
 
+/** What the user confirms before Bastion saves a connection. Never contains secret values. */
+export interface ConnectionPreview {
+  proposalId: string;
+  name: string;
+  origin: ConnectionOrigin;
+  server: string;
+  via: string;
+  tools: ConnectionTool[];
+  testRead: ConnectionTestRead;
+}
+
+export interface ConnectionSetupMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  status: "streaming" | "completed" | "failed";
+}
+
+export interface ConnectionSetupSnapshot {
+  open: boolean;
+  busy: boolean;
+  messages: ConnectionSetupMessage[];
+  preview: ConnectionPreview | null;
+  error: string | null;
+}
+
 export interface ConnectionsDesktopApi {
   list: () => Promise<McpConnection[]>;
   test: (connectionId: string) => Promise<McpConnection>;
+  startSetup: () => Promise<ConnectionSetupSnapshot>;
+  sendSetupMessage: (text: string) => Promise<ConnectionSetupSnapshot>;
+  confirmProposal: (proposalId: string) => Promise<McpConnection>;
+  closeSetup: () => Promise<void>;
 }
 
 export interface OpenBotDesktopApi {

@@ -11,6 +11,7 @@ import type {
   AgentStatus,
   AttachmentDataInput,
   BotSummary,
+  ConnectionSetupSnapshot,
   ConversationSnapshot,
   DraftAttachment,
   McpConnection,
@@ -42,6 +43,7 @@ import {
   BASTION_CONNECTIONS_NAMESPACE,
   ConnectionsService,
 } from "./connections/connections-service";
+import { BASTION_SETUP_NAMESPACE, ConnectionSetupSession } from "./connections/setup-session";
 import {
   mergeConversationSnapshots,
   newAssistantMessage,
@@ -110,6 +112,8 @@ const INITIAL_STATUS: AgentStatus = {
   fullAccess: true,
 };
 
+const DEFAULT_CODEX_MODEL = "gpt-5.6-luna";
+
 const FALLBACK_MODELS: AgentModelOption[] = [
   {
     id: "gpt-5.6-luna",
@@ -170,6 +174,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #mailbox: MailboxStore;
   readonly #browser: BrowserHost;
   readonly #connections: ConnectionsService;
+  readonly #connectionSetup: ConnectionSetupSession;
   readonly #computerUsePrerequisites: (() => ComputerUsePrerequisites) | null;
   readonly #requestTimeoutMs: number;
   readonly #snapshots = new Map<string, ConversationSnapshot>();
@@ -212,11 +217,21 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#computerUsePrerequisites = computerUsePrerequisites;
     this.#requestTimeoutMs = requestTimeoutMs;
     this.#preferredProvider = preferredProvider;
+    const resolveCodexOrigin = () => this.#resolveCodexOrigin();
     this.#connections = new ConnectionsService(
       new ConnectionStore(store.userDataPath),
-      new CodexOriginBridge(() => this.#resolveCodexOrigin(), store.sharedRoot),
+      new CodexOriginBridge(resolveCodexOrigin, store.sharedRoot),
       (connections) => this.#emit({ type: "connections-changed", connections }),
     );
+    this.#connectionSetup = new ConnectionSetupSession({
+      resolveClient: resolveCodexOrigin,
+      bridge: this.#connections.bridge,
+      connections: this.#connections,
+      cwd: store.sharedRoot,
+      model: () =>
+        this.#models.find((model) => !isClaudeModel(model.id))?.id ?? DEFAULT_CODEX_MODEL,
+      onChanged: (session) => this.#emit({ type: "connection-setup", session }),
+    });
     this.#browser.onChanged((tabs, activeTabId) => {
       this.#emit({ type: "browser-changed", tabs, activeTabId });
     });
@@ -248,6 +263,30 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   testConnection(connectionId: string): Promise<McpConnection> {
     return this.#connections.test(connectionId);
+  }
+
+  /** Opens the conversational setup assistant on its own ephemeral Codex thread. */
+  async startConnectionSetup(): Promise<ConnectionSetupSnapshot> {
+    try {
+      return await this.#connectionSetup.start();
+    } catch (error) {
+      if (error instanceof OriginUnavailableError && error.outcome.reason) {
+        throw new Error(error.outcome.reason);
+      }
+      throw error;
+    }
+  }
+
+  sendConnectionSetupMessage(text: string): Promise<ConnectionSetupSnapshot> {
+    return this.#connectionSetup.send(text);
+  }
+
+  confirmConnectionProposal(proposalId: string): Promise<McpConnection> {
+    return this.#connectionSetup.confirm(proposalId);
+  }
+
+  closeConnectionSetup(): Promise<void> {
+    return this.#connectionSetup.close();
   }
 
   async createBot(): Promise<BotSummary> {
@@ -666,7 +705,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #handleExit(client: AgentClient, error: Error): void {
     if (this.#clients.get(client.provider) !== client || this.#stopping) return;
     this.#clients.delete(client.provider);
-    if (client.provider === "codex") this.#connections.bridge.reset();
+    if (client.provider === "codex") {
+      this.#connections.bridge.reset();
+      this.#connectionSetup.handleClientExit(client);
+    }
     void client.stop().catch(() => undefined);
     this.#loadedThreads.clear();
     this.#clearCompactionRuntime();
@@ -827,6 +869,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           }
           if (request.params.namespace === "openbot") {
             client.respond(request.id, await this.#handleOpenBotTool(request.params));
+            return;
+          }
+          if (request.params.namespace === BASTION_SETUP_NAMESPACE) {
+            client.respond(request.id, await this.#connectionSetup.handleTool(request.params));
             return;
           }
           if (request.params.namespace === BASTION_CONNECTIONS_NAMESPACE) {
@@ -1278,6 +1324,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #handleNotification(notification: AppServerNotification): void {
     const params = notification.params;
     const threadId = getString(params, "threadId");
+    if (threadId && threadId === this.#connectionSetup.threadId) {
+      this.#connectionSetup.handleNotification(notification);
+      return;
+    }
     const botId = threadId ? this.#threadToBot.get(threadId) : undefined;
 
     switch (notification.method) {
