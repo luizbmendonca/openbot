@@ -116,11 +116,21 @@ export class ChatAgentClient
             },
           });
           const result = await response;
-          if (!isRecord(result) || result.success !== true)
-            throw Error("The memory operation was refused.");
-          return getArray(result, "contentItems")
+          if (!isRecord(result)) throw Error("Invalid memory tool response.");
+          const text = getArray(result, "contentItems")
             .map((item) => getString(item, "text") ?? "")
             .join("\n");
+          if (result.success === true) return text;
+          if (result.success === false) {
+            const body = JSON.parse(text);
+            if (
+              isRecord(body) &&
+              body.error === "invalid_memory_arguments" &&
+              body.applied === false
+            )
+              return text;
+          }
+          throw Error("The memory operation was refused.");
         } finally {
           this.#memoryCalls.delete(id);
           signal.removeEventListener("abort", abort);

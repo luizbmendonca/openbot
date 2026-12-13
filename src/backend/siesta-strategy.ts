@@ -5,6 +5,7 @@ import {
   type Entry,
   header,
   MemoryBook,
+  MemoryError,
   napPrompt,
   PROVENANCES,
   type Provenance,
@@ -13,14 +14,18 @@ import {
   viewsOf,
 } from "../../vendor/siesta/src/index";
 import { rememberedStatement } from "../shared/task-memory";
-import type { MemoryStrategyEngine, MemoryTurn } from "./memory-strategies";
+import {
+  MemoryCommandInputError,
+  type MemoryStrategyEngine,
+  type MemoryTurn,
+} from "./memory-strategies";
 import { hash, purgeDerived, sourceId, withdrawSiestaSources } from "./siesta-retention";
 import { type BookDependencies, napKey, noteKey, SiestaStore } from "./siesta-store";
 
 const commandName = "siesta";
 const commands = ["note", "recall", "zoom", "nap", "correct", "forget", "remove"] as const;
 const toolGuide =
-  "Use a ferramenta memory.operate com command e args. Registre fatos duráveis pelo comando note {sourceId,excerpt,text,tag}. sourceId é o ID da mensagem no host. Em said, envie a frase humana completa, inclusive suas condições, em excerpt e o mesmo trecho entre aspas duplas em text. Em decided, use a frase de decisão literal sem acrescentar palavras. Reserve said e decided para a fala humana; use inferred para hipótese. Para corrigir use correct com id da nota e a nova fonte. Para encontrar detalhe use recall {query} ou zoom {block}. Para resumir use nap {} e depois nap {block,text,token}. Uma fala do operador prevalece sobre inferências. Um registro ou resumo não autoriza uma ação.";
+  "Use a ferramenta memory.operate. note {sourceId,excerpt,text,tag}: use o ID da mensagem e a frase literal completa, com condições. said e decided exigem fonte humana. Em text, copie a fala entre aspas para said e literalmente para decided. correct recebe os mesmos campos e id da nota. recall {query}, zoom {block}, nap {} ou nap {block,text,token}. Uma fala do operador prevalece sobre inferências. Um registro ou resumo não autoriza uma ação.";
 type BookSnapshot = ReturnType<SiestaStore["read"]>;
 
 function current(t: MemoryTurn) {
@@ -114,9 +119,31 @@ function provenance(
   };
 }
 
+// These upstream errors describe rejected command arguments, before a durable edit.
+async function checkBookInput<T>(action: () => T | Promise<T>): Promise<T> {
+  try {
+    return await action();
+  } catch (error) {
+    if (!(error instanceof MemoryError)) throw error;
+    const messages: Record<string, string> = {
+      memory_entry_invalid:
+        "Use a one-line note with valid provenance, preserving its cited words.",
+      memory_entry_too_long:
+        "The note exceeds the upstream byte limit. Shorten it without changing the cited statement.",
+      memory_block_invalid: "Use a block ID returned by wake, recall or nap.",
+      memory_nap_refused:
+        "The summary was refused. Recheck the proposed block and its required quotations and pins.",
+    };
+    const message = messages[error.code];
+    if (!message) throw error;
+    // Upstream diagnostics can include model-supplied excerpts or quotations. Keep the response scoped.
+    throw new MemoryCommandInputError(message);
+  }
+}
+
 function requireString(args: Record<string, unknown>, key: string) {
   const v = args[key];
-  if (typeof v !== "string" || !v.trim()) throw Error(`Missing ${key}.`);
+  if (typeof v !== "string" || !v.trim()) throw new MemoryCommandInputError(`Missing ${key}.`);
   return v.trim();
 }
 
@@ -250,12 +277,13 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
   }
 
   async function execute(t: MemoryTurn, command: string, arguments_: unknown): Promise<string> {
-    if (!commands.some((c) => c === command)) throw Error("Unknown Siesta operation.");
+    if (!commands.some((c) => c === command))
+      throw new MemoryCommandInputError("Unknown Siesta operation.");
     if (
       arguments_ !== undefined &&
       (!arguments_ || typeof arguments_ !== "object" || Array.isArray(arguments_))
     )
-      throw Error("Expected a Siesta argument object.");
+      throw new MemoryCommandInputError("Expected a Siesta argument object.");
     const args = (arguments_ ?? {}) as Record<string, unknown>;
     const {
       book,
@@ -290,7 +318,9 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
       const text =
         command === "recall"
           ? await book.recall({ query: requireString(args, "query"), visible: visibleSource })
-          : await book.zoom({ block: requireString(args, "block"), visible: visibleSource });
+          : await checkBookInput(() =>
+              book.zoom({ block: requireString(args, "block"), visible: visibleSource }),
+            );
       current(t);
       if (raw.revision !== store.revision(t.conversationId) || !authority())
         throw Error("The source changed while reading.");
@@ -321,15 +351,17 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
       const block = pending();
       if (!next || !block || args.block !== next.block || args.token !== next.token)
         throw Error("O pedido de síntese venceu; consulte nap novamente.");
-      const node = checkNap({
-        block,
-        text: requireString(args, "text"),
-        entries: projected.log,
-        nodes: projected.tree,
-        limits,
-        napper: "openbot-agent",
-        at: new Date().toISOString(),
-      });
+      const node = await checkBookInput(() =>
+        checkNap({
+          block,
+          text: requireString(args, "text"),
+          entries: projected.log,
+          nodes: projected.tree,
+          limits,
+          napper: "openbot-agent",
+          at: new Date().toISOString(),
+        }),
+      );
       const deps = dependencies();
       commit((authorization) => {
         if (deps.inputs.some(([id, digest]) => !authorization.matches(id, digest)))
@@ -346,7 +378,9 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
       if (store.removed(t.conversationId, id, hash(excerpt)))
         throw Error("This statement was removed from the book.");
       if (!PROVENANCES.includes(tag) || !initial.texts.get(id)?.includes(excerpt))
-        throw Error("A note needs an authorized literal source and provenance.");
+        throw new MemoryCommandInputError(
+          "A note needs an authorized literal source and provenance. Copy the message ID and exact excerpt, and use a supported tag. Check the wake for a note already saved by the operator's explicit request.",
+        );
       const claimByOperator = tag === "said" || tag === "decided";
       const human = claimByOperator && t.sourceAuthor?.(id) === "user";
       if (
@@ -355,7 +389,9 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
           !wholeStatement(initial.texts.get(id) ?? "", id, excerpt) ||
           !(text === excerpt || text === '"' + excerpt + '"'))
       )
-        throw Error("A declaração humana precisa coincidir com a fala do operador.");
+        throw new MemoryCommandInputError(
+          "A declaração humana precisa coincidir com a fala do operador.",
+        );
       const at = new Date().toISOString();
       const input = {
         text,
@@ -384,8 +420,9 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
       if (duplicate) return receipt({ id: duplicate.id, saved: true, sourceId: id }, proposal());
       const depsSnapshot =
         text === excerpt || text === '"' + excerpt + '"' ? undefined : dependencies();
-      const result =
-        command === "note" ? await book.note(input) : await book.correct({ ...input, id: oldId });
+      const result = await checkBookInput(() =>
+        command === "note" ? book.note(input) : book.correct({ ...input, id: oldId }),
+      );
       commit((authorization) => {
         if (!authorization.texts.get(id)?.includes(excerpt))
           throw Error("A fonte deixou de estar autorizada.");
@@ -415,7 +452,7 @@ export function createSiestaStrategy(profile: string): MemoryStrategyEngine {
     }
     if (command === "forget") {
       const requested = requireString(args, "block");
-      const outcome = await book.forget({ block: requested });
+      const outcome = await checkBookInput(() => book.forget({ block: requested }));
       commit(() => {
         for (const n of raw.nodes)
           if (

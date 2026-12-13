@@ -53,7 +53,7 @@ import {
 } from "./conversation-snapshots";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import { type MemoryAnswerOptions, memoryAnswerFormat, renderMemoryAnswer } from "./memory-answer";
-import { memoryStrategyTools } from "./memory-strategies";
+import { MemoryCommandInputError, memoryStrategyTools } from "./memory-strategies";
 import {
   type AccountRateLimitResult,
   type AccountRateLimitsReadResult,
@@ -1270,23 +1270,34 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
               !bot ||
               !delivery ||
               this.#snapshots.get(bot.id)?.activeTurnId !== turnId ||
-              delivery.delivery.recipientBotId !== id ||
-              !isRecord(input) ||
-              typeof input.command !== "string"
+              delivery.delivery.recipientBotId !== id
             )
               throw new Error("Memory tool requires the active conversation and turn.");
-            const output = await this.#store.taskMemory.executeStrategy(
-              bot.id,
-              delivery.delivery.id,
-              input.command,
-              input.args,
-              this.#memoryTarget(bot),
-              8192,
-            );
-            client.respond(request.id, {
-              success: true,
-              contentItems: [{ type: "inputText", text: output }],
-            });
+            try {
+              if (!isRecord(input) || typeof input.command !== "string")
+                throw new MemoryCommandInputError(
+                  "Supply command and args for this memory operation.",
+                );
+              const output = await this.#store.taskMemory.executeStrategy(
+                bot.id,
+                delivery.delivery.id,
+                input.command,
+                input.args,
+                this.#memoryTarget(bot),
+                8192,
+              );
+              client.respond(request.id, {
+                success: true,
+                contentItems: [{ type: "inputText", text: output }],
+              });
+            } catch (error) {
+              if (!(error instanceof MemoryCommandInputError) || (policy && !policy.current()))
+                throw error;
+              client.respond(request.id, {
+                success: false,
+                contentItems: [{ type: "inputText", text: error.result() }],
+              });
+            }
             return;
           }
           if (request.params.namespace === "openbot") {

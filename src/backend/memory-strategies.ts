@@ -1,6 +1,17 @@
 import type { ConversationMessage } from "../shared/ipc";
 import type { ConversationMemoryStrategy, MemoryStrategyChoice } from "../shared/task-memory";
 
+/** A public argument error raised before the attempted operation can write anything. */
+export class MemoryCommandInputError extends Error {
+  result() {
+    return JSON.stringify({
+      error: "invalid_memory_arguments",
+      applied: false,
+      message: this.message,
+    });
+  }
+}
+
 export interface MemoryTarget {
   provider?: string;
   destination?: string;

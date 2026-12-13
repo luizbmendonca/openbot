@@ -6,7 +6,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ConversationMessage } from "../shared/ipc";
-import { type MemoryStrategyEngine, MemoryStrategyRegistry } from "./memory-strategies";
+import {
+  MemoryCommandInputError,
+  type MemoryStrategyEngine,
+  MemoryStrategyRegistry,
+} from "./memory-strategies";
 import { createSiestaStrategy } from "./siesta-strategy";
 import { TaskMemory } from "./task-memory";
 import { TaskMemoryIndex } from "./task-memory-index";
@@ -238,6 +242,22 @@ it("withdraws one expired assertion from a paused book and its descendants befor
   const result = await memory.turnContext("a", "q", 4096);
   expect(result.text).toContain("8 mil");
   expect(result.text).not.toContain("JACUTINGA");
+});
+
+it("preserves the active turn when a revision command rejects its arguments before any write", async () => {
+  const engine = fixture();
+  engine.revisesContext = ["correct"];
+  engine.execute = async () => {
+    throw new MemoryCommandInputError("Invalid excerpt.");
+  };
+  memory = open(engine);
+  await memory.setStrategy("a", engine.id, null, target);
+  memory.bindTurn("a", "edit", target);
+  const current = memory.guardTurn("a", target);
+  await expect(memory.executeStrategy("a", "edit", "correct", {}, target, 512)).rejects.toThrow(
+    "Invalid excerpt",
+  );
+  expect(current()).toBe(true);
 });
 
 it("retires an enriched session even when a book edit commits before its acknowledgement fails", async () => {

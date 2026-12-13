@@ -666,6 +666,105 @@ O documento descreve variações sazonais.`);
     }
   }, 30000);
 
+  it("lets a local model correct a rejected literal note within the same turn", async () => {
+    const claim = "A entrega ficou para 31 de maio.";
+    const replies: { applied?: boolean; error?: string; saved?: boolean; sourceId?: string }[] = [];
+    let count = 0;
+    const server = createServer(async (req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      const send = (value: unknown) => res.end(JSON.stringify(value));
+      if (req.url === "/v1/models") return send({ data: [{ id: "installed" }] });
+      if (req.url === "/api/show") return send({ capabilities: ["completion", "tools"] });
+      if (req.url === "/api/ps")
+        return send({ models: [{ name: "installed", context_length: 16384 }] });
+      if (req.url !== "/v1/chat/completions") return res.writeHead(404).end();
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const request = JSON.parse(Buffer.concat(chunks).toString());
+      const text = request.messages[0].content;
+      const id = text.match(/ID da mensagem atual:\s*(\S+)/u)?.[1];
+      const last = request.messages.at(-1);
+      if (last.role === "tool") replies.push(JSON.parse(last.content));
+      ++count;
+      if (count > 2)
+        return send({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { role: "assistant", content: "Entrega registrada com a fonte." },
+            },
+          ],
+        });
+      const args = {
+        command: "note",
+        args: {
+          sourceId: id,
+          excerpt: count === 1 ? "Trecho inexistente." : claim,
+          tag: "decided",
+          text: claim,
+        },
+      };
+      return send({
+        choices: [
+          {
+            finish_reason: "tool_calls",
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                {
+                  id: "attempt-" + count,
+                  type: "function",
+                  function: { name: "memory_operate", arguments: JSON.stringify(args) },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw Error("Missing test endpoint.");
+    try {
+      const { store, mailbox } = stores();
+      const current = new AgentService(store, mailbox, fakeBrowser(), null, 30000, "ollama");
+      service = current;
+      current.providerSettings = new ProviderSettingsStore(join(root, "providers-test.json"), {
+        encrypt() {
+          throw Error("No secrets");
+        },
+        decrypt() {
+          throw Error("No secrets");
+        },
+      });
+      await current.providerSettings.load();
+      await current.providerSettings.save({
+        provider: "ollama",
+        model: "installed",
+        endpoint: `http://127.0.0.1:${address.port}/v1`,
+        allowFileTool: false,
+        contextWindow: 16384,
+      });
+      await current.initialize();
+      const bot = await current.createBot();
+      expect((await current.setMemoryStrategy(bot.id, "siesta")).effective).toBe("siesta");
+      const sent = await current.sendMessage({ botId: bot.id, text: claim });
+      await vi.waitFor(() =>
+        expect(
+          current.listQueue(bot.id).deliveries.find((d) => d.id === sent.deliveries[0].id)?.status,
+        ).toBe("completed"),
+      );
+      expect(replies).toEqual([
+        expect.objectContaining({ applied: false, error: "invalid_memory_arguments" }),
+        expect.objectContaining({ saved: true, sourceId: sent.deliveries[0].id }),
+      ]);
+      expect(count).toBe(3);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
   it.each(["ollama", "lmstudio"] as const)(
     "P02 %s keeps the connected provider after two rejected candidates and sends after restart",
     async (provider) => {

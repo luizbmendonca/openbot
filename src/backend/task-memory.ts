@@ -10,7 +10,12 @@ import type {
 } from "../shared/task-memory";
 import { REMOVED_SOURCE_TEXT, rememberedStatement, retentionDeadline } from "../shared/task-memory";
 import { amountsInReais } from "./brl-amounts";
-import { MemoryStrategyRegistry, type MemoryTarget, type MemoryTurn } from "./memory-strategies";
+import {
+  MemoryCommandInputError,
+  MemoryStrategyRegistry,
+  type MemoryTarget,
+  type MemoryTurn,
+} from "./memory-strategies";
 import {
   confirmsInspection,
   matchesOfferSupplier,
@@ -1575,6 +1580,7 @@ export class TaskMemory {
     );
     const read = new Set(index.selected(delivery));
     const source = turn.source;
+    let rejectedBeforeWrite = false;
     try {
       const result = await engine.execute(
         {
@@ -1598,10 +1604,16 @@ export class TaskMemory {
         throw new Error("The memory tool result exceeds this turn's budget.");
       index.transaction(() => index.select(delivery, [...read]));
       return result;
+    } catch (error) {
+      if (error instanceof MemoryCommandInputError) {
+        rejectedBeforeWrite = true;
+        if (!turn.isCurrent()) throw new Error("The memory selection or source policy changed.");
+      }
+      throw error;
     } finally {
       // A book may commit an edit and fail while preparing the acknowledgement. The old
       // provider context is unsafe in either case. The original operation is never replayed here.
-      if (engine.revisesContext?.includes(command))
+      if (!rejectedBeforeWrite && engine.revisesContext?.includes(command))
         index.transaction(() => {
           index.set("memoryPolicyRevision", index.get("memoryPolicyRevision", 0) + 1);
           index.set("resetMigratedThread", true);

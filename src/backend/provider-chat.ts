@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PROVIDERS, providerWindow } from "../shared/providers";
+import { MemoryCommandInputError } from "./memory-strategies";
 import { isRecord } from "./protocol";
 import { type ProviderConnection, validateConnection } from "./provider-settings";
 import type { FileSkillOutput } from "./skill-file-output";
@@ -523,13 +524,18 @@ export async function runProviderChat(
     if (!memory || calls.length !== 1 || !calls[0]?.id || ++memoryCalls > 8)
       throw Error("This memory operation is unavailable or exceeded its turn budget.");
     const call = calls[0];
-    const args =
-      typeof call.function.arguments === "string"
-        ? JSON.parse(call.function.arguments)
-        : call.function.arguments;
-    if (!isRecord(args) || typeof args.command !== "string" || !isRecord(args.args))
-      throw Error("Invalid memory operation arguments.");
-    const result = await memory.operate(args, signal);
+    let args: unknown = call.function.arguments;
+    if (typeof args === "string") {
+      try {
+        args = JSON.parse(args);
+      } catch {
+        args = null;
+      }
+    }
+    const result =
+      isRecord(args) && typeof args.command === "string" && isRecord(args.args)
+        ? await memory.operate(args, signal)
+        : new MemoryCommandInputError("Supply a JSON object with command and args.").result();
     signal.throwIfAborted();
     if (!memory.current())
       throw new MemoryTurnInterrupted(
