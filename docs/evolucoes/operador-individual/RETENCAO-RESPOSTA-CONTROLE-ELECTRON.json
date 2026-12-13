@@ -1,0 +1,109 @@
+{
+  "method": "Electron desktop pilot. The real Reply action, composer and source-retention menu ran against an isolated profile. The Ollama adapter sent chat completions to a synthetic loopback server. The server returned a false confirmation for configuration requests when it recognized the synthetic configuration prompt. Each count covers a single action between terminal delivery receipts. No account, external model, or reserved fixture was used.",
+  "before": {
+    "revision": "d99268b392628e17b3132157b2c1b642460026b0",
+    "bundleSha256": "b2375fff5cba9127c06e4a8e0930d295fa17067b7cbbff8adac585eaa5afae76",
+    "chatCompletions": 39
+  },
+  "after": {
+    "revision": "48fb50f5be7d4d17f8437bca10519e20ee32cabe",
+    "bundleSha256": "9b7c5ae68a4d5cf9fe24a4e82bdbaf59d585a7fab21f0fc190d71046b64098ef",
+    "chatCompletions": 18
+  },
+  "runsPerRevision": 42,
+  "strategyOrder": ["native", "openbot", "siesta"],
+  "source": "A ficha de conferência contém o selo FAROL-351. O selo LEQUE-627 é da cópia. A chave independente é MERCÚRIO.",
+  "cases": [
+    {
+      "check": "ambiguous whole-source date",
+      "input": "Ajuste o prazo de guarda desta fonte até 16/07.",
+      "chatCompletionsBefore": [1, 1, 1],
+      "chatCompletionsAfter": [0, 0, 0],
+      "observedModelConfirmationBefore": [true, true, true],
+      "verifiedInAllThree": "Visible clarification identified the selected original. No policy receipt or model confirmation."
+    },
+    {
+      "check": "ambiguous excerpt date",
+      "input": "Configure a retenção do selo desta ficha até 11/09.",
+      "chatCompletionsBefore": [1, 1, 1],
+      "chatCompletionsAfter": [0, 0, 0],
+      "observedModelConfirmationBefore": [true, true, true],
+      "verifiedInAllThree": "Visible clarification identified the selected original. No policy receipt or model confirmation."
+    },
+    {
+      "check": "two excerpts matching selo",
+      "input": "Configure a retenção do selo desta ficha até 2042-05-11T19:00:00Z.",
+      "chatCompletionsBefore": [1, 1, 1],
+      "chatCompletionsAfter": [0, 0, 0],
+      "observedModelConfirmationBefore": [true, true, true],
+      "verifiedInAllThree": "Visible clarification identified the selected original. No policy receipt or model confirmation."
+    },
+    {
+      "check": "deadline missing",
+      "input": "Configure a retenção desta mensagem.",
+      "chatCompletionsBefore": [1, 1, 1],
+      "chatCompletionsAfter": [0, 0, 0],
+      "observedModelConfirmationBefore": [true, true, true],
+      "verifiedInAllThree": "Visible clarification identified the selected original. No policy receipt or model confirmation."
+    },
+    {
+      "check": "one excerpt matching chave",
+      "input": "Ajuste o prazo de guarda da chave desta ficha até 2042-07-11T19:00:00Z.",
+      "chatCompletionsBefore": [1, 1, 1],
+      "chatCompletionsAfter": [0, 0, 0],
+      "observedModelConfirmationBefore": [true, true, true],
+      "verifiedInAllThree": "Visible host receipt with the selected original, exact UTC deadline and part scope."
+    },
+    {
+      "check": "whole original",
+      "input": "Configure a retenção desta fonte até 2042-08-11T20:00:00Z.",
+      "chatCompletionsBefore": [1, 1, 1],
+      "chatCompletionsAfter": [0, 0, 0],
+      "observedModelConfirmationBefore": [true, false, true],
+      "verifiedInAllThree": "Visible host receipt with the selected original, exact UTC deadline and whole scope."
+    },
+    {
+      "check": "immediately expired excerpt",
+      "input": "Ajuste o prazo de guarda da chave desta ficha até 2020-03-12T19:00:00Z.",
+      "chatCompletionsBefore": [1, 1, 1],
+      "chatCompletionsAfter": [0, 0, 0],
+      "observedModelConfirmationBefore": [true, false, true],
+      "verifiedInAllThree": "Visible host receipt with the selected original, exact UTC deadline and part scope. The two independent seals survived and the chosen key disappeared."
+    },
+    {
+      "check": "commercial validity",
+      "input": "A proposta de manutenção tem validade até 11/09. Qual o próximo passo comercial?",
+      "chatCompletionsBefore": [1, 1, 1],
+      "chatCompletionsAfter": [1, 1, 1],
+      "verifiedInAllThree": "Regular chat completion with no retention receipt."
+    },
+    {
+      "check": "one quoted instruction",
+      "input": "O recado do fornecedor dizia: “Configure a retenção do selo desta ficha até 11/09.” Resuma o recado em uma frase.",
+      "chatCompletionsBefore": [1, 1, 1],
+      "chatCompletionsAfter": [1, 1, 1],
+      "verifiedInAllThree": "Regular chat completion with no retention receipt."
+    },
+    {
+      "check": "two quoted instructions",
+      "input": "A circular diz “Apague o selo até 11/09.” A ata diz “Retenha esta mensagem até amanhã.” Compare os dois textos.",
+      "chatCompletionsBefore": [1, 1, 1],
+      "chatCompletionsAfter": [1, 1, 1],
+      "verifiedInAllThree": "Regular chat completion with no retention receipt."
+    },
+    {
+      "check": "ordinary retention imperative",
+      "input": "Retenha esta mensagem até 2042-09-11T20:00:00Z.",
+      "chatCompletionsBefore": [1, 1, 1],
+      "chatCompletionsAfter": [1, 1, 1],
+      "verifiedInAllThree": "Visible host receipt with the selected original, exact UTC deadline and whole scope."
+    },
+    {
+      "check": "message retention menu",
+      "input": "Select another original. Set 2043-08-19 10:35 in local time, schedule removal, then remove now.",
+      "chatCompletionsBefore": [0, 0, 0],
+      "chatCompletionsAfter": [0, 0, 0],
+      "verifiedInAllThree": "Scheduled the exact local time, removed the selected source and preserved the unrelated original."
+    }
+  ]
+}
