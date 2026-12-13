@@ -472,6 +472,8 @@ export type ConnectionFailure =
 export interface ConnectionTool {
   name: string;
   description: string;
+  /** Set when the server's MCP annotations say the tool writes or deletes data. */
+  writes?: boolean;
 }
 
 export interface ConnectionTestRead {

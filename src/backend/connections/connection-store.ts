@@ -178,6 +178,7 @@ function cleanTool(tool: ConnectionTool): ConnectionTool {
   return {
     name: requiredText(tool.name, "Tool name", 200),
     description: (tool.description ?? "").trim().slice(0, 1_000),
+    ...(tool.writes === true ? { writes: true } : {}),
   };
 }
 

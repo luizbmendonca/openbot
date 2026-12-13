@@ -124,6 +124,39 @@ describe("ConnectionsPanel", () => {
     expect(screen.queryByRole("region", { name: "Connection preview" })).not.toBeInTheDocument();
   });
 
+  it("labels writing tools and shows the test arguments without blocking them", async () => {
+    const tools = [
+      { name: "read_document", description: "Read a synthetic document" },
+      { name: "delete_doc", description: "Delete a synthetic document", writes: true },
+    ];
+    vi.mocked(window.openbot.connections.list).mockResolvedValueOnce([{ ...CONNECTION, tools }]);
+    renderPanel();
+
+    const row = (await screen.findByText("Docs")).closest("li") as HTMLElement;
+    expect(within(row).getByText("Tools: read_document, delete_doc (writes)")).toBeInTheDocument();
+    expect(
+      within(row).getByText("Every agent can call these tools, including the ones that write."),
+    ).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Configure" }));
+    const basePreview = PREVIEW_SESSION.preview as NonNullable<ConnectionSetupSnapshot["preview"]>;
+    setSetup({ ...PREVIEW_SESSION, preview: { ...basePreview, tools } });
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(within(preview).getByText('{"id":"DOC-SYNTH-42"}')).toBeInTheDocument();
+    expect(within(preview).getByText(/read_document, delete_doc \(writes\)/)).toBeInTheDocument();
+    expect(
+      within(preview).getByText("Every agent can call these tools, including the ones that write."),
+    ).toBeInTheDocument();
+    expect(within(preview).getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  it("shows no write note when every tool only reads", async () => {
+    renderPanel();
+    const row = (await screen.findByText("Docs")).closest("li") as HTMLElement;
+    expect(within(row).getByText("Tools: read_document")).toBeInTheDocument();
+    expect(screen.queryByText(/including the ones that write/)).not.toBeInTheDocument();
+  });
+
   it("shows a save error inline and keeps the preview", async () => {
     vi.mocked(window.openbot.connections.confirmProposal).mockRejectedValueOnce(
       new Error("This preview is no longer current. Ask the assistant for a new one."),

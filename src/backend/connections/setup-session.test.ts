@@ -9,7 +9,7 @@ import type { AgentClient } from "../agent-client";
 import { CodexOriginBridge } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
 import { ConnectionsService } from "./connections-service";
-import { ConnectionSetupSession } from "./setup-session";
+import { ConnectionSetupSession, SETUP_CONFIG_OVERRIDES } from "./setup-session";
 
 const NOTION_PAGE_ID = "0123456789abcdef0123456789abcdef";
 
@@ -36,6 +36,25 @@ describe("ConnectionSetupSession proposals", () => {
     const saved = await session.confirm(preview?.proposalId ?? "");
     expect(saved).toMatchObject({ state: "available", testRead: { arguments: args } });
     expect(calls.at(-1)).toEqual({ server: "notion", tool: "get_page", arguments: args });
+  });
+
+  it("marks the tools that write in the preview and in the saved connection", async () => {
+    const { session, snapshots } = await createSession();
+
+    await session.handleTool(propose({ testTool: "get_page" }));
+
+    const preview = snapshots.at(-1)?.preview;
+    expect(preview?.tools).toEqual([
+      { name: "get_page", description: "Read a page" },
+      { name: "search", description: "Search pages" },
+      { name: "update_page", description: "Change a page", writes: true },
+      { name: "delete_page", description: "Delete a page", writes: true },
+    ]);
+    const saved = await session.confirm(preview?.proposalId ?? "");
+    expect(saved.tools.filter((tool) => tool.writes).map((tool) => tool.name)).toEqual([
+      "update_page",
+      "delete_page",
+    ]);
   });
 
   it("rejects credential-named test arguments with an explanation to the model", async () => {
@@ -211,6 +230,19 @@ describe("ConnectionSetupSession start", () => {
       "mcp_servers.notion.enabled": false,
       "mcp_servers.linear_v2.enabled": false,
     });
+  });
+
+  it("starts the setup thread without shell, sub-agent, skills, file-edit or image tools", async () => {
+    const { threadStarts } = await createSession();
+    expect(SETUP_CONFIG_OVERRIDES).toEqual({
+      "features.shell_tool": false,
+      "features.unified_exec": false,
+      "features.multi_agent": false,
+      "orchestrator.skills.enabled": false,
+    });
+    expect(threadStarts[0]?.config).toMatchObject(SETUP_CONFIG_OVERRIDES);
+    // No environment: Codex 0.144.1 then offers neither apply_patch nor view_image.
+    expect(threadStarts[0]?.environments).toEqual([]);
   });
 
   it("does not start the setup thread when Codex's MCP servers cannot be listed", async () => {

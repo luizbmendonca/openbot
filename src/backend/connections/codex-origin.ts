@@ -150,17 +150,16 @@ export class CodexOriginBridge {
 function readServer(value: unknown): OriginServer | null {
   const name = getString(value, "name");
   if (!name) return null;
-  const entries = Object.entries(getRecord(value, "tools") ?? {});
-  const tools = entries.map(([key, tool]) => ({
-    name: getString(tool, "name") ?? key,
-    description: redactText(getString(tool, "description") ?? getString(tool, "title") ?? ""),
-  }));
-  const unsafeTools = entries
-    .filter(([, tool]) => {
-      const annotations = getRecord(tool, "annotations");
-      return annotations?.readOnlyHint === false || annotations?.destructiveHint === true;
-    })
-    .map(([key, tool]) => getString(tool, "name") ?? key);
+  const tools = Object.entries(getRecord(value, "tools") ?? {}).map(([key, tool]) => {
+    const annotations = getRecord(tool, "annotations");
+    const writes = annotations?.readOnlyHint === false || annotations?.destructiveHint === true;
+    return {
+      name: getString(tool, "name") ?? key,
+      description: redactText(getString(tool, "description") ?? getString(tool, "title") ?? ""),
+      ...(writes ? { writes: true } : {}),
+    };
+  });
+  const unsafeTools = tools.filter((tool) => tool.writes).map((tool) => tool.name);
   const authStatus = normalizeEnum(getString(value, "authStatus"));
   const runtimeStatus = normalizeEnum(getString(value, "runtimeStatus"));
   const toolsError = getString(value, "toolsError");

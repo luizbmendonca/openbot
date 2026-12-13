@@ -3,6 +3,7 @@ import type {
   AgentStatus,
   ConnectionSetupSnapshot,
   ConnectionState,
+  ConnectionTool,
   McpConnection,
 } from "../../../shared/ipc";
 
@@ -13,6 +14,21 @@ interface ConnectionsPanelProps {
   onConnectionsChange: (connections: McpConnection[]) => void;
   onSetupChange: (setup: ConnectionSetupSnapshot | null) => void;
   onClose: () => void;
+}
+
+// No access control yet: every agent can call every linked tool, so writing tools are only labeled.
+const WRITE_TOOLS_NOTE = "Every agent can call these tools, including the ones that write.";
+
+function toolList(tools: readonly ConnectionTool[]): string {
+  return tools.map((tool) => (tool.writes ? `${tool.name} (writes)` : tool.name)).join(", ");
+}
+
+function hasWriteTools(tools: readonly ConnectionTool[]): boolean {
+  return tools.some((tool) => tool.writes);
+}
+
+function testArguments(args: Record<string, unknown>): string {
+  return Object.keys(args).length ? JSON.stringify(args) : "None";
 }
 
 const STATE_LABELS: Record<ConnectionState, string> = {
@@ -170,6 +186,14 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                         <span class="connection-copy">
                           <strong>{connection.name}</strong>
                           <small>Origin: Codex · {connection.reference.server}</small>
+                          <Show when={connection.tools.length}>
+                            <small class="connection-tools">
+                              Tools: {toolList(connection.tools)}
+                            </small>
+                          </Show>
+                          <Show when={hasWriteTools(connection.tools)}>
+                            <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
+                          </Show>
                           <Show when={connection.reason}>
                             {(reason) => <small class="connection-reason">{reason()}</small>}
                           </Show>
@@ -228,11 +252,16 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                     <dd>{current().via}</dd>
                     <dt>Test read</dt>
                     <dd>{current().testRead.tool}</dd>
+                    <dt>Test arguments</dt>
+                    <dd>
+                      <code>{testArguments(current().testRead.arguments)}</code>
+                    </dd>
                     <dt>Tools</dt>
                     <dd>
-                      {current()
-                        .tools.map((tool) => tool.name)
-                        .join(", ") || "None listed"}
+                      {toolList(current().tools) || "None listed"}
+                      <Show when={hasWriteTools(current().tools)}>
+                        <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
+                      </Show>
                     </dd>
                   </dl>
                   <Show when={saveError()}>

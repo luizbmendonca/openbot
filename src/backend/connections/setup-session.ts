@@ -78,12 +78,22 @@ export const SETUP_INSTRUCTIONS = [
 // The setup thread only needs its own dynamic tools. Turning off command execution keeps the
 // model from reading origin config files (which would bypass Bastion's secret masking), and
 // turning off sub-agents keeps it from reaching a shell through them. Verified against Codex
-// 0.144.1: these keys remove exec_command/write_stdin and multi_agent_v1 from the model's tools.
+// 0.144.1: these keys remove exec_command/write_stdin and multi_agent_v1 from the model's tools,
+// and orchestrator.skills.enabled=false removes skills__list/skills__read (exposed once the
+// thread has no environment, see SETUP_THREAD_ENVIRONMENTS).
 export const SETUP_CONFIG_OVERRIDES: Readonly<Record<string, boolean>> = {
   "features.shell_tool": false,
   "features.unified_exec": false,
   "features.multi_agent": false,
+  "orchestrator.skills.enabled": false,
 };
+
+// Codex 0.144.1 has no config key for apply_patch or view_image: it offers them whenever the
+// thread has an execution environment. An empty `environments` list on thread/start (experimental
+// API) gives the setup thread none, which removes apply_patch, view_image and the shell tools,
+// while dynamic tool calls keep working. Verified against Codex 0.144.1 with code-mode and
+// non-code-mode models.
+export const SETUP_THREAD_ENVIRONMENTS: readonly never[] = [];
 
 // Codex MCP server names are plain identifiers; anything else cannot be a dotted config key.
 const CONFIG_SAFE_SERVER = /^[A-Za-z0-9_-]+$/;
@@ -187,6 +197,7 @@ export class ConnectionSetupSession {
       serviceName: "openbot",
       developerInstructions: SETUP_INSTRUCTIONS,
       config,
+      environments: SETUP_THREAD_ENVIRONMENTS,
       dynamicTools: [BASTION_SETUP_DYNAMIC_TOOLS],
     });
     this.#client = client;

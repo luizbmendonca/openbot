@@ -431,8 +431,15 @@ textarea {
   line-height: 1.45;
 }
 
-.connection-reason {
+.connection-reason,
+.connection-tools {
   overflow-wrap: anywhere;
+}
+
+.connection-preview .connection-tools-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
 }
 
 .connection-state {
