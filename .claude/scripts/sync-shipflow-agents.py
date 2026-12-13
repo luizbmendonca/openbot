@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Generate Claude Code subagents from the Shipflow Codex agents.
-
-Shipflow Bootstrap installs read-only specialists as `.codex/agents/*.toml`.
-Claude Code reads subagents from `.claude/agents/*.md`. Run this script after
-each Shipflow Bootstrap refresh so both hosts use the same instructions:
-
-    python3 -I -B .claude/scripts/sync-shipflow-agents.py
-"""
-
 import pathlib
 import sys
 import tomllib
