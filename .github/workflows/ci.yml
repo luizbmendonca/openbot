@@ -1446,7 +1446,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.detect.outputs.ci_runner == 'openbot-ci' && '[1, 2]' || '[0]') }}
+        shard: [1, 2]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1711,7 +1711,9 @@ jobs:
             run: bun run typecheck:extension
 
       - name: Build browser extension
-        run: bun run --cwd apps/browser-extension build
+        run: |
+          node scripts/prepare-bastion-overlay.mjs . extension
+          bun run --cwd apps/browser-extension build
 
       - parallel:
           - name: Typecheck logging
@@ -1857,7 +1859,12 @@ jobs:
 
       - name: Compare the runtime versions
         if: steps.inputs.outputs.changed == 'true'
-        run: bun scripts/mobile-ota.ts compare-runtime --base-dir "$RUNNER_TEMP/base"
+        run: |
+          node scripts/prepare-bastion-overlay.mjs . mobile
+          if [ -f "$RUNNER_TEMP/base/scripts/prepare-bastion-overlay.mjs" ]; then
+            node "$RUNNER_TEMP/base/scripts/prepare-bastion-overlay.mjs" "$RUNNER_TEMP/base" mobile
+          fi
+          bun scripts/mobile-ota.ts compare-runtime --base-dir "$RUNNER_TEMP/base"
 
       - name: Remember that this job passed
         if: success() && github.event_name == 'pull_request' && needs.detect.outputs.pass_keys != ''
@@ -1880,7 +1887,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.detect.outputs.ci_runner == 'openbot-ci' && '[1, 2, 3, 4, 5]' || '[0]') }}
+        shard: [1, 2, 3, 4, 5]
     permissions:
       contents: read
     steps:
@@ -1909,6 +1916,10 @@ jobs:
         uses: ./.github/actions/setup-bun
         with:
           install: ignore-scripts
+
+      - name: Prepare Bastion web icons
+        if: matrix.shard == 1 || matrix.shard == 5
+        run: node scripts/prepare-bastion-overlay.mjs . web
 
       - name: Check API
         env:
@@ -2282,7 +2293,9 @@ jobs:
 
       - name: Build production Worker
         if: steps.order.outputs.deploy == 'true'
-        run: bun run api:build
+        run: |
+          node scripts/prepare-bastion-overlay.mjs . web
+          bun run api:build
 
       - name: Check the Worker module size
         if: steps.order.outputs.deploy == 'true'

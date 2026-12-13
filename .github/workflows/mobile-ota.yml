@@ -116,6 +116,10 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
         run: bunx eas-cli@24.1.2 env:pull --environment "$CHANNEL" --path .env.local --non-interactive
 
+      - name: Prepare Bastion mobile icons
+        if: inputs.action == 'publish'
+        run: node scripts/prepare-bastion-overlay.mjs . mobile
+
       - name: Run the update
         shell: bash
         env:

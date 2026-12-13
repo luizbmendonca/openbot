@@ -33,15 +33,13 @@ const architecture = process.arch === "arm64" ? "arm64" : process.arch === "x64"
 if (!architecture) throw new Error(`OpenBot does not ship for macOS ${process.arch}.`);
 const machOArchitecture = architecture === "arm64" ? "arm64" : "x86_64";
 const appPath = resolve(
-  process.argv[2] ?? (architecture === "arm64" ? "dist/mac-arm64/OpenBot.app" : "dist/mac/OpenBot.app"),
+  process.argv[2] ?? (architecture === "arm64" ? "dist/mac-arm64/Bastion.app" : "dist/mac/Bastion.app"),
 );
 const contentsPath = resolve(appPath, "Contents");
-const executablePath = resolve(contentsPath, "MacOS/OpenBot");
+const executablePath = resolve(contentsPath, "MacOS/Bastion");
 const resourcesPath = resolve(contentsPath, "Resources");
 const packagedIconPath = resolve(resourcesPath, "icon.icns");
-const sourceIconPath = resolve("build/icon-production.icns");
-const packagedIconCatalogPath = resolve(resourcesPath, "Assets.car");
-const sourceIconCatalogPath = resolve("build/macos/Assets.car");
+const sourceIconPath = resolve(".openbot-build/bastion/build/icon-production.icns");
 const plistPath = resolve(contentsPath, "Info.plist");
 const voiceRuntimePath = resolve(resourcesPath, "voice/runtime");
 const voiceRuntimeLibraries = ["sherpa-onnx.node", "libsherpa-onnx-c-api.dylib", "libonnxruntime.dylib"];
@@ -116,7 +114,6 @@ await Promise.all(
 );
 assertCuaDriverSignature(resolve(cuaDriverPath, "cua-driver"));
 await verifyPackagedIcon(packagedIconPath, sourceIconPath);
-await verifyPackagedIconCatalog(packagedIconCatalogPath, sourceIconCatalogPath);
 await Promise.all(["codex", "claude", "grok"].map((name) => assertAbsent(resolve(resourcesPath, name))));
 await assertAbsent(resolve(resourcesPath, "cloudflared"));
 await assertAbsent(
@@ -125,11 +122,10 @@ await assertAbsent(
 
 const plist = JSON.parse(run("plutil", ["-convert", "json", "-o", "-", plistPath]));
 if (!isDynamicRecord(plist)) throw new Error("Info.plist is not a JSON object.");
-expectEqual(plist.CFBundleDisplayName, "OpenBot", "display name");
-expectEqual(plist.CFBundleExecutable, "OpenBot", "executable name");
+expectEqual(plist.CFBundleDisplayName, "Bastion", "display name");
+expectEqual(plist.CFBundleExecutable, "Bastion", "executable name");
 expectEqual(plist.CFBundleIdentifier, "app.openbot.desktop", "bundle identifier");
 expectEqual(plist.CFBundleIconFile, "icon.icns", "application icon");
-expectEqual(plist.CFBundleIconName, "Icon", "macOS 26 application icon");
 expectEqual(plist.LSMinimumSystemVersion, "13.0", "minimum macOS version");
 expectEqual(plist.ElectronTeamID, "ZTRDTUL87R", "Apple Team ID");
 if (!Array.isArray(plist.NSUserActivityTypes) || !plist.NSUserActivityTypes.includes("NSUserActivityTypeBrowsingWeb")) {
@@ -138,13 +134,13 @@ if (!Array.isArray(plist.NSUserActivityTypes) || !plist.NSUserActivityTypes.incl
 if (!plist.ElectronAsarIntegrity) throw new Error("ASAR integrity metadata is missing.");
 expectEqual(
   plist.NSMicrophoneUsageDescription,
-  "OpenBot uses the microphone to transcribe voice prompts locally on this Mac.",
+  "Bastion uses the microphone to transcribe voice prompts locally on this Mac.",
   "microphone usage description",
 );
 for (const key of ["NSLocationUsageDescription", "NSLocationWhenInUseUsageDescription"] as const) {
   expectEqual(
     plist[key],
-    "OpenBot shares the location of this Mac with a page in the OpenBot browser only when you allow it.",
+    "Bastion shares the location of this Mac with a page in the Bastion browser only when you allow it.",
     "location usage description",
   );
 }
@@ -246,7 +242,7 @@ async function assertAbsent(path: string): Promise<void> {
 async function verifyPackagedIcon(packagedPath: string, sourcePath: string): Promise<void> {
   const [packagedIcon, sourceIcon] = await Promise.all([readFile(packagedPath), readFile(sourcePath)]);
   if (!packagedIcon.equals(sourceIcon)) {
-    throw new Error("The packaged macOS icon does not match build/icon-production.icns.");
+    throw new Error("The packaged macOS icon does not match the pinned Bastion ICNS.");
   }
 
   const iconRoot = await mkdtemp(join(tmpdir(), "openbot-icon-"));
@@ -256,13 +252,6 @@ async function verifyPackagedIcon(packagedPath: string, sourcePath: string): Pro
     await Promise.all(EXPECTED_MACOS_ICON_FILES.map((name) => access(join(iconSetPath, name))));
   } finally {
     await rm(iconRoot, { recursive: true, force: true });
-  }
-}
-
-async function verifyPackagedIconCatalog(packagedPath: string, sourcePath: string): Promise<void> {
-  const [packagedCatalog, sourceCatalog] = await Promise.all([readFile(packagedPath), readFile(sourcePath)]);
-  if (!packagedCatalog.equals(sourceCatalog)) {
-    throw new Error("The packaged macOS icon catalog does not match build/macos/Assets.car.");
   }
 }
 

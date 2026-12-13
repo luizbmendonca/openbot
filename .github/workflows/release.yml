@@ -417,7 +417,7 @@ jobs:
       - name: Verify application signature and notarization
         shell: bash
         run: |
-          app_path="dist/${{ matrix.app_dir }}/OpenBot.app"
+          app_path="dist/${{ matrix.app_dir }}/Bastion.app"
           test -d "$app_path"
           codesign --verify --deep --strict --verbose=2 "$app_path"
           runtime_path="$app_path/Contents/Resources/remote-desktop-runtime/darwin/${{ matrix.arch }}"
@@ -553,7 +553,7 @@ jobs:
       - name: Generate macOS release SBOM
         uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
         with:
-          path: dist/${{ matrix.app_dir }}/OpenBot.app
+          path: dist/${{ matrix.app_dir }}/Bastion.app
           format: spdx-json
           output-file: dist/OpenBot-${{ env.RELEASE_VERSION }}-${{ matrix.suffix }}.spdx.json
           artifact-name: OpenBot-${{ env.RELEASE_VERSION }}-${{ matrix.suffix }}-SBOM
