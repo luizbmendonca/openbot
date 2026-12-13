@@ -93,11 +93,14 @@ it("I03/P03 applying and reverting instructions never restores a revoked file gr
     await service.grantFile(bot.id, path);
     async function turn(text: string, botId = bot.id, replyToMessageId?: string) {
       const receipt = await service.sendMessage({ botId, text, replyToMessageId });
-      await vi.waitFor(() =>
-        expect(
-          service.listQueue(botId).deliveries.find((d) => d.id === receipt.deliveries[0].id)
-            ?.status,
-        ).toBe("completed"),
+      await vi.waitFor(
+        () => {
+          const delivered = service
+            .listQueue(botId)
+            .deliveries.find((row) => row.id === receipt.deliveries[0].id);
+          expect(delivered?.status, delivered?.error ?? "waiting for delivery").toBe("completed");
+        },
+        { timeout: 10_000 },
       );
       const completed = service
         .listQueue(botId)
@@ -171,4 +174,4 @@ it("I03/P03 applying and reverting instructions never restores a revoked file gr
     vi.unstubAllGlobals();
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 30_000);

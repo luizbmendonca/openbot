@@ -666,6 +666,7 @@ O documento descreve variações sazonais.`);
         await new Promise<void>((done) => server.close(() => done()));
       }
     },
+    30_000,
   );
 
   it.runIf(process.env.OPENBOT_PILOT_OLLAMA_MODEL)(

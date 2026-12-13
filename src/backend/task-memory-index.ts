@@ -12,9 +12,10 @@ export class TaskMemoryIndex {
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
-    this.db.exec(`
-      PRAGMA busy_timeout=5000;
-      PRAGMA secure_delete=ON;
+    try {
+      this.db.exec("PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON");
+      this.transaction(() =>
+        this.db.exec(`
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, source TEXT NOT NULL, subject TEXT NOT NULL, data TEXT NOT NULL);
@@ -30,7 +31,12 @@ export class TaskMemoryIndex {
       CREATE VIRTUAL TABLE IF NOT EXISTS history_search USING fts5(terms);
       INSERT INTO claim_search(claim_search,rank) VALUES('secure-delete',1);
       INSERT INTO history_search(history_search,rank) VALUES('secure-delete',1);
-    `);
+    `),
+      );
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
   transaction<T>(fn: () => T): T {
