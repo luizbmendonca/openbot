@@ -15,7 +15,7 @@ electronFuses:
   grantFileProtocolExtraPrivileges: false
 publish:
   provider: github
-  owner: NorbertBodziony
+  owner: luizbmendonca
   repo: openbot
 files:
   - out/**/*
@@ -32,7 +32,10 @@ directories:
 mac:
   category: public.app-category.productivity
   minimumSystemVersion: "12.0"
-  notarize: true
+  # macOS builds are distributed without a paid Developer ID: electron-builder leaves the ad-hoc
+  # signature that Apple Silicon needs, and Gatekeeper asks the user to allow the first launch.
+  identity: null
+  notarize: false
   hardenedRuntime: true
   icon: build/icon.svg
   entitlements: build/entitlements.mac.plist

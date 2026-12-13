@@ -171,6 +171,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #drainingBots = new Set<string>();
   readonly #scheduledDrains = new Set<string>();
   readonly #drainTasks = new Map<string, Promise<void>>();
+  readonly #turnCompletions = new Set<Promise<void>>();
   readonly #lastConversationSignatures = new Map<string, string>();
   readonly #contextBudgets = new Map<string, ThreadContextBudget>();
   readonly #compactingBots = new Set<string>();
@@ -335,13 +336,21 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#restartTimer = null;
     this.#clearCompactionRuntime();
     this.#pendingPrompts.clear();
+    const turnAssociations = [...this.#turnAssociations.values()];
     this.#turnAssociations.clear();
     this.#scheduledDrains.clear();
     this.#browser.clearControls();
     const clients = [...this.#clients.values()];
     this.#clients.clear();
     await Promise.all(clients.map((client) => client.stop().catch(() => undefined)));
-    await Promise.allSettled([...this.#drainTasks.values()]);
+    // Background turn bookkeeping writes bot and mailbox state. Let it settle, then wait for the
+    // stores to finish writing, so stopping never leaves a state file half-replaced.
+    await Promise.allSettled([
+      ...turnAssociations,
+      ...this.#turnCompletions,
+      ...this.#drainTasks.values(),
+    ]);
+    await Promise.all([this.#store.flush(), this.#mailbox.flush()]);
     this.#setStatus({ phase: "stopped", message: null });
   }
 
@@ -1302,7 +1311,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           this.#finishContextCompaction(botId, threadId, status);
           return;
         }
-        void this.#completeTurn(botId, threadId, turnId, status);
+        const completion = this.#completeTurn(botId, threadId, turnId, status).catch((error) =>
+          this.#emitError("turn_completion_failed", error, botId),
+        );
+        this.#turnCompletions.add(completion);
+        void completion.finally(() => this.#turnCompletions.delete(completion));
         return;
       }
       case "thread/tokenUsage/updated": {

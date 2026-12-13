@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "v*.*.*"
+  # Dry run from main: builds and verifies both packages without publishing a release.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -29,6 +31,7 @@ jobs:
           fetch-depth: 0
 
       - name: Require release commit on main
+        if: github.event_name == 'push'
         shell: bash
         run: |
           git fetch origin main --no-tags
@@ -49,7 +52,7 @@ jobs:
         run: |
           package_version="$(bun -p 'require("./package.json").version')"
           tag_version="${GITHUB_REF_NAME#v}"
-          if [[ "$package_version" != "$tag_version" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$package_version" != "$tag_version" ]]; then
             echo "Tag $GITHUB_REF_NAME does not match package.json version $package_version." >&2
             exit 1
           fi
@@ -58,18 +61,13 @@ jobs:
           echo "tag=v$package_version" >> "$GITHUB_OUTPUT"
 
   macos:
-    name: Build signed macOS ARM64 release
+    name: Build unsigned macOS ARM64 release
     needs: validate
     runs-on: macos-15
     timeout-minutes: 45
-    environment: release
     env:
       RELEASE_VERSION: ${{ needs.validate.outputs.release_version }}
-      CSC_LINK: ${{ secrets.CSC_LINK }}
-      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - name: Check out tagged source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,39 +77,32 @@ jobs:
         with:
           bun-version: 1.3.11
 
-      - name: Require signing and notarization credentials
-        shell: bash
-        run: |
-          missing=()
-          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
-            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
-          done
-          if (( ${#missing[@]} > 0 )); then
-            echo "Missing release secrets: ${missing[*]}" >&2
-            echo "See docs/RELEASING.md before publishing a tag." >&2
-            exit 1
-          fi
-
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Run repository check
         run: bun run check
 
-      - name: Build, sign, and notarize ARM64 update artifacts
-        run: bun run dist:release
+      - name: Build ARM64 DMG and ZIP without a Developer ID
+        run: bun run dist:mac
 
       - name: Verify packaged application metadata and launch
         run: bun run verify:package
 
-      - name: Verify application signature and notarization
+      - name: Verify ad-hoc signature
         shell: bash
         run: |
+          # Apple Silicon only runs signed code, so the app must carry a valid ad-hoc signature.
+          # A Developer ID here means the unsigned release contract changed unexpectedly.
           app_path="dist/mac-arm64/OpenBot.app"
           test -d "$app_path"
-          codesign --verify --deep --strict --verbose=2 "$app_path"
-          spctl --assess --type execute --verbose=2 "$app_path"
-          xcrun stapler validate "$app_path"
+          codesign --verify --verbose=2 "$app_path"
+          details="$(codesign --display --verbose=2 "$app_path" 2>&1)"
+          echo "$details"
+          if ! grep -Fq "Signature=adhoc" <<<"$details"; then
+            echo "Expected an ad-hoc signature on the unsigned macOS release." >&2
+            exit 1
+          fi
 
       - name: Verify updater metadata
         shell: bash
@@ -245,6 +236,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
+    if: github.event_name == 'push'
     needs: [validate, macos, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
