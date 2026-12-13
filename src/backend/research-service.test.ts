@@ -311,7 +311,9 @@ it("P01/G05 budgets UTF-8 research records atomically and revocation invalidates
   if (!run) throw Error("Missing receipt");
   const full = service.evidence("main", run, Infinity);
   expect(full.urls).toEqual(urls);
+  expect(full.text).not.toContain(run.id);
   const small = service.evidence("main", run, 330);
+  expect(small.text).not.toContain(run.id);
   expect(Buffer.byteLength(small.text)).toBeLessThanOrEqual(330);
   const data = JSON.parse(small.text.split("\n")[1]);
   expect(data.omittedForBudget).toBe(true);

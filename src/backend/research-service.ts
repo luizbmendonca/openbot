@@ -380,8 +380,9 @@ export class ResearchService {
     const pages = direct
       ? run.sources.map((s) => ({ url: s.url, text: s.text.slice(0, 5000) }))
       : undefined;
+    // The host uses the run ID for permissions and the receipt. The model cites
+    // the original page or operator message, so its evidence excludes that ID.
     const data = {
-      run: run.id,
       status: run.status,
       findings,
       pending: run.pending,
@@ -398,7 +399,6 @@ export class ResearchService {
       return { text: full, urls: [...new Set(findings.map((f) => f.url))] };
 
     const compact = {
-      run: run.id,
       status: run.status,
       omittedForBudget: true,
       findings: [] as typeof findings,

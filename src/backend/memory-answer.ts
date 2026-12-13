@@ -82,6 +82,15 @@ export function memoryAnswerFormat(sources: MemorySource[], allowExplanation: bo
   };
 }
 
+function normalizedStatement(text: string) {
+  return text
+    .normalize("NFC")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .replace(/\.$/u, "")
+    .toLocaleLowerCase("pt-BR");
+}
+
 export function renderMemoryAnswer(
   reply: string,
   sources: MemorySource[],
@@ -136,6 +145,8 @@ export function renderMemoryAnswer(
   );
   // Keep other unknowns, even when the host can supplement an omitted current state.
   const uncertainty = hasSupplement ? "Lacuna apontada pelo modelo" : "Sem confirmação";
+  const states = sources.filter((source) => selected.has(source.key) && source.requiredForStatus);
+  const sentences = new Intl.Segmenter("pt-BR", { granularity: "sentence" });
   for (const gap of unresolved) {
     const source = byKey.get(gap.record);
     if (gap.record && !source) throw new MemoryAnswerError("unknown source key");
@@ -145,6 +156,24 @@ export function renderMemoryAnswer(
       (gap.field === "message_id" || (gap.field === "recorded_status" && source.requiredForStatus))
     )
       continue;
+    // Without a record handle, a repeated sentence is unambiguous only when a single
+    // authoritative state is displayed. An equal sentence on a different record stays visible.
+    const state = source ?? (states.length === 1 ? states[0] : undefined);
+    if (
+      state?.verifiedStatus &&
+      state.requiredForStatus &&
+      selected.has(state.key) &&
+      !gap.detail.includes("?")
+    ) {
+      const missing = normalizedStatement(gap.detail);
+      if (
+        missing &&
+        [...sentences.segment(state.verifiedStatus)].some(
+          ({ segment }) => normalizedStatement(segment) === missing,
+        )
+      )
+        continue;
+    }
     if (gap.detail.trim()) lines.push(`${uncertainty}: ${gap.detail.trim()}`);
   }
   return lines.join("\n");

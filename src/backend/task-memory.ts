@@ -18,6 +18,7 @@ export interface MemorySource {
   text: string;
   label: string;
   requiredForStatus?: true;
+  verifiedStatus?: string;
   purchase?: { scope: string; kind: "ceiling" | "offer" | "disposition"; offerId?: string };
 }
 
@@ -1051,9 +1052,10 @@ export class TaskMemory {
       function include(
         value: { text: string; author: ConversationMessage["author"]; [key: string]: unknown },
         claim?: "current operator fact" | "operator report",
-        requiredForStatus = false,
+        verifiedStatus?: string,
         purchase?: MemorySource["purchase"],
       ) {
+        const requiredForStatus = Boolean(verifiedStatus);
         if (claim) value.claim = claim;
         else if (
           value.author === "user" &&
@@ -1118,7 +1120,7 @@ export class TaskMemory {
               text: value.text,
               label,
               ...(purchase && { purchase }),
-              ...(requiredForStatus ? { requiredForStatus: true } : {}),
+              ...(verifiedStatus ? { requiredForStatus: true, verifiedStatus } : {}),
             });
           }
         }
@@ -1354,14 +1356,21 @@ export class TaskMemory {
           isPendingOffer(entry) && superseded.has(entry.id)
             ? text.slice(0, -pendingOfferText.length).trimEnd()
             : text;
+        const includeStatus =
+          requiredStates.has(entry.id) ||
+          (purchaseReport &&
+            isPendingOffer(entry) &&
+            !superseded.has(entry.id) &&
+            author === "user");
+        const verifiedStatus = includeStatus
+          ? isPendingOffer(entry)
+            ? pendingOfferText
+            : text
+          : undefined;
         include(
           { kind, text: currentText, sourceId, author, sourceRole },
           claim,
-          requiredStates.has(entry.id) ||
-            (purchaseReport &&
-              isPendingOffer(entry) &&
-              !superseded.has(entry.id) &&
-              author === "user"),
+          verifiedStatus,
           purchaseRecords.get(entry.id),
         );
       }

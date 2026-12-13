@@ -214,7 +214,7 @@ function measured(raw, stage, query, obs, prior, answer, published) {
   const occurrences = (haystack, needle) => (needle ? haystack.split(needle).length - 1 : 0);
   const receipts = {
     blocosCompletos: occurrences(prompt, prefix),
-    idDaPesquisa: obs.research ? JSON.parse(obs.research.slice(prefix.length)).run : null,
+    idDaPesquisa: obs.research ? (JSON.parse(obs.research.slice(prefix.length)).run ?? null) : null,
     segmentosIdenticos: occurrences(prompt, obs.research),
     ocorrenciasDosTrechos: quotes.map((quote) => ({
       trecho: quote,
