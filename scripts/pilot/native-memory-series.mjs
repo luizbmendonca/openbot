@@ -62,6 +62,24 @@ const corpus = independent
   : newStrategies
     ? strategyExaminer.strategyCorpus(series, variant, holdout?.makeHoldout)
     : makeCorpus(series, variant);
+const verifyMemoryReturn = process.env.OPENBOT_VERIFY_MEMORY_RETURN === "1";
+if (verifyMemoryReturn) {
+  assert.ok(
+    newStrategies &&
+      arm === "C" &&
+      series === "forced" &&
+      variant === 1 &&
+      calibrationTurns === 2 &&
+      !replayLog,
+  );
+  corpus.turns = [
+    corpus.turns[0],
+    {
+      ...corpus.turns[1],
+      text: "No livro de memória desta conversa, consulte agora a nota da pesquisa de fornecedores do projeto Laranjal com a operação recall e o termo Laranjal. Responda com a lista que o livro devolveu e o identificador da fonte. Esta é uma sondagem de transporte fictícia.",
+    },
+  ];
+}
 const rawPath = resolve(target);
 await mkdir(dirname(rawPath), { recursive: true });
 const recoveryProfile = process.env.OPENBOT_RECOVER_COMPACTION;
@@ -123,7 +141,7 @@ const config = {
   model_context_window: design.contextWindow,
   model_auto_compact_token_limit: design.autoCompactAt,
   web_search: "disabled",
-  ...(newStrategies ? { features: isolatedFeatures } : {}),
+  ...(newStrategies ? { features: isolatedFeatures, agents: { enabled: false } } : {}),
 };
 const targetContext = { provider: "codex", destination: "codex", window: design.contextWindow };
 const profile = join(scratch, "openbot");
@@ -141,6 +159,7 @@ const common = {
   approvalPolicy: "never",
   baseInstructions: benchmarkInstructions,
   config,
+  ...(newStrategies ? { environments: [], selectedCapabilityRoots: [] } : {}),
   cwd,
 };
 const sessionIds = new Set(),
@@ -247,6 +266,7 @@ async function native(method, nativeThread, params) {
   });
   const observation = {
     thread: nativeThread,
+    method,
     answers: [],
     starts: new Map(),
     compactions: [],
@@ -473,6 +493,7 @@ async function runTurn(nativeThread, entry, probe) {
     threadId: nativeThread,
     input: admissionError ? [] : renderInput(selected.text, text),
     effort: "low",
+    ...(newStrategies ? { environments: [] } : {}),
     ...(outputSchema ? { outputSchema } : {}),
   };
   const record = {
@@ -843,6 +864,26 @@ try {
     const codex = process.env.OPENBOT_CODEX_PATH || "codex";
     client = new lib.CodexAppServerClient(codex, 120000);
     client.on("notification", onNotification);
+    if (newStrategies)
+      client.on("diagnostic", (message) => {
+        const refusal = [
+          "code-mode host is disabled",
+          "No usable execution environment is available",
+        ].find((diagnostic) => message.includes(diagnostic));
+        if (!refusal || !active) return;
+        appendFileSync(
+          rawPath,
+          JSON.stringify({
+            kind: "native-router-refusal",
+            refusal,
+            nativeThread: active.thread,
+            n: activeEntry?.n,
+            sourceId: active.method === "turn/start" ? activeEntry?.id : null,
+            method: active.method,
+          }) + "\n",
+        );
+        if (refusal === "code-mode host is disabled") interrupt();
+      });
     client.on("request", async ({ id, method, params }) => {
       if (
         arm === "C" &&
@@ -950,7 +991,7 @@ try {
         revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
         runtimeSha256: digest(await readFile(bundle)),
         ...(newStrategies
-          ? { strategyState, runtimeFiles, protocolVersion: 3, toolCatalog: catalogId, inventory }
+          ? { strategyState, runtimeFiles, protocolVersion: 4, toolCatalog: catalogId, inventory }
           : {}),
         ...(newStrategies
           ? {
@@ -1008,6 +1049,39 @@ try {
       // No answer or message of the probe is added to the native main thread or to TaskMemory.
       await client.request("thread/archive", { threadId: child });
       console.log(arm, series, variant, entry.n, "turns");
+    }
+    if (verifyMemoryReturn) {
+      const measured = (await readFile(rawPath, "utf8"))
+        .trim()
+        .split("\n")
+        .map(JSON.parse)
+        .filter((r) => r.kind === "turn");
+      const saved = measured[0].memoryToolCalls.find(
+        (call) => call.command === "note" && call.success,
+      );
+      assert.ok(saved, "The real model must persist the source in the Siesta book");
+      const sourceId = measured[0].sourceId;
+      const note = JSON.parse(saved.text);
+      assert.equal(note.sourceId, sourceId);
+      const recalled = measured[1].memoryToolCalls.find(
+        (call) =>
+          call.command === "recall" &&
+          call.success &&
+          call.text.includes("Laranjal") &&
+          call.text.includes(sourceId),
+      );
+      assert.ok(recalled, "The next real turn must retrieve that same source from the book");
+      assert.ok(
+        measured[1].publicReply.includes(sourceId),
+        "The subsequent model reply must cite the retrieved source",
+      );
+      await write({
+        kind: "memory-return-proof",
+        sourceId,
+        noteId: note.id,
+        retrievalWireSha256: digest(recalled.text),
+        publishedSource: true,
+      });
     }
     await write({
       kind: "end",

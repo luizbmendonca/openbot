@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
-export const catalogId = "isolated-local-memory-v3";
+export const catalogId = "isolated-local-memory-v4";
 export const isolatedFeatures = Object.freeze(
   Object.fromEntries(
     [
@@ -33,7 +33,7 @@ export const isolatedFeatures = Object.freeze(
       "code_mode",
       "code_mode_host",
       "standalone_web_search",
-    ].map((name) => [name, false]),
+    ].map((name) => [name, name === "code_mode_host"]),
   ),
 );
 export async function installCatalog(home) {
@@ -41,8 +41,10 @@ export async function installCatalog(home) {
     join(home, "config.toml"),
     [
       'web_search = "disabled"',
+      "[agents]",
+      "enabled = false",
       "[features]",
-      ...Object.keys(isolatedFeatures).map((name) => name + " = false"),
+      ...Object.entries(isolatedFeatures).map(([name, value]) => name + " = " + value),
       "",
     ].join("\n"),
     { mode: 0o600 },
@@ -58,11 +60,14 @@ export function checkDynamic(arm, tools) {
 export async function checkConfig(client) {
   const { config } = await client.request("config/read", { includeLayers: false });
   assert.equal(config.web_search, "disabled");
-  for (const k of Object.keys(isolatedFeatures)) assert.equal(config.features?.[k], false, k);
+  for (const [k, value] of Object.entries(isolatedFeatures))
+    assert.equal(config.features?.[k], value, k);
+  assert.equal(config.agents?.enabled, false);
   assert.deepEqual(Object.keys(config.mcp_servers ?? {}), []);
 }
 export async function checkThreadCatalog(client, threadId, arm, tools) {
   const actions = checkDynamic(arm, tools);
+  await client.request("thread/settings/update", { threadId, environments: [] });
   let cursor;
   let servers = 0,
     count = 0;
@@ -163,12 +168,18 @@ async function preflight(destination, useSession) {
           cwd: scratch,
           sandbox: "read-only",
           approvalPolicy: "never",
-          config: { features: isolatedFeatures, web_search: "disabled" },
+          config: {
+            agents: { enabled: false },
+            features: isolatedFeatures,
+            web_search: "disabled",
+          },
         };
         const started = await client.request("thread/start", {
           ...common,
           ephemeral: false,
           dynamicTools: tools,
+          environments: [],
+          selectedCapabilityRoots: [],
         });
         const id = started.thread.id;
         const check = async (phase, threadId) =>
@@ -207,7 +218,10 @@ async function preflight(destination, useSession) {
       toolInvocations: 0,
       usesAuthorizedSession: useSession,
       webSearch: "disabled",
-      disabledFeatures: Object.keys(isolatedFeatures),
+      disabledFeatures: Object.keys(isolatedFeatures).filter((k) => !isolatedFeatures[k]),
+      codeModeHost: true,
+      agentsEnabled: false,
+      turnEnvironments: [],
       results,
     };
     await writeFile(resolve(destination), JSON.stringify(report, null, 2) + "\n");

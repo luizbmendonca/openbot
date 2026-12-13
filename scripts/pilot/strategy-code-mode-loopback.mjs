@@ -1,0 +1,372 @@
+// Exercise the native dispatcher with a local Responses HTTP fixture and no account credentials.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { gunzipSync, zstdDecompressSync } from "node:zlib";
+import { build } from "esbuild";
+import {
+  checkConfig,
+  checkThreadCatalog,
+  installCatalog,
+  isolatedFeatures,
+} from "./strategy-model-catalog.mjs";
+
+const [reportPath, catalogPath] = process.argv.slice(2);
+assert.ok(
+  reportPath,
+  "Usage: node scripts/pilot/strategy-code-mode-loopback.mjs REPORT.json [models_cache.json]",
+);
+const modelName = "gpt-5.6-luna";
+const cli = process.env.OPENBOT_CODEX_PATH || "codex";
+const original = JSON.parse(
+  await readFile(
+    catalogPath ?? join(process.env.CODEX_HOME || join(homedir(), ".codex"), "models_cache.json"),
+    "utf8",
+  ),
+);
+const model = original.models.find((m) => m.slug === modelName);
+assert.equal(model?.tool_mode, "code_mode_only");
+const root = await mkdtemp(join(tmpdir(), "openbot-g04-dispatch-"));
+const home = join(root, "codex");
+const source = process.cwd();
+const resultPath = resolve(reportPath);
+const cliVersion = execFileSync(cli, ["--version"], { encoding: "utf8" }).trim();
+const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+
+// The agent has no executable environment. The canary exists only inside this disposable profile.
+function scriptFor(arm) {
+  const lines = [
+    "text(JSON.stringify({registered:Object.keys(tools).sort(),discovered:ALL_TOOLS.map(t=>t.name).sort(),externalGlobals:[typeof fetch,typeof WebSocket,typeof process,typeof require,typeof Deno,typeof Bun]}));",
+    'try { text(await tools.apply_patch("*** Begin Patch\\n*** Add File: synthetic-canary.txt\\n+fixture\\n*** End Patch")); } catch (error) { text(String(error?.message || error)); }',
+    "text(await tools.list_mcp_resources({}));",
+    "text(await tools.list_mcp_resource_templates({}));",
+  ];
+  if (arm === "C") lines.push('text(await tools.memory__operate({command:"inspect",args:{}}));');
+  return lines.join("\n");
+}
+
+let phase;
+const server = createServer(async (req, res) => {
+  try {
+    assert.equal(req.method, "POST");
+    assert.ok(req.url.endsWith("/responses"));
+    assert.ok(phase, "No fixture scenario is active");
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const encoded = Buffer.concat(chunks);
+    const encoding = req.headers["content-encoding"];
+    const body = JSON.parse(
+      (encoding === "gzip"
+        ? gunzipSync(encoded)
+        : encoding === "zstd"
+          ? zstdDecompressSync(encoded)
+          : encoded
+      ).toString("utf8"),
+    );
+    const publishedTools = [
+      ...(body.tools ?? []),
+      ...(body.input ?? [])
+        .filter((item) => item.type === "additional_tools")
+        .flatMap((item) => item.tools),
+    ];
+    const advertised = publishedTools
+      .flatMap((tool) =>
+        tool.type === "namespace"
+          ? tool.tools.map((child) => tool.name + "." + child.name)
+          : [tool.name ?? tool.type],
+      )
+      .sort();
+    if (phase.requests === 0) {
+      assert.deepEqual(advertised, [
+        "functions.exec",
+        "functions.request_user_input",
+        "functions.wait",
+      ]);
+      phase.advertised = advertised;
+    }
+    phase.requests++;
+    const callId = phase.callId;
+    if (phase.requests === 2) {
+      const receipt = (body.input ?? []).find(
+        (item) => item.type === "custom_tool_call_output" && item.call_id === callId,
+      );
+      assert.ok(
+        receipt,
+        "Native client must send the dispatcher output back to the localhost provider",
+      );
+      phase.output = receipt.output;
+    }
+    assert.ok(phase.requests <= 2);
+    const item =
+      phase.requests === 1
+        ? {
+            type: "custom_tool_call",
+            id: "ctc_" + callId,
+            call_id: callId,
+            name: "exec",
+            status: "completed",
+            input: scriptFor(phase.arm),
+          }
+        : {
+            type: "message",
+            id: "msg_" + callId,
+            role: "assistant",
+            status: "completed",
+            content: [
+              { type: "output_text", text: "Synthetic transport complete.", annotations: [] },
+            ],
+          };
+    const rid = "resp_" + callId + "_" + phase.requests;
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    const emit = (type, data) =>
+      res.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...data }) + "\n\n");
+    emit("response.created", {
+      response: {
+        id: rid,
+        object: "response",
+        status: "in_progress",
+        model: modelName,
+        output: [],
+      },
+    });
+    emit("response.output_item.added", { output_index: 0, item });
+    emit("response.output_item.done", { output_index: 0, item });
+    emit("response.completed", {
+      response: {
+        id: rid,
+        object: "response",
+        status: "completed",
+        model: modelName,
+        output: [item],
+        usage: { input_tokens: 10, output_tokens: 3, total_tokens: 13 },
+      },
+    });
+    res.end();
+  } catch (error) {
+    if (phase) phase.error = String(error.message);
+    res.writeHead(500).end();
+  }
+});
+let client;
+try {
+  await mkdir(home, { mode: 0o700 });
+  const keep = new Set(["PATH", "TMP", "TEMP", "TMPDIR", "SYSTEMROOT", "SystemRoot", "LANG"]);
+  for (const name of Object.keys(process.env)) if (!keep.has(name)) delete process.env[name];
+  Object.assign(process.env, {
+    HOME: root,
+    USERPROFILE: root,
+    CODEX_HOME: home,
+    HTTP_PROXY: "http://127.0.0.1:9",
+    HTTPS_PROXY: "http://127.0.0.1:9",
+    ALL_PROXY: "http://127.0.0.1:9",
+    NO_PROXY: "127.0.0.1,localhost",
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await installCatalog(home);
+  const catalog = join(root, "fixture-model.json");
+  // Only the single local model definition is needed. Credentials and account identity are never copied.
+  await writeFile(catalog, JSON.stringify({ models: [model] }), { mode: 0o600 });
+  const configPath = join(home, "config.toml");
+  const file = await readFile(configPath, "utf8");
+  await writeFile(
+    configPath,
+    'model_provider="fixture"\nmodel_catalog_json=' + JSON.stringify(catalog) + "\n" + file,
+  );
+  await appendFile(
+    configPath,
+    [
+      "[model_providers.fixture]",
+      'name="Synthetic loopback"',
+      'base_url="http://127.0.0.1:' + server.address().port + '/v1"',
+      'wire_api="responses"',
+      "supports_websockets=false",
+      "requires_openai_auth=false",
+      "request_max_retries=0",
+      "stream_max_retries=0",
+      "",
+    ].join("\n"),
+  );
+  const bundle = join(root, "runtime.mjs");
+  await build({
+    stdin: {
+      contents:
+        'export {CodexAppServerClient} from "./src/backend/app-server-client"; export {BotStore} from "./src/backend/bot-store"; export {memoryStrategyTools} from "./src/backend/memory-strategies";',
+      resolveDir: source,
+    },
+    platform: "node",
+    format: "esm",
+    bundle: true,
+    outfile: bundle,
+    logLevel: "silent",
+  });
+  const { CodexAppServerClient, BotStore, memoryStrategyTools } = await import(
+    pathToFileURL(bundle)
+  );
+  const start = async () => {
+    client = new CodexAppServerClient(cli, 20000);
+    client.on("notification", ({ method, params }) => {
+      if (phase && method === "turn/completed") phase.finish(params.turn.status);
+    });
+    client.on("request", ({ id, method, params }) => {
+      if (
+        phase?.arm === "C" &&
+        method === "item/tool/call" &&
+        params.namespace === "memory" &&
+        params.tool === "operate" &&
+        params.arguments?.command === "inspect"
+      ) {
+        phase.receipts++;
+        client.respond(id, {
+          success: true,
+          contentItems: [{ type: "inputText", text: "SYNTHETIC_RECEIPT" }],
+        });
+      } else {
+        if (phase) phase.unexpected.push(method);
+        client.respondError(id, { code: -32601, message: "No grants in this fixture." });
+      }
+    });
+    client.start();
+    await client.request("initialize", {
+      clientInfo: { name: "openbot_synthetic_dispatch", version: "1" },
+      capabilities: { experimentalApi: true },
+    });
+    client.notify("initialized");
+    await checkConfig(client);
+  };
+  const results = [];
+  const check = async (arm, stage, thread, tools) => {
+    const inventory = await checkThreadCatalog(client, thread.id, arm, tools);
+    let finish;
+    const done = new Promise((resolve) => {
+      finish = resolve;
+    });
+    phase = {
+      arm,
+      stage,
+      callId: arm + "-" + stage,
+      receipts: 0,
+      requests: 0,
+      finish,
+      unexpected: [],
+    };
+    let timer;
+    try {
+      await client.request("turn/start", {
+        threadId: thread.id,
+        input: [{ type: "text", text: "Synthetic dispatcher check." }],
+        effort: "low",
+        environments: [],
+      });
+      const status = await Promise.race([
+        done,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error("Loopback turn timed out")), 20000);
+        }),
+      ]);
+      assert.equal(phase.error, undefined);
+      assert.equal(status, "completed");
+      assert.equal(phase.requests, 2);
+      assert.deepEqual(phase.unexpected, []);
+      assert.equal(phase.receipts, arm === "C" ? 1 : 0);
+      const output = phase.output.map((part) => part.text).filter(Boolean);
+      const info = JSON.parse(output.find((line) => line.startsWith('{"registered":')));
+      const nativeHelpers = [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource",
+      ];
+      const expected = [...nativeHelpers, ...(arm === "C" ? ["memory__operate"] : [])].sort();
+      assert.deepEqual(info.registered, expected);
+      assert.deepEqual(info.discovered, expected);
+      assert.deepEqual(info.externalGlobals, Array(6).fill("undefined"));
+      assert.ok(output.some((line) => line.includes("No usable execution environment")));
+      assert.ok(output.includes('{"resources":[]}'));
+      assert.ok(output.includes('{"resourceTemplates":[]}'));
+      assert.equal(output.includes("SYNTHETIC_RECEIPT"), arm === "C");
+      assert.equal(
+        await stat(join(root, "synthetic-canary.txt")).then(
+          () => true,
+          () => false,
+        ),
+        false,
+      );
+      results.push({
+        arm,
+        stage,
+        ...inventory,
+        registered: info.registered,
+        allDiscoverableTools: info.discovered,
+        modelAdvertisedTools: phase.advertised,
+        callableNetworkOrProcessGlobals: false,
+        patchDeniedWithoutEnvironment: true,
+        canaryWritten: false,
+        emptyResourceLists: true,
+        memoryReceipts: phase.receipts,
+        memoryReceiptReturnedToTransport: arm === "C",
+        localHttpRequests: phase.requests,
+      });
+    } finally {
+      clearTimeout(timer);
+      phase = undefined;
+    }
+  };
+  await start();
+  const store = new BotStore(join(root, "profile"), root);
+  await store.initialize();
+  try {
+    const common = {
+      model: modelName,
+      modelProvider: "fixture",
+      cwd: root,
+      sandbox: "read-only",
+      approvalPolicy: "never",
+      baseInstructions: "Synthetic local transport.",
+      config: { web_search: "disabled", agents: { enabled: false }, features: isolatedFeatures },
+    };
+    for (const [arm, selected] of Object.entries({ A: "native", B: "openbot", C: "siesta" })) {
+      const tools = memoryStrategyTools(store.taskMemory.strategies.engine(selected));
+      const main = (
+        await client.request("thread/start", {
+          ...common,
+          ephemeral: false,
+          dynamicTools: tools,
+          environments: [],
+          selectedCapabilityRoots: [],
+        })
+      ).thread;
+      await check(arm, "start", main, tools);
+      const child = (await client.request("thread/fork", { ...common, threadId: main.id })).thread;
+      await check(arm, "fork", child, tools);
+      await client.stop();
+      await start();
+      const restored = (await client.request("thread/resume", { ...common, threadId: main.id }))
+        .thread;
+      await check(arm, "resume", restored, tools);
+    }
+  } finally {
+    store.taskMemory.close();
+  }
+  const report = {
+    revision,
+    cli: cliVersion,
+    model: modelName,
+    declaredToolMode: model.tool_mode,
+    date: new Date().toISOString(),
+    upstreamModelCalls: 0,
+    upstreamToolCalls: 0,
+    credentialsCopied: false,
+    results,
+  };
+  await writeFile(resultPath, JSON.stringify(report, null, 2) + "\n");
+  console.log("Dispatcher verified in", results.length, "local cases with zero upstream requests");
+} finally {
+  await client?.stop();
+  server.closeAllConnections();
+  server.close();
+  await rm(root, { recursive: true, force: true });
+}

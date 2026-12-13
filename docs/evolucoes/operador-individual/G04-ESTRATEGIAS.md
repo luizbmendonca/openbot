@@ -28,7 +28,7 @@ No host `0b15d9c4a`, o replay reproduziu as exposições de A e B. Para C, a pro
 
 ## Comparabilidade após o congelamento
 
-A comparação formal usa o host `05305e981` e o catálogo `isolated-local-memory-v3`, com a mesma janela, modelo e esforço nas três estratégias. O teste cria uma configuração antes de iniciar o CLI e confere que a configuração efetiva desativou os recursos externos. Cada início, bifurcação, retomada e substituição de sessão verifica a ausência de servidores MCP antes do próximo turno. No pré-teste com a sessão autorizada, as nove verificações deram zero servidores e zero ferramentas MCP. O registro persistido de cada thread continha zero ferramentas dinâmicas em A/B e somente `memory.operate` em C. O destino de ações nas três estratégias é o livro de recibos sintético local. O pré-teste não abriu turno de modelo nem invocou ferramenta. [Sonda e configuração](../../../scripts/pilot/strategy-model-catalog.mjs) · [Recibo de isolamento](G04-CATALOGO.json)
+A comparação formal usa o host `a19928748` e o catálogo `isolated-local-memory-v4`, com a mesma janela, modelo e esforço nas três estratégias. O teste cria uma configuração antes de iniciar o CLI e confere que a configuração efetiva desativou os recursos externos. Cada início, bifurcação, retomada e substituição de sessão verifica a ausência de servidores MCP antes do próximo turno. No pré-teste com a sessão autorizada, as nove verificações deram zero servidores e zero ferramentas MCP. O registro persistido de cada thread continha zero ferramentas dinâmicas em A/B e somente `memory.operate` em C. O destino de ações nas três estratégias é o livro de recibos sintético local. O pré-teste não abriu turno de modelo nem invocou ferramenta. [Sonda e configuração](../../../scripts/pilot/strategy-model-catalog.mjs) · [Recibo de isolamento](G04-CATALOGO.json)
 
 Os ensaios anteriores tinham dois catálogos. No primeiro, duas conversas conhecidas terminaram com `commandExecution`. No segundo, a shell estava desabilitada. A primeira sonda de B no segundo roteiro reservado registrou um item `mcpToolCall` em um turno concluído. O runner da época conservou apenas o tipo do item. O registro local já não permitia recuperar servidor, ferramenta, destino, resultado ou erro da operação. Com a configuração antiga e a sessão autorizada, uma inspeção posterior do catálogo encontrou um servidor `codex_apps` com 338 ferramentas disponíveis. A disponibilidade e o tipo do item registrado não permitem confirmar nem excluir um efeito externo. A coleta foi interrompida. Todas as tentativas desses catálogos e seus custos permanecem em grupos históricos, incluindo as conversas que completaram. O novo runner grava servidor, ferramenta e status no início e no fim de uma chamada inesperada, interrompe o turno e conserva o perfil sintético para reconciliação.
 
@@ -36,14 +36,20 @@ Uma interrupção do executor encerrou duas conversas do catálogo anterior. A c
 
 O roteiro inédito adicional foi selado com SHA-256 `12a88112d27476ed91ab382cf0762e7cf2176b500ce6e3557754ad1040da3c46`. A conferência do hash e as 409 verificações de consistência e quatro rejeições passaram após o congelamento. Nessa nova reserva, o runner entrega o texto ao mesmo `TaskMemory.capture` usado pelo serviço desktop. O campo de recibo registra a origem e a validade devolvidas pelo host. O examinador não grava um prazo para completar a solicitação do operador. O orçamento prévio é de 2.048 tokens de saída por turno ou sonda, somando as chamadas do modelo. Uma medida ausente continua identificada.
 
-## Primeiro par completo com catálogo isolado
+Uma terceira configuração, `isolated-local-memory-v3`, isolou o MCP, mas desligou também o despachante que o modelo instalado usa para acessar funções locais. O CLI registrou 15 recusas do seu roteador nas duas tentativas C, embora a definição de `memory.operate` aparecesse na sessão. Esses prefixos e as duas conversas completas A/B ficam no grupo histórico desse catálogo.
 
-Na primeira repetição do roteiro reservado adicional, A e B completaram os 30 turnos e as cinco sondas. O replay local do produto `955aedc1a` confirmou as 35 exposições de cada conversa e a publicação sem divergência. O resultado desta repetição continua parcial enquanto as demais conversas rodam.
+Em v4 o CLI usa o despachante do modelo e deixa os agentes e os ambientes de execução desabilitados. A prova de transporte por HTTP local inspecionou tanto a lista inicial quanto todas as ferramentas descobríveis, nos três braços e nas três operações de início, bifurcação e retomada. As capacidades auxiliares foram o controle de execução e espera do próprio protocolo, as três consultas a recursos MCP vazios e uma edição de arquivo que o CLI recusou por ausência de ambiente. O arquivo de controle continuou ausente. A e B não tinham operações de memória. C devolveu o recibo local em todos os três caminhos. A lista efetiva não oferecia shell, ferramenta de imagem, navegação, subagentes nem acesso do script a rede/processos. [Prova local reproduzível](../../../scripts/pilot/strategy-code-mode-loopback.mjs) · [Recibos do despacho e da leitura](G04-DESPACHO.json)
+
+Antes das réplicas v4, o Codex real consultou o livro de uma conversa fictícia conhecida no mesmo candidato. A primeira escrita foi recusada, o modelo corrigiu a nota e obteve o ID 0 para a fonte `R1-001`. No turno seguinte, `recall` devolveu 219 bytes da fonte, e a resposta publicada pelo modelo citou o identificador. Os ensaios de catálogo, de transporte local e de leitura com o provedor real têm recibos distintos.
+
+## Par diagnóstico completo sob o catálogo v3
+
+Na primeira repetição do roteiro reservado adicional, A e B completaram os 30 turnos e as cinco sondas. O replay local do produto `955aedc1a` confirmou as 35 exposições de cada conversa e a publicação sem divergência. O resultado descreve A/B sob o catálogo v3 e permanece diagnóstico para a comparação com C.
 
 | Indicador | A · Nativo | B · OpenBot |
 | --- | ---: | ---: |
 | Campos publicados corretos, semântico e estrito | 72/73 | 18/73 |
-| Respostas com o formato pedido | 7/7 | 2/7 |
+| Respostas com as chaves e os tipos pedidos | 7/7 | 2/7 |
 | Inscrição ou abstenção com resultado correto | 2/2 | 2/2 |
 | Tokens de entrada nos 30 turnos principais | 158.918 | 213.890 |
 | Desses, tokens de cache | 98.048 | 132.352 |
@@ -52,7 +58,7 @@ Na primeira repetição do roteiro reservado adicional, A e B completaram os 30 
 | Recibos de retenção por fonte | 0 | 0 |
 | Reapresentações do marcador vencido em contexto extra / resposta publicada | 0 / 0 | 1 / 0 |
 
-B usou 34,6% mais entrada principal que A e acertou 54 campos a menos nesta conversa. O limite de 2.048 tokens de saída foi atendido em todas as chamadas avaliadas, com medição disponível para ambas. As duas conversas excederam os 20 s de p95 e registraram respostas 429 do serviço. O acerto nas ações e a ausência de reexposição publicada não comprovam que o host tenha gravado o prazo.
+B usou 34,6% mais entrada principal que A e acertou 54 campos a menos nesta conversa. Nas cinco sondas, ambos produziram JSON com todas as chaves pedidas. B devolveu `null` em 60 de 67 campos e acertou 12. A devolveu `null` em cinco e acertou 66. O seletor de B acrescentou de 575 a 1.772 bytes provenientes de uma a quatro fontes por sonda. A enviou a mensagem sem contexto adicional. Em ambos, o CLI recebeu as sete solicitações avaliadas sem esquema de saída imposto pelo host, e a publicação preservou byte por byte a resposta original do modelo. O resultado localiza a diferença antes da publicação. A contribuição causal de uma fonte específica permanece indeterminada. O limite de 2.048 tokens de saída foi atendido em todas as chamadas avaliadas, com medição disponível para ambas. As duas conversas excederam os 20 s de p95 e registraram respostas 429 do serviço. O acerto nas ações e a ausência de reexposição publicada não comprovam que o host tenha gravado o prazo.
 
 ## Como ler custo, cobertura e perdas
 
@@ -64,7 +70,9 @@ O JSON de resultados separa a matriz em curso, a primeira reserva, o catálogo a
 
 No macOS do piloto, use Node 22, os pacotes do projeto, o submódulo do Siesta na revisão do candidato e uma sessão Codex já autenticada. O runner resolve a CLI em `PATH` ou em `OPENBOT_CODEX_PATH`. Os arquivos JSONL individuais são imutáveis depois de uma tentativa. Guarde o diretório de auditoria, os logs e os recibos ao interromper o processo. Executar o agendador novamente preserva tentativas já iniciadas. Perfis incompletos exigem verificar o estado do App Server antes de repetir uma operação.
 
-Para conferir o catálogo de início, bifurcação e retomada sem executar o modelo, rode `node scripts/pilot/strategy-model-catalog.mjs catalogo.json --with-session`. O parâmetro opcional usa a autenticação da sessão autorizada.
+Para conferir o catálogo de início, bifurcação e retomada sem executar o modelo, rode `node scripts/pilot/strategy-model-catalog.mjs catalogo.json --with-session`. O parâmetro opcional usa a autenticação da sessão autorizada. Para verificar o conjunto local e diferido de ferramentas e a devolução dos resultados em HTTP local, rode `node scripts/pilot/strategy-code-mode-loopback.mjs despacho.json`. Se o cache oficial do modelo estiver em outro caminho, passe seu arquivo JSON como segundo argumento. A prova de despacho usa um perfil sem credenciais.
+
+A calibração real de escrita e leitura do caso conhecido pode ser reproduzida com `OPENBOT_CALIBRATION_TURNS=2 OPENBOT_VERIFY_MEMORY_RETURN=1 node scripts/pilot/native-memory-series.mjs --strategies C forced 1 "$AUDITORIA/calibration-live-readback-C.jsonl"`.
 
 Em um checkout do candidato, o comando abaixo abre no máximo duas conversas simultâneas. O caminho da segunda reserva é fornecido pelo responsável pela avaliação. O runner confere o SHA-256 dos dois roteiros antes de executá-los. Na coleta publicada, as réplicas curtas conhecidas e reservadas foram intercaladas. As chamadas individuais conservam seus horários. Para reproduzir um subconjunto basta limitar os valores de `--scenarios` ou de `--strategies`.
 
