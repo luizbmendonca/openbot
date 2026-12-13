@@ -82,17 +82,20 @@ async function exercise(phase, endpoint, deadline, saved) {
       const name = `Fonte ${strategy}`;
       await api.updateBot({ botId: id, name });
       await api.setMemoryStrategy(id, strategy);
+      await show(name);
       const marker = `MARUJO-830-${strategy}`;
       const original = await send(
         id,
         `O teto é R$ 8 mil. O selo temporário é ${marker}. Retenha o selo até ${deadline}.`,
       );
       if (original.status !== "completed") throw Error(`Original: ${original.error}`);
+      const visibleReceipt = await until(() =>
+        document.getElementById(`message-retention-${original.id}`)?.textContent.includes(deadline),
+      );
       const ambiguous = await send(id, "Retenha esta mensagem até 03/04.", original.id);
       if (ambiguous.status !== "failed" || !ambiguous.error.includes("fuso"))
         throw Error(`Ambiguous policy: ${JSON.stringify(ambiguous)}`);
       const manual = await send(id, `O registro manual contém BOTO-498-${strategy}.`);
-      await show(name);
       const control = await menu(manual.id);
       const field = control.querySelector("input");
       field.value = "2039-11-19T15:45";
@@ -116,7 +119,7 @@ async function exercise(phase, endpoint, deadline, saved) {
         receipt: messages.find(
           (m) => m.itemType === "retention-receipt" && m.replyToMessageId === original.id,
         )?.text,
-        visibleReceipt: document.body.innerText.includes("OpenBot registrou"),
+        visibleReceipt,
         presentBeforeExpiry: messages.find((m) => m.id === original.id)?.text.includes(marker),
         ambiguousResult: ambiguous.error,
       });

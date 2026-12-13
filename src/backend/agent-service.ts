@@ -1516,6 +1516,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         .find((message) => message.id === delivery.id);
       if (origin) {
         const policy = await memory.capture(bot.id, origin, bot.threadId, undefined, target);
+        if (policy) {
+          const conversation = this.#ensureSnapshot(bot.id, bot.threadId);
+          this.#mergeRetainedHistory(conversation, [policy.receipt]);
+          this.#emitConversation(conversation);
+        }
         this.#scheduleRetention(bot.id);
         if (policy && Date.parse(policy.deadline) <= Date.now()) {
           await this.#applyMemoryErasure(bot.id);

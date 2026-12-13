@@ -102,7 +102,16 @@ it.each(["native", "openbot", "siesta"])(
     const id = (await app.createBot()).id;
     await app.updateBot({ botId: id, model: "ollama/fixture" });
     await app.setMemoryStrategy(id, strategy);
+    let emittedReceipt = false;
+    app.on("event", (event) => {
+      if (
+        event.type === "conversation" &&
+        event.snapshot.messages.some((m) => m.itemType === "retention-receipt")
+      )
+        emittedReceipt = true;
+    });
     const sent = await send(app, id, note);
+    expect(emittedReceipt).toBe(true);
     expect(sent.status).toBe("completed");
     expect(store.taskMemory.nextRetention(id)).toBe(due);
     expect((await app.readTaskMemory(id)).entries.some((e) => e.text.includes(marker))).toBe(false);

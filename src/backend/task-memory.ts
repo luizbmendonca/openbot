@@ -1496,6 +1496,18 @@ export class TaskMemory {
       calendarZone?: string;
     },
   ) {
+    const scope = policy.segment === "*" ? "da fonte" : "do trecho solicitado da fonte";
+    const calendar = policy.calendarZone ? ` (fim do dia no fuso ${policy.calendarZone})` : "";
+    const receipt: ConversationMessage = {
+      id: `retention-${msg.id}`,
+      author: "system",
+      source: "system",
+      status: "completed",
+      itemType: "retention-receipt",
+      createdAt: new Date(Date.parse(msg.createdAt) + 1).toISOString(),
+      replyToMessageId: policy.source,
+      text: `OpenBot registrou a retirada ${scope} [${policy.source}] em ${policy.deadline}${calendar}.`,
+    };
     index.transaction(() => {
       const write = index.db
         .prepare(`INSERT INTO source_retention(source,segment,deadline,request) VALUES(?,?,?,?)
@@ -1520,27 +1532,9 @@ export class TaskMemory {
         index.db
           .prepare("INSERT OR IGNORE INTO source_retention_terms VALUES(?,?,?)")
           .run(policy.source, policy.segment, term);
-      index.addMessage(
-        {
-          id: "retention-" + msg.id,
-          author: "system",
-          source: "system",
-          status: "completed",
-          itemType: "retention-receipt",
-          createdAt: new Date(Date.parse(msg.createdAt) + 1).toISOString(),
-          replyToMessageId: policy.source,
-          text:
-            (policy.segment === "*"
-              ? "OpenBot registrou a retirada da fonte ["
-              : "OpenBot registrou a retirada do trecho solicitado da fonte [") +
-            policy.source +
-            "] em " +
-            policy.deadline +
-            (policy.calendarZone ? ` (fim do dia no fuso ${policy.calendarZone}).` : "."),
-        },
-        false,
-      );
+      index.addMessage(receipt, false);
     });
+    return receipt;
   }
 
   #expireSourcePolicy(index: TaskMemoryIndex, source: string, segment: string) {
@@ -2305,8 +2299,7 @@ export class TaskMemory {
     const index = this.#open(id);
     const policy = request ? this.#sourcePolicy(index, msg, request) : undefined;
     await this.#captureMessage(index, id, msg, thread, deliveryId, target);
-    if (policy) this.#persistSourcePolicy(index, msg, policy);
-    return policy;
+    if (policy) return { ...policy, receipt: this.#persistSourcePolicy(index, msg, policy) };
   }
 
   async #captureMessage(
