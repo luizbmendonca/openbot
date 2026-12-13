@@ -1260,14 +1260,45 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#loadedThreads.add(bot.threadId);
   }
 
+  async #verifyNativeAction(botId: string, client: AgentClient, threadId: string | null) {
+    const bot = this.#store.list().find((candidate) => candidate.id === botId);
+    if (!threadId || !bot || bot.threadId !== threadId || !this.#loadedThreads.has(threadId))
+      throw Error("The Codex session has not been verified for this conversation.");
+    const { signature, computer } = this.#threadTools(bot, client);
+    if (signature !== bot.codexToolSignature)
+      throw Error(
+        "The Codex session's tool permissions changed. Retry the message in a fresh session.",
+      );
+    const permitted = computer && (await this.#probeComputerUse(client)) === "ready";
+    await verifyCodexTools(client, threadId, permitted);
+    // A local grant may change while the App Server is enumerating its catalog.
+    const current = this.#store.list().find((candidate) => candidate.id === botId);
+    if (
+      !current ||
+      current.threadId !== threadId ||
+      current.codexToolSignature !== signature ||
+      signature !== this.#threadTools(current, client).signature
+    )
+      throw Error("The Codex session's tool permissions changed during verification.");
+  }
+
   async #requestWithArchivedThreadRecovery<T>(
     bot: BotSummary,
     client: AgentClient,
     method: string,
     params: unknown,
+    sourceCurrent?: () => boolean,
   ): Promise<T> {
+    const send = async () => {
+      if (method === "turn/start" && client.provider === "codex") {
+        await this.#verifyNativeAction(bot.id, client, getString(params, "threadId"));
+        if (sourceCurrent && !sourceCurrent())
+          throw new MemoryTurnInterrupted("The source changed before the provider request.");
+      }
+      return client.request<T>(method, params);
+    };
     try {
-      return await client.request<T>(method, params);
+      return await send();
     } catch (error) {
       if (client.provider !== "codex" || !isArchivedThreadError(error)) throw error;
       if (method === "thread/read" && bot.threadId)
@@ -1277,7 +1308,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         if (!current?.threadId || current.threadId !== getString(params, "threadId")) throw error;
         await this.#resumeThread(current, client);
       }
-      return client.request<T>(method, params);
+      return send();
     }
   }
 
@@ -1880,6 +1911,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           approvalPolicy: "never",
           sandboxPolicy: { type: "dangerFullAccess" },
         },
+        sourcePolicyCurrent,
       );
       if (outputSchema) this.#nativeAnswerTurns.add(response.turn.id);
       await this.#mailbox.markRunning(delivery.id, response.turn.id);
@@ -2495,6 +2527,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
     try {
       budget.preCompactionTurn = budget.lastMeasuredTurn;
+      if (client.provider === "codex") {
+        const authorized = this.#store.taskMemory.guardPolicy(botId);
+        await this.#verifyNativeAction(botId, client, threadId);
+        if (!authorized() || (await this.#store.taskMemory.staleThread(botId, threadId)))
+          throw new MemoryTurnInterrupted("The context changed before compaction.");
+      }
       await client.request("thread/compact/start", { threadId });
     } catch (error) {
       budget.lastCompactedTokens = budget.usedTokens;

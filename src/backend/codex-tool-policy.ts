@@ -7,6 +7,7 @@ export const COMPUTER_USE_PLUGIN = "computer-use@openai-bundled";
 
 // OpenBot supplies its own browser, agent messaging, skills and selected memory tools.
 // The desktop consent still covers native command, filesystem and network access.
+const webSearch = "disabled";
 const disabledFeatures = [
   "apps",
   "enable_mcp_apps",
@@ -27,7 +28,7 @@ const disabledFeatures = [
 // disables the execution of plugins unless Computer Use is installed and permitted.
 export const desktopCodexArgs = [
   "-c",
-  'web_search="disabled"',
+  `web_search="${webSearch}"`,
   ...[...disabledFeatures, "computer_use"].flatMap((feature) => ["--disable", feature]),
 ];
 
@@ -46,7 +47,7 @@ async function catalogRequest(client: AgentClient, method: string, params: unkno
 
 export function codexToolSignature(dynamicTools: unknown, allowComputerUse: boolean) {
   return createHash("sha256")
-    .update(JSON.stringify([1, dynamicTools, allowComputerUse]))
+    .update(JSON.stringify([2, disabledFeatures, webSearch, dynamicTools, allowComputerUse]))
     .digest("hex");
 }
 
@@ -91,7 +92,7 @@ export async function desktopCodexConfig(
   // Map overrides merge with lower-priority configuration. Mask each named server,
   // including entries discovered for this workspace, before the thread opens.
   return {
-    web_search: "disabled",
+    web_search: webSearch,
     features: { ...features, plugins: allowComputerUse, computer_use: allowComputerUse },
     mcp_servers: Object.fromEntries(mcp.map((name) => [name, { enabled: false }])),
     plugins: Object.fromEntries(

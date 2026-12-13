@@ -74,6 +74,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_CONTEXT_USAGE;
   delete process.env.OPENBOT_FAKE_MISSING_THREAD;
   delete process.env.OPENBOT_FAKE_UNEXPECTED_MCP;
+  delete process.env.OPENBOT_FAKE_MCP_AFTER_TURN;
   delete process.env.OPENBOT_FAKE_COMPACTION_ERROR;
   delete process.env.OPENBOT_FAKE_TWO_COMPACTIONS;
   delete process.env.OPENBOT_FAKE_ARCHIVED_THREAD;
@@ -134,6 +135,27 @@ describe.sequential("AgentService", () => {
     await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "failed");
     expect(service.listQueue("chief").deliveries[0]?.error).toMatch(/outside this conversation/);
     expect((await protocolMessages()).some((m) => m.method === "turn/start")).toBe(false);
+  });
+
+  it("rechecks the cached Codex catalog before both compaction and the next turn", async () => {
+    process.env.OPENBOT_FAKE_MCP_AFTER_TURN = "1";
+    process.env.OPENBOT_FAKE_CONTEXT_USAGE = "82000";
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Primeiro turno concluído.";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const errors: string[] = [];
+    service.on("event", (event) => {
+      if (event.type === "error") errors.push(event.code);
+    });
+    await service.initialize();
+    await service.sendMessage({ botId: "chief", text: "Primeiro." });
+    await waitFor(() => errors.includes("context_compaction_failed"));
+    await service.sendMessage({ botId: "chief", text: "Segundo." });
+    await waitFor(() => service?.listQueue("chief").deliveries.some((d) => d.status === "failed"));
+    const requests = await protocolMessages();
+    expect(requests.filter((m) => m.method === "turn/start")).toHaveLength(1);
+    expect(requests.filter((m) => m.method === "thread/compact/start")).toHaveLength(0);
+    expect(requests.filter((m) => m.method === "thread/start")).toHaveLength(1);
   });
 
   it("finishes persisting a completed turn before stop releases the profile", async () => {
@@ -1864,7 +1886,7 @@ process.stdin.on("data", (chunk) => {
       fs.appendFileSync(log, JSON.stringify(message) + "\\n");
       if (message.method === "initialize") write({ id: message.id, result: {} });
       if (message.method === "config/read") write({ id:message.id, result:{config:{mcp_servers:{synthetic_unselected:{enabled:true}},plugins:{"unselected@test":{enabled:true}}}}});
-      if (message.method === "mcpServerStatus/list") write({id:message.id,result:{data:process.env.OPENBOT_FAKE_UNEXPECTED_MCP ? [{name:"unknown",runtimeStatus:"connected",tools:{foreign:{}}}]:[],nextCursor:null}});
+      if (message.method === "mcpServerStatus/list") write({id:message.id,result:{data:(process.env.OPENBOT_FAKE_UNEXPECTED_MCP || (process.env.OPENBOT_FAKE_MCP_AFTER_TURN && turnCounter > 0)) ? [{name:"unknown",runtimeStatus:"connected",tools:{foreign:{}}}]:[],nextCursor:null}});
       if (message.method === "account/read") write({ id: message.id, result: { account: { type: "chatgpt", email: "codex@example.com" } } });
       if (message.method === "account/rateLimits/read") write({ id: message.id, result: { rateLimits: { limitId: "codex", primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1786563600 }, secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 1787040000 } }, rateLimitsByLimitId: null } });
       if (message.method === "model/list") write({ id: message.id, result: { data: [
