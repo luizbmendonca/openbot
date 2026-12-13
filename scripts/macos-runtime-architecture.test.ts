@@ -15,34 +15,30 @@ function objectFile(cpu: "arm64" | "x64") {
   return header;
 }
 
-it.runIf(process.platform === "darwin")(
-  "requires both Copilot native binaries to match the macOS package architecture",
-  async () => {
+it.runIf(process.platform === "darwin").each(["arm64", "x64"] as const)(
+  "requires both Copilot native binaries to match the %s macOS package",
+  async (cpu) => {
     const resources = await mkdtemp(join(tmpdir(), "openbot-macos-arch-"));
     try {
-      for (const cpu of ["arm64", "x64"] as const) {
-        const arch = cpu === "arm64" ? "arm64" : "x86_64";
-        const other = cpu === "arm64" ? "x64" : "arm64";
-        const platform = `darwin-${cpu}`;
-        const name = `copilot-sdk-${platform}`;
-        const root = join(resources, "app.asar.unpacked", "node_modules", "@github", name);
-        const prebuilds = join(root, "prebuilds", platform);
-        await mkdir(prebuilds, { recursive: true });
-        await writeFile(
-          join(root, "package.json"),
-          JSON.stringify({ name: `@github/${name}`, os: ["darwin"], cpu: [cpu] }),
-        );
-        await expect(verifyCopilotMacRuntime(resources, arch)).rejects.toThrow("copilot-runtime");
-        const files = ["copilot-runtime", "runtime.node"].map((file) => join(prebuilds, file));
-        for (const path of files) await writeFile(path, objectFile(cpu));
-        await expect(verifyCopilotMacRuntime(resources, arch)).resolves.toBeUndefined();
-        for (const path of files) {
-          await writeFile(path, objectFile(other));
-          await expect(verifyCopilotMacRuntime(resources, arch)).rejects.toThrow(
-            `Expected ${arch}`,
-          );
-          await writeFile(path, objectFile(cpu));
-        }
+      const arch = cpu === "arm64" ? "arm64" : "x86_64";
+      const other = cpu === "arm64" ? "x64" : "arm64";
+      const platform = `darwin-${cpu}`;
+      const name = `copilot-sdk-${platform}`;
+      const root = join(resources, "app.asar.unpacked", "node_modules", "@github", name);
+      const prebuilds = join(root, "prebuilds", platform);
+      await mkdir(prebuilds, { recursive: true });
+      await writeFile(
+        join(root, "package.json"),
+        JSON.stringify({ name: `@github/${name}`, os: ["darwin"], cpu: [cpu] }),
+      );
+      await expect(verifyCopilotMacRuntime(resources, arch)).rejects.toThrow("copilot-runtime");
+      const files = ["copilot-runtime", "runtime.node"].map((file) => join(prebuilds, file));
+      for (const path of files) await writeFile(path, objectFile(cpu));
+      await expect(verifyCopilotMacRuntime(resources, arch)).resolves.toBeUndefined();
+      for (const path of files) {
+        await writeFile(path, objectFile(other));
+        await expect(verifyCopilotMacRuntime(resources, arch)).rejects.toThrow(`Expected ${arch}`);
+        await writeFile(path, objectFile(cpu));
       }
     } finally {
       await rm(resources, { recursive: true, force: true });
