@@ -2,49 +2,51 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "ready_for_development"
-updated_at: "2026-12-13T20:00:00Z"
+updated_at: "2026-12-13T20:30:00Z"
 ---
 
 # Product Progression — Conexões MCP de um operador
 
-> **Próximo alvo:** [Catálogo e primeira leitura](progression/catalogo-e-primeira-leitura.md)
+> **Próximo alvo:** [Assistente de configuração e primeira ligação com o Codex](progression/assistente-e-primeira-ligacao-codex.md)
 >
-> O owner disse que a Parte 2 está pronta para desenvolvimento, e o merge desta definição na `main`
-> é a aprovação. A linha e a primeira fase ficam `ready_for_development`. Uma tarefa de
+> Em 13/12/2026 o owner disse que a Parte 2 está pronta para desenvolvimento e pediu para começar
+> já, em paralelo à Parte 1. A linha e a primeira fase ficam `ready_for_development`. Uma tarefa de
 > Development executa uma fase por vez. As outras evoluções têm lifecycle e alvo próprios.
 
 ## Base da mudança
 
 Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md), sobre o
-[Product Prototype](../../PRODUCT-PROTOTYPE.md). A direção técnica local está em
-[TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto que não muda.
+[Product Prototype](../../PRODUCT-PROTOTYPE.md) e o OpenBot v0.1.11. A direção técnica local está
+em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto que não muda.
 
 ## Mapa completo das fases
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Catálogo e primeira leitura](progression/catalogo-e-primeira-leitura.md) | A pessoa cadastra um servidor local e um remoto, vê origem e ferramentas, libera uma ferramenta de leitura, e o agente lê um documento sintético. | ready_for_development |
-| 02 | [Primeira conexão reaproveitada](progression/primeira-conexao-reaproveitada.md) | A pessoa escolhe um MCP já autorizado no Codex e o agente lê pelo harness, sem novo login. | planned |
-| 03 | [Outra origem e conexão direta](progression/outra-origem-e-conexao-direta.md) | A pessoa importa a configuração de outro app com prévia, ou conecta direto com autorização própria. | planned |
-| 04 | [Uso por outros modelos e especialistas](progression/uso-por-outros-modelos-e-especialistas.md) | Um especialista ou um modelo local usa a leitura concedida à tarefa, e o host confere a permissão na hora. | planned |
-| 05 | [Revogação, escrita e recuperação](progression/revogacao-escrita-e-recuperacao.md) | A pessoa desliga ou revoga uma conexão, confirma escritas, e uma escrita incerta é reconciliada antes de repetir. | planned |
+| 01 | [Assistente de configuração e primeira ligação com o Codex](progression/assistente-e-primeira-ligacao-codex.md) | A pessoa pede numa conversa um MCP que já está no Codex, confirma a prévia, e qualquer agente lê um documento sintético por ele, sem novo login e sem nada copiado. | ready_for_development |
+| 02 | [Qualquer origem, inclusive ferramenta corporativa](progression/qualquer-origem-e-ferramenta-corporativa.md) | O mesmo assistente liga um MCP de outro programa ou de uma ferramenta corporativa que renova as permissões sozinha, ou conecta um servidor direto quando ligar não é possível. | planned |
+| 03 | [Conexões que se mantêm](progression/conexoes-que-se-mantem.md) | As conexões sobrevivem ao reinício, mostram quando a origem precisa de novo login, ferramentas de mesmo nome mostram a origem, e a pessoa remove uma ligação sem mexer na origem. | planned |
 
 ## Cobertura da mudança
 
 | Resultado da mudança | Status | Fase(s) |
 | --- | --- | --- |
-| Catálogo com origem, transporte, conta e estado | DECIDED | [01](progression/catalogo-e-primeira-leitura.md), [02](progression/primeira-conexao-reaproveitada.md), [03](progression/outra-origem-e-conexao-direta.md) |
-| Ferramentas homônimas continuam distinguíveis | DECIDED | [01](progression/catalogo-e-primeira-leitura.md) |
-| Reuso pelo harness sem copiar credenciais | DECIDED | [02](progression/primeira-conexao-reaproveitada.md) |
-| Importação de configuração sem segredos | DECIDED | [03](progression/outra-origem-e-conexao-direta.md) |
-| Conexão direta com autorização própria | DECIDED | [03](progression/outra-origem-e-conexao-direta.md) |
-| Concessão por agente e tarefa, conferida na chamada | DECIDED | [01](progression/catalogo-e-primeira-leitura.md), [04](progression/uso-por-outros-modelos-e-especialistas.md) |
-| Aviso quando o modo local envia dados para fora | OPEN | [04](progression/uso-por-outros-modelos-e-especialistas.md) |
-| Desligar, revogar, escrita confirmada e recuperação | DECIDED | [05](progression/revogacao-escrita-e-recuperacao.md) |
+| Assistente conversacional de configuração com instruções embutidas | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md), [02](progression/qualquer-origem-e-ferramenta-corporativa.md) |
+| Ligar à origem sem copiar segredos, com a origem renovando as permissões | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md), [02](progression/qualquer-origem-e-ferramenta-corporativa.md) |
+| Codex como primeira origem | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md) |
+| Origem genérica: outro app ou ferramenta corporativa | DECIDED | [02](progression/qualquer-origem-e-ferramenta-corporativa.md) |
+| Conexão direta quando ligar não é possível | DECIDED | [02](progression/qualquer-origem-e-ferramenta-corporativa.md) |
+| Prévia antes de salvar e teste de leitura antes de "disponível" | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md) |
+| Estados disponível, precisa conectar na origem e indisponível, com motivo | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md), [03](progression/conexoes-que-se-mantem.md) |
+| Todas as conexões disponíveis para todos os agentes | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md) |
+| Ferramentas de mesmo nome distinguíveis pela origem | DECIDED | [03](progression/conexoes-que-se-mantem.md) |
+| Remover a ligação sem revogar na origem | DECIDED | [03](progression/conexoes-que-se-mantem.md) |
+| Conectores do ChatGPT e do claude.ai | OPEN | [02](progression/qualquer-origem-e-ferramenta-corporativa.md) |
+| Controle por agente e tarefa, escrita confirmada e reconciliação | EXCLUDED | fora — [issue #23](https://github.com/luizbmendonca/openbot/issues/23) |
 | Conexões compartilhadas entre pessoas | EXCLUDED | fora — Parte 3 |
 
 ## Ordem e interações
 
-- A ordem segue o plano original (M1 a M5). A fase 01 cria o catálogo e o ponto de verificação no
-  host que as outras reutilizam.
-- Depende da evolução `operador-individual`: agente funcional e controle de ferramentas por tarefa.
+- A fase 01 entrega o ciclo completo com uma origem só (Codex). A fase 02 generaliza o mesmo
+  assistente para qualquer origem. A fase 03 cuida do que acontece com o tempo.
+- Sem dependência de outra evolução. Usa os agentes da v0.1.11 e pode correr em paralelo à Parte 1.

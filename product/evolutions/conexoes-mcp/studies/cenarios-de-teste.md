@@ -2,7 +2,7 @@
 
 > **Leia quando:** for entregar uma fase desta evolução, para escolher os cenários que demonstram o resultado. É material de apoio, não um pré-requisito.
 
-**Todos os cenários estão planejados e aguardam execução.** Este catálogo acompanha o [Product Progression das conexões MCP](../PRODUCT-PROGRESSION.md). Os roteiros detalhados, a implementação dos testes e a execução são entregas seguintes.
+**Todos os cenários estão planejados e aguardam execução.** Em 13/12/2026 o owner tirou desta evolução o controle por agente e tarefa e a escrita confirmada. O MCP03 inteiro e a parte de escrita incerta do MCP06 ficam para a [issue #23](https://github.com/luizbmendonca/openbot/issues/23). Onde um cenário fala em selecionar a conexão para a tarefa, leia "ligar a conexão pelo assistente". Este catálogo acompanha o [Product Progression das conexões MCP](../PRODUCT-PROGRESSION.md). Os roteiros detalhados, a implementação dos testes e a execução são entregas seguintes.
 
 ## Como ler e registrar
 

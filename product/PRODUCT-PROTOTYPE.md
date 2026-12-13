@@ -31,7 +31,8 @@ e os planos das evoluções.
   licença Apache 2.0. Nada da história posterior, sob PolyForm Noncommercial, entra no produto.
   Decidido pelo owner em 13/12/2026.
 - `[DECIDED]` O uso individual vem antes. As conexões com ferramentas de outros apps vêm depois do
-  uso individual, e a colaboração entre pessoas vem por último.
+  uso individual, e a colaboração entre pessoas vem por último. Em 13/12/2026 o owner decidiu que o
+  desenvolvimento das conexões MCP pode começar em paralelo ao uso individual.
 - O Product Lead pode recomendar como expressar cada evolução, mas não muda esses pontos sem uma
   decisão explícita do owner.
 
@@ -102,7 +103,7 @@ compartilhando agentes, canais e aprovações. Cada parte evolui como um pacote 
 | --- | --- | --- |
 | `operador-individual` (Parte 1) | Uma pessoa, memória contínua por conversa, delegação a auxiliares, novos provedores, rotinas e distribuição do app. | Em desenvolvimento na linha `codex/operador-individual`. O pacote será migrado para este formato depois das PRs #5 e #8. |
 | `aprendizado-de-skills` (Etapa 2A) | O Bastion reconhece um procedimento ensinado, propõe uma skill e a reaplica em tarefas novas. | Definição em PR. Depende da Parte 1. |
-| `conexoes-mcp` (Parte 2) | A pessoa usa conexões MCP que já autorizou em outros apps e cadastra servidores novos. | Definição em PR. Depende da Parte 1. |
+| `conexoes-mcp` (Parte 2) | Um assistente de configuração liga ao Bastion conexões MCP que a pessoa já autorizou em outros apps ou numa ferramenta corporativa, sem copiar credenciais, e cadastra servidores novos. | Definição em PR. Sem dependência; desenvolvimento em paralelo à Parte 1. |
 | `colaboracao-multipessoa` (Parte 3) | Uma segunda pessoa entra no mesmo trabalho com identidade e autoridade próprias. | Definição em PR. Depende das Partes 1 e 2. |
 
 - `[EXCLUDED]` Hospedagem de dados de trabalho em nuvem do Bastion. Conversas, arquivos e dados da
@@ -125,6 +126,11 @@ Estes pontos valem para todas as evoluções:
   visitadas e ferramentas conectadas usam a rede só para o que a tarefa pede.
 - **Agentes não são reiniciados para simplificar.** Um agente mantém workspace, conversa e identidade
   ao trocar de provedor ou reiniciar o app.
+
+`[DECIDED]` Exceção decidida pelo owner em 13/12/2026: na evolução `conexoes-mcp`, as ferramentas MCP
+ligadas ficam disponíveis para todos os agentes, sem autorização por tarefa, confirmação de escrita
+nem reconciliação de escrita incerta. Esse controle é o desejo da
+[issue #23](https://github.com/luizbmendonca/openbot/issues/23).
 
 ## Evidência e alternativas
 
