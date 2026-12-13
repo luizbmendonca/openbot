@@ -1,0 +1,6 @@
+interface:
+  display_name: "Internal — Product & Progression Assurance"
+  short_description: "Revisa visão, mudança ou progressão"
+  default_prompt: "Use $product-prototype-assurance as a fresh reviewer of the supplied Product Prototype or Product Change closure, or root or evolution Product Progression, and return the appropriate independent recommendation without editing artifacts or controlling lifecycle and phase transitions."
+policy:
+  allow_implicit_invocation: false

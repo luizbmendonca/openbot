@@ -1,0 +1,6 @@
+interface:
+  display_name: "Internal — Product Evidence Research"
+  short_description: "Pesquisa evidências de mercado e comportamento"
+  default_prompt: "Use $product-evidence-research to investigate the bounded uncertainty for the supplied initial product or Product Change and return a cited, decision-relevant brief to the Product Lead without editing artifacts or executing interviews, product tests, experiments, or Development."
+policy:
+  allow_implicit_invocation: false

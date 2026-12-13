@@ -69,6 +69,7 @@ for (const file of files) {
   linesOutsideFences(readFileSync(path, "utf8")).forEach((line, index) => {
     for (const [, target] of line.replace(INLINE_CODE, "").matchAll(LINK)) {
       if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("/")) continue;
+      if (/<[^>]+>/.test(target)) continue;
       const [linkPath = "", anchor] = target.split("#", 2);
       const targetPath = linkPath === "" ? path : normalize(join(dirname(path), decodeURIComponent(linkPath)));
       if (!targetPath.endsWith(".md")) continue;

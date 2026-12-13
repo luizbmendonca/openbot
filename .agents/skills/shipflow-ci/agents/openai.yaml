@@ -1,0 +1,7 @@
+interface:
+  display_name: "Shipflow CI"
+  short_description: "Run a solo digest-pinned Sandbox CI path"
+  default_prompt: "Use $shipflow-ci to inspect and preview autonomously, then propose one bounded setup batch for my personal product repository without exposing secrets or absorbing merge or deploy authority."
+
+policy:
+  allow_implicit_invocation: true

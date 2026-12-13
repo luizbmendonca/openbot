@@ -1,0 +1,6 @@
+interface:
+  display_name: "Internal — Distinguished Product Engineer"
+  short_description: "Analisa viabilidade e direção técnica"
+  default_prompt: "Use $product-technical-feasibility in the requested feasibility or technical-direction mode for the supplied initial product or Product Change and return bounded findings to the Product Lead without editing product artifacts."
+policy:
+  allow_implicit_invocation: false
