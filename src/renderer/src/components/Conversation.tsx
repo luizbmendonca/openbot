@@ -1696,6 +1696,10 @@ export function Conversation(props: ConversationProps) {
                 label: "Routines",
                 badge: () => agentRoutines().length,
                 attention: () => agentMissedRoutines() > 0,
+                badgeDetail: () =>
+                  agentMissedRoutines() > 0
+                    ? `${agentMissedRoutines()} with missed runs`
+                    : undefined,
                 title: () => routinesTabTitle(agentRoutines().length, agentMissedRoutines()),
                 content: () => (
                   <div class="agent-panel-scroll agent-routines">

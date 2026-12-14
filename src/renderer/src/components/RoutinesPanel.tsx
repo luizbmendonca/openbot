@@ -78,6 +78,9 @@ const TRIGGER_LABELS: Record<Occurrence["trigger"], string> = {
   webhook: "Webhook",
 };
 
+/** Occurrences shown at first, and added by each Show more. */
+const OCCURRENCES_PAGE = 10;
+
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const MISSED_LABELS: Record<MissedRunPolicy, string> = {
@@ -324,6 +327,11 @@ export function RoutinesManager(props: RoutinesManagerProps) {
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [webhookKey, setWebhookKey] = createSignal("");
+  /** The routine whose Delete asks to confirm. */
+  const [confirmingDelete, setConfirmingDelete] = createSignal<string | null>(null);
+  /** Why an open form closed on its own, for example its routine was deleted elsewhere. */
+  const [notice, setNotice] = createSignal("");
+  const [shownOccurrences, setShownOccurrences] = createSignal(OCCURRENCES_PAGE);
 
   const allRoutines = () => props.board?.routines ?? [];
   const scoped = () => props.botId !== undefined;
@@ -337,10 +345,11 @@ export function RoutinesManager(props: RoutinesManagerProps) {
   const starting = () => props.board?.started === false;
   // The newest runs; the full history stays in routines.json.
   // An agent's tab shows the runs delivered to that agent.
-  const occurrences = () =>
+  const allOccurrences = () =>
     (props.board?.occurrences ?? [])
       .filter((occurrence) => !scoped() || occurrence.botId === props.botId)
       .slice(0, 50);
+  const occurrences = () => allOccurrences().slice(0, shownOccurrences());
   /** The agents a routine can target: not the ones still being created; in a tab, only its own. */
   const targets = () =>
     props.bots.filter((bot) => !bot.settingUp && (!scoped() || bot.id === props.botId));
@@ -352,19 +361,64 @@ export function RoutinesManager(props: RoutinesManagerProps) {
     const id = form()?.id;
     return id ? (allRoutines().find((routine) => routine.id === id) ?? null) : null;
   });
+  /**
+   * The agents offered in the Agent select, by id. Keyed by id (strings), so a rebuilt agent list
+   * (new objects, another order, after any message) keeps the same option elements: recreating
+   * the selected option made the browser fall back to the first agent while the form still held
+   * the chosen one.
+   */
+  const agentOptions = createMemo(
+    () =>
+      props.bots.filter((bot) => !bot.settingUp || bot.id === form()?.botId).map((bot) => bot.id),
+    undefined,
+    { equals: (a, b) => a.length === b.length && a.every((id, index) => id === b[index]) },
+  );
 
-  // Another agent's tab never keeps this one's open form, webhook key or error.
+  let agentSelect: HTMLSelectElement | undefined;
+  // After any change to the options, the select shows the form's agent again.
+  createEffect(() => {
+    const botId = form()?.botId;
+    agentOptions();
+    if (botId !== undefined && agentSelect?.isConnected && agentSelect.value !== botId) {
+      agentSelect.value = botId;
+    }
+  });
+
+  function openForm(next: Form | null): void {
+    setWebhookKey("");
+    setNotice("");
+    setConfirmingDelete(null);
+    setForm(next);
+  }
+
+  // Another agent's tab never keeps this one's open form, webhook key, notice or error.
   createEffect(
     on(
       () => props.botId,
       () => {
-        setForm(null);
-        setWebhookKey("");
+        openForm(null);
         setError("");
+        setShownOccurrences(OCCURRENCES_PAGE);
       },
       { defer: true },
     ),
   );
+
+  // A form whose routine was deleted elsewhere, or moved to another agent while it is open in
+  // this agent's tab, closes with a notice instead of failing on Save.
+  createEffect(() => {
+    const current = form();
+    if (!current?.id || !props.board) return;
+    const routine = editing();
+    const name = current.name.trim() || "This routine";
+    if (!routine) {
+      openForm(null);
+      setNotice(`${name} was deleted elsewhere, so the form closed.`);
+    } else if (scoped() && (routine.botId !== props.botId || routine.ownerDeleted)) {
+      openForm(null);
+      setNotice(`${name} was moved to another agent, so the form closed.`);
+    }
+  });
 
   onMount(() => {
     window.openbot.routines
@@ -408,7 +462,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
       await refresh();
       return routine;
     }, "Bastion could not save this routine.");
-    if (saved) setForm(null);
+    if (saved) openForm(null);
   }
 
   async function fire(routine: Routine): Promise<void> {
@@ -419,6 +473,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
   }
 
   async function remove(routine: Routine): Promise<void> {
+    setConfirmingDelete(null);
     await run(async () => {
       await window.openbot.routines.delete(routine.id);
       await refresh();
@@ -492,6 +547,25 @@ export function RoutinesManager(props: RoutinesManagerProps) {
         </section>
       </Show>
 
+      <Show when={notice()}>
+        <p class="connections-note routine-notice" role="status">
+          {notice()}
+        </p>
+      </Show>
+
+      <Show when={!form()}>
+        <div class="routine-new">
+          <button
+            type="button"
+            class="initial-setup-save"
+            disabled={busy() || targets().length === 0}
+            onClick={() => openForm(emptyForm(targets()[0]?.id ?? ""))}
+          >
+            New routine
+          </button>
+        </div>
+      </Show>
+
       <Show
         when={form()}
         fallback={
@@ -547,10 +621,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
                           class="mac-permission-action"
                           aria-label={`Edit ${routine.name}`}
                           disabled={busy()}
-                          onClick={() => {
-                            setWebhookKey("");
-                            setForm(formFor(routine));
-                          }}
+                          onClick={() => openForm(formFor(routine))}
                         >
                           Edit
                         </button>
@@ -558,12 +629,39 @@ export function RoutinesManager(props: RoutinesManagerProps) {
                           type="button"
                           class="mac-permission-action"
                           aria-label={`Delete ${routine.name}`}
+                          aria-expanded={confirmingDelete() === routine.id}
                           disabled={busy()}
-                          onClick={() => void remove(routine)}
+                          onClick={() => setConfirmingDelete(routine.id)}
                         >
                           Delete
                         </button>
                       </span>
+                      <Show when={confirmingDelete() === routine.id}>
+                        <fieldset
+                          class="routine-delete-confirm"
+                          aria-label={`Delete routine ${routine.name}?`}
+                        >
+                          <p>Delete routine “{routine.name}”? Its webhook stops working.</p>
+                          <span class="routine-row-actions">
+                            <button
+                              type="button"
+                              class="mac-permission-action"
+                              disabled={busy()}
+                              onClick={() => setConfirmingDelete(null)}
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              class="mac-permission-action routine-delete-action"
+                              disabled={busy()}
+                              onClick={() => void remove(routine)}
+                            >
+                              Delete
+                            </button>
+                          </span>
+                        </fieldset>
+                      </Show>
                     </li>
                   )}
                 </For>
@@ -589,24 +687,41 @@ export function RoutinesManager(props: RoutinesManagerProps) {
                 onInput={(event) => update({ name: event.currentTarget.value })}
               />
             </label>
-            <label>
-              <span>Agent</span>
-              <select
-                value={current().botId}
-                disabled={scoped()}
-                aria-describedby={scoped() ? "routine-agent-locked" : undefined}
-                onChange={(event) => update({ botId: event.currentTarget.value })}
-              >
-                <option value="" disabled>
-                  Choose an agent
-                </option>
-                <For
-                  each={props.bots.filter((bot) => !bot.settingUp || bot.id === current().botId)}
+            <Show
+              when={!scoped()}
+              fallback={
+                // The agent is fixed here: read-only text, never a select whose shown option
+                // could drift from the routine's agent.
+                <label>
+                  <span>Agent</span>
+                  <input
+                    value={agentName(current().botId)}
+                    readOnly
+                    aria-describedby="routine-agent-locked"
+                  />
+                </label>
+              }
+            >
+              <label>
+                <span>Agent</span>
+                <select
+                  ref={agentSelect}
+                  value={current().botId}
+                  onChange={(event) => update({ botId: event.currentTarget.value })}
                 >
-                  {(bot) => <option value={bot.id}>{bot.name}</option>}
-                </For>
-              </select>
-            </label>
+                  <option value="" disabled>
+                    Choose an agent
+                  </option>
+                  <For each={agentOptions()}>
+                    {(botId) => (
+                      <option value={botId} selected={botId === current().botId}>
+                        {agentName(botId)}
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </label>
+            </Show>
             <Show when={scoped()}>
               <p class="connections-note" id="routine-agent-locked">
                 Routines here belong to this agent. To move one to another agent, use Routines in
@@ -922,7 +1037,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
                 type="button"
                 class="initial-setup-secondary"
                 disabled={busy()}
-                onClick={() => setForm(null)}
+                onClick={() => openForm(null)}
               >
                 Cancel
               </button>
@@ -1019,6 +1134,15 @@ export function RoutinesManager(props: RoutinesManagerProps) {
               )}
             </For>
           </ul>
+          <Show when={allOccurrences().length > occurrences().length}>
+            <button
+              type="button"
+              class="mac-permission-action routine-show-more"
+              onClick={() => setShownOccurrences((shown) => shown + OCCURRENCES_PAGE)}
+            >
+              Show more
+            </button>
+          </Show>
         </section>
       </Show>
 
@@ -1028,27 +1152,14 @@ export function RoutinesManager(props: RoutinesManagerProps) {
         </p>
       </Show>
 
-      <Show when={!form()}>
-        <div class="initial-setup-actions">
-          <Show when={props.onClose}>
-            {(close) => (
-              <button type="button" class="initial-setup-secondary" onClick={() => close()()}>
-                Close
-              </button>
-            )}
-          </Show>
-          <button
-            type="button"
-            class="initial-setup-save"
-            disabled={busy() || targets().length === 0}
-            onClick={() => {
-              setWebhookKey("");
-              setForm(emptyForm(targets()[0]?.id ?? ""));
-            }}
-          >
-            New routine
-          </button>
-        </div>
+      <Show when={!form() && props.onClose}>
+        {(close) => (
+          <div class="initial-setup-actions">
+            <button type="button" class="initial-setup-secondary" onClick={() => close()()}>
+              Close
+            </button>
+          </div>
+        )}
       </Show>
     </>
   );

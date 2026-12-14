@@ -603,7 +603,7 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.click(within(section).getByRole("button", { name: "Manage routines" }));
 
     const panel = screen.getByRole("complementary", { name: "Subagents" });
-    const tab = within(panel).getByRole("tab", { name: "Routines" });
+    const tab = within(panel).getByRole("tab", { name: "Routines (1)" });
     expect(tab).toHaveAttribute("aria-selected", "true");
     expect(within(panel).getByTestId("agent-panel-tab-badge-routines")).toHaveTextContent("1");
     expect(await within(panel).findByText("Supplier summary")).toBeInTheDocument();
@@ -619,11 +619,12 @@ describe("OpenBot connected desktop shell", () => {
     expect(within(panel).getByTestId("agent-panel-tab-badge-routines")).toHaveClass(
       "agent-panel-tab-badge-attention",
     );
+    expect(tab).toHaveAccessibleName("Routines (1, 1 with missed runs)");
 
     // A live board change keeps an open form: the tab's content is not rebuilt.
     await fireEvent.click(within(panel).getByRole("button", { name: "New routine" }));
     const form = within(panel).getByRole("form", { name: "New routine" });
-    expect(within(form).getByLabelText("Agent")).toHaveValue("chief");
+    expect(within(form).getByLabelText("Agent")).toHaveValue("Chief");
     await fireEvent.input(within(form).getByLabelText("Name"), { target: { value: "Kept" } });
     emitAgentEvent?.({ type: "routines-changed", board: { ...board, revision: 2 } });
     await waitFor(() =>

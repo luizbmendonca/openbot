@@ -5258,6 +5258,45 @@ textarea {
   gap: 6px;
 }
 
+/* New routine sits above the routine list and its occurrences. */
+.routine-new {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+/* Delete asks inline, on its own line under the routine. */
+.routine-delete-confirm {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.routine-delete-confirm p {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.routine-delete-action {
+  color: #ff8a80;
+}
+
+.routine-notice {
+  margin-top: 12px;
+}
+
+.routine-show-more {
+  margin-top: 8px;
+}
+
 .routine-heading,
 .routine-webhook h2 {
   margin: 0 0 8px;

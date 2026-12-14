@@ -655,8 +655,8 @@ describe("RoutinesManager for one agent", () => {
     await fireEvent.click(screen.getByRole("button", { name: "New routine" }));
     const form = screen.getByRole("form", { name: "New routine" });
     const agent = within(form).getByLabelText("Agent");
-    expect(agent).toHaveValue("sales");
-    expect(agent).toBeDisabled();
+    expect(agent).toHaveValue("Sales");
+    expect(agent).toHaveAttribute("readonly");
     await fireEvent.input(within(form).getByLabelText("Name"), { target: { value: "Digest" } });
     await fireEvent.input(within(form).getByLabelText("Request"), {
       target: { value: "Summarize sales" },
@@ -712,7 +712,7 @@ describe("RoutinesManager for one agent", () => {
     renderTab(current);
     await fireEvent.click(await screen.findByRole("button", { name: "Edit Sales digest" }));
     const form = screen.getByRole("form", { name: "Edit routine" });
-    expect(within(form).getByLabelText("Agent")).toBeDisabled();
+    expect(within(form).getByLabelText("Agent")).toHaveAttribute("readonly");
     expect(within(form).getByRole("region", { name: "Webhook" })).toBeInTheDocument();
     await fireEvent.input(within(form).getByLabelText("Name"), {
       target: { value: "Sales digest v2" },
@@ -736,6 +736,12 @@ describe("RoutinesManager for one agent", () => {
     const remove = await screen.findByRole("button", { name: "Delete Sales digest" });
     await waitFor(() => expect(remove).toBeEnabled());
     await fireEvent.click(remove);
+    await fireEvent.click(
+      within(screen.getByRole("group", { name: "Delete routine Sales digest?" })).getByRole(
+        "button",
+        { name: "Delete" },
+      ),
+    );
     await waitFor(() =>
       expect(window.openbot.routines.delete).toHaveBeenCalledWith(SALES_ROUTINE.id),
     );
@@ -771,5 +777,173 @@ describe("RoutinesManager for one agent", () => {
         "88888888-8888-4888-8888-888888888888",
       ),
     );
+  });
+});
+
+describe("Routine form across live updates", () => {
+  const SALES_ROUTINE: Routine = {
+    ...ROUTINE,
+    id: "55555555-5555-4555-8555-555555555555",
+    name: "Sales digest",
+    botId: "sales",
+  };
+
+  function renderLive(botId: string | undefined, initial: RoutineBoard) {
+    const [bots, setBots] = createSignal(BOTS.map((bot) => ({ ...bot })));
+    const [value, setValue] = createSignal<RoutineBoard | null>(initial);
+    const [agent, setAgent] = createSignal(botId);
+    render(() => (
+      <RoutinesManager botId={agent()} bots={bots()} board={value()} onBoardChange={setValue} />
+    ));
+    return { setBots, setBoard: setValue, setAgent };
+  }
+
+  it("keeps the agent of an open form when the agent list is rebuilt (agent tab)", async () => {
+    current = board([ROUTINE, SALES_ROUTINE]);
+    const { setBots } = renderLive("sales", current);
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Sales digest" }));
+    const form = screen.getByRole("form", { name: "Edit routine" });
+    expect(within(form).getByLabelText("Agent")).toHaveValue("Sales");
+    // A delivered run re-renders the agent list: new objects, another order.
+    setBots([
+      { id: "sales", name: "Sales" },
+      { id: "other", name: "Other" },
+      { id: "chief", name: "Chief" },
+    ]);
+    setBots([
+      { id: "other", name: "Other" },
+      { id: "chief", name: "Chief" },
+      { id: "sales", name: "Sales" },
+    ]);
+    expect(within(form).getByLabelText("Agent")).toHaveValue("Sales");
+    expect(within(form).getByLabelText("Agent")).toHaveAttribute("readonly");
+  });
+
+  it("keeps the chosen agent of an open form when the agent list is rebuilt (all routines)", async () => {
+    current = board([ROUTINE, SALES_ROUTINE]);
+    const { setBots } = renderLive(undefined, current);
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Sales digest" }));
+    const form = screen.getByRole("form", { name: "Edit routine" });
+    const select = within(form).getByLabelText("Agent") as HTMLSelectElement;
+    expect(select.value).toBe("sales");
+    setBots([
+      { id: "other", name: "Other" },
+      { id: "chief", name: "Chief" },
+      { id: "sales", name: "Sales" },
+    ]);
+    expect(select.value).toBe("sales");
+    expect(select.selectedOptions[0]?.textContent).toBe("Sales");
+    setBots([
+      { id: "sales", name: "Sales" },
+      { id: "chief", name: "Chief" },
+    ]);
+    expect(select.value).toBe("sales");
+    await fireEvent.change(select, { target: { value: "chief" } });
+    setBots([
+      { id: "chief", name: "Chief" },
+      { id: "sales", name: "Sales" },
+    ]);
+    expect(select.value).toBe("chief");
+  });
+
+  it("keeps an open form across a live board update", async () => {
+    current = board([SALES_ROUTINE]);
+    const { setBoard } = renderLive("sales", current);
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Sales digest" }));
+    const form = screen.getByRole("form", { name: "Edit routine" });
+    await fireEvent.input(within(form).getByLabelText("Name"), { target: { value: "Kept" } });
+    setBoard({
+      ...board(
+        [{ ...SALES_ROUTINE }],
+        [occurrence({ routineId: SALES_ROUTINE.id, botId: "sales" })],
+      ),
+      revision: 1,
+    });
+    expect(screen.getByRole("form", { name: "Edit routine" })).toBe(form);
+    expect(within(form).getByLabelText("Name")).toHaveValue("Kept");
+  });
+
+  it("resets the form when another agent's tab is shown", async () => {
+    current = board([ROUTINE, SALES_ROUTINE]);
+    const { setAgent } = renderLive("sales", current);
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Sales digest" }));
+    expect(screen.getByRole("form", { name: "Edit routine" })).toBeInTheDocument();
+    setAgent("chief");
+    expect(screen.queryByRole("form")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit Supplier summary" })).toBeInTheDocument();
+  });
+
+  it("closes the form with a notice when its routine is deleted elsewhere", async () => {
+    current = board([SALES_ROUTINE]);
+    const { setBoard } = renderLive("sales", current);
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Sales digest" }));
+    setBoard({ ...board([]), revision: 1 });
+    expect(screen.queryByRole("form")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Sales digest was deleted elsewhere, so the form closed.",
+    );
+  });
+
+  it("closes the form with a notice when its routine moves to another agent", async () => {
+    current = board([SALES_ROUTINE]);
+    const { setBoard } = renderLive("sales", current);
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Sales digest" }));
+    setBoard({ ...board([{ ...SALES_ROUTINE, botId: "chief", version: 2 }]), revision: 1 });
+    expect(screen.queryByRole("form")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Sales digest was moved to another agent, so the form closed.",
+    );
+  });
+
+  it.each([
+    ["agent tab", "sales"],
+    ["all routines", undefined],
+  ])("asks before deleting a routine (%s)", async (_, botId) => {
+    current = board([SALES_ROUTINE]);
+    renderLive(botId, current);
+    await fireEvent.click(await screen.findByRole("button", { name: "Delete Sales digest" }));
+    expect(window.openbot.routines.delete).not.toHaveBeenCalled();
+    const confirm = screen.getByRole("group", { name: "Delete routine Sales digest?" });
+    expect(confirm).toHaveTextContent("Delete routine “Sales digest”?");
+    await fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("group", { name: /Delete routine/ })).not.toBeInTheDocument();
+    expect(window.openbot.routines.delete).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Delete Sales digest" }));
+    await fireEvent.click(
+      within(screen.getByRole("group", { name: "Delete routine Sales digest?" })).getByRole(
+        "button",
+        { name: "Delete" },
+      ),
+    );
+    await waitFor(() =>
+      expect(window.openbot.routines.delete).toHaveBeenCalledWith(SALES_ROUTINE.id),
+    );
+  });
+
+  it("offers New routine above the occurrences and shows more on request", async () => {
+    current = board(
+      [SALES_ROUTINE],
+      Array.from({ length: 14 }, (_, index) =>
+        occurrence({
+          id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+          routineId: SALES_ROUTINE.id,
+          botId: "sales",
+          detail: `Run ${index}`,
+        }),
+      ),
+    );
+    renderLive("sales", current);
+    const occurrences = await screen.findByRole("region", { name: "Occurrences" });
+    const create = screen.getByRole("button", { name: "New routine" });
+    expect(
+      create.compareDocumentPosition(occurrences) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(within(occurrences).getAllByRole("listitem")).toHaveLength(10);
+    await fireEvent.click(within(occurrences).getByRole("button", { name: "Show more" }));
+    expect(within(occurrences).getAllByRole("listitem")).toHaveLength(14);
+    expect(
+      within(occurrences).queryByRole("button", { name: "Show more" }),
+    ).not.toBeInTheDocument();
   });
 });

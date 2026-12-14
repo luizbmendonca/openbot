@@ -11,6 +11,16 @@ export interface AgentPanelTab {
   attention?: () => boolean;
   /** The tab's tooltip, for example what the count means. */
   title?: () => string | undefined;
+  /** Read after the count in the tab's accessible name, for example "1 with missed runs". */
+  badgeDetail?: () => string | undefined;
+}
+
+/** "Routines", "Routines (2)" or "Routines (2, 1 with missed runs)": the badge is aria-hidden. */
+export function agentPanelTabName(tab: AgentPanelTab): string {
+  const count = tab.badge?.();
+  if (!count) return tab.label;
+  const detail = tab.badgeDetail?.();
+  return `${tab.label} (${count}${detail ? `, ${detail}` : ""})`;
 }
 
 /**
@@ -51,6 +61,7 @@ export function AgentPanel(props: {
                 aria-selected={active()?.id === tab.id}
                 aria-controls="agent-panel-tabpanel"
                 title={tab.title?.()}
+                aria-label={agentPanelTabName(tab)}
                 onClick={() => props.onSelectTab(tab.id)}
               >
                 {tab.label}
