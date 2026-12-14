@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
-import { createSignal } from "solid-js";
+import { createSignal, type JSX } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Occurrence, Routine, RoutineBoard } from "../../../shared/routines";
 import { RoutinesPanel } from "./RoutinesPanel";
@@ -16,6 +16,7 @@ const ROUTINE: Routine = {
   text: "Summarize ROUTINE-SYNTH-27",
   schedule: null,
   requiresApproval: false,
+  emailResult: false,
   version: 1,
   checkedAt: 0,
   webhookKey: null,
@@ -33,6 +34,7 @@ function occurrence(patch: Partial<Occurrence>): Occurrence {
     botId: "chief",
     text: ROUTINE.text,
     sha256: "digest-synth",
+    emailResult: false,
     state: "delivered",
     messageId: "message-synth",
     detail: null,
@@ -48,11 +50,22 @@ function board(routines: Routine[], occurrences: Occurrence[] = []): RoutineBoar
 
 let current: RoutineBoard = board([]);
 
-function renderPanel(initial: RoutineBoard | null = null) {
+function renderPanel(
+  initial: RoutineBoard | null = null,
+  renderEmailStatus?: (occurrence: Occurrence) => JSX.Element,
+) {
   const onClose = vi.fn();
   render(() => {
     const [value, setValue] = createSignal<RoutineBoard | null>(initial);
-    return <RoutinesPanel bots={BOTS} board={value()} onBoardChange={setValue} onClose={onClose} />;
+    return (
+      <RoutinesPanel
+        bots={BOTS}
+        board={value()}
+        onBoardChange={setValue}
+        onClose={onClose}
+        renderEmailStatus={renderEmailStatus}
+      />
+    );
   });
   return { onClose };
 }
@@ -114,6 +127,7 @@ describe("RoutinesPanel", () => {
           text: "Summarize ROUTINE-SYNTH-27",
           schedule: { time: "09:00", zone: "America/Sao_Paulo", missed: "latest" },
           requiresApproval: false,
+          emailResult: false,
         },
       }),
     );
@@ -200,5 +214,43 @@ describe("RoutinesPanel", () => {
     expect(
       await screen.findByText(`http://127.0.0.1:41234/routines/${ROUTINE.id}`),
     ).toBeInTheDocument();
+  });
+
+  it("turns on sending the result by e-mail and shows it on the routine", async () => {
+    current = board([ROUTINE]);
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Supplier summary" }));
+    const form = screen.getByRole("form", { name: "Edit routine" });
+    const email = within(form).getByLabelText("Send the result by e-mail");
+    expect(email).not.toBeChecked();
+    await fireEvent.click(email);
+    expect(within(form).getByText(/final reply is sent to your connected Gmail/)).toBeVisible();
+    vi.mocked(window.openbot.routines.save).mockImplementationOnce(async () => {
+      const saved = { ...ROUTINE, version: 2, emailResult: true };
+      current = board([saved]);
+      return saved;
+    });
+    await fireEvent.click(within(form).getByRole("button", { name: "Save routine" }));
+
+    await waitFor(() =>
+      expect(window.openbot.routines.save).toHaveBeenCalledWith({
+        id: ROUTINE.id,
+        expectedVersion: 1,
+        draft: expect.objectContaining({ emailResult: true }),
+      }),
+    );
+    const routines = await screen.findByRole("region", { name: "Routines" });
+    expect(await within(routines).findByText(/result by e-mail/)).toBeInTheDocument();
+  });
+
+  it("shows before approving that the result is e-mailed, and the send status slot", async () => {
+    const waiting = occurrence({ state: "awaiting-approval", messageId: null, emailResult: true });
+    const plain = occurrence({ id: "44444444-4444-4444-8444-444444444444" });
+    current = board([{ ...ROUTINE, requiresApproval: true, emailResult: true }], [waiting, plain]);
+    renderPanel(null, (item) => <small>Email status for {item.id}</small>);
+    const occurrences = await screen.findByRole("region", { name: "Occurrences" });
+    expect(within(occurrences).getByText("The result will be sent by e-mail.")).toBeInTheDocument();
+    expect(within(occurrences).getByText(`Email status for ${waiting.id}`)).toBeInTheDocument();
+    expect(within(occurrences).queryByText(`Email status for ${plain.id}`)).toBeNull();
   });
 });

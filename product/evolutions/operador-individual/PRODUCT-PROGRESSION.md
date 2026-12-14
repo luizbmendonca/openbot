@@ -2,12 +2,12 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "in_development"
-updated_at: "2026-12-14T02:40:00Z"
+updated_at: "2026-12-14T08:45:00Z"
 ---
 
 # Product Progression — Um operador que continua o trabalho
 
-> **Próximo alvo:** [Mais provedores](progression/mais-provedores.md)
+> **Próximo alvo:** [Pacote e atualização](progression/pacote-e-atualizacao.md)
 >
 > Em 13/12/2026 o owner ordenou as fases e escolheu começar por mais provedores. A linha e a fase
 > 01 ficam `ready_for_development`. Uma tarefa de Development executa uma fase por vez.
@@ -17,10 +17,31 @@ updated_at: "2026-12-14T02:40:00Z"
 > continua sendo a fase 01; a fase 02 é a segunda tarefa em paralelo.
 >
 > Em 14/12/2026 a fase 02 foi implementada, testada e validada de forma independente. A linha
-> continuou `ready_for_development` porque a fase 01 ainda estava em desenvolvimento.
+> continua `ready_for_development` porque a fase 01 ainda está em desenvolvimento.
+>
+> Em 14/12/2026 o owner liberou a fase 03 para definição e desenvolvimento em paralelo com a 01,
+> numa tarefa própria com a `main` como base. A fase 03 fica `ready_for_development`. O próximo
+> alvo continua sendo a fase 01.
+>
+> Em 14/12/2026 o owner pediu para definir e desenvolver a fase 04 em tarefa própria, em paralelo
+> com as outras. A fase 04 fica `ready_for_development`, com a `main` como base. O caso dele: uma
+> rotina roda às 8h e o resultado chega no Gmail, sem envio duplicado.
+>
+> Em 14/12/2026 a fase 04 foi implementada, testada e validada de forma independente, e o roteiro
+> do owner rodou no app real com Gmail simulado. Falta conferir com uma conta Gmail real que o
+> Gmail mantém o identificador da mensagem e a encontra na busca. A linha continua
+> `in_development` porque as fases 01 e 03 ainda estão em desenvolvimento.
+>
+> Em 14/12/2026 o owner reordenou o fim do plano. O instalador passa a ser o próximo passo e
+> fecha a primeira versão empacotada, para ele testar no mundo real. A antiga fase 05
+> (autorizações, prazos e recibos) saiu: a data de fim de uma rotina virou um ajuste do agendador,
+> o prazo de guarda foi para a [issue #27](https://github.com/luizbmendonca/openbot/issues/27) e a
+> autorização com prazo ou uso único espera uma ação de risco maior. Os modelos locais viraram a
+> evolução própria [`modelos-locais`](../modelos-locais/PRODUCT-PROGRESSION.md). A fase de pacote
+> fica `ready_for_development` e começa quando as fases 01 e 03 terminarem.
 >
 > Em 14/12/2026 o Development começou a fase 01 pelo GitHub Copilot como agente completo, escolha
-> do owner. Linha e fase 01 `in_development`.
+> do owner (fase 01 `in_development`).
 
 ## Base da mudança
 
@@ -34,11 +55,9 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | --- | --- | --- | --- |
 | 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | in_development |
 | 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | delivered |
-| 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | planned |
-| 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O agente manda o resultado para o e-mail da pessoa, com aprovação e sem envio duplicado. | planned |
-| 05 | [Autorizações, prazos e recibos](progression/autorizacoes-prazos-e-recibos.md) | A pessoa autoriza com prazo, define a guarda de uma informação e vê o recibo. O app confere na hora da ação. | planned |
-| 06 | [Modelos locais na mesma conversa](progression/modelos-locais-na-mesma-conversa.md) | A pessoa conversa com Ollama ou LM Studio sem internet e troca de provedor sem perder a conversa. | planned |
-| 07 | [Pacote e atualização](progression/pacote-e-atualizacao.md) | A pessoa instala o Bastion por um pacote próprio e atualiza sem perder o perfil. | planned |
+| 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | ready_for_development |
+| 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O resultado de uma rotina ou conversa chega ao Gmail da pessoa, com aprovação, recibo e sem envio duplicado. | delivered |
+| 05 | [Pacote e atualização](progression/pacote-e-atualizacao.md) | A pessoa instala a primeira versão do Bastion por um pacote próprio e atualiza sem perder agentes e conversas. | ready_for_development |
 
 ## Cobertura da mudança
 
@@ -49,12 +68,11 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | Rotinas por agenda e evento, uma entrega por disparo | DECIDED | [02](progression/rotinas-e-webhooks.md) |
 | Pesquisa em sessão filha com fontes | DECIDED | [03](progression/pesquisa-delegada-com-fontes.md) |
 | Publicação com aprovação e reconciliação | DECIDED | [04](progression/publicacao-por-conector-pessoal.md) |
-| Autorização com prazo e uso único, conferida na ação | DECIDED | [05](progression/autorizacoes-prazos-e-recibos.md) |
-| Prazo de guarda por fonte, com recibo | DECIDED | [05](progression/autorizacoes-prazos-e-recibos.md) |
-| Pedido de prazo interpretado pelo modelo e validado pelo app | ASSUMED | [05](progression/autorizacoes-prazos-e-recibos.md) |
-| Modelos locais e troca de provedor na mesma conversa | DECIDED | [06](progression/modelos-locais-na-mesma-conversa.md) |
-| Agente diz que falta a fonte depois de uma troca | EVIDENCED | [06](progression/modelos-locais-na-mesma-conversa.md) |
-| Pacote e atualização próprios | OPEN | [07](progression/pacote-e-atualizacao.md) |
+| Data de fim de uma rotina | DECIDED | ajuste do agendador, antes da [05](progression/pacote-e-atualizacao.md) |
+| Pacote e atualização próprios, primeira versão para uso real | DECIDED | [05](progression/pacote-e-atualizacao.md) |
+| Autorização com prazo e uso único, conferida na ação | EXCLUDED | fora — volta com a primeira ação de risco maior (envio a terceiros, compra, revisão entre pessoas) |
+| Prazo de guarda de uma informação, com recibo | EXCLUDED | fora — depende de memória própria, [issue #27](https://github.com/luizbmendonca/openbot/issues/27) |
+| Modelos locais e troca de provedor na mesma conversa | EXCLUDED | fora — evolução [`modelos-locais`](../modelos-locais/PRODUCT-PROGRESSION.md) |
 | Memória própria, seletor de estratégia e Siesta | EXCLUDED | fora — [issue #27](https://github.com/luizbmendonca/openbot/issues/27) |
 | Conexões MCP | EXCLUDED | fora — evolução `conexoes-mcp` |
 | Aprendizado de skills | EXCLUDED | fora — evolução `aprendizado-de-skills` |
@@ -65,9 +83,16 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 - As fases 01 e 02 correm em paralelo por decisão do owner em 14/12/2026. A fase 02 não usa os
   provedores novos: uma rotina fala com o agente pelo provedor que ele já tiver. Quem chegar
   depois na `main` faz o rebase dos arquivos compartilhados.
+- A fase 03 também corre em paralelo com a 01, por decisão do owner em 14/12/2026. A pesquisa usa o
+  provedor que o agente já tiver.
 - A fase 01 é quase toda construção nova. O piloto não tem versão autenticada desses provedores.
 - A fase 02 é a mais importante para o owner e a mais fácil de trazer do piloto, porque não depende
   da memória OpenBot.
 - A fase 04 só faz sentido depois da 02, porque o envio mais comum é o resultado de uma rotina.
-- A fase 05 chega depois e passa a valer para as rotinas e publicações já entregues.
+  Com a 02 na `main`, a 04 corre em paralelo com as fases 01 e 03.
+- Em 14/12/2026 o owner decidiu que a fase 05 (pacote) vem logo depois das fases 01 e 03, e que a
+  primeira versão para uso real sai sem modelos locais.
+- Antes do pacote entra um ajuste pequeno do agendador, numa PR própria: a rotina pode ter data de
+  fim ("todo dia às 8h até 15 de janeiro"). Depois dela, nenhum disparo acontece. A fase 02
+  continua `delivered`; o ajuste não muda o que ela entregou.
 - Cada fase é uma PR própria contra a `main`.

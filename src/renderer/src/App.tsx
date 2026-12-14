@@ -1,6 +1,7 @@
 import { batch, createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
 import { APP_NAME } from "../../shared/branding";
+import type { EmailBoard, EmailSend } from "../../shared/email";
 import type {
   AccountUsage,
   AgentEvent,
@@ -27,6 +28,9 @@ import { AGENT_PROVIDER_IDS } from "../../shared/providers";
 import type { RoutineBoard } from "../../shared/routines";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
+import { EmailConnectorPanel } from "./components/EmailConnectorPanel";
+import { EmailSendDialog } from "./components/EmailSendDialog";
+import { EmailSendStatus } from "./components/EmailSendStatus";
 import { InitialSetup } from "./components/InitialSetup";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
 import { RoutinesPanel } from "./components/RoutinesPanel";
@@ -142,6 +146,11 @@ export function App() {
   const [connectionSetup, setConnectionSetup] = createSignal<ConnectionSetupSnapshot | null>(null);
   const [routinesOpen, setRoutinesOpen] = createSignal(false);
   const [routineBoard, setRoutineBoard] = createSignal<RoutineBoard | null>(null);
+  const [emailOpen, setEmailOpen] = createSignal(false);
+  const [emailBoard, setEmailBoard] = createSignal<EmailBoard | null>(null);
+  const [emailDialog, setEmailDialog] = createSignal<{ botId: string; messageId: string } | null>(
+    null,
+  );
   const pendingConversationSnapshots = new Map<string, ConversationSnapshot>();
   const recentReplyTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let conversationFrame: number | undefined;
@@ -149,6 +158,22 @@ export function App() {
   const activeBot = createMemo(
     () => botList().find((bot) => bot.id === activeBotId()) ?? botList()[0],
   );
+  const activeEmailSends = createMemo(() => {
+    const botId = activeBot()?.id;
+    const sends: Record<string, EmailSend> = {};
+    for (const send of emailBoard()?.sends ?? []) {
+      if (send.botId === botId && send.replyMessageId) sends[send.replyMessageId] ??= send;
+    }
+    return sends;
+  });
+  /** Routine sends by occurrence id, for the email chip of each occurrence. */
+  const routineEmailSends = createMemo(() => {
+    const sends: Record<string, EmailSend> = {};
+    for (const send of emailBoard()?.sends ?? []) {
+      if (send.source.kind === "routine") sends[send.source.occurrenceId] ??= send;
+    }
+    return sends;
+  });
   const activeMessages = createMemo(() => {
     const bot = activeBot();
     return bot ? [...(liveMessages()[bot.id] ?? []), ...(uiErrors()[bot.id] ?? [])] : [];
@@ -164,6 +189,10 @@ export function App() {
       for (const timer of recentReplyTimers.values()) clearTimeout(timer);
       recentReplyTimers.clear();
     });
+    void Promise.resolve()
+      .then(() => window.openbot.email.board())
+      .then(setEmailBoard)
+      .catch(() => undefined);
     void window.openbot.update
       .getStatus()
       .then(setUpdateStatus)
@@ -273,6 +302,9 @@ export function App() {
         return;
       case "routines-changed":
         setRoutineBoard(event.board);
+        return;
+      case "email-changed":
+        setEmailBoard(event.board);
         return;
       case "error":
         if (event.botId) appendUiError(event.botId, event.message, "Error");
@@ -689,6 +721,7 @@ export function App() {
               onOpenPermissions={() => setPermissionsOpen(true)}
               onOpenConnections={() => setConnectionsOpen(true)}
               onOpenRoutines={() => setRoutinesOpen(true)}
+              onOpenEmail={() => setEmailOpen(true)}
               onCollapse={() => setSidebarCollapsed(true)}
             />
             <PanelResizer
@@ -736,6 +769,11 @@ export function App() {
             onToggleLeftSidebar={() => setSidebarCollapsed(false)}
             onOpenAgentSetup={() => window.openbot.openExternal("agent-setup")}
             onStop={stopActiveTurn}
+            emailSends={activeEmailSends()}
+            onSendByEmail={(messageId) => {
+              const botId = activeBot()?.id;
+              if (botId) setEmailDialog({ botId, messageId });
+            }}
           />
           <Show when={connectionsOpen()}>
             <ConnectionsPanel
@@ -752,8 +790,34 @@ export function App() {
               bots={botList().map((bot) => ({ id: bot.id, name: bot.name }))}
               board={routineBoard()}
               onBoardChange={setRoutineBoard}
+              renderEmailStatus={(occurrence) => (
+                <Show when={routineEmailSends()[occurrence.id]}>
+                  {(send) => <EmailSendStatus send={send()} compact />}
+                </Show>
+              )}
               onClose={() => setRoutinesOpen(false)}
             />
+          </Show>
+          <Show when={emailOpen()}>
+            <EmailConnectorPanel
+              board={emailBoard()}
+              onBoardChange={setEmailBoard}
+              onClose={() => setEmailOpen(false)}
+            />
+          </Show>
+          <Show when={emailDialog()}>
+            {(target) => (
+              <EmailSendDialog
+                botId={target().botId}
+                messageId={target().messageId}
+                board={emailBoard()}
+                onOpenConnector={() => {
+                  setEmailDialog(null);
+                  setEmailOpen(true);
+                }}
+                onClose={() => setEmailDialog(null)}
+              />
+            )}
           </Show>
           <Show when={permissionsOpen()}>
             <InitialSetup

@@ -146,6 +146,19 @@ const openbotApi: OpenBotDesktopApi = {
     configureWebhook: (routineId, publicKeyPem) =>
       ipcRenderer.invoke(IPC_CHANNELS.routinesConfigureWebhook, routineId, publicKeyPem),
   },
+  email: {
+    board: () => ipcRenderer.invoke(IPC_CHANNELS.emailBoard),
+    connect: (input) => ipcRenderer.invoke(IPC_CHANNELS.emailConnect, input),
+    disconnect: () => ipcRenderer.invoke(IPC_CHANNELS.emailDisconnect),
+    previewConversationSend: (botId, messageId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.emailPreviewConversationSend, botId, messageId),
+    sendConversation: (input) => ipcRenderer.invoke(IPC_CHANNELS.emailSendConversation, input),
+    confirm: (sendId, sha256, to) =>
+      ipcRenderer.invoke(IPC_CHANNELS.emailConfirm, sendId, sha256, to),
+    retry: (sendId) => ipcRenderer.invoke(IPC_CHANNELS.emailRetry, sendId),
+    reconcile: (sendId) => ipcRenderer.invoke(IPC_CHANNELS.emailReconcile, sendId),
+    declareNotSent: (sendId) => ipcRenderer.invoke(IPC_CHANNELS.emailDeclareNotSent, sendId),
+  },
 };
 
 contextBridge.exposeInMainWorld("openbot", openbotApi);
