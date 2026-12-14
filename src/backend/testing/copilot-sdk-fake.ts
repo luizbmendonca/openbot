@@ -71,6 +71,8 @@ export class FakeCopilotSdk implements CopilotSdkClient {
   readonly created: SessionConfig[] = [];
   readonly resumed: Array<{ id: string; config: ResumeSessionConfig }> = [];
   readonly sessions: FakeCopilotSession[] = [];
+  /** Session ids deleteSession removed. */
+  readonly deleted: string[] = [];
   history: SessionEvent[] = [];
   quotaError: Error | null = null;
   pingError: Error | null = null;
@@ -127,6 +129,9 @@ export class FakeCopilotSdk implements CopilotSdkClient {
   async resumeSession(id: string, config: ResumeSessionConfig): Promise<CopilotSdkSession> {
     this.resumed.push({ id, config });
     return this.#session(id, config.onEvent);
+  }
+  async deleteSession(id: string): Promise<void> {
+    this.deleted.push(id);
   }
   #session(id: string, onEvent: ((event: SessionEvent) => void) | undefined): FakeCopilotSession {
     const session = new FakeCopilotSession(id, onEvent, () => this.history);

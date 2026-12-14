@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { CopilotClient, RuntimeConnection, type SessionConfig } from "@github/copilot-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS,
   CopilotAccessError,
   CopilotAgentClient,
   copilotNoAccessReason,
@@ -215,6 +216,56 @@ describe("CopilotAgentClient", () => {
     await expect(
       Promise.resolve(config.onPermissionRequest?.({ kind: "shell" } as never, { sessionId: "x" })),
     ).resolves.toEqual({ kind: "approve-once" });
+  });
+
+  it("starts a research child without sub-agents and deletes its session once its turn ends", async () => {
+    const { client, sdk, notifications } = await createHarness();
+    await client.request("model/list", {});
+    const { thread } = await client.request<{ thread: { id: string } }>("thread/start", {
+      cwd: "/work/agent",
+      model: "copilot:gpt-5.4",
+      developerInstructions: "",
+      ephemeral: true,
+      toolProfile: "research-child",
+      dynamicTools: [
+        {
+          type: "namespace",
+          name: "openbot_research",
+          tools: [{ name: "read_page", description: "Read", inputSchema: { type: "object" } }],
+        },
+      ],
+    });
+    const config = sdk.created[0] as SessionConfig;
+    expect(config).toMatchObject({
+      sessionId: thread.id,
+      excludedTools: [...COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS],
+      includedBuiltinAgents: [],
+      customAgents: [],
+    });
+    expect(config.tools?.map((tool) => tool.name)).toEqual(["openbot_research__read_page"]);
+
+    await client.request("turn/start", {
+      threadId: thread.id,
+      clientUserMessageId: "t1",
+      input: [],
+    });
+    sdk.sessions[0]?.emit(event("session.idle", {}));
+    expect(turnStatuses(notifications)).toEqual([["t1", "completed"]]);
+    await waitFor(() => sdk.deleted.length === 1);
+    expect(sdk.deleted).toEqual([thread.id]);
+    expect(sdk.sessions[0]?.disconnected).toBe(true);
+  });
+
+  it("keeps an agent's session and its sub-agents", async () => {
+    const { client, sdk, session, threadId } = await startedThread();
+    const config = sdk.created[0] as SessionConfig;
+    expect(config).not.toHaveProperty("excludedTools");
+    expect(config).not.toHaveProperty("includedBuiltinAgents");
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    session().emit(event("session.idle", {}));
+    await client.request("turn/start", { threadId, clientUserMessageId: "t2", input: [] });
+    expect(sdk.deleted).toEqual([]);
+    expect(session().disconnected).toBe(false);
   });
 
   it("does not send reasoning effort to a model without reasoning support", async () => {

@@ -1856,6 +1856,109 @@ async function seedConnection(state = "testing"): Promise<string> {
 }
 
 describe.sequential("AgentService with GitHub Copilot", () => {
+  it("delegates research from a Copilot agent to a Copilot research child", async () => {
+    const PAGE = "https://fornecedor-a.example/precos";
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    const agent = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      ...copilot.options,
+    });
+    service = agent;
+    const fetched: string[] = [];
+    const researchStore = new ResearchStore(join(root, "user-data"));
+    await researchStore.load();
+    const research = new ResearchService(researchStore, {
+      ...agent.researchPorts(),
+      readPage: async ({ url }) => {
+        fetched.push(url);
+        return { text: "Fornecedor A. Preço de R$ 12,00 por caixa.", title: url };
+      },
+      capturePage: async ({ runId }) => ({ path: join(root, `${runId}.png`) }),
+    });
+    try {
+      agent.attachResearch(research, new ResearchConversations(null, research, { throttleMs: 1 }));
+      await agent.initialize();
+      await store.getOrCreate("chief");
+      await agent.updateBot({
+        botId: "chief",
+        model: "copilot:gpt-5.4",
+        reasoningEffort: "medium",
+      });
+
+      await agent.sendMessage({ botId: "chief", text: `Pesquise o preço em ${PAGE}` });
+      const sdk = copilot.sdks[0] as FakeCopilotSdk;
+      await waitFor(() => (sdk.sessions[0]?.sent.length ?? 0) > 0);
+      const parentConfig = sdk.created[0] as SessionConfig;
+      expect(parentConfig).not.toHaveProperty("excludedTools");
+      const invocation = { sessionId: "s", toolCallId: "c", toolName: "t", arguments: {} };
+      const researchTool = parentConfig.tools?.find((tool) => tool.name === "openbot__research");
+      const receipt = await researchTool?.handler?.(
+        { question: "Quanto custa a caixa?", urls: [PAGE], route: "ephemeral", reason: "simples" },
+        invocation,
+      );
+      expect(receipt).toMatchObject({ resultType: "success" });
+      expect(JSON.stringify(receipt)).toContain("running");
+
+      // The child runs on the Copilot client: executor settings, research tools, no sub-agents.
+      await waitFor(() => (sdk.sessions[1]?.sent.length ?? 0) > 0);
+      const childConfig = sdk.created[1] as SessionConfig;
+      const run = research.board().runs[0];
+      expect(run).toMatchObject({ provider: "copilot", model: "copilot:gpt-5.4" });
+      expect(run?.childThreadId).toBe(childConfig.sessionId);
+      expect(childConfig).toMatchObject({
+        model: "gpt-5.4",
+        reasoningEffort: "medium",
+        workingDirectory: store.list().find((bot) => bot.id === "chief")?.workspacePath,
+        includedBuiltinAgents: [],
+        customAgents: [],
+      });
+      expect(childConfig.excludedTools).toEqual(
+        expect.arrayContaining(["builtin:task", "builtin:ask_user"]),
+      );
+      const childTools = childConfig.tools?.map((tool) => tool.name) ?? [];
+      expect(childTools).toEqual(
+        expect.arrayContaining([
+          "openbot_browser__open",
+          "openbot_research__read_page",
+          "openbot_research__submit_result",
+        ]),
+      );
+      expect(childTools.some((name) => name.startsWith("openbot__"))).toBe(false);
+
+      // The child's research tools route back through item/tool/call to the bridge.
+      const childTool = (name: string) => childConfig.tools?.find((tool) => tool.name === name);
+      const read = await childTool("openbot_research__read_page")?.handler?.(
+        { url: PAGE },
+        invocation,
+      );
+      expect(read).toMatchObject({ resultType: "success" });
+      expect(fetched).toEqual([PAGE]);
+      const submitted = await childTool("openbot_research__submit_result")?.handler?.(
+        {
+          summary: "A caixa custa R$ 12,00.",
+          findings: [{ claim: "Custa R$ 12,00", url: PAGE, quote: "Preço de R$ 12,00 por caixa" }],
+        },
+        invocation,
+      );
+      expect(submitted).toMatchObject({ resultType: "success" });
+
+      const child = sdk.sessions[1];
+      child?.emit(copilotEvent("assistant.message", { messageId: "m", content: "CHILD-ONLY" }));
+      child?.emit(copilotEvent("session.idle", {}));
+      await waitFor(() => Boolean(research.board().runs[0]?.deliveredMessageId));
+      expect(research.board().runs[0]).toMatchObject({ status: "completed" });
+      // The ephemeral child is not kept as a conversation, and the agent keeps its own session.
+      await waitFor(() => sdk.deleted.length > 0);
+      expect(sdk.deleted).toEqual([childConfig.sessionId]);
+      expect(child?.disconnected).toBe(true);
+      expect(store.list().find((bot) => bot.id === "chief")?.threadId).toBe(parentConfig.sessionId);
+      const conversation = await agent.readConversation("chief");
+      expect(JSON.stringify(conversation)).not.toContain("CHILD-ONLY");
+    } finally {
+      await research.stop();
+    }
+  });
+
   it("never downloads the Copilot runtime at startup when Copilot is unused", async () => {
     delete process.env.OPENBOT_COPILOT_PATH;
     const fetchSpy = vi.spyOn(globalThis, "fetch");

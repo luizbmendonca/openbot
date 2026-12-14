@@ -62,6 +62,8 @@ export interface CopilotSdkClient {
   getQuota(): Promise<Record<string, CopilotQuotaSnapshot | undefined>>;
   createSession(config: SessionConfig): Promise<CopilotSdkSession>;
   resumeSession(sessionId: string, config: ResumeSessionConfig): Promise<CopilotSdkSession>;
+  /** Removes a session and its stored history (an ephemeral research child, once it ended). */
+  deleteSession?(sessionId: string): Promise<void>;
   /**
    * Reports, once, that the runtime process exited after start(). Without it a dead runtime is
    * noticed only by the periodic ping.
@@ -88,8 +90,31 @@ interface ClientEvents {
   diagnostic: [message: string];
 }
 
+/**
+ * "agent": a person's agent. "research-child": a delegated research child, like the Claude
+ * adapter's: the executor's settings and the tools it is given, without sub-agents or questions
+ * to the person (depth 1).
+ */
+export type CopilotToolProfile = "agent" | "research-child";
+
+/**
+ * Copilot's built-in tools a research child may not use: sub-agent delegation and its inbox, and
+ * questions to the person.
+ */
+export const COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS = [
+  "builtin:task",
+  "builtin:read_agent",
+  "builtin:write_agent",
+  "builtin:list_agents",
+  "builtin:send_inbox",
+  "builtin:ask_user",
+] as const;
+
 interface ThreadConfig {
   cwd: string;
+  toolProfile: CopilotToolProfile;
+  /** Not an agent conversation: the session is removed once its turn ends. */
+  ephemeral: boolean;
   model?: string;
   effort?: string;
   developerInstructions: string;
@@ -172,6 +197,7 @@ export const defaultCopilotClientFactory: CopilotClientFactory = (cli) => {
     getQuota: async () => (await client.rpc.account.getQuota({})).quotaSnapshots,
     createSession: (config) => client.createSession(config),
     resumeSession: (sessionId, config) => client.resumeSession(sessionId, config),
+    deleteSession: (sessionId) => client.deleteSession(sessionId),
     onExit: (handler) => {
       exitHandler = handler;
     },
@@ -474,6 +500,13 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
               content: copilotInstructions(config.developerInstructions),
             },
             tools: this.#createTools(runtime, config.dynamicTools),
+            ...(config.toolProfile === "research-child"
+              ? {
+                  excludedTools: [...COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS],
+                  includedBuiltinAgents: [],
+                  customAgents: [],
+                }
+              : {}),
             ...(model ? { model } : {}),
             ...(effort ? { reasoningEffort: effort } : {}),
           }
@@ -692,6 +725,14 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       params: { threadId: runtime.id, turn: { id: turn.id, status } },
     });
     runtime.activeTurn = null;
+    if (runtime.config?.ephemeral) void this.#releaseEphemeral(runtime);
+  }
+
+  /** An ephemeral thread has one turn: once it ends, its session is closed and deleted. */
+  async #releaseEphemeral(runtime: ThreadRuntime): Promise<void> {
+    if (this.#threads.get(runtime.id) === runtime) this.#threads.delete(runtime.id);
+    await runtime.session.disconnect().catch(() => undefined);
+    await this.#sdk?.deleteSession?.(runtime.id).catch(() => undefined);
   }
 
   async #readThread(threadId: string): Promise<ThreadResponse> {
@@ -1087,6 +1128,8 @@ function readThreadConfig(params: unknown): ThreadConfig {
   const cwd = requiredString(params, "cwd");
   return {
     cwd,
+    toolProfile: getString(params, "toolProfile") === "research-child" ? "research-child" : "agent",
+    ephemeral: isRecord(params) && params.ephemeral === true,
     model: getString(params, "model") ?? undefined,
     effort: getString(params, "effort") ?? undefined,
     developerInstructions: getString(params, "developerInstructions") ?? "",
