@@ -1416,6 +1416,62 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     expect(copilot.sdks[1]?.sessions.at(-1)?.sent.at(-1)?.prompt).toContain("Next task");
   });
 
+  it("ignores a late turn completion and request from a provider client that already exited", async () => {
+    const copilot = fakeCopilot();
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: { ...copilot.options.providers, claude: claude.runtime },
+    });
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    await store.getOrCreate("scout");
+    await service.updateBot({ botId: "scout", model: "claude-opus-5" });
+
+    await service.sendMessage({ botId: "scout", text: "Long task" });
+    await waitFor(() => claude.turns.length === 1);
+    await service.sendMessage({ botId: "scout", text: "Next task" });
+    const dead = claude.client;
+    dead?.emit("exit", new Error("Claude exited"));
+    await waitFor(() => claude.clients.length === 2 && claude.turns.length === 2);
+    await waitFor(
+      async () => (await service?.readConversation("scout"))?.activeTurnId === "claude-turn-2",
+    );
+    const completionsBefore = events.filter((event) => event.type === "turn-completed").length;
+    const promptsBefore = events.filter((event) => event.type === "prompt").length;
+
+    dead?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: "claude-turn-1", status: "completed" } },
+    });
+    dead?.emit("request", {
+      id: "stale-prompt",
+      method: "item/tool/requestUserInput",
+      params: {
+        threadId: claude.threadId,
+        turnId: "claude-turn-1",
+        itemId: "i",
+        questions: [{ id: "question-0", question: "Stale?" }],
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect((await service.readConversation("scout")).activeTurnId).toBe("claude-turn-2");
+    expect(events.filter((event) => event.type === "turn-completed")).toHaveLength(
+      completionsBefore,
+    );
+    expect(events.filter((event) => event.type === "prompt")).toHaveLength(promptsBefore);
+
+    // Even on the live client, a late completion of an earlier turn keeps the newer one active.
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: "claude-turn-1", status: "completed" } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await service.readConversation("scout")).activeTurnId).toBe("claude-turn-2");
+  });
+
   it("keeps another provider's ask-user prompt when one provider's runtime exits", async () => {
     const copilot = fakeCopilot({ healthCheckIntervalMs: 20 });
     const claude = fakeClaudeRuntime();

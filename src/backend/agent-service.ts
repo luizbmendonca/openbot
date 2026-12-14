@@ -235,6 +235,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #compactionTimers = new Map<string, NodeJS.Timeout>();
   #status: AgentStatus = structuredClone(INITIAL_STATUS);
   readonly #clients = new Map<AgentProvider, AgentClient>();
+  /** Clients that exited; their late notifications and requests must not touch a restarted runtime. */
+  readonly #retiredClients = new WeakSet<AgentClient>();
   readonly #cli = new Map<AgentProvider, ProviderCliInfo>();
   readonly #providerRuntimes: Record<AgentProvider, AgentProviderRuntime>;
   readonly #accounts = new Map<AgentProvider, AccountReadResult["account"]>();
@@ -779,8 +781,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #bindClient(client: AgentClient): void {
-    client.on("notification", (notification) => this.#handleNotification(notification));
-    client.on("request", (request) => void this.#handleServerRequest(client, request));
+    client.on("notification", (notification) => {
+      if (this.#retiredClients.has(client)) return;
+      this.#handleNotification(notification);
+    });
+    client.on("request", (request) => {
+      if (this.#retiredClients.has(client)) return;
+      void this.#handleServerRequest(client, request);
+    });
     client.on("diagnostic", (message) => {
       if (/error|failed|warning/i.test(message)) {
         this.#emitError(`${client.provider}_diagnostic`, message);
@@ -790,6 +798,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #handleExit(client: AgentClient, error: Error): void {
+    this.#retiredClients.add(client);
     if (this.#clients.get(client.provider) !== client || this.#stopping) return;
     this.#clients.delete(client.provider);
     if (client.provider === "codex") {
@@ -1587,7 +1596,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const shouldCompact = this.#reserveContextCompaction(botId, threadId);
     this.#browser.endControl(threadId, turnId);
     const snapshot = this.#ensureSnapshot(botId, threadId);
-    snapshot.activeTurnId = null;
+    // A late completion of an earlier turn must never release a newer one.
+    if (snapshot.activeTurnId === turnId) snapshot.activeTurnId = null;
     for (const message of snapshot.messages) {
       if (this.#itemTurns.get(message.id) !== turnId || message.status !== "streaming") continue;
       message.status = normalizeCompletionStatus(status);

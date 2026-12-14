@@ -499,6 +499,8 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
   }
 
   #handleEvent(runtime: ThreadRuntime, event: SessionEvent): void {
+    // A stopped or failed client must not report anything a restarted runtime could mistake for its own.
+    if (!this.#running) return;
     // Sub-agents report their own streams; only the root agent speaks in the conversation.
     if ("agentId" in event && event.agentId) return;
     switch (event.type) {
