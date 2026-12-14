@@ -1,0 +1,261 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { DirectAuth, DirectHttpTransport } from "../../shared/ipc";
+import { getRecord, isRecord } from "../protocol";
+import type { McpCallResult, OriginTool } from "./codex-origin";
+import { DirectAuthError, DirectIncompatibleError, httpStatus } from "./direct-errors";
+import type { DirectSecret } from "./direct-secrets";
+import { type FetchFn, guardedFetch } from "./direct-url";
+import { redactText } from "./redact";
+
+/** A direct HTTP server as the pool reaches it. */
+export interface DirectHttpTarget {
+  transport: DirectHttpTransport;
+  url: string;
+  auth: DirectAuth;
+  /** The key header (key auth); absent means Authorization: Bearer. */
+  header?: string;
+  /** Whether the person's address is on this computer. */
+  local: boolean;
+}
+
+export interface DirectToolList {
+  tools: OriginTool[];
+  /** The transport that answered (an SSE fallback when Streamable HTTP is not offered). */
+  transport: DirectHttpTransport;
+  /** The server's own title or name, when it gives one. */
+  serverName: string | null;
+}
+
+export interface DirectClientPoolOptions {
+  /** The saved access of a connection; null when none is saved. */
+  secretFor: (id: string) => Promise<DirectSecret | null>;
+  /** The underlying fetch (Electron's net.fetch in the app, global fetch in tests). */
+  fetch?: FetchFn;
+  requestTimeoutMs?: number;
+  version?: string;
+}
+
+interface PooledClient {
+  client: Client;
+  /** Set once the transport closed: the next request reconnects first. */
+  closed: boolean;
+  target: DirectHttpTarget;
+}
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_TOOL_PAGES = 20;
+
+/**
+ * One MCP client per direct connection, connected on first use. Keys are added to each request by
+ * the pool's fetch, so the SDK transports never hold them; a server's 401/403 becomes
+ * DirectAuthError. A client whose transport dropped reconnects once before its next request.
+ */
+export class DirectClientPool {
+  readonly #options: DirectClientPoolOptions;
+  readonly #clients = new Map<string, Promise<PooledClient>>();
+
+  constructor(options: DirectClientPoolOptions) {
+    this.#options = options;
+  }
+
+  /**
+   * Lists a server's tools. With `secret`, uses it instead of the saved one (the add flow, before
+   * anything is saved). With `detect`, falls back to SSE when Streamable HTTP is not offered.
+   */
+  async listTools(
+    id: string,
+    target: DirectHttpTarget,
+    options: { secret?: DirectSecret | null; detect?: boolean } = {},
+  ): Promise<DirectToolList> {
+    const pooled = await this.#client(id, target, options.secret, options.detect === true);
+    const tools: OriginTool[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_TOOL_PAGES; page += 1) {
+      const response = await pooled.client.listTools(cursor ? { cursor } : undefined, {
+        timeout: this.#timeout,
+      });
+      for (const tool of response.tools) tools.push(readTool(tool));
+      cursor = response.nextCursor;
+      if (!cursor) break;
+    }
+    const info = pooled.client.getServerVersion();
+    const serverName =
+      (typeof info?.title === "string" && info.title.trim()) ||
+      (typeof info?.name === "string" && info.name.trim()) ||
+      null;
+    return { tools, transport: pooled.target.transport, serverName };
+  }
+
+  async callTool(
+    id: string,
+    target: DirectHttpTarget,
+    tool: string,
+    args: Record<string, unknown>,
+  ): Promise<McpCallResult> {
+    const pooled = await this.#client(id, target, undefined, false);
+    const result: unknown = await pooled.client.callTool(
+      { name: tool, arguments: args },
+      undefined,
+      {
+        timeout: this.#timeout,
+      },
+    );
+    return readCallResult(result);
+  }
+
+  /** Closes and forgets a connection's client (remove, a new access, a cancelled flow). */
+  async close(id: string): Promise<void> {
+    const pending = this.#clients.get(id);
+    this.#clients.delete(id);
+    if (!pending) return;
+    try {
+      const pooled = await pending;
+      await pooled.client.close();
+    } catch {
+      // A client that never connected has nothing to close.
+    }
+  }
+
+  async closeAll(): Promise<void> {
+    await Promise.all([...this.#clients.keys()].map((id) => this.close(id)));
+  }
+
+  get #timeout(): number {
+    return this.#options.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
+
+  async #client(
+    id: string,
+    target: DirectHttpTarget,
+    secret: DirectSecret | null | undefined,
+    detect: boolean,
+  ): Promise<PooledClient> {
+    const existing = this.#clients.get(id);
+    if (existing) {
+      const pooled = await existing.catch(() => null);
+      // A client whose transport dropped is replaced: one reconnect before the next request.
+      if (pooled && !pooled.closed && sameTarget(pooled.target, target) && secret === undefined) {
+        return pooled;
+      }
+      await this.close(id);
+    }
+    const connecting = this.#connect(id, target, secret, detect);
+    this.#clients.set(id, connecting);
+    connecting.catch(() => {
+      if (this.#clients.get(id) === connecting) this.#clients.delete(id);
+    });
+    return connecting;
+  }
+
+  async #connect(
+    id: string,
+    target: DirectHttpTarget,
+    explicit: DirectSecret | null | undefined,
+    detect: boolean,
+  ): Promise<PooledClient> {
+    const secret = explicit !== undefined ? explicit : await this.#options.secretFor(id);
+    if (target.auth === "key" && secret?.kind !== "key") {
+      throw new DirectAuthError("No access key is saved for this server.");
+    }
+    const fetchFn = this.#authorizedFetch(target, secret);
+    const attempt = async (transportKind: DirectHttpTransport): Promise<PooledClient> => {
+      const url = new URL(target.url);
+      const transport: Transport =
+        transportKind === "sse"
+          ? new SSEClientTransport(url, { fetch: fetchFn })
+          : new StreamableHTTPClientTransport(url, { fetch: fetchFn });
+      const client = new Client(
+        { name: "Bastion", version: this.#options.version ?? "0.0.0" },
+        { capabilities: {} },
+      );
+      const pooled: PooledClient = {
+        client,
+        closed: false,
+        target: { ...target, transport: transportKind },
+      };
+      client.onclose = () => {
+        pooled.closed = true;
+      };
+      try {
+        await client.connect(transport, { timeout: this.#timeout });
+      } catch (error) {
+        await client.close().catch(() => undefined);
+        throw error;
+      }
+      if (!client.getServerCapabilities()?.tools) {
+        await client.close().catch(() => undefined);
+        throw new DirectIncompatibleError("The server does not offer MCP tools.");
+      }
+      return pooled;
+    };
+    try {
+      return await attempt(target.transport);
+    } catch (error) {
+      const status = httpStatus(error);
+      if (detect && target.transport === "streamable-http" && (status === 404 || status === 405)) {
+        return attempt("sse");
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * fetch for one target: guarded redirects, and the key header on every request to the server.
+   * The SDK transports get no auth provider, so a 401/403 surfaces as an error (needs-connect).
+   */
+  #authorizedFetch(target: DirectHttpTarget, secret: DirectSecret | null): FetchFn {
+    const guarded = guardedFetch({ allowLocal: target.local, fetch: this.#options.fetch });
+    return (input, init) => {
+      const headers = new Headers(init?.headers);
+      if (target.auth === "key" && secret?.kind === "key") headers.set(secret.header, secret.value);
+      return guarded(input, { ...init, headers });
+    };
+  }
+}
+
+function sameTarget(a: DirectHttpTarget, b: DirectHttpTarget): boolean {
+  return (
+    a.url === b.url && a.transport === b.transport && a.auth === b.auth && a.header === b.header
+  );
+}
+
+/** The writes/readOnly flags come from MCP annotations, as for Codex servers. */
+export function readTool(tool: unknown): OriginTool {
+  const record = isRecord(tool) ? tool : {};
+  const name = typeof record.name === "string" ? record.name : "";
+  const annotations = getRecord(record, "annotations");
+  const writes = annotations?.destructiveHint === true || annotations?.readOnlyHint === false;
+  const description =
+    typeof record.description === "string"
+      ? record.description
+      : typeof record.title === "string"
+        ? record.title
+        : "";
+  return {
+    name,
+    description: redactText(description),
+    ...(writes ? { writes: true } : {}),
+    ...(!writes && annotations?.readOnlyHint === true ? { readOnly: true } : {}),
+    ...(record.inputSchema !== undefined && record.inputSchema !== null
+      ? { inputSchema: record.inputSchema }
+      : {}),
+  };
+}
+
+function readCallResult(value: unknown): McpCallResult {
+  if (!isRecord(value)) return { content: [] };
+  // Servers on the 2024-10-07 protocol answer with toolResult instead of content.
+  if (!Array.isArray(value.content) && "toolResult" in value) {
+    return { content: [{ type: "text", text: JSON.stringify(value.toolResult) }] };
+  }
+  return {
+    content: Array.isArray(value.content) ? value.content : [],
+    ...(value.structuredContent !== undefined && value.structuredContent !== null
+      ? { structuredContent: value.structuredContent }
+      : {}),
+    ...(value.isError === true ? { isError: true } : {}),
+  };
+}

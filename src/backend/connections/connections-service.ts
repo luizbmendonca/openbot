@@ -1,7 +1,11 @@
+import { directAddress } from "../../shared/connections";
 import type {
   ConnectionFailure,
+  ConnectionRemoveResult,
   ConnectionTestRead,
   ConnectionTool,
+  DirectAddSnapshot,
+  DirectReference,
   McpConnection,
 } from "../../shared/ipc";
 import { type DynamicToolCallParams, type DynamicToolResult, isRecord } from "../protocol";
@@ -20,6 +24,18 @@ import {
   toConnectionTool,
 } from "./codex-origin";
 import type { ConnectionInput, ConnectionStore } from "./connection-store";
+import type { DirectClientPool } from "./direct-client";
+import {
+  classifyDirectError,
+  classifyDirectResult,
+  scrubText,
+  UNCERTAIN_RESULT,
+  wasNotSent,
+} from "./direct-errors";
+import { DirectAddFlow, hostLabel, toTarget } from "./direct-flow";
+import type { probeServer } from "./direct-probe";
+import type { DirectSecretStore } from "./direct-secrets";
+import type { FetchFn } from "./direct-url";
 import { redactError, redactText } from "./redact";
 
 export const BASTION_CONNECTIONS_NAMESPACE = "bastion_connections";
@@ -67,7 +83,31 @@ export const NO_TEST_READ_REASON =
 const NEXT_CANDIDATE_FAILURES: ReadonlySet<ConnectionFailure | null> =
   new Set<ConnectionFailure | null>(["tool-error", "invalid-arguments", "not-found"]);
 
-export const BASTION_CONNECTIONS_INSTRUCTIONS = `Use ${BASTION_CONNECTIONS_NAMESPACE}.list_connections to find MCP connections the user linked in Bastion and ${BASTION_CONNECTIONS_NAMESPACE}.call_connection_tool to use them. The origin app keeps the sign-in; never ask the user for credentials for them.`;
+export const BASTION_CONNECTIONS_INSTRUCTIONS = `Use ${BASTION_CONNECTIONS_NAMESPACE}.list_connections to find MCP connections the user linked in Bastion and ${BASTION_CONNECTIONS_NAMESPACE}.call_connection_tool to use them. Their origin app, or Bastion itself for connections configured directly, keeps the sign-in; never ask the user for credentials for them.`;
+
+/** What a ConnectionsService needs to reach servers configured directly in Bastion. */
+export interface DirectConnectionsDeps {
+  pool: DirectClientPool;
+  secrets: DirectSecretStore;
+  /** The underlying fetch for the add flow's probe. */
+  fetch?: FetchFn;
+  probe?: typeof probeServer;
+  onFlowChanged: (flow: DirectAddSnapshot | null) => void;
+}
+
+/** How #tryCandidates reaches one connection's server, whatever its origin. */
+interface CandidateCaller {
+  label: string;
+  call: (tool: string, args: Record<string, unknown>) => Promise<McpCallResult>;
+  classifyResult: (result: McpCallResult) => ConnectionOutcome;
+  classifyError: (error: unknown) => ConnectionOutcome;
+  /** Returns and clears whether the server asked for interaction Bastion cannot answer. */
+  takeInteraction: () => boolean;
+  interaction: () => ConnectionOutcome;
+}
+
+export const REMOVE_REVOKE_HINT =
+  "Bastion deleted the access it kept for this server. If the service still lists it, revoke the key or app access there too.";
 
 /**
  * Owns linked connections: persistence, the test read that decides their state and the calls
@@ -80,19 +120,78 @@ export class ConnectionsService {
   readonly #inFlight = new Map<string, Promise<McpConnection>>();
   /** The tail of each server's test-read queue (see #onServer). */
   readonly #serverQueues = new Map<string, Promise<unknown>>();
+  readonly #direct: DirectConnectionsDeps | null;
+  readonly #directFlow: DirectAddFlow | null;
 
   constructor(
     store: ConnectionStore,
     bridge: CodexOriginBridge,
     onChanged: (connections: McpConnection[]) => void,
+    direct: DirectConnectionsDeps | null = null,
   ) {
     this.#store = store;
     this.#bridge = bridge;
     this.#onChanged = onChanged;
+    this.#direct = direct;
+    this.#directFlow = direct
+      ? new DirectAddFlow({
+          pool: direct.pool,
+          secrets: direct.secrets,
+          store,
+          fetch: direct.fetch,
+          probe: direct.probe,
+          onChanged: direct.onFlowChanged,
+          onSaved: (connection) => {
+            this.#emit();
+            void this.test(connection.id).catch(() => undefined);
+          },
+        })
+      : null;
   }
 
   get bridge(): CodexOriginBridge {
     return this.#bridge;
+  }
+
+  /** The add flow for servers configured directly in Bastion. */
+  get direct(): DirectAddFlow {
+    if (!this.#directFlow) throw new Error("Direct connections are not available in this build.");
+    return this.#directFlow;
+  }
+
+  /** Starts the add flow again for a direct connection, to replace its access. */
+  reconnect(connectionId: string): Promise<DirectAddSnapshot> {
+    const connection = this.#store.get(connectionId);
+    if (!connection) return Promise.reject(new Error(`Unknown connection: ${connectionId}`));
+    if (connection.reference.kind !== "direct") {
+      return Promise.reject(
+        new Error("Only a connection configured in Bastion connects again here."),
+      );
+    }
+    return this.direct.start(directAddress(connection.reference), connection.id);
+  }
+
+  /** Forgets a connection; a direct one also loses its saved access and its open client. */
+  async remove(connectionId: string): Promise<ConnectionRemoveResult> {
+    const removed = await this.#store.remove(connectionId);
+    if (!removed) throw new Error(`Unknown connection: ${connectionId}`);
+    let revokeHint: string | null = null;
+    if (removed.reference.kind === "direct" && this.#direct) {
+      await this.#direct.secrets.delete(connectionId);
+      await this.#direct.pool.close(connectionId);
+      if (removed.reference.transport !== "stdio" && removed.reference.auth !== "open") {
+        revokeHint = REMOVE_REVOKE_HINT;
+      }
+    }
+    this.#emit();
+    return { revokeHint };
+  }
+
+  /** Cancels the add flow and closes every direct client (app quit). */
+  async stopDirect(): Promise<void> {
+    const flow = this.#directFlow?.snapshot();
+    if (flow) await this.#directFlow?.cancel(flow.flowId);
+    await this.#direct?.pool.closeAll();
   }
 
   initialize(): Promise<void> {
@@ -125,9 +224,12 @@ export class ConnectionsService {
     if (running) return running;
     const connection = this.#store.get(connectionId);
     if (!connection) return Promise.reject(new Error(`Unknown connection: ${connectionId}`));
-    const test = this.#onServer(connection.reference.server, () =>
-      this.#runTest(connectionId),
-    ).finally(() => {
+    // Each direct connection has its own server; Codex ones queue per origin server.
+    const queue =
+      connection.reference.kind === "direct"
+        ? `direct:${connection.id}`
+        : connection.reference.server;
+    const test = this.#onServer(queue, () => this.#runTest(connectionId)).finally(() => {
       if (this.#inFlight.get(connectionId) === test) this.#inFlight.delete(connectionId);
     });
     this.#inFlight.set(connectionId, test);
@@ -152,6 +254,9 @@ export class ConnectionsService {
     if (connection.state !== "testing") {
       await this.#store.setState(connection.id, { state: "testing", failure: null, reason: null });
       this.#emit();
+    }
+    if (connection.reference.kind === "direct") {
+      return this.#runDirectTest(connection, connection.reference);
     }
     const server = connection.reference.server;
     const app = connection.reference.app ?? null;
@@ -178,7 +283,7 @@ export class ConnectionsService {
           ? scopedTools(listed.tools, app)
           : listed.tools.filter((tool) => saved.has(tool.name));
         if (current.length) tools = current.map(toConnectionTool);
-        const run = await this.#tryCandidates(connection, tools);
+        const run = await this.#tryCandidates(connection, tools, this.#codexCaller(server));
         outcome = run.outcome;
         winner = run.winner;
       }
@@ -199,6 +304,68 @@ export class ConnectionsService {
     return updated;
   }
 
+  async #runDirectTest(
+    connection: McpConnection,
+    reference: DirectReference,
+  ): Promise<McpConnection> {
+    let outcome: ConnectionOutcome;
+    let winner: ConnectionTestRead | null = null;
+    let tools = connection.tools;
+    const label = directLabel(reference);
+    try {
+      if (reference.transport === "stdio" || !this.#direct) {
+        outcome = {
+          state: "unavailable",
+          failure: "incompatible",
+          reason: "This build of Bastion cannot run this connection.",
+        };
+      } else {
+        const pool = this.#direct.pool;
+        const target = toTarget(reference);
+        const listed = await pool.listTools(connection.id, target);
+        // As for Codex: a retest keeps only the tools saved at confirm time.
+        const saved = new Set(connection.tools.map((tool) => tool.name));
+        const current = listed.tools.filter((tool) => saved.has(tool.name));
+        if (current.length) tools = current.map(toConnectionTool);
+        const run = await this.#tryCandidates(connection, tools, {
+          label,
+          call: (tool, args) => pool.callTool(connection.id, target, tool, args),
+          classifyResult: (result) => classifyDirectResult(result, label),
+          classifyError: (error) => classifyDirectError(error, label),
+          takeInteraction: () => false,
+          interaction: () => ({
+            state: "unavailable",
+            failure: "incompatible",
+            reason: `${label} asked for interaction that Bastion cannot answer.`,
+          }),
+        });
+        outcome = run.outcome;
+        winner = run.winner;
+      }
+    } catch (error) {
+      outcome = classifyDirectError(error, label);
+    }
+    const updated = await this.#store.setState(connection.id, {
+      ...outcome,
+      tools,
+      testedAt: new Date().toISOString(),
+      ...(winner ? { testRead: winner } : {}),
+    });
+    this.#emit();
+    return updated;
+  }
+
+  #codexCaller(server: string): CandidateCaller {
+    return {
+      label: server,
+      call: (tool, args) => this.#bridge.callTool(server, tool, args),
+      classifyResult: (result) => classifyCallResult(result, server),
+      classifyError: (error) => classifyCallError(error, server),
+      takeInteraction: () => this.#bridge.takeElicitation(server),
+      interaction: () => needsOriginInteraction(server),
+    };
+  }
+
   /**
    * Tries the connection's test reads in order and stops at the first that succeeds. A tool error,
    * rejected arguments or a tool the server no longer offers moves on to the next one; sign-in,
@@ -208,8 +375,9 @@ export class ConnectionsService {
   async #tryCandidates(
     connection: McpConnection,
     tools: readonly ConnectionTool[],
+    caller: CandidateCaller,
   ): Promise<{ outcome: ConnectionOutcome; winner: ConnectionTestRead | null }> {
-    const server = connection.reference.server;
+    const server = caller.label;
     const testRead = connection.testRead;
     // Records saved before Bastion picked test reads have no candidates: their testRead is the one.
     const candidates = testRead
@@ -236,18 +404,15 @@ export class ConnectionsService {
         };
         continue;
       }
-      this.#bridge.takeElicitation(server);
+      caller.takeInteraction();
       try {
-        outcome = classifyCallResult(
-          await this.#bridge.callTool(server, candidate.tool, candidate.arguments),
-          server,
-        );
+        outcome = caller.classifyResult(await caller.call(candidate.tool, candidate.arguments));
       } catch (error) {
-        outcome = classifyCallError(error, server);
+        outcome = caller.classifyError(error);
       }
       if (outcome.state === "available") return { outcome, winner: candidate };
-      if (this.#bridge.takeElicitation(server)) {
-        return { outcome: needsOriginInteraction(server), winner: null };
+      if (caller.takeInteraction()) {
+        return { outcome: caller.interaction(), winner: null };
       }
       // A call that fails as not-found means Codex no longer lists the server: no other tool
       // of it can answer either.
@@ -275,7 +440,12 @@ export class ConnectionsService {
         origin: connection.origin,
         state: connection.state,
         reason: connection.reason,
-        ...(connection.reference.app ? { app: connection.reference.app.name } : {}),
+        ...(connection.reference.kind === "origin-app-server" && connection.reference.app
+          ? { app: connection.reference.app.name }
+          : {}),
+        ...(connection.reference.kind === "direct"
+          ? { address: directAddress(connection.reference) }
+          : {}),
         tools: connection.tools,
       }));
       return textResult(true, JSON.stringify({ connections }));
@@ -294,12 +464,21 @@ export class ConnectionsService {
       );
     }
     if (!connection.tools.some((tool) => tool.name === toolName)) {
-      const app = connection.reference.app;
+      const app =
+        connection.reference.kind === "origin-app-server" ? connection.reference.app : undefined;
       return textResult(
         false,
         app
           ? `Connection ${connection.name} is limited to ${app.name} and ${toolName || "(missing)"} is not one of its tools. Use a tool from list_connections.`
           : `Connection ${connection.name} has no tool named ${toolName || "(missing)"}.`,
+      );
+    }
+    if (connection.reference.kind === "direct") {
+      return this.#callDirect(
+        connection,
+        connection.reference,
+        toolName,
+        isRecord(args.arguments) ? args.arguments : {},
       );
     }
     const server = connection.reference.server;
@@ -327,9 +506,54 @@ export class ConnectionsService {
     return { success: true, contentItems: callContentItems(result) };
   }
 
+  async #callDirect(
+    connection: McpConnection,
+    reference: DirectReference,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<DynamicToolResult> {
+    const label = directLabel(reference);
+    if (reference.transport === "stdio" || !this.#direct) {
+      return textResult(false, `Bastion cannot run ${connection.name} in this build.`);
+    }
+    let result: McpCallResult;
+    try {
+      result = await this.#direct.pool.callTool(connection.id, toTarget(reference), toolName, args);
+    } catch (error) {
+      const outcome = classifyDirectError(error, label);
+      if (outcome.failure === "invalid-arguments") {
+        return textResult(false, rejectedArguments(scrubText(redactError(error))));
+      }
+      if (outcome.state === "needs-connect") {
+        // The saved access stopped working: the list shows it until the person connects again.
+        await this.#store.setState(connection.id, outcome).catch(() => undefined);
+        this.#emit();
+        return textResult(
+          false,
+          `${outcome.reason} Ask the user to open Connections and connect ${connection.name} again.`,
+        );
+      }
+      if (outcome.failure === "transport" && !wasNotSent(error)) {
+        return textResult(false, `${UNCERTAIN_RESULT} (${outcome.reason})`);
+      }
+      return textResult(false, outcome.reason ?? "The call failed.");
+    }
+    if (result.isError) {
+      const text = firstText(result);
+      if (isInvalidArguments(text)) return textResult(false, rejectedArguments(redactText(text)));
+      const outcome = classifyDirectResult(result, label);
+      return textResult(false, outcome.reason ?? "The tool reported an error.");
+    }
+    return { success: true, contentItems: callContentItems(result) };
+  }
+
   #emit(): void {
     this.#onChanged(this.#store.list());
   }
+}
+
+function directLabel(reference: DirectReference): string {
+  return reference.transport === "stdio" ? reference.command : hostLabel(reference.url);
 }
 
 function rejectedArguments(message: string): string {

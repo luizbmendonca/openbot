@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js";
+import { connectionLabel } from "../../../shared/connections";
 import type {
   AgentStatus,
   ConnectionPreviewItem,
@@ -75,6 +76,7 @@ const STATE_LABELS: Record<ConnectionState, string> = {
   testing: "Testing…",
   available: "Available",
   "needs-origin-auth": "Needs sign-in at origin",
+  "needs-connect": "Needs to connect",
   unavailable: "Unavailable",
 };
 
@@ -272,7 +274,9 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                           <strong>{connection.name}</strong>
                           <small>
                             Origin:{" "}
-                            {originLabel(connection.reference.server, connection.reference.app)}
+                            {connection.reference.kind === "origin-app-server"
+                              ? originLabel(connection.reference.server, connection.reference.app)
+                              : connectionLabel(connection)}
                           </small>
                           <Show when={connection.tools.length}>
                             <small class="connection-tools">

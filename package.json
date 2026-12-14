@@ -73,6 +73,7 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.228",
     "@github/copilot-sdk": "1.0.34",
+    "@modelcontextprotocol/sdk": "1.30.0",
     "electron-updater": "6.8.9",
     "imapflow": "2.12.4",
     "nodemailer": "10.6.7",

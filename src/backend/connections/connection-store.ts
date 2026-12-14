@@ -7,17 +7,33 @@ import type {
   ConnectionState,
   ConnectionTestRead,
   ConnectionTool,
+  DirectReference,
   McpConnection,
 } from "../../shared/ipc";
 import { isRecord } from "../protocol";
 import { findCredentialArgument, redactSecrets, redactText } from "./redact";
 
-/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
-export const CONNECTION_STATE_VERSION = 1;
+/**
+ * Highest state file version this build reads and writes; listed in src/main/profile-compat.ts.
+ * Version 2 adds direct connections; a file without one is still written as version 1, so a
+ * build from phase 01 keeps reading it.
+ */
+export const CONNECTION_STATE_VERSION = 2;
 
 interface StoredState {
-  version: typeof CONNECTION_STATE_VERSION;
+  version: 1 | typeof CONNECTION_STATE_VERSION;
   connections: McpConnection[];
+}
+
+/** A direct server confirmed in the add flow. Never holds a credential. */
+export interface DirectConnectionInput {
+  /** Keeps a known id (the flow reserves it so the secret can be stored first). */
+  id?: string;
+  name: string;
+  reference: DirectReference;
+  tools: ConnectionTool[];
+  testRead: ConnectionTestRead | null;
+  testCandidates?: ConnectionTestRead[];
 }
 
 export interface ConnectionInput {
@@ -50,6 +66,7 @@ const STATES: readonly ConnectionState[] = [
   "testing",
   "available",
   "needs-origin-auth",
+  "needs-connect",
   "unavailable",
 ];
 const FAILURES: readonly ConnectionFailure[] = [
@@ -132,6 +149,7 @@ export class ConnectionStore {
     const existing = this.#state.connections.find(
       (candidate) =>
         candidate.origin === "codex" &&
+        candidate.reference.kind === "origin-app-server" &&
         candidate.reference.server === clean.server &&
         (candidate.reference.app?.id ?? null) === (app?.id ?? null),
     );
@@ -164,6 +182,72 @@ export class ConnectionStore {
     return structuredClone(record);
   }
 
+  /** The id of the direct connection with the same address or command, if one is saved. */
+  findDirect(reference: DirectReference): McpConnection | null {
+    const key = directKey(reference);
+    const found = this.#state.connections.find(
+      (candidate) =>
+        candidate.reference.kind === "direct" && directKey(candidate.reference) === key,
+    );
+    return found ? structuredClone(found) : null;
+  }
+
+  /**
+   * Adds a direct connection, or updates the one with the same address or command (normalized
+   * URL, or the canonical command line): one record per server, with a stable id.
+   */
+  async upsertDirect(input: DirectConnectionInput): Promise<McpConnection> {
+    const candidates = testCandidates(input.testRead, input.testCandidates);
+    const credential = candidates
+      .map((candidate) => findCredentialArgument(candidate.arguments))
+      .find((name) => name !== null);
+    if (credential) {
+      throw new Error(
+        `The test read argument "${credential}" looks like a credential. Bastion never stores credentials in a test read.`,
+      );
+    }
+    const reference = cleanDirectReference(input.reference);
+    // A reconnect keeps its record even when the server now answers on another transport.
+    const existing =
+      this.findDirect(reference) ??
+      this.#state.connections.find(
+        (candidate) => candidate.id === input.id && candidate.reference.kind === "direct",
+      ) ??
+      null;
+    const record: McpConnection = {
+      id: existing?.id ?? input.id ?? `conn_${randomUUID()}`,
+      name: requiredText(redactText(input.name), "Connection name", 120),
+      origin: "direct",
+      reference,
+      tools: redactSecrets(input.tools).map(cleanTool),
+      testRead: candidates[0] ? cleanTestRead(candidates[0]) : null,
+      ...(candidates.length ? { testCandidates: candidates.map(cleanTestRead) } : {}),
+      state: "testing",
+      failure: null,
+      reason: null,
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+      testedAt: existing?.testedAt ?? null,
+    };
+    if (existing) {
+      this.#state.connections = this.#state.connections.map((candidate) =>
+        candidate.id === existing.id ? record : candidate,
+      );
+    } else {
+      this.#state.connections.push(record);
+    }
+    await this.#persist();
+    return structuredClone(record);
+  }
+
+  /** Forgets a connection; returns the removed record, or null when it was not saved. */
+  async remove(id: string): Promise<McpConnection | null> {
+    const found = this.#state.connections.find((candidate) => candidate.id === id);
+    if (!found) return null;
+    this.#state.connections = this.#state.connections.filter((candidate) => candidate.id !== id);
+    await this.#persist();
+    return structuredClone(found);
+  }
+
   async setState(id: string, patch: ConnectionStatePatch): Promise<McpConnection> {
     const connection = this.#state.connections.find((candidate) => candidate.id === id);
     if (!connection) throw new Error(`Unknown connection: ${id}`);
@@ -188,7 +272,7 @@ export class ConnectionStore {
       const parsed: unknown = JSON.parse(await readFile(this.#statePath, "utf8"));
       if (
         !isRecord(parsed) ||
-        parsed.version !== CONNECTION_STATE_VERSION ||
+        (parsed.version !== 1 && parsed.version !== CONNECTION_STATE_VERSION) ||
         !Array.isArray(parsed.connections) ||
         !parsed.connections.every(isStoredConnection)
       ) {
@@ -196,7 +280,7 @@ export class ConnectionStore {
           "Connection state is corrupt or from a newer version; refusing to overwrite it.",
         );
       }
-      return { version: 1, connections: structuredClone(parsed.connections) };
+      return { version: parsed.version, connections: structuredClone(parsed.connections) };
     } catch (error) {
       if (isRecord(error) && error.code === "ENOENT") return { version: 1, connections: [] };
       throw error;
@@ -204,6 +288,12 @@ export class ConnectionStore {
   }
 
   async #persist(): Promise<void> {
+    // Version 2 only when a direct record exists, so phase 01 builds keep reading the file.
+    this.#state.version = this.#state.connections.some(
+      (connection) => connection.reference.kind === "direct",
+    )
+      ? CONNECTION_STATE_VERSION
+      : 1;
     const serialized = `${JSON.stringify(this.#state, null, 2)}\n`;
     const temporaryPath = `${this.#statePath}.${process.pid}.${randomUUID()}.tmp`;
     this.#writeQueue = this.#writeQueue
@@ -259,11 +349,8 @@ function requiredText(value: string, label: string, maxLength: number): string {
   return text.slice(0, maxLength);
 }
 
-function isStoredConnection(value: unknown): value is McpConnection {
+function isCodexReference(value: Record<string, unknown>): boolean {
   return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    typeof value.name === "string" &&
     value.origin === "codex" &&
     isRecord(value.reference) &&
     value.reference.kind === "origin-app-server" &&
@@ -271,7 +358,84 @@ function isStoredConnection(value: unknown): value is McpConnection {
     (value.reference.app === undefined ||
       (isRecord(value.reference.app) &&
         typeof value.reference.app.id === "string" &&
-        typeof value.reference.app.name === "string")) &&
+        typeof value.reference.app.name === "string"))
+  );
+}
+
+const DIRECT_AUTHS: readonly unknown[] = ["oauth", "key", "open"];
+
+function isDirectReference(value: unknown): value is DirectReference {
+  if (!isRecord(value) || value.kind !== "direct") return false;
+  if (value.transport === "stdio") {
+    return (
+      typeof value.command === "string" &&
+      Array.isArray(value.args) &&
+      value.args.every((arg) => typeof arg === "string") &&
+      (value.package === null ||
+        (isRecord(value.package) && typeof value.package.name === "string")) &&
+      Array.isArray(value.envNames) &&
+      value.envNames.every((name) => typeof name === "string")
+    );
+  }
+  return (
+    (value.transport === "streamable-http" || value.transport === "sse") &&
+    typeof value.url === "string" &&
+    DIRECT_AUTHS.includes(value.auth) &&
+    (value.header === undefined || typeof value.header === "string")
+  );
+}
+
+/** The duplicate key of a direct server: its normalized URL, or its command line. */
+export function directKey(reference: DirectReference): string {
+  if (reference.transport === "stdio") {
+    return `command:${[reference.command, ...reference.args].join("\u0000")}`;
+  }
+  return `url:${normalizedUrl(reference.url)}`;
+}
+
+function normalizedUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    url.hash = "";
+    // WHATWG URL already lower-cases the host and drops default ports; a trailing slash on the
+    // path is the same endpoint for every server Bastion knows.
+    if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, "");
+    return url.href;
+  } catch {
+    return value.trim();
+  }
+}
+
+function cleanDirectReference(reference: DirectReference): DirectReference {
+  if (!isDirectReference(reference)) throw new Error("Invalid direct connection.");
+  if (reference.transport === "stdio") {
+    return {
+      kind: "direct",
+      transport: "stdio",
+      command: requiredText(reference.command, "Command", 500),
+      args: reference.args.map((arg) => arg.slice(0, 1_000)),
+      package: reference.package
+        ? { name: reference.package.name, version: reference.package.version ?? null }
+        : null,
+      envNames: [...reference.envNames],
+    };
+  }
+  return {
+    kind: "direct",
+    transport: reference.transport,
+    url: requiredText(reference.url, "Address", 2_000),
+    auth: reference.auth,
+    ...(reference.auth === "key" && reference.header ? { header: reference.header } : {}),
+  };
+}
+
+function isStoredConnection(value: unknown): value is McpConnection {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.name === "string" &&
+    (isCodexReference(value) ||
+      (value.origin === "direct" && isDirectReference(value.reference))) &&
     Array.isArray(value.tools) &&
     value.tools.every(
       (tool) =>
