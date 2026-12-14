@@ -67,7 +67,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function setup(client: AgentClient) {
+async function setup(client: AgentClient, bots: BotSummary[] = [EXECUTOR]) {
   const store = new ResearchStore(root);
   await store.load();
   let bridge: ResearchBridge | null = null;
@@ -85,7 +85,7 @@ async function setup(client: AgentClient) {
       clientProviders.push(provider);
       return client;
     },
-    bots: () => [EXECUTOR],
+    bots: () => bots,
     childThreadParams: () => ({
       model: "gpt-test",
       effort: "medium",
@@ -461,5 +461,37 @@ describe("ResearchBridge child registry", () => {
     release(undefined);
     await pending;
     expect(bridge.startingChild).toBe(false);
+  });
+});
+
+describe("ResearchBridge and the guided creation", () => {
+  it("refuses the agent route to an agent still being created", async () => {
+    const { client, requests } = fakeClient();
+    const newcomer = {
+      ...EXECUTOR,
+      id: "newcomer",
+      name: "Newcomer",
+      acceptsResearch: true,
+      setup: { stage: "identity", updatedAt: "2026-12-14T10:00:00.000Z" },
+    } as BotSummary;
+    const bridge = await setup(client, [EXECUTOR, newcomer]);
+    const outcome = await bridge.handleParentTool("chief", {
+      threadId: "parent",
+      turnId: "turn",
+      callId: "call",
+      namespace: "openbot",
+      tool: "research",
+      arguments: {
+        question: "Price?",
+        urls: [PAGE],
+        route: "agent",
+        agentId: "newcomer",
+        reason: "r",
+      },
+    } as DynamicToolCallParams);
+    expect(outcome).toMatchObject({ success: false });
+    expect(JSON.stringify(outcome)).toContain("still being created");
+    expect(service.board().runs).toEqual([]);
+    expect(requests).toEqual([]);
   });
 });

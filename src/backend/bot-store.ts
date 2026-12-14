@@ -2,17 +2,30 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
+  AGENT_NAME_MAX_LENGTH,
+  AGENT_PURPOSE_MAX_LENGTH,
+  roleFromPurpose,
+  templatePrompt,
+} from "../shared/agent-setup";
+import {
+  AGENT_INSTRUCTION_UPDATES_MAX,
+  AGENT_INSTRUCTIONS_MAX_LENGTH,
+  AGENT_SETUP_STAGES,
   type AgentModelId,
+  type AgentPromptQuestion,
   type AgentReasoningEffort,
+  type AgentSetupDraft,
   BOT_AVATAR_SHAPES,
   type BotAvatarShape,
   type BotSummary,
+  type ConfirmAgentSetupInput,
   type ConversationBreak,
   DEFAULT_AVATAR_SHAPE,
   isAgentModel,
   isAvatarColor,
   isReasoningEffort,
   normalizeAvatarShape,
+  type SaveAgentSetupStepInput,
   type UpdateBotInput,
 } from "../shared/ipc";
 import { providerOfModel } from "../shared/providers";
@@ -78,8 +91,14 @@ export class BotStore {
     return this.#state.bots.map((bot) => ({ ...bot }));
   }
 
+  find(id: string): BotSummary | undefined {
+    const bot = this.#state.bots.find((candidate) => candidate.id === id);
+    return bot ? { ...bot } : undefined;
+  }
+
   async createBot(): Promise<BotSummary> {
     const record = this.#createRecord(`bot-${randomUUID()}`, "New agent", "New teammate");
+    record.setup = { stage: "model", updatedAt: new Date().toISOString() };
     this.#state.bots.unshift(record);
     await mkdir(record.workspacePath, { recursive: true, mode: 0o700 });
     await this.#persist();
@@ -90,7 +109,21 @@ export class BotStore {
     const bot = this.#requireBot(input.botId);
     if (input.name !== undefined) bot.name = requiredText(input.name, "Agent name", 80);
     if (input.role !== undefined) bot.role = input.role.trim().slice(0, 120);
-    if (input.description !== undefined) bot.description = input.description.trim().slice(0, 2_000);
+    if (input.description !== undefined) {
+      const description = input.description.trim().slice(0, AGENT_INSTRUCTIONS_MAX_LENGTH);
+      if (description !== bot.description) {
+        const now = new Date().toISOString();
+        bot.description = description;
+        bot.instructionsUpdatedAt = now;
+        // Writing the prompt while creating the agent (guided setup, or before its first
+        // conversation) is not a later change, so it adds no "Instructions updated" line.
+        if (bot.setup === undefined && bot.threadId !== null) {
+          bot.instructionUpdates = [...(bot.instructionUpdates ?? []), now].slice(
+            -AGENT_INSTRUCTION_UPDATES_MAX,
+          );
+        }
+      }
+    }
     if (input.notifications !== undefined) bot.notifications = input.notifications;
     if (input.fallbackModel !== undefined && input.fallbackModel !== null) {
       if (!isAgentModel(input.fallbackModel)) throw new Error("Invalid fallback model.");
@@ -100,7 +133,11 @@ export class BotStore {
     }
     if (input.model !== undefined) {
       // A thread is the provider's native session: another provider cannot continue it.
-      if (providerOfModel(input.model) !== providerOfModel(bot.model)) bot.threadId = null;
+      if (providerOfModel(input.model) !== providerOfModel(bot.model)) {
+        // A new provider starts a new conversation: the update lines of the old one go with it.
+        bot.threadId = null;
+        delete bot.instructionUpdates;
+      }
       // Switching to the fallback keeps the person's pair: the model it left becomes the fallback.
       if (input.model === bot.fallbackModel) bot.fallbackModel = bot.model;
       bot.model = input.model;
@@ -111,6 +148,125 @@ export class BotStore {
     if (input.avatarColor !== undefined) bot.avatarColor = input.avatarColor;
     if (input.acceptsResearch !== undefined) bot.acceptsResearch = input.acceptsResearch;
     bot.updatedAt = new Date().toISOString();
+    await this.#persist();
+    return { ...bot };
+  }
+
+  /**
+   * Saves progress of the guided creation so closing the app resumes it. The name and the title
+   * (from the purpose line) are applied as soon as they are given. Reaching `review` without a
+   * proposal fills it with the deterministic template; the prompt itself is not saved here.
+   */
+  async saveSetupStep(input: SaveAgentSetupStepInput): Promise<BotSummary> {
+    const bot = this.#requireBot(input.botId);
+    const current = bot.setup;
+    if (!current) throw new Error("This agent is already set up.");
+    const setup = { ...current };
+    const now = new Date().toISOString();
+    if (input.name !== undefined || input.purpose !== undefined) {
+      if (input.name !== undefined) {
+        setup.name = requiredText(input.name, "Agent name", AGENT_NAME_MAX_LENGTH);
+        bot.name = setup.name;
+      }
+      if (input.purpose !== undefined) {
+        setup.purpose = requiredText(input.purpose, "Purpose", AGENT_PURPOSE_MAX_LENGTH);
+        bot.role = roleFromPurpose(setup.purpose);
+      }
+      // A new identity makes any earlier questions and proposal stale.
+      delete setup.questions;
+      delete setup.answers;
+      delete setup.proposal;
+      delete setup.proposalFallback;
+    }
+    if (input.useTemplate) {
+      // "Write it myself": drop the questions and any drafted proposal, start from the template.
+      delete setup.questions;
+      delete setup.answers;
+      delete setup.proposal;
+      delete setup.proposalFallback;
+    }
+    if (input.stage !== "model" && (!setup.name || !setup.purpose)) {
+      throw new Error("Give the agent a name and a purpose first.");
+    }
+    if (input.answers !== undefined) {
+      // Only answers to the questions actually asked are kept.
+      const asked = new Set((setup.questions ?? []).map((question) => question.id));
+      setup.answers = Object.fromEntries(
+        Object.entries(input.answers).filter(([id]) => asked.has(id)),
+      );
+    }
+    if (input.stage === "review" && setup.proposal === undefined) {
+      setup.proposal = templatePrompt({
+        name: setup.name ?? bot.name,
+        purpose: setup.purpose ?? bot.role,
+        questions: setup.questions,
+        answers: setup.answers,
+      });
+    }
+    setup.stage = input.stage;
+    setup.updatedAt = now;
+    bot.setup = setup;
+    bot.updatedAt = now;
+    await this.#persist();
+    return { ...bot };
+  }
+
+  /**
+   * Stores what the model drafted while creating the agent, so closing the app resumes it: the
+   * questions (stage `questions`) or the proposal (stage `review`). It applies only while the
+   * creation is still at the questions stage with the same identity the draft was made for;
+   * (and, for a proposal, the same answers); otherwise the person moved on and the draft is dropped.
+   */
+  async saveSetupDraft(
+    botId: string,
+    expected: { name: string; purpose: string; answers?: Record<string, string[]> },
+    draft: { questions: AgentPromptQuestion[] } | { proposal: string; fallback: boolean },
+  ): Promise<BotSummary> {
+    const bot = this.#requireBot(botId);
+    const current = bot.setup;
+    if (
+      current?.stage !== "questions" ||
+      current.name !== expected.name ||
+      current.purpose !== expected.purpose ||
+      (expected.answers !== undefined && !sameAnswers(current.answers ?? {}, expected.answers))
+    ) {
+      return { ...bot };
+    }
+    const setup = { ...current };
+    const now = new Date().toISOString();
+    if ("questions" in draft) {
+      setup.questions = draft.questions;
+      delete setup.answers;
+      delete setup.proposal;
+      delete setup.proposalFallback;
+    } else {
+      setup.proposal = draft.proposal.trim().slice(0, AGENT_INSTRUCTIONS_MAX_LENGTH);
+      if (draft.fallback) setup.proposalFallback = true;
+      else delete setup.proposalFallback;
+      setup.stage = "review";
+    }
+    setup.updatedAt = now;
+    bot.setup = setup;
+    bot.updatedAt = now;
+    await this.#persist();
+    return { ...bot };
+  }
+
+  /**
+   * Saves the reviewed prompt as the agent's initial prompt and ends the guided creation. Writing
+   * the first prompt is not a later change, so it adds no "Instructions updated" line.
+   */
+  async confirmSetup(input: ConfirmAgentSetupInput): Promise<BotSummary> {
+    const bot = this.#requireBot(input.botId);
+    if (!bot.setup) throw new Error("This agent is already set up.");
+    if (!bot.setup.name || !bot.setup.purpose) {
+      throw new Error("Give the agent a name and a purpose first.");
+    }
+    const now = new Date().toISOString();
+    bot.description = requiredText(input.prompt, "Prompt", AGENT_INSTRUCTIONS_MAX_LENGTH);
+    bot.instructionsUpdatedAt = now;
+    delete bot.setup;
+    bot.updatedAt = now;
     await this.#persist();
     return { ...bot };
   }
@@ -302,6 +458,22 @@ function migrateStoredBot(bot: StoredBot): StoredBot {
   };
   // A break this build cannot read is dropped: the conversation then shows all of its messages.
   if (!isConversationBreak(storedBreak)) delete migrated.conversationBreak;
+  // Fields added after version 1 are optional: a malformed value is dropped, never fatal.
+  const updatedAt: unknown = bot.instructionsUpdatedAt;
+  if (updatedAt !== undefined && updatedAt !== null && typeof updatedAt !== "string") {
+    delete migrated.instructionsUpdatedAt;
+  }
+  const updates: unknown = bot.instructionUpdates;
+  if (updates !== undefined) {
+    if (Array.isArray(updates)) {
+      migrated.instructionUpdates = updates
+        .filter((value): value is string => typeof value === "string")
+        .slice(-AGENT_INSTRUCTION_UPDATES_MAX);
+    } else {
+      delete migrated.instructionUpdates;
+    }
+  }
+  if (bot.setup !== undefined && !isSetupDraft(bot.setup)) delete migrated.setup;
   return migrated;
 }
 
@@ -317,6 +489,38 @@ function isConversationBreak(value: unknown): value is ConversationBreak {
   );
 }
 
+function isSetupDraft(value: unknown): value is AgentSetupDraft {
+  return (
+    isRecord(value) &&
+    typeof value.stage === "string" &&
+    AGENT_SETUP_STAGES.includes(value.stage as AgentSetupDraft["stage"]) &&
+    typeof value.updatedAt === "string" &&
+    (value.name === undefined || typeof value.name === "string") &&
+    (value.purpose === undefined || typeof value.purpose === "string") &&
+    (value.proposal === undefined || typeof value.proposal === "string") &&
+    (value.proposalFallback === undefined || typeof value.proposalFallback === "boolean") &&
+    (value.questions === undefined ||
+      (Array.isArray(value.questions) && value.questions.every(isSetupQuestion))) &&
+    (value.answers === undefined ||
+      (isRecord(value.answers) &&
+        Object.values(value.answers).every(
+          (answer) => Array.isArray(answer) && answer.every((item) => typeof item === "string"),
+        )))
+  );
+}
+
+function isSetupQuestion(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.header === "string" &&
+    typeof value.question === "string" &&
+    typeof value.isSecret === "boolean" &&
+    (value.multiSelect === undefined || typeof value.multiSelect === "boolean") &&
+    (value.options === null || Array.isArray(value.options))
+  );
+}
+
 function avatarIndex(id: string): number {
   let hash = 0;
   for (const character of id) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
@@ -325,4 +529,18 @@ function avatarIndex(id: string): number {
 
 function defaultAvatarShape(id: string): BotAvatarShape {
   return BOT_AVATAR_SHAPES[avatarIndex(id) % BOT_AVATAR_SHAPES.length] ?? DEFAULT_AVATAR_SHAPE;
+}
+
+/** True when two sets of setup answers hold the same values for the same questions. */
+export function sameAnswers(a: Record<string, string[]>, b: Record<string, string[]>): boolean {
+  return answersKey(a) === answersKey(b);
+}
+
+/** A stable text for a set of setup answers, independent of key order. */
+export function answersKey(answers: Record<string, string[]>): string {
+  return JSON.stringify(
+    Object.keys(answers)
+      .sort()
+      .map((id) => [id, answers[id]]),
+  );
 }

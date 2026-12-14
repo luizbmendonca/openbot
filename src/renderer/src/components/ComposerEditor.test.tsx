@@ -1,9 +1,10 @@
 import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
+import type { BotProfile } from "../data";
 import { ComposerEditor } from "./ComposerEditor";
 
-function renderComposer() {
+function renderComposer(bots: BotProfile[] = []) {
   const onSubmit = vi.fn();
   const onValueChange = vi.fn();
 
@@ -12,7 +13,7 @@ function renderComposer() {
     return (
       <ComposerEditor
         botId="chief"
-        bots={[]}
+        bots={bots}
         value={value()}
         placeholder="Message Chief"
         ariaLabel="Message Chief"
@@ -96,5 +97,22 @@ describe("ComposerEditor", () => {
 
     expect(onValueChange).toHaveBeenLastCalledWith("First line\nSecond line\nThird line");
     expect(editor.textContent).toBe("First line\nSecond line\nThird line");
+  });
+
+  it("does not offer an agent still being created in the mention picker", async () => {
+    const profile = (id: string, name: string, setup: BotProfile["setup"]): BotProfile =>
+      ({ id, name, role: "", setup }) as BotProfile;
+    const { editor } = renderComposer([
+      profile("chief", "Chief", null),
+      profile("sales", "Sales", null),
+      profile("draft", "Draft agent", { stage: "identity", updatedAt: "2026-12-14" }),
+    ]);
+    editor.textContent = "@";
+    placeCaretAtEnd(editor);
+    await fireEvent.input(editor);
+    const picker = await screen.findByRole("listbox", { name: "Tag an agent" });
+    expect(
+      Array.from(picker.querySelectorAll('[role="option"]')).map((o) => o.textContent),
+    ).toEqual([expect.stringContaining("Sales")]);
   });
 });

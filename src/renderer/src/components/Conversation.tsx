@@ -6,6 +6,7 @@ import type {
   AgentModelOption,
   AgentProviderId,
   AgentReasoningEffort,
+  AgentSetupDraftPhase,
   AgentStatus,
   AttachmentSummary,
   BotAvatarColor,
@@ -30,8 +31,11 @@ import {
   type ResearchConversationStore,
 } from "../research-conversations";
 import { AgentAvatar } from "./AgentAvatar";
+import { AgentPanel } from "./AgentPanel";
+import { AgentSetupFlow, type AgentWritingMode } from "./AgentSetupFlow";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
-import { ChoiceCard, PromptCard } from "./ConversationPrompts";
+import { ContextTab } from "./ContextTab";
+import { PromptCard } from "./ConversationPrompts";
 import { fileBadge, formatFileSize, MessageList, PlusIcon } from "./MessageList";
 
 export { canSendByEmail } from "./MessageList";
@@ -52,7 +56,6 @@ interface ConversationProps {
   agentPickerOpen: boolean;
   creatingAgent: boolean;
   settingsRequest: { botId: string; nonce: number } | null;
-  onboardingRequest: { botId: string; nonce: number } | null;
   queue: QueueSnapshot | undefined;
   browserTabs: BrowserTab[];
   activeBrowserTabId: string | null;
@@ -73,11 +76,13 @@ interface ConversationProps {
     attachmentDraftIds: string[],
     replyToMessageId: string | null,
   ) => Promise<boolean>;
-  onCompleteOnboarding: (
-    answer: string,
-    model: AgentModelId,
-    reasoningEffort: AgentReasoningEffort,
-  ) => Promise<boolean>;
+  /** Guided creation: saving each step persists it, so the flow resumes after a restart. */
+  onSaveSetupIdentity: (botId: string, name: string, purpose: string) => Promise<void>;
+  onChooseSetupWritingMode: (botId: string, mode: AgentWritingMode) => Promise<void>;
+  onConfirmSetup: (botId: string, prompt: string) => Promise<void>;
+  onDraftSetup: (botId: string, phase: AgentSetupDraftPhase) => Promise<void>;
+  onAnswerSetupQuestions: (botId: string, answers: Record<string, string[]>) => Promise<void>;
+  onWriteSetupPromptMyself: (botId: string) => Promise<void>;
   onAnswerPrompt: (answers: Record<string, string[]>) => Promise<boolean>;
   onCancelQueuedMessage: (deliveryId: string) => void;
   onResumeQueue: () => void;
@@ -112,14 +117,9 @@ interface MediaPreview {
 }
 
 type RightPanelMode = "none" | "browser" | "settings" | "subagents";
+type AgentPanelTabId = "subagents" | "context";
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [], replyToMessageId: null };
-const ONBOARDING_CHOICES = [
-  "Work & projects",
-  "Research & writing",
-  "Sales & outreach",
-  "Something else",
-];
 const SETTINGS_PANEL_STORAGE_KEY = "openbot:settings-panel-width";
 const SETTINGS_PANEL_DEFAULT = 296;
 const SETTINGS_PANEL_MIN = 180;
@@ -467,16 +467,10 @@ export function Conversation(props: ConversationProps) {
   const researchConversations = props.researchConversations ?? createResearchConversationStore();
   const [settingsName, setSettingsName] = createSignal("");
   const [settingsTitle, setSettingsTitle] = createSignal("");
-  const [settingsDescription, setSettingsDescription] = createSignal("");
   const [settingsNotifications, setSettingsNotifications] = createSignal(true);
   const [settingsAcceptsResearch, setSettingsAcceptsResearch] = createSignal(false);
   const [settingsModel, setSettingsModel] = createSignal<AgentModelId>("gpt-5.6-luna");
   const [settingsReasoning, setSettingsReasoning] = createSignal<AgentReasoningEffort>("medium");
-  const [onboardingBots, setOnboardingBots] = createSignal<Record<string, true>>({});
-  const [modelConfirmedBots, setModelConfirmedBots] = createSignal<Record<string, true>>({});
-  const [completedOnboardingBots, setCompletedOnboardingBots] = createSignal<Record<string, true>>(
-    {},
-  );
   const [avatarPickerOpen, setAvatarPickerOpen] = createSignal(false);
   const [avatarShape, setAvatarShape] = createSignal<BotAvatarShape>(DEFAULT_AVATAR_SHAPE);
   const [avatarColor, setAvatarColor] = createSignal<BotAvatarColor>("orange");
@@ -512,28 +506,11 @@ export function Conversation(props: ConversationProps) {
     const model = effectiveModel(settingsModel(), props.modelOptions, props.agentStatus);
     return props.modelOptions.find((option) => option.id === model);
   });
-  /** A connected Copilot always has a model to run: its own, or automatic selection. */
-  const copilotModelReady = createMemo(
-    () =>
-      settingsModel().startsWith("copilot:") &&
-      props.agentStatus.providers?.some(
-        (provider) => provider.id === "copilot" && provider.state === "available",
-      ) === true,
-  );
   const reasoningOptions = createMemo(
     () => selectedModel()?.supportedReasoningEfforts ?? ["medium" as const],
   );
-  const onboardingActive = createMemo(() => {
-    const botId = props.bot?.id;
-    return Boolean(botId && onboardingBots()[botId]);
-  });
-  const onboardingModelConfirmed = createMemo(() => {
-    const botId = props.bot?.id;
-    return Boolean(botId && onboardingActive() && modelConfirmedBots()[botId]);
-  });
-  const onboardingModelRequired = createMemo(
-    () => agentReady() && onboardingActive() && !onboardingModelConfirmed() && !copilotModelReady(),
-  );
+  // Only agents created with the guided flow have `setup`; older agents never see it.
+  const setupInProgress = createMemo(() => Boolean(props.bot?.setup));
   const currentDraft = createMemo(() => {
     const id = props.bot?.id;
     return id ? (drafts()[id] ?? EMPTY_DRAFT) : EMPTY_DRAFT;
@@ -555,6 +532,8 @@ export function Conversation(props: ConversationProps) {
   });
   const screenOpen = () => activeRightPanel() === "browser";
   const settingsOpen = () => activeRightPanel() === "settings";
+  // The Subagents button opens one panel with two tabs; opening it from the header shows Subagents.
+  const [agentPanelTab, setAgentPanelTab] = createSignal<AgentPanelTabId>("subagents");
   const subagentsOpen = () => activeRightPanel() === "subagents";
   const runningSubagents = createMemo(
     () =>
@@ -663,7 +642,6 @@ export function Conversation(props: ConversationProps) {
   let lastConversationBotId: string | undefined;
   let lastPanelBotId: string | undefined;
   let lastHandledSettingsRequestNonce: number | undefined;
-  let lastHandledOnboardingRequestNonce: number | undefined;
   let lastSettingsSignature: string | undefined;
   const importTargetBots = new Map<string, string>();
 
@@ -704,28 +682,6 @@ export function Conversation(props: ConversationProps) {
     setSettingsReasoning(previousReasoning);
     if (reportComposerError) setComposerError("Could not change model. Try again.");
     return false;
-  }
-
-  async function selectAndConfirmModel(model: AgentModelId): Promise<void> {
-    if (!(await selectModel(model, true, true))) return;
-    const botId = props.bot?.id;
-    if (botId) setModelConfirmedBots((current) => ({ ...current, [botId]: true }));
-  }
-
-  function finishOnboarding(botId: string): void {
-    setCompletedOnboardingBots((current) => ({ ...current, [botId]: true }));
-    setOnboardingBots((current) => {
-      if (!current[botId]) return current;
-      const next = { ...current };
-      delete next[botId];
-      return next;
-    });
-    setModelConfirmedBots((current) => {
-      if (!current[botId]) return current;
-      const next = { ...current };
-      delete next[botId];
-      return next;
-    });
   }
 
   function updateScrollFade(element = scrollElement) {
@@ -791,20 +747,6 @@ export function Conversation(props: ConversationProps) {
   });
 
   createEffect(() => {
-    const request = props.onboardingRequest;
-    if (
-      !request ||
-      props.bot?.id !== request.botId ||
-      request.nonce === lastHandledOnboardingRequestNonce
-    )
-      return;
-    lastHandledOnboardingRequestNonce = request.nonce;
-    setOnboardingBots((current) => ({ ...current, [request.botId]: true }));
-    setModelConfirmedBots((current) => ({ ...current, [request.botId]: true }));
-    setActiveRightPanel("none");
-  });
-
-  createEffect(() => {
     const botId = props.bot?.id;
     const lastMessage = props.messages[props.messages.length - 1];
     props.activeTurnId;
@@ -837,7 +779,6 @@ export function Conversation(props: ConversationProps) {
       bot.id,
       bot.name,
       bot.role,
-      bot.description,
       String(bot.notifications),
       String(bot.acceptsResearch),
       bot.model,
@@ -849,7 +790,6 @@ export function Conversation(props: ConversationProps) {
     lastSettingsSignature = signature;
     setSettingsName(bot.name);
     setSettingsTitle(bot.role);
-    setSettingsDescription(bot.description);
     setSettingsNotifications(bot.notifications);
     setSettingsAcceptsResearch(bot.acceptsResearch);
     setSettingsModel(bot.model);
@@ -857,40 +797,6 @@ export function Conversation(props: ConversationProps) {
     setAvatarShape(bot.avatarShape);
     setAvatarColor(bot.avatarColor);
     setAvatarPickerOpen(false);
-  });
-
-  createEffect(() => {
-    const botId = props.bot?.id;
-    if (
-      !botId ||
-      !props.loaded ||
-      !agentReady() ||
-      props.activeTurnId ||
-      props.messages.length > 0 ||
-      props.onboardingRequest?.botId === botId ||
-      completedOnboardingBots()[botId] ||
-      onboardingBots()[botId]
-    )
-      return;
-    setOnboardingBots((current) => ({ ...current, [botId]: true }));
-  });
-
-  // A conversation that was still loading looked empty: once it has messages (not just a local
-  // error notice) it needs no onboarding, unless the person already chose a model in it.
-  createEffect(() => {
-    const botId = props.bot?.id;
-    if (
-      !botId ||
-      !props.messages.some((message) => !message.id.startsWith("ui-")) ||
-      !onboardingBots()[botId] ||
-      modelConfirmedBots()[botId]
-    )
-      return;
-    setOnboardingBots((current) => {
-      const next = { ...current };
-      delete next[botId];
-      return next;
-    });
   });
 
   createEffect(() => {
@@ -1052,12 +958,7 @@ export function Conversation(props: ConversationProps) {
     const draft = currentDraft();
     const text = override ?? expandComposerMentions(draft.text);
     const attachments = override ? [] : draft.attachments;
-    if (
-      !botId ||
-      submitting() ||
-      onboardingModelRequired() ||
-      (!text.trim() && attachments.length === 0)
-    )
+    if (!botId || submitting() || setupInProgress() || (!text.trim() && attachments.length === 0))
       return;
     stickToLatest = true;
     setSubmitting(true);
@@ -1068,10 +969,7 @@ export function Conversation(props: ConversationProps) {
       override ? null : draft.replyToMessageId,
     );
     setSubmitting(false);
-    if (sent) {
-      setDrafts((current) => ({ ...current, [botId]: EMPTY_DRAFT }));
-      finishOnboarding(botId);
-    }
+    if (sent) setDrafts((current) => ({ ...current, [botId]: EMPTY_DRAFT }));
   }
 
   function replyToMessage(message: BotMessage) {
@@ -1139,8 +1037,35 @@ export function Conversation(props: ConversationProps) {
   /** "Open research" on a result: the subagents panel, on that run's child session. */
   function openResearchRun(runId: string) {
     selectSubagentRun(runId);
+    setAgentPanelTab("subagents");
     setActiveRightPanel("subagents");
   }
+
+  /** The header's Subagents button: opening the panel always lands on the Subagents tab. */
+  function toggleAgentPanel() {
+    if (subagentsOpen()) {
+      setActiveRightPanel("none");
+      return;
+    }
+    setAgentPanelTab("subagents");
+    setActiveRightPanel("subagents");
+  }
+
+  /** Settings' "Edit in Context": the agent panel, on its Context tab. */
+  function openContextTab() {
+    setAgentPanelTab("context");
+    setActiveRightPanel("subagents");
+  }
+
+  /** The first lines of the agent's prompt, for the Instructions preview in Settings. */
+  const instructionsPreview = createMemo(() =>
+    (props.bot?.description ?? "")
+      .split("\n")
+      .map((line) => line.trimEnd())
+      .filter((line) => line.trim())
+      .slice(0, 3)
+      .join("\n"),
+  );
 
   function showBrowserTab(tabId: string) {
     props.onActivateBrowserTab(tabId);
@@ -1281,7 +1206,7 @@ export function Conversation(props: ConversationProps) {
                         ? "Wait for the current work to finish before changing models."
                         : "Models are available after an agent CLI connects."
                     }
-                    onChange={(model) => void selectAndConfirmModel(model)}
+                    onChange={(model) => void selectModel(model, true, true)}
                     fallbackModel={props.bot?.fallbackModel ?? null}
                     onFallbackChange={(model) => void saveBotPatch({ fallbackModel: model })}
                     onRetryProvider={props.onRetryProvider}
@@ -1301,7 +1226,7 @@ export function Conversation(props: ConversationProps) {
                     aria-controls="subagents-side-panel"
                     data-testid="subagents-toggle"
                     data-running={runningSubagents()}
-                    onClick={() => setActiveRightPanel(subagentsOpen() ? "none" : "subagents")}
+                    onClick={toggleAgentPanel}
                   >
                     <SubagentsIcon />
                     <Show when={runningSubagents() > 0}>
@@ -1444,48 +1369,44 @@ export function Conversation(props: ConversationProps) {
               <span>{props.messages[0]?.time ?? "now"}</span>
             </div>
           </Show>
-          <Show when={agentReady() && onboardingActive() && !props.activeTurnId}>
-            <article class="message-entry message-entry-animated message-entry-bot onboarding-message">
-              <div class="bot-bubble">
-                <p class="message-copy">Choose a model to get started.</p>
-              </div>
-              <div class="onboarding-model-picker">
-                <ProviderModelPicker
-                  ariaLabel="Onboarding model"
-                  warnOnProviderSwitch={false}
-                  value={settingsModel()}
-                  agentStatus={props.agentStatus}
-                  modelOptions={props.modelOptions}
-                  onChange={(model) => void selectAndConfirmModel(model)}
-                />
-              </div>
-              <Show when={onboardingModelConfirmed()}>
-                <div class="onboarding-specialty-step message-entry-animated">
-                  <ChoiceCard
-                    title="What do you want me helping with most?"
-                    hint="This becomes my ongoing specialty. You can change it later in Settings."
-                    choices={ONBOARDING_CHOICES}
-                    customChoice="Something else"
-                    pending={submitting()}
-                    onSubmit={async (answer) => {
-                      if (submitting()) return false;
-                      setSubmitting(true);
-                      setComposerError(null);
-                      const completed = await props.onCompleteOnboarding(
-                        answer,
-                        settingsModel(),
-                        settingsReasoning(),
-                      );
-                      if (completed) {
-                        const botId = props.bot?.id;
-                        if (botId) finishOnboarding(botId);
-                      }
-                      setSubmitting(false);
-                      return completed;
-                    }}
+          <Show when={agentReady() && props.bot?.setup ? props.bot.id : undefined} keyed>
+            {(botId) => (
+              <Show when={props.bot?.setup}>
+                {(setup) => (
+                  <AgentSetupFlow
+                    setup={setup()}
+                    model={settingsModel()}
+                    agentStatus={props.agentStatus}
+                    modelOptions={props.modelOptions}
+                    onSelectModel={(model) => void selectModel(model, true, true)}
+                    onSaveIdentity={(name, purpose) =>
+                      props.onSaveSetupIdentity(botId, name, purpose)
+                    }
+                    onChooseWritingMode={(mode) => props.onChooseSetupWritingMode(botId, mode)}
+                    onDraft={(phase) => props.onDraftSetup(botId, phase)}
+                    onAnswerQuestions={(answers) => props.onAnswerSetupQuestions(botId, answers)}
+                    onWriteMyself={() => props.onWriteSetupPromptMyself(botId)}
+                    onSavePrompt={(prompt) => props.onConfirmSetup(botId, prompt)}
                   />
-                </div>
+                )}
               </Show>
+            )}
+          </Show>
+          <Show
+            when={
+              agentReady() &&
+              props.loaded &&
+              !setupInProgress() &&
+              props.messages.length === 0 &&
+              !props.activeTurnId
+            }
+          >
+            <article class="message-entry message-entry-bot agent-ready-message">
+              <div class="bot-bubble">
+                <p class="message-copy">
+                  {props.bot?.name ?? "Your agent"} is ready. Send a message to get started.
+                </p>
+              </div>
             </article>
           </Show>
           <MessageList
@@ -1639,10 +1560,7 @@ export function Conversation(props: ConversationProps) {
             class="composer-button"
             aria-label="Attach a file"
             disabled={
-              props.agentPickerOpen ||
-              attachmentBusy() ||
-              !agentReady() ||
-              onboardingModelRequired()
+              props.agentPickerOpen || attachmentBusy() || !agentReady() || setupInProgress()
             }
             onClick={() => setShowAttachments((value) => !value)}
           >
@@ -1653,14 +1571,12 @@ export function Conversation(props: ConversationProps) {
               botId={props.bot?.id}
               bots={props.bots}
               value={currentDraft().text}
-              disabled={
-                props.agentPickerOpen || submitting() || !agentReady() || onboardingModelRequired()
-              }
+              disabled={props.agentPickerOpen || submitting() || !agentReady() || setupInProgress()}
               placeholder={
                 !agentReady()
                   ? "Complete agent CLI setup to start"
-                  : onboardingModelRequired()
-                    ? "Choose a model to continue"
+                  : setupInProgress()
+                    ? "Finish creating the agent to start"
                     : replyTarget()
                       ? "Reply…"
                       : `Message ${props.agentPickerOpen ? "agent" : (props.bot?.name ?? "agent")}`
@@ -1677,7 +1593,7 @@ export function Conversation(props: ConversationProps) {
                 type="button"
                 class="voice-button"
                 aria-label="Send message"
-                disabled={submitting() || !agentReady() || onboardingModelRequired()}
+                disabled={submitting() || !agentReady() || setupInProgress()}
                 onClick={() => void submitMessage()}
               >
                 {submitting() ? "…" : "↑"}
@@ -1899,49 +1815,74 @@ export function Conversation(props: ConversationProps) {
 
       <Show when={subagentsOpen() && props.bot}>
         {(bot) => (
-          <aside
-            id="subagents-side-panel"
-            class="subagents-panel"
-            aria-label="Subagents"
-            data-testid="subagents-panel"
-          >
-            <PanelResizer
-              class="right-panel-resizer"
-              label="Resize right panel"
-              controls="subagents-side-panel"
-              direction="right"
-              value={subagentsPanelWidth()}
-              defaultValue={SUBAGENTS_PANEL_DEFAULT}
-              min={SUBAGENTS_PANEL_MIN}
-              max={() =>
-                Math.min(
-                  SUBAGENTS_PANEL_MAX,
-                  Math.max(
-                    SUBAGENTS_PANEL_MIN,
-                    (conversationPanel?.clientWidth || window.innerWidth) - CONVERSATION_PANEL_MIN,
-                  ),
-                )
-              }
-              onResize={setSubagentsPanelWidth}
-              onResizeEnd={(value) => savePanelWidth(SUBAGENTS_PANEL_STORAGE_KEY, value)}
-            />
-            <SubagentsPanel
-              botId={bot().id}
-              bots={props.bots}
-              board={props.researchBoard}
-              conversations={researchConversations}
-              selectedRunId={selectedSubagentRun()}
-              browserTabs={props.browserTabs}
-              onSelectRun={selectSubagentRun}
-              onClose={() => setActiveRightPanel("none")}
-              onShowBrowserTab={showBrowserTab}
-              onSelectAgent={props.onSelectAgent}
-              onOpenLink={(url) => void openMessageLink(url)}
-              onPreview={(attachment) => void previewAttachment(attachment)}
-              onAttachmentAction={attachmentAction}
-              onBoardChange={props.onResearchBoardChange}
-            />
-          </aside>
+          <AgentPanel
+            activeTab={agentPanelTab()}
+            onSelectTab={(id) => setAgentPanelTab(id === "context" ? "context" : "subagents")}
+            onClose={() => setActiveRightPanel("none")}
+            resizer={
+              <PanelResizer
+                class="right-panel-resizer"
+                label="Resize right panel"
+                controls="subagents-side-panel"
+                direction="right"
+                value={subagentsPanelWidth()}
+                defaultValue={SUBAGENTS_PANEL_DEFAULT}
+                min={SUBAGENTS_PANEL_MIN}
+                max={() =>
+                  Math.min(
+                    SUBAGENTS_PANEL_MAX,
+                    Math.max(
+                      SUBAGENTS_PANEL_MIN,
+                      (conversationPanel?.clientWidth || window.innerWidth) -
+                        CONVERSATION_PANEL_MIN,
+                    ),
+                  )
+                }
+                onResize={setSubagentsPanelWidth}
+                onResizeEnd={(value) => savePanelWidth(SUBAGENTS_PANEL_STORAGE_KEY, value)}
+              />
+            }
+            tabs={[
+              {
+                id: "subagents",
+                label: "Subagents",
+                content: () => (
+                  <SubagentsPanel
+                    embedded
+                    botId={bot().id}
+                    bots={props.bots}
+                    board={props.researchBoard}
+                    conversations={researchConversations}
+                    selectedRunId={selectedSubagentRun()}
+                    browserTabs={props.browserTabs}
+                    onSelectRun={selectSubagentRun}
+                    onClose={() => setActiveRightPanel("none")}
+                    onShowBrowserTab={showBrowserTab}
+                    onSelectAgent={props.onSelectAgent}
+                    onOpenLink={(url) => void openMessageLink(url)}
+                    onPreview={(attachment) => void previewAttachment(attachment)}
+                    onAttachmentAction={attachmentAction}
+                    onBoardChange={props.onResearchBoardChange}
+                  />
+                ),
+              },
+              {
+                id: "context",
+                label: "Context",
+                content: () => (
+                  <div class="agent-panel-scroll">
+                    <ContextTab
+                      botId={bot().id}
+                      prompt={bot().description}
+                      updatedAt={bot().instructionsUpdatedAt}
+                      settingUp={Boolean(bot().setup)}
+                      onSave={(description) => props.onUpdateBot(bot().id, { description })}
+                    />
+                  </div>
+                ),
+              },
+            ]}
+          />
         )}
       </Show>
 
@@ -2059,17 +2000,39 @@ export function Conversation(props: ConversationProps) {
                 onBlur={() => saveBotPatch({ role: settingsTitle().trim() })}
               />
             </label>
-            <label class="agent-settings-field agent-settings-description">
-              <span>Description</span>
-              <textarea
-                rows="4"
-                value={settingsDescription()}
-                aria-label="Agent description"
-                placeholder="What this agent is for"
-                onInput={(event) => setSettingsDescription(event.currentTarget.value)}
-                onBlur={() => saveBotPatch({ description: settingsDescription() })}
-              />
-            </label>
+            <section
+              class="agent-settings-instructions"
+              aria-labelledby="agent-instructions-heading"
+            >
+              <div class="agent-settings-section-heading">
+                <strong id="agent-instructions-heading">Instructions</strong>
+                <span>Sent to the agent with every message</span>
+              </div>
+              <Show
+                when={instructionsPreview()}
+                fallback={
+                  <p class="agent-settings-instructions-preview agent-settings-instructions-empty">
+                    No instructions yet.
+                  </p>
+                }
+              >
+                {(preview) => (
+                  <p
+                    class="agent-settings-instructions-preview"
+                    data-testid="settings-instructions-preview"
+                  >
+                    {preview()}
+                  </p>
+                )}
+              </Show>
+              <button
+                type="button"
+                class="agent-settings-instructions-button"
+                onClick={openContextTab}
+              >
+                Edit in Context
+              </button>
+            </section>
             <section class="agent-settings-model" aria-labelledby="agent-model-heading">
               <div class="agent-settings-section-heading">
                 <strong id="agent-model-heading">Runtime</strong>
@@ -2089,7 +2052,7 @@ export function Conversation(props: ConversationProps) {
                         ? "Wait for the current work to finish before changing models."
                         : "Models are available after an agent CLI connects."
                     }
-                    onChange={(model) => void selectAndConfirmModel(model)}
+                    onChange={(model) => void selectModel(model, true, true)}
                     fallbackModel={props.bot?.fallbackModel ?? null}
                     onFallbackChange={(model) => void saveBotPatch({ fallbackModel: model })}
                     onRetryProvider={props.onRetryProvider}

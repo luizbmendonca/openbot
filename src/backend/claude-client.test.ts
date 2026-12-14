@@ -338,6 +338,209 @@ describe("ClaudeAgentClient bastion_connections", () => {
   });
 });
 
+describe("ClaudeAgentClient standing instructions", () => {
+  it("recreates the query with resume and the new instructions when they change", async () => {
+    const { client, queries, threadId } = await createMultiQueryHarness();
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.options).toMatchObject({
+      sessionId: threadId,
+      systemPrompt: { append: "Be concise." },
+    });
+
+    await client.request("thread/resume", resumeParams(threadId, "Be concise."));
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.closed).toBe(false);
+
+    await client.request("thread/resume", resumeParams(threadId, "Always cite the fine clause."));
+    expect(queries).toHaveLength(2);
+    expect(queries[0]?.closed).toBe(true);
+    expect(queries[1]?.options).toMatchObject({
+      resume: threadId,
+      systemPrompt: { append: "Always cite the fine clause." },
+    });
+    expect(queries[1]?.options).not.toHaveProperty("sessionId");
+    await client.stop();
+  });
+
+  it("does not fail the client when the replaced query stream ends", async () => {
+    const { client, queries, threadId, exits } = await createMultiQueryHarness();
+    await client.request("thread/resume", resumeParams(threadId, "New prompt."));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(exits).toEqual([]);
+    expect(queries).toHaveLength(2);
+    await client.stop();
+  });
+
+  it("applies instructions changed during a turn before the next turn", async () => {
+    const { client, queries, threadId, notifications } = await createMultiQueryHarness();
+    const turnId = "0f7ec6f9-7a39-4e8a-9a3c-2f6d6f1f0b11";
+    await startTurn(client, threadId, turnId);
+
+    await client.request("thread/resume", resumeParams(threadId, "New prompt."));
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.closed).toBe(false);
+
+    queries[0]?.output.push(resultMessage(threadId, turnId, "Done"));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+    expect(queries).toHaveLength(1);
+
+    await startTurn(client, threadId, "6a1d0c43-5b8e-4f4e-9d0a-3c2b1a0f9e88");
+    expect(queries).toHaveLength(2);
+    expect(queries[0]?.closed).toBe(true);
+    expect(queries[1]?.options).toMatchObject({
+      resume: threadId,
+      systemPrompt: { append: "New prompt." },
+    });
+    await client.stop();
+  });
+});
+
+describe("ClaudeAgentClient replacing a runtime", () => {
+  it("lets a resume that arrives during a restart wait for the new runtime", async () => {
+    const { client, queries, threadId } = await createMultiQueryHarness();
+    const first = client.request("thread/resume", resumeParams(threadId, "Second prompt."));
+    const second = client.request("thread/resume", resumeParams(threadId, "Second prompt."));
+    await Promise.all([first, second]);
+    expect(queries).toHaveLength(2);
+    expect(queries[0]?.closed).toBe(true);
+    expect(queries[1]?.closed).toBe(false);
+
+    // A resume with yet other instructions during a restart replaces the new runtime once more,
+    // and every replaced query is closed.
+    const third = client.request("thread/resume", resumeParams(threadId, "Third prompt."));
+    const fourth = client.request("thread/resume", resumeParams(threadId, "Fourth prompt."));
+    await Promise.all([third, fourth]);
+    expect(queries).toHaveLength(4);
+    expect(queries.slice(0, 3).every((query) => query.closed)).toBe(true);
+    expect(queries[3]?.closed).toBe(false);
+    expect(queries[3]?.options).toMatchObject({ systemPrompt: { append: "Fourth prompt." } });
+    await client.stop();
+  });
+
+  it("starts a turn that arrives during a restart on the new runtime", async () => {
+    const { client, queries, threadId, exits } = await createMultiQueryHarness();
+    const resume = client.request("thread/resume", resumeParams(threadId, "New prompt."));
+    const turnId = "0f7ec6f9-7a39-4e8a-9a3c-2f6d6f1f0b11";
+    const turn = startTurn(client, threadId, turnId);
+    await Promise.all([resume, turn]);
+    expect(queries).toHaveLength(2);
+    const prompt = queries[1]?.prompt as AsyncIterable<SDKUserMessage>;
+    const iterator = prompt[Symbol.asyncIterator]();
+    expect((await iterator.next()).value).toMatchObject({ uuid: turnId });
+    expect(exits).toEqual([]);
+    await client.stop();
+  });
+
+  it("fails only the thread when a restarted runtime's stream fails, then resumes it", async () => {
+    const { client, queries, threadId, notifications, exits } = await createMultiQueryHarness();
+    await client.request("thread/resume", resumeParams(threadId, "New prompt."));
+    const turnId = "0f7ec6f9-7a39-4e8a-9a3c-2f6d6f1f0b11";
+    await startTurn(client, threadId, turnId);
+    queries[1]?.output.fail(new Error("No conversation found with session ID"));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+    expect(exits).toEqual([]);
+    expect(client.running).toBe(true);
+    expect(notifications.find((event) => event.method === "turn/completed")?.params).toMatchObject({
+      threadId,
+      turn: { id: turnId, status: "failed" },
+    });
+    expect(
+      notifications.filter((event) => event.method === "error").map((event) => event.params),
+    ).toEqual([expect.objectContaining({ threadId, message: expect.stringContaining("session") })]);
+
+    await startTurn(client, threadId, "6a1d0c43-5b8e-4f4e-9d0a-3c2b1a0f9e88");
+    expect(queries).toHaveLength(3);
+    expect(queries[2]?.options).toMatchObject({
+      resume: threadId,
+      systemPrompt: { append: "New prompt." },
+    });
+    await client.stop();
+  });
+
+  it("still stops the client when an original runtime's stream fails", async () => {
+    const { client, queries, exits } = await createMultiQueryHarness();
+    queries[0]?.output.fail(new Error("Claude process crashed"));
+    await waitFor(() => exits.length === 1);
+    expect(client.running).toBe(false);
+  });
+});
+
+describe("ClaudeAgentClient generateOnce", () => {
+  it("answers once with no tools, no MCP servers and no persisted session", async () => {
+    const { client, queries } = await createMultiQueryHarness();
+    const answer = client.generateOnce({
+      model: "claude-sonnet-5",
+      effort: "medium",
+      system: "BASTION_AGENT_SETUP_DRAFT\nDraft.",
+      prompt: "Task: ask questions.",
+      cwd: root as string,
+    });
+    await waitFor(() => queries.length === 2);
+    const query = queries[1] as RecordedQuery;
+    expect(query.prompt).toBe("Task: ask questions.");
+    expect(query.options).toMatchObject({
+      model: "claude-sonnet-5",
+      effort: "medium",
+      systemPrompt: "BASTION_AGENT_SETUP_DRAFT\nDraft.",
+      tools: [],
+      allowedTools: [],
+      mcpServers: {},
+      strictMcpConfig: true,
+      settingSources: ["user"],
+      maxTurns: 1,
+      persistSession: false,
+    });
+    expect(query.options.tools).toEqual([]);
+    expect(query.options.allowedTools).toEqual([]);
+    expect(query.options.mcpServers).toEqual({});
+    expect(query.options.settingSources).toEqual(["user"]);
+    expect(query.options).not.toHaveProperty("resume");
+    expect(query.options).not.toHaveProperty("sessionId");
+    expect(query.options).not.toHaveProperty("permissionMode");
+    const canUseTool = query.options.canUseTool as (...args: unknown[]) => Promise<unknown>;
+    expect(await canUseTool("Bash", {}, {})).toMatchObject({ behavior: "deny" });
+
+    query.output.push(assistantMessage("s", "m1", '{"questions":[]}'));
+    query.output.push(resultMessage("s", "t1", '{"questions":[]}'));
+    expect(await answer).toBe('{"questions":[]}');
+    expect(query.closed).toBe(true);
+    await client.stop();
+  });
+
+  it("rejects an unsuccessful result and stops on abort", async () => {
+    const { client, queries } = await createMultiQueryHarness();
+    const failed = client.generateOnce({
+      model: "claude-opus-5",
+      system: "s",
+      prompt: "p",
+      cwd: "/",
+    });
+    await waitFor(() => queries.length === 2);
+    queries[1]?.output.push({
+      type: "result",
+      subtype: "error_max_turns",
+      errors: ["Reached max turns"],
+    } as unknown as SDKMessage);
+    await expect(failed).rejects.toThrow("Reached max turns");
+
+    const controller = new AbortController();
+    const aborted = client.generateOnce({
+      model: "claude-opus-5",
+      system: "s",
+      prompt: "p",
+      cwd: "/",
+      signal: controller.signal,
+    });
+    await waitFor(() => queries.length === 3);
+    const abortController = queries[2]?.options.abortController as AbortController;
+    controller.abort();
+    expect(abortController.signal.aborted).toBe(true);
+    queries[2]?.output.close();
+    await expect(aborted).rejects.toThrow("stopped");
+    await client.stop();
+  });
+});
+
 describe("ClaudeAgentClient tool profiles", () => {
   it("gives a research child the agent's tools and settings, the research server and no openbot server", async () => {
     const harness = await createProfileHarness();
@@ -517,6 +720,71 @@ describe("ClaudeAgentClient tool profiles", () => {
   });
 });
 
+interface RecordedQuery {
+  options: Record<string, unknown>;
+  prompt: unknown;
+  output: TestQueue<SDKMessage>;
+  closed: boolean;
+}
+
+async function createMultiQueryHarness(): Promise<{
+  client: ClaudeAgentClient;
+  queries: RecordedQuery[];
+  notifications: Array<{ method: string; params: unknown }>;
+  exits: unknown[];
+  threadId: string;
+}> {
+  root = await mkdtemp(join(tmpdir(), "openbot-claude-client-"));
+  const queries: RecordedQuery[] = [];
+  const client = new ClaudeAgentClient(
+    { executable: "/bin/true", version: "2.1.231" },
+    (params) => {
+      const output = new TestQueue<SDKMessage>();
+      const recorded: RecordedQuery = {
+        options: (params.options ?? {}) as Record<string, unknown>,
+        prompt: params.prompt,
+        output,
+        closed: false,
+      };
+      const generator = output[Symbol.asyncIterator]() as Query;
+      Object.assign(generator, {
+        [Symbol.asyncIterator]: () => generator,
+        interrupt: async () => undefined,
+        setModel: async () => undefined,
+        setMaxThinkingTokens: async () => undefined,
+        close: () => {
+          recorded.closed = true;
+          output.close();
+        },
+      });
+      queries.push(recorded);
+      return generator;
+    },
+  );
+  const notifications: Array<{ method: string; params: unknown }> = [];
+  const exits: unknown[] = [];
+  client.on("notification", (notification) => notifications.push(notification));
+  client.on("exit", (error) => exits.push(error));
+  client.start();
+  const thread = await client.request<{ thread: { id: string } }>("thread/start", {
+    cwd: root,
+    model: "claude-sonnet-5",
+    developerInstructions: "Be concise.",
+    runtimeWorkspaceRoots: [root],
+  });
+  return { client, queries, notifications, exits, threadId: thread.thread.id };
+}
+
+function resumeParams(threadId: string, developerInstructions: string): Record<string, unknown> {
+  return {
+    threadId,
+    cwd: root,
+    model: "claude-sonnet-5",
+    developerInstructions,
+    runtimeWorkspaceRoots: [root],
+  };
+}
+
 async function createProfileHarness(): Promise<{
   client: ClaudeAgentClient;
   options: Options[];
@@ -665,18 +933,28 @@ function completedText(notifications: Array<{ method: string; params: unknown }>
 
 class TestQueue<T> implements AsyncIterable<T> {
   readonly #values: T[] = [];
-  readonly #waiters: Array<(result: IteratorResult<T>) => void> = [];
+  readonly #waiters: Array<{
+    resolve: (result: IteratorResult<T>) => void;
+    reject: (error: Error) => void;
+  }> = [];
   #closed = false;
+  #error: Error | null = null;
+
+  /** Makes the stream throw, like a query whose process failed. */
+  fail(error: Error): void {
+    this.#error = error;
+    for (const waiter of this.#waiters.splice(0)) waiter.reject(error);
+  }
 
   push(value: T): void {
     const waiter = this.#waiters.shift();
-    if (waiter) waiter({ done: false, value });
+    if (waiter) waiter.resolve({ done: false, value });
     else this.#values.push(value);
   }
 
   close(): void {
     this.#closed = true;
-    for (const waiter of this.#waiters.splice(0)) waiter({ done: true, value: undefined });
+    for (const waiter of this.#waiters.splice(0)) waiter.resolve({ done: true, value: undefined });
   }
 
   [Symbol.asyncIterator](): AsyncIterator<T> {
@@ -684,8 +962,9 @@ class TestQueue<T> implements AsyncIterable<T> {
       next: () => {
         const value = this.#values.shift();
         if (value) return Promise.resolve({ done: false, value });
+        if (this.#error) return Promise.reject(this.#error);
         if (this.#closed) return Promise.resolve({ done: true, value: undefined });
-        return new Promise((resolve) => this.#waiters.push(resolve));
+        return new Promise((resolve, reject) => this.#waiters.push({ resolve, reject }));
       },
     };
   }

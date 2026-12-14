@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { templatePrompt } from "../shared/agent-setup";
 import { BotStore } from "./bot-store";
 
 const temporaryRoots: string[] = [];
@@ -248,6 +249,189 @@ describe("BotStore", () => {
     });
   });
 
+  it("caps the prompt and records later edits as instruction updates", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+
+    // Before the first conversation the prompt is still being written: no update line.
+    const drafted = await store.updateBot({ botId: "chief", description: "x".repeat(9_000) });
+    expect(drafted.description).toHaveLength(8_000);
+    expect(drafted.instructionsUpdatedAt).toEqual(expect.any(String));
+    expect(drafted.instructionUpdates ?? []).toEqual([]);
+
+    await store.setThreadId("chief", "thread-1");
+    const edited = await store.updateBot({ botId: "chief", description: "Review contracts." });
+    expect(edited.instructionUpdates).toHaveLength(1);
+    expect(edited.instructionsUpdatedAt).toBe(edited.instructionUpdates?.[0]);
+
+    // Saving the same text, or other fields, is not an instruction change.
+    const same = await store.updateBot({ botId: "chief", description: "  Review contracts.  " });
+    expect(same.instructionUpdates).toHaveLength(1);
+    await store.updateBot({ botId: "chief", name: "Reviewer" });
+    expect(store.find("chief")?.instructionUpdates).toHaveLength(1);
+
+    const restored = new BotStore(userData, join(root, "home"));
+    await restored.initialize();
+    expect(restored.find("chief")).toMatchObject({
+      description: "Review contracts.",
+      instructionUpdates: edited.instructionUpdates,
+      instructionsUpdatedAt: edited.instructionsUpdatedAt,
+    });
+    const parsed = JSON.parse(await readFile(join(userData, "bots.json"), "utf8"));
+    expect(parsed.version).toBe(1);
+  });
+
+  it("keeps guided creation progress until the prompt is saved, and resumes it after a restart", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const home = join(root, "home");
+    const store = new BotStore(userData, home);
+    await store.initialize();
+
+    const created = await store.createBot();
+    expect(created.setup).toEqual({ stage: "model", updatedAt: expect.any(String) });
+    await expect(store.saveSetupStep({ botId: created.id, stage: "review" })).rejects.toThrow(
+      "Give the agent a name and a purpose first.",
+    );
+
+    const purpose = `Reviews supplier contracts before signing ${"and flags risks ".repeat(8)}`;
+    const named = await store.saveSetupStep({
+      botId: created.id,
+      stage: "identity",
+      name: "  Contract reviewer ",
+      purpose,
+    });
+    expect(named.name).toBe("Contract reviewer");
+    expect(named.role.length).toBeLessThanOrEqual(120);
+    expect(named.role.startsWith("Reviews supplier contracts before signing")).toBe(true);
+    expect(named.setup).toMatchObject({ stage: "identity", name: "Contract reviewer" });
+    expect(named.description).toBe("");
+
+    // Closing the app resumes the stage with the real name, never "New agent".
+    const resumed = new BotStore(userData, home);
+    await resumed.initialize();
+    expect(resumed.find(created.id)).toMatchObject({
+      name: "Contract reviewer",
+      setup: { stage: "identity", name: "Contract reviewer", purpose: purpose.trim() },
+    });
+
+    const review = await resumed.saveSetupStep({ botId: created.id, stage: "review" });
+    expect(review.setup?.proposal).toBe(
+      templatePrompt({ name: "Contract reviewer", purpose: purpose.trim() }),
+    );
+    // The proposal is not the prompt: nothing is saved as instructions before confirmation.
+    expect(review.description).toBe("");
+    expect(review.instructionsUpdatedAt).toBeUndefined();
+
+    const confirmed = await resumed.confirmSetup({
+      botId: created.id,
+      prompt: `  Always point out the penalty clause. ${"x".repeat(9_000)}`,
+    });
+    expect(confirmed.setup).toBeUndefined();
+    expect(confirmed.description).toHaveLength(8_000);
+    expect(confirmed.instructionsUpdatedAt).toEqual(expect.any(String));
+    expect(confirmed.instructionUpdates ?? []).toEqual([]);
+    await expect(resumed.saveSetupStep({ botId: created.id, stage: "review" })).rejects.toThrow(
+      "already set up",
+    );
+    await expect(resumed.confirmSetup({ botId: created.id, prompt: "Again" })).rejects.toThrow(
+      "already set up",
+    );
+
+    const parsed = JSON.parse(await readFile(join(userData, "bots.json"), "utf8"));
+    expect(parsed.version).toBe(1);
+    expect(parsed.bots[0]).not.toHaveProperty("setup");
+  });
+
+  it("refuses to finish a guided creation before the agent has a name and purpose", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const store = new BotStore(join(root, "user-data"), join(root, "home"));
+    await store.initialize();
+    const created = await store.createBot();
+    await expect(store.confirmSetup({ botId: created.id, prompt: "Hello" })).rejects.toThrow(
+      "Give the agent a name and a purpose first.",
+    );
+    expect(store.find(created.id)?.description).toBe("");
+    // Agents that never had the guided creation cannot enter it.
+    await store.getOrCreate("chief");
+    await expect(store.saveSetupStep({ botId: "chief", stage: "model" })).rejects.toThrow(
+      "already set up",
+    );
+  });
+
+  it("loads legacy agents and drops malformed context fields instead of failing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const home = join(root, "home");
+    const bot = (id: string, extra: Record<string, unknown>) => ({
+      id,
+      name: id,
+      role: "Teammate",
+      description: `Prompt of ${id}`,
+      notifications: true,
+      model: "gpt-5.6-luna",
+      reasoningEffort: "medium",
+      threadId: "thread",
+      workspacePath: join(home, "OpenBot", "Bots", id),
+      preview: "No messages yet",
+      updatedAt: null,
+      avatarShape: "cercle",
+      avatarColor: "auto",
+      ...extra,
+    });
+    await mkdir(userData, { recursive: true });
+    await writeFile(
+      join(userData, "bots.json"),
+      JSON.stringify({
+        version: 1,
+        examplesInitialized: true,
+        bots: [
+          bot("legacy", {}),
+          bot("malformed", {
+            instructionsUpdatedAt: 42,
+            instructionUpdates: "yesterday",
+            setup: { stage: "nowhere" },
+          }),
+          bot("bad-answers", {
+            setup: { stage: "review", updatedAt: "2026-12-01", answers: { a: [1] } },
+          }),
+          bot("resumable", {
+            setup: {
+              stage: "review",
+              updatedAt: "2026-12-01T00:00:00.000Z",
+              name: "resumable",
+              purpose: "Helps",
+              proposal: "Draft",
+            },
+          }),
+          bot("mixed", { instructionUpdates: ["2026-12-01T00:00:00.000Z", 7] }),
+        ],
+      }),
+    );
+
+    const store = new BotStore(userData, home);
+    await store.initialize();
+    const legacy = store.find("legacy");
+    expect(legacy?.description).toBe("Prompt of legacy");
+    expect(legacy?.instructionUpdates).toBeUndefined();
+    expect(legacy?.setup).toBeUndefined();
+    const malformed = store.find("malformed");
+    expect(malformed?.description).toBe("Prompt of malformed");
+    expect(malformed).not.toHaveProperty("instructionsUpdatedAt");
+    expect(malformed).not.toHaveProperty("instructionUpdates");
+    expect(malformed).not.toHaveProperty("setup");
+    expect(store.find("mixed")?.instructionUpdates).toEqual(["2026-12-01T00:00:00.000Z"]);
+    expect(store.find("bad-answers")).not.toHaveProperty("setup");
+    expect(store.find("resumable")?.setup).toMatchObject({ stage: "review", proposal: "Draft" });
+  });
+
   it("starts a new thread when the model changes provider", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);
@@ -394,6 +578,102 @@ describe("BotStore", () => {
     expect(breaks.get("valid")).toEqual(valid);
     for (const id of Object.keys(malformed)) expect(breaks.get(id)).toBeUndefined();
     expect(reopened.list()).toHaveLength(Object.keys(malformed).length + 1);
+  });
+
+  it("drops the instruction update lines with the conversation on a provider switch", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const store = new BotStore(join(root, "user-data"), join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.setThreadId("chief", "codex-thread");
+    const edited = await store.updateBot({ botId: "chief", description: "Review contracts." });
+    expect(edited.instructionUpdates).toHaveLength(1);
+
+    // Same provider: the conversation and its lines stay.
+    const terra = await store.updateBot({ botId: "chief", model: "gpt-5.6-terra" });
+    expect(terra.instructionUpdates).toHaveLength(1);
+
+    const claude = await store.updateBot({ botId: "chief", model: "claude-sonnet-5" });
+    expect(claude.threadId).toBeNull();
+    expect(claude.instructionUpdates).toBeUndefined();
+    expect(claude.instructionsUpdatedAt).toBe(edited.instructionsUpdatedAt);
+  });
+
+  it("stores drafted questions and proposal only while the creation is at the questions stage", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    const bot = await store.createBot();
+    const identity = { name: "Contract reviewer", purpose: "Reviews supplier contracts" };
+    await store.saveSetupStep({ botId: bot.id, stage: "identity", ...identity });
+    const questions = [
+      { id: "tone", header: "Tone", question: "Which tone?", isSecret: false, options: null },
+    ];
+
+    // Not at the questions stage yet: a late draft is dropped.
+    expect((await store.saveSetupDraft(bot.id, identity, { questions })).setup).not.toHaveProperty(
+      "questions",
+    );
+
+    await store.saveSetupStep({ botId: bot.id, stage: "questions" });
+    const asked = await store.saveSetupDraft(bot.id, identity, { questions });
+    expect(asked.setup).toMatchObject({ stage: "questions", questions });
+    // A draft made for another identity is dropped.
+    await store.saveSetupDraft(
+      bot.id,
+      { ...identity, name: "Other" },
+      { proposal: "Stale.", fallback: false },
+    );
+    expect(store.find(bot.id)?.setup?.proposal).toBeUndefined();
+
+    // Answers to questions that were never asked are not kept.
+    const answered = await store.saveSetupStep({
+      botId: bot.id,
+      stage: "questions",
+      answers: { tone: ["Formal"], stray: ["Kept?"] },
+    });
+    expect(answered.setup?.answers).toEqual({ tone: ["Formal"] });
+    // A proposal drafted from other answers is dropped.
+    await store.saveSetupDraft(
+      bot.id,
+      { ...identity, answers: { tone: ["Casual"] } },
+      { proposal: "Stale answers.", fallback: false },
+    );
+    expect(store.find(bot.id)?.setup).toMatchObject({ stage: "questions" });
+    expect(store.find(bot.id)?.setup?.proposal).toBeUndefined();
+    const proposed = await store.saveSetupDraft(
+      bot.id,
+      { ...identity, answers: { tone: ["Formal"] } },
+      {
+        proposal: ` ${"p".repeat(9_000)} `,
+        fallback: true,
+      },
+    );
+    expect(proposed.setup).toMatchObject({
+      stage: "review",
+      answers: { tone: ["Formal"] },
+      proposalFallback: true,
+    });
+    expect(proposed.setup?.proposal).toHaveLength(8_000);
+    expect(proposed.description).toBe("");
+
+    const restored = new BotStore(userData, join(root, "home"));
+    await restored.initialize();
+    expect(restored.find(bot.id)?.setup).toMatchObject({ stage: "review", proposalFallback: true });
+
+    // "Write it myself" drops the questions, answers and drafted proposal for the template.
+    const mine = await restored.saveSetupStep({
+      botId: bot.id,
+      stage: "review",
+      useTemplate: true,
+    });
+    expect(mine.setup).toMatchObject({ stage: "review", proposal: templatePrompt(identity) });
+    expect(mine.setup).not.toHaveProperty("questions");
+    expect(mine.setup).not.toHaveProperty("answers");
+    expect(mine.setup).not.toHaveProperty("proposalFallback");
   });
 
   it("deletes agents persistently without reseeding examples", async () => {

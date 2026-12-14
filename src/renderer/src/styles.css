@@ -2476,6 +2476,184 @@ textarea {
   line-height: 16px;
 }
 
+.agent-panel-header {
+  display: flex;
+  height: 39px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--openbot-line);
+  padding: 0 10px;
+}
+
+.agent-panel-tabs {
+  display: flex;
+  min-width: 0;
+  gap: 2px;
+}
+
+.agent-panel-tab {
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  padding: 0 10px;
+  color: rgba(255, 255, 255, 0.58);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.agent-panel-tab:hover {
+  color: var(--openbot-white);
+}
+
+.agent-panel-tab[aria-selected="true"] {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--openbot-white);
+}
+
+.agent-panel-content {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+.agent-panel-scroll {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 18px 15px 28px;
+}
+
+.context-tab-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 4px;
+}
+
+.context-tab-heading strong {
+  color: var(--openbot-white);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.context-tab-meta,
+.context-tab-hint,
+.context-tab-count {
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.context-tab-meta {
+  margin: 0 0 12px;
+}
+
+.context-tab-hint {
+  margin: 14px 0 0;
+}
+
+.context-tab-prompt,
+.context-tab-empty {
+  margin: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  padding: 10px 11px;
+  color: var(--openbot-white);
+  font-size: 13px;
+  line-height: 19px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.context-tab-empty {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.context-tab-editor {
+  display: block;
+  width: 100%;
+  min-height: 220px;
+  resize: vertical;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  outline: 0;
+  background: rgba(0, 0, 0, 0.22);
+  padding: 10px 11px;
+  color: var(--openbot-white);
+  caret-color: var(--openbot-white);
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.context-tab-editor:focus {
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.context-tab-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.context-tab-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.context-tab-button {
+  height: 26px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  background: transparent;
+  padding: 0 10px;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.context-tab-button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--openbot-white);
+}
+
+.context-tab-button-primary {
+  border-color: transparent;
+  background: var(--openbot-white);
+  color: #080808;
+}
+
+.context-tab-button-primary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.86);
+  color: #080808;
+}
+
+.context-tab-button:disabled {
+  opacity: 0.5;
+}
+
+.context-tab-error {
+  margin: 10px 2px 0;
+}
+
+.conversation-notice {
+  margin: 6px auto 14px;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
 .agent-settings-notifications {
   display: flex;
   min-height: 70px;
@@ -4138,6 +4316,12 @@ textarea {
   border-radius: 9px;
 }
 
+.choice-options-multi {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+
 .choice-option {
   display: flex;
   width: 100%;
@@ -5744,4 +5928,197 @@ textarea {
 
 .email-state-failed {
   color: #ff8278;
+}
+
+/* Guided agent creation: identity step and the proposed prompt card. */
+.agent-identity-card {
+  display: grid;
+  gap: 2px;
+}
+
+.agent-identity-card .choice-options {
+  margin-top: 8px;
+}
+
+.agent-identity-card .prompt-submit {
+  margin-top: 8px;
+}
+
+.prompt-proposal-card {
+  width: 100%;
+  margin: 0;
+}
+
+.prompt-proposal-editor {
+  display: block;
+  width: 100%;
+  min-height: 240px;
+  resize: vertical;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  outline: 0;
+  background: rgba(0, 0, 0, 0.22);
+  padding: 10px 11px;
+  color: var(--openbot-white);
+  caret-color: var(--openbot-white);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.prompt-proposal-editor:focus {
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.prompt-proposal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prompt-proposal-count {
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 11px;
+}
+
+.prompt-proposal-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.prompt-proposal-note {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 11px;
+}
+
+.prompt-question-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prompt-question-heading > strong {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.prompt-skip {
+  flex: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 11px;
+}
+
+.prompt-skip[aria-pressed="true"] {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.prompt-question-skipped .prompt-question-heading > strong {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.onboarding-drafting {
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.onboarding-setup-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.onboarding-model-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 11px;
+}
+
+.prompt-question .choice-option-multi {
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: center;
+}
+
+.prompt-question .choice-option-multi small {
+  grid-column: 2;
+}
+
+.choice-check {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 4px;
+  color: var(--openbot-white);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.choice-option-selected .choice-check {
+  border-color: rgba(255, 255, 255, 0.6);
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.prompt-question-multi {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.agent-settings-instructions {
+  margin: 0 0 20px;
+}
+
+.agent-settings-instructions-preview {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0 0 10px;
+  padding: 0 2px;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  line-height: 17px;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.agent-settings-instructions-empty {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.agent-settings-instructions-button {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 6px 10px;
+  color: var(--openbot-white);
+  font-size: 12px;
+}
+
+.agent-settings-instructions-button:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.prompt-question-hint {
+  margin: 0;
+  color: rgba(255, 196, 120, 0.9);
+  font-size: 11px;
+}
+
+.prompt-proposal-secondary {
+  border: 0;
+  background: transparent;
+  padding: 7px 9px;
+  color: var(--text-secondary, rgba(255, 255, 255, 0.7));
+  font-size: 11px;
 }

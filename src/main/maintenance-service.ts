@@ -182,7 +182,9 @@ async function chooseExportDestination(
   return result.canceled || !result.filePath ? null : result.filePath;
 }
 
-function toBackupBot(bot: BotSummary): Omit<BotSummary, "workspacePath"> {
+function toBackupBot(
+  bot: BotSummary,
+): Omit<BotSummary, "workspacePath" | "setup" | "instructionUpdates"> {
   return {
     id: bot.id,
     name: bot.name,
@@ -196,6 +198,7 @@ function toBackupBot(bot: BotSummary): Omit<BotSummary, "workspacePath"> {
     updatedAt: bot.updatedAt,
     avatarShape: bot.avatarShape,
     avatarColor: bot.avatarColor,
+    ...(bot.instructionsUpdatedAt ? { instructionsUpdatedAt: bot.instructionsUpdatedAt } : {}),
     acceptsResearch: bot.acceptsResearch,
   };
 }

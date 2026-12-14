@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionConfig } from "@github/copilot-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { templatePrompt } from "../shared/agent-setup";
 import type { AgentEvent, ConnectionSetupSnapshot, ConversationSnapshot } from "../shared/ipc";
 import {
   type AgentProviderRuntime,
@@ -66,6 +67,8 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_DYNAMIC_CALL;
   delete process.env.OPENBOT_FAKE_SETUP_TOOL;
   delete process.env.OPENBOT_FAKE_SETUP_PROPOSAL;
+  delete process.env.OPENBOT_FAKE_DRAFT_QUESTIONS;
+  delete process.env.OPENBOT_FAKE_DRAFT_PROMPT;
   delete process.env.OPENBOT_FAKE_RESEARCH;
   delete process.env.OPENBOT_FAKE_RESEARCH_CALLS;
   delete process.env.OPENBOT_FAKE_RESEARCH_LATE_SUBMIT;
@@ -264,6 +267,242 @@ describe.sequential("AgentService", () => {
       '"description": "Researches topics and turns findings into clear writing."',
     );
     expect(instructions).toContain("standing remit");
+  });
+
+  it("starts a guided agent with the prompt saved at the end of its creation", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    const created = await service.createBot();
+
+    const named = await service.saveSetupStep({
+      botId: created.id,
+      stage: "identity",
+      name: "Contract reviewer",
+      purpose: "Reviews supplier contracts before signing",
+    });
+    expect(named).toMatchObject({
+      name: "Contract reviewer",
+      role: "Reviews supplier contracts before signing",
+    });
+    const changed = events.findLast((event) => event.type === "bots-changed");
+    expect(
+      changed?.type === "bots-changed" ? changed.bots.find((bot) => bot.id === created.id) : null,
+    ).toMatchObject({ name: "Contract reviewer", setup: { stage: "identity" } });
+
+    await service.saveSetupStep({ botId: created.id, stage: "review" });
+    await service.confirmSetup({
+      botId: created.id,
+      prompt: "Review supplier contracts. Always point out the penalty clause.",
+    });
+    expect(service.listBots().find((bot) => bot.id === created.id)?.setup).toBeUndefined();
+
+    await service.sendMessage({ botId: created.id, text: "First contract" });
+    await waitFor(() => service?.listQueue(created.id).deliveries[0]?.status === "completed");
+    const start = (await protocolMessages()).find((message) => message.method === "thread/start");
+    expect(
+      String((start?.params as Record<string, unknown> | undefined)?.developerInstructions),
+    ).toContain("Always point out the penalty clause.");
+    expect(
+      (await service.readConversation(created.id)).messages.filter(
+        (message) => message.itemType === "instructionsUpdated",
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses or holds messages to an agent still being created", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    const created = await service.createBot();
+    await service.saveSetupStep({
+      botId: created.id,
+      stage: "identity",
+      name: "Contract reviewer",
+      purpose: "Reviews supplier contracts",
+    });
+
+    await expect(service.sendMessage({ botId: created.id, text: "Too early" })).rejects.toThrow(
+      "Contract reviewer is still being created",
+    );
+    await expect(
+      service.enqueueRoutineMessage({ botId: created.id, text: "Daily", idempotencyKey: "r-1" }),
+    ).rejects.toThrow("still being created");
+    expect(service.listQueue(created.id).deliveries).toEqual([]);
+
+    // A delivery that reached the mailbox anyway waits for the prompt to be saved.
+    await mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: [created.id],
+      text: "Held message",
+    });
+    await service.setQueuePaused(created.id, false);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(service.listQueue(created.id).deliveries[0]?.status).toBe("queued");
+    expect((await protocolMessages()).some((message) => message.method === "turn/start")).toBe(
+      false,
+    );
+
+    await service.saveSetupStep({ botId: created.id, stage: "review" });
+    await service.confirmSetup({ botId: created.id, prompt: "Review supplier contracts." });
+    await waitFor(() => service?.listQueue(created.id).deliveries[0]?.status === "completed");
+  });
+
+  it("drafts the setup questions and prompt with the agent's model on a one-shot thread", async () => {
+    process.env.OPENBOT_FAKE_DRAFT_QUESTIONS = JSON.stringify({
+      questions: [
+        { id: "scope", header: "Contratos", question: "Quais contratos?", options: ["Fornecedor"] },
+        { id: "tone", header: "Tom", question: "Qual tom?", options: [] },
+        { id: "format", header: "Formato", question: "Qual formato?", options: [] },
+      ],
+    });
+    process.env.OPENBOT_FAKE_DRAFT_PROMPT =
+      'Aqui está: {"prompt":"Você é o Revisor de contratos. Sempre aponte a multa."}';
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    const created = await service.createBot();
+    await service.updateBot({ botId: created.id, model: "gpt-5.6-terra" });
+    await service.saveSetupStep({
+      botId: created.id,
+      stage: "identity",
+      name: "Revisor de contratos",
+      purpose: "Revisa contratos de fornecedor",
+    });
+    await service.saveSetupStep({ botId: created.id, stage: "questions" });
+
+    const asked = await service.draftSetup({ botId: created.id, phase: "questions" });
+    expect(asked.phase === "questions" && asked.questions.map((question) => question.id)).toEqual([
+      "scope",
+      "tone",
+      "format",
+    ]);
+    expect(asked.bot.setup).toMatchObject({ stage: "questions", questions: expect.any(Array) });
+    // Asking again (a resumed creation) reuses the stored questions.
+    await service.draftSetup({ botId: created.id, phase: "questions" });
+
+    await service.saveSetupStep({
+      botId: created.id,
+      stage: "questions",
+      answers: { scope: ["Fornecedor"], tone: ["Formal"], format: [] },
+    });
+    const drafted = await service.draftSetup({ botId: created.id, phase: "prompt" });
+    expect(drafted).toMatchObject({
+      phase: "prompt",
+      prompt: "Você é o Revisor de contratos. Sempre aponte a multa.",
+      fallback: false,
+    });
+    const bot = service.listBots().find((candidate) => candidate.id === created.id);
+    expect(bot?.setup).toMatchObject({
+      stage: "review",
+      proposal: "Você é o Revisor de contratos. Sempre aponte a multa.",
+    });
+    expect(bot?.description).toBe("");
+    expect(bot?.threadId).toBeNull();
+
+    const protocol = await protocolMessages();
+    const starts = protocol.filter((message) => message.method === "thread/start");
+    expect(starts).toHaveLength(2);
+    for (const start of starts) {
+      const params = start.params as Record<string, unknown>;
+      expect(params).toMatchObject({
+        model: "gpt-5.6-terra",
+        ephemeral: true,
+        sandbox: "read-only",
+        approvalPolicy: "never",
+        environments: [],
+        config: expect.objectContaining({ "features.plugins": false }),
+      });
+      expect(String(params.developerInstructions)).toMatch(/^BASTION_AGENT_SETUP_DRAFT/);
+      expect(params).not.toHaveProperty("dynamicTools");
+    }
+    const turns = protocol.filter((message) => message.method === "turn/start");
+    expect(turns).toHaveLength(2);
+    const promptTurn = JSON.stringify(turns[1]?.params);
+    expect(promptTurn).toContain("Quais contratos? Fornecedor");
+    expect(promptTurn).toContain("Qual formato? (skipped)");
+    expect(events.filter((event) => event.type === "error")).toEqual([]);
+  });
+
+  it("falls back to no questions and the template when the model answers badly", async () => {
+    process.env.OPENBOT_FAKE_DRAFT_QUESTIONS = "I would rather not.";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    const created = await service.createBot();
+    const identity = { name: "Scout", purpose: "Researches topics" };
+    await service.saveSetupStep({ botId: created.id, stage: "identity", ...identity });
+    await service.saveSetupStep({ botId: created.id, stage: "questions" });
+
+    expect(await service.draftSetup({ botId: created.id, phase: "questions" })).toMatchObject({
+      questions: [],
+    });
+    const drafted = await service.draftSetup({ botId: created.id, phase: "prompt" });
+    expect(drafted).toMatchObject({
+      phase: "prompt",
+      prompt: templatePrompt(identity),
+      fallback: true,
+    });
+    expect(service.listBots().find((bot) => bot.id === created.id)?.setup).toMatchObject({
+      stage: "review",
+      proposalFallback: true,
+    });
+  });
+
+  it("shows an edited prompt as one update line and sends it with the next turn", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", description: "Review supplier contracts." });
+
+    await service.sendMessage({ botId: "chief", text: "First contract" });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "completed");
+    expect(
+      (await service.readConversation("chief")).messages.filter(
+        (message) => message.itemType === "instructionsUpdated",
+      ),
+    ).toEqual([]);
+
+    await service.updateBot({
+      botId: "chief",
+      description: "Review supplier contracts. Always point out the penalty clause.",
+    });
+    const lineEvent = events.findLast((event) => event.type === "conversation");
+    const updateLines = (messages: Array<{ itemType?: string; text: string; createdAt: string }>) =>
+      messages.filter((message) => message.itemType === "instructionsUpdated");
+    expect(
+      lineEvent?.type === "conversation" ? updateLines(lineEvent.snapshot.messages) : [],
+    ).toEqual([expect.objectContaining({ text: "Instructions updated", author: "system" })]);
+    const conversation = await service.readConversation("chief");
+    expect(updateLines(conversation.messages)).toHaveLength(1);
+    expect(updateLines(conversation.messages)[0]?.createdAt).toBe(
+      store.find("chief")?.instructionUpdates?.[0],
+    );
+
+    await service.sendMessage({ botId: "chief", text: "Second contract" });
+    await waitFor(() => service?.listQueue("chief").deliveries[1]?.status === "completed");
+    const protocol = await protocolMessages();
+    const secondTurn = protocol.findLastIndex((message) => message.method === "turn/start");
+    const resumeIndex = protocol.findLastIndex((message) => message.method === "thread/resume");
+    expect(resumeIndex).toBeGreaterThan(-1);
+    expect(resumeIndex).toBeLessThan(secondTurn);
+    expect(
+      String(
+        (protocol[resumeIndex]?.params as Record<string, unknown> | undefined)
+          ?.developerInstructions,
+      ),
+    ).toContain("Always point out the penalty clause.");
+    expect(updateLines((await service.readConversation("chief")).messages)).toHaveLength(1);
   });
 
   it("queues FIFO instead of steering and pause/resume controls draining", async () => {
@@ -1856,6 +2095,80 @@ async function seedConnection(state = "testing"): Promise<string> {
 }
 
 describe.sequential("AgentService with GitHub Copilot", () => {
+  it("drafts the guided creation of a Copilot agent in a tool-less session it deletes", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      ...copilot.options,
+    });
+    await service.initialize();
+    const created = await service.createBot();
+    await service.updateBot({ botId: created.id, model: "copilot:auto" });
+    await service.saveSetupStep({
+      botId: created.id,
+      stage: "identity",
+      name: "Revisor",
+      purpose: "Revisa contratos",
+    });
+    await service.saveSetupStep({ botId: created.id, stage: "questions" });
+
+    const asked = service.draftSetup({ botId: created.id, phase: "questions" });
+    await waitFor(() => (copilot.sdks[0]?.sessions.at(-1)?.sent.length ?? 0) > 0);
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    const session = sdk.sessions.at(-1);
+    const config = sdk.created.at(-1);
+    expect(config).toMatchObject({
+      availableTools: [],
+      tools: [],
+      mcpServers: {},
+      systemMessage: { content: expect.stringContaining("BASTION_AGENT_SETUP_DRAFT") },
+    });
+    session?.emit(
+      copilotEvent("assistant.message", {
+        messageId: "m1",
+        content: JSON.stringify({
+          questions: [{ id: "scope", header: "Escopo", question: "Quais?", options: [] }],
+        }),
+      }),
+    );
+    session?.emit(copilotEvent("session.idle", {}));
+    const result = await asked;
+    expect(result.phase === "questions" && result.questions.map((q) => q.id)).toEqual(["scope"]);
+    expect(sdk.deleted).toContain(config?.sessionId);
+    const bot = service.listBots().find((candidate) => candidate.id === created.id);
+    expect(bot?.threadId).toBeNull();
+    expect(bot?.description).toBe("");
+  });
+
+  it("gives a Copilot agent its edited prompt on the next message, with the update line", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      ...copilot.options,
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "copilot:auto", description: "Be brief." });
+    await service.sendMessage({ botId: "chief", text: "First task" });
+    await waitFor(() => (copilot.sdks[0]?.sessions.at(-1)?.sent.length ?? 0) > 0);
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    expect(sdk.created.at(-1)?.systemMessage?.content).toContain("Be brief.");
+    sdk.sessions.at(-1)?.emit(copilotEvent("session.idle", {}));
+    await waitFor(
+      () => !service?.listQueue("chief").deliveries.some((d) => d.status === "running"),
+    );
+
+    await service.updateBot({ botId: "chief", description: "Always cite the fine clause." });
+    const bot = service.listBots().find((candidate) => candidate.id === "chief");
+    expect(bot?.instructionUpdates).toHaveLength(1);
+    await service.sendMessage({ botId: "chief", text: "Second task" });
+    await waitFor(() => sdk.resumed.length > 0 && (sdk.sessions.at(-1)?.sent.length ?? 0) > 0);
+    expect(sdk.resumed.at(-1)?.config.systemMessage?.content).toContain(
+      "Always cite the fine clause.",
+    );
+    expect(sdk.sessions.at(-1)?.sent[0]?.prompt).toContain("Second task");
+  });
+
   it("delegates research from a Copilot agent to a Copilot research child", async () => {
     const PAGE = "https://fornecedor-a.example/precos";
     const copilot = fakeCopilot();
@@ -4490,6 +4803,7 @@ const turns = new Map();
 let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
 const startedThreads = new Set();
 const setupThreads = new Set();
+const draftThreads = new Set();
 const setupTurns = new Map();
 const researchThreads = new Set();
 const researchTurns = new Map();
@@ -4540,6 +4854,7 @@ process.stdin.on("data", (chunk) => {
         const threadId = "thread-" + (++threadCounter);
         startedThreads.add(threadId);
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "bastion_setup")) setupThreads.add(threadId);
+        if (String(message.params.developerInstructions || "").startsWith("BASTION_AGENT_SETUP_DRAFT")) draftThreads.add(threadId);
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) {
           researchThreads.add(threadId);
           if (process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING) write({ method: "warning", params: { threadId, message: process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING } });
@@ -4602,7 +4917,20 @@ process.stdin.on("data", (chunk) => {
           finishSetupTurn(setup.threadId, turnId, "Review the preview card. You pasted Bearer sk-TEST-4444444444444444444444.");
         }
       }
-      if (message.method === "turn/start" && researchThreads.has(message.params.threadId)) {
+      if (message.method === "turn/start" && draftThreads.has(message.params.threadId)) {
+        const turnId = "draft-turn-" + (++turnCounter);
+        const threadId = message.params.threadId;
+        const asked = message.params.input.map((item) => item.text).join(" ");
+        const text = asked.startsWith("Task: ask questions.")
+          ? process.env.OPENBOT_FAKE_DRAFT_QUESTIONS || '{"questions":[]}'
+          : process.env.OPENBOT_FAKE_DRAFT_PROMPT || "not json";
+        write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+        write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+        const item = { type: "agentMessage", id: "draft-message-" + turnId, text };
+        write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: item.id, delta: text } });
+        write({ method: "item/completed", params: { threadId, turnId, item } });
+        write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+      } else if (message.method === "turn/start" && researchThreads.has(message.params.threadId)) {
         const turnId = "research-turn-" + (++turnCounter);
         const threadId = message.params.threadId;
         researchTurns.set(turnId, { threadId, done: false });

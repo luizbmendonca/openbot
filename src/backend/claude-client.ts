@@ -90,6 +90,27 @@ interface ThreadRuntime {
   query: Query;
   activeTurn: ActiveTurn | null;
   consume: Promise<void>;
+  /** Set when this runtime is being replaced; the end of its stream is expected then. */
+  closing?: boolean;
+  /** New standing instructions that arrived during a turn; applied before the next turn. */
+  pendingConfig?: ThreadConfig;
+  /** Set while this runtime is being replaced; callers wait for it, then look the thread up again. */
+  restarting?: Promise<void>;
+  /**
+   * Set on a runtime that replaced another one, until its first turn completes. A stream error
+   * then fails only this thread (it can be resumed again), not the whole client.
+   */
+  restarted?: boolean;
+}
+
+/** A one-shot, tool-less generation that leaves no session behind. */
+export interface ClaudeGenerateOnceRequest {
+  model: string;
+  effort?: string;
+  system: string;
+  prompt: string;
+  cwd: string;
+  signal?: AbortSignal;
 }
 
 interface PendingServerRequest {
@@ -104,6 +125,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   readonly #cli: ClaudeCliInfo;
   readonly #createQuery: QueryFactory;
   readonly #threads = new Map<string, ThreadRuntime>();
+  /** Threads whose restarted runtime failed; the next turn resumes them with this config. */
+  readonly #failedThreads = new Map<string, ThreadConfig>();
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
   /** Kept across stop/start, so a resumed thread keeps the profile it started with. */
   readonly #toolProfiles = new Map<string, ClaudeToolProfile>();
@@ -125,6 +148,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
 
   async stop(): Promise<void> {
     this.#running = false;
+    await Promise.allSettled(
+      [...this.#threads.values()].map((runtime) => runtime.restarting ?? Promise.resolve()),
+    );
+    this.#failedThreads.clear();
     for (const runtime of this.#threads.values()) {
       runtime.input.close();
       runtime.query.close();
@@ -155,15 +182,31 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         const threadId = randomUUID();
         const config = readThreadConfig(params);
         this.#toolProfiles.set(threadId, config.toolProfile);
-        await this.#startThread(threadId, config, false);
+        this.#startThread(threadId, config, false);
         return { thread: { id: threadId } } as T;
       }
       case "thread/resume": {
         const threadId = requiredString(params, "threadId");
-        if (!this.#threads.has(threadId)) {
-          const config = readThreadConfig(params, this.#toolProfiles.get(threadId));
-          this.#toolProfiles.set(threadId, config.toolProfile);
-          await this.#startThread(threadId, config, true);
+        const config = readThreadConfig(params, this.#toolProfiles.get(threadId));
+        this.#toolProfiles.set(threadId, config.toolProfile);
+        // A resume that arrives while the runtime is being replaced waits for the new one, so it
+        // never starts a second query for the same session.
+        let runtime = this.#threads.get(threadId);
+        while (runtime?.restarting) {
+          await runtime.restarting.catch(() => undefined);
+          runtime = this.#threads.get(threadId);
+        }
+        if (!runtime) {
+          this.#failedThreads.delete(threadId);
+          this.#startThread(threadId, config, true);
+        } else if (standingConfigChanged(runtime.config, config)) {
+          // The system prompt is fixed when a Claude query starts, so new instructions need a new
+          // query that resumes the same session: the conversation is kept.
+          if (runtime.activeTurn) runtime.pendingConfig = config;
+          else await this.#restartThread(runtime, config);
+        } else {
+          // Back to the instructions the running query already has: nothing to apply.
+          runtime.pendingConfig = undefined;
         }
         return { thread: { id: threadId } } as T;
       }
@@ -226,7 +269,65 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     }
   }
 
-  async #startThread(threadId: string, config: ThreadConfig, resume: boolean): Promise<void> {
+  /**
+   * Answers one prompt with no tools, no MCP servers, no settings from disk and a single turn. The
+   * session is not persisted, so nothing is left to resume or list.
+   */
+  async generateOnce(request: ClaudeGenerateOnceRequest): Promise<string> {
+    if (!this.#running) throw new Error("Claude Agent SDK is not running.");
+    const abortController = new AbortController();
+    const abort = () => abortController.abort();
+    if (request.signal?.aborted) abort();
+    request.signal?.addEventListener("abort", abort, { once: true });
+    const claudeQuery = this.#createQuery({
+      prompt: request.prompt,
+      options: {
+        cwd: request.cwd,
+        pathToClaudeCodeExecutable: this.#cli.executable,
+        model: normalizeClaudeModel(request.model),
+        ...(request.effort ? { effort: normalizeClaudeEffort(request.effort) } : {}),
+        systemPrompt: request.system,
+        tools: [],
+        allowedTools: [],
+        mcpServers: {},
+        strictMcpConfig: true,
+        // The user's settings carry how Claude is reached (env, Bedrock/Vertex, apiKeyHelper);
+        // project settings and tools stay out of a draft.
+        settingSources: ["user"],
+        maxTurns: 1,
+        persistSession: false,
+        canUseTool: async () => ({ behavior: "deny", message: "No tools are available here." }),
+        abortController,
+        env: { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: "openbot/0.1.0" },
+      },
+    });
+    const texts: string[] = [];
+    try {
+      for await (const message of claudeQuery) {
+        if (message.type === "assistant" && message.parent_tool_use_id === null) {
+          const text = messageText(message.message);
+          if (text) texts.push(text);
+        }
+        if (message.type === "result") {
+          if (message.subtype !== "success") {
+            throw new Error(
+              "errors" in message && message.errors.length
+                ? message.errors.join("\n")
+                : "Claude could not answer.",
+            );
+          }
+          return message.result || texts.join(TEXT_SEPARATOR);
+        }
+      }
+      if (abortController.signal.aborted) throw new Error("Claude generation was stopped.");
+      return texts.join(TEXT_SEPARATOR);
+    } finally {
+      request.signal?.removeEventListener("abort", abort);
+      claudeQuery.close();
+    }
+  }
+
+  #startThread(threadId: string, config: ThreadConfig, resume: boolean): ThreadRuntime {
     const input = new AsyncMessageQueue();
     const child = config.toolProfile === "research-child";
     const canUseTool: CanUseTool = async (toolName, toolInput, options) => {
@@ -281,15 +382,77 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       activeTurn: null,
       consume: Promise.resolve(),
     };
+    // Never leave two queries for one session: whatever the map still holds is closed first.
+    const previous = this.#threads.get(threadId);
+    if (previous) this.#closeRuntime(previous);
     runtime.consume = this.#consume(runtime);
     this.#threads.set(threadId, runtime);
+    return runtime;
+  }
+
+  #closeRuntime(runtime: ThreadRuntime): void {
+    runtime.closing = true;
+    runtime.input.close();
+    runtime.query.close();
+  }
+
+  /** Replaces a runtime with one that resumes the same session; concurrent callers share it. */
+  #restartThread(runtime: ThreadRuntime, config: ThreadConfig): Promise<void> {
+    if (runtime.restarting) return runtime.restarting;
+    runtime.restarting = (async () => {
+      this.#closeRuntime(runtime);
+      await runtime.consume.catch(() => undefined);
+      if (this.#threads.get(runtime.id) !== runtime) return;
+      this.#threads.delete(runtime.id);
+      if (!this.#running) return;
+      const next = this.#startThread(runtime.id, config, true);
+      next.restarted = true;
+    })();
+    return runtime.restarting;
+  }
+
+  /**
+   * The runtime that a new turn can use: waits for any replacement in progress, resumes a thread
+   * whose restarted runtime failed, and applies instructions that changed during the last turn.
+   */
+  async #readyThread(threadId: string): Promise<ThreadRuntime> {
+    for (;;) {
+      let runtime = this.#threads.get(threadId);
+      while (runtime?.restarting) {
+        await runtime.restarting.catch(() => undefined);
+        runtime = this.#threads.get(threadId);
+      }
+      if (!runtime) {
+        const failed = this.#failedThreads.get(threadId);
+        if (!failed) throw new Error(`Unknown Claude thread: ${threadId}`);
+        this.#failedThreads.delete(threadId);
+        runtime = this.#startThread(threadId, failed, true);
+        runtime.restarted = true;
+      }
+      if (!runtime.pendingConfig || runtime.activeTurn) return runtime;
+      const config = runtime.pendingConfig;
+      runtime.pendingConfig = undefined;
+      await this.#restartThread(runtime, config);
+    }
   }
 
   async #startTurn(params: unknown): Promise<unknown> {
     const threadId = requiredString(params, "threadId");
-    const runtime = this.#requireThread(threadId);
-    if (runtime.activeTurn) throw new Error("The Claude thread already has an active turn.");
+    for (;;) {
+      const runtime = await this.#readyThread(threadId);
+      if (runtime.activeTurn) throw new Error("The Claude thread already has an active turn.");
+      await this.#applyTurnSettings(runtime, params);
+      // The runtime may have been replaced while the settings were applied: never push into a
+      // closed input, use the runtime that now owns the session instead.
+      if (runtime.closing || runtime.restarting || this.#threads.get(threadId) !== runtime) {
+        continue;
+      }
+      if (runtime.activeTurn) throw new Error("The Claude thread already has an active turn.");
+      return this.#pushTurn(runtime, params);
+    }
+  }
 
+  async #applyTurnSettings(runtime: ThreadRuntime, params: unknown): Promise<void> {
     const requestedModel = getString(params, "model");
     if (requestedModel && requestedModel !== runtime.config.model) {
       await runtime.query.setModel(normalizeClaudeModel(requestedModel));
@@ -300,7 +463,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       await runtime.query.setMaxThinkingTokens(thinkingTokens(requestedEffort));
       runtime.config.effort = requestedEffort;
     }
+  }
 
+  #pushTurn(runtime: ThreadRuntime, params: unknown): unknown {
+    const threadId = runtime.id;
     const clientId = getString(params, "clientUserMessageId");
     const turnId = clientId && isUuid(clientId) ? clientId : randomUUID();
     const text = readInputText(params);
@@ -328,12 +494,36 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   async #consume(runtime: ThreadRuntime): Promise<void> {
     try {
       for await (const message of runtime.query) this.#handleMessage(runtime, message);
-      if (this.#running) this.#fail(new Error("Claude session stream ended unexpectedly."));
+      if (runtime.closing || !this.#running) return;
+      const error = new Error("Claude session stream ended unexpectedly.");
+      if (runtime.restarted) this.#failThread(runtime, error);
+      else this.#fail(error);
     } catch (error) {
-      if (!this.#running) return;
+      if (!this.#running || runtime.closing) return;
       const activeTurn = runtime.activeTurn;
       if (activeTurn) this.#completeTurn(runtime, "failed", error);
-      this.#fail(error instanceof Error ? error : new Error(String(error)));
+      const failure = error instanceof Error ? error : new Error(String(error));
+      if (runtime.restarted) this.#failThread(runtime, failure, Boolean(activeTurn));
+      else this.#fail(failure);
+    }
+  }
+
+  /**
+   * A runtime that replaced another one failed (for example, the resumed session could not be
+   * loaded). Only this thread fails: its next turn resumes it again, other threads keep running.
+   */
+  #failThread(runtime: ThreadRuntime, error: Error, reported = false): void {
+    if (runtime.activeTurn) this.#completeTurn(runtime, "failed", error);
+    else if (!reported) {
+      this.emit("notification", {
+        method: "error",
+        params: { threadId: runtime.id, message: error.message },
+      });
+    }
+    this.#closeRuntime(runtime);
+    if (this.#threads.get(runtime.id) === runtime) {
+      this.#threads.delete(runtime.id);
+      this.#failedThreads.set(runtime.id, runtime.config);
     }
   }
 
@@ -405,6 +595,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       : message.subtype === "success"
         ? "completed"
         : "failed";
+    if (status === "completed") runtime.restarted = false;
     this.#completeTurn(runtime, status, "errors" in message ? message.errors.join("\n") : null);
   }
 
@@ -666,6 +857,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           ? question.question
           : "Claude needs more information.",
       options: Array.isArray(question.options) ? question.options : undefined,
+      ...(question.multiSelect === true ? { multiSelect: true } : {}),
     }));
     const result = await this.#callServerRequest("item/tool/requestUserInput", {
       threadId,
@@ -781,6 +973,15 @@ function readThreadConfig(
     developerInstructions: getString(params, "developerInstructions") ?? "",
     additionalDirectories: [...new Set([cwd, ...roots])],
   };
+}
+
+function standingConfigChanged(current: ThreadConfig, next: ThreadConfig): boolean {
+  return (
+    current.developerInstructions !== next.developerInstructions ||
+    current.research !== next.research ||
+    current.cwd !== next.cwd ||
+    current.additionalDirectories.join("\n") !== next.additionalDirectories.join("\n")
+  );
 }
 
 /** True when the thread's dynamicTools attach `research` to the `openbot` namespace, as for Codex. */

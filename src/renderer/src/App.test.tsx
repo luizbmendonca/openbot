@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { roleFromPurpose, templatePrompt } from "../../shared/agent-setup";
 import type {
   AgentEvent,
+  AgentPromptQuestion,
   AgentProviderState,
   AgentStatus,
   AttachmentImportEvent,
@@ -51,12 +53,133 @@ const BOTS: BotSummary[] = [
   },
 ];
 
-async function confirmOnboardingModel(): Promise<void> {
-  const trigger = await screen.findByRole("button", { name: "Onboarding model: Luna" });
-  await fireEvent.click(trigger);
-  const picker = screen.getByRole("dialog", { name: "Choose agent model" });
-  await fireEvent.click(within(picker).getByRole("option", { name: "Luna, default" }));
-  await screen.findByRole("listbox", { name: "What do you want me helping with most?" });
+async function waitForComposerReady(name = "Chief"): Promise<void> {
+  await waitFor(() =>
+    expect(screen.getByLabelText(`Message ${name}`)).toHaveAttribute("contenteditable", "true"),
+  );
+}
+
+const SETUP_QUESTIONS: AgentPromptQuestion[] = [
+  {
+    id: "scope",
+    header: "Which contracts",
+    question: "Which contracts does it review?",
+    isSecret: false,
+    options: [
+      { label: "Supplier contracts", description: "" },
+      { label: "Customer contracts", description: "" },
+    ],
+  },
+  {
+    id: "tone",
+    header: "Tone",
+    question: "What tone should it use?",
+    isSecret: false,
+    options: null,
+  },
+  {
+    id: "format",
+    header: "Format",
+    question: "How should it format its review?",
+    isSecret: false,
+    options: null,
+  },
+];
+
+const NEW_AGENT: BotSummary = {
+  ...BOTS[1],
+  id: "bot-new",
+  name: "New agent",
+  role: "New teammate",
+  description: "",
+  threadId: null,
+  workspacePath: "/tmp/OpenBot/Bots/bot-new",
+  setup: { stage: "model", updatedAt: "2026-12-14T10:00:00.000Z" },
+};
+
+/** A fake backend for the guided creation that keeps the new agent's saved setup. */
+function useGuidedCreationBackend(
+  initial: BotSummary = NEW_AGENT,
+  draft: { questions?: AgentPromptQuestion[]; prompt?: string } = {},
+) {
+  let bot: BotSummary = structuredClone(initial);
+  let created = initial.setup !== undefined && initial.setup.stage !== "model";
+  const agent = window.openbot.agent;
+  vi.mocked(agent.listBots).mockImplementation(async () => [
+    ...(created ? [structuredClone(bot)] : []),
+    ...BOTS,
+  ]);
+  vi.mocked(agent.createBot).mockImplementation(async () => {
+    created = true;
+    return structuredClone(bot);
+  });
+  vi.mocked(agent.updateBot).mockImplementation(async (input) => {
+    if (input.botId !== bot.id) {
+      return { ...(BOTS.find((item) => item.id === input.botId) as BotSummary), ...input };
+    }
+    bot = { ...bot, ...input };
+    return structuredClone(bot);
+  });
+  vi.mocked(agent.saveSetupStep).mockImplementation(async (input) => {
+    const setup = { ...(bot.setup as NonNullable<BotSummary["setup"]>) };
+    if (input.name !== undefined) setup.name = input.name;
+    if (input.purpose !== undefined) setup.purpose = input.purpose;
+    if (input.answers !== undefined) setup.answers = input.answers;
+    if (input.useTemplate) {
+      delete setup.questions;
+      delete setup.answers;
+      delete setup.proposal;
+      delete setup.proposalFallback;
+    }
+    setup.stage = input.stage;
+    if (input.stage === "review" && setup.proposal === undefined) {
+      setup.proposal = templatePrompt({ name: setup.name ?? "", purpose: setup.purpose ?? "" });
+    }
+    bot = {
+      ...bot,
+      ...(setup.name ? { name: setup.name } : {}),
+      ...(setup.purpose ? { role: roleFromPurpose(setup.purpose) } : {}),
+      setup,
+    };
+    return structuredClone(bot);
+  });
+  vi.mocked(agent.draftSetup).mockImplementation(async ({ phase }) => {
+    const setup = { ...(bot.setup as NonNullable<BotSummary["setup"]>) };
+    if (phase === "questions") {
+      setup.questions = draft.questions ?? [];
+      bot = { ...bot, setup };
+      return { phase, bot: structuredClone(bot), questions: setup.questions };
+    }
+    const fallback = draft.prompt === undefined;
+    setup.proposal =
+      draft.prompt ??
+      templatePrompt({
+        name: setup.name ?? "",
+        purpose: setup.purpose ?? "",
+        questions: setup.questions,
+        answers: setup.answers,
+      });
+    if (fallback) setup.proposalFallback = true;
+    setup.stage = "review";
+    bot = { ...bot, setup };
+    return { phase, bot: structuredClone(bot), prompt: setup.proposal, fallback };
+  });
+  vi.mocked(agent.confirmSetup).mockImplementation(async ({ prompt }) => {
+    const { setup: _finished, ...rest } = bot;
+    bot = {
+      ...rest,
+      description: prompt.trim(),
+      instructionsUpdatedAt: "2026-12-14T10:05:00.000Z",
+    };
+    return structuredClone(bot);
+  });
+}
+
+async function createAgentFromPicker(): Promise<void> {
+  await screen.findByRole("heading", { name: "Chief" });
+  await fireEvent.click(screen.getByRole("button", { name: "New agent" }));
+  await fireEvent.click(screen.getByRole("option", { name: "Create new agent" }));
+  await screen.findByRole("article", { name: "Create agent" });
 }
 
 describe("OpenBot connected desktop shell", () => {
@@ -168,6 +291,9 @@ describe("OpenBot connected desktop shell", () => {
             ...input,
           })),
           deleteBot: vi.fn().mockResolvedValue(undefined),
+          saveSetupStep: vi.fn().mockRejectedValue(new Error("No setup in progress.")),
+          confirmSetup: vi.fn().mockRejectedValue(new Error("No setup in progress.")),
+          draftSetup: vi.fn().mockRejectedValue(new Error("No setup in progress.")),
           readConversation: vi.fn().mockImplementation(async (botId) => ({
             botId,
             threadId: null,
@@ -506,24 +632,18 @@ describe("OpenBot connected desktop shell", () => {
     expect(window.openbot.getMacPermissions).not.toHaveBeenCalled();
   });
 
-  it("uses the backend bot list and shows local onboarding for a real empty snapshot", async () => {
+  it("never shows the guided creation to an existing agent with an empty conversation", async () => {
     render(() => <App />);
     expect(await screen.findByRole("heading", { name: "Chief" })).toBeInTheDocument();
-    expect(await screen.findByText("Choose a model to get started.")).toBeInTheDocument();
     expect(
-      screen.queryByRole("listbox", { name: "What do you want me helping with most?" }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Message Chief")).toHaveAttribute("contenteditable", "false");
-    expect(screen.getByRole("button", { name: "Attach a file" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
-
-    await confirmOnboardingModel();
-    expect(
-      screen.getByRole("listbox", { name: "What do you want me helping with most?" }),
+      await screen.findByText("Chief is ready. Send a message to get started."),
     ).toBeInTheDocument();
+    expect(screen.queryByText("Choose a model to get started.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "Create agent" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Message Chief")).toHaveAttribute("contenteditable", "true");
     expect(screen.getByRole("button", { name: "Attach a file" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    expect(window.openbot.agent.saveSetupStep).not.toHaveBeenCalled();
     expect(screen.queryByText(/Salesforce account queue/i)).not.toBeInTheDocument();
   });
 
@@ -539,7 +659,9 @@ describe("OpenBot connected desktop shell", () => {
     render(() => <App />);
 
     expect(await screen.findByText("Agent CLI setup required")).toBeInTheDocument();
-    expect(screen.queryByRole("listbox", { name: /helping with most/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Chief is ready. Send a message to get started."),
+    ).not.toBeInTheDocument();
     expect(screen.getByLabelText("Message Chief")).toHaveAttribute("contenteditable", "false");
     fireEvent.click(screen.getByRole("button", { name: "Setup guide" }));
     await waitFor(() => expect(window.openbot.openExternal).toHaveBeenCalledWith("agent-setup"));
@@ -707,26 +829,611 @@ describe("OpenBot connected desktop shell", () => {
   it("filters and switches backend bots", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
-    await screen.findByRole("button", { name: "Onboarding model: Luna" });
+    await waitForComposerReady();
     const search = screen.getByRole("searchbox", { name: "Search chats" });
     await fireEvent.input(search, { target: { value: "Sales" } });
     await fireEvent.click(screen.getByRole("button", { name: /Sales Outbound/ }));
     expect(screen.getByRole("heading", { name: "Sales Outbound" })).toBeInTheDocument();
   });
 
-  it("shows the specialty question immediately after creating a new agent", async () => {
+  it("creates an agent with a prompt written by the person, saved only on Save", async () => {
+    useGuidedCreationBackend();
     render(() => <App />);
-    await screen.findByRole("heading", { name: "Chief" });
+    await createAgentFromPicker();
 
-    await fireEvent.click(screen.getByRole("button", { name: "New agent" }));
-    await fireEvent.click(screen.getByRole("option", { name: "Create new agent" }));
-
-    expect(await screen.findByRole("heading", { name: "New agent" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "New agent" })).toBeInTheDocument();
     expect(screen.queryByRole("complementary", { name: "Agent settings" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Onboarding model: Luna" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Message New agent")).toHaveAttribute("contenteditable", "false");
+    const proceed = screen.getByRole("button", { name: "Continue" });
+    expect(proceed).toBeDisabled();
+
+    await fireEvent.input(screen.getByRole("textbox", { name: "New agent name" }), {
+      target: { value: "Contract reviewer" },
+    });
+    await fireEvent.input(screen.getByRole("textbox", { name: "What it's for" }), {
+      target: { value: "Reviews supplier contracts before signing" },
+    });
+    await fireEvent.click(proceed);
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenCalledWith({
+        botId: "bot-new",
+        stage: "identity",
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+      }),
+    );
+    expect(await screen.findByRole("heading", { name: "Contract reviewer" })).toBeInTheDocument();
     expect(
-      await screen.findByRole("listbox", { name: "What do you want me helping with most?" }),
+      screen.getByText("How do you want to write the instructions for Contract reviewer?"),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText("Message New agent")).toHaveAttribute("contenteditable", "true");
+    // Once named, the model is a compact line that can still be changed.
+    expect(screen.queryByText("Choose a model to get started.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Onboarding model: Luna" })).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: /Write it myself/ }));
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenLastCalledWith({
+        botId: "bot-new",
+        stage: "review",
+      }),
+    );
+    const editor = await screen.findByRole("textbox", { name: "Proposed prompt" });
+    expect(editor).toHaveValue(
+      templatePrompt({
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+      }),
+    );
+    expect(window.openbot.agent.confirmSetup).not.toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(window.openbot.agent.updateBot)
+        .mock.calls.some(([input]) => input.description !== undefined),
+    ).toBe(false);
+    expect(screen.getByLabelText("Message Contract reviewer")).toHaveAttribute(
+      "contenteditable",
+      "false",
+    );
+
+    await fireEvent.input(editor, { target: { value: "Always point out the penalty clause." } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.confirmSetup).toHaveBeenCalledWith({
+        botId: "bot-new",
+        prompt: "Always point out the penalty clause.",
+      }),
+    );
+    expect(
+      await screen.findByText("Contract reviewer is ready. Send a message to get started."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "Create agent" })).not.toBeInTheDocument();
+    await waitForComposerReady("Contract reviewer");
+    expect(window.openbot.agent.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("asks the agent's questions, drafts the prompt and saves it only on Save", async () => {
+    useGuidedCreationBackend(NEW_AGENT, {
+      questions: SETUP_QUESTIONS,
+      prompt: "You are Contract reviewer. Review supplier contracts before signing.",
+    });
+    render(() => <App />);
+    await createAgentFromPicker();
+    await fireEvent.input(screen.getByRole("textbox", { name: "New agent name" }), {
+      target: { value: "Contract reviewer" },
+    });
+    await fireEvent.input(screen.getByRole("textbox", { name: "What it's for" }), {
+      target: { value: "Reviews supplier contracts before signing" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await fireEvent.click(await screen.findByRole("button", { name: /Help me write it/ }));
+
+    await waitFor(() =>
+      expect(window.openbot.agent.draftSetup).toHaveBeenCalledWith({
+        botId: "bot-new",
+        phase: "questions",
+      }),
+    );
+    expect(window.openbot.agent.saveSetupStep).toHaveBeenCalledWith({
+      botId: "bot-new",
+      stage: "questions",
+    });
+    await fireEvent.click(await screen.findByRole("button", { name: "Supplier contracts" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Tone" }), {
+      target: { value: "Formal" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Skip Format" }));
+    expect(screen.queryByRole("textbox", { name: "Format" })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenCalledWith({
+        botId: "bot-new",
+        stage: "questions",
+        answers: { scope: ["Supplier contracts"], tone: ["Formal"], format: [] },
+      }),
+    );
+    await waitFor(() =>
+      expect(window.openbot.agent.draftSetup).toHaveBeenLastCalledWith({
+        botId: "bot-new",
+        phase: "prompt",
+      }),
+    );
+    const editor = await screen.findByRole("textbox", { name: "Proposed prompt" });
+    expect(editor).toHaveValue(
+      "You are Contract reviewer. Review supplier contracts before signing.",
+    );
+    expect(screen.queryByText(/couldn't draft/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Write it myself" })).toBeInTheDocument();
+    expect(window.openbot.agent.confirmSetup).not.toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(window.openbot.agent.updateBot)
+        .mock.calls.some(([input]) => input.description !== undefined),
+    ).toBe(false);
+
+    await fireEvent.input(editor, {
+      target: {
+        value:
+          "You are Contract reviewer. Review supplier contracts before signing. Always point out the penalty clause.",
+      },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.confirmSetup).toHaveBeenCalledWith({
+        botId: "bot-new",
+        prompt:
+          "You are Contract reviewer. Review supplier contracts before signing. Always point out the penalty clause.",
+      }),
+    );
+    await waitForComposerReady("Contract reviewer");
+  });
+
+  it("switches a drafted proposal to the template with Write it myself", async () => {
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "review",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          questions: SETUP_QUESTIONS,
+          answers: { scope: ["Supplier contracts"] },
+          proposal: "A drafted prompt.",
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      {},
+    );
+    render(() => <App />);
+    expect(await screen.findByRole("textbox", { name: "Proposed prompt" })).toHaveValue(
+      "A drafted prompt.",
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Write it myself" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenLastCalledWith({
+        botId: "bot-new",
+        stage: "review",
+        useTemplate: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "Proposed prompt" })).toHaveValue(
+        templatePrompt({
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+        }),
+      ),
+    );
+  });
+
+  it("offers Write it myself while the questions load, and drops the late draft", async () => {
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "identity",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      {},
+    );
+    let finishDraft: () => void = () => undefined;
+    vi.mocked(window.openbot.agent.draftSetup).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          // The backend drops a draft that ends after the person moved on: it returns the agent
+          // as it is now.
+          finishDraft = () =>
+            void window.openbot.agent.listBots().then((bots) =>
+              resolve({
+                phase: "questions",
+                bot: bots.find((bot) => bot.id === "bot-new") as BotSummary,
+                questions: SETUP_QUESTIONS,
+              }),
+            );
+        }),
+    );
+    render(() => <App />);
+    await fireEvent.click(await screen.findByRole("button", { name: /Help me write it/ }));
+    expect(await screen.findByText("Thinking of a few questions…")).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Write it myself" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenLastCalledWith({
+        botId: "bot-new",
+        stage: "review",
+        useTemplate: true,
+      }),
+    );
+    const template = templatePrompt({
+      name: "Contract reviewer",
+      purpose: "Reviews supplier contracts before signing",
+    });
+    expect(await screen.findByRole("textbox", { name: "Proposed prompt" })).toHaveValue(template);
+
+    finishDraft();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole("textbox", { name: "Proposed prompt" })).toHaveValue(template);
+    expect(screen.queryByRole("region", { name: "Agent question" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("asks to answer or skip each question, and offers Write it myself on the card", async () => {
+    useGuidedCreationBackend({
+      ...NEW_AGENT,
+      name: "Contract reviewer",
+      role: "Reviews supplier contracts before signing",
+      setup: {
+        stage: "questions",
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+        questions: SETUP_QUESTIONS,
+        updatedAt: "2026-12-14T10:00:00.000Z",
+      },
+    });
+    render(() => <App />);
+    await screen.findByRole("textbox", { name: "Tone" });
+    await fireEvent.click(screen.getByRole("button", { name: "Supplier contracts" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getAllByText("Answer this question or skip it.")).toHaveLength(2);
+    expect(screen.getByRole("textbox", { name: "Tone" })).toHaveAttribute("aria-invalid", "true");
+    expect(window.openbot.agent.saveSetupStep).not.toHaveBeenCalled();
+    expect(window.openbot.agent.draftSetup).not.toHaveBeenCalled();
+
+    const skip = screen.getByRole("button", { name: "Skip Format" });
+    expect(skip).toHaveAttribute("aria-pressed", "false");
+    await fireEvent.click(skip);
+    expect(screen.getByRole("button", { name: "Skip Format" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getAllByText("Answer this question or skip it.")).toHaveLength(1);
+    await fireEvent.input(screen.getByRole("textbox", { name: "Tone" }), {
+      target: { value: "Formal" },
+    });
+    expect(screen.queryByText("Answer this question or skip it.")).not.toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Write it myself" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenLastCalledWith({
+        botId: "bot-new",
+        stage: "review",
+        useTemplate: true,
+      }),
+    );
+    expect(await screen.findByRole("textbox", { name: "Proposed prompt" })).toHaveValue(
+      templatePrompt({
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+      }),
+    );
+    expect(window.openbot.agent.draftSetup).not.toHaveBeenCalled();
+  });
+
+  it("keeps the Context prompt read-only while the agent is being created", async () => {
+    useGuidedCreationBackend({
+      ...NEW_AGENT,
+      name: "Contract reviewer",
+      setup: {
+        stage: "review",
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+        proposal: "A prompt.",
+        updatedAt: "2026-12-14T10:00:00.000Z",
+      },
+    });
+    render(() => <App />);
+    await screen.findByRole("textbox", { name: "Proposed prompt" });
+    const panel = await openContextTab();
+    expect(within(panel).getByRole("button", { name: "Edit" })).toBeDisabled();
+    expect(
+      within(panel).getByText("Finish creating this agent to edit its prompt."),
+    ).toBeInTheDocument();
+  });
+
+  it("resumes the guided creation at the questions stage with the stored questions", async () => {
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "questions",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          questions: SETUP_QUESTIONS,
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      { prompt: "Drafted after resume." },
+    );
+    render(() => <App />);
+    expect(await screen.findByRole("textbox", { name: "Tone" })).toBeInTheDocument();
+    expect(screen.getByText("Which contracts does it review?")).toBeInTheDocument();
+    expect(window.openbot.agent.draftSetup).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Skip Which contracts" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Skip Tone" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Skip Format" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("textbox", { name: "Proposed prompt" })).toHaveValue(
+      "Drafted after resume.",
+    );
+    expect(window.openbot.agent.draftSetup).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a multi-select question take several options and an answer of its own", async () => {
+    const questions: AgentPromptQuestion[] = [
+      {
+        id: "checks",
+        header: "Always check",
+        question: "What should it always check?",
+        isSecret: false,
+        multiSelect: true,
+        options: [
+          { label: "Penalty clause", description: "" },
+          { label: "Deadlines", description: "" },
+          { label: "Renewal terms", description: "" },
+        ],
+      },
+      SETUP_QUESTIONS[1] as AgentPromptQuestion,
+    ];
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "questions",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          questions,
+          // Resumed: one option was already picked, plus a typed answer.
+          answers: { checks: ["Deadlines", "Signatures"] },
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      { prompt: "Drafted." },
+    );
+    render(() => <App />);
+    const group = await screen.findByRole("group", { name: "Always check" });
+    expect(group).toHaveAccessibleDescription("Pick all that apply, or add your own.");
+    expect(group).not.toHaveAttribute("aria-invalid");
+    const penalty = within(group).getByRole("button", { name: "Penalty clause" });
+    const deadlines = within(group).getByRole("button", { name: "Deadlines" });
+    expect(penalty).toHaveAttribute("aria-pressed", "false");
+    expect(deadlines).toHaveAttribute("aria-pressed", "true");
+    const own = screen.getByRole("textbox", { name: "Your own answer: Always check" });
+    expect(own).toHaveValue("Signatures");
+
+    await fireEvent.click(penalty);
+    expect(penalty).toHaveAttribute("aria-pressed", "true");
+    // Picking twice unpicks; a single-choice question still takes one answer.
+    await fireEvent.click(within(group).getByRole("button", { name: "Renewal terms" }));
+    await fireEvent.click(within(group).getByRole("button", { name: "Renewal terms" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Tone" }), {
+      target: { value: "Formal" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenCalledWith({
+        botId: "bot-new",
+        stage: "questions",
+        answers: { checks: ["Penalty clause", "Deadlines", "Signatures"], tone: ["Formal"] },
+      }),
+    );
+    expect(await screen.findByRole("textbox", { name: "Proposed prompt" })).toHaveValue("Drafted.");
+  });
+
+  it("asks to answer or skip a multi-select question left empty", async () => {
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "questions",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          questions: [{ ...(SETUP_QUESTIONS[0] as AgentPromptQuestion), multiSelect: true }],
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      { prompt: "Drafted." },
+    );
+    render(() => <App />);
+    const group = await screen.findByRole("group", { name: "Which contracts" });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByText("Answer this question or skip it.")).toBeInTheDocument();
+    expect(group).toHaveAttribute("aria-invalid", "true");
+    expect(group).toHaveAccessibleDescription(
+      "Pick all that apply, or add your own. Answer this question or skip it.",
+    );
+    expect(window.openbot.agent.draftSetup).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole("button", { name: "Skip Which contracts" }));
+    expect(screen.queryByRole("group", { name: "Which contracts" })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenCalledWith({
+        botId: "bot-new",
+        stage: "questions",
+        answers: { scope: [] },
+      }),
+    );
+  });
+
+  it("shows no pick-all hint on a multi-select question without options", async () => {
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "questions",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          questions: [
+            { ...(SETUP_QUESTIONS[0] as AgentPromptQuestion), multiSelect: true, options: [] },
+          ],
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      { prompt: "Drafted." },
+    );
+    render(() => <App />);
+    await screen.findByRole("textbox", { name: "Your own answer: Which contracts" });
+    expect(screen.queryByText("Pick all that apply, or add your own.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Which contracts" })).not.toBeInTheDocument();
+  });
+
+  it("goes straight to the template with a quiet note when drafting fails", async () => {
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "identity",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      {},
+    );
+    render(() => <App />);
+    await fireEvent.click(await screen.findByRole("button", { name: /Help me write it/ }));
+    const editor = await screen.findByRole("textbox", { name: "Proposed prompt" });
+    expect(editor).toHaveValue(
+      templatePrompt({
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+      }),
+    );
+    expect(screen.getByText(/couldn't draft this one/)).toHaveAttribute("role", "status");
+    expect(
+      vi.mocked(window.openbot.agent.draftSetup).mock.calls.map(([input]) => input.phase),
+    ).toEqual(["questions", "prompt"]);
+    expect(screen.queryByRole("region", { name: "Agent question" })).not.toBeInTheDocument();
+    expect(window.openbot.agent.confirmSetup).not.toHaveBeenCalled();
+  });
+
+  it("shows a setup save error without the IPC prefix", async () => {
+    useGuidedCreationBackend({
+      ...NEW_AGENT,
+      name: "Contract reviewer",
+      setup: {
+        stage: "review",
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+        proposal: "A prompt.",
+        updatedAt: "2026-12-14T10:00:00.000Z",
+      },
+    });
+    vi.mocked(window.openbot.agent.confirmSetup).mockRejectedValueOnce(
+      new Error("Error invoking remote method 'agent:confirm-setup': Error: Disk is full."),
+    );
+    render(() => <App />);
+    await screen.findByRole("textbox", { name: "Proposed prompt" });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Disk is full\.$/);
+  });
+
+  it("fills the purpose line from a focus shortcut", async () => {
+    useGuidedCreationBackend();
+    render(() => <App />);
+    await createAgentFromPicker();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Research & writing" }));
+    const purpose = screen.getByRole("textbox", { name: "What it's for" });
+    expect(purpose).toHaveValue("Researches topics and turns the findings into clear writing.");
+    await fireEvent.input(screen.getByRole("textbox", { name: "New agent name" }), {
+      target: { value: "Scout" },
+    });
+    await fireEvent.keyDown(purpose, { key: "Enter" });
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenCalledWith({
+        botId: "bot-new",
+        stage: "identity",
+        name: "Scout",
+        purpose: "Researches topics and turns the findings into clear writing.",
+      }),
+    );
+  });
+
+  it("resumes the guided creation after a restart at the identity and review stages", async () => {
+    useGuidedCreationBackend();
+    const first = render(() => <App />);
+    await createAgentFromPicker();
+    await fireEvent.input(screen.getByRole("textbox", { name: "New agent name" }), {
+      target: { value: "Contract reviewer" },
+    });
+    await fireEvent.input(screen.getByRole("textbox", { name: "What it's for" }), {
+      target: { value: "Reviews supplier contracts before signing" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { name: "Contract reviewer" });
+    first.unmount();
+
+    const second = render(() => <App />);
+    expect(await screen.findByRole("heading", { name: "Contract reviewer" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "New agent" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "New agent name" })).not.toBeInTheDocument();
+    await fireEvent.click(await screen.findByRole("button", { name: /Write it myself/ }));
+    await screen.findByRole("textbox", { name: "Proposed prompt" });
+    second.unmount();
+
+    render(() => <App />);
+    const editor = await screen.findByRole("textbox", { name: "Proposed prompt" });
+    expect(editor).toHaveValue(
+      templatePrompt({
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+      }),
+    );
+    expect(screen.getByLabelText("Message Contract reviewer")).toHaveAttribute(
+      "contenteditable",
+      "false",
+    );
+    expect(window.openbot.agent.confirmSetup).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.confirmSetup).toHaveBeenCalledWith({
+        botId: "bot-new",
+        prompt: templatePrompt({
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+        }),
+      }),
+    );
+    await waitForComposerReady("Contract reviewer");
   });
 
   it("resizes and persists the left and right side panels", async () => {
@@ -1365,38 +2072,6 @@ describe("OpenBot connected desktop shell", () => {
     );
   });
 
-  it("ends the model onboarding once a conversation that looked empty loads", async () => {
-    render(() => <App />);
-    await screen.findByRole("button", { name: "Onboarding model: Luna" });
-
-    emitAgentEvent?.({
-      type: "conversation",
-      snapshot: {
-        botId: "chief",
-        threadId: "thread-chief",
-        activeTurnId: null,
-        revision: 2,
-        messages: [
-          {
-            id: "m1",
-            turnId: "t1",
-            author: "user",
-            text: "Earlier request",
-            createdAt: new Date().toISOString(),
-            status: "completed",
-          },
-        ],
-      },
-    });
-    await screen.findByText("Earlier request");
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: "Onboarding model: Luna" }),
-      ).not.toBeInTheDocument(),
-    );
-    expect(screen.getByLabelText("Message Chief")).toHaveAttribute("contenteditable", "true");
-  });
-
   it("lets a not-yet-started Copilot be chosen so it connects on use", async () => {
     const status = copilotStatus();
     status.auth = { kind: "chatgpt", email: "norbert@example.com" };
@@ -1636,7 +2311,7 @@ describe("OpenBot connected desktop shell", () => {
     vi.mocked(window.openbot.agent.updateBot).mockRejectedValueOnce(new Error("Provider failed"));
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
-    await screen.findByRole("button", { name: "Onboarding model: Luna" });
+    await waitForComposerReady();
 
     await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
     await fireEvent.click(screen.getByRole("option", { name: "Sol" }));
@@ -1645,10 +2320,7 @@ describe("OpenBot connected desktop shell", () => {
       "Could not change model. Try again.",
     );
     expect(screen.getByRole("button", { name: "Agent model: Luna" })).toBeEnabled();
-    expect(
-      screen.queryByRole("listbox", { name: "What do you want me helping with most?" }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Message Chief")).toHaveAttribute("contenteditable", "false");
+    expect(screen.getByLabelText("Message Chief")).toHaveAttribute("contenteditable", "true");
   });
 
   it("locks the header model picker during active work", async () => {
@@ -1767,7 +2439,7 @@ describe("OpenBot connected desktop shell", () => {
     );
   });
 
-  it("shows provider availability during onboarding", async () => {
+  it("shows provider availability while creating an agent", async () => {
     vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce({
       phase: "ready",
       cliVersion: "0.144.1",
@@ -1785,7 +2457,9 @@ describe("OpenBot connected desktop shell", () => {
       message: null,
       fullAccess: true,
     });
+    useGuidedCreationBackend();
     render(() => <App />);
+    await createAgentFromPicker();
 
     const trigger = await screen.findByRole("button", { name: "Onboarding model: Luna" });
     await fireEvent.click(trigger);
@@ -2040,7 +2714,7 @@ describe("OpenBot connected desktop shell", () => {
 
   it("queues from the composer and clears only after success", async () => {
     render(() => <App />);
-    await confirmOnboardingModel();
+    await waitForComposerReady();
     const composer = await screen.findByRole("textbox", { name: "Message Chief" });
     composer.textContent = "Run this Monday";
     await fireEvent.input(composer);
@@ -2055,7 +2729,7 @@ describe("OpenBot connected desktop shell", () => {
     await waitFor(() => expect(composer).toHaveTextContent(""));
   });
 
-  it("shows the first queued message and closes onboarding when the send event arrives", async () => {
+  it("shows the first queued message and drops the ready note when the send event arrives", async () => {
     vi.mocked(window.openbot.agent.sendMessage).mockImplementationOnce(async (input) => {
       emitAgentEvent?.({
         type: "conversation",
@@ -2085,7 +2759,7 @@ describe("OpenBot connected desktop shell", () => {
     });
 
     render(() => <App />);
-    await confirmOnboardingModel();
+    await waitForComposerReady();
     const composer = await screen.findByRole("textbox", { name: "Message Chief" });
     composer.textContent = "Show this message";
     await fireEvent.input(composer);
@@ -2094,12 +2768,11 @@ describe("OpenBot connected desktop shell", () => {
     expect(
       await screen.findByText("Show this message", { selector: ".message-copy" }),
     ).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.queryByText("Choose a model to get started.")).not.toBeInTheDocument();
+    await waitFor(() =>
       expect(
-        screen.queryByRole("listbox", { name: "What do you want me helping with most?" }),
-      ).not.toBeInTheDocument();
-    });
+        screen.queryByText("Chief is ready. Send a message to get started."),
+      ).not.toBeInTheDocument(),
+    );
   });
 
   it("replaces the open conversation live when the agent switches provider", async () => {
@@ -2527,7 +3200,7 @@ describe("OpenBot connected desktop shell", () => {
       new Error("Mailbox unavailable"),
     );
     render(() => <App />);
-    await confirmOnboardingModel();
+    await waitForComposerReady();
     const composer = await screen.findByRole("textbox", { name: "Message Chief" });
     composer.textContent = "Retry me";
     await fireEvent.input(composer);
@@ -2542,7 +3215,7 @@ describe("OpenBot connected desktop shell", () => {
     ]);
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
-    await confirmOnboardingModel();
+    await waitForComposerReady();
     await fireEvent.click(screen.getByRole("button", { name: "Attach a file" }));
     await fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
     expect(await screen.findByText("brief.pdf")).toBeInTheDocument();
@@ -2677,65 +3350,10 @@ describe("OpenBot connected desktop shell", () => {
     });
   });
 
-  it("persists the onboarding focus before queuing the first user message", async () => {
-    render(() => <App />);
-    await screen.findByRole("heading", { name: "Chief" });
-    await confirmOnboardingModel();
-    await fireEvent.click(screen.getByRole("option", { name: /Work & projects/ }));
-    await waitFor(() =>
-      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
-        botId: "chief",
-        role: "Work & projects",
-        description:
-          "Helps plan, organize, and execute ongoing work and projects while keeping priorities, next steps, and deliverables clear.",
-        model: "gpt-5.6-luna",
-        reasoningEffort: "medium",
-      }),
-    );
-    await waitFor(() =>
-      expect(window.openbot.agent.sendMessage).toHaveBeenCalledWith({
-        botId: "chief",
-        text: "Focus on my work and projects. Help me plan, organize, and execute them proactively.",
-        attachmentDraftIds: [],
-      }),
-    );
-    expect(vi.mocked(window.openbot.agent.updateBot).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(window.openbot.agent.sendMessage).mock.invocationCallOrder[0] ?? Number.MAX_VALUE,
-    );
-  });
-
-  it("uses a custom onboarding answer as the persistent agent remit", async () => {
-    render(() => <App />);
-    await screen.findByRole("heading", { name: "Chief" });
-    await confirmOnboardingModel();
-    await fireEvent.click(await screen.findByRole("option", { name: /Something else/ }));
-    expect(window.openbot.agent.sendMessage).not.toHaveBeenCalled();
-
-    const customAnswer = screen.getByRole("textbox", { name: "Custom answer" });
-    expect(customAnswer).toHaveFocus();
-    await fireEvent.input(customAnswer, { target: { value: "Plan product launches" } });
-    await fireEvent.keyDown(customAnswer, { key: "Enter" });
-
-    await waitFor(() =>
-      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
-        botId: "chief",
-        role: "Plan product launches",
-        description: "Primary focus: Plan product launches.",
-        model: "gpt-5.6-luna",
-        reasoningEffort: "medium",
-      }),
-    );
-    expect(window.openbot.agent.sendMessage).toHaveBeenCalledWith({
-      botId: "chief",
-      text: "My main focus for you is: Plan product launches. Treat this as your ongoing specialty.",
-      attachmentDraftIds: [],
-    });
-  });
-
   it("answers model prompts from a separate card while composer remains a queue", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
-    await confirmOnboardingModel();
+    await waitForComposerReady();
     emitAgentEvent?.({
       type: "prompt",
       requestId: "prompt-1",
@@ -2916,10 +3534,200 @@ describe("OpenBot connected desktop shell", () => {
     });
   });
 
+  it("shows and edits the initial prompt in the Context tab of the agent panel", async () => {
+    const updatedAt = "2026-12-14T09:30:00.000Z";
+    vi.mocked(window.openbot.agent.updateBot).mockImplementation(async (input) => ({
+      ...(BOTS.find((bot) => bot.id === input.botId) as BotSummary),
+      ...input,
+      ...(input.description !== undefined
+        ? { instructionsUpdatedAt: updatedAt, instructionUpdates: [updatedAt] }
+        : {}),
+    }));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    // The prompt left Settings.
+    await fireEvent.click(screen.getByRole("button", { name: "View agent settings" }));
+    expect(screen.queryByRole("textbox", { name: "Agent description" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Description")).not.toBeInTheDocument();
+
+    // The Subagents button opens one panel with two tabs: Subagents first, then Context.
+    await fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+    const panel = screen.getByRole("complementary", { name: "Subagents" });
+    expect(
+      within(panel)
+        .getAllByRole("tab")
+        .map((tab) => tab.textContent),
+    ).toEqual(["Subagents", "Context"]);
+    expect(within(panel).getByRole("tab", { name: "Subagents" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await fireEvent.click(within(panel).getByRole("tab", { name: "Context" }));
+    expect(within(panel).getByRole("tab", { name: "Context" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    // An existing agent's description is its initial prompt.
+    expect(within(panel).getByText("Coordinates work")).toBeInTheDocument();
+    expect(within(panel).queryByText(/Last changed/)).not.toBeInTheDocument();
+
+    await fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    const editor = within(panel).getByRole("textbox", { name: "Edit initial prompt" });
+    expect(editor).toHaveValue("Coordinates work");
+    await fireEvent.input(editor, {
+      target: { value: "Coordinates work. Always point out the penalty clause." },
+    });
+    expect(within(panel).getByText("54 / 8,000")).toBeInTheDocument();
+    await fireEvent.click(within(panel).getByRole("button", { name: "Cancel" }));
+    expect(within(panel).getByText("Coordinates work")).toBeInTheDocument();
+    expect(window.openbot.agent.updateBot).not.toHaveBeenCalled();
+
+    await fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    await fireEvent.input(within(panel).getByRole("textbox", { name: "Edit initial prompt" }), {
+      target: { value: "Coordinates work. Always point out the penalty clause." },
+    });
+    await fireEvent.click(within(panel).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
+        botId: "chief",
+        description: "Coordinates work. Always point out the penalty clause.",
+      }),
+    );
+    expect(
+      await within(panel).findByText("Coordinates work. Always point out the penalty clause."),
+    ).toBeInTheDocument();
+    expect(within(panel).getByText(/Last changed/)).toBeInTheDocument();
+
+    emitAgentEvent?.({
+      type: "conversation",
+      snapshot: {
+        botId: "chief",
+        threadId: "thread-chief",
+        activeTurnId: null,
+        revision: 1,
+        messages: [
+          {
+            id: "user-1",
+            author: "user",
+            text: "Review this contract",
+            createdAt: "2026-12-14T09:00:00.000Z",
+            status: "completed",
+          },
+          {
+            id: `instructions-${updatedAt}`,
+            author: "system",
+            source: "system",
+            itemType: "instructionsUpdated",
+            text: "Instructions updated",
+            createdAt: updatedAt,
+            status: "completed",
+          },
+        ],
+      },
+    });
+    const line = await screen.findByRole("note");
+    expect(line).toHaveTextContent("Instructions updated");
+    expect(line).toHaveClass("conversation-notice");
+  });
+
+  it("previews the instructions in Settings and opens them in Context", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([
+      {
+        ...(BOTS[0] as BotSummary),
+        description:
+          "## Role\nYou are Chief.\n\n## Always\n- Point out the penalty clause.\n- Check dates.",
+      },
+      ...BOTS.slice(1),
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(screen.getByRole("button", { name: "View agent settings" }));
+    const settings = screen.getByRole("complementary", { name: "Agent settings" });
+    const section = within(settings).getByRole("region", { name: "Instructions" });
+    // The first three lines of the prompt, blank lines left out.
+    expect(within(section).getByTestId("settings-instructions-preview").textContent).toBe(
+      "## Role\nYou are Chief.\n## Always",
+    );
+
+    await fireEvent.click(within(section).getByRole("button", { name: "Edit in Context" }));
+    expect(screen.queryByRole("complementary", { name: "Agent settings" })).not.toBeInTheDocument();
+    const panel = screen.getByRole("complementary", { name: "Subagents" });
+    expect(within(panel).getByRole("tab", { name: "Context" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(within(panel).getByRole("button", { name: "Edit" })).toBeInTheDocument();
+  });
+
+  it("says when an agent has no instructions yet in Settings", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([
+      { ...(BOTS[0] as BotSummary), description: "" },
+      ...BOTS.slice(1),
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(screen.getByRole("button", { name: "View agent settings" }));
+    const section = within(screen.getByRole("complementary", { name: "Agent settings" })).getByRole(
+      "region",
+      { name: "Instructions" },
+    );
+    expect(within(section).getByText("No instructions yet.")).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Edit in Context" })).toBeInTheDocument();
+  });
+
+  it("rejects a prompt save failure without leaving the editor", async () => {
+    vi.mocked(window.openbot.agent.updateBot).mockRejectedValue(
+      new Error("The instructions are too long (max 8,000 characters)."),
+    );
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    const panel = await openContextTab();
+    await fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    await fireEvent.input(within(panel).getByRole("textbox", { name: "Edit initial prompt" }), {
+      target: { value: "New prompt" },
+    });
+    await fireEvent.click(within(panel).getByRole("button", { name: "Save" }));
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("max 8,000 characters");
+    expect(within(panel).getByRole("textbox", { name: "Edit initial prompt" })).toHaveValue(
+      "New prompt",
+    );
+  });
+
+  it("reopens the agent panel from the header on the Subagents tab", async () => {
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    const panel = await openContextTab();
+    expect(within(panel).getByRole("tab", { name: "Context" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Closing from the header and opening again lands on Subagents, not the last tab.
+    await fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+    expect(screen.queryByRole("complementary", { name: "Subagents" })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+    const reopened = screen.getByRole("complementary", { name: "Subagents" });
+    expect(within(reopened).getByRole("tab", { name: "Subagents" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // The same holds after closing from the panel itself.
+    await fireEvent.click(within(reopened).getByRole("tab", { name: "Context" }));
+    await fireEvent.click(within(reopened).getByRole("button", { name: "Close subagents" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+    expect(
+      within(screen.getByRole("complementary", { name: "Subagents" })).getByRole("tab", {
+        name: "Subagents",
+      }),
+    ).toHaveAttribute("aria-selected", "true");
+  });
+
   it("persists settings and opens managed attachment actions", async () => {
     render(() => <App />);
     await fireEvent.click(await screen.findByRole("button", { name: "View agent settings" }));
-    await screen.findByRole("button", { name: "Onboarding model: Luna" });
+    await waitForComposerReady();
     const name = screen.getByRole("textbox", { name: "Agent name" });
     await fireEvent.input(name, { target: { value: "Coordinator" } });
     await fireEvent.blur(name);
@@ -3200,4 +4008,12 @@ function copilotStatus(): AgentStatus {
     message: null,
     fullAccess: true,
   };
+}
+
+/** The Context tab of the agent panel, opened from the Subagents button of the header. */
+async function openContextTab(): Promise<HTMLElement> {
+  await fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+  const panel = screen.getByRole("complementary", { name: "Subagents" });
+  await fireEvent.click(within(panel).getByRole("tab", { name: "Context" }));
+  return panel;
 }
