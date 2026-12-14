@@ -38,7 +38,7 @@ Quase todos os serviços corporativos mais pedidos são do tipo 2.
 | [Salesforce](https://developer.salesforce.com/docs/platform/hosted-mcp-servers/guide/client-connection-overview.html) | Servidores hospedados na própria organização | 2 | O admin registra o cliente na organização e passa a consumer key | Depende do admin. O endereço varia por organização |
 | [HubSpot](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/integrate-with-the-remote-hubspot-mcp-server.md) | `https://mcp.hubspot.com` | 2 | Criar um "MCP connector" na conta HubSpot, cadastrar a URL de retorno e informar Client ID e secret | Retorno em localhost precisa ser cadastrado à mão |
 | [Stripe](https://docs.stripe.com/mcp) | `https://mcp.stripe.com` | 1 ou 3 | Login, ou uma "agent API key" | O login expira em 14 dias. Mexe com dinheiro: reembolsos e transferências |
-| [Figma](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation) | `https://mcp.figma.com/mcp` | Fechado | Nada que a pessoa resolva sozinha | Só clientes aprovados pela Figma conectam. Até lá, só pela origem (o Codex é aprovado) |
+| [Figma](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation) | `https://mcp.figma.com/mcp` | Fechado | Nada que a pessoa resolva sozinha | Só clientes aprovados pela Figma conectam, e a entrada é por uma lista de espera, sem prazo. Até lá, só pela origem (o Codex é aprovado) |
 | [Zapier](https://docs.zapier.com/mcp/get-started/authentication.md) | `https://mcp.zapier.com/api/v1/connect` | 3 | Criar um servidor no Zapier e gerar um token | Ponte para apps que não têm MCP próprio |
 | Box, ClickUp | `mcp.box.com`, `mcp.clickup.com/mcp` | 2 | App registrado no serviço | **A conferir** na documentação de cada um |
 | Sentry, Intercom, monday.com, Asana, Airtable, Canva, Miro, Zoom | Servidor oficial de cada um | 1 | Só o login | **A conferir** na documentação de cada um |
@@ -52,7 +52,9 @@ não foram abertas na fonte oficial.
 ## Pessoal
 
 Há menos servidores oficiais abertos. Boa parte só existe como programa local mantido pela
-comunidade, ou como conector fechado dentro de outro app.
+comunidade, ou como conector fechado dentro de outro app. Em 14/12/2026 o owner tirou os servidores
+da comunidade do catálogo desta evolução. As linhas marcadas "comunitário" ficam aqui como
+levantamento para a [issue #51](https://github.com/luizbmendonca/openbot/issues/51).
 
 | Serviço | Servidor | Tipo | O que a pessoa precisa | Limites |
 | --- | --- | --- | --- | --- |
@@ -62,8 +64,8 @@ comunidade, ou como conector fechado dentro de outro app.
 | Microsoft pessoal: Outlook.com, OneDrive | Sem servidor oficial | 5, comunitário | App registrado pela pessoa | O Work IQ exige conta de trabalho |
 | [Spotify](https://chatforest.com/reviews/spotify-mcp-server/) | Sem servidor oficial aberto. O conector oficial só existe dentro do Claude | 5, comunitário | App de desenvolvedor no Spotify, com Client ID e secret. Premium para controlar a reprodução | Projetos comunitários com manutenção irregular |
 | [WhatsApp](https://thenewstack.io/meta-mcp-whatsapp-business-claude/) | O servidor oficial da Meta cobre só contas Business e está em beta | Login na conta Meta | Conta WhatsApp Business | Para WhatsApp pessoal só há pontes não oficiais, com risco para a conta |
-| [Home Assistant](https://drydock.si/guides/home-assistant-mcp-server) | `/api/mcp` na instalação da própria pessoa | 1 | Home Assistant com a integração MCP ligada | Aceita só o registro por Client ID Metadata Document. Tem opção só de leitura |
-| Arquivos e notas locais: pastas, Obsidian | Programa local | 5 | Escolher a pasta e confirmar o comando | Roda com as permissões da pessoa na máquina |
+| [Home Assistant](https://www.home-assistant.io/integrations/mcp_server/) | `/api/mcp` na instalação da própria pessoa | 1 | Home Assistant com a integração MCP ligada | Aceita só o registro por Client ID Metadata Document. Tem opção só de leitura |
+| Arquivos e notas locais: pastas (servidor do projeto MCP), Obsidian (comunitário) | Programa local | 5 | Escolher a pasta e confirmar o comando | Roda com as permissões da pessoa na máquina |
 | Apple: Notas, Lembretes, Calendário | Sem servidor oficial | 5, comunitário | Dar as permissões do macOS ao programa | Não pesquisado a fundo |
 | [Mercado Pago](https://www.mercadopago.com.br/developers/pt/docs/mcp-server/overview.md) e Mercado Livre | Servidor oficial remoto | Login OAuth | Conta de vendedor ou desenvolvedor | Voltado a quem integra pagamentos, não a consultar o extrato pessoal |
 | Reuniões e agenda: Granola, Otter, Fireflies, Calendly | Servidor oficial de cada um | 1 | Só o login | **A conferir** na documentação de cada um |

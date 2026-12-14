@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "ready_for_development"
-updated_at: "2026-12-14T14:20:00Z"
+updated_at: "2026-12-14T14:35:00Z"
 ---
 
 # Product Progression — Conexões MCP de um operador
@@ -29,6 +29,7 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 | --- | --- | --- | --- |
 | 01 | [Assistente de configuração e primeira ligação com o Codex](progression/assistente-e-primeira-ligacao-codex.md) | A pessoa pede numa conversa um MCP que já está no Codex, confirma a prévia, e qualquer agente lê um documento sintético por ele, sem novo login e sem nada copiado. Também traz todos os MCPs do Codex de uma vez, numa prévia única. | delivered |
 | 02A | [Qualquer endereço ou comando, direto no Bastion](progression/qualquer-endereco-ou-comando.md) | A pessoa cola um endereço ou um comando e o Bastion descobre o que o servidor exige: login no navegador, chave num campo seguro, nada, ou um comando local confirmado. A conexão aparece em "configurados direto" e qualquer agente a usa. | ready_for_development |
+| 02A2 | [MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md) | A pessoa conecta um MCP que ela mesma fez, na própria máquina, na rede interna ou atrás de um login que ela controla, dizendo ela mesma como ele conecta: cabeçalhos, login com um cliente dela ou login informado à mão. | planned |
 | 02B | [Serviços com app próprio e catálogo de serviços conhecidos](progression/servicos-com-app-proprio-e-catalogo.md) | A pessoa escolhe um serviço num catálogo e é conduzida até a conexão, inclusive nos serviços que exigem um app criado por ela, como Google e Slack. | planned |
 | 02C | [Qualquer origem, inclusive ferramenta corporativa e plugins](progression/qualquer-origem-e-ferramenta-corporativa.md) | Conexões vira o lugar central com três grupos. A pessoa liga um ou todos os MCPs de outro programa, de um plugin ou de uma ferramenta corporativa. | planned |
 | 03 | [Conexões que se mantêm](progression/conexoes-que-se-mantem.md) | As conexões sobrevivem ao reinício, avisam quando um login vai vencer ou precisa ser refeito, ferramentas de mesmo nome mostram a origem, a pessoa remove uma ligação sem mexer na origem e vê, só para consulta, os MCPs configurados direto no Claude. | planned |
@@ -37,17 +38,21 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 
 | Resultado da mudança | Status | Fase(s) |
 | --- | --- | --- |
-| Assistente conversacional de configuração com instruções embutidas | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md), [02A](progression/qualquer-endereco-ou-comando.md), [02B](progression/servicos-com-app-proprio-e-catalogo.md), [02C](progression/qualquer-origem-e-ferramenta-corporativa.md) |
+| Assistente conversacional de configuração com instruções embutidas | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md), [02A](progression/qualquer-endereco-ou-comando.md), [02A2](progression/mcp-interno-ou-caseiro.md), [02B](progression/servicos-com-app-proprio-e-catalogo.md), [02C](progression/qualquer-origem-e-ferramenta-corporativa.md) |
 | Ligar à origem sem copiar segredos, com a origem renovando as permissões | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md), [02C](progression/qualquer-origem-e-ferramenta-corporativa.md) |
 | Codex como primeira origem | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md) |
-| Conexão direta como caminho normal de cadastro | DECIDED | [02A](progression/qualquer-endereco-ou-comando.md), [02B](progression/servicos-com-app-proprio-e-catalogo.md) |
+| Conexão direta como caminho normal de cadastro | DECIDED | [02A](progression/qualquer-endereco-ou-comando.md), [02A2](progression/mcp-interno-ou-caseiro.md), [02B](progression/servicos-com-app-proprio-e-catalogo.md) |
 | Qualquer MCP conecta: login direto, chave de acesso, servidor aberto e comando local | DECIDED | [02A](progression/qualquer-endereco-ou-comando.md) |
-| O Bastion descobre sozinho o que um servidor fora do catálogo exige | DECIDED | [02A](progression/qualquer-endereco-ou-comando.md), [02B](progression/servicos-com-app-proprio-e-catalogo.md) |
+| O Bastion descobre sozinho o que um servidor fora do catálogo exige | DECIDED | [02A](progression/qualquer-endereco-ou-comando.md), [02A2](progression/mcp-interno-ou-caseiro.md) |
+| MCP interno ou caseiro da pessoa conecta, com OAuth e as outras formas importantes | DECIDED | [02A2](progression/mcp-interno-ou-caseiro.md) |
+| Login com um cliente criado pela pessoa (o OAuth do pedido do owner) | DECIDED | [02A2](progression/mcp-interno-ou-caseiro.md) |
+| A pessoa diz como o servidor conecta: vários cabeçalhos, login informado à mão com escopos, cabeçalho e login juntos, regra para endereço sem criptografia e certificados do sistema | INFERRED | [02A2](progression/mcp-interno-ou-caseiro.md) |
+| Editar uma conexão direta sem recriar | INFERRED | [02A2](progression/mcp-interno-ou-caseiro.md) |
 | Valores secretos só por campo seguro, guardados no armazenamento seguro do sistema | DECIDED | [02A](progression/qualquer-endereco-ou-comando.md) |
-| Serviços que exigem app criado pela pessoa, com passo a passo | DECIDED | [02B](progression/servicos-com-app-proprio-e-catalogo.md) |
+| Serviços que exigem app criado pela pessoa, com passo a passo | DECIDED | [02A2](progression/mcp-interno-ou-caseiro.md) (login com um cliente informado), [02B](progression/servicos-com-app-proprio-e-catalogo.md) (passo a passo por serviço) |
 | Catálogo de serviços conhecidos, de trabalho e pessoais | DECIDED | [02B](progression/servicos-com-app-proprio-e-catalogo.md) |
-| Servidores comunitários no catálogo, com aviso | ASSUMED | [02B](progression/servicos-com-app-proprio-e-catalogo.md) |
-| Página de retorno e ficha pública do Bastion num endereço HTTPS | OPEN | [02B](progression/servicos-com-app-proprio-e-catalogo.md) |
+| Servidores comunitários no catálogo, com aviso | EXCLUDED | fora — [issue #51](https://github.com/luizbmendonca/openbot/issues/51) |
+| Página de retorno e ficha pública do Bastion em `bastion.oddworks.space` | DECIDED | [02B](progression/servicos-com-app-proprio-e-catalogo.md) |
 | Prévia de um servidor direto destaca as ferramentas que escrevem ou apagam | INFERRED | [02A](progression/qualquer-endereco-ou-comando.md) |
 | Conexões continuam cadastradas depois de reiniciar o app | DECIDED | [02A](progression/qualquer-endereco-ou-comando.md) (conexão direta), [03](progression/conexoes-que-se-mantem.md) (estado e novo teste) |
 | Origem genérica: outro app ou ferramenta corporativa | DECIDED | [02C](progression/qualquer-origem-e-ferramenta-corporativa.md) |
@@ -63,6 +68,8 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 | Ferramentas de mesmo nome distinguíveis pela origem | DECIDED | [03](progression/conexoes-que-se-mantem.md) |
 | Remover a ligação sem revogar na origem | DECIDED | [02A](progression/qualquer-endereco-ou-comando.md) (conexão direta), [03](progression/conexoes-que-se-mantem.md) (ligação pela origem) |
 | Controle por agente e tarefa, escrita confirmada e reconciliação | EXCLUDED | fora — [issue #23](https://github.com/luizbmendonca/openbot/issues/23) |
+| App oficial do Bastion já aprovado em cada serviço | EXCLUDED | fora — depende dos fornecedores, fica para depois |
+| Formas avançadas de servidores internos: acesso de máquina, cabeçalho gerado por comando, certificado desconhecido ou de cliente, login gerenciado pela empresa | ASSUMED | fora por enquanto, a confirmar com o owner |
 | Instruções e automações de plugins nos agentes do Bastion | EXCLUDED | fora — outra mudança de produto |
 | Conexões compartilhadas entre pessoas | EXCLUDED | fora — Parte 3 |
 
@@ -70,8 +77,10 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 
 - A fase 01 entrega o ciclo completo com uma origem só (Codex). A 02A entrega sozinha o "conectar
   direto" para os servidores que não exigem app próprio e deixa prontos o login, o campo seguro e o
-  grupo "configurados direto", de que as fases seguintes dependem. A 02B acrescenta os serviços com
-  app próprio, entre eles o Google, e o catálogo. A 02C transforma
+  grupo "configurados direto", de que as fases seguintes dependem. A 02A2 acrescenta o que um MCP
+  interno ou caseiro precisa, inclusive o login com um cliente informado pela pessoa. A 02B
+  reaproveita esse login e acrescenta o passo a passo dos serviços com app próprio, entre eles o
+  Google, e o catálogo. A 02C transforma
   Conexões no lugar central e generaliza a ligação para outras origens e plugins. A 03 cuida do que
   acontece com o tempo.
 - Ajuste de 14/12/2026 (manhã): o owner pediu a tela central e o cadastro direto como caminho
@@ -79,9 +88,14 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 - Ajuste de 14/12/2026 (plano aprovado): a fase 02 foi dividida em três porque, com catálogo, chave
   de acesso e plugins, ela deixava de ser pequena e testável. O conteúdo da antiga fase 02 está
   todo coberto por 02A, 02B e 02C. O brief da 02C mantém o arquivo da antiga fase 02.
-- `[ASSUMED]` Com conexão direta, um agente passa a poder escrever em serviços como Slack e Stripe.
-  O plano recomenda tratar o controle por agente e a confirmação de escrita logo depois da 02B. A
-  confirmar com o owner. Isso continua fora desta evolução e entra como evolução própria a partir da
+- Ajuste de 14/12/2026 (respostas do owner): entrou a fase 02A2, MCP interno ou caseiro, logo
+  depois da 02A. `[INFERRED]` A posição antes da 02B é proposta do Product Lead, porque o login com
+  um cliente informado é a base do passo a passo da 02B. O owner pode inverter. O login com cliente
+  informado para servidores fora do catálogo saiu da 02B e foi para a 02A2, também como proposta. A consequência é que o passo a passo do Google vem uma fase depois. Os servidores da
+  comunidade saíram do catálogo e foram para a [issue #51](https://github.com/luizbmendonca/openbot/issues/51). O brief da 02A não mudou.
+- `[DECIDED]` Com conexão direta, um agente passa a poder escrever em serviços como Slack e Stripe.
+  O owner confirmou em 14/12/2026 que o controle por agente e a confirmação de escrita vêm logo
+  depois da 02B, com um modo de acesso total para quem não quiser ser perguntado a cada vez. Isso continua fora desta evolução. `[INFERRED]` Entra como evolução própria a partir da
   [issue #23](https://github.com/luizbmendonca/openbot/issues/23). A
   [issue #37](https://github.com/luizbmendonca/openbot/issues/37) trata o mesmo cuidado para
   workflows.

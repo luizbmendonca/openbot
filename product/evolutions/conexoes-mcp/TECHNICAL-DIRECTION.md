@@ -2,7 +2,7 @@
 schema_version: "technical-direction/1"
 product_id: "bastion"
 execution_policy: "advisory_non_blocking"
-updated_at: "2026-12-14T14:20:00Z"
+updated_at: "2026-12-14T14:35:00Z"
 ---
 
 # Technical Direction — Conexões MCP de um operador
@@ -90,6 +90,19 @@ recomendação. Nenhuma recomendação, estudo ou incerteza aqui bloqueia o dese
   clientes aprovados"; nesse caso a mensagem diz as duas possibilidades. Renovação automática e serializada
   por conexão; alguns serviços trocam o token de renovação a cada uso. Falha na renovação vira
   "precisa conectar".
+- **Direção recomendada — MCP interno ou caseiro:** a forma que a pessoa informa vale mais do que
+  a sonda. Guardar por conexão uma lista de cabeçalhos com nome e valor, e não um só. No login com
+  cliente informado, o secret é opcional (cliente público) e a URL de retorno usa uma porta fixa,
+  porque os provedores conferem essa URL letra por letra. Aceitar o endereço dos metadados do
+  provedor de login informado à mão e escopos fixados pela pessoa. Quando há cabeçalhos e login,
+  mandar os cabeçalhos, menos o `Authorization`, também nas chamadas de login para o mesmo endereço
+  do servidor. Não fazer login nem mandar valor secreto por endereço sem criptografia fora da
+  própria máquina. Certificados: usar os que o sistema já confia e nunca desligar a verificação.
+  Acesso de máquina, cabeçalho gerado por comando e certificado desconhecido ficam fora por
+  enquanto. Se entrarem: a extensão oficial de acesso de máquina recomenda a chave privada em vez
+  do secret; o comando que gera cabeçalhos roda ao conectar, com tempo limite, e de novo uma vez
+  quando o servidor responde `401` ou `403`; e a confiança num certificado desconhecido vale só
+  para aquela conexão.
 - **Direção recomendada — valores secretos:** um campo do próprio app, fora da conversa, que grava
   direto no armazenamento seguro do sistema (o cofre que já guarda a credencial do Gmail). Onde o
   sistema não tem cofre real, recusar.
@@ -100,10 +113,13 @@ recomendação. Nenhuma recomendação, estudo ou incerteza aqui bloqueia o dese
   todos, e os agentes não mudam, porque já chamam as conexões por um canal único que o host
   despacha.
 - **Fica com o Development:** a forma do retorno local, o desenho do campo seguro, como a sonda e o
-  cliente se dividem, e o armazenamento seguro de cada plataforma.
-- **Decisão do owner em aberto:** um endereço HTTPS do Bastion para a ficha pública do cliente
-  (Client ID Metadata Document) e para uma página de retorno. Sem ele, servidores que só aceitam
-  esse registro e serviços que não aceitam retorno local aparecem com a limitação explicada.
+  cliente se dividem, o armazenamento seguro de cada plataforma, e como a pessoa informa e edita a
+  forma de conexão de um MCP interno.
+- **Decisão do owner:** o Bastion usa `bastion.oddworks.space` para a ficha pública do cliente
+  (Client ID Metadata Document) e para uma página de retorno, a partir da fase 02B. São dois
+  arquivos estáticos. A recomendação é hospedá-los no GitHub Pages, num repositório público
+  pequeno. Antes disso, servidores que só aceitam esse registro e serviços que não aceitam retorno
+  local aparecem com a limitação explicada.
 - **Falha:** se a autorização falhar, a conexão fica em "precisa conectar", e a pessoa pode
   cancelar. Servidor que só aceita clientes aprovados pelo fornecedor: explicar e não salvar.
 
@@ -114,8 +130,8 @@ recomendação. Nenhuma recomendação, estudo ou incerteza aqui bloqueia o dese
 - **Invariante:** o catálogo é atalho. Um servidor fora dele conecta pelo mesmo caminho da conexão
   direta.
 - **Direção recomendada:** um arquivo de dados que acompanha o app, sem código por serviço. Cada
-  entrada guarda nome, grupo (trabalho ou pessoal), quem mantém o servidor (o serviço ou a
-  comunidade), endereço ou comando com versão fixada, tipo de conexão, o guia do app próprio (link
+  entrada guarda nome, grupo (trabalho ou pessoal), quem mantém o servidor, endereço ou comando
+  com versão fixada, tipo de conexão, o guia do app próprio (link
   do painel, passos, URL de retorno, escopos), endereço só de leitura quando existe, o que vem
   desmarcado por risco, exigências que a pessoa não resolve sozinha (admin, plano, conta de
   trabalho), prazo de validade do login, e fonte com data da última conferência.
@@ -124,6 +140,8 @@ recomendação. Nenhuma recomendação, estudo ou incerteza aqui bloqueia o dese
   cada endereço e aponta quando o tipo de login mudou ou o servidor saiu do ar. O registro oficial
   de MCPs pode alimentar a busca de servidores fora do catálogo, sempre tratados como não
   conferidos.
+- **Fora por decisão do owner:** nesta evolução o catálogo só traz servidores mantidos pelo próprio
+  serviço. Os da comunidade ficam para a [issue #51](https://github.com/luizbmendonca/openbot/issues/51).
 - **Fica com o Development:** o formato do arquivo, onde a rotina de conferência roda e como o
   catálogo é atualizado entre versões do app.
 - **Falha:** uma entrada desatualizada cai no caminho da sonda, que é a fonte da verdade na hora de
@@ -182,7 +200,8 @@ seguintes reutilizam os três.
 
 - [Cenários de teste MCP01–MCP06](studies/cenarios-de-teste.md). **Leia quando:** for entregar
   qualquer fase, para escolher os cenários que demonstram o resultado.
-- [Como cadastrar um MCP direto](studies/conexao-direta.md). **Leia quando:** for entregar a fase
-  02A ou a 02B, para o fluxo de login, o caso Google e as opções descartadas.
+- [Como cadastrar um MCP direto](studies/conexao-direta.md). **Leia quando:** for entregar a fase 02A, a 02A2 ou a 02B, para o fluxo de login, o caso Google e as opções descartadas.
 - [Catálogo de serviços e o que cada um exige](studies/catalogo-de-servicos.md). **Leia quando:**
   for entregar a fase 02B ou acrescentar um serviço ao catálogo.
+- [O que um MCP interno ou caseiro precisa para conectar](studies/mcp-interno-ou-caseiro.md).
+  **Leia quando:** for entregar a fase 02A2.
