@@ -2,17 +2,19 @@
 schema_version: "product-change/1"
 product_id: "bastion"
 evolution_id: "operador-individual"
-updated_at: "2026-12-14T01:20:00Z"
+updated_at: "2026-12-14T08:45:00Z"
 ---
 
 # Product Change — Um operador que continua o trabalho
 
 > **Leitura atual:** Uma pessoa usa o Bastion sozinha, por meses, na mesma conversa. Ela conversa
-> com modelos na nuvem ou no próprio computador, autoriza ações com prazo e confere o recibo, manda
-> um agente pesquisar e recebe os achados com fonte, e agenda trabalho que roda uma única vez por
-> disparo. A memória da conversa é a do provedor. A memória própria do Bastion saiu desta evolução
+> com modelos na nuvem, manda um agente pesquisar e recebe os achados com fonte, agenda trabalho
+> que roda uma única vez por disparo e recebe o resultado no Gmail. Ela instala e atualiza a
+> primeira versão por um pacote próprio. A memória da conversa é a do provedor. A memória própria do Bastion saiu desta evolução
 > e virou a [issue #27](https://github.com/luizbmendonca/openbot/issues/27).
-> O owner ordenou as fases em 13/12/2026: mais provedores primeiro, depois o agendador.
+> O owner ordenou as fases em 13/12/2026: mais provedores primeiro, depois o agendador. Em
+> 14/12/2026 tirou as autorizações com prazo, moveu os modelos locais para uma evolução própria e
+> pôs o pacote como último passo desta evolução.
 
 Migrado do [plano da Parte 1](https://github.com/luizbmendonca/openbot/blob/73bc2ab344c65a122cb817b56f87f5d5faad17b2/docs/evolucoes/operador-individual/PLANO-DE-EVOLUCAO.md) de
 10/12/2026 e redefinido pelo owner em 13/12/2026 (ver [Decisão do owner](#decisão-do-owner)). Este
@@ -56,24 +58,26 @@ ele como já faz com Codex e Claude.
 
 ## Experiência que muda
 
-1. A pessoa escolhe o provedor do agente, inclusive Ollama ou LM Studio, e troca no meio da
-   conversa. Quando o novo modelo não recebeu uma decisão antiga, o agente diz que falta a fonte e
-   a pessoa aponta a mensagem.
-2. Ela autoriza uma ação com prazo ou uso único e define até quando uma informação pode ser
-   guardada. O app mostra um recibo com a fonte e o vencimento, e confere tudo de novo na hora da
-   ação.
-3. Ela pede uma pesquisa. O agente abre uma sessão filha, e a conversa principal recebe achados,
+1. A pessoa escolhe o provedor do agente entre Codex, Claude, GitHub Copilot, Gemini e Grok.
+2. Ela pede uma pesquisa. O agente abre uma sessão filha, e a conversa principal recebe achados,
    fontes e o que ficou sem resposta.
-4. Ela cria uma rotina por agenda ou por evento. Cada disparo gera uma única entrega, e um envio de
+3. Ela cria uma rotina por agenda ou por evento, com data de fim opcional. Cada disparo gera uma única entrega, e um envio de
    resultado incerto é reconciliado antes de repetir.
-5. Ela publica um resultado por um conector pessoal e consegue conferir o recibo depois.
-6. Ela instala e atualiza o app por um pacote próprio do Bastion.
+4. Ela publica um resultado por um conector pessoal e consegue conferir o recibo depois.
+5. Ela instala e atualiza o app por um pacote próprio do Bastion.
 
 ## Escopo e limites
 
-Dentro: modelos locais e troca de provedor, autorizações com prazo e recibo, prazo de guarda por
-fonte, pesquisa delegada com fontes, rotinas e webhooks, publicação por conector pessoal, mais
-provedores, e pacote com atualização.
+Dentro: mais provedores, rotinas e webhooks com data de fim, pesquisa delegada com fontes,
+publicação por conector pessoal, e pacote com atualização.
+
+- `[EXCLUDED]` Modelos locais e troca de provedor na mesma conversa. Isso é da evolução
+  [`modelos-locais`](../modelos-locais/PRODUCT-CHANGE.md).
+- `[EXCLUDED]` Prazo de guarda de uma informação. Esquecer no prazo exige que o Bastion guarde a
+  informação, e isso é memória própria ([issue #27](https://github.com/luizbmendonca/openbot/issues/27)).
+- `[EXCLUDED]` Autorização com prazo ou uso único. A aprovação por versão da rotina e por envio já
+  cobre o que esta evolução faz, e o Gmail só envia para a própria conta. Volta quando existir uma
+  ação de risco maior: envio a terceiros, compra ou revisão entre pessoas.
 
 - `[EXCLUDED]` Memória própria do Bastion, seletor Nativo/OpenBot/Siesta e o motor Siesta.
   [Issue #27](https://github.com/luizbmendonca/openbot/issues/27).
@@ -87,19 +91,19 @@ provedores, e pacote com atualização.
 - `[EVIDENCED]` Comparativo com o Codex real, 33 conversas e 2.010 pedidos. No roteiro selado, a
   memória OpenBot acertou 18 e 19 de 73 campos e a nativa 73 de 73.
   [Relatório](https://github.com/luizbmendonca/openbot/blob/73bc2ab344c65a122cb817b56f87f5d5faad17b2/docs/evolucoes/operador-individual/G04-ESTRATEGIAS.md).
-- `[EVIDENCED]` Na troca Ollama → LM Studio → Ollama, a memória nativa pediu a fonte de novo.
-  [Trocas entre modelos reais](https://github.com/luizbmendonca/openbot/blob/73bc2ab344c65a122cb817b56f87f5d5faad17b2/docs/evolucoes/operador-individual/P01-ESTRATEGIAS-LOCAIS.json).
 - `[EVIDENCED]` Um prazo de guarda dito com a data antes do verbo não foi registrado pelo piloto, e
-  o dado vencido voltou a aparecer. A interpretação do pedido por padrões de frase é frágil.
-- `[INFERRED]` Recibo visível e conferência na hora da ação valem mais para a confiança do operador
-  do que lembrar mais fatos.
+  o dado vencido voltou a aparecer. A interpretação do pedido por padrões de frase é frágil. Fica
+  como referência para a issue #27.
+- `[EVIDENCED]` Hoje a rotina tem agenda, aprovação da versão e envio por e-mail, mas não tem data
+  de fim (`src/shared/routines.ts`).
 - Alternativa descartada: mesclar a PR #5 inteira. São 150 mil linhas, oito etapas juntas e 15
   arquivos em conflito com a `main`.
 
 ## Capacidades e interações
 
-- Rodar provedores locais e remotos pelo mesmo contrato, com a conversa preservada na troca.
-- Registrar autorização, prazo e recibo com a mensagem de origem, e conferir no momento do efeito.
+- Rodar os provedores pelo mesmo contrato. A evolução `modelos-locais` reaproveita esse contrato.
+- Encerrar os disparos de uma rotina na data de fim.
+- Empacotar, atualizar e restaurar o perfil.
 - Isolar uma sessão filha e devolver só achados e fontes.
 - Disparar por agenda e por evento com identidade única de entrega.
 - O harness de avaliação do piloto (roteiros selados e replay) continua no branch do Codex e serve
@@ -107,13 +111,10 @@ provedores, e pacote com atualização.
 
 ## Decisões, suposições e pontos abertos
 
-- `[ASSUMED]` O pedido de prazo ou de autorização é interpretado pelo modelo e proposto ao app como
-  uma operação estruturada, que o app valida e mostra em recibo. Se o Development achar caminho
-  melhor, a exigência de produto é só o recibo correto para frases em qualquer ordem.
 - `[ASSUMED]` As partes do piloto que dependem da memória OpenBot são religadas ao serem trazidas.
   O comportamento do piloto é referência, não contrato.
-- `[OPEN]` Se a fase de pacote e atualização ainda é necessária depois do trabalho de release já
-  feito na `main`. Reavaliar ao chegar nela.
+- `[DECIDED]` A fase de pacote é necessária: ela fecha a primeira versão que o owner usa no mundo
+  real. Parte do workflow de release que a `main` já tem.
 - `[OPEN]` Uma rodada antiga do piloto registrou uma chamada a conector externo com destino e
   efeito indeterminados. O owner confere as contas ligadas ao Codex daquele Mac.
 
@@ -126,3 +127,9 @@ seguinte, e manter todo o histórico de testes do Codex nos branches atuais.
 No mesmo dia, ordenou as fases: mais provedores primeiro (o GitHub Copilot é fundamental), depois
 o agendador de rotinas, que é a fase mais importante, depois a pesquisa delegada. Autorizações com
 prazo e recibo e os modelos locais ficam para o fim.
+
+Em 14/12/2026 o owner reordenou o fim. O instalador vem logo depois das fases em andamento e fecha
+a primeira versão empacotada, sem modelos locais, para uso no mundo real. Os modelos locais viram
+uma evolução seguinte. As autorizações com prazo saem: a data de fim vira um ajuste do agendador, o
+prazo de guarda vai para a issue #27 e a autorização com prazo ou uso único espera uma ação de
+risco maior.
