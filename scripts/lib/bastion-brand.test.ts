@@ -52,9 +52,12 @@ async function iconFixture(): Promise<{
 const quiet = () => undefined;
 
 describe("prepareBastionAssets", () => {
-  it("skips quietly in optional mode without a source or a network request", async () => {
+  it("downloads verified icons from the default catalog in optional mode", async () => {
     const { outputDir, assets } = await iconFixture();
-    const fetchSpy = vi.fn<typeof fetch>();
+    const fetchSpy = vi.fn<typeof fetch>(async (input) => {
+      const name = String(input).split("/").at(-1) ?? "";
+      return new Response(FIXTURE_FILES[name] ?? "", { status: FIXTURE_FILES[name] ? 200 : 404 });
+    });
     await expect(
       prepareBastionAssets({
         outputDir,
@@ -64,8 +67,38 @@ describe("prepareBastionAssets", () => {
         fetch: fetchSpy,
         log: quiet,
       }),
+    ).resolves.toBe("prepared");
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toMatch(
+      /^https:\/\/bastion-assets\.bmn-luiz\.chatgpt\.site\/v2\/icon\./,
+    );
+    await expect(readFile(join(outputDir, "renderer", "icon.png"), "utf8")).resolves.toBe(
+      "fixture png",
+    );
+  });
+
+  it.each([
+    ["a network failure", async () => Promise.reject(new TypeError("fetch failed"))],
+    ["HTTP 403", async () => new Response("denied", { status: 403 })],
+    ["a checksum mismatch", async () => new Response("tampered", { status: 200 })],
+  ])("falls back with one warning on %s in optional mode", async (_label, respond) => {
+    const { outputDir, assets } = await iconFixture();
+    await mkdir(join(outputDir, "renderer"), { recursive: true });
+    await writeFile(join(outputDir, "renderer", "icon.png"), "stale");
+    const log = vi.fn();
+    await expect(
+      prepareBastionAssets({
+        outputDir,
+        assets,
+        optional: true,
+        env: {},
+        fetch: vi.fn<typeof fetch>(respond),
+        log,
+      }),
     ).resolves.toBe("skipped");
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("built-in fallback mark"));
+    await expect(readFile(join(outputDir, "renderer", "icon.png"))).rejects.toThrow();
+    await expect(readFile(join(outputDir, "icon.icns"))).rejects.toThrow();
   });
 
   it("copies verified icons from BASTION_BRAND_DIR and then reuses the cache", async () => {
@@ -147,16 +180,6 @@ describe("prepareBastionAssets", () => {
     await expect(readFile(join(outputDir, "renderer", "icon.png"))).rejects.toThrow();
   });
 
-  it("removes unverified cached art in optional mode", async () => {
-    const { outputDir, assets } = await iconFixture();
-    await mkdir(join(outputDir, "renderer"), { recursive: true });
-    await writeFile(join(outputDir, "renderer", "icon.png"), "stale");
-    await expect(
-      prepareBastionAssets({ outputDir, assets, optional: true, env: {}, log: quiet }),
-    ).resolves.toBe("skipped");
-    await expect(readFile(join(outputDir, "renderer", "icon.png"))).rejects.toThrow();
-  });
-
   it("downloads from a plain HTTPS mirror and refuses other URLs", async () => {
     const { outputDir, assets } = await iconFixture();
     const fetchSpy = vi.fn<typeof fetch>(async (input) => {
@@ -200,6 +223,37 @@ describe("prepareBastionAssets", () => {
       }),
     ).rejects.toThrow("HTTP 403");
   });
+
+  it("fails in strict mode when the catalog serves art that does not verify", async () => {
+    const { outputDir, assets } = await iconFixture();
+    const fetchSpy = vi.fn<typeof fetch>(async () => new Response("tampered", { status: 200 }));
+    await expect(
+      prepareBastionAssets({
+        outputDir,
+        assets,
+        optional: false,
+        env: {},
+        fetch: fetchSpy,
+        log: quiet,
+      }),
+    ).rejects.toThrow(/checksum mismatch/);
+    await expect(readFile(join(outputDir, "renderer", "icon.png"))).rejects.toThrow();
+  });
+
+  it("still fails in optional mode when a configured mirror is unreachable", async () => {
+    const { outputDir, assets } = await iconFixture();
+    const fetchSpy = vi.fn<typeof fetch>(async () => new Response("denied", { status: 403 }));
+    await expect(
+      prepareBastionAssets({
+        outputDir,
+        assets,
+        optional: true,
+        env: { BASTION_BRAND_URL: "https://mirror.example/v1" },
+        fetch: fetchSpy,
+        log: quiet,
+      }),
+    ).rejects.toThrow("HTTP 403");
+  });
 });
 
 describe("prepareBastionAvatarPack", () => {
@@ -212,20 +266,46 @@ describe("prepareBastionAvatarPack", () => {
     return { source, destination: join(root, "build", "avatar-pack.generated.json") };
   }
 
-  it("writes null without a network request when optional and no source is set", async () => {
+  it("downloads the pinned pack from the default catalog in optional mode", async () => {
     const { destination } = await packFixture();
-    const fetchSpy = vi.fn<typeof fetch>();
+    const fetchSpy = vi.fn<typeof fetch>(async () => new Response(pack, { status: 200 }));
     await expect(
       prepareBastionAvatarPack({
         destination,
+        sha256: sha256(Buffer.from(pack)),
         optional: true,
         env: {},
         fetch: fetchSpy,
         log: quiet,
       }),
+    ).resolves.toBe("prepared");
+    await expect(readFile(destination, "utf8")).resolves.toBe(pack);
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toBe(
+      "https://bastion-assets.bmn-luiz.chatgpt.site/avatars/v1/pack.json",
+    );
+  });
+
+  it.each([
+    ["a network failure", async () => Promise.reject(new TypeError("fetch failed"))],
+    ["HTTP 403", async () => new Response("denied", { status: 403 })],
+    ["a checksum mismatch", async () => new Response("tampered", { status: 200 })],
+  ])("writes null with one warning on %s in optional mode", async (_label, respond) => {
+    const { destination } = await packFixture();
+    await mkdir(join(destination, ".."), { recursive: true });
+    await writeFile(destination, pack);
+    const log = vi.fn();
+    await expect(
+      prepareBastionAvatarPack({
+        destination,
+        optional: true,
+        env: {},
+        fetch: vi.fn<typeof fetch>(respond),
+        log,
+      }),
     ).resolves.toBe("unavailable");
     await expect(readFile(destination, "utf8")).resolves.toBe("null\n");
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("built-in silhouettes"));
   });
 
   it("copies a verified pack from BASTION_AVATAR_PACK and then reuses it", async () => {
@@ -263,16 +343,6 @@ describe("prepareBastionAvatarPack", () => {
       }),
     ).rejects.toThrow("Bastion avatar pack checksum mismatch.");
     await expect(readFile(destination)).rejects.toThrow();
-  });
-
-  it("replaces a stale pack with null in optional mode", async () => {
-    const { destination } = await packFixture();
-    await mkdir(join(destination, ".."), { recursive: true });
-    await writeFile(destination, pack);
-    await expect(
-      prepareBastionAvatarPack({ destination, optional: true, env: {}, log: quiet }),
-    ).resolves.toBe("unavailable");
-    await expect(readFile(destination, "utf8")).resolves.toBe("null\n");
   });
 
   it("accepts an explicit BASTION_AVATAR_PACK_SHA256 override in optional mode", async () => {
