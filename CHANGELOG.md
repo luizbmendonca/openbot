@@ -5,6 +5,16 @@ All notable changes to Bastion will be documented here. The project follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+### Added
+
+- Gemini and Grok as agent providers, in beta, through the ACP adapter.
+- A Providers screen that lists every provider, its status, and how to connect more.
+- Connect any MCP server directly in Bastion, by address or command, without going through Codex.
+- Conversation history across providers: switching an agent's provider keeps the conversation,
+  with a transcript and one session per provider.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

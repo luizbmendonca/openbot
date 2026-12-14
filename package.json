@@ -1,7 +1,7 @@
 {
   "name": "openbot",
   "productName": "Bastion",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A local-first multi-agent desktop workspace for Codex and Claude.",
   "author": {
     "name": "Norbert Bodziony",
