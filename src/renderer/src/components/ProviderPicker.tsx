@@ -7,6 +7,8 @@ export interface ProviderPickerOption {
   state: AgentProviderState;
   message?: string | null;
   email?: string | null;
+  /** What the provider can do, in a few words. */
+  detail?: string | null;
 }
 
 interface ProviderPickerProps {
@@ -79,6 +81,9 @@ export function ProviderPicker(props: ProviderPickerProps) {
                   <Show when={option.email}>
                     {(email) => <small class="provider-picker-email">{email()}</small>}
                   </Show>
+                  <Show when={option.detail}>
+                    {(detail) => <small class="provider-picker-detail">{detail()}</small>}
+                  </Show>
                 </span>
                 <span class={`provider-picker-status provider-picker-status-${option.state}`}>
                   <i aria-hidden="true" />
@@ -100,5 +105,6 @@ function providerStatusLabel(state: AgentProviderState): string {
   if (state === "not-installed") return "Not installed";
   if (state === "outdated") return "Update required";
   if (state === "error") return "Unavailable";
+  if (state === "not-started") return "Connects when chosen";
   return "Checking";
 }

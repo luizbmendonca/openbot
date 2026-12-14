@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { APP_NAME } from "../../../shared/branding";
 import type {
+  AgentProviderCapabilities,
   AgentProviderId,
   AgentProviderState,
   AgentStatus,
@@ -9,6 +10,7 @@ import type {
   MacPermissionId,
   MacPermissionsState,
 } from "../../../shared/ipc";
+import { AGENT_PROVIDER_IDS, AGENT_PROVIDERS } from "../../../shared/providers";
 import { BastionMark } from "./BastionMark";
 import { ProviderPicker, type ProviderPickerOption } from "./ProviderPicker";
 
@@ -24,16 +26,10 @@ interface InitialSetupProps {
 const PROVIDERS: Array<{
   id: AgentProviderId;
   name: string;
-}> = [
-  {
-    id: "codex",
-    name: "Codex",
-  },
-  {
-    id: "claude",
-    name: "Claude",
-  },
-];
+}> = AGENT_PROVIDER_IDS.map((id) => ({ id, name: AGENT_PROVIDERS[id].label }));
+
+/** Providers that start only on use; choosing one as the default checks it first. */
+const VERIFIED_ON_SAVE = new Set<AgentProviderId>(["copilot"]);
 
 const PERMISSIONS: Array<{
   id: MacPermissionId;
@@ -72,10 +68,38 @@ export function InitialSetup(props: InitialSetupProps) {
         ...provider,
         state: status?.state ?? fallbackProviderState(props.agentStatus),
         message: status?.message,
-        email: status?.email,
+        // GitHub accounts are a login, not an email: say which account authorized Copilot.
+        email:
+          status?.account && status.account !== status.email
+            ? `Authorized by ${status.account}`
+            : status?.email,
+        detail: capabilitySummary(
+          status?.capabilities ?? AGENT_PROVIDERS[provider.id].capabilities,
+        ),
       };
     }),
   );
+  const selectedOption = createMemo(() =>
+    providerOptions().find((provider) => provider.id === selectedProvider()),
+  );
+  /** Copilot connects lazily: before it is the default, say whether it is verified or broken. */
+  const verificationNote = createMemo(() => {
+    const option = selectedOption();
+    if (!option || !VERIFIED_ON_SAVE.has(option.id) || option.state === "available") return null;
+    // While Copilot is checking, its message is the progress, such as the runtime download.
+    if (option.state === "checking" && option.message) {
+      return { text: option.message, unverified: true };
+    }
+    if (option.state === "not-started" || option.state === "checking") {
+      // Before Continue, say when choosing it downloads a runtime (the probe's message).
+      const download = option.state === "not-started" && option.message ? ` ${option.message}` : "";
+      return {
+        text: `${option.name} is not verified yet. ${APP_NAME} checks it when you continue.${download}`,
+        unverified: true,
+      };
+    }
+    return { text: option.message ?? `${option.name} is unavailable.`, unverified: false };
+  });
   const availableProviders = createMemo(() =>
     providerOptions().filter((provider) => provider.state === "available"),
   );
@@ -126,7 +150,7 @@ export function InitialSetup(props: InitialSetupProps) {
     try {
       await props.onSave(provider);
     } catch (cause) {
-      setError(errorMessage(cause, `${APP_NAME} could not save your provider.`));
+      setError(ipcErrorMessage(errorMessage(cause, `${APP_NAME} could not save your provider.`)));
       setSaving(false);
     }
   }
@@ -208,6 +232,18 @@ export function InitialSetup(props: InitialSetupProps) {
           </section>
         </Show>
 
+        <Show when={!error() && verificationNote()}>
+          {(note) => (
+            <p
+              class="initial-setup-error"
+              classList={{ "initial-setup-note": note().unverified }}
+              role="note"
+            >
+              {note().text}
+            </p>
+          )}
+        </Show>
+
         <Show when={error()}>
           <p class="initial-setup-error" role="alert">
             {error()}
@@ -227,7 +263,9 @@ export function InitialSetup(props: InitialSetupProps) {
             onClick={() => void save()}
           >
             {saving()
-              ? "Saving…"
+              ? selectedOption() && verificationNote()
+                ? `Checking ${selectedOption()?.name}…`
+                : "Saving…"
               : props.reviewing
                 ? "Save changes"
                 : selectedProvider()
@@ -257,7 +295,18 @@ function permissionLabel(state: MacPermissionsState["screenRecording"]): string 
 }
 
 function providerName(provider: AgentProviderId | null): string {
-  return provider === "claude" ? "Claude" : "Codex";
+  return AGENT_PROVIDERS[provider ?? "codex"].label;
+}
+
+function capabilitySummary(capabilities: AgentProviderCapabilities): string {
+  return [
+    capabilities.workspaceTools ? "Files & commands" : null,
+    capabilities.bastionTools ? "Bastion tools" : null,
+    capabilities.askUser ? "Asks you" : null,
+    capabilities.usage === "reported" ? "Usage reported" : "Usage not reported",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function fallbackProviderState(status: AgentStatus): AgentProviderState {
@@ -266,4 +315,9 @@ function fallbackProviderState(status: AgentStatus): AgentProviderState {
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
+}
+
+/** Electron prefixes errors thrown in the main process; show the person only the reason. */
+function ipcErrorMessage(message: string): string {
+  return message.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "");
 }

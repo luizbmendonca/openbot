@@ -189,6 +189,8 @@ describe("BotStore", () => {
     });
     expect(bots.get("bastion")?.avatarShape).toBe("poulpe");
     expectColorsKept(bots);
+    // Agents saved before delegated research do not accept research until the person opts in.
+    expect([...bots.values()].every((bot) => bot.acceptsResearch === false)).toBe(true);
 
     const created = await store.createBot();
     expect(created.avatarColor).toBe("auto");
@@ -260,6 +262,32 @@ describe("BotStore", () => {
 
     const opus = await store.updateBot({ botId: "chief", model: "claude-opus-5" });
     expect(opus.threadId).toBe("claude-thread");
+
+    const copilot = await store.updateBot({ botId: "chief", model: "copilot:claude-sonnet-4.6" });
+    expect(copilot.threadId).toBeNull();
+    await store.setThreadId("chief", "copilot-session");
+
+    // GPT and Claude inside Copilot share the Copilot session.
+    const copilotGpt = await store.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    expect(copilotGpt.threadId).toBe("copilot-session");
+
+    const codex = await store.updateBot({ botId: "chief", model: "gpt-5.6-sol" });
+    expect(codex.threadId).toBeNull();
+  });
+
+  it("keeps stored Copilot agents across restarts", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await store.flush();
+
+    const reopened = new BotStore(userData, join(root, "home"));
+    await reopened.initialize();
+    expect(reopened.list().find((bot) => bot.id === "chief")?.model).toBe("copilot:gpt-5.4");
   });
 
   it("deletes agents persistently without reseeding examples", async () => {

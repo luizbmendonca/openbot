@@ -149,6 +149,14 @@ const openbotApi: OpenBotDesktopApi = {
       ipcRenderer.invoke(IPC_CHANNELS.routinesRunMissed, routineId, identity),
     dismissMissed: (routineId) => ipcRenderer.invoke(IPC_CHANNELS.routinesDismissMissed, routineId),
   },
+  research: {
+    board: (botId) => ipcRenderer.invoke(IPC_CHANNELS.researchBoard, botId ?? null),
+    conversation: (runId) => ipcRenderer.invoke(IPC_CHANNELS.researchConversation, runId),
+    revoke: (botId, url) => ipcRenderer.invoke(IPC_CHANNELS.researchRevoke, botId, url),
+    cancel: (runId) => ipcRenderer.invoke(IPC_CHANNELS.researchCancel, runId),
+    openCapture: (runId, url) => ipcRenderer.invoke(IPC_CHANNELS.researchOpenCapture, runId, url),
+    openPage: (url) => ipcRenderer.invoke(IPC_CHANNELS.researchOpenPage, url),
+  },
   email: {
     board: () => ipcRenderer.invoke(IPC_CHANNELS.emailBoard),
     connect: (input) => ipcRenderer.invoke(IPC_CHANNELS.emailConnect, input),

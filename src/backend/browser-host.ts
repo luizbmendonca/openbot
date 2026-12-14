@@ -339,8 +339,21 @@ export class BrowserHost {
     });
   }
 
-  async handleDynamicTool(params: DynamicToolCallParams): Promise<DynamicToolResult> {
+  /**
+   * A browser tool call of an agent. With `ownerOnly` (a research child) the caller sees and uses
+   * only the tabs its own thread opened.
+   */
+  async handleDynamicTool(
+    params: DynamicToolCallParams,
+    options: { ownerOnly?: boolean } = {},
+  ): Promise<DynamicToolResult> {
     const args = isRecord(params.arguments) ? params.arguments : {};
+    const ownTab = (tabId: string): string => {
+      if (options.ownerOnly && this.#tabs.get(tabId)?.ownerThreadId !== params.threadId) {
+        throw new Error(`Browser tab ${tabId} was not found.`);
+      }
+      return tabId;
+    };
     this.#beginControl(params, args);
     try {
       switch (params.tool) {
@@ -350,24 +363,32 @@ export class BrowserHost {
           this.#updateControlTab(params, tab.id);
           return textResult({ tab });
         }
-        case "list_tabs":
-          return textResult({ tabs: this.listTabs(), activeTabId: this.#activeTabId });
+        case "list_tabs": {
+          if (!options.ownerOnly) {
+            return textResult({ tabs: this.listTabs(), activeTabId: this.#activeTabId });
+          }
+          const tabs = this.listTabs().filter((tab) => tab.ownerThreadId === params.threadId);
+          const activeTabId = tabs.some((tab) => tab.id === this.#activeTabId)
+            ? this.#activeTabId
+            : null;
+          return textResult({ tabs, activeTabId });
+        }
         case "snapshot": {
-          const snapshot = await this.snapshot(requiredString(args, "tabId"));
+          const snapshot = await this.snapshot(ownTab(requiredString(args, "tabId")));
           return textResult(snapshot);
         }
         case "act": {
-          const tabId = requiredString(args, "tabId");
+          const tabId = ownTab(requiredString(args, "tabId"));
           const revision = requiredNumber(args, "revision");
           const action = parseAction(args.action);
           return textResult(await this.act(tabId, revision, action));
         }
         case "screenshot": {
-          const imageUrl = await this.screenshot(requiredString(args, "tabId"));
+          const imageUrl = await this.screenshot(ownTab(requiredString(args, "tabId")));
           return { success: true, contentItems: [{ type: "inputImage", imageUrl }] };
         }
         case "close_tab": {
-          await this.close(requiredString(args, "tabId"));
+          await this.close(ownTab(requiredString(args, "tabId")));
           return textResult({ closed: true });
         }
         default:
