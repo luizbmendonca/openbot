@@ -16,7 +16,6 @@ import type {
   BrowserControlState,
   BrowserTab,
   ConnectionSetupSnapshot,
-  ConversationMessage,
   ConversationSnapshot,
   McpConnection,
   QueueSnapshot,
@@ -24,6 +23,7 @@ import type {
   UpdateStatus,
 } from "../../shared/ipc";
 import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
+import type { ResearchBoard } from "../../shared/research";
 import type { RoutineBoard } from "../../shared/routines";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
@@ -34,7 +34,15 @@ import { InitialSetup } from "./components/InitialSetup";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
 import { RoutinesPanel } from "./components/RoutinesPanel";
 import { Sidebar, type SidebarAgentState } from "./components/Sidebar";
-import { accentForAvatarColor, accentForBot, type BotMessage, type BotProfile } from "./data";
+import {
+  accentForAvatarColor,
+  accentForBot,
+  type BotMessage,
+  type BotProfile,
+  formatTime,
+  toBotMessages,
+} from "./data";
+import { createResearchConversationStore } from "./research-conversations";
 
 const FALLBACK_STATUS: AgentStatus = {
   phase: "starting",
@@ -143,6 +151,8 @@ export function App() {
   const [connectionSetup, setConnectionSetup] = createSignal<ConnectionSetupSnapshot | null>(null);
   const [routinesOpen, setRoutinesOpen] = createSignal(false);
   const [routineBoard, setRoutineBoard] = createSignal<RoutineBoard | null>(null);
+  const researchConversations = createResearchConversationStore();
+  const [researchBoard, setResearchBoard] = createSignal<ResearchBoard | null>(null);
   const [emailOpen, setEmailOpen] = createSignal(false);
   const [emailBoard, setEmailBoard] = createSignal<EmailBoard | null>(null);
   const [emailDialog, setEmailDialog] = createSignal<{ botId: string; messageId: string } | null>(
@@ -219,6 +229,11 @@ export function App() {
           setAgentStatus((current) => ({ ...current, message: String(error) }));
         }),
     ]);
+    // Research result cards and the subagents panel render from the live board.
+    void window.openbot.research
+      ?.board()
+      .then(setResearchBoard)
+      .catch(() => undefined);
     void window.openbot.browser
       .listTabs()
       .then((tabs) => {
@@ -299,6 +314,13 @@ export function App() {
         return;
       case "routines-changed":
         setRoutineBoard(event.board);
+        return;
+      case "research-changed":
+        setResearchBoard(event.board);
+        return;
+      case "research-conversation-changed":
+      case "research-conversation-delta":
+        researchConversations.handleEvent(event);
         return;
       case "email-changed":
         setEmailBoard(event.board);
@@ -756,6 +778,9 @@ export function App() {
             onCreateAgent={() => void createAgent()}
             onSelectAgent={selectBot}
             onUpdateBot={updateBot}
+            researchBoard={researchBoard()}
+            researchConversations={researchConversations}
+            onResearchBoardChange={setResearchBoard}
             onSendMessage={sendMessage}
             onCompleteOnboarding={completeOnboarding}
             onAnswerPrompt={answerPrompt}
@@ -850,73 +875,10 @@ function toBotProfile(stored: BotSummary): BotProfile {
           : accentForBot(stored.id),
     avatarShape: normalizeAvatarShape(stored.avatarShape) ?? DEFAULT_AVATAR_SHAPE,
     avatarColor: stored.avatarColor ?? "auto",
+    acceptsResearch: stored.acceptsResearch === true,
     time: stored.updatedAt ? formatTime(stored.updatedAt) : "now",
     preview: cleanPreview(stored.preview),
   };
-}
-
-function toBotMessage(message: ConversationMessage): BotMessage {
-  const exchangeSenderId = message.senderBotId ?? message.exchange?.senderBotId;
-  return {
-    id: message.id,
-    turnId: message.turnId,
-    author: message.author === "user" ? "you" : "bot",
-    body: message.text,
-    time: formatTime(message.createdAt),
-    streaming: message.status === "streaming",
-    itemType: message.itemType,
-    kind: message.exchange ? "exchange" : "text",
-    senderBotId: exchangeSenderId,
-    replyToMessageId: message.replyToMessageId,
-    attachments: message.attachments,
-    exchange: message.exchange,
-    reaction: message.reaction,
-    status: message.exchange
-      ? undefined
-      : message.delivery?.status === "queued"
-        ? `Queued #${message.delivery.position}`
-        : message.delivery?.status === "cancelled"
-          ? "Cancelled"
-          : message.status === "failed"
-            ? "Failed"
-            : message.status === "interrupted"
-              ? "Stopped"
-              : undefined,
-  };
-}
-
-function toBotMessages(messages: ConversationMessage[]): BotMessage[] {
-  const result: BotMessage[] = [];
-  const thinkingByTurn = new Map<string, BotMessage>();
-  for (const message of messages) {
-    if (message.author !== "assistant" || message.itemType !== "commentary") {
-      result.push(toBotMessage(message));
-      continue;
-    }
-
-    const key = message.turnId ?? message.id;
-    const existing = thinkingByTurn.get(key);
-    if (existing) {
-      if (message.text.trim()) existing.items = [...(existing.items ?? []), message.text];
-      existing.streaming = existing.streaming || message.status === "streaming";
-      continue;
-    }
-
-    const thinking: BotMessage = {
-      id: `thinking:${key}`,
-      turnId: message.turnId,
-      author: "bot",
-      body: "",
-      time: formatTime(message.createdAt),
-      streaming: message.status === "streaming",
-      itemType: "commentary",
-      kind: "thinking",
-      items: message.text.trim() ? [message.text] : [],
-    };
-    thinkingByTurn.set(key, thinking);
-    result.push(thinking);
-  }
-  return result;
 }
 
 function cleanPreview(preview: string): string {
@@ -941,9 +903,11 @@ function botMessagesEqual(left: BotMessage, right: BotMessage): boolean {
     left.senderBotId === right.senderBotId &&
     left.replyToMessageId === right.replyToMessageId &&
     left.reaction === right.reaction &&
+    left.researchRunId === right.researchRunId &&
     JSON.stringify(left.attachments) === JSON.stringify(right.attachments) &&
     JSON.stringify(left.exchange) === JSON.stringify(right.exchange) &&
-    JSON.stringify(left.items) === JSON.stringify(right.items)
+    JSON.stringify(left.items) === JSON.stringify(right.items) &&
+    JSON.stringify(left.itemKinds) === JSON.stringify(right.itemKinds)
   );
 }
 
@@ -968,12 +932,6 @@ function retainThinkingMessages(previous: BotMessage[], next: BotMessage[]): Bot
     nextIds.add(thinking.id);
   }
   return result;
-}
-
-function formatTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "now";
-  return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(date);
 }
 
 function withoutBot<T>(values: Record<string, T>, botId: string): Record<string, T> {

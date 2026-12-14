@@ -196,5 +196,6 @@ function toBackupBot(bot: BotSummary): Omit<BotSummary, "workspacePath"> {
     updatedAt: bot.updatedAt,
     avatarShape: bot.avatarShape,
     avatarColor: bot.avatarColor,
+    acceptsResearch: bot.acceptsResearch,
   };
 }

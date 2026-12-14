@@ -189,6 +189,8 @@ describe("BotStore", () => {
     });
     expect(bots.get("bastion")?.avatarShape).toBe("poulpe");
     expectColorsKept(bots);
+    // Agents saved before delegated research do not accept research until the person opts in.
+    expect([...bots.values()].every((bot) => bot.acceptsResearch === false)).toBe(true);
 
     const created = await store.createBot();
     expect(created.avatarColor).toBe("auto");

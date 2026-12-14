@@ -27,6 +27,14 @@ updated_at: "2026-12-14T08:45:00Z"
 > com as outras. A fase 04 fica `ready_for_development`, com a `main` como base. O caso dele: uma
 > rotina roda às 8h e o resultado chega no Gmail, sem envio duplicado.
 >
+> Em 14/12/2026 o desenvolvimento da fase 03 começou, e a linha passou a `in_development`. No
+> mesmo dia a fase 03 foi implementada, testada no app real e validada de forma independente. A
+> linha continua `in_development` porque as fases 01 e 04 ainda estão em desenvolvimento.
+> Depois de ver a primeira versão, o owner pediu a sessão filha com as ferramentas do agente,
+> leitura de qualquer página e uma barra lateral com as sessões filhas do agente. A fase 03 voltou
+> a `in_development` e, no mesmo dia, a nova versão foi implementada, testada no app real e
+> validada de forma independente. A fase 03 fica `delivered`.
+>
 > Em 14/12/2026 a fase 04 foi implementada, testada e validada de forma independente, e o roteiro
 > do owner rodou no app real com Gmail simulado. Falta conferir com uma conta Gmail real que o
 > Gmail mantém o identificador da mensagem e a encontra na busca. A linha continua
@@ -52,7 +60,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | --- | --- | --- | --- |
 | 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | ready_for_development |
 | 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | delivered |
-| 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | ready_for_development |
+| 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | delivered |
 | 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O resultado de uma rotina ou conversa chega ao Gmail da pessoa, com aprovação, recibo e sem envio duplicado. | delivered |
 | 05 | [Pacote e atualização](progression/pacote-e-atualizacao.md) | A pessoa instala a primeira versão do Bastion por um pacote próprio e atualiza sem perder agentes e conversas. | ready_for_development |
 
