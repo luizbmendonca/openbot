@@ -38,4 +38,14 @@ describe("parseUpdateBot", () => {
     expect(() => parseUpdateBot({ avatarShape: "blob" })).toThrow("botId is required.");
     expect(() => parseUpdateBot(null)).toThrow("Invalid bot update request.");
   });
+
+  it("accepts prompts up to 8000 characters and rejects longer ones", () => {
+    expect(parseUpdateBot({ botId: "chief", description: "a".repeat(8_000) })).toEqual({
+      botId: "chief",
+      description: "a".repeat(8_000),
+    });
+    expect(() => parseUpdateBot({ botId: "chief", description: "a".repeat(8_001) })).toThrow(
+      "max 8,000 characters",
+    );
+  });
 });

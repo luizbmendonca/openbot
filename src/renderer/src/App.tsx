@@ -23,7 +23,11 @@ import type {
   UpdateBotInput,
   UpdateStatus,
 } from "../../shared/ipc";
-import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
+import {
+  DEFAULT_AVATAR_SHAPE,
+  INSTRUCTIONS_UPDATED_ITEM_TYPE,
+  normalizeAvatarShape,
+} from "../../shared/ipc";
 import type { RoutineBoard } from "../../shared/routines";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
@@ -838,6 +842,7 @@ function toBotProfile(stored: BotSummary): BotProfile {
     name: stored.name,
     role: stored.role,
     description: stored.description,
+    instructionsUpdatedAt: stored.instructionsUpdatedAt ?? null,
     notifications: stored.notifications,
     model: stored.model,
     reasoningEffort: stored.reasoningEffort,
@@ -865,7 +870,11 @@ function toBotMessage(message: ConversationMessage): BotMessage {
     time: formatTime(message.createdAt),
     streaming: message.status === "streaming",
     itemType: message.itemType,
-    kind: message.exchange ? "exchange" : "text",
+    kind: message.exchange
+      ? "exchange"
+      : message.itemType === INSTRUCTIONS_UPDATED_ITEM_TYPE
+        ? "notice"
+        : "text",
     senderBotId: exchangeSenderId,
     replyToMessageId: message.replyToMessageId,
     attachments: message.attachments,

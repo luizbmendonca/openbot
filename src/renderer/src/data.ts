@@ -16,7 +16,8 @@ export const AVATAR_SHAPES: BotAvatarShape[] = [...BOT_AVATAR_SHAPES];
 
 export const AVATAR_COLORS: BotAvatarColor[] = [...BOT_AVATAR_COLORS];
 
-export type MessageKind = "text" | "thinking" | "exchange";
+/** `notice` is a discreet centered line, such as "Instructions updated". */
+export type MessageKind = "text" | "thinking" | "exchange" | "notice";
 
 export interface BotMessage {
   id: string;
@@ -41,7 +42,9 @@ export interface BotProfile {
   id: string;
   name: string;
   role: string;
+  /** The agent's initial prompt, shown and edited in the Context tab. */
   description: string;
+  instructionsUpdatedAt: string | null;
   notifications: boolean;
   model: AgentModelId;
   reasoningEffort: AgentReasoningEffort;

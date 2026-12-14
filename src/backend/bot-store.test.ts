@@ -246,6 +246,95 @@ describe("BotStore", () => {
     });
   });
 
+  it("caps the prompt and records later edits as instruction updates", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+
+    // Before the first conversation the prompt is still being written: no update line.
+    const drafted = await store.updateBot({ botId: "chief", description: "x".repeat(9_000) });
+    expect(drafted.description).toHaveLength(8_000);
+    expect(drafted.instructionsUpdatedAt).toEqual(expect.any(String));
+    expect(drafted.instructionUpdates ?? []).toEqual([]);
+
+    await store.setThreadId("chief", "thread-1");
+    const edited = await store.updateBot({ botId: "chief", description: "Review contracts." });
+    expect(edited.instructionUpdates).toHaveLength(1);
+    expect(edited.instructionsUpdatedAt).toBe(edited.instructionUpdates?.[0]);
+
+    // Saving the same text, or other fields, is not an instruction change.
+    const same = await store.updateBot({ botId: "chief", description: "  Review contracts.  " });
+    expect(same.instructionUpdates).toHaveLength(1);
+    await store.updateBot({ botId: "chief", name: "Reviewer" });
+    expect(store.find("chief")?.instructionUpdates).toHaveLength(1);
+
+    const restored = new BotStore(userData, join(root, "home"));
+    await restored.initialize();
+    expect(restored.find("chief")).toMatchObject({
+      description: "Review contracts.",
+      instructionUpdates: edited.instructionUpdates,
+      instructionsUpdatedAt: edited.instructionsUpdatedAt,
+    });
+    const parsed = JSON.parse(await readFile(join(userData, "bots.json"), "utf8"));
+    expect(parsed.version).toBe(1);
+  });
+
+  it("loads legacy agents and drops malformed context fields instead of failing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const home = join(root, "home");
+    const bot = (id: string, extra: Record<string, unknown>) => ({
+      id,
+      name: id,
+      role: "Teammate",
+      description: `Prompt of ${id}`,
+      notifications: true,
+      model: "gpt-5.6-luna",
+      reasoningEffort: "medium",
+      threadId: "thread",
+      workspacePath: join(home, "OpenBot", "Bots", id),
+      preview: "No messages yet",
+      updatedAt: null,
+      avatarShape: "cercle",
+      avatarColor: "auto",
+      ...extra,
+    });
+    await mkdir(userData, { recursive: true });
+    await writeFile(
+      join(userData, "bots.json"),
+      JSON.stringify({
+        version: 1,
+        examplesInitialized: true,
+        bots: [
+          bot("legacy", {}),
+          bot("malformed", {
+            instructionsUpdatedAt: 42,
+            instructionUpdates: "yesterday",
+            setup: { stage: "nowhere" },
+          }),
+          bot("mixed", { instructionUpdates: ["2026-12-01T00:00:00.000Z", 7] }),
+        ],
+      }),
+    );
+
+    const store = new BotStore(userData, home);
+    await store.initialize();
+    const legacy = store.find("legacy");
+    expect(legacy?.description).toBe("Prompt of legacy");
+    expect(legacy?.instructionUpdates).toBeUndefined();
+    expect(legacy?.setup).toBeUndefined();
+    const malformed = store.find("malformed");
+    expect(malformed?.description).toBe("Prompt of malformed");
+    expect(malformed).not.toHaveProperty("instructionsUpdatedAt");
+    expect(malformed).not.toHaveProperty("instructionUpdates");
+    expect(malformed).not.toHaveProperty("setup");
+    expect(store.find("mixed")?.instructionUpdates).toEqual(["2026-12-01T00:00:00.000Z"]);
+  });
+
   it("starts a new thread when the model changes provider", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);

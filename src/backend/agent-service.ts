@@ -24,7 +24,7 @@ import type {
   SetMessageReactionInput,
   UpdateBotInput,
 } from "../shared/ipc";
-import { isClaudeModel, isReasoningEffort } from "../shared/ipc";
+import { INSTRUCTIONS_UPDATED_ITEM_TYPE, isClaudeModel, isReasoningEffort } from "../shared/ipc";
 import type { AgentClient, AgentProvider } from "./agent-client";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
 import type { BotStore } from "./bot-store";
@@ -400,6 +400,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#loadedThreads.delete(bot.threadId);
     }
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
+    const snapshot = this.#snapshots.get(bot.id);
+    if (snapshot && input.description !== undefined) {
+      // Shows the "Instructions updated" line of a prompt edit right away.
+      this.#syncMailboxMessages(snapshot);
+      this.#emitConversation(snapshot);
+    }
     return bot;
   }
 
@@ -1487,6 +1493,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #syncMailboxMessages(snapshot: ConversationSnapshot): void {
+    this.#syncInstructionUpdates(snapshot);
     const indexes = new Map(snapshot.messages.map((message, index) => [message.id, index]));
     for (const mailboxMessage of this.#mailbox.conversationMessages(snapshot.botId)) {
       const index = indexes.get(mailboxMessage.id);
@@ -1501,6 +1508,28 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       message.reaction = reactions.get(message.id) ?? null;
     }
     sortConversationMessages(snapshot.messages);
+  }
+
+  /** One discreet "Instructions updated" line per prompt edit made after creation. */
+  #syncInstructionUpdates(snapshot: ConversationSnapshot): void {
+    const updates = this.#store.find(snapshot.botId)?.instructionUpdates ?? [];
+    const lines = new Map(updates.map((time) => [`instructions-${time}`, time]));
+    snapshot.messages = snapshot.messages.filter(
+      (message) => message.itemType !== INSTRUCTIONS_UPDATED_ITEM_TYPE || lines.has(message.id),
+    );
+    const present = new Set(snapshot.messages.map((message) => message.id));
+    for (const [id, time] of lines) {
+      if (present.has(id)) continue;
+      snapshot.messages.push({
+        id,
+        author: "system",
+        source: "system",
+        itemType: INSTRUCTIONS_UPDATED_ITEM_TYPE,
+        text: "Instructions updated",
+        createdAt: time,
+        status: "completed",
+      });
+    }
   }
 
   #emitQueue(botId: string): void {

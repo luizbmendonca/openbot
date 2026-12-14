@@ -281,6 +281,126 @@ describe("ClaudeAgentClient bastion_connections", () => {
   });
 });
 
+describe("ClaudeAgentClient standing instructions", () => {
+  it("recreates the query with resume and the new instructions when they change", async () => {
+    const { client, queries, threadId } = await createMultiQueryHarness();
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.options).toMatchObject({
+      sessionId: threadId,
+      systemPrompt: { append: "Be concise." },
+    });
+
+    await client.request("thread/resume", resumeParams(threadId, "Be concise."));
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.closed).toBe(false);
+
+    await client.request("thread/resume", resumeParams(threadId, "Always cite the fine clause."));
+    expect(queries).toHaveLength(2);
+    expect(queries[0]?.closed).toBe(true);
+    expect(queries[1]?.options).toMatchObject({
+      resume: threadId,
+      systemPrompt: { append: "Always cite the fine clause." },
+    });
+    expect(queries[1]?.options).not.toHaveProperty("sessionId");
+    await client.stop();
+  });
+
+  it("does not fail the client when the replaced query stream ends", async () => {
+    const { client, queries, threadId, exits } = await createMultiQueryHarness();
+    await client.request("thread/resume", resumeParams(threadId, "New prompt."));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(exits).toEqual([]);
+    expect(queries).toHaveLength(2);
+    await client.stop();
+  });
+
+  it("applies instructions changed during a turn before the next turn", async () => {
+    const { client, queries, threadId, notifications } = await createMultiQueryHarness();
+    const turnId = "0f7ec6f9-7a39-4e8a-9a3c-2f6d6f1f0b11";
+    await startTurn(client, threadId, turnId);
+
+    await client.request("thread/resume", resumeParams(threadId, "New prompt."));
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.closed).toBe(false);
+
+    queries[0]?.output.push(resultMessage(threadId, turnId, "Done"));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+    expect(queries).toHaveLength(1);
+
+    await startTurn(client, threadId, "6a1d0c43-5b8e-4f4e-9d0a-3c2b1a0f9e88");
+    expect(queries).toHaveLength(2);
+    expect(queries[0]?.closed).toBe(true);
+    expect(queries[1]?.options).toMatchObject({
+      resume: threadId,
+      systemPrompt: { append: "New prompt." },
+    });
+    await client.stop();
+  });
+});
+
+interface RecordedQuery {
+  options: Record<string, unknown>;
+  output: TestQueue<SDKMessage>;
+  closed: boolean;
+}
+
+async function createMultiQueryHarness(): Promise<{
+  client: ClaudeAgentClient;
+  queries: RecordedQuery[];
+  notifications: Array<{ method: string; params: unknown }>;
+  exits: unknown[];
+  threadId: string;
+}> {
+  root = await mkdtemp(join(tmpdir(), "openbot-claude-client-"));
+  const queries: RecordedQuery[] = [];
+  const client = new ClaudeAgentClient(
+    { executable: "/bin/true", version: "2.1.231" },
+    (params) => {
+      const output = new TestQueue<SDKMessage>();
+      const recorded: RecordedQuery = {
+        options: (params.options ?? {}) as Record<string, unknown>,
+        output,
+        closed: false,
+      };
+      const generator = output[Symbol.asyncIterator]() as Query;
+      Object.assign(generator, {
+        [Symbol.asyncIterator]: () => generator,
+        interrupt: async () => undefined,
+        setModel: async () => undefined,
+        setMaxThinkingTokens: async () => undefined,
+        close: () => {
+          recorded.closed = true;
+          output.close();
+        },
+      });
+      queries.push(recorded);
+      return generator;
+    },
+  );
+  const notifications: Array<{ method: string; params: unknown }> = [];
+  const exits: unknown[] = [];
+  client.on("notification", (notification) => notifications.push(notification));
+  client.on("exit", (error) => exits.push(error));
+  client.start();
+  const thread = await client.request<{ thread: { id: string } }>("thread/start", {
+    cwd: root,
+    model: "claude-sonnet-5",
+    developerInstructions: "Be concise.",
+    runtimeWorkspaceRoots: [root],
+  });
+  return { client, queries, notifications, exits, threadId: thread.thread.id };
+}
+
+function resumeParams(threadId: string, developerInstructions: string): Record<string, unknown> {
+  return {
+    threadId,
+    cwd: root,
+    model: "claude-sonnet-5",
+    developerInstructions,
+    runtimeWorkspaceRoots: [root],
+  };
+}
+
 async function createHarness(): Promise<{
   client: ClaudeAgentClient;
   notifications: Array<{ method: string; params: unknown }>;

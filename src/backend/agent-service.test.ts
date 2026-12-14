@@ -239,6 +239,56 @@ describe.sequential("AgentService", () => {
     expect(instructions).toContain("standing remit");
   });
 
+  it("shows an edited prompt as one update line and sends it with the next turn", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", description: "Review supplier contracts." });
+
+    await service.sendMessage({ botId: "chief", text: "First contract" });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "completed");
+    expect(
+      (await service.readConversation("chief")).messages.filter(
+        (message) => message.itemType === "instructionsUpdated",
+      ),
+    ).toEqual([]);
+
+    await service.updateBot({
+      botId: "chief",
+      description: "Review supplier contracts. Always point out the penalty clause.",
+    });
+    const lineEvent = events.findLast((event) => event.type === "conversation");
+    const updateLines = (messages: Array<{ itemType?: string; text: string; createdAt: string }>) =>
+      messages.filter((message) => message.itemType === "instructionsUpdated");
+    expect(
+      lineEvent?.type === "conversation" ? updateLines(lineEvent.snapshot.messages) : [],
+    ).toEqual([expect.objectContaining({ text: "Instructions updated", author: "system" })]);
+    const conversation = await service.readConversation("chief");
+    expect(updateLines(conversation.messages)).toHaveLength(1);
+    expect(updateLines(conversation.messages)[0]?.createdAt).toBe(
+      store.find("chief")?.instructionUpdates?.[0],
+    );
+
+    await service.sendMessage({ botId: "chief", text: "Second contract" });
+    await waitFor(() => service?.listQueue("chief").deliveries[1]?.status === "completed");
+    const protocol = await protocolMessages();
+    const secondTurn = protocol.findLastIndex((message) => message.method === "turn/start");
+    const resumeIndex = protocol.findLastIndex((message) => message.method === "thread/resume");
+    expect(resumeIndex).toBeGreaterThan(-1);
+    expect(resumeIndex).toBeLessThan(secondTurn);
+    expect(
+      String(
+        (protocol[resumeIndex]?.params as Record<string, unknown> | undefined)
+          ?.developerInstructions,
+      ),
+    ).toContain("Always point out the penalty clause.");
+    expect(updateLines((await service.readConversation("chief")).messages)).toHaveLength(1);
+  });
+
   it("queues FIFO instead of steering and pause/resume controls draining", async () => {
     const { store, mailbox } = stores();
     service = new AgentService(store, mailbox, fakeBrowser());

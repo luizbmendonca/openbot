@@ -1967,6 +1967,111 @@ describe("OpenBot connected desktop shell", () => {
     });
   });
 
+  it("shows and edits the initial prompt in the Context tab of the agent panel", async () => {
+    const updatedAt = "2026-12-14T09:30:00.000Z";
+    vi.mocked(window.openbot.agent.updateBot).mockImplementation(async (input) => ({
+      ...(BOTS.find((bot) => bot.id === input.botId) as BotSummary),
+      ...input,
+      ...(input.description !== undefined
+        ? { instructionsUpdatedAt: updatedAt, instructionUpdates: [updatedAt] }
+        : {}),
+    }));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    // The prompt left Settings.
+    await fireEvent.click(screen.getByRole("button", { name: "View agent settings" }));
+    expect(screen.queryByRole("textbox", { name: "Agent description" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Description")).not.toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Open agent panel" }));
+    const panel = screen.getByRole("complementary", { name: "Agent panel" });
+    expect(within(panel).getByRole("tab", { name: "Context" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    // An existing agent's description is its initial prompt.
+    expect(within(panel).getByText("Coordinates work")).toBeInTheDocument();
+    expect(within(panel).queryByText(/Last changed/)).not.toBeInTheDocument();
+
+    await fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    const editor = within(panel).getByRole("textbox", { name: "Edit initial prompt" });
+    expect(editor).toHaveValue("Coordinates work");
+    await fireEvent.input(editor, {
+      target: { value: "Coordinates work. Always point out the penalty clause." },
+    });
+    expect(within(panel).getByText("54 / 8,000")).toBeInTheDocument();
+    await fireEvent.click(within(panel).getByRole("button", { name: "Cancel" }));
+    expect(within(panel).getByText("Coordinates work")).toBeInTheDocument();
+    expect(window.openbot.agent.updateBot).not.toHaveBeenCalled();
+
+    await fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    await fireEvent.input(within(panel).getByRole("textbox", { name: "Edit initial prompt" }), {
+      target: { value: "Coordinates work. Always point out the penalty clause." },
+    });
+    await fireEvent.click(within(panel).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
+        botId: "chief",
+        description: "Coordinates work. Always point out the penalty clause.",
+      }),
+    );
+    expect(
+      await within(panel).findByText("Coordinates work. Always point out the penalty clause."),
+    ).toBeInTheDocument();
+    expect(within(panel).getByText(/Last changed/)).toBeInTheDocument();
+
+    emitAgentEvent?.({
+      type: "conversation",
+      snapshot: {
+        botId: "chief",
+        threadId: "thread-chief",
+        activeTurnId: null,
+        revision: 1,
+        messages: [
+          {
+            id: "user-1",
+            author: "user",
+            text: "Review this contract",
+            createdAt: "2026-12-14T09:00:00.000Z",
+            status: "completed",
+          },
+          {
+            id: `instructions-${updatedAt}`,
+            author: "system",
+            source: "system",
+            itemType: "instructionsUpdated",
+            text: "Instructions updated",
+            createdAt: updatedAt,
+            status: "completed",
+          },
+        ],
+      },
+    });
+    const line = await screen.findByRole("note");
+    expect(line).toHaveTextContent("Instructions updated");
+    expect(line).toHaveClass("conversation-notice");
+  });
+
+  it("rejects a prompt save failure without leaving the editor", async () => {
+    vi.mocked(window.openbot.agent.updateBot).mockRejectedValue(
+      new Error("The instructions are too long (max 8,000 characters)."),
+    );
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(screen.getByRole("button", { name: "Open agent panel" }));
+    const panel = screen.getByRole("complementary", { name: "Agent panel" });
+    await fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    await fireEvent.input(within(panel).getByRole("textbox", { name: "Edit initial prompt" }), {
+      target: { value: "New prompt" },
+    });
+    await fireEvent.click(within(panel).getByRole("button", { name: "Save" }));
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("max 8,000 characters");
+    expect(within(panel).getByRole("textbox", { name: "Edit initial prompt" })).toHaveValue(
+      "New prompt",
+    );
+  });
+
   it("persists settings and opens managed attachment actions", async () => {
     render(() => <App />);
     await fireEvent.click(await screen.findByRole("button", { name: "View agent settings" }));

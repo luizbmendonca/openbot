@@ -281,6 +281,7 @@ function renderEditorValue(editor: HTMLDivElement, value: string, bots: BotProfi
           name,
           role: "Agent",
           description: "",
+          instructionsUpdatedAt: null,
           notifications: true,
           model: "gpt-5.6-luna",
           reasoningEffort: "medium",

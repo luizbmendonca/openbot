@@ -2,8 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
+  AGENT_INSTRUCTION_UPDATES_MAX,
+  AGENT_INSTRUCTIONS_MAX_LENGTH,
+  AGENT_SETUP_STAGES,
   type AgentModelId,
   type AgentReasoningEffort,
+  type AgentSetupDraft,
   BOT_AVATAR_SHAPES,
   type BotAvatarShape,
   type BotSummary,
@@ -77,6 +81,11 @@ export class BotStore {
     return this.#state.bots.map((bot) => ({ ...bot }));
   }
 
+  find(id: string): BotSummary | undefined {
+    const bot = this.#state.bots.find((candidate) => candidate.id === id);
+    return bot ? { ...bot } : undefined;
+  }
+
   async createBot(): Promise<BotSummary> {
     const record = this.#createRecord(`bot-${randomUUID()}`, "New agent", "New teammate");
     this.#state.bots.unshift(record);
@@ -89,7 +98,21 @@ export class BotStore {
     const bot = this.#requireBot(input.botId);
     if (input.name !== undefined) bot.name = requiredText(input.name, "Agent name", 80);
     if (input.role !== undefined) bot.role = input.role.trim().slice(0, 120);
-    if (input.description !== undefined) bot.description = input.description.trim().slice(0, 2_000);
+    if (input.description !== undefined) {
+      const description = input.description.trim().slice(0, AGENT_INSTRUCTIONS_MAX_LENGTH);
+      if (description !== bot.description) {
+        const now = new Date().toISOString();
+        bot.description = description;
+        bot.instructionsUpdatedAt = now;
+        // Writing the prompt while creating the agent (guided setup, or before its first
+        // conversation) is not a later change, so it adds no "Instructions updated" line.
+        if (bot.setup === undefined && bot.threadId !== null) {
+          bot.instructionUpdates = [...(bot.instructionUpdates ?? []), now].slice(
+            -AGENT_INSTRUCTION_UPDATES_MAX,
+          );
+        }
+      }
+    }
     if (input.notifications !== undefined) bot.notifications = input.notifications;
     if (input.model !== undefined) {
       if (isClaudeModel(input.model) !== isClaudeModel(bot.model)) bot.threadId = null;
@@ -260,7 +283,41 @@ function isStoredBot(value: unknown): value is StoredBot {
  */
 function migrateStoredBot(bot: StoredBot): StoredBot {
   const storedShape: unknown = bot.avatarShape;
-  return { ...bot, avatarShape: normalizeAvatarShape(storedShape) ?? DEFAULT_AVATAR_SHAPE };
+  const migrated: StoredBot = {
+    ...bot,
+    avatarShape: normalizeAvatarShape(storedShape) ?? DEFAULT_AVATAR_SHAPE,
+  };
+  // Fields added after version 1 are optional: a malformed value is dropped, never fatal.
+  const updatedAt: unknown = bot.instructionsUpdatedAt;
+  if (updatedAt !== undefined && updatedAt !== null && typeof updatedAt !== "string") {
+    delete migrated.instructionsUpdatedAt;
+  }
+  const updates: unknown = bot.instructionUpdates;
+  if (updates !== undefined) {
+    if (Array.isArray(updates)) {
+      migrated.instructionUpdates = updates
+        .filter((value): value is string => typeof value === "string")
+        .slice(-AGENT_INSTRUCTION_UPDATES_MAX);
+    } else {
+      delete migrated.instructionUpdates;
+    }
+  }
+  if (bot.setup !== undefined && !isSetupDraft(bot.setup)) delete migrated.setup;
+  return migrated;
+}
+
+function isSetupDraft(value: unknown): value is AgentSetupDraft {
+  return (
+    isRecord(value) &&
+    typeof value.stage === "string" &&
+    AGENT_SETUP_STAGES.includes(value.stage as AgentSetupDraft["stage"]) &&
+    typeof value.updatedAt === "string" &&
+    (value.name === undefined || typeof value.name === "string") &&
+    (value.purpose === undefined || typeof value.purpose === "string") &&
+    (value.proposal === undefined || typeof value.proposal === "string") &&
+    (value.questions === undefined || Array.isArray(value.questions)) &&
+    (value.answers === undefined || isRecord(value.answers))
+  );
 }
 
 function avatarIndex(id: string): number {

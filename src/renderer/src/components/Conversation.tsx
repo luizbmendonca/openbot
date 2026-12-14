@@ -26,7 +26,9 @@ import { AVATAR_SHAPE_NAMES } from "../avatar-art";
 import type { BotMessage, BotProfile } from "../data";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
+import { AgentPanel, AgentPanelIcon } from "./AgentPanel";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
+import { ContextTab } from "./ContextTab";
 import { ChoiceCard, PromptCard } from "./ConversationPrompts";
 import { EmailSendStatus } from "./EmailSendStatus";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
@@ -91,7 +93,7 @@ interface MediaPreview {
   error: string | null;
 }
 
-type RightPanelMode = "none" | "browser" | "settings";
+type RightPanelMode = "none" | "browser" | "settings" | "agent";
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [], replyToMessageId: null };
 const ONBOARDING_CHOICES = [
@@ -838,7 +840,6 @@ export function Conversation(props: ConversationProps) {
   const [rightPanels, setRightPanels] = createSignal<Record<string, RightPanelMode>>({});
   const [settingsName, setSettingsName] = createSignal("");
   const [settingsTitle, setSettingsTitle] = createSignal("");
-  const [settingsDescription, setSettingsDescription] = createSignal("");
   const [settingsNotifications, setSettingsNotifications] = createSignal(true);
   const [settingsModel, setSettingsModel] = createSignal<AgentModelId>("gpt-5.6-luna");
   const [settingsReasoning, setSettingsReasoning] = createSignal<AgentReasoningEffort>("medium");
@@ -912,6 +913,8 @@ export function Conversation(props: ConversationProps) {
   });
   const screenOpen = () => activeRightPanel() === "browser";
   const settingsOpen = () => activeRightPanel() === "settings";
+  const agentPanelOpen = () => activeRightPanel() === "agent";
+  const [agentPanelTab, setAgentPanelTab] = createSignal("context");
   const browserTabs = createMemo(() => {
     const bot = props.bot;
     if (!bot) return [];
@@ -1181,7 +1184,6 @@ export function Conversation(props: ConversationProps) {
       bot.id,
       bot.name,
       bot.role,
-      bot.description,
       String(bot.notifications),
       bot.model,
       bot.reasoningEffort,
@@ -1192,7 +1194,6 @@ export function Conversation(props: ConversationProps) {
     lastSettingsSignature = signature;
     setSettingsName(bot.name);
     setSettingsTitle(bot.role);
-    setSettingsDescription(bot.description);
     setSettingsNotifications(bot.notifications);
     setSettingsModel(bot.model);
     setSettingsReasoning(bot.reasoningEffort);
@@ -1619,6 +1620,17 @@ export function Conversation(props: ConversationProps) {
                     onChange={(model) => void selectAndConfirmModel(model)}
                   />
                 </Show>
+                <Show when={props.bot}>
+                  <button
+                    type="button"
+                    class="header-panel-toggle agent-panel-button"
+                    aria-label={agentPanelOpen() ? "Hide agent panel" : "Open agent panel"}
+                    aria-expanded={agentPanelOpen()}
+                    onClick={() => setActiveRightPanel(agentPanelOpen() ? "none" : "agent")}
+                  >
+                    <AgentPanelIcon />
+                  </button>
+                </Show>
                 <button
                   type="button"
                   class="header-panel-toggle computer-button"
@@ -1794,6 +1806,13 @@ export function Conversation(props: ConversationProps) {
           <For each={props.messages}>
             {(message) => {
               const animateEntrance = message.animate === true && markMessageSeen(message.id);
+              if (message.kind === "notice") {
+                return (
+                  <p class="conversation-notice" role="note">
+                    {message.body}
+                  </p>
+                );
+              }
               return (
                 <Show
                   when={message.exchange}
@@ -2388,17 +2407,6 @@ export function Conversation(props: ConversationProps) {
                 onBlur={() => saveBotPatch({ role: settingsTitle().trim() })}
               />
             </label>
-            <label class="agent-settings-field agent-settings-description">
-              <span>Description</span>
-              <textarea
-                rows="4"
-                value={settingsDescription()}
-                aria-label="Agent description"
-                placeholder="What this agent is for"
-                onInput={(event) => setSettingsDescription(event.currentTarget.value)}
-                onBlur={() => saveBotPatch({ description: settingsDescription() })}
-              />
-            </label>
             <section class="agent-settings-model" aria-labelledby="agent-model-heading">
               <div class="agent-settings-section-heading">
                 <strong id="agent-model-heading">Runtime</strong>
@@ -2472,6 +2480,53 @@ export function Conversation(props: ConversationProps) {
             </div>
           </div>
         </aside>
+      </Show>
+
+      <Show when={agentPanelOpen() && props.bot}>
+        {(bot) => (
+          <AgentPanel
+            activeTab={agentPanelTab()}
+            onSelectTab={setAgentPanelTab}
+            onClose={() => setActiveRightPanel("none")}
+            resizer={
+              <PanelResizer
+                class="right-panel-resizer"
+                label="Resize right panel"
+                controls="agent-side-panel"
+                direction="right"
+                value={settingsPanelWidth()}
+                defaultValue={SETTINGS_PANEL_DEFAULT}
+                min={SETTINGS_PANEL_MIN}
+                max={() =>
+                  Math.min(
+                    SETTINGS_PANEL_MAX,
+                    Math.max(
+                      SETTINGS_PANEL_MIN,
+                      (conversationPanel?.clientWidth || window.innerWidth) -
+                        CONVERSATION_PANEL_MIN,
+                    ),
+                  )
+                }
+                onResize={setSettingsPanelWidth}
+                onResizeEnd={(value) => savePanelWidth(SETTINGS_PANEL_STORAGE_KEY, value)}
+              />
+            }
+            tabs={[
+              {
+                id: "context",
+                label: "Context",
+                content: () => (
+                  <ContextTab
+                    botId={bot().id}
+                    prompt={bot().description}
+                    updatedAt={bot().instructionsUpdatedAt}
+                    onSave={(description) => props.onUpdateBot(bot().id, { description })}
+                  />
+                ),
+              },
+            ]}
+          />
+        )}
       </Show>
     </main>
   );

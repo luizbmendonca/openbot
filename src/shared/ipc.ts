@@ -191,6 +191,33 @@ export interface BotSummary {
   updatedAt: string | null;
   avatarShape: BotAvatarShape;
   avatarColor: BotAvatarColor;
+  /** When the initial prompt (`description`) last changed. Absent for agents never edited. */
+  instructionsUpdatedAt?: string | null;
+  /** ISO times of prompt edits made after creation; each shows "Instructions updated". */
+  instructionUpdates?: string[];
+  /** Guided creation still in progress. Absent for agents that finished it, or never had it. */
+  setup?: AgentSetupDraft;
+}
+
+/** The initial prompt of an agent is stored in `description` and capped at this length. */
+export const AGENT_INSTRUCTIONS_MAX_LENGTH = 8_000;
+/** How many prompt edit times an agent keeps for its conversation. */
+export const AGENT_INSTRUCTION_UPDATES_MAX = 50;
+/** `itemType` of the conversation line added when the person edits the prompt. */
+export const INSTRUCTIONS_UPDATED_ITEM_TYPE = "instructionsUpdated";
+
+export const AGENT_SETUP_STAGES = ["model", "identity", "questions", "review"] as const;
+export type AgentSetupStage = (typeof AGENT_SETUP_STAGES)[number];
+
+/** Progress of the guided creation of an agent, saved so it can be resumed. */
+export interface AgentSetupDraft {
+  stage: AgentSetupStage;
+  name?: string;
+  purpose?: string;
+  questions?: AgentPromptQuestion[];
+  answers?: Record<string, string[]>;
+  proposal?: string;
+  updatedAt: string;
 }
 
 export const AGENT_MODELS = [

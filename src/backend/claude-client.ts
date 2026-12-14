@@ -64,6 +64,10 @@ interface ThreadRuntime {
   query: Query;
   activeTurn: ActiveTurn | null;
   consume: Promise<void>;
+  /** Set when this runtime is being replaced; the end of its stream is expected then. */
+  closing?: boolean;
+  /** New standing instructions that arrived during a turn; applied before the next turn. */
+  pendingConfig?: ThreadConfig;
 }
 
 interface PendingServerRequest {
@@ -130,8 +134,18 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       }
       case "thread/resume": {
         const threadId = requiredString(params, "threadId");
-        if (!this.#threads.has(threadId)) {
-          await this.#startThread(threadId, readThreadConfig(params), true);
+        const config = readThreadConfig(params);
+        const runtime = this.#threads.get(threadId);
+        if (!runtime) {
+          await this.#startThread(threadId, config, true);
+        } else if (standingConfigChanged(runtime.config, config)) {
+          // The system prompt is fixed when a Claude query starts, so new instructions need a new
+          // query that resumes the same session: the conversation is kept.
+          if (runtime.activeTurn) runtime.pendingConfig = config;
+          else await this.#restartThread(runtime, config);
+        } else {
+          // Back to the instructions the running query already has: nothing to apply.
+          runtime.pendingConfig = undefined;
         }
         return { thread: { id: threadId } } as T;
       }
@@ -238,10 +252,23 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     this.#threads.set(threadId, runtime);
   }
 
+  async #restartThread(runtime: ThreadRuntime, config: ThreadConfig): Promise<void> {
+    runtime.closing = true;
+    runtime.input.close();
+    runtime.query.close();
+    await runtime.consume.catch(() => undefined);
+    if (this.#threads.get(runtime.id) === runtime) this.#threads.delete(runtime.id);
+    await this.#startThread(runtime.id, config, true);
+  }
+
   async #startTurn(params: unknown): Promise<unknown> {
     const threadId = requiredString(params, "threadId");
-    const runtime = this.#requireThread(threadId);
+    let runtime = this.#requireThread(threadId);
     if (runtime.activeTurn) throw new Error("The Claude thread already has an active turn.");
+    if (runtime.pendingConfig) {
+      await this.#restartThread(runtime, runtime.pendingConfig);
+      runtime = this.#requireThread(threadId);
+    }
 
     const requestedModel = getString(params, "model");
     if (requestedModel && requestedModel !== runtime.config.model) {
@@ -281,9 +308,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   async #consume(runtime: ThreadRuntime): Promise<void> {
     try {
       for await (const message of runtime.query) this.#handleMessage(runtime, message);
+      if (runtime.closing) return;
       if (this.#running) this.#fail(new Error("Claude session stream ended unexpectedly."));
     } catch (error) {
-      if (!this.#running) return;
+      if (!this.#running || runtime.closing) return;
       const activeTurn = runtime.activeTurn;
       if (activeTurn) this.#completeTurn(runtime, "failed", error);
       this.#fail(error instanceof Error ? error : new Error(String(error)));
@@ -674,6 +702,14 @@ function readThreadConfig(params: unknown): ThreadConfig {
     developerInstructions: getString(params, "developerInstructions") ?? "",
     additionalDirectories: [...new Set([cwd, ...roots])],
   };
+}
+
+function standingConfigChanged(current: ThreadConfig, next: ThreadConfig): boolean {
+  return (
+    current.developerInstructions !== next.developerInstructions ||
+    current.cwd !== next.cwd ||
+    current.additionalDirectories.join("\n") !== next.additionalDirectories.join("\n")
+  );
 }
 
 function requiredString(value: unknown, key: string): string {
