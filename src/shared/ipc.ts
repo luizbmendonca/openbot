@@ -1,4 +1,5 @@
 import type { EmailBoard, EmailDesktopApi } from "./email";
+import { isCopilotModelId, providerOfModel } from "./providers";
 import type { ResearchBoard, ResearchRun } from "./research";
 import type { Occurrence, Routine, RoutineBoard, RoutineDraft } from "./routines";
 
@@ -110,7 +111,7 @@ export type AgentPhase = "idle" | "starting" | "ready" | "restarting" | "blocked
 
 export type CapabilityState = "ready" | "setup-required" | "unavailable";
 
-export type AgentProviderId = "codex" | "claude";
+export type AgentProviderId = "codex" | "claude" | "copilot";
 export type AgentProviderState =
   | "not-started"
   | "checking"
@@ -126,6 +127,22 @@ export interface AgentProviderStatus {
   version: string | null;
   message: string | null;
   email?: string | null;
+  /** Account that authorized the provider, as the provider names it (an email or `@login`). */
+  account?: string | null;
+  /** What serves the provider when it is not the provider's own CLI, such as Bastion's runtime. */
+  runtime?: string | null;
+  capabilities?: AgentProviderCapabilities;
+}
+
+/** What an agent can do on a provider. Bastion features never assume a provider has them. */
+export interface AgentProviderCapabilities {
+  workspaceTools: boolean;
+  bastionTools: boolean;
+  askUser: boolean;
+  browser: boolean;
+  computerUse: boolean;
+  nativeMemory: boolean;
+  usage: "reported" | "unavailable";
 }
 
 export interface AppSetupState {
@@ -150,7 +167,8 @@ export type AgentAuthState =
   | { kind: "signed-out" }
   | { kind: "unsupported"; accountType: string }
   | { kind: "chatgpt"; email: string | null }
-  | { kind: "claude"; email: string | null };
+  | { kind: "claude"; email: string | null }
+  | { kind: "copilot"; login: string | null; host: string | null };
 
 export interface AccountUsageWindow {
   usedPercent: number;
@@ -160,6 +178,14 @@ export interface AccountUsageWindow {
 
 export interface AccountUsageLimit {
   id: string;
+  /** Provider that reported this limit; absent on limits saved before multiple providers. */
+  provider?: AgentProviderId;
+  /** "unavailable" means the provider does not report usage; it never means zero use. */
+  state?: "reported" | "unavailable";
+  unit?: "percent" | "requests";
+  used?: number | null;
+  /** Null when the entitlement is unlimited. */
+  entitled?: number | null;
   primary: AccountUsageWindow | null;
   secondary: AccountUsageWindow | null;
 }
@@ -210,7 +236,10 @@ export const AGENT_MODELS = [
   "claude-opus-5",
   "claude-sonnet-5",
 ] as const;
-export type AgentModelId = (typeof AGENT_MODELS)[number];
+export type StaticAgentModelId = (typeof AGENT_MODELS)[number];
+/** A GitHub Copilot model, discovered at runtime: `copilot:<sdk model id>`. */
+export type CopilotModelId = `copilot:${string}`;
+export type AgentModelId = StaticAgentModelId | CopilotModelId;
 
 export const AGENT_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type AgentReasoningEffort = (typeof AGENT_REASONING_EFFORTS)[number];
@@ -221,6 +250,8 @@ export interface AgentModelOption {
   description: string;
   defaultReasoningEffort: AgentReasoningEffort;
   supportedReasoningEfforts: AgentReasoningEffort[];
+  /** Copilot premium-request multiplier; absent for providers that do not bill per request. */
+  billingMultiplier?: number | null;
 }
 
 /** The 13 Bastion avatar shapes (docs/brand/bastion/AVATARS.md). */
@@ -278,11 +309,14 @@ export type BotAvatarColor = (typeof BOT_AVATAR_COLORS)[number];
 export type NamedBotAvatarColor = Exclude<BotAvatarColor, "auto">;
 
 export function isAgentModel(value: unknown): value is AgentModelId {
-  return typeof value === "string" && AGENT_MODELS.includes(value as AgentModelId);
+  return (
+    (typeof value === "string" && AGENT_MODELS.includes(value as StaticAgentModelId)) ||
+    isCopilotModelId(value)
+  );
 }
 
 export function isClaudeModel(model: AgentModelId): boolean {
-  return model.startsWith("claude-");
+  return providerOfModel(model) === "claude";
 }
 
 export function isReasoningEffort(value: unknown): value is AgentReasoningEffort {
@@ -389,6 +423,12 @@ export interface QueueDelivery {
   turnId: string | null;
   error: string | null;
   createdAt: string;
+  /**
+   * No connected runtime carries this delivery: its runtime exited, or Bastion restarted and its
+   * provider has not connected yet. Its turn has ended in the conversation, and the delivery waits
+   * for the provider's next runtime to settle how it ended. Not "working".
+   */
+  awaitingRecovery?: boolean;
 }
 
 export interface QueueSnapshot {

@@ -47,6 +47,9 @@ updated_at: "2026-12-14T08:45:00Z"
 > autorização com prazo ou uso único espera uma ação de risco maior. Os modelos locais viraram a
 > evolução própria [`modelos-locais`](../modelos-locais/PRODUCT-PROGRESSION.md). A fase de pacote
 > fica `ready_for_development` e começa quando as fases 01 e 03 terminarem.
+>
+> Em 14/12/2026 o Development começou a fase 01 pelo GitHub Copilot como agente completo, escolha
+> do owner (fase 01 `in_development`).
 
 ## Base da mudança
 
@@ -58,7 +61,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | ready_for_development |
+| 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | in_development |
 | 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | delivered |
 | 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | delivered |
 | 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O resultado de uma rotina ou conversa chega ao Gmail da pessoa, com aprovação, recibo e sem envio duplicado. | delivered |

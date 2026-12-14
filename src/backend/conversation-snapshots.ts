@@ -86,6 +86,42 @@ export function mergeConversationSnapshots(
   return merged;
 }
 
+/**
+ * Keeps the text a runtime streamed before it died. A provider that persists only complete
+ * messages (Copilot) has no record of that partial answer, so a stopped or failed reply the live
+ * snapshot still holds is carried into the snapshot read back from the thread.
+ */
+export function keepStoppedReplies(
+  stored: ConversationSnapshot,
+  live: ConversationSnapshot | undefined,
+): ConversationSnapshot {
+  if (!live) return stored;
+  const storedById = new Map(stored.messages.map((message) => [message.id, message]));
+  let changed = false;
+  for (const message of live.messages) {
+    if (
+      message.author !== "assistant" ||
+      (message.status !== "interrupted" && message.status !== "failed") ||
+      !message.text
+    ) {
+      continue;
+    }
+    const existing = storedById.get(message.id);
+    if (!existing) {
+      stored.messages.push(structuredClone(message));
+      changed = true;
+    } else if (
+      existing.status !== "completed" &&
+      message.text.length > existing.text.length &&
+      message.text.startsWith(existing.text)
+    ) {
+      existing.text = message.text;
+    }
+  }
+  if (changed) sortConversationMessages(stored.messages);
+  return stored;
+}
+
 export function sortConversationMessages(messages: ConversationMessage[]): void {
   messages.sort((left, right) => {
     if (left.turnId && left.turnId === right.turnId) {

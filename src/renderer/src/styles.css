@@ -189,7 +189,8 @@ textarea {
 }
 
 .provider-picker-name,
-.provider-picker-email {
+.provider-picker-email,
+.provider-picker-detail {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -205,6 +206,13 @@ textarea {
   color: var(--text-muted);
   font-size: 11px;
   line-height: 15px;
+}
+
+.provider-picker-detail {
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 14px;
+  opacity: 0.8;
 }
 
 .provider-picker-status {
@@ -338,6 +346,10 @@ textarea {
   color: #ff8278;
   font-size: 13px;
   line-height: 1.45;
+}
+
+.initial-setup-note {
+  color: rgba(235, 235, 245, 0.62);
 }
 
 .initial-setup-actions {
@@ -2821,6 +2833,10 @@ textarea {
   fill: #f2f2f2;
 }
 
+.provider-model-mark-copilot {
+  fill: #f2f2f2;
+}
+
 .provider-model-chevron {
   width: 13px;
   height: 13px;
@@ -2936,9 +2952,39 @@ textarea {
   line-height: 16px;
 }
 
+.provider-model-unavailable {
+  margin: 0 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 130, 120, 0.1);
+  padding: 8px;
+  color: rgba(255, 200, 195, 0.9);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.provider-model-switch-warning {
+  margin: 0 4px 8px;
+  border-radius: 6px;
+  background: rgba(217, 151, 87, 0.12);
+  padding: 6px 8px;
+  color: rgba(255, 220, 190, 0.86);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.provider-model-auto-only {
+  margin: 0 4px 8px;
+  padding: 0 4px;
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 11px;
+  line-height: 15px;
+}
+
 .provider-model-list {
   display: grid;
+  max-height: 320px;
   gap: 3px;
+  overflow-y: auto;
 }
 
 .provider-model-option {

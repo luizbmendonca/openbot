@@ -6,7 +6,7 @@ import type {
   AgentProviderStatus,
   AgentStatus,
 } from "../../../shared/ipc";
-import { isClaudeModel } from "../../../shared/ipc";
+import { AGENT_PROVIDERS, providerOfModel, unqualifyModel } from "../../../shared/providers";
 
 interface ProviderModelPickerProps {
   value: AgentModelId;
@@ -17,17 +17,35 @@ interface ProviderModelPickerProps {
   label?: string;
   disabled?: boolean;
   disabledReason?: string;
+  /** Warn that a model of another provider starts without this agent's history. */
+  warnOnProviderSwitch?: boolean;
   onChange: (model: AgentModelId) => void;
 }
 
-const PROVIDERS: AgentProviderId[] = ["claude", "codex"];
-const DEFAULT_MODELS: Record<AgentProviderId, AgentModelId> = {
-  claude: "claude-opus-5",
-  codex: "gpt-5.6-luna",
-};
+const PROVIDERS: AgentProviderId[] = ["claude", "codex", "copilot"];
+const COPILOT_AUTO: AgentModelId = "copilot:auto";
+
+/**
+ * The model an agent actually runs on. A connected Copilot runs a stored model its catalog does
+ * not offer (another plan's model, or any model on Copilot Free) on automatic selection.
+ */
+export function effectiveModel(
+  model: AgentModelId,
+  modelOptions: AgentModelOption[],
+  agentStatus: AgentStatus,
+): AgentModelId {
+  if (providerOfModel(model) !== "copilot" || model === COPILOT_AUTO) return model;
+  const copilot = agentStatus.providers?.find((provider) => provider.id === "copilot");
+  if (copilot?.state !== "available") return model;
+  if (modelOptions.some((option) => option.id === model)) return model;
+  return modelOptions.some((option) => option.id === COPILOT_AUTO) ? COPILOT_AUTO : model;
+}
 
 export function ProviderModelPicker(props: ProviderModelPickerProps) {
   const [open, setOpen] = createSignal(false);
+  const value = createMemo(() =>
+    effectiveModel(props.value, props.modelOptions, props.agentStatus),
+  );
   const [railProvider, setRailProvider] = createSignal<AgentProviderId>(
     providerForModel(props.value),
   );
@@ -36,16 +54,35 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
   let root: HTMLDivElement | undefined;
 
   const selectedModel = createMemo(() =>
-    props.modelOptions.find((option) => option.id === props.value),
+    props.modelOptions.find((option) => option.id === value()),
   );
-  const activeProvider = createMemo(() => providerForModel(props.value));
+  const activeProvider = createMemo(() => providerForModel(value()));
   const railModels = createMemo(() =>
     props.modelOptions.filter((option) => providerForModel(option.id) === railProvider()),
   );
   const railStatus = createMemo(() =>
     providerAvailability(props.agentStatus, props.modelOptions, railProvider()),
   );
-  const railAvailable = createMemo(() => railStatus().state === "available");
+  // A lazy provider that has not started yet connects when one of its models is chosen.
+  const railAvailable = createMemo(() => ["available", "not-started"].includes(railStatus().state));
+  // A lazy provider that connected and cannot work (no Copilot access, not installed) has no
+  // usable models: its rail shows why instead of a model list.
+  const railProblem = createMemo(() => {
+    const status = railStatus();
+    if (railProvider() !== "copilot" || railAvailable() || status.state === "checking") return null;
+    return status.message ?? `${providerName(railProvider())} is unavailable.`;
+  });
+  // Copilot Free offers no model list: only Copilot's automatic selection.
+  const autoOnly = createMemo(
+    () =>
+      railProvider() === "copilot" &&
+      railStatus().state === "available" &&
+      railModels().length > 0 &&
+      railModels().every((option) => option.id === COPILOT_AUTO),
+  );
+  const switchesProvider = createMemo(
+    () => props.warnOnProviderSwitch !== false && railProvider() !== activeProvider(),
+  );
 
   createEffect(() => {
     const provider = activeProvider();
@@ -74,7 +111,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
   function focusModel(model?: AgentModelId): void {
     requestAnimationFrame(() => {
       const preferred = model ? modelButtons.get(model) : undefined;
-      (preferred ?? modelButtons.get(railModels()[0]?.id ?? props.value))?.focus();
+      (preferred ?? modelButtons.get(railModels()[0]?.id ?? value()))?.focus();
     });
   }
 
@@ -100,7 +137,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
     props.onChange(model);
   }
 
-  const triggerModelName = () => displayModelName(selectedModel()?.name, props.value);
+  const triggerModelName = () => displayModelName(selectedModel()?.name, value());
   const field = () => props.variant === "field";
 
   return (
@@ -133,7 +170,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
           if (event.key !== "ArrowDown") return;
           event.preventDefault();
           setPickerOpen(true);
-          focusModel(props.value);
+          focusModel(value());
         }}
       >
         <Show when={field()}>
@@ -210,64 +247,91 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
           >
             <div class="provider-model-heading">
               <strong>{providerName(railProvider())}</strong>
-              <span>{providerSummary(railProvider(), railStatus())}</span>
+              <span>
+                {railProblem()
+                  ? providerStatusLabel(railStatus().state)
+                  : providerSummary(railProvider(), railStatus())}
+              </span>
             </div>
-            <div
-              class="provider-model-list"
-              role="listbox"
-              aria-label={`${providerName(railProvider())} models`}
-            >
-              <For each={railModels()}>
-                {(model, index) => {
-                  const selected = () => props.value === model.id;
-                  const firstFocusable = () =>
-                    railAvailable() &&
-                    (selected() ||
-                      (!railModels().some((option) => option.id === props.value) && index() === 0));
-                  return (
-                    <button
-                      ref={(element) => modelButtons.set(model.id, element)}
-                      type="button"
-                      role="option"
-                      class="provider-model-option"
-                      classList={{ "provider-model-option-selected": selected() }}
-                      aria-label={`${displayModelName(model.name, model.id)}${
-                        model.id === DEFAULT_MODELS[railProvider()] ? ", default" : ""
-                      }`}
-                      aria-selected={selected()}
-                      disabled={!railAvailable()}
-                      tabIndex={firstFocusable() ? 0 : -1}
-                      onClick={() => selectModel(model.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "ArrowDown") {
-                          event.preventDefault();
-                          moveModel(model.id, 1);
-                        } else if (event.key === "ArrowUp") {
-                          event.preventDefault();
-                          moveModel(model.id, -1);
-                        } else if (event.key === "Home") {
-                          event.preventDefault();
-                          modelButtons.get(railModels()[0]?.id ?? model.id)?.focus();
-                        } else if (event.key === "End") {
-                          event.preventDefault();
-                          modelButtons.get(railModels().at(-1)?.id ?? model.id)?.focus();
-                        }
-                      }}
-                    >
-                      <span class="provider-model-option-name">
-                        <span>{displayModelName(model.name, model.id)}</span>
-                        <Show when={model.id === DEFAULT_MODELS[railProvider()]}>
-                          <small>default</small>
+            <Show when={railProblem()}>
+              {(problem) => (
+                <p class="provider-model-unavailable" role="note">
+                  {problem()}
+                </p>
+              )}
+            </Show>
+            <Show when={switchesProvider() && !railProblem()}>
+              <p class="provider-model-switch-warning" role="note">
+                Switching to {providerName(railProvider())} starts a new conversation without this
+                agent's history.
+              </p>
+            </Show>
+            <Show when={autoOnly() && !railProblem()}>
+              <p class="provider-model-auto-only" role="note">
+                Your plan offers automatic model selection only.
+              </p>
+            </Show>
+            <Show when={!railProblem()}>
+              <div
+                class="provider-model-list"
+                role="listbox"
+                aria-label={`${providerName(railProvider())} models`}
+              >
+                <For each={railModels()}>
+                  {(model, index) => {
+                    const selected = () => value() === model.id;
+                    const firstFocusable = () =>
+                      railAvailable() &&
+                      (selected() ||
+                        (!railModels().some((option) => option.id === value()) && index() === 0));
+                    return (
+                      <button
+                        ref={(element) => modelButtons.set(model.id, element)}
+                        type="button"
+                        role="option"
+                        class="provider-model-option"
+                        classList={{ "provider-model-option-selected": selected() }}
+                        aria-label={`${displayModelName(model.name, model.id)}${
+                          model.id === defaultModel(railProvider()) ? ", default" : ""
+                        }${multiplierLabel(model) ? `, ${multiplierLabel(model)}` : ""}`}
+                        aria-selected={selected()}
+                        disabled={!railAvailable()}
+                        tabIndex={firstFocusable() ? 0 : -1}
+                        onClick={() => selectModel(model.id)}
+                        onKeyDown={(event) => {
+                          if (event.key === "ArrowDown") {
+                            event.preventDefault();
+                            moveModel(model.id, 1);
+                          } else if (event.key === "ArrowUp") {
+                            event.preventDefault();
+                            moveModel(model.id, -1);
+                          } else if (event.key === "Home") {
+                            event.preventDefault();
+                            modelButtons.get(railModels()[0]?.id ?? model.id)?.focus();
+                          } else if (event.key === "End") {
+                            event.preventDefault();
+                            modelButtons.get(railModels().at(-1)?.id ?? model.id)?.focus();
+                          }
+                        }}
+                      >
+                        <span class="provider-model-option-name">
+                          <span>{displayModelName(model.name, model.id)}</span>
+                          <Show when={model.id === defaultModel(railProvider())}>
+                            <small>default</small>
+                          </Show>
+                          <Show when={multiplierLabel(model)}>
+                            {(label) => <small class="provider-model-multiplier">{label()}</small>}
+                          </Show>
+                        </span>
+                        <Show when={selected()}>
+                          <CheckIcon />
                         </Show>
-                      </span>
-                      <Show when={selected()}>
-                        <CheckIcon />
-                      </Show>
-                    </button>
-                  );
-                }}
-              </For>
-            </div>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
           </div>
         </div>
       </Show>
@@ -295,10 +359,17 @@ function providerAvailability(
 }
 
 function providerSummary(provider: AgentProviderId, status: AgentProviderStatus): string {
+  const runtime = AGENT_PROVIDERS[provider].runtimeLabel;
   if (status.state === "available") {
-    return status.version
-      ? `${status.version} (${provider === "claude" ? "Claude Code" : "Codex CLI"})`
-      : `${provider === "claude" ? "Claude Code" : "Codex CLI"} ready`;
+    const ready = status.runtime
+      ? [status.runtime, status.version].filter(Boolean).join(" ")
+      : status.version
+        ? `${status.version} (${runtime})`
+        : `${runtime} ready`;
+    return status.account ? `${ready} · ${status.account}` : ready;
+  }
+  if (status.state === "not-started" && !status.message) {
+    return `${runtime} connects when you choose a model`;
   }
   return status.message ?? providerStatusLabel(status.state);
 }
@@ -312,18 +383,51 @@ function providerStatusLabel(state: AgentProviderStatus["state"]): string {
 }
 
 function providerName(provider: AgentProviderId): string {
-  return provider === "claude" ? "Claude" : "Codex";
+  return AGENT_PROVIDERS[provider].label;
 }
 
 function providerForModel(model: AgentModelId): AgentProviderId {
-  return isClaudeModel(model) ? "claude" : "codex";
+  return providerOfModel(model);
 }
 
+function defaultModel(provider: AgentProviderId): AgentModelId | null {
+  return AGENT_PROVIDERS[provider].defaultModel;
+}
+
+/** Copilot bills models in premium requests; the multiplier is shown next to the model. */
+function multiplierLabel(model: AgentModelOption): string | null {
+  const multiplier = model.billingMultiplier;
+  if (typeof multiplier !== "number" || !Number.isFinite(multiplier)) return null;
+  return multiplier === 0 ? "included" : `${multiplier}×`;
+}
+
+/** A model missing from the catalog still shows its id, without the provider prefix. */
 function displayModelName(name: string | undefined, fallback: string): string {
-  return name?.replace(/^[\s:–—-]+/, "") || fallback;
+  return name?.replace(/^[\s:–—-]+/, "") || unqualifyModel(fallback);
 }
 
 function ProviderMark(props: { provider: AgentProviderId; large?: boolean }) {
+  return (
+    <Show when={props.provider !== "copilot"} fallback={<CopilotMark large={props.large} />}>
+      <OpenModelMark provider={props.provider} large={props.large} />
+    </Show>
+  );
+}
+
+function CopilotMark(props: { large?: boolean }) {
+  return (
+    <svg
+      class="provider-model-mark provider-model-mark-copilot"
+      classList={{ "provider-model-mark-large": props.large }}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path d="M12 3.5c-4.1 0-7.5 2.3-7.5 6.2v2.1c-1 .4-1.8 1.4-1.8 2.6v1.5c0 1.2.8 2.2 1.8 2.6 1.6 1.6 4.4 2.5 7.5 2.5s5.9-.9 7.5-2.5c1-.4 1.8-1.4 1.8-2.6v-1.5c0-1.2-.8-2.2-1.8-2.6V9.7c0-3.9-3.4-6.2-7.5-6.2Zm-3.6 5.1c1.4 0 2.4.9 2.4 2.3 0 1.5-1 2.5-2.4 2.5S6 12.4 6 10.9c0-1.4 1-2.3 2.4-2.3Zm7.2 0c1.4 0 2.4.9 2.4 2.3 0 1.5-1 2.5-2.4 2.5s-2.4-1-2.4-2.5c0-1.4 1-2.3 2.4-2.3ZM9.5 15.2h1.6v2.4H9.5v-2.4Zm3.4 0h1.6v2.4h-1.6v-2.4Z" />
+    </svg>
+  );
+}
+
+function OpenModelMark(props: { provider: AgentProviderId; large?: boolean }) {
   return (
     <Show
       when={props.provider === "claude"}

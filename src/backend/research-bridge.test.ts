@@ -52,12 +52,14 @@ let chats: ResearchConversations;
 let browserCalls: Array<{ params: DynamicToolCallParams; options: unknown }>;
 let connectionCalls: DynamicToolCallParams[];
 let endedControls: string[];
+let clientProviders: string[];
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "openbot-research-bridge-"));
   browserCalls = [];
   connectionCalls = [];
   endedControls = [];
+  clientProviders = [];
 });
 
 afterEach(async () => {
@@ -79,7 +81,10 @@ async function setup(client: AgentClient) {
   chats = new ResearchConversations(null, service, { throttleMs: 1 });
   bridge = new ResearchBridge({
     service,
-    clientFor: async () => client,
+    clientFor: async (provider) => {
+      clientProviders.push(provider);
+      return client;
+    },
     bots: () => [EXECUTOR],
     childThreadParams: () => ({
       model: "gpt-test",
@@ -193,6 +198,38 @@ describe("ResearchBridge child session", () => {
     const start = requests.find((item) => item.method === "thread/start")?.params;
     expect(start).toMatchObject({ toolProfile: "research-child", model: "claude-test" });
     expect(start).not.toHaveProperty("config");
+  });
+
+  it("runs a Copilot executor's child on the Copilot client with the research-child profile", async () => {
+    const { client, requests, responses } = fakeClient({ provider: "copilot" });
+    const bridge = await setup(client);
+    await service.request({
+      botId: "chief",
+      question: "Price?",
+      urls: [PAGE],
+      route: "ephemeral",
+      reason: "test",
+      provider: "copilot",
+      model: "copilot:gpt-5.4",
+    });
+    expect(clientProviders).toEqual(["copilot"]);
+    const start = requests.find((item) => item.method === "thread/start")?.params;
+    expect(start).toMatchObject({
+      toolProfile: "research-child",
+      ephemeral: true,
+      model: "copilot:gpt-5.4",
+    });
+    expect(start).not.toHaveProperty("config");
+
+    // Copilot reports no tool items: the bridge records the child's tool steps itself.
+    await bridge.handleServerRequest(
+      client,
+      toolCall("r1", "openbot_research", "read_page", { url: PAGE }),
+    );
+    expect(responses.get("r1")).toMatchObject({ success: true });
+    const runId = service.board().runs[0]?.id ?? "";
+    const chat = await chats.read(runId);
+    expect(chat.messages.map((message) => message.id)).toContain("call-r1");
   });
 
   it("serves browser, connections and research tools and refuses the openbot namespace", async () => {

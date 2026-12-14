@@ -34,7 +34,7 @@ import { fileBadge, formatFileSize, MessageList, PlusIcon } from "./MessageList"
 export { canSendByEmail } from "./MessageList";
 
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
-import { ProviderModelPicker } from "./ProviderModelPicker";
+import { effectiveModel, ProviderModelPicker } from "./ProviderModelPicker";
 import { SidebarToggleIcon } from "./Sidebar";
 import { SubagentsPanel } from "./SubagentsPanel";
 
@@ -326,8 +326,17 @@ export function Conversation(props: ConversationProps) {
       BROWSER_PANEL_MAX,
     ),
   );
-  const selectedModel = createMemo(() =>
-    props.modelOptions.find((option) => option.id === settingsModel()),
+  const selectedModel = createMemo(() => {
+    const model = effectiveModel(settingsModel(), props.modelOptions, props.agentStatus);
+    return props.modelOptions.find((option) => option.id === model);
+  });
+  /** A connected Copilot always has a model to run: its own, or automatic selection. */
+  const copilotModelReady = createMemo(
+    () =>
+      settingsModel().startsWith("copilot:") &&
+      props.agentStatus.providers?.some(
+        (provider) => provider.id === "copilot" && provider.state === "available",
+      ) === true,
   );
   const reasoningOptions = createMemo(
     () => selectedModel()?.supportedReasoningEfforts ?? ["medium" as const],
@@ -341,7 +350,7 @@ export function Conversation(props: ConversationProps) {
     return Boolean(botId && onboardingActive() && modelConfirmedBots()[botId]);
   });
   const onboardingModelRequired = createMemo(
-    () => agentReady() && onboardingActive() && !onboardingModelConfirmed(),
+    () => agentReady() && onboardingActive() && !onboardingModelConfirmed() && !copilotModelReady(),
   );
   const currentDraft = createMemo(() => {
     const id = props.bot?.id;
@@ -423,11 +432,22 @@ export function Conversation(props: ConversationProps) {
     const control = browserControlForTab(tab);
     return control ? props.bots.find((bot) => bot.threadId === control.threadId) : undefined;
   };
+  /** A delivery whose runtime is gone: Stop ends it instead of waiting for recovery. */
+  const awaitingRecovery = () =>
+    Boolean(
+      props.queue?.deliveries.some(
+        (delivery) =>
+          (delivery.status === "starting" || delivery.status === "running") &&
+          delivery.awaitingRecovery,
+      ),
+    );
   const agentActivity = createMemo<"Queued" | "Working" | null>(() => {
     if (
       props.activeTurnId ||
       props.queue?.deliveries.some(
-        (delivery) => delivery.status === "starting" || delivery.status === "running",
+        (delivery) =>
+          (delivery.status === "starting" || delivery.status === "running") &&
+          !delivery.awaitingRecovery,
       )
     ) {
       return "Working";
@@ -606,7 +626,9 @@ export function Conversation(props: ConversationProps) {
     const botId = props.bot?.id;
     const lastMessage = props.messages[props.messages.length - 1];
     props.activeTurnId;
-    props.queue?.deliveries.map((delivery) => `${delivery.id}:${delivery.status}`).join("|");
+    props.queue?.deliveries
+      .map((delivery) => `${delivery.id}:${delivery.status}:${delivery.awaitingRecovery}`)
+      .join("|");
     lastMessage?.body;
     lastMessage?.status;
     lastMessage?.exchange?.deliveries
@@ -669,6 +691,24 @@ export function Conversation(props: ConversationProps) {
     )
       return;
     setOnboardingBots((current) => ({ ...current, [botId]: true }));
+  });
+
+  // A conversation that was still loading looked empty: once it has messages (not just a local
+  // error notice) it needs no onboarding, unless the person already chose a model in it.
+  createEffect(() => {
+    const botId = props.bot?.id;
+    if (
+      !botId ||
+      !props.messages.some((message) => !message.id.startsWith("ui-")) ||
+      !onboardingBots()[botId] ||
+      modelConfirmedBots()[botId]
+    )
+      return;
+    setOnboardingBots((current) => {
+      const next = { ...current };
+      delete next[botId];
+      return next;
+    });
   });
 
   createEffect(() => {
@@ -1191,7 +1231,7 @@ export function Conversation(props: ConversationProps) {
                 </strong>
                 <p>
                   {props.agentStatus.message ??
-                    "Install and sign in to Codex CLI or Claude CLI, then restart Bastion."}
+                    "Install and sign in to Codex CLI, Claude CLI or GitHub Copilot CLI, then restart Bastion."}
                 </p>
               </div>
               <Show
@@ -1227,6 +1267,7 @@ export function Conversation(props: ConversationProps) {
               <div class="onboarding-model-picker">
                 <ProviderModelPicker
                   ariaLabel="Onboarding model"
+                  warnOnProviderSwitch={false}
                   value={settingsModel()}
                   agentStatus={props.agentStatus}
                   modelOptions={props.modelOptions}
@@ -1408,7 +1449,7 @@ export function Conversation(props: ConversationProps) {
             />
           </div>
           <Show
-            when={props.activeTurnId}
+            when={props.activeTurnId || awaitingRecovery()}
             fallback={
               <button
                 type="button"

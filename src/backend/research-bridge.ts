@@ -1,5 +1,6 @@
 import { APP_NAME } from "../shared/branding";
 import type { BotSummary } from "../shared/ipc";
+import { providerOfModel } from "../shared/providers";
 import {
   FINAL_RESEARCH_STATUSES,
   RESEARCH_ROUTE_LABELS,
@@ -296,7 +297,7 @@ export class ResearchBridge {
         route,
         executorBotId: executor.id,
         reason: typeof args.reason === "string" ? args.reason : "",
-        provider: providerForModel(executor.model),
+        provider: providerOfModel(executor.model),
         model: executor.model,
       });
       const routeLabel =
@@ -321,7 +322,7 @@ export class ResearchBridge {
 
   /** ResearchPorts.startChild: an ephemeral thread with the executor's tools plus research. */
   async startChild(run: ResearchRun): Promise<{ threadId: string; turnId: string | null }> {
-    const provider = providerForModel(run.model);
+    const provider = providerOfModel(run.model);
     const executor = this.#options.bots().find((bot) => bot.id === run.executorBotId);
     if (!executor) throw new Error("The agent that runs this research no longer exists.");
     const turnText = childTurnText(run);
@@ -342,7 +343,7 @@ export class ResearchBridge {
           BASTION_CONNECTIONS_DYNAMIC_TOOLS,
           RESEARCH_CHILD_DYNAMIC_TOOLS,
         ],
-        // Codex: no native sub-agents. The Claude adapter reads toolProfile instead.
+        // Codex: no native sub-agents. The Claude and Copilot adapters read toolProfile instead.
         ...(provider === "codex"
           ? { config: { ...RESEARCH_CHILD_CODEX_CONFIG } }
           : { toolProfile: "research-child" }),
@@ -560,8 +561,8 @@ export class ResearchBridge {
     if (!params || !child) return result(false, NOT_ACTIVE);
     const args = isRecord(params.arguments) ? params.arguments : {};
     const label = toolLabel(`${params.namespace ?? ""}.${params.tool}`, args);
-    // The Claude adapter reports each tool use as an item; Codex is recorded here.
-    const record = client.provider === "codex" && params.callId;
+    // The Claude adapter reports each tool use as an item; Codex and Copilot are recorded here.
+    const record = client.provider !== "claude" && params.callId;
     const turnId = params.turnId || child.turnId || "";
     if (record) {
       this.#options.conversations?.recordTool(child.runId, params.callId, turnId, label, false);
@@ -688,10 +689,6 @@ export function childTurnText(run: ResearchRun): string {
     for (const page of revoked) lines.push(`- ${page.url}`);
   }
   return lines.join("\n");
-}
-
-function providerForModel(model: string): AgentProvider {
-  return model.startsWith("claude-") ? "claude" : "codex";
 }
 
 /** The turn's sandboxPolicy for a thread's sandbox mode. */
