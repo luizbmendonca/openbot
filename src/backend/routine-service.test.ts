@@ -1,11 +1,11 @@
 // @vitest-environment node
-import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RoutineDraft } from "../shared/routines";
+import type { Occurrence, RoutineDraft } from "../shared/routines";
 import {
   type RoutinePort,
   RoutineService,
@@ -26,6 +26,7 @@ const DRAFT: RoutineDraft = {
   text: "Summarize ROUTINE-SYNTH-27",
   schedule: null,
   requiresApproval: false,
+  emailResult: false,
 };
 
 /** An idempotent mailbox like MailboxStore: one message per key. */
@@ -56,6 +57,15 @@ class FakeMailbox implements RoutinePort {
   };
 
   findDelivered = (key: string) => this.messages.get(key)?.id ?? null;
+
+  /** Every onDelivered call, in order. */
+  readonly delivered: Occurrence[] = [];
+  failOnDelivered = false;
+
+  onDelivered = (occurrence: Occurrence) => {
+    this.delivered.push(occurrence);
+    if (this.failOnDelivered) throw new Error("synthetic listener failure");
+  };
 }
 
 /** Opens the service as the app does; `start: false` leaves it as before the agents loaded. */
@@ -127,7 +137,7 @@ describe("RoutineService manual fire", () => {
       version: 1,
       botId: "chief",
       text: DRAFT.text,
-      sha256: routineDigest(1, "chief", DRAFT.text),
+      sha256: routineDigest(1, "chief", DRAFT.text, false),
     });
     expect(second).toMatchObject({ version: 2, botId: "sales", text: "New" });
     expect(service.board().occurrences.find((item) => item.id === first.id)).toMatchObject({
@@ -540,13 +550,13 @@ describe("RoutineService approval", () => {
     const waiting = await service.fire(routine.id, randomUUID());
     expect(waiting).toMatchObject({
       state: "awaiting-approval",
-      sha256: routineDigest(1, "chief", DRAFT.text),
+      sha256: routineDigest(1, "chief", DRAFT.text, false),
     });
     expect(mailbox.enqueues).toBe(0);
 
-    await expect(service.approve(waiting.id, routineDigest(1, "chief", "Other"))).rejects.toThrow(
-      "Review it again",
-    );
+    await expect(
+      service.approve(waiting.id, routineDigest(1, "chief", "Other", false)),
+    ).rejects.toThrow("Review it again");
     expect(service.board().occurrences[0].state).toBe("awaiting-approval");
     expect(mailbox.enqueues).toBe(0);
 
@@ -583,6 +593,176 @@ describe("RoutineService approval", () => {
     const waiting = await service.fire(routine.id, randomUUID());
     expect((await service.reject(waiting.id)).state).toBe("cancelled");
     expect(mailbox.enqueues).toBe(0);
+  });
+});
+
+describe("RoutineService e-mail result", () => {
+  it("snapshots the flag on the occurrence and binds the approval to it", async () => {
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      requiresApproval: true,
+      emailResult: true,
+    });
+    expect(routine.emailResult).toBe(true);
+    const waiting = await service.fire(routine.id, randomUUID());
+    expect(waiting).toMatchObject({
+      emailResult: true,
+      sha256: routineDigest(1, "chief", DRAFT.text, true),
+    });
+    expect(waiting.sha256).not.toBe(routineDigest(1, "chief", DRAFT.text, false));
+    await expect(
+      service.approve(waiting.id, routineDigest(1, "chief", DRAFT.text, false)),
+    ).rejects.toThrow("Review it again");
+    expect((await service.approve(waiting.id, waiting.sha256)).state).toBe("delivered");
+  });
+
+  it("treats turning the flag off as a new version that cancels the pending approval", async () => {
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      requiresApproval: true,
+      emailResult: true,
+    });
+    const waiting = await service.fire(routine.id, randomUUID());
+    const edited = await service.save(routine.id, 1, {
+      ...DRAFT,
+      requiresApproval: true,
+      emailResult: false,
+    });
+    expect(edited).toMatchObject({ version: 2, emailResult: false });
+    expect(service.board().occurrences[0]).toMatchObject({
+      id: waiting.id,
+      state: "cancelled",
+      emailResult: true,
+      detail: "Routine changed; approve the new version.",
+    });
+    const next = await service.fire(routine.id, randomUUID());
+    expect(next).toMatchObject({
+      version: 2,
+      emailResult: false,
+      sha256: routineDigest(2, "chief", DRAFT.text, false),
+    });
+    expect(mailbox.enqueues).toBe(0);
+  });
+
+  it("saves a draft without the flag as off and refuses a non-boolean one", async () => {
+    const { emailResult: _flag, ...legacy } = DRAFT;
+    const routine = await service.save(null, 0, legacy as RoutineDraft);
+    expect(routine.emailResult).toBe(false);
+    await expect(
+      service.save(null, 0, { ...DRAFT, emailResult: "yes" as unknown as boolean }),
+    ).rejects.toThrow("Invalid e-mail setting");
+  });
+
+  it("still approves an occurrence stored before the flag existed with its stored digest", async () => {
+    await service.stop();
+    const routineId = randomUUID();
+    const occurrenceId = randomUUID();
+    const legacySha = createHash("sha256")
+      .update(JSON.stringify([1, "chief", DRAFT.text]))
+      .digest("hex");
+    const stamp = new Date(now).toISOString();
+    await writeFile(
+      join(root, "routines.json"),
+      JSON.stringify({
+        version: 1,
+        port: null,
+        routines: [
+          {
+            id: routineId,
+            name: DRAFT.name,
+            botId: "chief",
+            text: DRAFT.text,
+            schedule: null,
+            requiresApproval: true,
+            version: 1,
+            checkedAt: now,
+            webhookKey: null,
+            createdAt: stamp,
+            updatedAt: stamp,
+          },
+        ],
+        occurrences: [
+          {
+            id: occurrenceId,
+            routineId,
+            identity: `manual.${randomUUID()}`,
+            trigger: "manual",
+            version: 1,
+            botId: "chief",
+            text: DRAFT.text,
+            sha256: legacySha,
+            state: "awaiting-approval",
+            messageId: null,
+            detail: null,
+            createdAt: stamp,
+            updatedAt: stamp,
+          },
+        ],
+        webhookEvents: {},
+      }),
+    );
+    service = await open();
+    expect(service.board().routines[0].emailResult).toBe(false);
+    expect(service.board().occurrences[0]).toMatchObject({ emailResult: false, sha256: legacySha });
+    const approved = await service.approve(occurrenceId, legacySha);
+    expect(approved).toMatchObject({ state: "delivered", emailResult: false });
+    expect(mailbox.delivered.map((item) => item.id)).toEqual([occurrenceId]);
+  });
+});
+
+describe("RoutineService onDelivered", () => {
+  it("is told once when a fire is delivered, and never for a held or failed one", async () => {
+    const routine = await service.save(null, 0, { ...DRAFT, emailResult: true });
+    const requestId = randomUUID();
+    const delivered = await service.fire(routine.id, requestId);
+    await service.fire(routine.id, requestId);
+    expect(mailbox.delivered).toEqual([delivered]);
+    expect(mailbox.delivered[0]).toMatchObject({ state: "delivered", emailResult: true });
+
+    mailbox.failNext = "Mailbox is full";
+    expect((await service.fire(routine.id, randomUUID())).state).toBe("failed");
+    const held = await service.save(null, 0, { ...DRAFT, requiresApproval: true });
+    const waiting = await service.fire(held.id, randomUUID());
+    expect(mailbox.delivered).toHaveLength(1);
+    const approved = await service.approve(waiting.id, waiting.sha256);
+    expect(mailbox.delivered.map((item) => item.id)).toEqual([delivered.id, approved.id]);
+  });
+
+  it("is told when reconcile finds or delivers the message", async () => {
+    for (const committed of [true, false]) {
+      const routine = await service.save(null, 0, DRAFT);
+      mailbox.gate = new Promise<void>(() => undefined);
+      void service.fire(routine.id, randomUUID());
+      await vi.waitFor(() => expect(service.board().occurrences[0]?.state).toBe("delivering"));
+      const [occurrence] = service.board().occurrences;
+      if (committed) {
+        mailbox.messages.set(routineIdempotencyKey(routine.id, occurrence.id), {
+          id: "message-committed",
+          botId: "chief",
+          text: DRAFT.text,
+        });
+      }
+      mailbox.gate = null;
+      mailbox.delivered.length = 0;
+      service = await open();
+      const reconciled = await service.reconcile(occurrence.id);
+      expect(reconciled.state).toBe("delivered");
+      expect(mailbox.delivered).toEqual([reconciled]);
+    }
+  });
+
+  it("keeps the delivery when the listener throws", async () => {
+    const routine = await service.save(null, 0, DRAFT);
+    mailbox.failOnDelivered = true;
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const occurrence = await service.fire(routine.id, randomUUID());
+      expect(occurrence.state).toBe("delivered");
+      expect(service.board().occurrences[0].state).toBe("delivered");
+      expect(errors).toHaveBeenCalledWith("Routine delivery listener failed:", expect.any(Error));
+    } finally {
+      errors.mockRestore();
+    }
   });
 });
 

@@ -23,7 +23,7 @@ Volta ao Codex e continua a conversa.
 
 ## Base acumulada
 
-As fases 01 a 05.
+A evolução `operador-individual` entregue: os provedores da fase 01 e o pacote da fase 05.
 
 ## Fora desta fase
 

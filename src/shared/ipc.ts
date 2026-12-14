@@ -1,3 +1,4 @@
+import type { EmailBoard, EmailDesktopApi } from "./email";
 import type { ResearchBoard, ResearchRun } from "./research";
 import type { Occurrence, Routine, RoutineBoard, RoutineDraft } from "./routines";
 
@@ -62,6 +63,15 @@ export const IPC_CHANNELS = {
   researchCancel: "research:cancel",
   researchOpenCapture: "research:open-capture",
   researchOpenPage: "research:open-page",
+  emailBoard: "email:board",
+  emailConnect: "email:connect",
+  emailDisconnect: "email:disconnect",
+  emailPreviewConversationSend: "email:preview-conversation-send",
+  emailSendConversation: "email:send-conversation",
+  emailConfirm: "email:confirm",
+  emailRetry: "email:retry",
+  emailReconcile: "email:reconcile",
+  emailDeclareNotSent: "email:declare-not-sent",
 } as const;
 
 export type DesktopPlatform = "darwin" | "win32" | "linux";
@@ -534,7 +544,8 @@ export type AgentEvent =
       delta: string;
       createdAt: string;
       revision: number;
-    };
+    }
+  | { type: "email-changed"; board: EmailBoard };
 
 /** Where a connection's MCP server is configured and authenticated. Only Codex in phase 01. */
 export type ConnectionOrigin = "codex";
@@ -824,4 +835,5 @@ export interface OpenBotDesktopApi {
   maintenance: MaintenanceDesktopApi;
   routines: RoutinesDesktopApi;
   research: ResearchDesktopApi;
+  email: EmailDesktopApi;
 }

@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import type { EmailSend } from "../../../shared/email";
 import type {
   AgentEvent,
   AgentModelId,
@@ -29,6 +30,9 @@ import { AgentAvatar } from "./AgentAvatar";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
 import { ChoiceCard, PromptCard } from "./ConversationPrompts";
 import { fileBadge, formatFileSize, MessageList, PlusIcon } from "./MessageList";
+
+export { canSendByEmail } from "./MessageList";
+
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 import { SidebarToggleIcon } from "./Sidebar";
@@ -79,6 +83,9 @@ interface ConversationProps {
   onToggleLeftSidebar: () => void;
   onOpenAgentSetup: () => Promise<void>;
   onStop: () => void;
+  /** Email sends of this agent's replies, by reply message id. */
+  emailSends?: Record<string, EmailSend>;
+  onSendByEmail?: (messageId: string) => void;
 }
 
 interface ComposerDraft {
@@ -1268,6 +1275,8 @@ export function Conversation(props: ConversationProps) {
             onReact={(message, emoji) => void reactToMessage(message, emoji)}
             onReply={replyToMessage}
             onError={setComposerError}
+            emailSends={props.emailSends}
+            onSendByEmail={props.onSendByEmail}
           />
           <AgentActivityIndicator bot={props.bot} state={agentActivity()} />
           <Show when={props.prompt}>

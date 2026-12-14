@@ -11,6 +11,7 @@ import {
   Notification,
   type OpenDialogOptions,
   protocol,
+  safeStorage,
   session,
   shell,
   systemPreferences,
@@ -19,12 +20,17 @@ import electronUpdater from "electron-updater";
 import { AgentService } from "../backend/agent-service";
 import { BotStore } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
+import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-transport";
 import { MailboxStore } from "../backend/mailbox-store";
+import { PublicationService } from "../backend/publication-service";
+import { PublicationStore } from "../backend/publication-store";
 import { ResearchConversations } from "../backend/research-conversations";
 import { ResearchService } from "../backend/research-service";
 import { ResearchConversationStore, ResearchStore } from "../backend/research-store";
+import { RoutineEmailBridge } from "../backend/routine-email";
 import { RoutineService } from "../backend/routine-service";
 import { RoutineStore } from "../backend/routine-store";
+import { safeStorageVault } from "../backend/secret-vault";
 import { APP_NAME } from "../shared/branding";
 import {
   type AgentEvent,
@@ -50,6 +56,7 @@ import {
 import type { RoutineDraft } from "../shared/routines";
 import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
+import { conversationReplies } from "./conversation-replies";
 import { exportDiagnostics, exportOpenBotData } from "./maintenance-service";
 import { createResearchReader } from "./research-browser";
 import { registerResearchHandlers } from "./research-ipc";
@@ -97,6 +104,7 @@ let mailboxStore: MailboxStore | null = null;
 let routineService: RoutineService | null = null;
 let researchService: ResearchService | null = null;
 let researchConversations: ResearchConversations | null = null;
+let publicationService: PublicationService | null = null;
 let updateService: UpdateService | null = null;
 let isQuitting = false;
 let shutdownStarted = false;
@@ -400,7 +408,8 @@ if (!hasSingleInstanceLock) {
   void app
     .whenReady()
     .then(async () => {
-      if (!app.isPackaged && existsSync(applicationIcon)) app.dock?.setIcon(applicationIcon);
+      // The macOS Dock icon comes from the app bundle: the packaged app and the dev Electron.app
+      // (branded by scripts/prepare-bastion-brand.ts) both carry the verified Bastion icns.
       configureContentSecurityPolicy();
       mainWindow = createWindow();
       const store = new BotStore(app.getPath("userData"), homedir());
@@ -429,10 +438,14 @@ if (!hasSingleInstanceLock) {
       const mailbox = mailboxStore;
       const routineStore = new RoutineStore(app.getPath("userData"));
       await routineStore.load();
+      const botExists = (botId: string) => service.listBots().some((bot) => bot.id === botId);
+      // Created below, once the publication service exists; nothing is delivered before start().
+      let routineEmail: RoutineEmailBridge | null = null;
       routineService = new RoutineService(routineStore, {
-        botExists: (botId) => service.listBots().some((bot) => bot.id === botId),
+        botExists,
         enqueue: (input) => service.enqueueRoutineMessage(input),
         findDelivered: (key) => mailbox.findByIdempotencyKey(key),
+        onDelivered: (occurrence) => routineEmail?.handleDelivered(occurrence),
       });
       const routines = routineService;
       routines.onChanged((board) => forwardAgentEvent({ type: "routines-changed", board }));
@@ -453,6 +466,37 @@ if (!hasSingleInstanceLock) {
       service.attachResearch(research, conversations);
       research.onChanged((board) => forwardAgentEvent({ type: "research-changed", board }));
       conversations.onEvent(forwardAgentEvent);
+      const publicationStore = new PublicationStore(app.getPath("userData"));
+      await publicationStore.load();
+      // Mail server and secret-storage overrides exist for local fakes (end-to-end runs) only:
+      // an installed build always talks to Gmail over TLS and needs the OS keychain.
+      const allowOverrides = !app.isPackaged;
+      const mailEndpoints = gmailEndpoints(process.env, allowOverrides);
+      const allowBasicSecret = allowOverrides && process.env.OPENBOT_ALLOW_BASIC_SECRET === "1";
+      // Without a keyring Linux reports no encryption at all unless plain-text mode is opted into;
+      // only end-to-end runs do that, and the vault then reports "basic".
+      if (allowBasicSecret && process.platform === "linux")
+        safeStorage.setUsePlainTextEncryption(true);
+      // The app password stays in main: encrypted by the OS keychain at rest, never sent over IPC.
+      publicationService = new PublicationService(publicationStore, {
+        vault: safeStorageVault(safeStorage, process.platform),
+        smtp: new GmailSmtp(mailEndpoints.smtp),
+        sentMailbox: (account, secret) => new ImapSentMailbox(mailEndpoints.imap, account, secret),
+        replies: conversationReplies(service),
+        allowBasicSecret,
+      });
+      const publication = publicationService;
+      publication.onChanged((board) => forwardAgentEvent({ type: "email-changed", board }));
+      // A routine with emailResult sends the agent's final reply for that trigger, once.
+      const bridge = new RoutineEmailBridge({
+        publication,
+        routines,
+        mailbox,
+        agents: { botExists, turnReply: (botId, turnId) => service.turnReply(botId, turnId) },
+      });
+      routineEmail = bridge;
+      service.setTurnResultListener((result) => bridge.handleTurnResult(result));
+      routines.onChanged(() => bridge.ownersChanged());
       const { autoUpdater } = electronUpdater;
       updateService = new UpdateService(autoUpdater, {
         currentVersion: app.getVersion(),
@@ -465,6 +509,7 @@ if (!hasSingleInstanceLock) {
       service.on("event", forwardAgentEvent);
       service.on("event", (event) => {
         if (event.type !== "bots-changed") return;
+        bridge.ownersChanged();
         routines.handleBotsChanged(event.bots).catch((error) => {
           console.error("Unable to apply agent changes to routines:", error);
         });
@@ -484,6 +529,7 @@ if (!hasSingleInstanceLock) {
         openPath: (path) => shell.openPath(path),
         openExternal: (url) => shell.openExternal(url),
       });
+      registerEmailHandlers(publication);
       configureApplicationMenu(service, updateService);
       await loadRenderer(mainWindow);
       void agentInitialization
@@ -498,6 +544,10 @@ if (!hasSingleInstanceLock) {
           research
             .start()
             .catch((error) => console.error("Unable to resume research deliveries:", error));
+          publication
+            .start()
+            .then(() => bridge.sweep())
+            .catch((error) => console.error("Unable to start email sends:", error));
         });
 
       app.on("activate", () => {
@@ -597,6 +647,7 @@ async function prepareForShutdown(): Promise<void> {
   await (routineService?.stop() ?? Promise.resolve());
   await (researchService?.stop() ?? Promise.resolve());
   await (researchConversations?.flush() ?? Promise.resolve());
+  await (publicationService?.stop() ?? Promise.resolve());
   await (agentService?.stop() ?? Promise.resolve());
 }
 
@@ -633,6 +684,49 @@ function registerRoutineHandlers(routines: RoutineService): void {
       }
       return routines.configureWebhook(requireString(routineId, "routineId"), publicKeyPem);
     },
+  );
+}
+
+function registerEmailHandlers(publication: PublicationService): void {
+  handleTrusted(IPC_CHANNELS.emailBoard, () => publication.board());
+  handleTrusted(IPC_CHANNELS.emailConnect, (input: unknown) => {
+    if (!isObject(input)) throw new Error("Invalid Gmail connection.");
+    return publication.connect({
+      account: requireString(input.account, "account"),
+      appPassword: requireString(input.appPassword, "appPassword"),
+    });
+  });
+  handleTrusted(IPC_CHANNELS.emailDisconnect, () => publication.disconnect());
+  handleTrusted(IPC_CHANNELS.emailPreviewConversationSend, (botId: unknown, messageId: unknown) =>
+    publication.previewConversationSend(
+      requireString(botId, "botId"),
+      requireString(messageId, "messageId"),
+    ),
+  );
+  handleTrusted(IPC_CHANNELS.emailSendConversation, (input: unknown) => {
+    if (!isObject(input)) throw new Error("Invalid email send.");
+    return publication.sendConversation(
+      requireString(input.botId, "botId"),
+      requireString(input.messageId, "messageId"),
+      requireString(input.sha256, "sha256"),
+      requireString(input.to, "to"),
+    );
+  });
+  handleTrusted(IPC_CHANNELS.emailConfirm, (sendId: unknown, sha256: unknown, to: unknown) =>
+    publication.confirm(
+      requireString(sendId, "sendId"),
+      requireString(sha256, "sha256"),
+      requireString(to, "to"),
+    ),
+  );
+  handleTrusted(IPC_CHANNELS.emailRetry, (sendId: unknown) =>
+    publication.retry(requireString(sendId, "sendId")),
+  );
+  handleTrusted(IPC_CHANNELS.emailReconcile, (sendId: unknown) =>
+    publication.reconcile(requireString(sendId, "sendId")),
+  );
+  handleTrusted(IPC_CHANNELS.emailDeclareNotSent, (sendId: unknown) =>
+    publication.declareNotSent(requireString(sendId, "sendId")),
   );
 }
 

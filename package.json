@@ -33,11 +33,11 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "postinstall": "install-electron",
+    "postinstall": "install-electron && bun scripts/prepare-bastion-brand.ts --postinstall",
     "dev": "bun run brand:prepare:optional && electron-vite dev --watch",
     "dev:reset": "bun scripts/reset-dev-state.ts",
     "brand:prepare": "bun scripts/prepare-bastion-assets.ts && bun scripts/prepare-bastion-avatars.ts",
-    "brand:prepare:optional": "bun scripts/prepare-bastion-assets.ts --optional && bun scripts/prepare-bastion-avatars.ts --optional",
+    "brand:prepare:optional": "bun scripts/prepare-bastion-brand.ts",
     "build": "bun run brand:prepare:optional && electron-vite build",
     "preview": "electron-vite preview",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
@@ -53,6 +53,7 @@
     "test:codex": "bun scripts/codex-doctor.ts --strict",
     "test:filesystem": "bun scripts/filesystem-smoke.ts",
     "test:imagegen": "bun scripts/filesystem-smoke.ts --imagegen",
+    "test:email-e2e": "bun run build && bun scripts/email-e2e.ts",
     "codex:doctor": "bun scripts/codex-doctor.ts",
     "release:preflight": "bun scripts/release-preflight.ts",
     "release:patch": "bun scripts/prepare-release.ts patch",
@@ -71,6 +72,8 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.228",
     "electron-updater": "6.8.9",
+    "imapflow": "2.12.4",
+    "nodemailer": "10.6.7",
     "solid-js": "1.9.14",
     "zod": "4.4.3"
   },
@@ -85,6 +88,8 @@
     "electron-builder": "26.15.3",
     "electron-vite": "5.0.0",
     "jsdom": "30.0.1",
+    "playwright-core": "1.63.0",
+    "smtp-server": "3.21.12",
     "tailwindcss": "4.3.3",
     "typescript": "5.9.3",
     "vite": "7.3.6",

@@ -22,6 +22,11 @@ export interface RoutinePort {
   }) => Promise<{ messageId: string }>;
   /** The mailbox message already stored under this idempotency key, if any. */
   findDelivered: (idempotencyKey: string) => string | null;
+  /**
+   * Called once when an occurrence becomes delivered, by a delivery or by reconcile, after the
+   * state was persisted. Errors are logged and never change the occurrence.
+   */
+  onDelivered?: (occurrence: Occurrence) => void | Promise<void>;
 }
 
 export interface RoutineServiceOptions {
@@ -43,10 +48,19 @@ const VERSION_CHANGED_DETAIL = "Routine changed; approve the new version.";
 const ROUTINE_DELETED_DETAIL = "The routine was deleted.";
 const STARTING_MESSAGE = "Routines are starting. Try again in a moment.";
 
-/** What an approval binds to: the exact version, agent and request. */
-export function routineDigest(version: number, botId: string, text: string): string {
+/**
+ * What an approval binds to: the exact version, agent, request and whether the result is sent by
+ * e-mail. Occurrences stored before emailResult existed keep the digest of [version, botId, text],
+ * and approve() compares against the stored digest, so they still validate.
+ */
+export function routineDigest(
+  version: number,
+  botId: string,
+  text: string,
+  emailResult: boolean,
+): string {
   return createHash("sha256")
-    .update(JSON.stringify([version, botId, text]))
+    .update(JSON.stringify([version, botId, text, emailResult]))
     .digest("hex");
 }
 
@@ -344,7 +358,10 @@ export class RoutineService {
       return { occurrence: structuredClone(occurrence), deliver: true };
     });
     this.#changed();
-    if (!result.deliver) return result.occurrence;
+    if (!result.deliver) {
+      await this.#notifyDelivered(result.occurrence);
+      return result.occurrence;
+    }
     return this.#track(this.#finishDelivery(result.occurrence));
   }
 
@@ -528,7 +545,8 @@ export class RoutineService {
       version: routine.version,
       botId: routine.botId,
       text: routine.text,
-      sha256: routineDigest(routine.version, routine.botId, routine.text),
+      sha256: routineDigest(routine.version, routine.botId, routine.text, routine.emailResult),
+      emailResult: routine.emailResult,
       state: routine.requiresApproval ? "awaiting-approval" : "delivering",
       messageId: null,
       detail: null,
@@ -551,19 +569,32 @@ export class RoutineService {
     } catch (error) {
       outcome = { error: error instanceof Error ? error.message : String(error) };
     }
-    const result = await this.#store.update((state) => {
+    const { result, delivered } = await this.#store.update((state) => {
       const current = requireOccurrence(state, occurrence.id);
-      if (current.state !== "delivering") return structuredClone(current);
+      if (current.state !== "delivering") {
+        return { result: structuredClone(current), delivered: false };
+      }
       if ("messageId" in outcome) {
         current.messageId = outcome.messageId;
         setState(current, "delivered", null, this.#clock());
       } else {
         setState(current, "failed", outcome.error.slice(0, 500), this.#clock());
       }
-      return structuredClone(current);
+      return { result: structuredClone(current), delivered: "messageId" in outcome };
     });
     this.#changed();
+    if (delivered) await this.#notifyDelivered(result);
     return result;
+  }
+
+  /** Tells the port an occurrence was just delivered; its failure never changes the occurrence. */
+  async #notifyDelivered(occurrence: Occurrence): Promise<void> {
+    if (!this.#port.onDelivered) return;
+    try {
+      await this.#port.onDelivered(structuredClone(occurrence));
+    } catch (error) {
+      console.error("Routine delivery listener failed:", error);
+    }
   }
 
   #track<T>(task: Promise<T>): Promise<T> {
@@ -610,7 +641,17 @@ export class RoutineService {
       schedule = { time, zone: cleanZone, missed };
     }
     if (typeof input.requiresApproval !== "boolean") throw new Error("Invalid approval setting.");
-    return { name, botId: input.botId, text, schedule, requiresApproval: input.requiresApproval };
+    // Absent means off, so a caller from before e-mail results existed keeps working.
+    const emailResult = input.emailResult ?? false;
+    if (typeof emailResult !== "boolean") throw new Error("Invalid e-mail setting.");
+    return {
+      name,
+      botId: input.botId,
+      text,
+      schedule,
+      requiresApproval: input.requiresApproval,
+      emailResult,
+    };
   }
 
   #changed(): void {

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, type JSX, onMount, Show } from "solid-js";
 import type {
   MissedRunPolicy,
   Occurrence,
@@ -18,6 +18,11 @@ interface RoutinesPanelProps {
   board: RoutineBoard | null;
   onBoardChange: (board: RoutineBoard) => void;
   onClose: () => void;
+  /**
+   * The e-mail send status of an occurrence whose result is sent by e-mail (its chip and actions).
+   * Rendered only for occurrences with emailResult; without it the occurrence shows nothing extra.
+   */
+  renderEmailStatus?: (occurrence: Occurrence) => JSX.Element;
 }
 
 interface Form {
@@ -31,6 +36,7 @@ interface Form {
   zone: string;
   missed: MissedRunPolicy;
   requiresApproval: boolean;
+  emailResult: boolean;
 }
 
 const STATE_LABELS: Record<OccurrenceState, string> = {
@@ -68,6 +74,7 @@ function emptyForm(botId: string): Form {
     zone: localZone(),
     missed: "latest",
     requiresApproval: false,
+    emailResult: false,
   };
 }
 
@@ -83,6 +90,7 @@ function formFor(routine: Routine): Form {
     zone: routine.schedule?.zone ?? localZone(),
     missed: routine.schedule?.missed ?? "latest",
     requiresApproval: routine.requiresApproval,
+    emailResult: routine.emailResult,
   };
 }
 
@@ -93,6 +101,7 @@ function draftOf(form: Form): RoutineDraft {
     text: form.text,
     schedule: form.daily ? { time: form.time, zone: form.zone.trim(), missed: form.missed } : null,
     requiresApproval: form.requiresApproval,
+    emailResult: form.emailResult,
   };
 }
 
@@ -231,6 +240,7 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                                 }`
                               : "No schedule"}
                             {routine.requiresApproval ? " · requires approval" : ""}
+                            {routine.emailResult ? " · result by e-mail" : ""}
                             {routine.webhookKey ? " · webhook on" : ""}
                           </small>
                           <Show when={routine.ownerDeleted}>
@@ -364,6 +374,19 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                 />
                 <span>Requires approval before each delivery</span>
               </label>
+              <label class="routine-check">
+                <input
+                  type="checkbox"
+                  checked={current().emailResult}
+                  onChange={(event) => update({ emailResult: event.currentTarget.checked })}
+                />
+                <span>Send the result by e-mail</span>
+              </label>
+              <Show when={current().emailResult}>
+                <p class="connections-note">
+                  After each run, the agent's final reply is sent to your connected Gmail account.
+                </p>
+              </Show>
 
               <Show when={editing()}>
                 {(routine) => (
@@ -462,9 +485,15 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                       <Show when={occurrence.state === "awaiting-approval"}>
                         <small>Agent: {agentName(occurrence.botId)}</small>
                         <small class="routine-request">Request: {occurrence.text}</small>
+                        <Show when={occurrence.emailResult}>
+                          <small>The result will be sent by e-mail.</small>
+                        </Show>
                       </Show>
                       <Show when={occurrence.detail}>
                         {(detail) => <small class="connection-reason">{detail()}</small>}
+                      </Show>
+                      <Show when={occurrence.emailResult && props.renderEmailStatus}>
+                        {(render) => render()(occurrence)}
                       </Show>
                     </span>
                     <span class={`connection-state routine-state-${occurrence.state}`}>
