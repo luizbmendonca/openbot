@@ -1,6 +1,6 @@
 import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { GEMINI_MODEL_PREFIX } from "../shared/providers";
 import type { AcpAccount, AcpAgentProfile } from "./acp-client";
 import { isRecord } from "./protocol";
@@ -82,6 +82,81 @@ export function geminiNoAccessMessage(error: string, account: AcpAccount | null)
   return `${who} does not have access to Gemini CLI: ${error.trim()} Run \`gemini\` to check your sign-in, or choose another provider.`;
 }
 
+/** Gemini CLI's system settings file (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`, else per platform). */
+function geminiSystemSettingsPath(environment: NodeJS.ProcessEnv): string {
+  if (environment.GEMINI_CLI_SYSTEM_SETTINGS_PATH)
+    return environment.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
+  if (process.platform === "darwin") return "/Library/Application Support/GeminiCli/settings.json";
+  if (process.platform === "win32") return "C:\\ProgramData\\gemini-cli\\settings.json";
+  return "/etc/gemini-cli/settings.json";
+}
+
+/**
+ * The MCP server names the person configured for Gemini CLI in this folder: in its system,
+ * system defaults, user and workspace settings. Gemini lets a session's server replace one of
+ * these by name, so Bastion's takes another.
+ */
+export async function readGeminiMcpServerNames(
+  cwd: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): Promise<string[]> {
+  const system = geminiSystemSettingsPath(environment);
+  const files = [
+    system,
+    environment.GEMINI_CLI_SYSTEM_DEFAULTS_PATH || join(dirname(system), "system-defaults.json"),
+    join(geminiDirectory(environment), "settings.json"),
+    join(cwd, ".gemini", "settings.json"),
+  ];
+  const names = new Set<string>();
+  for (const file of files) {
+    try {
+      const settings = parseJsonc(await readFile(file, "utf8"));
+      const servers =
+        isRecord(settings) && isRecord(settings.mcpServers) ? settings.mcpServers : {};
+      for (const name of Object.keys(servers)) names.add(name);
+    } catch {
+      // Missing or unreadable: it configures nothing.
+    }
+  }
+  return [...names];
+}
+
+/**
+ * How Gemini CLI names an MCP tool for its model: `mcp_<server>_<tool>`, other characters as
+ * `_`, cut in the middle past 63 characters.
+ */
+export function geminiMcpToolName(server: string, tool: string): string {
+  let name = `mcp_${server}_${tool}`.replace(/[^a-zA-Z0-9_\-.:]/g, "_");
+  if (name.length > 63) name = `${name.slice(0, 30)}...${name.slice(-30)}`;
+  return name;
+}
+
+/**
+ * Bastion agents remember only within their own Gemini session, as with Copilot (whose memory is
+ * off). Gemini CLI saves cross-session memory with save_memory (before 0.73) or by editing its
+ * GEMINI.md and memory files under ~/.gemini (0.73 on); ACP cannot turn either off for a session,
+ * so those permission requests are refused. Null for any other request.
+ */
+export function geminiMemoryRefusal(
+  toolCall: Record<string, unknown>,
+  environment: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const id = typeof toolCall.toolCallId === "string" ? toolCall.toolCallId : "";
+  const title = typeof toolCall.title === "string" ? toolCall.title : "";
+  const refusal =
+    "Gemini tried to save a memory outside this conversation. Bastion agents keep memory only in their own Gemini session, so the change was refused.";
+  if (/^save_memory\b/.test(id) || /\bsave_memory\b/.test(title)) return refusal;
+  if (toolCall.kind === "read" || toolCall.kind === "search") return null;
+  const directory = resolve(geminiDirectory(environment));
+  const locations = Array.isArray(toolCall.locations) ? toolCall.locations : [];
+  for (const location of locations) {
+    if (!isRecord(location) || typeof location.path !== "string") continue;
+    const path = relative(directory, resolve(location.path));
+    if (path && !path.startsWith("..") && !isAbsolute(path)) return refusal;
+  }
+  return null;
+}
+
 export const GEMINI_ACP_PROFILE: AcpAgentProfile = {
   provider: "gemini",
   label: "Gemini",
@@ -101,6 +176,14 @@ export const GEMINI_ACP_PROFILE: AcpAgentProfile = {
   env: { GEMINI_CLI_TRUST_WORKSPACE: "true" },
   readAccount: () => readGeminiAccount(),
   noAccessMessage: geminiNoAccessMessage,
+  // One Gemini process serves every agent, so only folders shared by all (Bastion's shared
+  // folder) can be given at start; Gemini CLI takes no additionalDirectories in session/new.
+  includeDirectoryArgs: (directory) => ["--include-directories", directory],
+  configuredMcpServerNames: (cwd) => readGeminiMcpServerNames(cwd),
+  mcpToolName: geminiMcpToolName,
+  refusePermission: (toolCall) => geminiMemoryRefusal(toolCall),
+  sessionInstructions:
+    "Your memory is this conversation. Do not save memories elsewhere: do not use save_memory, and do not edit GEMINI.md or memory files in Gemini's own folder (~/.gemini); such changes are refused.",
 };
 
 async function exists(path: string): Promise<boolean> {

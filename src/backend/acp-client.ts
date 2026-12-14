@@ -15,6 +15,7 @@ import { APP_NAME } from "../shared/branding";
 import type { AccountUsageLimit } from "../shared/ipc";
 import {
   LoopbackMcpBridge,
+  MCP_BRIDGE_SERVER_NAME,
   type McpBridgeCallHandler,
   type McpBridgeRegistration,
   type McpBridgeTool,
@@ -81,6 +82,25 @@ export interface AcpAgentProfile {
   ) => { methodId: string; _meta?: Record<string, unknown> } | null;
   /** A refusal of the signed-in account (no entitlement), as the message to show; else null. */
   noAccessMessage?: (error: string, account: AcpAccount | null) => string | null;
+  /**
+   * CLI arguments that add a folder to the workspace of every session, for an agent that does not
+   * take `additionalDirectories` in session/new (Gemini CLI's `--include-directories`).
+   */
+  includeDirectoryArgs?: (directory: string) => string[];
+  /**
+   * MCP server names the person already configured for the agent in this folder. Bastion's own
+   * server takes another name rather than replace theirs.
+   */
+  configuredMcpServerNames?: (cwd: string) => Promise<string[]>;
+  /** The name the agent's model sees for a tool of an MCP server; the tool's own by default. */
+  mcpToolName?: (server: string, tool: string) => string;
+  /**
+   * Why Bastion refuses a permission the agent asks for (such as a write to its cross-session
+   * memory), in the person's words; null to answer it as usual.
+   */
+  refusePermission?: (toolCall: Record<string, unknown>) => string | null;
+  /** Added to the instructions of every session, such as what the agent must not use. */
+  sessionInstructions?: string;
 }
 
 export interface AcpAgentClientOptions {
@@ -92,6 +112,11 @@ export interface AcpAgentClientOptions {
    * characters, never their text) so a reloaded history maps to its deliveries.
    */
   stateDirectory?: string;
+  /**
+   * Folders every session may reach, given to the CLI at start through `includeDirectoryArgs`
+   * (Bastion's shared folder): the same for all agents, so one process can serve them all.
+   */
+  includeDirectories?: string[];
 }
 
 interface ClientEvents {
@@ -156,6 +181,8 @@ interface ThreadRuntime {
   /** Collects a replayed history while session/load runs. */
   replaying: boolean;
   models: SessionModels;
+  /** The name of Bastion's MCP server in this session (another one when the person's took it). */
+  mcpServerName: string;
   /** A tool-less one-shot session: every permission is refused. */
   oneShot: boolean;
   oneShotText: string[];
@@ -165,6 +192,15 @@ interface LedgerTurn {
   id: string;
   /** sha256 of the first characters of the text sent, to recognize the turn in a replay. */
   head: string;
+  /**
+   * The length of the text sent (without leading spaces). The agent may store more than it was
+   * sent (Gemini CLI appends ` @path` and the content of each attached file), so a replay is
+   * compared, and shown, by this prefix. Absent in ledgers written before it was kept.
+   */
+  length?: number;
+  /** The turn carried attachments, so its replay may go on past `length`. */
+  attachments?: boolean;
+  /** Absent while the turn ran unwatched (the agent stopped first): it recovers as interrupted. */
   status?: TurnStatus;
 }
 
@@ -224,6 +260,9 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   readonly #routes = new WeakMap<ThreadRuntime, Map<string, ToolRoute>>();
   /** Models the agent reported, by its own id. */
   readonly #catalog = new Map<string, { name: string; description: string }>();
+  readonly #includeDirectories: string[];
+  /** Sessions already warned that some of their folders are out of the agent's reach. */
+  readonly #unreachableWarned = new Set<string>();
   #transport: AcpTransport | null = null;
   #peer: AcpRpcPeer | null = null;
   #init: InitializeResponse | null = null;
@@ -239,6 +278,9 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     this.#bridge = options.bridge ?? new LoopbackMcpBridge();
     this.#ownsBridge = !options.bridge;
     this.#stateDirectory = options.stateDirectory ?? null;
+    this.#includeDirectories = profile.includeDirectoryArgs
+      ? [...new Set(options.includeDirectories ?? [])]
+      : [];
   }
 
   get cli(): AcpCliInfo {
@@ -385,7 +427,13 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   }
 
   async #connect(): Promise<void> {
-    const transport = this.#createTransport(this.#cli, this.#profile.env);
+    const includeArgs = this.#includeDirectories.flatMap(
+      (directory) => this.#profile.includeDirectoryArgs?.(directory) ?? [],
+    );
+    const cli = includeArgs.length
+      ? { ...this.#cli, args: [...this.#cli.args, ...includeArgs] }
+      : this.#cli;
+    const transport = this.#createTransport(cli, this.#profile.env);
     this.#transport = transport;
     const peer = new AcpRpcPeer(transport, {
       request: (method, params) => this.#handleAgentRequest(method, params),
@@ -512,6 +560,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       transcript: [],
       replaying: false,
       models: { mode: null, configId: null, current: null },
+      mcpServerName: MCP_BRIDGE_SERVER_NAME,
       oneShot: false,
       oneShotText: [],
     };
@@ -526,7 +575,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       const response = await peer.request("session/new", {
         cwd: config.cwd,
         mcpServers: bridge ? [bridge.server] : [],
-        ...this.#sessionExtras(config),
+        ...this.#sessionExtras(runtime, config),
       });
       const sessionId = getString(response, "sessionId");
       if (!sessionId) throw new Error(`${this.#profile.label} did not open a session.`);
@@ -538,11 +587,14 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       this.#ledgers.set(runtime.id, {
         ...(keepThreadId ? { sessionId } : {}),
         cwd: config.cwd,
-        instructions: this.#nativeSystemPrompt() ? digest(config.developerInstructions) : null,
+        instructions: this.#nativeSystemPrompt()
+          ? digest(this.#instructions(runtime, config))
+          : null,
         // A replaced session keeps the ids of the turns sent before, for nothing but the record.
         turns: keepThreadId ? (this.#ledgers.get(keepThreadId)?.turns ?? []) : [],
       });
       await this.#saveLedger(runtime.id);
+      this.#warnUnreachable(runtime, config);
       this.#readModels(runtime, response);
       if (config.model) await this.#applyModel(runtime, config.model);
       return runtime;
@@ -627,7 +679,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
           sessionId: runtime.sessionId,
           cwd,
           mcpServers: bridge ? [bridge.server] : [],
-          ...(config ? this.#sessionExtras(config) : {}),
+          ...(config ? this.#sessionExtras(runtime, config) : {}),
         });
         runtime.replaying = false;
         this.#mapReplay(runtime);
@@ -636,11 +688,12 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
           sessionId: runtime.sessionId,
           cwd,
           mcpServers: bridge ? [bridge.server] : [],
-          ...(config ? this.#sessionExtras(config) : {}),
+          ...(config ? this.#sessionExtras(runtime, config) : {}),
         });
         // A resumed session does not replay; only turns seen in this run are known.
         runtime.transcript = previous?.transcript ?? [];
       }
+      if (config) this.#warnUnreachable(runtime, config);
       this.#readModels(runtime, response);
       if (config?.model) await this.#applyModel(runtime, config.model);
       return runtime;
@@ -652,7 +705,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     }
   }
 
-  #sessionExtras(config: ThreadConfig): Record<string, unknown> {
+  #sessionExtras(runtime: ThreadRuntime, config: ThreadConfig): Record<string, unknown> {
     const capabilities = this.#init?.agentCapabilities?.sessionCapabilities;
     return {
       ...(capabilities?.additionalDirectories && config.additionalDirectories.length
@@ -662,11 +715,49 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
         ? {
             systemPrompt: {
               mode: "append",
-              content: [{ type: "text", text: acpInstructions(config.developerInstructions) }],
+              content: [{ type: "text", text: this.#instructions(runtime, config) }],
             },
           }
         : {}),
     };
+  }
+
+  /**
+   * The thread's folders the agent cannot reach: it takes no additionalDirectories and they were
+   * not given to the CLI at start.
+   */
+  #unreachableDirectories(config: ThreadConfig): string[] {
+    if (this.#init?.agentCapabilities?.sessionCapabilities?.additionalDirectories) return [];
+    return config.additionalDirectories.filter(
+      (directory) => !this.#includeDirectories.includes(directory),
+    );
+  }
+
+  /** Says once per session which folders are out of the agent's reach, instead of dropping them. */
+  #warnUnreachable(runtime: ThreadRuntime, config: ThreadConfig): void {
+    const unreachable = this.#unreachableDirectories(config);
+    if (!unreachable.length || this.#unreachableWarned.has(runtime.sessionId)) return;
+    this.#unreachableWarned.add(runtime.sessionId);
+    const message = `${this.#profile.label} reaches only this agent's folder; it cannot open ${unreachable.join(", ")}.`;
+    this.emit("diagnostic", message);
+    this.emit("notification", { method: "warning", params: { threadId: runtime.id, message } });
+  }
+
+  /** The agent's instructions, with how its Bastion tools and folders look in this session. */
+  #instructions(runtime: ThreadRuntime, config: ThreadConfig): string {
+    const server = runtime.mcpServerName;
+    const shown = (tool: string) => this.#profile.mcpToolName?.(server, tool) ?? tool;
+    const unreachable = this.#unreachableDirectories(config);
+    return [
+      config.developerInstructions,
+      `In this session, ${APP_NAME} tools named namespace.tool in these instructions come from the MCP server "${server}" and you call them as ${shown("namespace__tool")} (for example openbot.send_message is ${shown("openbot__send_message")}).${config.toolProfile === "agent" ? ` To ask the person a question, use ${shown(ASK_USER_TOOL)}.` : ""}`,
+      unreachable.length
+        ? `Only your workspace (${[config.cwd, ...this.#includeDirectories].join(", ")}) is reachable in this session; ${unreachable.join(", ")} cannot be opened here.`
+        : "",
+      this.#profile.sessionInstructions ?? "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   }
 
   #nativeSystemPrompt(): boolean {
@@ -782,16 +873,16 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     const userText = readInputText(params);
     const ledger = this.#ledgers.get(threadId) ?? { instructions: null, turns: [] };
     this.#ledgers.set(threadId, ledger);
-    const instructions = runtime.config?.developerInstructions ?? "";
+    const config = runtime.config;
+    const instructions = config?.developerInstructions ? this.#instructions(runtime, config) : "";
     // Without a native system prompt, the instructions travel with the first prompt the session
-    // gets after they changed (or after Bastion first opened it).
+    // gets after they changed (or after Bastion first opened it), until a turn completes with them.
     const instructionsDigest = digest(instructions);
     const sendInstructions =
       !this.#nativeSystemPrompt() && instructions && ledger.instructions !== instructionsDigest;
-    const text = sendInstructions
-      ? wrapInstructions(acpInstructions(instructions), userText)
-      : userText;
-    const prompt: ContentBlock[] = [{ type: "text", text }, ...readInputLinks(params)];
+    const text = sendInstructions ? wrapInstructions(instructions, userText) : userText;
+    const links = readInputLinks(params);
+    const prompt: ContentBlock[] = [{ type: "text", text }, ...links];
 
     const transcript: TranscriptTurn = {
       id: turnId,
@@ -814,8 +905,13 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     };
     const turn = runtime.activeTurn;
     // Recorded before the prompt is sent, so a reload after a crash still finds this turn.
-    ledger.turns.push({ id: turnId, head: headDigest(text) });
-    if (sendInstructions) ledger.instructions = instructionsDigest;
+    const sent = text.trimStart();
+    ledger.turns.push({
+      id: turnId,
+      head: headDigest(sent),
+      length: sent.length,
+      ...(links.length ? { attachments: true } : {}),
+    });
     await this.#saveLedger(threadId);
     this.emit("notification", {
       method: "turn/started",
@@ -832,7 +928,14 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
             "failed",
             `${this.#profile.label} refused to continue this request.`,
           );
-        } else this.#completeTurn(runtime, "completed", null);
+        } else {
+          // Only a completed turn proves the agent kept the instructions; otherwise they travel
+          // again with the next prompt.
+          if (sendInstructions && this.#ledgers.get(threadId) === ledger) {
+            ledger.instructions = instructionsDigest;
+          }
+          this.#completeTurn(runtime, "completed", null);
+        }
       },
       (error: unknown) => {
         // A dead agent leaves the turn to the recovery after its restart, which never repeats it.
@@ -926,6 +1029,11 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
         turn.paragraphBreak = true;
         turn.transcript.endedWithAnswer = false;
         return;
+      case "usage_update":
+        // The session's context use (`used` of `size` tokens) after each model call. It has no
+        // App Server equivalent: thread/tokenUsage/updated would start Bastion's own context
+        // compaction, which the agent does itself, and account usage is the account's quota.
+        return;
       case "notice": {
         const text =
           typeof update.message === "string" ? update.message : contentText(update.content);
@@ -987,21 +1095,28 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     }
   }
 
-  /** Gives replayed turns the ids Bastion sent them with, and strips its instructions. */
+  /**
+   * Gives replayed turns the ids Bastion sent them with, and shows each as it was sent: without
+   * Bastion's instructions or what the agent appended (attached files).
+   */
   #mapReplay(runtime: ThreadRuntime): void {
     const ledger = this.#ledgers.get(runtime.id);
     let cursor = 0;
     for (const [index, turn] of runtime.transcript.entries()) {
-      const head = headDigest(turn.userText);
       const offset = ledger
-        ? ledger.turns.slice(cursor).findIndex((entry) => entry.head === head)
+        ? ledger.turns.slice(cursor).findIndex((entry) => replayMatches(entry, turn.userText))
         : -1;
       if (ledger && offset >= 0) {
         const entry = ledger.turns[cursor + offset];
         cursor += offset + 1;
         turn.id = entry.id;
         turn.clientId = entry.id;
-        turn.status = entry.status ?? null;
+        // A turn without a recorded end ran while nobody watched it: it never finished, whatever
+        // text it ended with.
+        turn.status = entry.status ?? "interrupted";
+        if (entry.length !== undefined) {
+          turn.userText = turn.userText.trimStart().slice(0, entry.length);
+        }
       } else {
         turn.id = `${runtime.id}:turn:${index}`;
       }
@@ -1049,11 +1164,22 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     const options = (
       isRecord(params) && Array.isArray(params.options) ? params.options : []
     ).filter(isRecord) as PermissionOption[];
-    if (!runtime || runtime.oneShot) {
-      const reject = options.find((option) => option.kind === "reject_once");
-      return reject
-        ? { outcome: { outcome: "selected", optionId: reject.optionId } }
+    const reject = (): RequestPermissionResponse => {
+      const option = options.find((candidate) => candidate.kind === "reject_once");
+      return option
+        ? { outcome: { outcome: "selected", optionId: option.optionId } }
         : { outcome: { outcome: "cancelled" } };
+    };
+    if (!runtime || runtime.oneShot) return reject();
+    const toolCall = isRecord(params) && isRecord(params.toolCall) ? params.toolCall : {};
+    const refusal = this.#profile.refusePermission?.(toolCall);
+    if (refusal) {
+      this.emit("diagnostic", refusal);
+      this.emit("notification", {
+        method: "warning",
+        params: { threadId: runtime.id, message: refusal },
+      });
+      return reject();
     }
     const allow =
       options.find((option) => option.kind === "allow_once") ??
@@ -1079,7 +1205,32 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       );
       return null;
     }
-    return this.#bridge.register(tools, this.#bridgeHandler(runtime));
+    runtime.mcpServerName = await this.#mcpServerName(config.cwd);
+    return this.#bridge.register(tools, this.#bridgeHandler(runtime), runtime.mcpServerName);
+  }
+
+  /**
+   * "bastion", unless the person configured a server by that name for the agent: theirs stays,
+   * and Bastion's takes a free name. No underscore: Gemini CLI reads `mcp_<server>_<tool>` up to
+   * the first one.
+   */
+  async #mcpServerName(cwd: string): Promise<string> {
+    let taken: string[] = [];
+    try {
+      taken = (await this.#profile.configuredMcpServerNames?.(cwd)) ?? [];
+    } catch {
+      // Unreadable settings: the default name.
+    }
+    if (!taken.includes(MCP_BRIDGE_SERVER_NAME)) return MCP_BRIDGE_SERVER_NAME;
+    let name = `${MCP_BRIDGE_SERVER_NAME}-app`;
+    for (let index = 2; taken.includes(name); index += 1) {
+      name = `${MCP_BRIDGE_SERVER_NAME}-app-${index}`;
+    }
+    this.emit(
+      "diagnostic",
+      `${this.#profile.label} already has an MCP server named "${MCP_BRIDGE_SERVER_NAME}"; ${APP_NAME} tools use "${name}".`,
+    );
+    return name;
   }
 
   #bridgeTools(runtime: ThreadRuntime, config: ThreadConfig): McpBridgeTool[] {
@@ -1109,7 +1260,9 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       }
     }
     // The agent's own question tool is off in ACP mode; Bastion offers one. A research child
-    // never asks the person.
+    // never asks the person. ACP has no way to turn off an agent's own sub-agents (Gemini CLI's
+    // invoke_agent and its built-in agents), so a research child may still delegate within its
+    // one turn; they use the agent's own tools, never Bastion's.
     if (config.toolProfile === "agent") {
       tools.push({
         name: ASK_USER_TOOL,
@@ -1201,7 +1354,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
 
   #ledgerPath(sessionId: string): string | null {
     if (!this.#stateDirectory) return null;
-    return join(this.#stateDirectory, `${sessionId.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
+    return acpLedgerPath(this.#stateDirectory, sessionId);
   }
 
   async #readLedger(sessionId: string): Promise<void> {
@@ -1230,7 +1383,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     const ledger = this.#ledgers.get(sessionId);
     if (!path || !ledger || !this.#stateDirectory) return;
     try {
-      await mkdir(this.#stateDirectory, { recursive: true });
+      await mkdir(this.#stateDirectory, { recursive: true, mode: 0o700 });
       await writeFile(path, JSON.stringify(ledger), { mode: 0o600 });
     } catch {
       this.emit("diagnostic", `${this.#profile.label} turn ledger could not be saved.`);
@@ -1240,6 +1393,17 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   async #removeLedger(sessionId: string): Promise<void> {
     const path = this.#ledgerPath(sessionId);
     if (path) await rm(path, { force: true }).catch(() => undefined);
+  }
+
+  /** The thread's agent was deleted: Bastion forgets its session and removes its ledger. */
+  async forgetThread(threadId: string): Promise<void> {
+    const runtime = this.#threads.get(threadId);
+    if (runtime) {
+      this.#threads.delete(threadId);
+      runtime.bridge?.dispose();
+    }
+    this.#ledgers.delete(threadId);
+    await this.#removeLedger(threadId);
   }
 
   // ── Failures ──────────────────────────────────────────────────────────────
@@ -1288,6 +1452,15 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   }
 }
 
+function acpLedgerPath(stateDirectory: string, threadId: string): string {
+  return join(stateDirectory, `${threadId.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
+}
+
+/** Removes a thread's turn ledger without a running client (its agent was deleted). */
+export async function removeAcpLedger(stateDirectory: string, threadId: string): Promise<void> {
+  await rm(acpLedgerPath(stateDirectory, threadId), { force: true }).catch(() => undefined);
+}
+
 /** The agent needs the person to sign in (ACP's -32000 "Authentication required"). */
 export class AcpSignInError extends CodexCliError {
   constructor(
@@ -1302,15 +1475,6 @@ export class AcpSignInError extends CodexCliError {
 
 export function acpToolName(namespace: string | null, tool: string): string {
   return namespace ? `${namespace}__${tool}` : tool;
-}
-
-function acpInstructions(developerInstructions: string): string {
-  return [
-    developerInstructions,
-    `In this session, ${APP_NAME} tools named namespace.tool in these instructions come from the MCP server "bastion" as namespace__tool (for example openbot.send_message is openbot__send_message). To ask the person a question, use its ask_user tool.`,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
 }
 
 function wrapInstructions(instructions: string, text: string): string {
@@ -1329,6 +1493,23 @@ function digest(text: string): string {
 
 function headDigest(text: string): string {
   return digest(text.slice(0, LEDGER_HEAD_LENGTH));
+}
+
+/**
+ * The replayed user message is the one this ledger entry sent. The agent may have appended to it
+ * (attachments), so its first `length` characters are compared; a turn without attachments must
+ * end there.
+ */
+function replayMatches(entry: LedgerTurn, replayed: string): boolean {
+  if (entry.length === undefined) return entry.head === headDigest(replayed);
+  const text = replayed.trimStart();
+  if (entry.head !== headDigest(text.slice(0, Math.min(entry.length, LEDGER_HEAD_LENGTH)))) {
+    return false;
+  }
+  if (entry.length < LEDGER_HEAD_LENGTH && text.length > entry.length && !entry.attachments) {
+    return false;
+  }
+  return text.length >= Math.min(entry.length, LEDGER_HEAD_LENGTH);
 }
 
 function contentText(content: unknown): string {

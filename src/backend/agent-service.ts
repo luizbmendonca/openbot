@@ -41,7 +41,7 @@ import {
   LAZY_AGENT_PROVIDERS,
   providerOfModel,
 } from "../shared/providers";
-import { AcpAgentClient } from "./acp-client";
+import { AcpAgentClient, removeAcpLedger } from "./acp-client";
 import type { AgentClient, AgentProvider } from "./agent-client";
 import {
   CodexSetupDrafter,
@@ -380,6 +380,8 @@ export interface AgentProviderRuntime {
   resume?: () => void;
   /** The person chose this provider again: retry a failed install without waiting. */
   allowRetry?: () => void;
+  /** An agent was deleted: removes what the provider keeps about its thread on disk. */
+  forgetThread?: (threadId: string) => Promise<void>;
 }
 
 export interface AgentServiceOptions {
@@ -417,13 +419,17 @@ const DEFAULT_PROVIDER_RUNTIMES: Record<
  * Gemini: the person's installed and signed-in Gemini CLI, driven over ACP. Bastion keeps only a
  * small per-session ledger of the turns it sent, in its data folder.
  */
-function geminiProviderRuntime(userDataPath: string): AgentProviderRuntime {
+function geminiProviderRuntime(userDataPath: string, sharedRoot: string): AgentProviderRuntime {
+  const stateDirectory = join(userDataPath, "acp-sessions", "gemini");
   return {
     resolveCli: () => resolveGeminiCli(),
     createClient: (cli) =>
       new AcpAgentClient(cli as AcpCliInfo, GEMINI_ACP_PROFILE, {
-        stateDirectory: join(userDataPath, "acp-sessions", "gemini"),
+        stateDirectory,
+        // Every agent's second folder; Gemini CLI reaches it only when started with it.
+        includeDirectories: [sharedRoot],
       }),
+    forgetThread: (threadId) => removeAcpLedger(stateDirectory, threadId),
   };
 }
 
@@ -538,7 +544,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#providerRuntimes = {
       ...DEFAULT_PROVIDER_RUNTIMES,
       copilot: copilotProviderRuntime(store.userDataPath, options.copilotFetch),
-      gemini: geminiProviderRuntime(store.userDataPath),
+      gemini: geminiProviderRuntime(store.userDataPath, store.sharedRoot),
       ...options.providers,
     };
     this.#store = store;
@@ -1036,6 +1042,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#clearCompactionTimer(bot.threadId);
     }
     this.#compactingBots.delete(botId);
+    if (bot.threadId) await this.#forgetProviderThread(bot.threadId);
     this.#providerFailures.delete(botId);
     this.#resendOffers.delete(botId);
     this.#dismissedOffers.delete(botId);
@@ -1045,6 +1052,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (turnError.botId === botId) this.#turnErrors.delete(turnId);
     }
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
+  }
+
+  /** Removes what providers keep about a deleted agent's thread (Gemini's turn ledger). */
+  async #forgetProviderThread(threadId: string): Promise<void> {
+    for (const client of this.#clients.values()) {
+      if (client instanceof AcpAgentClient) await client.forgetThread(threadId);
+    }
+    await Promise.all(
+      Object.values(this.#providerRuntimes).map((runtime) =>
+        runtime.forgetThread?.(threadId).catch(() => undefined),
+      ),
+    );
   }
 
   async initialize(): Promise<void> {

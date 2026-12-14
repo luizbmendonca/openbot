@@ -19,6 +19,7 @@ export interface FakePromptContext {
   update(update: SessionUpdate): Promise<void>;
   requestPermission(
     options: Array<{ optionId: string; name: string; kind: string }>,
+    toolCall?: Record<string, unknown>,
   ): Promise<unknown>;
   /** Calls a tool on the session's MCP server the way the agent's MCP client would. */
   callTool(name: string, args: unknown): Promise<unknown>;
@@ -188,10 +189,14 @@ export class FakeAcpAgent {
             }
             await client.notify(methods.client.session.update, { sessionId: session.id, update });
           },
-          requestPermission: (options) =>
+          requestPermission: (options, toolCall) =>
             client.request(methods.client.session.requestPermission, {
               sessionId: session.id,
-              toolCall: { toolCallId: "call-1", title: "Run a tool", status: "pending" },
+              toolCall: (toolCall ?? {
+                toolCallId: "call-1",
+                title: "Run a tool",
+                status: "pending",
+              }) as never,
               options: options as never,
             }),
           callTool: (name, args) => mcpRequest(session, "tools/call", { name, arguments: args }),

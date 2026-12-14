@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RequestError } from "@agentclientprotocol/sdk";
@@ -14,7 +14,7 @@ import {
 import { LoopbackMcpBridge } from "./acp-mcp-bridge";
 import { GEMINI_ACP_PROFILE } from "./gemini-agent";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
-import { FakeAcpAgent, textChunk, toolCallUpdate } from "./testing/acp-agent-fake";
+import { FakeAcpAgent, textChunk, toolCallUpdate, userChunk } from "./testing/acp-agent-fake";
 
 const CLI = { executable: "/usr/local/bin/gemini", version: "0.73.0", args: ["--acp"] };
 let root: string;
@@ -23,6 +23,8 @@ const clients: AcpAgentClient[] = [];
 const PROFILE: AcpAgentProfile = {
   ...GEMINI_ACP_PROFILE,
   readAccount: async () => ({ email: "person@example.com", label: "Google account" }),
+  // Never the settings of the machine running the tests.
+  configuredMcpServerNames: async () => [],
 };
 
 beforeEach(async () => {
@@ -42,12 +44,23 @@ interface Harness {
 }
 
 async function harness(
-  options: { agent?: FakeAcpAgent; profile?: AcpAgentProfile; initialize?: boolean } = {},
+  options: {
+    agent?: FakeAcpAgent;
+    profile?: AcpAgentProfile;
+    initialize?: boolean;
+    /** Folders the CLI starts with; by default the shared folder, as AgentService gives. */
+    includeDirectories?: string[];
+    onSpawn?: (cli: { args: string[] }) => void;
+  } = {},
 ): Promise<Harness> {
   const agent = options.agent ?? new FakeAcpAgent();
   const client = new AcpAgentClient(CLI, options.profile ?? PROFILE, {
-    transportFactory: () => agent.transport(),
+    transportFactory: (cli) => {
+      options.onSpawn?.(cli);
+      return agent.transport();
+    },
     stateDirectory: join(root, "acp-sessions"),
+    includeDirectories: options.includeDirectories ?? [join(root, "shared")],
   });
   clients.push(client);
   const notifications: AppServerNotification[] = [];
@@ -239,7 +252,11 @@ describe("AcpAgentClient", () => {
     const prompts = h.agent.requests
       .filter((request) => request.method === "session/prompt")
       .map((request) => (request.params as { prompt: Array<{ text: string }> }).prompt[0].text);
-    expect(prompts[0]).toMatch(/^<bastion-instructions>\nYou are Chief\.\n\n.*namespace__tool/s);
+    expect(prompts[0]).toMatch(
+      /^<bastion-instructions>\nYou are Chief\.\n\n.*mcp_bastion_namespace__tool.*mcp_bastion_openbot__send_message.*mcp_bastion_ask_user/s,
+    );
+    // Memory stays in the session.
+    expect(prompts[0]).toContain("do not use save_memory");
     expect(prompts[0].endsWith("</bastion-instructions>\n\nFirst")).toBe(true);
     expect(prompts[1]).toBe("Second");
   });
@@ -562,6 +579,206 @@ describe("AcpAgentClient", () => {
         params: expect.objectContaining({ threadId, turnId: "turn-9" }),
       }),
     );
+  });
+
+  it("recognizes a replayed turn with attachments and shows it as it was sent", async () => {
+    const agent = new FakeAcpAgent();
+    const first = await harness({ agent });
+    agent.onPrompt = async (context) => {
+      // Gemini CLI stores the text, ` @path` for each file and the files' content, as one message.
+      const session = agent.sessions.get(context.sessionId);
+      const stored = `${context.text.trim()} @notes.md\n--- Content from referenced files ---\nContent from @notes.md:\nSecret plan\n--- End of content ---`;
+      session?.history.splice(-1, 1, userChunk(stored));
+      await context.update(textChunk("Read it."));
+      return "end_turn";
+    };
+    const threadId = await startThread(first);
+    await first.client.request("turn/start", {
+      threadId,
+      clientUserMessageId: "delivery-1",
+      input: [
+        { type: "text", text: "Summarize this" },
+        { type: "mention", name: "notes.md", path: join(root, "notes.md") },
+      ],
+    });
+    await waitFor(() => Boolean(completion(first, "delivery-1")));
+    await first.client.stop();
+
+    const second = await harness({ agent });
+    const read = await second.client.request<{
+      thread: { turns: Array<{ id: string; status: string; items: unknown[] }> };
+    }>("thread/read", { threadId, includeTurns: true });
+    expect(read.thread.turns).toEqual([
+      {
+        id: "delivery-1",
+        status: "completed",
+        items: [
+          {
+            id: "delivery-1",
+            type: "userMessage",
+            clientId: "delivery-1",
+            content: [{ type: "text", text: "Summarize this" }],
+          },
+          { id: "delivery-1:assistant", type: "agentMessage", text: "Read it." },
+        ],
+      },
+    ]);
+  });
+
+  it("recovers a turn that never reported its end as interrupted, even with an answer", async () => {
+    const agent = new FakeAcpAgent();
+    const first = await harness({ agent });
+    agent.onPrompt = async (context) => {
+      await context.update(textChunk("Finished before the crash."));
+      return new Promise(() => undefined);
+    };
+    const threadId = await startThread(first);
+    await first.client.request("turn/start", turnStart(threadId, "Long task", "delivery-1"));
+    await waitFor(() => first.notifications.some((n) => n.method === "item/agentMessage/delta"));
+    const exited = new Promise<Error>((resolve) => first.client.once("exit", resolve));
+    agent.kill();
+    await exited;
+
+    const second = await harness({ agent });
+    const read = await second.client.request<{
+      thread: { turns: Array<{ id: string; status: string }> };
+    }>("thread/read", { threadId, includeTurns: true });
+    expect(read.thread.turns).toEqual([
+      expect.objectContaining({ id: "delivery-1", status: "interrupted" }),
+    ]);
+  });
+
+  it("sends the instructions again until a turn completes with them", async () => {
+    const h = await harness();
+    h.agent.onPrompt = async (context) => {
+      if (context.text.endsWith("fail")) throw new RequestError(-32603, "Quota exceeded");
+      if (context.text.endsWith("stop")) {
+        await context.cancelled;
+        return "cancelled";
+      }
+      return "end_turn";
+    };
+    const threadId = await startThread(h);
+    await h.client.request("turn/start", turnStart(threadId, "fail", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    await h.client.request("turn/start", turnStart(threadId, "stop", "turn-2"));
+    await waitFor(() => promptTexts(h.agent).length === 2);
+    await h.client.request("turn/interrupt", { threadId, turnId: "turn-2" });
+    await waitFor(() => Boolean(completion(h, "turn-2")));
+    await h.client.request("turn/start", turnStart(threadId, "ok", "turn-3"));
+    await waitFor(() => Boolean(completion(h, "turn-3")));
+    await h.client.request("turn/start", turnStart(threadId, "next", "turn-4"));
+    await waitFor(() => Boolean(completion(h, "turn-4")));
+    const prompts = promptTexts(h.agent);
+    expect(prompts.slice(0, 3).every((text) => text.startsWith("<bastion-instructions>"))).toBe(
+      true,
+    );
+    expect(prompts[3]).toBe("next");
+  });
+
+  it("starts the CLI with the shared folder and says once when a folder is out of reach", async () => {
+    const spawned: string[][] = [];
+    const reached = await harness({ onSpawn: (cli) => spawned.push(cli.args) });
+    await startThread(reached);
+    expect(spawned[0]).toEqual(["--acp", "--include-directories", join(root, "shared")]);
+    expect(reached.notifications.some((n) => n.method === "warning")).toBe(false);
+
+    const h = await harness({ includeDirectories: [] });
+    const diagnostics: string[] = [];
+    h.client.on("diagnostic", (message) => diagnostics.push(message));
+    const threadId = await startThread(h);
+    await h.client.request("thread/resume", { threadId, ...startParams() });
+    const warnings = h.notifications.filter((n) => n.method === "warning");
+    expect(warnings).toEqual([
+      {
+        method: "warning",
+        params: { threadId, message: expect.stringContaining(join(root, "shared")) },
+      },
+    ]);
+    expect(diagnostics).toEqual([expect.stringContaining("cannot open")]);
+    await h.client.request("turn/start", turnStart(threadId, "Hi", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(promptTexts(h.agent)[0]).toContain(
+      `Only your workspace (${root}) is reachable in this session; ${join(root, "shared")} cannot be opened here.`,
+    );
+  });
+
+  it("names its MCP server apart from one the person configured, and says so", async () => {
+    const h = await harness({
+      profile: { ...PROFILE, configuredMcpServerNames: async () => ["bastion", "bastion-app"] },
+    });
+    const diagnostics: string[] = [];
+    h.client.on("diagnostic", (message) => diagnostics.push(message));
+    const threadId = await startThread(h);
+    const created = h.agent.requests.find((request) => request.method === "session/new");
+    expect(created?.params).toMatchObject({ mcpServers: [{ name: "bastion-app-2" }] });
+    expect(diagnostics).toContainEqual(expect.stringContaining('"bastion-app-2"'));
+    await h.client.request("turn/start", turnStart(threadId, "Hi", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(promptTexts(h.agent)[0]).toContain("mcp_bastion-app-2_openbot__send_message");
+  });
+
+  it("refuses Gemini's cross-session memory and ignores usage updates", async () => {
+    const h = await harness();
+    const results: unknown[] = [];
+    h.agent.onPrompt = async (context) => {
+      const options = [
+        { optionId: "proceed_once", name: "Once", kind: "allow_once" },
+        { optionId: "cancel", name: "Cancel", kind: "reject_once" },
+      ];
+      results.push(
+        await context.requestPermission(options, {
+          toolCallId: "save_memory-1765700000000-1",
+          title: "in ~/.gemini/GEMINI.md",
+          kind: "edit",
+          status: "pending",
+        }),
+      );
+      results.push(
+        await context.requestPermission(options, {
+          toolCallId: "write_file-1765700000000-2",
+          title: "Write notes.md",
+          kind: "edit",
+          status: "pending",
+          locations: [{ path: join(root, "notes.md") }],
+        }),
+      );
+      await context.update({ sessionUpdate: "usage_update", used: 1200, size: 1048576 } as never);
+      return "end_turn";
+    };
+    const threadId = await startThread(h);
+    await h.client.request("turn/start", turnStart(threadId, "Remember this", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(results).toEqual([
+      { outcome: { outcome: "selected", optionId: "cancel" } },
+      { outcome: { outcome: "selected", optionId: "proceed_once" } },
+    ]);
+    expect(h.notifications.filter((n) => n.method === "warning")).toEqual([
+      {
+        method: "warning",
+        params: { threadId, message: expect.stringContaining("memory") },
+      },
+    ]);
+    expect(h.notifications.map((n) => n.method)).toEqual([
+      "turn/started",
+      "warning",
+      "item/completed",
+      "turn/completed",
+    ]);
+  });
+
+  it("keeps its ledgers private and removes a deleted thread's", async () => {
+    const h = await harness();
+    const threadId = await startThread(h);
+    const directory = join(root, "acp-sessions");
+    expect((await stat(directory)).mode & 0o777).toBe(0o700);
+    expect(await readdir(directory)).toEqual([`${threadId}.json`]);
+    // Ids and digests only: never the text sent.
+    await h.client.request("turn/start", turnStart(threadId, "Private words", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(await readFile(join(directory, `${threadId}.json`), "utf8")).not.toContain("Private");
+    await h.client.forgetThread(threadId);
+    expect(await readdir(directory)).toEqual([]);
   });
 
   it("reports the agent's exit and leaves the running turn to recovery", async () => {

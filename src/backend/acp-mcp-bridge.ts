@@ -61,9 +61,11 @@ export class LoopbackMcpBridge {
   #server: Server | null = null;
   #listening: Promise<number> | null = null;
 
+  /** `name` is the MCP server name the agent sees (default "bastion"). */
   async register(
     tools: McpBridgeTool[],
     handler: McpBridgeCallHandler,
+    name: string = MCP_BRIDGE_SERVER_NAME,
   ): Promise<McpBridgeRegistration> {
     const port = await this.#listen();
     const routeId = randomUUID();
@@ -73,7 +75,7 @@ export class LoopbackMcpBridge {
     return {
       server: {
         type: "http",
-        name: MCP_BRIDGE_SERVER_NAME,
+        name,
         url: `http://127.0.0.1:${port}/mcp/${routeId}`,
         headers: [{ name: "Authorization", value: `Bearer ${secret}` }],
       },

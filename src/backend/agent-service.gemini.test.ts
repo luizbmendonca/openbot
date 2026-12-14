@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -73,6 +73,7 @@ function fakeGemini(profile: Partial<AcpAgentProfile> = {}): {
               {
                 ...GEMINI_ACP_PROFILE,
                 readAccount: async () => ({ email: "person@example.com", label: "Google account" }),
+                configuredMcpServerNames: async () => [],
                 ...profile,
               },
               { transportFactory: () => agent.transport(), stateDirectory: join(root, "acp") },
@@ -301,7 +302,7 @@ describe.sequential("AgentService with Gemini", () => {
     }
   });
 
-  it("settles a delivery cut off by a dying Gemini CLI from the reloaded session, without resending it", async () => {
+  it("settles a delivery cut off by a dying Gemini CLI as interrupted, without resending it", async () => {
     const gemini = fakeGemini();
     const { store, mailbox } = stores();
     service = new AgentService(
@@ -327,11 +328,39 @@ describe.sequential("AgentService with Gemini", () => {
     );
     gemini.agent.kill();
     await waitFor(() => gemini.clients.length === 2 && gemini.clients[1]?.running);
-    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "completed");
+    await waitFor(() => {
+      const status = service?.listQueue("chief").deliveries[0]?.status;
+      return status !== undefined && !["queued", "starting", "running"].includes(status);
+    });
+    // It never reported its end, so it was not finished: interrupted, even though it had text.
+    expect(service?.listQueue("chief").deliveries[0]).toMatchObject({ status: "interrupted" });
     // Recovered from session/load; the prompt was never sent again.
     expect(gemini.agent.requests.some((request) => request.method === "session/load")).toBe(true);
     expect(
       gemini.agent.requests.filter((request) => request.method === "session/prompt"),
     ).toHaveLength(1);
+  });
+
+  it("removes a deleted agent's Gemini turn ledger", async () => {
+    const gemini = fakeGemini();
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "gemini",
+      gemini.options,
+    );
+    await service.initialize();
+    await store.getOrCreate("scout");
+    await service.updateBot({ botId: "scout", model: "gemini:auto" });
+    await service.sendMessage({ botId: "scout", text: "Hello" });
+    await waitFor(() => service?.listQueue("scout").deliveries[0]?.status === "completed");
+    const threadId = store.list().find((bot) => bot.id === "scout")?.threadId;
+    expect(await readdir(join(root, "acp"))).toEqual([`${threadId}.json`]);
+    await service.deleteBot("scout");
+    expect(await readdir(join(root, "acp"))).toEqual([]);
   });
 });

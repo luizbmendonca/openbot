@@ -211,7 +211,12 @@ export const defaultAcpTransportFactory: AcpTransportFactory = (cli, extraEnv = 
   const child: ChildProcess = shim
     ? spawn(
         process.env.ComSpec?.trim() || "cmd.exe",
-        ["/d", "/s", "/c", `""${cli.executable.replaceAll("%", "%%")}" ${cli.args.join(" ")}"`],
+        [
+          "/d",
+          "/s",
+          "/c",
+          `""${cli.executable.replaceAll("%", "%%")}" ${cli.args.map(shimArgument).join(" ")}"`,
+        ],
         { env, cwd: homedir(), windowsHide: true, windowsVerbatimArguments: true },
       )
     : spawn(cli.executable, cli.args, {
@@ -259,3 +264,9 @@ export const defaultAcpTransportFactory: AcpTransportFactory = (cli, extraEnv = 
     },
   };
 };
+
+/** An argument for the cmd.exe shim: quoted when it holds a space (a folder path). */
+function shimArgument(argument: string): string {
+  const escaped = argument.replaceAll("%", "%%");
+  return /\s/.test(escaped) ? `"${escaped}"` : escaped;
+}
