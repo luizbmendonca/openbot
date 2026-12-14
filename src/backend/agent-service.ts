@@ -143,6 +143,11 @@ const INITIAL_STATUS: AgentStatus = {
 const DEFAULT_CODEX_MODEL = "gpt-5.6-luna";
 /** Names the Copilot runtime Bastion downloaded, so it is not mistaken for the person's CLI. */
 const MANAGED_COPILOT_RUNTIME_LABEL = "Bastion runtime";
+/** Why a delivery ended when its provider's runtime exited under it. */
+const PROVIDER_STOPPED_REASON = "The provider stopped before this reply finished.";
+/** Why a delivery ended when Bastion itself restarted under it. */
+const APP_RESTARTED_REASON =
+  "Bastion restarted before this delivery reached a confirmed terminal state.";
 
 const FALLBACK_MODELS: AgentModelOption[] = [
   {
@@ -522,12 +527,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async deleteBot(botId: string): Promise<void> {
     const bot = this.#store.list().find((candidate) => candidate.id === botId);
     if (!bot) throw new Error(`Unknown bot: ${botId}`);
+    // A delivery awaiting recovery has no live turn left to stop; deleting the agent ends it.
     const hasPendingWork = this.#mailbox
       .listQueue(botId)
-      .deliveries.some((delivery) => ["queued", "starting", "running"].includes(delivery.status));
+      .deliveries.some(
+        (delivery) =>
+          ["queued", "starting", "running"].includes(delivery.status) &&
+          !this.#isAwaitingRecovery(delivery),
+      );
     if (hasPendingWork || this.#snapshots.get(botId)?.activeTurnId) {
       throw new Error("Stop the agent and cancel its queued messages before deleting it.");
     }
+    await this.#settleAgentAwaitingRecovery(botId);
 
     await this.#mailbox.deleteBotData(botId);
     await this.#store.deleteBot(botId);
@@ -716,15 +727,63 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   listQueue(botId: string): QueueSnapshot {
     const queue = this.#mailbox.listQueue(botId);
-    if (this.#awaitingRecovery.size === 0) return queue;
     return {
       ...queue,
       deliveries: queue.deliveries.map((delivery) =>
-        this.#awaitingRecovery.has(delivery.id)
-          ? { ...delivery, awaitingRecovery: true }
-          : delivery,
+        this.#isAwaitingRecovery(delivery) ? { ...delivery, awaitingRecovery: true } : delivery,
       ),
     };
+  }
+
+  /**
+   * A starting or running delivery no connected provider is carrying: its runtime exited under
+   * it, or Bastion restarted and its provider has not connected yet. It is not shown as working.
+   */
+  #isAwaitingRecovery(delivery: { id: string; status: string; recipientBotId: string }): boolean {
+    if (delivery.status !== "starting" && delivery.status !== "running") return false;
+    if (this.#awaitingRecovery.has(delivery.id)) return true;
+    const owner = this.#store.list().find((bot) => bot.id === delivery.recipientBotId);
+    return !owner || !this.#clientForBot(owner);
+  }
+
+  /** Ends, as interrupted and without resending anything, an agent's deliveries awaiting recovery. */
+  async #settleAgentAwaitingRecovery(botId: string): Promise<number> {
+    let settled = 0;
+    for (const context of this.#mailbox.unresolvedDeliveries()) {
+      const { delivery } = context;
+      if (delivery.recipientBotId !== botId || !this.#isAwaitingRecovery(delivery)) continue;
+      const reason = this.#awaitingRecovery.has(delivery.id)
+        ? PROVIDER_STOPPED_REASON
+        : APP_RESTARTED_REASON;
+      if (await this.#settleInterrupted(context, reason)) settled += 1;
+    }
+    return settled;
+  }
+
+  /**
+   * Ends what a provider's exited runtime left awaiting recovery once no restart will recover it:
+   * restarts ran out, or the restart failed to connect. Nothing is resent; each listener is told
+   * once. A later successful start serves new messages as usual.
+   */
+  async #settleStalledRecovery(provider: AgentProvider): Promise<void> {
+    for (const deliveryId of [...this.#awaitingRecovery]) {
+      const context = this.#mailbox.getDelivery(deliveryId);
+      if (!context) {
+        this.#awaitingRecovery.delete(deliveryId);
+        continue;
+      }
+      const owner = this.#store.list().find((bot) => bot.id === context.delivery.recipientBotId);
+      if (owner && providerForBot(owner) !== provider) continue;
+      await this.#settleInterrupted(context, PROVIDER_STOPPED_REASON);
+    }
+  }
+
+  /** Records an interrupted delivery and reports it once; true only when this call ended it. */
+  async #settleInterrupted(context: DeliveryContext, reason: string): Promise<boolean> {
+    const ended = await this.#markTerminal(context.delivery.id, "interrupted", reason);
+    this.#emitQueue(context.delivery.recipientBotId);
+    if (ended) this.#reportTurnResult(context, "interrupted", null);
+    return ended;
   }
 
   async cancelQueuedMessage(botId: string, deliveryId: string): Promise<void> {
@@ -783,6 +842,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async interrupt(botId: string, turnId: string): Promise<void> {
     const bot = await this.#store.getOrCreate(botId);
+    // A delivery whose runtime is gone has no live turn to interrupt: it ends here instead.
+    if ((await this.#settleAgentAwaitingRecovery(botId)) > 0) {
+      const client = this.#clientForBot(bot);
+      if (!client || !bot.threadId || !this.#snapshots.get(botId)?.activeTurnId) {
+        await this.#mailbox.setPaused(botId, true);
+        this.#emitQueue(botId);
+        return;
+      }
+    }
     const client = this.#requireReadyClient(providerForBot(bot));
     if (!bot.threadId) return;
     await this.#mailbox.setPaused(botId, true);
@@ -1069,6 +1137,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     hadClients: boolean,
   ): Promise<void> {
     this.#startFailures.set(provider, message);
+    // No runtime is left to recover what the last one cut off.
+    await this.#settleStalledRecovery(provider);
     if (this.#clients.size > 0) {
       // Chat is ready only once a provider is; one still connecting reports ready itself.
       if (this.#hasReadyProvider()) this.#setReady(this.#status.providers);
@@ -1163,9 +1233,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           : {
               phase: "blocked",
               providers,
-              capabilities: { ...this.#status.capabilities, chat: "unavailable" },
+              capabilities: {
+                ...this.#status.capabilities,
+                chat: "unavailable",
+              },
               message: `${providerLabel(client.provider)} stopped repeatedly. Restart Bastion after checking the CLI.`,
             },
+      );
+      void this.#settleStalledRecovery(client.provider).catch((settleError) =>
+        this.#emitError(`${client.provider}_recovery_failed`, settleError),
       );
       return;
     }
@@ -1719,6 +1795,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const { delivery } = context;
       const owner = this.#store.list().find((bot) => bot.id === delivery.recipientBotId);
       if (!includes(owner)) continue;
+      // Cut off by its runtime's exit, not by Bastion restarting.
+      const cutOff = this.#awaitingRecovery.has(delivery.id);
       // Settled meanwhile, by its turn's completion or by another provider's reconciliation.
       const current = this.#mailbox.getDelivery(delivery.id)?.delivery.status;
       if (current !== "starting" && current !== "running") {
@@ -1726,9 +1804,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         continue;
       }
       let terminal: "completed" | "failed" | "interrupted" = "interrupted";
-      let reason = "Bastion restarted before this delivery reached a confirmed terminal state.";
+      let reason = cutOff ? PROVIDER_STOPPED_REASON : APP_RESTARTED_REASON;
       let turnId = delivery.turnId;
       let reply: ConversationMessage | null = null;
+      let recovered: {
+        bot: BotSummary;
+        snapshot: ConversationSnapshot;
+      } | null = null;
       try {
         const bot = this.#store
           .list()
@@ -1753,10 +1835,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           if (turn?.status === "completed") {
             terminal = "completed";
             reason = "Recovered completed delivery after restart.";
-            const recovered = snapshotFromThread(bot.id, response.thread, (deliveryId) =>
+            const snapshot = snapshotFromThread(bot.id, response.thread, (deliveryId) =>
               this.#mailbox.getDelivery(deliveryId),
             );
-            reply = finalAssistantReply(recovered.messages, turn.id) ?? null;
+            reply = finalAssistantReply(snapshot.messages, turn.id) ?? null;
+            recovered = { bot, snapshot };
           } else if (turn?.status === "failed") {
             terminal = "failed";
             reason = `The recovered ${providerLabel(client.provider)} turn failed.`;
@@ -1770,9 +1853,34 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         terminal,
         terminal === "completed" ? null : reason,
       );
+      if (ended && recovered && turnId)
+        this.#showRecoveredTurn(recovered.bot, recovered.snapshot, turnId);
       this.#emitQueue(delivery.recipientBotId);
       if (ended) this.#reportTurnResult(context, terminal, reply, turnId);
     }
+  }
+
+  /**
+   * Replaces what a cut-off turn left on screen (its partial, stopped reply) with the history the
+   * restarted runtime recovered, so the finished reply shows without a manual reread.
+   */
+  #showRecoveredTurn(bot: BotSummary, read: ConversationSnapshot, turnId: string): void {
+    const live = this.#snapshots.get(bot.id);
+    // A newer turn owns the conversation now; it is reread when that turn ends.
+    if (live?.activeTurnId) return;
+    const ofRecoveredTurn = (message: ConversationMessage) =>
+      message.turnId === turnId || this.#itemTurns.get(message.id) === turnId;
+    const others = live
+      ? {
+          ...live,
+          messages: live.messages.filter((message) => !ofRecoveredTurn(message)),
+        }
+      : undefined;
+    const snapshot = providerForBot(bot) === "copilot" ? keepStoppedReplies(read, others) : read;
+    snapshot.revision = (live?.revision ?? 0) + 1;
+    // The queue's emit that follows syncs and emits it.
+    this.#snapshots.set(bot.id, snapshot);
+    if (bot.threadId) this.#threadToBot.set(bot.threadId, bot.id);
   }
 
   /** Records a terminal delivery state; true only when this call ended a starting/running one. */

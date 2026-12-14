@@ -19,7 +19,7 @@ import type { BrowserHost } from "./browser-host";
 import { CodexCliError } from "./cli";
 import { CopilotAgentClient } from "./copilot-client";
 import { MailboxStore } from "./mailbox-store";
-import { copilotEvent, FakeCopilotSdk } from "./testing/copilot-sdk-fake";
+import { copilotEvent, FAKE_COPILOT_MODELS, FakeCopilotSdk } from "./testing/copilot-sdk-fake";
 
 let root: string;
 let logPath: string;
@@ -2089,6 +2089,17 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     const sdk = copilot.sdks[0] as FakeCopilotSdk;
     await waitFor(() => (sdk.sessions.at(-1)?.sent.length ?? 0) > 0);
 
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    sdk.sessions
+      .at(-1)
+      ?.emit(
+        copilotEvent("assistant.message_delta", { messageId: "partial", deltaContent: "The ans" }),
+      );
+    await waitFor(() =>
+      events.some((event) => event.type === "conversation-delta" && event.delta === "The ans"),
+    );
+
     // The runtime wrote its final answer, then died before reporting the turn completed.
     copilot.nextHistory = [
       copilotEvent("user.message", { content: "Answer the routine", clientTurnId: deliveryId }),
@@ -2108,6 +2119,240 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     expect(service.listQueue("chief").deliveries[0]).toMatchObject({ status: "completed" });
     const sent = copilot.sdks.flatMap((candidate) => candidate.sessions.flatMap((s) => s.sent));
     expect(sent.filter((options) => options.prompt.includes("Answer the routine"))).toHaveLength(1);
+    // The recovered reply replaces the stopped partial one on screen, without a reread.
+    const shown = events.filter((event) => event.type === "conversation").at(-1);
+    if (shown?.type !== "conversation") throw new Error("No conversation was emitted.");
+    const replies = shown.snapshot.messages.filter((message) => message.author === "assistant");
+    expect(replies).toEqual([
+      expect.objectContaining({ text: "The answer is 42.", status: "completed" }),
+    ]);
+  });
+
+  it("ends a cut-off delivery once when the Copilot restart fails to connect, and serves new messages later", async () => {
+    const copilot = fakeCopilot();
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("missing fake");
+    let resolves = 0;
+    let failStarts = false;
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: {
+        copilot: {
+          ...runtime,
+          resolveCli: async (report) => {
+            resolves += 1;
+            if (failStarts) throw new Error("The Copilot runtime could not start.");
+            return runtime.resolveCli(report);
+          },
+        },
+      },
+    });
+    const results: TurnResult[] = [];
+    service.setTurnResultListener((result) => {
+      results.push(result);
+    });
+    const running = await startCopilotRoutine(service, store, copilot.sdks, "Stalls");
+    failStarts = true;
+    (copilot.sdks[0] as FakeCopilotSdk).exit();
+    expect(service.listQueue("chief").deliveries[0]).toMatchObject({ awaitingRecovery: true });
+
+    await waitFor(() => results.length === 1);
+    expect(resolves).toBe(2);
+    expect(results[0]).toMatchObject({
+      idempotencyKey: "routine.r.Stalls",
+      terminal: "interrupted",
+    });
+    expect(service.listQueue("chief").deliveries[0]).toMatchObject({
+      id: running,
+      status: "interrupted",
+      error: "The provider stopped before this reply finished.",
+    });
+    expect(service.listQueue("chief").deliveries[0]).not.toHaveProperty("awaitingRecovery");
+
+    failStarts = false;
+    await service.ensureProvider("copilot");
+    await service.sendMessage({ botId: "chief", text: "Afterwards" });
+    await waitFor(() =>
+      copilot.sdks.some((sdk) =>
+        sdk.sessions.some((session) =>
+          session.sent.some((sent) => sent.prompt.includes("Afterwards")),
+        ),
+      ),
+    );
+    const sent = copilot.sdks.flatMap((candidate) => candidate.sessions.flatMap((s) => s.sent));
+    expect(sent.filter((options) => options.prompt.includes("Stalls"))).toHaveLength(1);
+    expect(results).toHaveLength(1);
+  });
+
+  it("ends a cut-off delivery once when the Copilot runtime has stopped too often to restart", async () => {
+    const copilot = fakeCopilot({
+      configure: (sdk) => {
+        // Every restarted runtime dies while its catalog is read (after its entitlement probe),
+        // once it is connected but before it is ready.
+        if (copilot.sdks.length === 0) return;
+        let lists = 0;
+        sdk.listModels = async () => {
+          lists += 1;
+          if (lists === 2) sdk.exit();
+          return FAKE_COPILOT_MODELS;
+        };
+      },
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      copilot.options,
+    );
+    const results: TurnResult[] = [];
+    service.setTurnResultListener((result) => {
+      results.push(result);
+    });
+    await startCopilotRoutine(service, store, copilot.sdks, "Exhausts");
+    (copilot.sdks[0] as FakeCopilotSdk).exit();
+    await waitFor(() => copilot.sdks.length >= 3);
+    expect(results).toEqual([]);
+    await waitFor(() => copilot.sdks.length >= 4);
+    await waitFor(() => results.length === 1);
+    expect(results[0]).toMatchObject({ terminal: "interrupted", text: null });
+    expect(service.listQueue("chief").deliveries[0]).toMatchObject({
+      status: "interrupted",
+      error: "The provider stopped before this reply finished.",
+    });
+    const sent = copilot.sdks.flatMap((candidate) => candidate.sessions.flatMap((s) => s.sent));
+    expect(sent.filter((options) => options.prompt.includes("Exhausts"))).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(results).toHaveLength(1);
+  });
+
+  it("lets Stop and delete end a delivery awaiting recovery, without a connected runtime", async () => {
+    const copilot = fakeCopilot();
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("missing fake");
+    let resolves = 0;
+    let releaseRestart: () => void = () => undefined;
+    const restartReleased = new Promise<void>((resolve) => {
+      releaseRestart = resolve;
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: {
+        copilot: {
+          ...runtime,
+          resolveCli: async (report) => {
+            resolves += 1;
+            if (resolves > 1) await restartReleased;
+            return runtime.resolveCli(report);
+          },
+        },
+      },
+    });
+    const results: TurnResult[] = [];
+    service.setTurnResultListener((result) => {
+      results.push(result);
+    });
+    const deliveryId = await startCopilotRoutine(service, store, copilot.sdks, "Stopped");
+    (copilot.sdks[0] as FakeCopilotSdk).exit();
+    expect(service.listQueue("chief").deliveries[0]).toMatchObject({ awaitingRecovery: true });
+
+    await service.interrupt("chief", "turn-gone");
+    expect(results).toEqual([expect.objectContaining({ terminal: "interrupted", text: null })]);
+    expect(service.listQueue("chief")).toMatchObject({
+      paused: true,
+      deliveries: [
+        expect.objectContaining({
+          id: deliveryId,
+          status: "interrupted",
+          error: "The provider stopped before this reply finished.",
+        }),
+      ],
+    });
+
+    // The restarted runtime's reconciliation does not report it again.
+    releaseRestart();
+    await waitFor(
+      () => service?.getStatus().providers?.find((p) => p.id === "copilot")?.state === "available",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(results).toHaveLength(1);
+
+    // An agent whose delivery awaits recovery can be deleted; that ends the delivery once.
+    await store.getOrCreate("sales");
+    await service.updateBot({ botId: "sales", model: "copilot:auto" });
+    await service.enqueueRoutineMessage({
+      botId: "sales",
+      text: "Deleted midway",
+      idempotencyKey: "routine.r.deleted",
+    });
+    await waitFor(() => service?.listQueue("sales").deliveries[0]?.status === "running");
+    // Deleted before the restart (scheduled after 500 ms) connects.
+    copilot.sdks.at(-1)?.exit();
+    expect(service.listQueue("sales").deliveries[0]).toMatchObject({ awaitingRecovery: true });
+    await service.deleteBot("sales");
+    expect(results).toHaveLength(2);
+    expect(results[1]).toMatchObject({
+      idempotencyKey: "routine.r.deleted",
+      terminal: "interrupted",
+    });
+  });
+
+  it("does not show a delivery restored as running as working before its provider connects", async () => {
+    const copilot = fakeCopilot();
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("missing fake");
+    const { store, mailbox } = stores();
+    await store.initialize();
+    await mailbox.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "copilot:auto" });
+    const receipt = await mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: ["chief"],
+      text: "Before the restart",
+      idempotencyKey: "routine.r.restored",
+    });
+    const delivery = mailbox.deliveryForMessage(receipt.messageId);
+    if (!delivery) throw new Error("Delivery was not stored.");
+    await mailbox.markStarting(delivery.id);
+    await mailbox.markRunning(delivery.id, "turn-restored");
+
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: {
+        copilot: {
+          ...runtime,
+          resolveCli: async (report) => {
+            await released;
+            return runtime.resolveCli(report);
+          },
+        },
+      },
+    });
+    const results: TurnResult[] = [];
+    service.setTurnResultListener((result) => {
+      results.push(result);
+    });
+    const initialized = service.initialize();
+    await waitFor(() => service?.getStatus().phase === "starting");
+    expect(service.listQueue("chief").deliveries[0]).toMatchObject({
+      status: "running",
+      awaitingRecovery: true,
+    });
+    release();
+    await initialized;
+    await waitFor(() => results.length === 1);
+    expect(service.listQueue("chief").deliveries[0]).toMatchObject({
+      status: "interrupted",
+      error: "Bastion restarted before this delivery reached a confirmed terminal state.",
+    });
+    expect(service.listQueue("chief").deliveries[0]).not.toHaveProperty("awaitingRecovery");
   });
 
   it("blocks instead of staying in starting when every provider fails at the same moment", async () => {
@@ -2684,6 +2929,28 @@ async function protocolMessages(): Promise<Array<Record<string, unknown>>> {
   } catch {
     return [];
   }
+}
+
+/** Starts a Copilot agent "chief" on a routine request and waits until its turn is running. */
+async function startCopilotRoutine(
+  agents: AgentService,
+  store: BotStore,
+  sdks: FakeCopilotSdk[],
+  text: string,
+): Promise<string> {
+  await agents.initialize();
+  await store.getOrCreate("chief");
+  await agents.updateBot({ botId: "chief", model: "copilot:auto" });
+  await agents.enqueueRoutineMessage({
+    botId: "chief",
+    text,
+    idempotencyKey: `routine.r.${text}`,
+  });
+  await waitFor(() => agents.listQueue("chief").deliveries[0]?.status === "running");
+  await waitFor(() => (sdks[0]?.sessions.at(-1)?.sent.length ?? 0) > 0);
+  const deliveryId = agents.listQueue("chief").deliveries[0]?.id;
+  if (!deliveryId) throw new Error("No delivery is running.");
+  return deliveryId;
 }
 
 async function waitFor(

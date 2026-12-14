@@ -408,8 +408,9 @@ export interface QueueDelivery {
   error: string | null;
   createdAt: string;
   /**
-   * The runtime running this delivery exited: its turn has ended in the conversation, and the
-   * delivery waits for the restarted runtime to settle how it ended. Not "working".
+   * No connected runtime carries this delivery: its runtime exited, or Bastion restarted and its
+   * provider has not connected yet. Its turn has ended in the conversation, and the delivery waits
+   * for the provider's next runtime to settle how it ended. Not "working".
    */
   awaitingRecovery?: boolean;
 }
