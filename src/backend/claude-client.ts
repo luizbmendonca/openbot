@@ -27,6 +27,11 @@ import {
   type RpcError,
   type ThreadResponse,
 } from "./protocol";
+import {
+  OPENBOT_RESEARCH_NAMESPACE,
+  OPENBOT_RESEARCH_TOOL,
+  RESEARCH_CHILD_DYNAMIC_TOOLS,
+} from "./research-bridge";
 
 const execFileAsync = promisify(execFile);
 
@@ -37,8 +42,32 @@ interface ClientEvents {
   diagnostic: [message: string];
 }
 
+/**
+ * "agent": a person's agent with the OpenBot servers and Claude Code's own tools.
+ * "research-child": a delegated research child with only the `openbot_research` server.
+ */
+export type ClaudeToolProfile = "agent" | "research-child";
+
+/** Claude Code built-ins a research child must never reach, even if one is re-enabled. */
+export const RESEARCH_CHILD_DISALLOWED_TOOLS = [
+  "Bash",
+  "BashOutput",
+  "KillShell",
+  "WebFetch",
+  "WebSearch",
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "NotebookEdit",
+  "Task",
+  "Agent",
+] as const;
+
 interface ThreadConfig {
   cwd: string;
+  toolProfile: ClaudeToolProfile;
+  /** The parent's `openbot.research` tool is attached (it is in the thread's dynamicTools). */
+  research: boolean;
   model?: string;
   effort?: string;
   developerInstructions: string;
@@ -79,6 +108,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   readonly #createQuery: QueryFactory;
   readonly #threads = new Map<string, ThreadRuntime>();
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
+  /** Kept across stop/start, so a resumed thread keeps the profile it started with. */
+  readonly #toolProfiles = new Map<string, ClaudeToolProfile>();
   #running = false;
 
   constructor(cli: ClaudeCliInfo, createQuery: QueryFactory = query) {
@@ -125,13 +156,17 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         return { marketplaces: [] } as T;
       case "thread/start": {
         const threadId = randomUUID();
-        await this.#startThread(threadId, readThreadConfig(params), false);
+        const config = readThreadConfig(params);
+        this.#toolProfiles.set(threadId, config.toolProfile);
+        await this.#startThread(threadId, config, false);
         return { thread: { id: threadId } } as T;
       }
       case "thread/resume": {
         const threadId = requiredString(params, "threadId");
         if (!this.#threads.has(threadId)) {
-          await this.#startThread(threadId, readThreadConfig(params), true);
+          const config = readThreadConfig(params, this.#toolProfiles.get(threadId));
+          this.#toolProfiles.set(threadId, config.toolProfile);
+          await this.#startThread(threadId, config, true);
         }
         return { thread: { id: threadId } } as T;
       }
@@ -196,13 +231,22 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
 
   async #startThread(threadId: string, config: ThreadConfig, resume: boolean): Promise<void> {
     const input = new AsyncMessageQueue();
+    const child = config.toolProfile === "research-child";
     const canUseTool: CanUseTool = async (toolName, toolInput, options) => {
+      if (child) {
+        // Defense in depth: the child has no built-ins, and only its own server is allowed.
+        return toolName.startsWith(`mcp__${OPENBOT_RESEARCH_NAMESPACE}__`)
+          ? { behavior: "allow", updatedInput: toolInput }
+          : { behavior: "deny", message: "A research child may only use its research tools." };
+      }
       if (toolName !== "AskUserQuestion") {
         return { behavior: "allow", updatedInput: toolInput } satisfies PermissionResult;
       }
       return this.#requestUserInput(threadId, toolInput, options.toolUseID ?? randomUUID());
     };
-    const mcpServers = this.#createOpenBotServers(threadId);
+    const mcpServers = child
+      ? this.#createResearchChildServers(threadId)
+      : this.#createOpenBotServers(threadId, config.research);
     const claudeQuery = this.#createQuery({
       prompt: input,
       options: {
@@ -216,7 +260,15 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           preset: "claude_code",
           append: config.developerInstructions,
         },
-        settingSources: ["user", "project", "local"],
+        ...(child
+          ? {
+              // No built-ins, no user/project settings, hooks, skills, plugins or MCP servers.
+              tools: [],
+              disallowedTools: [...RESEARCH_CHILD_DISALLOWED_TOOLS],
+              settingSources: [],
+              strictMcpConfig: true,
+            }
+          : { settingSources: ["user", "project", "local"] as const }),
         permissionMode: "bypassPermissions",
         allowDangerouslySkipPermissions: true,
         includePartialMessages: true,
@@ -435,7 +487,21 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     return { thread: { id: threadId, turns } };
   }
 
-  #createOpenBotServers(threadId: string) {
+  #createResearchChildServers(threadId: string) {
+    return {
+      [OPENBOT_RESEARCH_NAMESPACE]: createSdkMcpServer({
+        name: OPENBOT_RESEARCH_NAMESPACE,
+        version: "0.1.0",
+        tools: RESEARCH_CHILD_DYNAMIC_TOOLS.tools.map((spec) =>
+          tool(spec.name, spec.description, zodShape(spec.inputSchema), (args) =>
+            this.#callDynamicTool(threadId, OPENBOT_RESEARCH_NAMESPACE, spec.name, args),
+          ),
+        ),
+      }),
+    };
+  }
+
+  #createOpenBotServers(threadId: string, research: boolean) {
     const call = (namespace: string, name: string, args: unknown) =>
       this.#callDynamicTool(threadId, namespace, name, args);
     return {
@@ -504,6 +570,16 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
             },
             (args) => call("openbot", "send_message", args),
           ),
+          ...(research
+            ? [
+                tool(
+                  OPENBOT_RESEARCH_TOOL.name,
+                  OPENBOT_RESEARCH_TOOL.description,
+                  zodShape(OPENBOT_RESEARCH_TOOL.inputSchema),
+                  (args) => call("openbot", OPENBOT_RESEARCH_TOOL.name, args),
+                ),
+              ]
+            : []),
         ],
       }),
       bastion_connections: createSdkMcpServer({
@@ -661,19 +737,48 @@ const CLAUDE_MODELS = [
   },
 ];
 
-function readThreadConfig(params: unknown): ThreadConfig {
+function readThreadConfig(
+  params: unknown,
+  rememberedProfile: ClaudeToolProfile = "agent",
+): ThreadConfig {
   const roots =
     isRecord(params) && Array.isArray(params.runtimeWorkspaceRoots)
       ? params.runtimeWorkspaceRoots.filter((value): value is string => typeof value === "string")
       : [];
   const cwd = requiredString(params, "cwd");
+  const requestedProfile = getString(params, "toolProfile");
+  const toolProfile: ClaudeToolProfile =
+    requestedProfile === "research-child" || requestedProfile === "agent"
+      ? requestedProfile
+      : rememberedProfile;
   return {
     cwd,
+    toolProfile,
+    research: toolProfile === "agent" && hasParentResearchTool(params),
     model: getString(params, "model") ?? undefined,
     effort: getString(params, "effort") ?? undefined,
     developerInstructions: getString(params, "developerInstructions") ?? "",
     additionalDirectories: [...new Set([cwd, ...roots])],
   };
+}
+
+/** True when the thread's dynamicTools attach `research` to the `openbot` namespace, as for Codex. */
+function hasParentResearchTool(params: unknown): boolean {
+  if (!isRecord(params) || !Array.isArray(params.dynamicTools)) return false;
+  return params.dynamicTools.some(
+    (entry) =>
+      isRecord(entry) &&
+      entry.name === "openbot" &&
+      Array.isArray(entry.tools) &&
+      entry.tools.some((spec) => isRecord(spec) && spec.name === OPENBOT_RESEARCH_TOOL.name),
+  );
+}
+
+/** The SDK's `tool()` takes a Zod shape; the research schemas are shared JSON Schema. */
+function zodShape(schema: unknown): z.ZodRawShape {
+  const parsed = z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]);
+  if (!(parsed instanceof z.ZodObject)) throw new Error("Tool input schema must be an object.");
+  return parsed.shape;
 }
 
 function requiredString(value: unknown, key: string): string {

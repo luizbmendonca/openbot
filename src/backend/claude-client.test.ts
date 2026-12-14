@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
   McpSdkServerConfigWithInstance,
+  Options,
   Query,
   SDKMessage,
   SDKUserMessage,
@@ -12,7 +13,8 @@ import type {
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { ClaudeAgentClient } from "./claude-client";
+import { ClaudeAgentClient, RESEARCH_CHILD_DISALLOWED_TOOLS } from "./claude-client";
+import { OPENBOT_RESEARCH_TOOL, RESEARCH_CHILD_DYNAMIC_TOOLS } from "./research-bridge";
 
 let root: string | null = null;
 
@@ -280,6 +282,224 @@ describe("ClaudeAgentClient bastion_connections", () => {
     await client.stop();
   });
 });
+
+describe("ClaudeAgentClient tool profiles", () => {
+  it("gives a research child only the openbot_research server and no built-ins or user settings", async () => {
+    const harness = await createProfileHarness();
+    const { client, options, requests } = harness;
+    const thread = await client.request<{ thread: { id: string } }>("thread/start", {
+      cwd: harness.root,
+      model: "claude-sonnet-5",
+      developerInstructions: "Research only.",
+      ephemeral: true,
+      dynamicTools: [RESEARCH_CHILD_DYNAMIC_TOOLS],
+      toolProfile: "research-child",
+    });
+
+    const started = options[0];
+    expect(Object.keys(started.mcpServers as object)).toEqual(["openbot_research"]);
+    expect(started.tools).toEqual([]);
+    expect(started.disallowedTools).toEqual(
+      expect.arrayContaining([
+        "Bash",
+        "WebFetch",
+        "WebSearch",
+        "Write",
+        "Edit",
+        "NotebookEdit",
+        "Task",
+        "Agent",
+      ]),
+    );
+    expect(started.disallowedTools).toEqual([...RESEARCH_CHILD_DISALLOWED_TOOLS]);
+    expect(started.settingSources).toEqual([]);
+    expect(started.strictMcpConfig).toBe(true);
+
+    const mcp = await connect(started, "openbot_research");
+    const listed = (await mcp.listTools()).tools;
+    expect(listed.map((tool) => tool.name)).toEqual([
+      "read_page",
+      "capture_page",
+      "request_page",
+      "submit_result",
+    ]);
+    for (const spec of RESEARCH_CHILD_DYNAMIC_TOOLS.tools) {
+      // The MCP listing drops length limits; the call validation below still enforces them.
+      const schema = listed.find((tool) => tool.name === spec.name)?.inputSchema;
+      expect(Object.keys(schema?.properties ?? {})).toEqual(
+        Object.keys(spec.inputSchema.properties),
+      );
+      expect(schema?.required).toEqual(spec.inputSchema.required);
+    }
+    await expect(
+      mcp.callTool({ name: "read_page", arguments: { url: "" } }),
+    ).resolves.toMatchObject({ isError: true });
+    await mcp.callTool({ name: "read_page", arguments: { url: "https://a.example/p" } });
+    expect(requests).toEqual([
+      expect.objectContaining({
+        method: "item/tool/call",
+        params: expect.objectContaining({
+          threadId: thread.thread.id,
+          namespace: "openbot_research",
+          tool: "read_page",
+          arguments: { url: "https://a.example/p" },
+        }),
+      }),
+    ]);
+
+    const canUseTool = started.canUseTool as NonNullable<Options["canUseTool"]>;
+    const signal = new AbortController().signal;
+    await expect(
+      canUseTool("Bash", { command: "ls" }, { signal, toolUseID: "t1" } as never),
+    ).resolves.toMatchObject({ behavior: "deny" });
+    await expect(
+      canUseTool("mcp__openbot__send_message", {}, { signal, toolUseID: "t2" } as never),
+    ).resolves.toMatchObject({ behavior: "deny" });
+    await expect(
+      canUseTool("mcp__openbot_research__read_page", { url: "x" }, {
+        signal,
+        toolUseID: "t3",
+      } as never),
+    ).resolves.toMatchObject({ behavior: "allow" });
+    await mcp.close();
+    await client.stop();
+  });
+
+  it("exposes openbot.research to an agent only when it is attached", async () => {
+    const harness = await createProfileHarness();
+    const { client, options, requests } = harness;
+    const base = { cwd: harness.root, model: "claude-sonnet-5", developerInstructions: "" };
+    await client.request("thread/start", {
+      ...base,
+      dynamicTools: [{ type: "namespace", name: "openbot", tools: [{ name: "list_agents" }] }],
+    });
+    const attached = await client.request<{ thread: { id: string } }>("thread/start", {
+      ...base,
+      dynamicTools: [
+        {
+          type: "namespace",
+          name: "openbot",
+          tools: [{ name: "list_agents" }, OPENBOT_RESEARCH_TOOL],
+        },
+      ],
+    });
+
+    const [plain, research] = options;
+    expect(Object.keys(plain.mcpServers as object)).toEqual([
+      "openbot_browser",
+      "openbot",
+      "bastion_connections",
+    ]);
+    expect(plain.settingSources).toEqual(["user", "project", "local"]);
+    expect(plain.strictMcpConfig).toBeUndefined();
+    expect(plain.tools).toBeUndefined();
+    const plainMcp = await connect(plain, "openbot");
+    expect((await plainMcp.listTools()).tools.map((tool) => tool.name)).toEqual([
+      "list_agents",
+      "send_message",
+    ]);
+
+    const researchMcp = await connect(research, "openbot");
+    const tools = (await researchMcp.listTools()).tools;
+    expect(tools.map((tool) => tool.name)).toEqual(["list_agents", "send_message", "research"]);
+    const researchSchema = tools.find((tool) => tool.name === "research")?.inputSchema;
+    expect(Object.keys(researchSchema?.properties ?? {})).toEqual(
+      Object.keys(OPENBOT_RESEARCH_TOOL.inputSchema.properties),
+    );
+    expect(researchSchema?.required).toEqual(OPENBOT_RESEARCH_TOOL.inputSchema.required);
+    const args = {
+      question: "Qual o preço?",
+      urls: ["https://a.example/p"],
+      route: "ephemeral",
+      reason: "páginas longas",
+    };
+    await researchMcp.callTool({ name: "research", arguments: args });
+    expect(requests).toEqual([
+      expect.objectContaining({
+        method: "item/tool/call",
+        params: expect.objectContaining({
+          threadId: attached.thread.id,
+          namespace: "openbot",
+          tool: "research",
+          arguments: args,
+        }),
+      }),
+    ]);
+    await plainMcp.close();
+    await researchMcp.close();
+    await client.stop();
+  });
+
+  it("keeps a thread's tool profile when it is resumed", async () => {
+    const harness = await createProfileHarness();
+    const { client, options } = harness;
+    const thread = await client.request<{ thread: { id: string } }>("thread/start", {
+      cwd: harness.root,
+      model: "claude-sonnet-5",
+      developerInstructions: "Research only.",
+      toolProfile: "research-child",
+    });
+    await client.stop();
+    client.start();
+    // The resume does not repeat the profile; the adapter remembers it.
+    await client.request("thread/resume", {
+      threadId: thread.thread.id,
+      cwd: harness.root,
+      model: "claude-sonnet-5",
+      developerInstructions: "Research only.",
+    });
+
+    const resumed = options[1];
+    expect(resumed.resume).toBe(thread.thread.id);
+    expect(Object.keys(resumed.mcpServers as object)).toEqual(["openbot_research"]);
+    expect(resumed.settingSources).toEqual([]);
+    expect(resumed.strictMcpConfig).toBe(true);
+    await client.stop();
+  });
+});
+
+async function createProfileHarness(): Promise<{
+  client: ClaudeAgentClient;
+  options: Options[];
+  requests: Array<{ id: string | number; method: string; params: unknown }>;
+  root: string;
+}> {
+  root = await mkdtemp(join(tmpdir(), "openbot-claude-client-"));
+  const options: Options[] = [];
+  const client = new ClaudeAgentClient(
+    { executable: "/bin/true", version: "2.1.231" },
+    (params) => {
+      options.push(params.options ?? {});
+      const output = new TestQueue<SDKMessage>();
+      const generator = output[Symbol.asyncIterator]() as Query;
+      Object.assign(generator, {
+        [Symbol.asyncIterator]: () => generator,
+        interrupt: async () => undefined,
+        close: () => output.close(),
+      });
+      return generator;
+    },
+  );
+  const requests: Array<{ id: string | number; method: string; params: unknown }> = [];
+  client.on("request", (request) => {
+    requests.push(request);
+    client.respond(request.id, {
+      success: true,
+      contentItems: [{ type: "inputText", text: "ok" }],
+    });
+  });
+  client.start();
+  return { client, options, requests, root };
+}
+
+async function connect(options: Options, name: string): Promise<Client> {
+  const servers = options.mcpServers as Record<string, McpSdkServerConfigWithInstance>;
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await servers[name].instance.connect(serverTransport);
+  const mcp = new Client({ name: "test", version: "0.0.0" });
+  await mcp.connect(clientTransport);
+  return mcp;
+}
 
 async function createHarness(): Promise<{
   client: ClaudeAgentClient;
