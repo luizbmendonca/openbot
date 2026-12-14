@@ -707,6 +707,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         { threadId: bot.threadId, includeTurns: true },
       );
       const live = this.#snapshots.get(botId);
+      // A turn started while the thread was read: the live view owns the conversation now, and
+      // replacing it with the read history would drop that active turn.
+      if (live?.activeTurnId) return structuredClone(live);
       const read = snapshotFromThread(botId, response.thread, (deliveryId) =>
         this.#mailbox.getDelivery(deliveryId),
       );
@@ -855,14 +858,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     });
     const delivery = this.#mailbox.getDelivery(receipt.deliveries[0].id);
     if (!delivery) throw new Error("Unable to create queued message.");
-    const snapshot = this.#ensureSnapshot(bot.id, bot.threadId);
-    this.#syncMailboxMessages(snapshot);
+    this.#syncMailboxMessages(this.#ensureSnapshot(bot.id, bot.threadId));
     await this.#store.updatePreview(
       bot.id,
       delivery.delivery.text || delivery.delivery.attachments.map((item) => item.name).join(", "),
     );
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
-    this.#emitConversation(snapshot);
+    this.#emitConversation(this.#ensureSnapshot(bot.id, bot.threadId));
     this.#emitQueue(bot.id);
     this.#scheduleDrain(bot.id);
     return receipt;
@@ -958,11 +960,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     });
     // The message is queued: a failure to refresh the views must not report it as failed.
     try {
-      const snapshot = this.#ensureSnapshot(bot.id, bot.threadId);
-      this.#syncMailboxMessages(snapshot);
+      this.#syncMailboxMessages(this.#ensureSnapshot(bot.id, bot.threadId));
       await this.#store.updatePreview(bot.id, input.text);
       this.#emit({ type: "bots-changed", bots: this.#store.list() });
-      this.#emitConversation(snapshot);
+      this.#emitConversation(this.#ensureSnapshot(bot.id, bot.threadId));
       this.#emitQueue(bot.id);
     } catch (error) {
       console.error("Routine message queued, but the agent view did not refresh:", error);
@@ -1868,10 +1869,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         },
       );
       await this.#mailbox.markRunning(delivery.id, response.turn.id);
-      snapshot.activeTurnId = response.turn.id;
-      this.#syncDeliveryMessage(snapshot, delivery.id);
+      // A conversation read during the awaits may have replaced the snapshot taken above.
+      const current = this.#ensureSnapshot(bot.id, threadId);
+      current.activeTurnId = response.turn.id;
+      this.#syncDeliveryMessage(current, delivery.id);
       this.#emitQueue(bot.id);
-      this.#emitConversation(snapshot);
+      this.#emitConversation(current);
     } catch (error) {
       if (isRequestTimeout(error, "turn/start")) {
         this.#emitError(
@@ -2170,7 +2173,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         const snapshot = this.#ensureSnapshot(botId, threadId);
         snapshot.activeTurnId = turnId;
-        const association = this.#associateStartedTurn(botId, turnId, snapshot);
+        const association = this.#associateStartedTurn(botId, threadId, turnId);
         this.#turnAssociations.set(turnId, association);
         void association.finally(() => {
           if (this.#turnAssociations.get(turnId) === association) {
@@ -2304,7 +2307,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const terminal =
         status === "failed" ? "failed" : status === "interrupted" ? "interrupted" : "completed";
       const ended = await this.#markTerminal(delivery.delivery.id, terminal);
-      this.#syncDeliveryMessage(snapshot, delivery.delivery.id);
+      this.#syncDeliveryMessage(this.#ensureSnapshot(botId, threadId), delivery.delivery.id);
       this.#emitQueue(botId);
       if (terminal === "completed" && latestAssistant && delivery.delivery.sender.kind === "bot") {
         await this.#relayAgentResult(botId, turnId, delivery, latestAssistant.text);
@@ -2318,21 +2321,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#emit({ type: "bots-changed", bots: this.#store.list() });
     }
     this.#emit({ type: "turn-completed", botId, threadId, turnId, status });
-    this.#emitConversation(snapshot);
+    // A conversation read during the awaits may have replaced the snapshot taken above.
+    this.#emitConversation(this.#ensureSnapshot(botId, threadId));
     if (shouldCompact) await this.#requestContextCompaction(botId, threadId);
     else this.#scheduleDrain(botId);
   }
 
-  async #associateStartedTurn(
-    botId: string,
-    turnId: string,
-    snapshot: ConversationSnapshot,
-  ): Promise<void> {
+  async #associateStartedTurn(botId: string, threadId: string, turnId: string): Promise<void> {
     const delivery = this.#mailbox.startingDeliveryForBot(botId);
     if (!delivery) return;
     try {
       await this.#mailbox.markRunning(delivery.delivery.id, turnId);
-      this.#syncDeliveryMessage(snapshot, delivery.delivery.id);
+      this.#syncDeliveryMessage(this.#ensureSnapshot(botId, threadId), delivery.delivery.id);
       this.#emitQueue(botId);
     } catch (error) {
       this.#emitError("delivery_turn_association_failed", error, botId);

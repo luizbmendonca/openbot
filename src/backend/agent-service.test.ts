@@ -3191,6 +3191,38 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     expect(copilot.sdks[1]?.sessions.at(-1)?.sent.at(-1)?.prompt).toContain("Next task");
   });
 
+  it("keeps the started turn active when the conversation is read while turn/start is pending", async () => {
+    const copilot = fakeCopilot();
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: { ...copilot.options.providers, claude: claude.runtime },
+    });
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    await store.getOrCreate("scout");
+    await service.updateBot({ botId: "scout", model: "claude-opus-5" });
+    let release = () => {};
+    claude.turnStartGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    await service.sendMessage({ botId: "scout", text: "Long task" });
+    await waitFor(() => claude.turns.length === 1);
+    // The read replaces the cached snapshot while the delivery still awaits turn/start.
+    expect((await service.readConversation("scout")).activeTurnId).toBeNull();
+    release();
+
+    await waitFor(() =>
+      events.some(
+        (event) => event.type === "conversation" && event.snapshot.activeTurnId === "claude-turn-1",
+      ),
+    );
+    expect((await service.readConversation("scout")).activeTurnId).toBe("claude-turn-1");
+    expect(claude.turns).toEqual(["claude-turn-1"]);
+  });
+
   it("ignores a late turn completion and request from a provider client that already exited", async () => {
     const copilot = fakeCopilot();
     const claude = fakeClaudeRuntime();
@@ -3427,6 +3459,8 @@ function fakeClaudeRuntime() {
     threadId: "claude-thread",
     turns: [] as string[],
     responses: [] as Array<{ id: unknown; result: unknown }>,
+    /** When set, turn/start is recorded but answers only once this settles. */
+    turnStartGate: null as Promise<void> | null,
     runtime: null as unknown as NonNullable<AgentServiceOptions["providers"]>["claude"],
   };
   state.runtime = {
@@ -3455,6 +3489,7 @@ function fakeClaudeRuntime() {
             case "turn/start": {
               const id = `claude-turn-${state.turns.length + 1}`;
               state.turns.push(id);
+              if (state.turnStartGate) await state.turnStartGate;
               return { turn: { id, status: "inProgress" } };
             }
             default:
