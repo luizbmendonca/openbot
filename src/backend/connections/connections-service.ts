@@ -1,4 +1,9 @@
-import type { McpConnection } from "../../shared/ipc";
+import type {
+  ConnectionFailure,
+  ConnectionTestRead,
+  ConnectionTool,
+  McpConnection,
+} from "../../shared/ipc";
 import { type DynamicToolCallParams, type DynamicToolResult, isRecord } from "../protocol";
 import {
   type CodexOriginBridge,
@@ -52,7 +57,12 @@ export const BASTION_CONNECTIONS_DYNAMIC_TOOLS = {
   ],
 } as const;
 
-export const NO_TEST_READ_REASON = "No read-only tool to test; ask the assistant to pick one.";
+export const NO_TEST_READ_REASON =
+  "No read-only tool without required inputs; ask the assistant to pick one.";
+
+/** Failures of one test read that let the next candidate run (see #tryCandidates). */
+const NEXT_CANDIDATE_FAILURES: ReadonlySet<ConnectionFailure | null> =
+  new Set<ConnectionFailure | null>(["tool-error", "invalid-arguments", "not-found"]);
 
 export const BASTION_CONNECTIONS_INSTRUCTIONS = `Use ${BASTION_CONNECTIONS_NAMESPACE}.list_connections to find MCP connections the user linked in Bastion and ${BASTION_CONNECTIONS_NAMESPACE}.call_connection_tool to use them. The origin app keeps the sign-in; never ask the user for credentials for them.`;
 
@@ -143,6 +153,7 @@ export class ConnectionsService {
     const server = connection.reference.server;
     const app = connection.reference.app ?? null;
     let outcome: ConnectionOutcome;
+    let winner: ConnectionTestRead | null = null;
     let tools = connection.tools;
     try {
       const listed = (await this.#bridge.listServers()).find((item) => item.name === server);
@@ -164,24 +175,9 @@ export class ConnectionsService {
           ? scopedTools(listed.tools, app)
           : listed.tools.filter((tool) => saved.has(tool.name));
         if (current.length) tools = current.map(toConnectionTool);
-        const testRead = connection.testRead;
-        if (!testRead) {
-          outcome = {
-            state: "unavailable",
-            failure: "no-test-read",
-            reason: NO_TEST_READ_REASON,
-          };
-        } else if (!tools.some((tool) => tool.name === testRead.tool)) {
-          outcome = {
-            state: "unavailable",
-            failure: "not-found",
-            reason: `${server} no longer offers the test tool ${testRead.tool}.`,
-          };
-        } else {
-          this.#bridge.takeElicitation(server);
-          const result = await this.#bridge.callTool(server, testRead.tool, testRead.arguments);
-          outcome = classifyCallResult(result, server);
-        }
+        const run = await this.#tryCandidates(connection, tools);
+        outcome = run.outcome;
+        winner = run.winner;
       }
     } catch (error) {
       outcome = classifyCallError(error, server);
@@ -194,9 +190,75 @@ export class ConnectionsService {
       ...outcome,
       tools,
       testedAt: new Date().toISOString(),
+      ...(winner ? { testRead: winner } : {}),
     });
     this.#emit();
     return updated;
+  }
+
+  /**
+   * Tries the connection's test reads in order and stops at the first that succeeds. A tool error,
+   * rejected arguments or a tool the server no longer offers moves on to the next one; sign-in,
+   * interaction, transport and compatibility failures stop at once, because another tool would
+   * only hide them. When every read fails, the last reason is kept and the tools tried are named.
+   */
+  async #tryCandidates(
+    connection: McpConnection,
+    tools: readonly ConnectionTool[],
+  ): Promise<{ outcome: ConnectionOutcome; winner: ConnectionTestRead | null }> {
+    const server = connection.reference.server;
+    const testRead = connection.testRead;
+    // Records saved before Bastion picked test reads have no candidates: their testRead is the one.
+    const candidates = testRead
+      ? [
+          testRead,
+          ...(connection.testCandidates ?? []).filter((item) => item.tool !== testRead.tool),
+        ]
+      : [];
+    if (!candidates.length) {
+      return {
+        outcome: { state: "unavailable", failure: "no-test-read", reason: NO_TEST_READ_REASON },
+        winner: null,
+      };
+    }
+    const tried: string[] = [];
+    let outcome: ConnectionOutcome | null = null;
+    for (const candidate of candidates) {
+      tried.push(candidate.tool);
+      if (!tools.some((tool) => tool.name === candidate.tool)) {
+        outcome = {
+          state: "unavailable",
+          failure: "not-found",
+          reason: `${server} no longer offers the test tool ${candidate.tool}.`,
+        };
+        continue;
+      }
+      this.#bridge.takeElicitation(server);
+      try {
+        outcome = classifyCallResult(
+          await this.#bridge.callTool(server, candidate.tool, candidate.arguments),
+          server,
+        );
+      } catch (error) {
+        outcome = classifyCallError(error, server);
+      }
+      if (outcome.state === "available") return { outcome, winner: candidate };
+      if (this.#bridge.takeElicitation(server)) {
+        return { outcome: needsOriginInteraction(server), winner: null };
+      }
+      if (!NEXT_CANDIDATE_FAILURES.has(outcome.failure)) return { outcome, winner: null };
+    }
+    const last = outcome ?? notFound(server);
+    return {
+      outcome:
+        tried.length > 1
+          ? {
+              ...last,
+              reason: `${(last.reason ?? "").replace(/\.?\s*$/, ".")} Tried: ${tried.join(", ")}.`,
+            }
+          : last,
+      winner: null,
+    };
   }
 
   async handleTool(params: DynamicToolCallParams): Promise<DynamicToolResult> {

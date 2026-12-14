@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -12,10 +12,12 @@ import {
   classifyCallResult,
   type McpCallResult,
   type OriginServer,
+  requiresInput,
   toolApp,
 } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
 import { ConnectionsService } from "./connections-service";
+import { pickTestCandidates } from "./test-candidates";
 
 let root: string;
 
@@ -322,7 +324,7 @@ describe("ConnectionsService connections without a test read", () => {
     expect(saved).toMatchObject({
       state: "unavailable",
       failure: "no-test-read",
-      reason: "No read-only tool to test; ask the assistant to pick one.",
+      reason: "No read-only tool without required inputs; ask the assistant to pick one.",
       testRead: null,
     });
     await expect(service.test(saved.id)).resolves.toMatchObject({ state: "unavailable" });
@@ -455,6 +457,126 @@ describe("checkArguments", () => {
   it("counts null as present for a required key and undefined as missing", () => {
     expect(checkArguments(schema, { fileId: null }).missing).toEqual([]);
     expect(checkArguments(schema, {}).missing).toEqual(["fileId"]);
+  });
+
+  it("requires one branch of anyOf or oneOf and every allOf branch", () => {
+    const either = {
+      type: "object",
+      properties: { message_id: {}, thread_id: {} },
+      anyOf: [{ required: ["message_id"] }, { required: ["thread_id"] }],
+    };
+    expect(checkArguments(either, {}).alternatives).toEqual([["message_id", "thread_id"]]);
+    expect(checkArguments(either, { thread_id: "T-1" }).alternatives).toEqual([]);
+    expect(requiresInput(either)).toBe(true);
+    expect(requiresInput({ oneOf: [{ required: ["a"] }, { properties: {} }] })).toBe(false);
+    expect(checkArguments({ allOf: [{ required: ["doc"] }] }, {}).missing).toEqual(["doc"]);
+    expect(requiresInput(undefined)).toBe(false);
+  });
+});
+
+describe("pickTestCandidates", () => {
+  it("ranks read-only tools without inputs and never picks one that writes", () => {
+    const picked = pickTestCandidates([
+      { name: "create_issue", description: "" },
+      { name: "get_issue", description: "", inputSchema: { required: ["id"] } },
+      { name: "search", description: "", inputSchema: { properties: { q: {} } } },
+      { name: "list_repos", description: "" },
+      { name: "export_report", description: "", writes: true },
+      { name: "whoami", description: "", readOnly: true },
+      { name: "sendMessage", description: "" },
+      { name: "status", description: "" },
+    ]);
+    expect(picked.map((item) => item.tool)).toEqual(["whoami", "list_repos", "search"]);
+    expect(picked.every((item) => Object.keys(item.arguments).length === 0)).toBe(true);
+  });
+});
+
+describe("ConnectionsService test read candidates", () => {
+  const twoReads = {
+    ...DOCS,
+    tools: [
+      { name: "read_document", description: "Read a document" },
+      { name: "list_documents", description: "List documents" },
+    ],
+    testCandidates: [
+      { tool: "read_document", arguments: {} },
+      { tool: "list_documents", arguments: {} },
+    ],
+  };
+  const docsServer = (tools: string[]): OriginServer => ({
+    name: "docs",
+    title: "Docs",
+    pluginId: null,
+    tools: tools.map((name) => ({ name, description: name })),
+    apps: [],
+    unsafeTools: [],
+    needsSignIn: false,
+    toolsError: null,
+  });
+
+  it("tries the next read when the server no longer offers the first", async () => {
+    const calls: string[] = [];
+    const service = await createService(calls, undefined, {
+      servers: [docsServer(["list_documents"])],
+    });
+
+    const saved = await service.save(twoReads);
+
+    expect(saved).toMatchObject({
+      state: "available",
+      testRead: { tool: "list_documents" },
+      testCandidates: [{ tool: "list_documents" }, { tool: "read_document" }],
+    });
+    expect(calls).toEqual(["docs.list_documents"]);
+  });
+
+  it("stops at a transport failure instead of trying the next read", async () => {
+    const calls: string[] = [];
+    const service = await createService(calls, undefined, {
+      servers: [docsServer(["read_document", "list_documents"])],
+    });
+    service.bridge.callTool = (async (server: string, tool: string) => {
+      calls.push(`${server}.${tool}`);
+      throw new Error("connection reset by peer");
+    }) as typeof service.bridge.callTool;
+
+    const saved = await service.save(twoReads);
+
+    expect(saved).toMatchObject({ state: "unavailable", failure: "transport" });
+    expect(saved.reason).not.toContain("Tried:");
+    expect(calls).toEqual(["docs.read_document"]);
+  });
+
+  it("still retests a record saved before Bastion kept candidates", async () => {
+    await writeFile(
+      join(root, "connections.json"),
+      JSON.stringify({
+        version: 1,
+        connections: [
+          {
+            id: "conn_old",
+            name: "Docs",
+            origin: "codex",
+            reference: { kind: "origin-app-server", server: "docs" },
+            tools: [{ name: "read_document", description: "Read a document" }],
+            testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+            state: "available",
+            failure: null,
+            reason: null,
+            createdAt: "2026-12-01T00:00:00.000Z",
+            testedAt: "2026-12-01T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    const calls: string[] = [];
+    const service = await createService(calls);
+
+    await expect(service.test("conn_old")).resolves.toMatchObject({
+      state: "available",
+      testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+    });
+    expect(calls).toEqual(["docs.read_document"]);
   });
 });
 

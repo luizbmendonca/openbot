@@ -49,7 +49,21 @@ function toolCount(tools: readonly ConnectionTool[]): string {
   return writes ? `${count} (${writes} write${writes === 1 ? "" : "s"})` : count;
 }
 
-const NO_TEST_READ = "No read-only tool to test; ask the assistant to pick one.";
+const NO_TEST_READ = "No read-only tool without required inputs; ask the assistant to pick one.";
+
+function testReadLabel(item: ConnectionPreviewItem): string {
+  if (!item.testRead) return "None";
+  const picked = item.testReadSource === "bastion" ? " · picked by Bastion" : "";
+  return `${item.testRead.tool} ${testArguments(item.testRead.arguments)}${picked}`;
+}
+
+/** The test reads Bastion tries after the first one fails with a tool error. */
+function fallbackLabel(item: ConnectionPreviewItem): string {
+  return (item.testCandidates ?? [])
+    .slice(1)
+    .map((candidate) => candidate.tool)
+    .join(", ");
+}
 
 function itemHint(item: ConnectionPreviewItem): string {
   if (item.needsSignIn) return "Needs sign-in at origin";
@@ -351,12 +365,10 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                                   )}
                                 </Show>
                                 <small>Origin: {originLabel(item.server, item.app)}</small>
-                                <small>
-                                  Test read:{" "}
-                                  {item.testRead
-                                    ? `${item.testRead.tool} ${testArguments(item.testRead.arguments)}`
-                                    : "None"}
-                                </small>
+                                <small>Test read: {testReadLabel(item)}</small>
+                                <Show when={fallbackLabel(item)}>
+                                  {(fallbacks) => <small>If it fails, then: {fallbacks()}</small>}
+                                </Show>
                                 <small class="connection-tools">
                                   Tools: {toolCount(item.tools)}
                                 </small>
@@ -380,7 +392,21 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                           <dt>How Bastion reaches it</dt>
                           <dd>{current().via}</dd>
                           <dt>Test read</dt>
-                          <dd>{item().testRead?.tool ?? "None"}</dd>
+                          <dd>
+                            {item().testRead?.tool ?? "None"}
+                            <Show when={item().testReadSource === "bastion"}>
+                              {" "}
+                              (picked by Bastion)
+                            </Show>
+                          </dd>
+                          <Show when={fallbackLabel(item())}>
+                            {(fallbacks) => (
+                              <>
+                                <dt>If it fails, then</dt>
+                                <dd>{fallbacks()}</dd>
+                              </>
+                            )}
+                          </Show>
                           <dt>Test arguments</dt>
                           <dd>
                             <code>{testArguments(item().testRead?.arguments ?? {})}</code>

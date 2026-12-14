@@ -14,6 +14,8 @@ export interface OriginTool extends Omit<ConnectionTool, "inputSchema"> {
   /** The app this tool belongs to when the server bundles several apps (Codex Apps). */
   app?: ConnectionAppScope;
   inputSchema?: unknown;
+  /** The tool's MCP annotations say it only reads (readOnlyHint true). */
+  readOnly?: boolean;
 }
 
 /** A server as the Codex App Server lists it, reduced to what Bastion needs. */
@@ -220,6 +222,7 @@ function readServer(value: unknown): OriginServer | null {
       name: toolName,
       description: redactText(getString(tool, "description") ?? getString(tool, "title") ?? ""),
       ...(writes ? { writes: true } : {}),
+      ...(!writes && annotations?.readOnlyHint === true ? { readOnly: true } : {}),
       ...(app ? { app } : {}),
       ...(inputSchema !== undefined && inputSchema !== null ? { inputSchema } : {}),
     };
@@ -394,25 +397,49 @@ export function toConnectionTool(tool: OriginTool): ConnectionTool {
 
 /**
  * Checks top-level arguments against a tool's input schema: required properties that are
- * missing, and keys the schema does not declare when it sets additionalProperties to false.
+ * missing (including those of allOf branches), keys the schema does not declare when it sets
+ * additionalProperties to false, and anyOf/oneOf groups none of whose branches has all its
+ * required properties (each unmet group is listed as its alternatives, for example
+ * ["message_id", "thread_id"]).
  */
 export function checkArguments(
   schema: unknown,
   args: Record<string, unknown>,
-): { missing: string[]; unknown: string[]; expected: string[] } {
-  if (!isRecord(schema)) return { missing: [], unknown: [], expected: [] };
+): { missing: string[]; unknown: string[]; expected: string[]; alternatives: string[][] } {
+  if (!isRecord(schema)) return { missing: [], unknown: [], expected: [], alternatives: [] };
   const properties = isRecord(schema.properties) ? Object.keys(schema.properties) : [];
-  const required = Array.isArray(schema.required)
-    ? schema.required.filter((key): key is string => typeof key === "string")
-    : [];
   // null counts as present: whether a required key may be null is the server's call.
-  const missing = required.filter((key) => args[key] === undefined);
+  const present = (key: string) => args[key] !== undefined;
+  const required = [schema, ...branches(schema.allOf)].flatMap(requiredKeys);
+  const missing = [...new Set(required)].filter((key) => !present(key));
   // JSON Schema allows undeclared keys unless additionalProperties is false.
   const unknown =
     properties.length && schema.additionalProperties === false
       ? Object.keys(args).filter((key) => !properties.includes(key))
       : [];
-  return { missing, unknown, expected: properties };
+  const alternatives: string[][] = [];
+  for (const group of [schema.anyOf, schema.oneOf]) {
+    const options = branches(group).map(requiredKeys);
+    if (!options.length || options.some((keys) => keys.every(present))) continue;
+    alternatives.push([...new Set(options.flat())]);
+  }
+  return { missing, unknown, expected: properties, alternatives };
+}
+
+/** Whether a tool needs any input: required properties, or an anyOf/oneOf group that does. */
+export function requiresInput(schema: unknown): boolean {
+  const check = checkArguments(schema, {});
+  return check.missing.length > 0 || check.alternatives.length > 0;
+}
+
+function branches(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+function requiredKeys(schema: Record<string, unknown>): string[] {
+  return Array.isArray(schema.required)
+    ? schema.required.filter((key): key is string => typeof key === "string")
+    : [];
 }
 
 function readCallResult(value: unknown): McpCallResult {

@@ -47,6 +47,8 @@ const PREVIEW_SESSION: ConnectionSetupSnapshot = {
         app: null,
         tools: [{ name: "read_document", description: "Read a synthetic document" }],
         testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+        testCandidates: [{ tool: "read_document", arguments: { id: "DOC-SYNTH-42" } }],
+        testReadSource: "assistant",
         needsSignIn: false,
         defaultSelected: true,
       },
@@ -306,6 +308,25 @@ describe("ConnectionsPanel", () => {
     expect(window.openbot.connections.confirmProposal).toHaveBeenLastCalledWith("proposal_second");
   });
 
+  it("shows the test read Bastion picked and the ones it tries next", async () => {
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    setSetup({
+      ...PREVIEW_SESSION,
+      preview: singlePreview({
+        testRead: { tool: "list_labels", arguments: {} },
+        testCandidates: [
+          { tool: "list_labels", arguments: {} },
+          { tool: "search_emails", arguments: {} },
+        ],
+        testReadSource: "bastion",
+      }),
+    });
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(within(preview).getByText(/list_labels\s*\(picked by Bastion\)/)).toBeInTheDocument();
+    expect(within(preview).getByText("search_emails")).toBeInTheDocument();
+  });
+
   it("shortens a long tool list", async () => {
     const tools = Array.from({ length: 40 }, (_, index) => ({
       name: `tool_${index}`,
@@ -327,6 +348,8 @@ describe("ConnectionsPanel", () => {
       app: null,
       tools: [{ name: "search", description: "Synthetic" }],
       testRead: { tool: "search", arguments: { query: "synthetic" } },
+      testCandidates: [{ tool: "search", arguments: { query: "synthetic" } }],
+      testReadSource: "assistant",
       needsSignIn: false,
       defaultSelected: true,
       ...patch,

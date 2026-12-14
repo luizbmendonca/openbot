@@ -70,17 +70,49 @@ describe("ConnectionSetupSession proposals", () => {
     expect(snapshots.at(-1)?.preview ?? null).toBeNull();
   });
 
-  it("rejects a test tool annotated as writing or destructive and allows unannotated ones", async () => {
-    const { session } = await createSession();
+  it("replaces a test tool annotated as writing or destructive and allows unannotated ones", async () => {
+    const { session, snapshots } = await createSession();
 
     for (const tool of ["update_page", "delete_page"]) {
       const result = await session.handleTool(propose({ testTool: tool }));
-      expect(result.success).toBe(false);
-      expect(JSON.stringify(result)).toContain("Choose a read-only tool");
+      expect(result.success).toBe(true);
+      expect(resultText(result)).toContain(
+        `Bastion will pick get_page instead because ${tool} is marked as a tool that changes or deletes data.`,
+      );
+      expect(snapshots.at(-1)?.preview?.items[0]).toMatchObject({
+        testRead: { tool: "get_page", arguments: {} },
+        testReadSource: "bastion",
+      });
     }
     await expect(session.handleTool(propose({ testTool: "search" }))).resolves.toMatchObject({
       success: true,
     });
+    expect(snapshots.at(-1)?.preview?.items[0]).toMatchObject({
+      testRead: { tool: "search" },
+      testReadSource: "assistant",
+    });
+  });
+
+  it("rejects a writing test tool when Bastion has nothing safe to pick instead", async () => {
+    const writesOnly = {
+      name: "notes",
+      authStatus: "oAuth",
+      tools: {
+        update_note: { name: "update_note", annotations: { readOnlyHint: false } },
+        get_note: {
+          name: "get_note",
+          inputSchema: { type: "object", properties: { id: {} }, required: ["id"] },
+        },
+      },
+    };
+    const { session } = await createSession({ servers: [writesOnly], declared: [] });
+
+    const result = await session.handleTool(propose({ server: "notes", testTool: "update_note" }));
+
+    expect(result.success).toBe(false);
+    expect(resultText(result)).toContain("Choose a read-only tool");
+    const none = await session.handleTool(propose({ server: "notes" }));
+    expect(resultText(none)).toContain("has no read-only tool that needs no input");
   });
 
   it("rejects credential-looking test argument values but keeps hex ids", async () => {
@@ -145,6 +177,8 @@ async function createSession(
     /** Server entries the thread-scoped list reports for the setup thread. */
     threadServers?: unknown[];
     start?: boolean;
+    /** Answers mcpServer/tool/call; may throw to fail the request. */
+    respond?: (tool: string, args: unknown) => unknown;
   } = {},
 ) {
   const calls: Array<{ server: string; tool: string; arguments: unknown }> = [];
@@ -178,6 +212,7 @@ async function createSession(
           tool: String(params.tool),
           arguments: params.arguments,
         });
+        if (overrides.respond) return overrides.respond(String(params.tool), params.arguments);
         return { content: [{ type: "text", text: "DOC-SYNTH-42" }] };
       }
       throw new Error(`Unexpected ${method}`);
@@ -412,34 +447,43 @@ describe("ConnectionSetupSession batch proposals", () => {
   });
 
   it("fails and creates no preview when no item is valid", async () => {
-    const { session, snapshots } = await createSession({ servers: batchServers(), declared: [] });
+    const { session, snapshots } = await createSession({
+      servers: [...batchServers(), driveServer()],
+      declared: [],
+    });
 
     const result = await session.handleTool(
       setupCall("propose_connections", {
         items: [
           { server: "wiki", testTool: "read_page" },
-          { server: "notion", testTool: "update_page" },
+          { server: "drive", testTool: "get_file" },
           { server: "notion", testTool: "get_page", testArguments: { token: "TEST-synthetic" } },
         ],
       }),
     );
 
     expect(result.success).toBe(false);
-    expect(resultText(result)).toMatch(/- wiki:.*\n- notion: update_page.*\n- notion: The test/s);
+    expect(resultText(result)).toMatch(
+      /- wiki:.*\n- drive: The test.*fileId.*\n- notion: The test/s,
+    );
     expect(snapshots.at(-1)?.preview ?? null).toBeNull();
     expect(snapshots.at(-1)?.error).toMatch(/^No preview was created:/);
   });
 
   it("keeps its own wording readable in rejection reasons and masks only quoted values", async () => {
-    const { session, snapshots } = await createSession({ servers: batchServers(), declared: [] });
+    const { session, snapshots } = await createSession({
+      servers: [...batchServers(), driveServer()],
+      declared: [],
+    });
     const secretTool = "token=sk-TEST-0000000000000000";
 
-    await session.handleTool(
+    const batch = await session.handleTool(
       setupCall("propose_connections", {
         items: [
           { server: "notion", testTool: "get_page" },
           { server: "notion", testTool: "get_page", testArguments: { token: "TEST-synthetic" } },
-          { server: "notion", testTool: secretTool },
+          { server: "drive", testTool: secretTool },
+          { server: "calendar", testTool: secretTool },
         ],
       }),
     );
@@ -447,7 +491,8 @@ describe("ConnectionSetupSession batch proposals", () => {
     expect(rejected[0]?.reason).toContain(
       "Bastion never stores credentials: Codex keeps the sign-in.",
     );
-    expect(rejected[1]?.reason).toMatch(/^notion has no tool named "token=•+"/);
+    expect(rejected[1]?.reason).toMatch(/^drive has no tool named "token=•+"/);
+    expect(JSON.stringify(batch)).not.toContain("sk-TEST");
     expect(JSON.stringify(rejected)).not.toContain("sk-TEST");
 
     const single = await session.handleTool(
@@ -455,10 +500,16 @@ describe("ConnectionSetupSession batch proposals", () => {
     );
     expect(resultText(single)).toContain("Bastion never stores credentials: Codex keeps");
     expect(snapshots.at(-1)?.error).toContain("Bastion never stores credentials: Codex keeps");
-    const unknown = await session.handleTool(propose({ testTool: secretTool }));
+    const unknown = await session.handleTool(propose({ server: "drive", testTool: secretTool }));
     expect(snapshots.at(-1)?.error).toContain('no tool named "token=');
     expect(JSON.stringify(unknown)).not.toContain("sk-TEST");
     expect(snapshots.at(-1)?.error).not.toContain("sk-TEST");
+    // With a safe tool to pick instead, Bastion replaces the unknown choice and says so.
+    const replaced = await session.handleTool(propose({ testTool: secretTool }));
+    expect(resultText(replaced)).toMatch(
+      /Bastion will pick get_page instead because notion has no tool named "token=•+"/,
+    );
+    expect(JSON.stringify(replaced)).not.toContain("sk-TEST");
   });
 
   it("refuses a second confirm of a preview that is being saved", async () => {
@@ -540,9 +591,12 @@ describe("ConnectionSetupSession batch proposals", () => {
     expect(preview?.proposalId).toMatch(/^proposal_[0-9a-f-]{36}$/);
     expect(preview?.items[0]?.itemId).toMatch(/^item_[0-9a-f-]{36}$/);
     expect(next?.proposalId).not.toBe(preview?.proposalId);
-    // The single tool still requires a test tool.
-    const missing = await session.handleTool(propose({}));
-    expect(missing.success).toBe(false);
+    // Without a test tool, Bastion picks one.
+    const picked = await session.handleTool(propose({}));
+    expect(picked.success).toBe(true);
+    expect(resultText(picked)).toContain(
+      "Test read picked by Bastion (tried in order until one succeeds): get_page, search.",
+    );
   });
 });
 
@@ -882,7 +936,11 @@ describe("ConnectionSetupSession app scopes", () => {
         testArguments: { q: "x" },
       }),
     );
-    expect(outside.success).toBe(false);
+    // A tool outside the app is never used: Bastion picks one of the app's own tools.
+    expect(outside.success).toBe(true);
+    expect(resultText(outside)).toContain(
+      'Bastion will pick google_drive_search instead because codex_apps (Google Drive) has no tool named "gmail_search".',
+    );
 
     const scoped = await session.handleTool(
       propose({
@@ -1010,5 +1068,217 @@ describe("ConnectionSetupSession error notifications", () => {
     } as never);
     expect(snapshots.at(-1)?.error).toContain("upstream refused");
     expect(snapshots.at(-1)?.error).not.toContain("TEST-synthetic-value");
+  });
+});
+
+/**
+ * A synthetic Codex Apps server shaped like the one on the owner's Mac: Gmail's thread read needs
+ * one of two ids (anyOf, nothing in `required`), Drive's table read needs a document, and GitHub
+ * and Sites each offer a read that needs no input.
+ */
+function macAppsServer() {
+  const tool = (
+    name: string,
+    connector: string,
+    label: string,
+    inputSchema: Record<string, unknown> = { type: "object", properties: {} },
+    readOnly: boolean | null = true,
+  ) => ({
+    name,
+    description: `${label} ${name}`,
+    inputSchema,
+    ...(readOnly === null ? {} : { annotations: { readOnlyHint: readOnly } }),
+    _meta: { connector_id: connector, connector_name: label, connector_display_name: label },
+  });
+  const tools = [
+    tool("gmail.read_email_thread", "connector_gmail", "Gmail", {
+      type: "object",
+      properties: { message_id: { type: "string" }, thread_id: { type: "string" } },
+      anyOf: [{ required: ["message_id"] }, { required: ["thread_id"] }],
+    }),
+    tool(
+      "gmail.send_email",
+      "connector_gmail",
+      "Gmail",
+      {
+        type: "object",
+        properties: { to: { type: "string" } },
+      },
+      null,
+    ),
+    tool("gmail.search_emails", "connector_gmail", "Gmail", {
+      type: "object",
+      properties: { query: { type: "string" }, max_results: { type: "integer", default: 10 } },
+    }),
+    tool("gmail.list_labels", "connector_gmail", "Gmail"),
+    tool("google_drive.get_document_tables", "connector_drive", "Google Drive", {
+      type: "object",
+      properties: { document_id: { type: "string" } },
+      required: ["document_id"],
+    }),
+    tool("google_drive.recent_documents", "connector_drive", "Google Drive"),
+    tool("google_drive.delete_file", "connector_drive", "Google Drive", undefined, null),
+    tool("github.get_profile", "connector_github", "GitHub"),
+    tool("github.get_repository", "connector_github", "GitHub", {
+      type: "object",
+      properties: { repo: { type: "string" } },
+      required: ["repo"],
+    }),
+    tool("sites.list_sites", "connector_sites", "Sites"),
+  ];
+  return {
+    name: "codex_apps",
+    authStatus: "unsupported",
+    tools: Object.fromEntries(tools.map((item) => [item.name, item])),
+  };
+}
+
+describe("ConnectionSetupSession test reads picked by Bastion", () => {
+  const ok = { content: [{ type: "text", text: "SYNTH-DATA" }] };
+
+  it("picks a safe read for every app and replaces the assistant's invalid choices", async () => {
+    const { session, snapshots, calls } = await createSession({
+      servers: [macAppsServer()],
+      declared: [],
+    });
+
+    const result = await session.handleTool(
+      setupCall("propose_connections", {
+        items: [
+          { server: "codex_apps", app: "Gmail", testTool: "gmail.read_email_thread" },
+          {
+            server: "codex_apps",
+            app: "Google Drive",
+            testTool: "google_drive.get_document_tables",
+          },
+          { server: "codex_apps", app: "GitHub" },
+          { server: "codex_apps", app: "Sites" },
+        ],
+      }),
+    );
+
+    expect(result.success).toBe(true);
+    const text = resultText(result);
+    expect(text).toContain(
+      "Gmail: Bastion will pick gmail.list_labels instead because the test arguments don't match gmail.read_email_thread's inputSchema: needs one of message_id, thread_id.",
+    );
+    expect(text).toContain(
+      "Google Drive: Bastion will pick google_drive.recent_documents instead because the test arguments don't match google_drive.get_document_tables's inputSchema: missing required document_id.",
+    );
+    expect(text).not.toContain("No test read");
+    const items = snapshots.at(-1)?.preview?.items ?? [];
+    expect(items.map((item) => [item.name, item.testCandidates.map((c) => c.tool)])).toEqual([
+      ["Gmail", ["gmail.list_labels", "gmail.search_emails"]],
+      ["Google Drive", ["google_drive.recent_documents"]],
+      ["GitHub", ["github.get_profile"]],
+      ["Sites", ["sites.list_sites"]],
+    ]);
+    expect(items.every((item) => item.testReadSource === "bastion")).toBe(true);
+    expect(items[0]?.testRead).toEqual({ tool: "gmail.list_labels", arguments: {} });
+
+    await session.confirm(snapshots.at(-1)?.preview?.proposalId ?? "");
+    const tested = await session.testsSettled();
+    expect(tested.map((item) => item.state)).toEqual([
+      "available",
+      "available",
+      "available",
+      "available",
+    ]);
+    // Never a writing tool, never a tool that needs input Bastion does not have.
+    expect(calls.map((call) => call.tool).sort()).toEqual([
+      "github.get_profile",
+      "gmail.list_labels",
+      "google_drive.recent_documents",
+      "sites.list_sites",
+    ]);
+  });
+
+  it("keeps the assistant's valid choice first, Bastion's picks after it", async () => {
+    const { session, snapshots } = await createSession({
+      servers: [macAppsServer()],
+      declared: [],
+    });
+
+    await session.handleTool(
+      propose({
+        server: "codex_apps",
+        app: "Gmail",
+        testTool: "gmail.read_email_thread",
+        testArguments: { thread_id: "THREAD-SYNTH-1" },
+      }),
+    );
+
+    expect(snapshots.at(-1)?.preview?.items[0]).toMatchObject({
+      testReadSource: "assistant",
+      testCandidates: [
+        { tool: "gmail.read_email_thread", arguments: { thread_id: "THREAD-SYNTH-1" } },
+        { tool: "gmail.list_labels", arguments: {} },
+        { tool: "gmail.search_emails", arguments: {} },
+      ],
+    });
+  });
+
+  it("moves on after a tool error, keeps the read that worked and stops on sign-in errors", async () => {
+    const { session, snapshots, calls } = await createSession({
+      servers: [macAppsServer()],
+      declared: [],
+      respond: (tool) => {
+        if (tool === "gmail.list_labels") {
+          return { content: [{ type: "text", text: "Action failed" }], isError: true };
+        }
+        if (tool === "github.get_profile") throw new Error("HTTP 401 Unauthorized");
+        return ok;
+      },
+    });
+    await session.handleTool(
+      setupCall("propose_connections", {
+        items: [
+          { server: "codex_apps", app: "Gmail" },
+          { server: "codex_apps", app: "GitHub" },
+        ],
+      }),
+    );
+
+    await session.confirm(snapshots.at(-1)?.preview?.proposalId ?? "");
+    const [gmail, github] = await session.testsSettled();
+
+    expect(gmail).toMatchObject({
+      state: "available",
+      testRead: { tool: "gmail.search_emails", arguments: {} },
+      testCandidates: [
+        { tool: "gmail.search_emails", arguments: {} },
+        { tool: "gmail.list_labels", arguments: {} },
+      ],
+    });
+    expect(github).toMatchObject({ state: "needs-origin-auth", failure: "authorization" });
+    expect(calls.map((call) => call.tool)).toEqual([
+      "gmail.list_labels",
+      "gmail.search_emails",
+      "github.get_profile",
+    ]);
+    // A retest starts with the read that worked.
+    const store = new ConnectionStore(root);
+    await store.initialize();
+    expect(store.get(gmail?.id ?? "")?.testRead?.tool).toBe("gmail.search_emails");
+  });
+
+  it("names every read it tried when all of them fail", async () => {
+    const { session, snapshots } = await createSession({
+      servers: [macAppsServer()],
+      declared: [],
+      respond: (tool) =>
+        tool === "gmail.list_labels"
+          ? { content: [{ type: "text", text: "Action failed" }], isError: true }
+          : { content: [{ type: "text", text: "Missing required parameter: q" }], isError: true },
+    });
+    await session.handleTool(
+      setupCall("propose_connections", { items: [{ server: "codex_apps", app: "Gmail" }] }),
+    );
+
+    await session.confirm(snapshots.at(-1)?.preview?.proposalId ?? "");
+    const [gmail] = await session.testsSettled();
+
+    expect(gmail).toMatchObject({ state: "unavailable", failure: "invalid-arguments" });
+    expect(gmail?.reason).toMatch(/Tried: gmail\.list_labels, gmail\.search_emails\.$/);
   });
 });

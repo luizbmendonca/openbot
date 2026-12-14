@@ -508,6 +508,11 @@ export interface McpConnection {
   tools: ConnectionTool[];
   /** Null when no read-only tool could be chosen: the connection stays unavailable. */
   testRead: ConnectionTestRead | null;
+  /**
+   * Test reads to try in order (at most 3, the first is testRead); the first that succeeds
+   * becomes testRead. Absent in records saved before Bastion picked test reads itself.
+   */
+  testCandidates?: ConnectionTestRead[];
   state: ConnectionState;
   failure: ConnectionFailure | null;
   reason: string | null;
@@ -628,6 +633,10 @@ export interface ConnectionPreviewItem {
   tools: ConnectionTool[];
   /** Null when no read-only tool with valid arguments was found: it is saved as unavailable. */
   testRead: ConnectionTestRead | null;
+  /** Test reads to try in order (at most 3, the first is testRead). */
+  testCandidates: ConnectionTestRead[];
+  /** Who chose testRead: the assistant (its choice was valid) or Bastion. */
+  testReadSource: "assistant" | "bastion" | null;
   /** Codex reports that the server needs sign-in at the origin. */
   needsSignIn: boolean;
   /** Whether a batch preview starts with this item checked: false for risky items. */

@@ -6,6 +6,7 @@ import type {
   ConnectionPreviewRejection,
   ConnectionSetupMessage,
   ConnectionSetupSnapshot,
+  ConnectionTestRead,
   McpConnection,
 } from "../../shared/ipc";
 import type { AgentClient } from "../agent-client";
@@ -28,11 +29,13 @@ import {
   isAggregator,
   isCodexInternalServer,
   type OriginServer,
+  type OriginTool,
   scopedTools,
   toConnectionTool,
 } from "./codex-origin";
 import type { ConnectionsService } from "./connections-service";
 import { findCredentialArgument, redactError, redactSecrets, redactText } from "./redact";
+import { hasWriteName, MAX_TEST_CANDIDATES, pickTestCandidates } from "./test-candidates";
 
 export const BASTION_SETUP_NAMESPACE = "bastion_setup";
 
@@ -97,7 +100,8 @@ export const BASTION_SETUP_DYNAMIC_TOOLS = {
           name: { type: "string", description: "Short display name for the connection." },
           testTool: {
             type: "string",
-            description: "A read-only tool of that server (and app) used for the test read.",
+            description:
+              "Optional: a read-only tool of that server (and app) for the test read. Omit it and Bastion picks a safe read-only tool that needs no input. Give it (with testArguments) only when you know valid arguments; an invalid choice is replaced by Bastion's pick.",
           },
           testArguments: {
             type: "object",
@@ -105,7 +109,7 @@ export const BASTION_SETUP_DYNAMIC_TOOLS = {
               "Arguments for the test read, using the exact property names of the tool's inputSchema. Never include credentials.",
           },
         },
-        required: ["server", "testTool"],
+        required: ["server"],
         additionalProperties: false,
       },
     },
@@ -137,7 +141,7 @@ export const BASTION_SETUP_DYNAMIC_TOOLS = {
                 testTool: {
                   type: "string",
                   description:
-                    "A read-only tool of that server (and app) for the test read. Omit it only when no read-only tool with valid arguments exists, or the server needs sign-in and lists no tools: the connection is then saved as unavailable or needing sign-in.",
+                    "Optional: a read-only tool of that server (and app) for the test read. Omit it and Bastion picks a safe read-only tool that needs no input. Give it (with testArguments) only when you know valid arguments; an invalid choice is replaced by Bastion's pick.",
                 },
                 testArguments: {
                   type: "object",
@@ -164,8 +168,8 @@ export const SETUP_INSTRUCTIONS = [
   `Always call ${BASTION_SETUP_NAMESPACE}.list_codex_mcp_servers before answering a request for a server. Match the request against server names, titles, app names and tool names.`,
   "If nothing matches, say that nothing was saved, what you searched for and where: the Codex App Server and the names of the servers it listed (or that it listed none).",
   "Some servers bundle many apps (for example `codex_apps`, which holds every ChatGPT app the user connected). For those, always link only the app the user asked for: pass it as `app` to propose_connection. Never propose a whole bundle server.",
-  `When you find the server, call ${BASTION_SETUP_NAMESPACE}.propose_connection with its exact name, a read-only tool (for example one that lists, gets, reads or searches) and harmless test arguments. Build the test arguments from the tool's inputSchema with its exact property names and every required property; use ${BASTION_SETUP_NAMESPACE}.describe_tool when the schema is summarized.`,
-  `When the user asks for every MCP (all, everything) from Codex, call ${BASTION_SETUP_NAMESPACE}.list_codex_mcp_servers, then call ${BASTION_SETUP_NAMESPACE}.propose_connections ONCE with one item per server, and one item per app of a server that bundles apps (never an item for the whole bundle). For each item pick a read-only tool with test arguments that are valid for its inputSchema (use describe_tool as needed). If no read-only tool with safe, valid arguments exists for an item, or the server needs sign-in and lists no tools, still include it without testTool.`,
+  `When you find the server, call ${BASTION_SETUP_NAMESPACE}.propose_connection with its exact name. You may omit testTool: Bastion picks a safe test read automatically (read-only tools that need no input, such as ones that list, show the profile or show recent items) and tries up to three in order. Pass testTool and testArguments only when the server has no such tool and you know valid arguments: build them from the tool's inputSchema with its exact property names and every required property (use ${BASTION_SETUP_NAMESPACE}.describe_tool when the schema is summarized). Never invent ids.`,
+  `When the user asks for every MCP (all, everything) from Codex, call ${BASTION_SETUP_NAMESPACE}.list_codex_mcp_servers, then call ${BASTION_SETUP_NAMESPACE}.propose_connections ONCE with one item per server, and one item per app of a server that bundles apps (never an item for the whole bundle). Omit testTool: Bastion picks a safe test read for each item. If Bastion reports that an item has no test read, you may add a read-only testTool with valid testArguments for it.`,
   "Servers that are part of Codex itself and run code or control the computer (for example node_repl, cua_repl, computer-use, codex_app) are never offered: do not propose them, and tell the user they are left out if they ask.",
   "In a batch preview Bastion leaves risky items (payments or finance, device control, safety settings) unchecked; the user can still check them in the preview.",
   "If propose_connections reports rejected items, fix them and call it again with the full list (a new call replaces the preview), or tell the user which items were left out and why.",
@@ -411,6 +415,7 @@ export class ConnectionSetupSession {
             app: item.app,
             tools: item.tools,
             testRead: item.testRead,
+            testCandidates: item.testCandidates,
           }),
         );
       }
@@ -636,7 +641,13 @@ export class ConnectionSetupSession {
     this.#setPreview([built.item], []);
     return textResult(
       true,
-      "Preview shown; waiting for the user's confirmation in the UI. Nothing is saved until the user confirms.",
+      [
+        "Preview shown; waiting for the user's confirmation in the UI. Nothing is saved until the user confirms.",
+        built.note ?? "",
+        testReadLine(built.item),
+      ]
+        .filter(Boolean)
+        .join("\n"),
     );
   }
 
@@ -658,6 +669,7 @@ export class ConnectionSetupSession {
     const items: ConnectionPreviewItem[] = [];
     const rejected: ConnectionPreviewRejection[] = [];
     const seen = new Set<string>();
+    const notes: string[] = [];
     for (const entry of requested) {
       const record = isRecord(entry) ? entry : {};
       const label = itemLabel(record);
@@ -673,6 +685,7 @@ export class ConnectionSetupSession {
       }
       seen.add(key);
       items.push(built.item);
+      if (built.note) notes.push(`- ${built.item.name}: ${built.note}`);
     }
     if (!items.length) {
       return textResult(
@@ -684,9 +697,16 @@ export class ConnectionSetupSession {
     const noTest = items.filter((item) => !item.testRead && !item.needsSignIn);
     const signIn = items.filter((item) => item.needsSignIn);
     const unchecked = items.filter((item) => !item.defaultSelected);
+    const bastionPicks = items.filter((item) => item.testReadSource === "bastion");
     const lines = [
       `Preview shown with ${items.length} connection${items.length === 1 ? "" : "s"}; waiting for the user's confirmation in the UI. Nothing is saved until the user confirms.`,
       signIn.length ? `Need sign-in at Codex: ${signIn.map((item) => item.name).join(", ")}.` : "",
+      notes.length
+        ? `Test reads Bastion replaced (the user's preview shows Bastion's pick):\n${notes.join("\n")}`
+        : "",
+      bastionPicks.length
+        ? `Test reads picked by Bastion (tried in order until one succeeds): ${bastionPicks.map((item) => `${item.name} → ${item.testCandidates.map((candidate) => mask(candidate.tool)).join(", ")}`).join("; ")}.`
+        : "",
       noTest.length
         ? `No test read, so they will be saved as unavailable: ${noTest.map((item) => item.name).join(", ")}.`
         : "",
@@ -768,7 +788,20 @@ function textResult(success: boolean, text: string): DynamicToolResult {
   return { success, contentItems: [{ type: "inputText", text }] };
 }
 
-type BuiltItem = { item: ConnectionPreviewItem } | { error: string };
+function mask(value: string): string {
+  return redactText(value);
+}
+
+/** Tells the assistant which test reads Bastion will try for a single proposal. */
+function testReadLine(item: ConnectionPreviewItem): string {
+  if (!item.testCandidates.length) return "";
+  const tools = item.testCandidates.map((candidate) => mask(candidate.tool)).join(", ");
+  return item.testReadSource === "bastion"
+    ? `Test read picked by Bastion (tried in order until one succeeds): ${tools}.`
+    : `Test reads, tried in order until one succeeds: ${tools}.`;
+}
+
+type BuiltItem = { item: ConnectionPreviewItem; note?: string } | { error: string };
 
 /**
  * Checks one proposed connection against what Codex lists: the server (and app) exists, a bundle
@@ -785,7 +818,6 @@ function buildItem(
   const appQuery = typeof args.app === "string" ? args.app.trim() : "";
   // Error texts are Bastion's own wording; only the values they quote (from the model or the
   // server) are masked, so words such as "credentials" in the wording stay readable.
-  const mask = redactText;
   const internal = servers.find(
     (candidate) => candidate.name === serverName && isCodexInternalServer(candidate),
   );
@@ -811,40 +843,38 @@ function buildItem(
   }
   const tools = scopedTools(server.tools, app);
   const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : null;
-  let testRead: ConnectionPreviewItem["testRead"] = null;
-  if (testTool || requireTestTool) {
-    const tool = tools.find((candidate) => candidate.name === testTool);
-    if (!tool) {
-      const scope = app ? `${serverLabel} (${mask(app.name)})` : serverLabel;
-      return {
-        error: `${scope} has no tool named "${mask(testTool)}". Its tools: ${tools.map((candidate) => mask(candidate.name)).join(", ") || "none"}.`,
-      };
-    }
-    if (tool.writes) {
-      return {
-        error: `${mask(testTool)} is marked by ${serverLabel} as a tool that changes or deletes data. Choose a read-only tool (one that lists, gets, reads or searches) for the test read.`,
-      };
-    }
+  const scope = app ? `${serverLabel} (${mask(app.name)})` : serverLabel;
+  const picked = pickTestCandidates(tools);
+  let chosen: ConnectionTestRead | null = null;
+  let note: string | undefined;
+  if (testTool) {
     const testArguments = isRecord(args.testArguments) ? args.testArguments : {};
+    // A credential in the arguments is always refused: it must never reach the preview or disk.
     const credential = findCredentialArgument(testArguments);
     if (credential) {
       return {
         error: `The test argument "${mask(credential)}" looks like a credential. Bastion never stores credentials: Codex keeps the sign-in. Propose the test read again without credential arguments.`,
       };
     }
-    const check = checkArguments(tool.inputSchema, testArguments);
-    if (check.missing.length || check.unknown.length) {
-      const problems = [
-        check.missing.length ? `missing required ${mask(check.missing.join(", "))}` : "",
-        check.unknown.length ? `unknown ${mask(check.unknown.join(", "))}` : "",
-      ].filter(Boolean);
-      return {
-        error: `The test arguments don't match ${mask(testTool)}'s inputSchema: ${problems.join("; ")}. Its properties: ${mask(check.expected.join(", ")) || "none"}. Propose again with corrected testArguments.`,
-      };
+    const problem = testReadProblem(tools, testTool, testArguments, scope, serverLabel);
+    if (!problem) {
+      // Test arguments are functional values (ids, queries, limits): kept verbatim, never masked.
+      chosen = { tool: testTool, arguments: structuredClone(testArguments) };
+    } else if (picked[0]) {
+      note = `Bastion will pick ${mask(picked[0].tool)} instead because ${problem.reason}.`;
+    } else {
+      return { error: problem.error };
     }
-    // Test arguments are functional values (ids, queries, limits): kept verbatim, never masked.
-    testRead = { tool: testTool, arguments: structuredClone(testArguments) };
+  } else if (requireTestTool && !picked.length) {
+    return {
+      error: `${scope} has no read-only tool that needs no input, so Bastion cannot pick a test read. Pass testTool with testArguments built from its inputSchema. Its tools: ${tools.map((candidate) => mask(candidate.name)).join(", ") || "none"}.`,
+    };
   }
+  const testCandidates = [
+    ...(chosen ? [chosen] : []),
+    ...picked.filter((candidate) => candidate.tool !== chosen?.tool),
+  ].slice(0, MAX_TEST_CANDIDATES);
+  const testRead = testCandidates[0] ?? null;
   const risk = itemRisk(server, app);
   // The app scope is an identifier Bastion matches on, so it is not pattern-masked.
   return {
@@ -857,11 +887,62 @@ function buildItem(
       }),
       app: app ? { id: app.id, name: redactText(app.name) } : null,
       testRead,
+      testCandidates,
+      testReadSource: chosen ? "assistant" : testRead ? "bastion" : null,
       needsSignIn: server.needsSignIn,
       defaultSelected: risk === null,
       ...(risk ? { risk } : {}),
     },
+    ...(note ? { note } : {}),
   };
+}
+
+/**
+ * Why the assistant's test read cannot be used, or null when it can: the tool must be in scope,
+ * never write (by annotation or by name) and get arguments that satisfy its schema, including
+ * anyOf/oneOf groups. `error` is the full message when Bastion has nothing to pick instead;
+ * `reason` completes "Bastion will pick … instead because …".
+ */
+function testReadProblem(
+  tools: readonly OriginTool[],
+  testTool: string,
+  testArguments: Record<string, unknown>,
+  scope: string,
+  serverLabel: string,
+): { error: string; reason: string } | null {
+  const tool = tools.find((candidate) => candidate.name === testTool);
+  if (!tool) {
+    return {
+      error: `${scope} has no tool named "${mask(testTool)}". Its tools: ${tools.map((candidate) => mask(candidate.name)).join(", ") || "none"}.`,
+      reason: `${scope} has no tool named "${mask(testTool)}"`,
+    };
+  }
+  if (tool.writes) {
+    return {
+      error: `${mask(testTool)} is marked by ${serverLabel} as a tool that changes or deletes data. Choose a read-only tool (one that lists, gets, reads or searches) for the test read.`,
+      reason: `${mask(testTool)} is marked as a tool that changes or deletes data`,
+    };
+  }
+  if (hasWriteName(testTool)) {
+    return {
+      error: `${mask(testTool)} looks by its name like a tool that changes data. Choose a read-only tool (one that lists, gets, reads or searches) for the test read.`,
+      reason: `${mask(testTool)} looks by its name like a tool that changes data`,
+    };
+  }
+  const check = checkArguments(tool.inputSchema, testArguments);
+  if (check.missing.length || check.unknown.length || check.alternatives.length) {
+    const problems = [
+      check.missing.length ? `missing required ${mask(check.missing.join(", "))}` : "",
+      check.unknown.length ? `unknown ${mask(check.unknown.join(", "))}` : "",
+      ...check.alternatives.map((keys) => `needs one of ${mask(keys.join(", "))}`),
+    ].filter(Boolean);
+    const mismatch = `the test arguments don't match ${mask(testTool)}'s inputSchema: ${problems.join("; ")}`;
+    return {
+      error: `The test arguments don't match ${mask(testTool)}'s inputSchema: ${problems.join("; ")}. Its properties: ${mask(check.expected.join(", ")) || "none"}. Propose again with corrected testArguments.`,
+      reason: mismatch,
+    };
+  }
+  return null;
 }
 
 function internalServerError(server: OriginServer): string {

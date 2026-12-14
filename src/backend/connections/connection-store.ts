@@ -25,6 +25,8 @@ export interface ConnectionInput {
   tools: ConnectionTool[];
   /** Null when no read-only tool could be chosen: the connection is saved as unavailable. */
   testRead: ConnectionTestRead | null;
+  /** Test reads to try in order; testRead is put first. Defaults to [testRead]. */
+  testCandidates?: ConnectionTestRead[];
 }
 
 export interface ConnectionStatePatch {
@@ -33,7 +35,11 @@ export interface ConnectionStatePatch {
   reason: string | null;
   tools?: ConnectionTool[];
   testedAt?: string | null;
+  /** The test read that succeeded, kept first for later retests. */
+  testRead?: ConnectionTestRead;
 }
+
+const MAX_CANDIDATES = 3;
 
 export const INTERRUPTED_REASON = "Test was interrupted; retest.";
 
@@ -101,13 +107,19 @@ export class ConnectionStore {
   async upsert(input: ConnectionInput): Promise<McpConnection> {
     // Test-read arguments are functional values (ids, queries, limits) and are stored verbatim;
     // a credential-named argument is refused instead of masked.
-    const credential = input.testRead ? findCredentialArgument(input.testRead.arguments) : null;
+    const candidates = testCandidates(input.testRead, input.testCandidates);
+    const credential = candidates
+      .map((candidate) => findCredentialArgument(candidate.arguments))
+      .find((name) => name !== null);
     if (credential) {
       throw new Error(
         `The test read argument "${credential}" looks like a credential. Bastion never stores credentials; the origin keeps the sign-in.`,
       );
     }
-    const clean = { ...redactSecrets({ ...input, testRead: null }), testRead: input.testRead };
+    const clean = {
+      ...redactSecrets({ ...input, testRead: null, testCandidates: [] }),
+      testRead: candidates[0] ?? null,
+    };
     const app = input.app
       ? {
           id: requiredText(input.app.id, "App", 200),
@@ -130,12 +142,8 @@ export class ConnectionStore {
         ...(app ? { app } : {}),
       },
       tools: clean.tools.map(cleanTool),
-      testRead: clean.testRead
-        ? {
-            tool: requiredText(clean.testRead.tool, "Test tool", 200),
-            arguments: structuredClone(clean.testRead.arguments),
-          }
-        : null,
+      testRead: clean.testRead ? cleanTestRead(clean.testRead) : null,
+      ...(candidates.length ? { testCandidates: candidates.map(cleanTestRead) } : {}),
       state: "testing",
       failure: null,
       reason: null,
@@ -161,6 +169,13 @@ export class ConnectionStore {
     connection.reason = patch.reason === null ? null : redactText(patch.reason).slice(0, 500);
     if (patch.tools) connection.tools = redactSecrets(patch.tools).map(cleanTool);
     if (patch.testedAt !== undefined) connection.testedAt = patch.testedAt;
+    if (patch.testRead) {
+      const winner = cleanTestRead(patch.testRead);
+      connection.testRead = winner;
+      connection.testCandidates = testCandidates(winner, connection.testCandidates).map(
+        cleanTestRead,
+      );
+    }
     await this.#persist();
     return structuredClone(connection);
   }
@@ -213,6 +228,28 @@ function cleanTool(tool: ConnectionTool): ConnectionTool {
   };
 }
 
+/** The test reads to try, testRead first, without repeating a tool, at most MAX_CANDIDATES. */
+function testCandidates(
+  testRead: ConnectionTestRead | null,
+  candidates: readonly ConnectionTestRead[] | undefined,
+): ConnectionTestRead[] {
+  const all = [...(testRead ? [testRead] : []), ...(candidates ?? [])];
+  return all
+    .filter((candidate, index) => all.findIndex((other) => other.tool === candidate.tool) === index)
+    .slice(0, MAX_CANDIDATES);
+}
+
+function cleanTestRead(testRead: ConnectionTestRead): ConnectionTestRead {
+  return {
+    tool: requiredText(testRead.tool, "Test tool", 200),
+    arguments: structuredClone(testRead.arguments),
+  };
+}
+
+function isTestRead(value: unknown): value is ConnectionTestRead {
+  return isRecord(value) && typeof value.tool === "string" && isRecord(value.arguments);
+}
+
 function requiredText(value: string, label: string, maxLength: number): string {
   const text = typeof value === "string" ? value.trim() : "";
   if (!text) throw new Error(`${label} is required.`);
@@ -237,10 +274,9 @@ function isStoredConnection(value: unknown): value is McpConnection {
       (tool) =>
         isRecord(tool) && typeof tool.name === "string" && typeof tool.description === "string",
     ) &&
-    (value.testRead === null ||
-      (isRecord(value.testRead) &&
-        typeof value.testRead.tool === "string" &&
-        isRecord(value.testRead.arguments))) &&
+    (value.testRead === null || isTestRead(value.testRead)) &&
+    (value.testCandidates === undefined ||
+      (Array.isArray(value.testCandidates) && value.testCandidates.every(isTestRead))) &&
     STATES.includes(value.state as ConnectionState) &&
     (value.failure === null || FAILURES.includes(value.failure as ConnectionFailure)) &&
     (value.reason === null || typeof value.reason === "string") &&
