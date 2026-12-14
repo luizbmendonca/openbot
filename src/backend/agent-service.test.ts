@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentEvent, ConnectionSetupSnapshot } from "../shared/ipc";
-import { AgentService } from "./agent-service";
+import { AgentService, type TurnResult } from "./agent-service";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
 import { MailboxStore } from "./mailbox-store";
@@ -36,6 +36,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS;
   delete process.env.OPENBOT_FAKE_THREAD_READ_DELAY;
   delete process.env.OPENBOT_FAKE_AUTO_COMPLETE;
+  delete process.env.OPENBOT_FAKE_TURN_STATUS;
   delete process.env.OPENBOT_FAKE_EXTERNAL_TURN_MS;
   delete process.env.OPENBOT_FAKE_CONTEXT_USAGE;
   delete process.env.OPENBOT_FAKE_COMPACTION_ERROR;
@@ -268,6 +269,8 @@ describe.sequential("AgentService", () => {
       async () =>
         (await protocolMessages()).filter((item) => item.method === "turn/start").length === 2,
     );
+    // The start request is logged before its response marks the delivery running.
+    await waitFor(() => service?.listQueue("chief").deliveries[1]?.status === "running");
     expect(service.listQueue("chief").deliveries[1]?.status).toBe("running");
 
     const conversationSignatures = events
@@ -752,6 +755,200 @@ describe.sequential("AgentService routine messages", () => {
     ).rejects.toThrow("no longer exists");
     expect(store.list().some((bot) => bot.id === "sales-outbound")).toBe(false);
     expect(mailbox.findByIdempotencyKey("routine.r.deleted")).toBeNull();
+  });
+
+  it("reports a completed routine turn's final reply to the turn result listener once", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "ROUTINE_RESULT_TEXT";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const results: TurnResult[] = [];
+    service.setTurnResultListener((result) => {
+      results.push(result);
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+
+    const receipt = await service.enqueueRoutineMessage({
+      botId: "chief",
+      text: "Routine ROUTINE-SYNTH-11",
+      idempotencyKey: "routine.r.email",
+    });
+    await waitFor(() => results.length > 0);
+    const delivery = mailbox.deliveryForMessage(receipt.messageId);
+    expect(delivery).toMatchObject({ status: "completed", messageId: receipt.messageId });
+    expect(mailbox.idempotencyKeyFor(receipt.messageId)).toBe("routine.r.email");
+    expect(results).toEqual([
+      {
+        botId: "chief",
+        turnId: delivery?.turnId,
+        mailboxMessageId: receipt.messageId,
+        idempotencyKey: "routine.r.email",
+        terminal: "completed",
+        text: "ROUTINE_RESULT_TEXT",
+        replyMessageId: `message-${delivery?.turnId}`,
+      },
+    ]);
+
+    const turnId = delivery?.turnId ?? "";
+    expect(await service.turnReply("chief", turnId)).toEqual({
+      messageId: `message-${turnId}`,
+      text: "ROUTINE_RESULT_TEXT",
+    });
+    expect(await service.turnReply("chief", "missing-turn")).toBeNull();
+    expect(await service.turnReply("nobody", turnId)).toBeNull();
+    expect(await service.assistantReply("chief", `message-${turnId}`)).toEqual({
+      text: "ROUTINE_RESULT_TEXT",
+      turnId,
+    });
+    // The user's own message, an unknown message and an unknown agent have no reply to send.
+    expect(await service.assistantReply("chief", delivery?.id ?? "")).toBeNull();
+    expect(await service.assistantReply("chief", "missing")).toBeNull();
+    expect(await service.assistantReply("nobody", `message-${turnId}`)).toBeNull();
+    expect(results).toHaveLength(1);
+  });
+
+  it("does not wait for a slow turn result listener before the next delivery", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "ROUTINE_RESULT_TEXT";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const results: TurnResult[] = [];
+    const completed: string[] = [];
+    // An email send that never ends (SMTP hanging) must not hold the agent.
+    service.setTurnResultListener((result) => {
+      results.push(result);
+      return new Promise<void>(() => undefined);
+    });
+    service.on("event", (event: AgentEvent) => {
+      if (event.type === "turn-completed") completed.push(event.turnId);
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+
+    const first = await service.enqueueRoutineMessage({
+      botId: "chief",
+      text: "Routine ROUTINE-SYNTH-13",
+      idempotencyKey: "routine.r.slow1",
+    });
+    const second = await service.enqueueRoutineMessage({
+      botId: "chief",
+      text: "Routine ROUTINE-SYNTH-14",
+      idempotencyKey: "routine.r.slow2",
+    });
+    await waitFor(() => results.length === 2 && completed.length === 2);
+    expect(results.map((result) => result.mailboxMessageId)).toEqual([
+      first.messageId,
+      second.messageId,
+    ]);
+    expect(mailbox.deliveryForMessage(second.messageId)?.status).toBe("completed");
+  });
+
+  it("reports a failed turn without text, even when it streamed a reply", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "PARTIAL_TEXT";
+    process.env.OPENBOT_FAKE_TURN_STATUS = "failed";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const results: TurnResult[] = [];
+    service.setTurnResultListener((result) => {
+      results.push(result);
+    });
+    await service.initialize();
+
+    const receipt = await service.sendMessage({ botId: "chief", text: "Will fail" });
+    await waitFor(() => results.length > 0);
+    const delivery = mailbox.deliveryForMessage(receipt.messageId);
+    expect(delivery?.status).toBe("failed");
+    expect(results).toEqual([
+      {
+        botId: "chief",
+        turnId: delivery?.turnId,
+        mailboxMessageId: receipt.messageId,
+        idempotencyKey: null,
+        terminal: "failed",
+        text: null,
+        replyMessageId: null,
+      },
+    ]);
+    expect(await service.assistantReply("chief", `message-${delivery?.turnId ?? ""}`)).toBeNull();
+    expect(await service.turnReply("chief", delivery?.turnId ?? "")).toBeNull();
+  });
+
+  it("reports interrupted and cancelled deliveries, and a listener failure changes nothing", async () => {
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const results: TurnResult[] = [];
+    service.setTurnResultListener((result) => {
+      results.push(result);
+      throw new Error("synthetic listener failure");
+    });
+    const error = console.error;
+    console.error = () => undefined;
+    try {
+      await service.initialize();
+      const first = await service.sendMessage({ botId: "chief", text: "Start" });
+      await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
+      const second = await service.sendMessage({ botId: "chief", text: "Never runs" });
+      const running = mailbox.deliveryForMessage(first.messageId);
+      await service.interrupt("chief", running?.turnId ?? "");
+      await waitFor(() => results.length === 1);
+      const queued = mailbox.deliveryForMessage(second.messageId);
+      await service.cancelQueuedMessage("chief", queued?.id ?? "");
+
+      expect(
+        results.map((result) => [result.mailboxMessageId, result.terminal, result.text]),
+      ).toEqual([
+        [first.messageId, "interrupted", null],
+        [second.messageId, "cancelled", null],
+      ]);
+      expect(results[1].turnId).toBeNull();
+      expect(mailbox.deliveryForMessage(first.messageId)?.status).toBe("interrupted");
+      expect(mailbox.deliveryForMessage(second.messageId)?.status).toBe("cancelled");
+    } finally {
+      console.error = error;
+    }
+  });
+
+  it("reports a delivery recovered as interrupted after a restart", async () => {
+    const { store, mailbox } = stores();
+    await store.initialize();
+    await mailbox.initialize();
+    await store.getOrCreate("chief");
+    const receipt = await mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: ["chief"],
+      text: "Routine ROUTINE-SYNTH-12",
+      idempotencyKey: "routine.r.lost",
+    });
+    const delivery = mailbox.deliveryForMessage(receipt.messageId);
+    if (!delivery) throw new Error("Delivery was not stored.");
+    await mailbox.markStarting(delivery.id);
+    await mailbox.markRunning(delivery.id, "turn-lost");
+    await mailbox.setPaused("chief", true);
+
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const results: TurnResult[] = [];
+    service.setTurnResultListener((result) => {
+      results.push(result);
+    });
+    await service.initialize();
+    await waitFor(() => results.length > 0);
+    expect(results).toEqual([
+      {
+        botId: "chief",
+        turnId: "turn-lost",
+        mailboxMessageId: receipt.messageId,
+        idempotencyKey: "routine.r.lost",
+        terminal: "interrupted",
+        text: null,
+        replyMessageId: null,
+      },
+    ]);
+  });
+
+  it("finds no delivery or key for an unknown message", async () => {
+    const { mailbox } = stores();
+    await mailbox.initialize();
+    expect(mailbox.deliveryForMessage("missing")).toBeNull();
+    expect(mailbox.idempotencyKeyFor("missing")).toBeNull();
   });
 });
 
@@ -1395,13 +1592,14 @@ process.stdin.on("data", (chunk) => {
           setTimeout(() => {
             const text = process.env.OPENBOT_FAKE_AUTO_COMPLETE;
             const item = { type: "agentMessage", id: "message-" + turnId, text, phase: "final_answer" };
+            const status = process.env.OPENBOT_FAKE_TURN_STATUS || "completed";
             const turn = turns.get(turnId);
             if (turn) {
-              turn.status = "completed";
+              turn.status = status;
               turn.items = [item];
             }
             write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
-            write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
+            write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status } } });
             const externalTurnMs = Number(process.env.OPENBOT_FAKE_EXTERNAL_TURN_MS || 0);
             if (externalTurnMs > 0 && turnId === "turn-1") {
               const threadId = message.params.threadId;

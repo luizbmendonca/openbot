@@ -300,6 +300,23 @@ export class MailboxStore {
       : null;
   }
 
+  /** The idempotency key a message was committed under, or null when it has none. */
+  idempotencyKeyFor(messageId: string): string | null {
+    for (const [key, value] of Object.entries(this.#state.idempotency)) {
+      if (value === messageId) return key;
+    }
+    return null;
+  }
+
+  /**
+   * The first delivery of a message (a routine message has exactly one recipient), or null when
+   * the message is unknown or its deliveries were removed with their agent.
+   */
+  deliveryForMessage(messageId: string): QueueDelivery | null {
+    const delivery = this.#state.deliveries.find((candidate) => candidate.messageId === messageId);
+    return delivery ? this.#publicDelivery(delivery) : null;
+  }
+
   listQueue(botId: string): QueueSnapshot {
     const positions = this.#queuedPositions();
     return {
@@ -446,9 +463,7 @@ export class MailboxStore {
   }
 
   #sourceTurnId(messageId: string): string | undefined {
-    const key = Object.entries(this.#state.idempotency).find(
-      ([, value]) => value === messageId,
-    )?.[0];
+    const key = this.idempotencyKeyFor(messageId);
     if (!key) return undefined;
     const parts = key.split(":");
     return parts.length >= 3 ? parts.at(-2) : undefined;

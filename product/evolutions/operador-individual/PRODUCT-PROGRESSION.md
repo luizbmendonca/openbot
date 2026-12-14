@@ -1,8 +1,8 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "ready_for_development"
-updated_at: "2026-12-14T05:00:00Z"
+status: "in_development"
+updated_at: "2026-12-14T06:30:00Z"
 ---
 
 # Product Progression — Um operador que continua o trabalho
@@ -26,6 +26,11 @@ updated_at: "2026-12-14T05:00:00Z"
 > Em 14/12/2026 o owner pediu para definir e desenvolver a fase 04 em tarefa própria, em paralelo
 > com as outras. A fase 04 fica `ready_for_development`, com a `main` como base. O caso dele: uma
 > rotina roda às 8h e o resultado chega no Gmail, sem envio duplicado.
+>
+> Em 14/12/2026 a fase 04 foi implementada, testada e validada de forma independente, e o roteiro
+> do owner rodou no app real com Gmail simulado. Falta conferir com uma conta Gmail real que o
+> Gmail mantém o identificador da mensagem e a encontra na busca. A linha continua
+> `in_development` porque as fases 01 e 03 ainda estão em desenvolvimento.
 
 ## Base da mudança
 
@@ -40,7 +45,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | ready_for_development |
 | 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | delivered |
 | 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | ready_for_development |
-| 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O resultado de uma rotina ou conversa chega ao Gmail da pessoa, com aprovação, recibo e sem envio duplicado. | ready_for_development |
+| 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O resultado de uma rotina ou conversa chega ao Gmail da pessoa, com aprovação, recibo e sem envio duplicado. | delivered |
 | 05 | [Autorizações, prazos e recibos](progression/autorizacoes-prazos-e-recibos.md) | A pessoa autoriza com prazo, define a guarda de uma informação e vê o recibo. O app confere na hora da ação. | planned |
 | 06 | [Modelos locais na mesma conversa](progression/modelos-locais-na-mesma-conversa.md) | A pessoa conversa com Ollama ou LM Studio sem internet e troca de provedor sem perder a conversa. | planned |
 | 07 | [Pacote e atualização](progression/pacote-e-atualizacao.md) | A pessoa instala o Bastion por um pacote próprio e atualiza sem perder o perfil. | planned |

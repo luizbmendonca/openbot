@@ -1,3 +1,4 @@
+import type { EmailBoard, EmailDesktopApi } from "./email";
 import type { Occurrence, Routine, RoutineBoard, RoutineDraft } from "./routines";
 
 export const IPC_CHANNELS = {
@@ -55,6 +56,15 @@ export const IPC_CHANNELS = {
   routinesReject: "routines:reject",
   routinesReconcile: "routines:reconcile",
   routinesConfigureWebhook: "routines:configure-webhook",
+  emailBoard: "email:board",
+  emailConnect: "email:connect",
+  emailDisconnect: "email:disconnect",
+  emailPreviewConversationSend: "email:preview-conversation-send",
+  emailSendConversation: "email:send-conversation",
+  emailConfirm: "email:confirm",
+  emailRetry: "email:retry",
+  emailReconcile: "email:reconcile",
+  emailDeclareNotSent: "email:declare-not-sent",
 } as const;
 
 export type DesktopPlatform = "darwin" | "win32" | "linux";
@@ -504,7 +514,8 @@ export type AgentEvent =
   | { type: "connections-changed"; connections: McpConnection[] }
   | { type: "connection-setup"; session: ConnectionSetupSnapshot }
   | { type: "error"; botId?: string; code: string; message: string }
-  | { type: "routines-changed"; board: RoutineBoard };
+  | { type: "routines-changed"; board: RoutineBoard }
+  | { type: "email-changed"; board: EmailBoard };
 
 /** Where a connection's MCP server is configured and authenticated. Only Codex in phase 01. */
 export type ConnectionOrigin = "codex";
@@ -776,4 +787,5 @@ export interface OpenBotDesktopApi {
   update: UpdateDesktopApi;
   maintenance: MaintenanceDesktopApi;
   routines: RoutinesDesktopApi;
+  email: EmailDesktopApi;
 }

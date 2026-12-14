@@ -23,6 +23,7 @@ const ROUTINE: Routine = {
   text: "Summarize ROUTINE-SYNTH-7",
   schedule: null,
   requiresApproval: false,
+  emailResult: false,
   version: 1,
   checkedAt: 0,
   webhookKey: null,
@@ -40,6 +41,7 @@ function occurrence(state: Occurrence["state"]): Occurrence {
     botId: "chief",
     text: ROUTINE.text,
     sha256: "x",
+    emailResult: false,
     state,
     messageId: null,
     detail: null,
@@ -96,5 +98,38 @@ describe("RoutineStore", () => {
     });
     const persisted = JSON.parse(await readFile(store.path, "utf8"));
     expect(persisted.occurrences[0].state).toBe("uncertain");
+  });
+
+  it("reads data stored before e-mail results existed as not sending them", async () => {
+    const { emailResult: _routineFlag, ...legacyRoutine } = ROUTINE;
+    const { emailResult: _occurrenceFlag, ...legacyOccurrence } = occurrence("delivered");
+    await writeFile(
+      join(root, "routines.json"),
+      JSON.stringify({
+        version: 1,
+        port: null,
+        routines: [legacyRoutine],
+        occurrences: [legacyOccurrence],
+        webhookEvents: {},
+      }),
+    );
+    const store = new RoutineStore(root);
+    await store.load();
+    expect(store.state.routines[0]).toEqual(ROUTINE);
+    expect(store.state.occurrences[0]).toEqual(occurrence("delivered"));
+  });
+
+  it("refuses a non-boolean e-mail flag instead of overwriting it", async () => {
+    await writeFile(
+      join(root, "routines.json"),
+      JSON.stringify({
+        version: 1,
+        port: null,
+        routines: [{ ...ROUTINE, emailResult: "yes" }],
+        occurrences: [],
+        webhookEvents: {},
+      }),
+    );
+    await expect(new RoutineStore(root).load()).rejects.toThrow("corrupt");
   });
 });
