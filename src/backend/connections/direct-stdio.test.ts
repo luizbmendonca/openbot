@@ -1,7 +1,7 @@
 // @vitest-environment node
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: commands under test carry literal ${NAME} references.
 
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -422,7 +422,8 @@ describe("local command connections", () => {
   });
 
   it("fills declared $NAME references and ~/ in at run time, from the home folder", async () => {
-    const home = await mkdtemp(join(tmpdir(), "bastion-home-"));
+    // macOS: tmpdir is behind the /var -> /private/var link, and the child reports its real cwd.
+    const home = await realpath(await mkdtemp(join(tmpdir(), "bastion-home-")));
     closers.push(() => rm(home, { recursive: true, force: true }));
     const harness = await createService("os", home);
     const typed = `FAKE_TOKEN= ${process.execPath} ${FAKE_SERVER} --pids ~/pids --report ~/report.json --header "Authorization:\${FAKE_TOKEN}"`;
