@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "ready_for_development"
-updated_at: "2026-12-14T01:40:00Z"
+updated_at: "2026-12-14T05:00:00Z"
 ---
 
 # Product Progression — Um operador que continua o trabalho
@@ -18,6 +18,10 @@ updated_at: "2026-12-14T01:40:00Z"
 >
 > Em 14/12/2026 a fase 02 foi implementada, testada e validada de forma independente. A linha
 > continua `ready_for_development` porque a fase 01 ainda está em desenvolvimento.
+>
+> Em 14/12/2026 o owner liberou a fase 03 para definição e desenvolvimento em paralelo com a 01,
+> numa tarefa própria com a `main` como base. A fase 03 fica `ready_for_development`. O próximo
+> alvo continua sendo a fase 01.
 
 ## Base da mudança
 
@@ -31,7 +35,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | --- | --- | --- | --- |
 | 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | ready_for_development |
 | 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | delivered |
-| 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | planned |
+| 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | ready_for_development |
 | 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O agente manda o resultado para o e-mail da pessoa, com aprovação e sem envio duplicado. | planned |
 | 05 | [Autorizações, prazos e recibos](progression/autorizacoes-prazos-e-recibos.md) | A pessoa autoriza com prazo, define a guarda de uma informação e vê o recibo. O app confere na hora da ação. | planned |
 | 06 | [Modelos locais na mesma conversa](progression/modelos-locais-na-mesma-conversa.md) | A pessoa conversa com Ollama ou LM Studio sem internet e troca de provedor sem perder a conversa. | planned |
@@ -62,6 +66,8 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 - As fases 01 e 02 correm em paralelo por decisão do owner em 14/12/2026. A fase 02 não usa os
   provedores novos: uma rotina fala com o agente pelo provedor que ele já tiver. Quem chegar
   depois na `main` faz o rebase dos arquivos compartilhados.
+- A fase 03 também corre em paralelo com a 01, por decisão do owner em 14/12/2026. A pesquisa usa o
+  provedor que o agente já tiver.
 - A fase 01 é quase toda construção nova. O piloto não tem versão autenticada desses provedores.
 - A fase 02 é a mais importante para o owner e a mais fácil de trazer do piloto, porque não depende
   da memória OpenBot.
