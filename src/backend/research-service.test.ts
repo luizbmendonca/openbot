@@ -104,6 +104,15 @@ function request(urls: string[], overrides: Partial<ResearchRequest> = {}): Rese
   };
 }
 
+/** Waits until the run lists `url` as waiting for the person's decision. */
+async function untilPending(runId: string, url: string): Promise<void> {
+  const deadline = Date.now() + 3_000;
+  while (service.get(runId)?.pages.find((page) => page.url === url)?.state !== "pending_approval") {
+    if (Date.now() > deadline) throw new Error(`${url} never became pending`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
 async function open(options: { approvalTimeoutMs?: number } = {}): Promise<ResearchService> {
   const store = new ResearchStore(root);
   await store.load();
@@ -329,16 +338,31 @@ describe("authorization", () => {
 
   it("releases a waiting request when the run is cancelled or the service stops", async () => {
     const first = await service.request(request([A]));
-    const cancelled = service.requestPage(first.runId, "https://new.example/", "context");
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    // The assertion is attached at once: the rejection may land while the test awaits cancel().
+    const cancelled = expect(
+      service.requestPage(first.runId, "https://new.example/", "context"),
+    ).rejects.toThrow(NOT_ACTIVE);
+    await untilPending(first.runId, "https://new.example/");
     await service.cancel(first.runId);
-    await expect(cancelled).rejects.toThrow(NOT_ACTIVE);
+    await cancelled;
 
     const second = await service.request(request([B]));
-    const stopped = service.requestPage(second.runId, "https://other.example/", "context");
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    const stopped = expect(
+      service.requestPage(second.runId, "https://other.example/", "context"),
+    ).rejects.toThrow(NOT_ACTIVE);
+    await untilPending(second.runId, "https://other.example/");
     await service.stop();
-    await expect(stopped).rejects.toThrow(NOT_ACTIVE);
+    await stopped;
+  });
+
+  it("releases a request that reaches its wait only after the service stopped", async () => {
+    const { runId } = await service.request(request([A]));
+    // stop() runs before the page is even recorded as pending, so no waiter exists yet.
+    const stopped = expect(
+      service.requestPage(runId, "https://late.example/", "context"),
+    ).rejects.toThrow(NOT_ACTIVE);
+    await service.stop();
+    await stopped;
   });
 });
 

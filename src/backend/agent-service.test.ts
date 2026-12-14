@@ -1303,6 +1303,8 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     ).toEqual(["openbot_research"]);
     expect(run.childThreadId).toBe("thread-2");
 
+    // The parent's reply reaches the fake App Server after the run is recorded: wait for it.
+    await waitFor(async () => (await responseTo("agent-dynamic-1")) !== null);
     const receipt = await responseTo("agent-dynamic-1");
     expect(receipt?.success).toBe(true);
     expect(JSON.parse(receipt?.text ?? "{}")).toMatchObject({
@@ -1561,6 +1563,8 @@ describe.sequential("AgentService delegated research (Codex)", () => {
           (item.params as { threadId: string }).threadId === "thread-2",
       ),
     ).toBe(false);
+    // The tool result goes out after the run turns partial and reaches the log a moment later.
+    await waitFor(async () => (await responseTo("agent-dynamic-1")) !== null);
     expect(JSON.parse((await responseTo("agent-dynamic-1"))?.text ?? "{}")).toMatchObject({
       status: "partial",
     });

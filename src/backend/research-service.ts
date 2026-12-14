@@ -184,6 +184,8 @@ export class ResearchService {
   readonly #approvalTimeoutMs: number;
   /** Child request_page calls held until the person decides (or the run ends). */
   readonly #approvalWaiters = new Set<ApprovalWaiter>();
+  /** Set by stop(): a request_page still on its way to a waiter is released instead of held. */
+  #stopped = false;
 
   constructor(
     store: ResearchStore,
@@ -239,6 +241,7 @@ export class ResearchService {
 
   /** Releases held approval requests and waits for deliveries and child starts in flight. */
   async stop(): Promise<void> {
+    this.#stopped = true;
     for (const waiter of [...this.#approvalWaiters]) this.#releaseWaiter(waiter, "ended");
     await Promise.allSettled([...this.#inFlight]);
   }
@@ -742,6 +745,11 @@ export class ResearchService {
 
   #waitForApproval(runId: string, url: string): Promise<"authorized" | "denied" | "ended"> {
     return new Promise((resolve) => {
+      // stop() ran while this request was still being recorded: nothing would ever release it.
+      if (this.#stopped) {
+        resolve("ended");
+        return;
+      }
       const waiter: ApprovalWaiter = {
         runId,
         url,
