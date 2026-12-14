@@ -2,10 +2,12 @@
 // Options: --pids <file> appends this process's pid when it starts; --exit-early writes to stderr
 // (including FAKE_TOKEN's value, to check that Bastion redacts it) and exits before answering.
 // --report <file> writes the arguments and working folder it got, as JSON.
+// --schemaless lists tools whose input schema has no "type" (as server-filesystem 2025.8.21 does).
 // The env_status tool reports whether FAKE_TOKEN is set, never its value.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
 const args = process.argv.slice(2);
 const option = (name) => {
@@ -46,5 +48,18 @@ server.registerTool(
   { description: "Deletes an item.", annotations: { destructiveHint: true } },
   async () => ({ content: [{ type: "text", text: "deleted" }] }),
 );
+
+if (args.includes("--schemaless")) {
+  server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [
+      {
+        name: "list_items",
+        description: "Lists items.",
+        inputSchema: { $schema: "http://json-schema.org/draft-07/schema#" },
+        annotations: { readOnlyHint: true },
+      },
+    ],
+  }));
+}
 
 await server.connect(new StdioServerTransport());

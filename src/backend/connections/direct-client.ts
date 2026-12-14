@@ -5,6 +5,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 import type { DirectAuth, DirectHttpTransport, DirectReference } from "../../shared/ipc";
 import { getRecord, isRecord } from "../protocol";
 import type { McpCallResult, OriginTool } from "./codex-origin";
@@ -21,6 +22,18 @@ import { accessToken, expiresSoon, type OAuthSecret, refreshOAuthSecret } from "
 import type { DirectSecret } from "./direct-secrets";
 import { type FetchFn, guardedFetch } from "./direct-url";
 import { redactText } from "./redact";
+
+/**
+ * tools/list as Bastion reads it: lenient, because real servers ship tools whose input schema
+ * lacks `"type": "object"` (server-filesystem 2025.8.21 sends only `$schema`), and the SDK's strict
+ * schema would refuse the whole list.
+ */
+const LenientToolListSchema = z
+  .object({
+    tools: z.array(z.record(z.string(), z.unknown())),
+    nextCursor: z.string().optional(),
+  })
+  .passthrough();
 
 /** A direct HTTP server as the pool reaches it. */
 export interface DirectHttpTarget {
@@ -136,9 +149,11 @@ export class DirectClientPool {
     const tools: OriginTool[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_TOOL_PAGES; page += 1) {
-      const response = await pooled.client.listTools(cursor ? { cursor } : undefined, {
-        timeout: this.#timeout,
-      });
+      const response = await pooled.client.request(
+        { method: "tools/list", params: cursor ? { cursor } : {} },
+        LenientToolListSchema,
+        { timeout: this.#timeout },
+      );
       for (const tool of response.tools) tools.push(readTool(tool));
       cursor = response.nextCursor;
       if (!cursor) break;

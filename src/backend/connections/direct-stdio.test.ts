@@ -499,6 +499,17 @@ describe("local command connections", () => {
     expect(await exists(join(root, "connections.json"))).toBe(false);
   });
 
+  it("lists tools whose input schema lacks a type, as real servers send them", async () => {
+    const harness = await createService();
+    const started = await harness.service.direct.start(
+      `${process.execPath} ${FAKE_SERVER} --schemaless`,
+    );
+    const listed = await harness.service.direct.confirm(started.flowId);
+    expect(listed.flow?.stage).toBe("preview");
+    expect(JSON.stringify(listed.flow?.preview)).toContain("list_items");
+    await harness.service.direct.cancel(started.flowId);
+  });
+
   it("does not start the command after a restart until it is used", async () => {
     const first = await createService();
     const pids = join(root, "pids");
