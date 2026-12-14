@@ -97,6 +97,11 @@ async function seedProfile(paths: Layout, label = "original"): Promise<void> {
   await writeJson(join(paths.workspace, "Shared", "Transfers", "m1", "file.txt"), label);
   await mkdir(join(paths.workspace, "Bots", "chief", "node_modules", "x"), { recursive: true });
   await writeFile(join(paths.workspace, "Bots", "chief", "node_modules", "x", "index.js"), "x");
+  await mkdir(join(paths.workspace, "Bots", "chief", "repo", ".git", "objects"), {
+    recursive: true,
+  });
+  await writeFile(join(paths.workspace, "Bots", "chief", "repo", ".git", "objects", "ab"), "git");
+  await writeFile(join(paths.workspace, "Bots", "chief", "repo", "README.md"), label);
   await writeJson(join(paths.workspace, "Downloads", "big.bin"), "download");
 }
 
@@ -166,13 +171,25 @@ describe("profile backup", () => {
         "workspace/Shared/Transfers/m1/file.txt",
       ]),
     );
-    for (const excluded of ["Cookies", "Local Storage", "backups", "Downloads", "node_modules"]) {
+    expect(names).toContain("workspace/Bots/chief/repo/README.md");
+    for (const excluded of [
+      "Cookies",
+      "Local Storage",
+      "backups",
+      "Downloads",
+      "node_modules",
+      ".git",
+    ]) {
       expect(names.some((name) => name.includes(excluded))).toBe(false);
     }
     expect(manifest.skipped).toEqual(
       expect.arrayContaining([
         { path: "workspace/Bots/chief/escape", reason: "link" },
         { path: "workspace/Bots/chief/node_modules", reason: "rebuilt by its tools" },
+        {
+          path: "workspace/Bots/chief/repo/.git",
+          reason: "git history, reproducible from its remote",
+        },
       ]),
     );
     expect(manifest.files.map((file) => file.path).sort()).toEqual(
@@ -215,6 +232,25 @@ describe("profile backup", () => {
         limits: { maxFileBytes: 1024, maxTotalBytes: 10 },
       }),
     ).rejects.toThrow(/more than a backup can hold/);
+    expect(await readdir(paths.output)).toEqual([]);
+  });
+
+  it("refuses a backup with more entries than a ZIP holds before writing anything", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    for (let index = 0; index < 5; index += 1) {
+      await writeFile(join(paths.workspace, "Shared", `file-${index}.txt`), "x");
+    }
+    const attempt = writeProfileBackup(join(paths.output, "many.zip"), {
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.11",
+      platform: "darwin",
+      limits: { maxFileBytes: 1024 * 1024, maxTotalBytes: 1024 * 1024 * 1024, maxEntries: 20 },
+    });
+    await expect(attempt).rejects.toThrow(
+      /^This backup would hold \d+ files; the limit is 20\. Move large repositories out of ~\/OpenBot\/Bots or Shared and try again\.$/,
+    );
     expect(await readdir(paths.output)).toEqual([]);
   });
 });
@@ -488,6 +524,137 @@ describe("profile restore", () => {
     expect(left.some((name) => name.startsWith("restore-failed-"))).toBe(true);
     expect(left.some((name) => name.startsWith("restore-staging-"))).toBe(false);
     expect(left).toContain(PROFILE_MANIFEST_FILE);
+  });
+
+  it("resumes an interrupted rollback at the next launch instead of the restore", async () => {
+    const paths = await layout();
+    await seedProfile(paths, "original");
+    const zipPath = await backup(paths);
+    await seedProfile(paths, "changed");
+    const staged = await stage(paths, zipPath);
+    await writeRestorePending(paths.userData, staged, LATER);
+    const { rename } = await import("node:fs/promises");
+    let rollbackFailures = 0;
+
+    await expect(
+      applyPendingRestore({
+        userDataDir: paths.userData,
+        workspaceRoot: paths.workspace,
+        appVersion: "0.1.12",
+        now: LATER,
+        rename: async (from, to) => {
+          if (to === join(paths.workspace, "Shared") && from.includes("restore-staging-")) {
+            throw new Error("disk full");
+          }
+          // The rollback fails once, while returning the original agents.
+          if (from === join(staged.asideUserDataDir, "bots.json") && rollbackFailures === 0) {
+            rollbackFailures += 1;
+            throw new Error("device busy");
+          }
+          await rename(from, to);
+        },
+      }),
+    ).rejects.toThrow("device busy");
+    expect(await readRestorePending(paths.userData)).toMatchObject({
+      phase: "rolling-back",
+      rollback: { step: "returning", error: "disk full" },
+    });
+
+    const outcome = await applyPendingRestore({
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.12",
+      now: LATER,
+    });
+    expect(outcome).toEqual({ kind: "rolled-back", error: "disk full" });
+    expect(
+      ((await readJson(join(paths.userData, "bots.json"))).bots as { name: string }[])[0]?.name,
+    ).toBe("Chief changed");
+    expect(await readFile(join(paths.workspace, "Bots", "chief", "notes.md"), "utf8")).toContain(
+      "changed",
+    );
+    expect(
+      await readFile(join(paths.workspace, "Shared", "Transfers", "m1", "file.txt"), "utf8"),
+    ).toContain("changed");
+    expect(await readFile(join(paths.userData, "publication.json"), "utf8")).toContain(
+      "ENCRYPTED-APP-PASSWORD",
+    );
+    await expect(lstat(staged.asideUserDataDir)).rejects.toThrow();
+    await expect(lstat(staged.asideWorkspaceDir)).rejects.toThrow();
+    const left = await names(paths.userData);
+    expect(left).not.toContain(RESTORE_PENDING_FILE);
+    expect(left.some((name) => name.startsWith("restore-failed-"))).toBe(true);
+    expect(left.some((name) => name.startsWith("restore-staging-"))).toBe(false);
+  });
+
+  it("resumes a rollback interrupted while moving restored items out", async () => {
+    const paths = await layout();
+    await seedProfile(paths, "original");
+    const zipPath = await backup(paths);
+    await seedProfile(paths, "changed");
+    const staged = await stage(paths, zipPath);
+    await writeRestorePending(paths.userData, staged, LATER);
+    const { rename } = await import("node:fs/promises");
+
+    await expect(
+      applyPendingRestore({
+        userDataDir: paths.userData,
+        workspaceRoot: paths.workspace,
+        appVersion: "0.1.12",
+        now: LATER,
+        rename: async (from, to) => {
+          if (to === join(paths.workspace, "Shared") && from.includes("restore-staging-")) {
+            throw new Error("disk full");
+          }
+          await rename(from, to);
+        },
+        afterStep: (name) => {
+          if (name.startsWith("out:")) throw new SimulatedCrash(name);
+        },
+      }),
+    ).rejects.toBeInstanceOf(SimulatedCrash);
+    expect(await readRestorePending(paths.userData)).toMatchObject({
+      phase: "rolling-back",
+      rollback: { step: "moving-out", error: "disk full" },
+    });
+
+    const outcome = await applyPendingRestore({
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.12",
+      now: LATER,
+    });
+    expect(outcome).toEqual({ kind: "rolled-back", error: "disk full" });
+    expect(
+      ((await readJson(join(paths.userData, "bots.json"))).bots as { name: string }[])[0]?.name,
+    ).toBe("Chief changed");
+    expect(await readFile(join(paths.workspace, "Bots", "chief", "notes.md"), "utf8")).toContain(
+      "changed",
+    );
+    await expect(lstat(staged.asideUserDataDir)).rejects.toThrow();
+    await expect(lstat(staged.asideWorkspaceDir)).rejects.toThrow();
+  });
+
+  it("leaves no empty aside folder after restoring into an empty profile", async () => {
+    const paths = await layout();
+    await seedProfile(paths, "original");
+    const zipPath = await backup(paths);
+    // A fresh computer: nothing of Bastion's yet besides the staged backup.
+    const fresh = await layout();
+    const staged = await stage(fresh, zipPath);
+    await writeRestorePending(fresh.userData, staged, LATER);
+    const outcome = await applyPendingRestore({
+      userDataDir: fresh.userData,
+      workspaceRoot: fresh.workspace,
+      appVersion: "0.1.12",
+      now: LATER,
+    });
+    expect(outcome.kind).toBe("restored");
+    expect(await readFile(join(fresh.workspace, "Bots", "chief", "notes.md"), "utf8")).toContain(
+      "original",
+    );
+    await expect(lstat(staged.asideUserDataDir)).rejects.toThrow();
+    await expect(lstat(staged.asideWorkspaceDir)).rejects.toThrow();
   });
 
   it("copies across volumes when the workspace is on another disk", async () => {

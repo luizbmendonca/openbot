@@ -25,7 +25,14 @@ import {
   readStoreVersions,
   writeProfileManifest,
 } from "./profile-compat";
-import { extractZip, readZipEntries, readZipEntry, ZipError, ZipWriter } from "./zip-archive";
+import {
+  extractZip,
+  readZipEntries,
+  readZipEntry,
+  ZIP_MAX_ENTRIES,
+  ZipError,
+  ZipWriter,
+} from "./zip-archive";
 
 /**
  * Complete profile backups (format 2) and their restore.
@@ -47,14 +54,23 @@ export const RESTORE_PENDING_FILE = "restore-pending.json";
 const RESTORE_STAGING_PREFIX = "restore-staging-";
 const RESTORE_FAILED_PREFIX = "restore-failed-";
 const PUBLICATION_FILE = "publication.json";
-/** Rebuilt by `bun install`/`npm install`, often huge: never part of a backup. */
-const SKIPPED_FOLDER_NAMES = new Set(["node_modules"]);
+/**
+ * Folders never part of a backup, with the reason the manifest records. node_modules is rebuilt by
+ * `bun install`/`npm install`; a git history is reproducible from its remote. Both can hold tens of
+ * thousands of files, more than a backup can hold.
+ */
+const SKIPPED_FOLDER_NAMES = new Map([
+  ["node_modules", "rebuilt by its tools"],
+  [".git", "git history, reproducible from its remote"],
+]);
 
 export interface BackupLimits {
   /** A larger single file is left out and listed in `skipped`. */
   maxFileBytes: number;
   /** A larger backup is refused before anything is written. */
   maxTotalBytes: number;
+  /** Files and folders a backup may hold, the manifest included; more is refused before writing. */
+  maxEntries?: number;
 }
 
 export const DEFAULT_BACKUP_LIMITS: BackupLimits = {
@@ -76,7 +92,7 @@ export const BACKUP_EXCLUDES = [
   "Full conversation history kept by the provider CLIs (~/.codex, ~/.claude) and their sign-ins",
   "Browser cookies, sign-ins and cache",
   "Browser downloads (~/OpenBot/Downloads)",
-  "Automatic copies (backups/) and node_modules folders",
+  "Automatic copies (backups/), node_modules and .git folders",
   "Links (symlinks) and files over 1 GB",
 ] as const;
 
@@ -152,6 +168,14 @@ export async function writeProfileBackup(
   }
   for (const folder of WORKSPACE_FOLDERS) {
     await collect(join(source.workspaceRoot, folder), `${WORKSPACE_PREFIX}/${folder}`);
+  }
+  // Without ZIP64 an archive holds at most 65,534 entries: refuse now rather than fail midway.
+  const maxEntries = limits.maxEntries ?? ZIP_MAX_ENTRIES;
+  const entryCount = files.length + directories.length + 1;
+  if (entryCount > maxEntries) {
+    throw new BackupError(
+      `This backup would hold ${formatCount(entryCount)} files; the limit is ${formatCount(maxEntries)}. Move large repositories out of ~/OpenBot/Bots or Shared and try again.`,
+    );
   }
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   if (totalBytes > limits.maxTotalBytes) {
@@ -263,8 +287,9 @@ async function collectEntry(
   });
   for (const name of children.sort()) {
     const childArchivePath = `${archivePath}/${name}`;
-    if (SKIPPED_FOLDER_NAMES.has(name)) {
-      into.skipped.push({ path: childArchivePath, reason: "rebuilt by its tools" });
+    const skipReason = SKIPPED_FOLDER_NAMES.get(name);
+    if (skipReason) {
+      into.skipped.push({ path: childArchivePath, reason: skipReason });
       continue;
     }
     if (name.includes("\\") || name === "." || name === "..") {
@@ -513,20 +538,38 @@ async function sha256Of(path: string): Promise<string> {
 //   moving-in     Each item moves from the staging folder into userData and ~/OpenBot. Anything
 //                 at a target in this phase came from the staging folder: the originals already
 //                 left and nothing else runs before the swap.
-//   (finish)      profile.json gets `restoredFrom`, the empty staging folder and
-//                 restore-pending.json are removed.
+//   (finish)      profile.json gets `restoredFrom`; the empty staging folder, any aside folder
+//                 that stayed empty and restore-pending.json are removed.
 //
 // Chromium's own files in userData (Local Storage, Cookies, …) and backups/ never move: Electron
 // holds them open. A move between volumes (staging → ~/OpenBot) copies to `<target>.restore-partial`,
 // removes the staged copy, then renames; a launch finding only the partial renames it.
 //
-// When a move fails with an error (not a crash), the swap rolls back: in moving-in, the moved-in
-// items return to the staging folder; then the originals return from the aside folders. The
-// pending file becomes restore-failed-<time>.json and the profile is as before the restore.
-// When the rollback itself fails, the error is thrown and the pending file stays, so the next
-// launch tries again; nothing is deleted.
+// When a move fails with an error (not a crash), the swap rolls back, and records that first:
+//
+//   rolling-back  `rollback.step` says where the rollback is. moving-out (only when the failure
+//                 came in moving-in): each moved-in item returns to the staging folder; anything
+//                 at a target came from there, as the originals are all aside. returning: each
+//                 original returns from the aside folders to where it was. The step is saved
+//                 before returning starts, so a resumed rollback never takes a returned original
+//                 for a moved-in item.
+//   (finish)      The pending file becomes restore-failed-<time>.json and the profile is as before
+//                 the restore; the staging folder and empty aside folders are removed.
+//
+// When the rollback itself fails (or the app crashes during it), the error is thrown and the
+// pending file stays in rolling-back, so the next launch resumes the rollback, never the restore;
+// nothing is deleted.
 
-export type RestorePhase = "staged" | "moving-aside" | "moving-in";
+export type RestorePhase = "staged" | "moving-aside" | "moving-in" | "rolling-back";
+
+export type RollbackStep = "moving-out" | "returning";
+
+const RESTORE_PHASES: readonly RestorePhase[] = [
+  "staged",
+  "moving-aside",
+  "moving-in",
+  "rolling-back",
+];
 
 export interface RestorePending {
   version: 1;
@@ -538,6 +581,8 @@ export interface RestorePending {
   backupCreatedAt: string;
   backupAppVersion: string;
   requestedAt: string;
+  /** Present in rolling-back: where the rollback is and the error that started it. */
+  rollback?: { step: RollbackStep; error: string };
 }
 
 export async function writeRestorePending(
@@ -581,12 +626,22 @@ export async function readRestorePending(userDataDir: string): Promise<RestorePe
   ];
   if (
     value.version !== 1 ||
-    !["staged", "moving-aside", "moving-in"].includes(value.phase as string) ||
-    !strings.every((key) => typeof value[key] === "string")
+    !RESTORE_PHASES.includes(value.phase as RestorePhase) ||
+    !strings.every((key) => typeof value[key] === "string") ||
+    (value.phase === "rolling-back" && !isRollbackState(value.rollback))
   ) {
     throw new Error(`${RESTORE_PENDING_FILE} is not valid.`);
   }
   return value as unknown as RestorePending;
+}
+
+function isRollbackState(value: unknown): value is RestorePending["rollback"] {
+  if (typeof value !== "object" || value === null) return false;
+  const rollback = value as Record<string, unknown>;
+  return (
+    (rollback.step === "moving-out" || rollback.step === "returning") &&
+    typeof rollback.error === "string"
+  );
 }
 
 export type RestoreOutcome =
@@ -604,7 +659,10 @@ export interface ApplyRestoreInput {
   stores?: readonly ProfileStore[];
   /** Tests: the moves to use. Defaults to fs.rename. */
   rename?: (from: string, to: string) => Promise<void>;
-  /** Tests: called after each step; throwing SimulatedCrash stops without a rollback. */
+  /**
+   * Tests: called after each step; throwing SimulatedCrash stops without a rollback (or, during a
+   * rollback, stops it the same way).
+   */
   afterStep?: (step: string) => void;
 }
 
@@ -671,6 +729,11 @@ export async function applyPendingRestore(input: ApplyRestoreInput): Promise<Res
   };
   const all = [...pairs.userDataAside, ...pairs.workspaceAside];
 
+  if (pending.phase === "rolling-back") {
+    // An earlier launch started rolling back: finish that, never the restore.
+    return await finishRollback(input.userDataDir, pending, all, move, step, staging, now);
+  }
+
   try {
     if (pending.phase === "staged" || pending.phase === "moving-aside") {
       if (pending.phase === "staged") {
@@ -700,12 +763,16 @@ export async function applyPendingRestore(input: ApplyRestoreInput): Promise<Res
   } catch (error) {
     if (error instanceof SimulatedCrash) throw error;
     const message = error instanceof Error ? error.message : String(error);
-    await rollBack(pending, all, move);
-    await markFailed(input.userDataDir, now);
-    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-    await removeIfEmpty(pending.asideUserDataDir);
-    await removeIfEmpty(pending.asideWorkspaceDir);
-    return { kind: "rolled-back", error: message };
+    // Only moving-in put backup items at the targets; before that, everything there is original.
+    pending.rollback = {
+      step: pending.phase === "moving-in" ? "moving-out" : "returning",
+      error: message,
+    };
+    pending.phase = "rolling-back";
+    // Best effort: if this write fails too, the next launch resumes from the earlier phase.
+    await savePending(input.userDataDir, pending).catch(() => undefined);
+    step("phase:rolling-back");
+    return await finishRollback(input.userDataDir, pending, all, move, step, staging, now);
   }
 
   const restoredManifest = await readProfileManifest(input.userDataDir);
@@ -725,8 +792,50 @@ export async function applyPendingRestore(input: ApplyRestoreInput): Promise<Res
   step("manifest");
   // Only empty folders (and the manifest copy) are left in the staging folder.
   await rm(staging, { recursive: true, force: true });
+  // An aside folder that received nothing (no profile or workspace before the restore) would only
+  // be clutter; one holding anything stays.
+  await removeIfEmpty(pending.asideUserDataDir);
+  await removeIfEmpty(pending.asideWorkspaceDir);
   await rm(join(input.userDataDir, RESTORE_PENDING_FILE), { force: true });
   return { kind: "restored", pending };
+}
+
+/** Runs or resumes a rollback recorded in `pending`, then marks the restore failed. */
+async function finishRollback(
+  userDataDir: string,
+  pending: RestorePending,
+  pairs: readonly { live: string; aside: string; staged: string }[],
+  move: (from: string, to: string) => Promise<void>,
+  step: (name: string) => void,
+  staging: string,
+  now: Date,
+): Promise<RestoreOutcome> {
+  const rollback = pending.rollback ?? { step: "returning", error: "The restore failed." };
+  if (rollback.step === "moving-out") {
+    for (const pair of pairs) {
+      if ((await exists(pair.live)) && !(await exists(pair.staged))) {
+        await mkdir(dirname(pair.staged), { recursive: true, mode: 0o700 });
+        await moveAcrossVolumes(pair.live, pair.staged, move);
+        step(`out:${pair.live}`);
+      }
+    }
+    rollback.step = "returning";
+    pending.rollback = rollback;
+    await savePending(userDataDir, pending);
+    step("rollback:returning");
+  }
+  for (const pair of pairs) {
+    if ((await exists(pair.aside)) && !(await exists(pair.live))) {
+      await mkdir(dirname(pair.live), { recursive: true, mode: 0o700 });
+      await moveAcrossVolumes(pair.aside, pair.live, move);
+      step(`back:${pair.live}`);
+    }
+  }
+  await markFailed(userDataDir, now);
+  await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+  await removeIfEmpty(pending.asideUserDataDir);
+  await removeIfEmpty(pending.asideWorkspaceDir);
+  return { kind: "rolled-back", error: rollback.error };
 }
 
 /**
@@ -753,27 +862,6 @@ async function moveAcrossVolumes(
     await cp(from, partial, { recursive: true, errorOnExist: true, verbatimSymlinks: true });
     await rm(from, { recursive: true, force: true });
     await move(partial, to);
-  }
-}
-
-async function rollBack(
-  pending: RestorePending,
-  pairs: readonly { live: string; aside: string; staged: string }[],
-  move: (from: string, to: string) => Promise<void>,
-): Promise<void> {
-  if (pending.phase === "moving-in") {
-    for (const pair of pairs) {
-      if ((await exists(pair.live)) && !(await exists(pair.staged))) {
-        await mkdir(dirname(pair.staged), { recursive: true, mode: 0o700 });
-        await moveAcrossVolumes(pair.live, pair.staged, move);
-      }
-    }
-  }
-  for (const pair of pairs) {
-    if ((await exists(pair.aside)) && !(await exists(pair.live))) {
-      await mkdir(dirname(pair.live), { recursive: true, mode: 0o700 });
-      await moveAcrossVolumes(pair.aside, pair.live, move);
-    }
   }
 }
 
@@ -830,6 +918,10 @@ export function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
   if (bytes >= 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function formatCount(count: number): string {
+  return count.toLocaleString("en-US");
 }
 
 function isMissing(error: unknown): boolean {

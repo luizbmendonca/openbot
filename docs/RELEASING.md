@@ -9,9 +9,10 @@ Both platforms ship without paid code signing for now:
   signed with a Developer ID or notarized. On first launch macOS blocks the downloaded app; the user
   allows it in System Settings > Privacy & Security > Open Anyway, or runs
   `xattr -cr /Applications/Bastion.app`. The app cannot replace itself: when a new version is out
-  it tells the user and opens the release page, and the user drags the new Bastion over the old one
-  in Applications. Data is kept. macOS may then ask for **Bastion Safe Storage** in the Keychain;
-  **Always Allow** keeps the saved Gmail app password readable.
+  it tells the user and opens the release page, and the user quits Bastion, then drags the new
+  Bastion over the old one in Applications. Data is kept. macOS may then ask for **Bastion Safe
+  Storage** in the Keychain; **Always Allow** keeps the saved Gmail app password and the embedded
+  browser's cookies (website sign-ins) readable.
 - **Windows x64** builds use an unsigned NSIS installer. Users can see an `Unknown publisher` or
   SmartScreen warning (**More info → Run anyway**). Updates download and install in the app.
 
@@ -89,7 +90,10 @@ Before creating the first tag or any later release:
 1. run `bun run release:preflight` and resolve every reported repository gate;
 2. run the release dry run above on `main` and confirm both platform jobs pass;
 3. run `bun install --frozen-lockfile` and `bun run check` from a clean clone;
-4. run `bun run package:verify` and launch the generated `dist/mac-arm64/Bastion.app`;
+4. run `bun run package:verify` and launch the generated `dist/mac-arm64/Bastion.app`. The packaged
+   app always uses the real data folder (`~/Library/Application Support/OpenBot`), so its smoke test
+   and your launch open your own profile, and a newer build may migrate it. Prefer the CI run of
+   this step; if you run it locally, choose **Back up data…** in the installed Bastion first;
 5. confirm that the Windows x64 job passes on `main`; it builds and launches the Windows package on
    a GitHub-hosted Windows runner;
 6. smoke-test sign-in/setup, chat streaming, queues, attachments, agent messaging, browser control,

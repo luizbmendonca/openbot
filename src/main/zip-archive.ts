@@ -4,7 +4,7 @@ import { type FileHandle, mkdir, open } from "node:fs/promises";
 import { isAbsolute, join, posix, resolve, sep } from "node:path";
 import { Readable, Transform, type TransformCallback } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { crc32, createDeflateRaw, createInflateRaw } from "node:zlib";
+import { crc32, createDeflateRaw, createInflateRaw, inflateRawSync } from "node:zlib";
 
 /**
  * A small ZIP reader and writer for profile backups: deflate or store, UTF-8 names, no ZIP64, no
@@ -21,6 +21,7 @@ const METHOD_STORE = 0;
 const METHOD_DEFLATE = 8;
 /** Without ZIP64 every size and offset must stay below 4 GiB. */
 export const ZIP_MAX_BYTES = 0xffff_fff0;
+/** Without ZIP64 the end record counts at most 65,534 entries (0xffff marks ZIP64). */
 export const ZIP_MAX_ENTRIES = 0xfffe;
 const UNIX_MADE_BY = (3 << 8) | 20;
 const FILE_MODE = 0o100644;
@@ -428,7 +429,7 @@ export async function extractZip(
   }
 }
 
-/** Reads one small entry into memory. */
+/** Reads one small entry into memory; never inflates more than its declared size (plus a byte). */
 export async function readZipEntry(zipPath: string, entry: ZipEntry): Promise<Buffer> {
   const handle = await open(zipPath, "r");
   try {
@@ -436,9 +437,13 @@ export async function readZipEntry(zipPath: string, entry: ZipEntry): Promise<Bu
     await handle.read(local, 0, 30, entry.localHeaderOffset);
     if (local.readUInt32LE(0) !== LOCAL_HEADER) throw new ZipError("The archive is damaged.");
     const start = entry.localHeaderOffset + 30 + local.readUInt16LE(26) + local.readUInt16LE(28);
+    if (start + entry.compressedSize > (await handle.stat()).size) {
+      throw new ZipError("The archive is damaged.");
+    }
     const raw = Buffer.alloc(entry.compressedSize);
     await handle.read(raw, 0, raw.length, start);
-    const data = entry.method === METHOD_DEFLATE && raw.length > 0 ? await inflate(raw) : raw;
+    const data =
+      entry.method === METHOD_DEFLATE && raw.length > 0 ? inflateBounded(raw, entry) : raw;
     if (data.length !== entry.size || crc32(data) >>> 0 !== entry.crc >>> 0) {
       throw new ZipError(`"${entry.name}" is damaged in the archive.`);
     }
@@ -476,8 +481,22 @@ async function deflate(data: Buffer): Promise<Buffer> {
   return await collect(createDeflateRaw(), data);
 }
 
-async function inflate(data: Buffer): Promise<Buffer> {
-  return await collect(createInflateRaw(), data);
+/**
+ * Inflates at most `entry.size + 1` bytes, so an entry that declares a small size but expands to
+ * much more (a zip bomb) fails with a damaged-archive error instead of exhausting memory.
+ */
+function inflateBounded(data: Buffer, entry: ZipEntry): Buffer {
+  try {
+    return inflateRawSync(data, { maxOutputLength: entry.size + 1 });
+  } catch (error) {
+    if (
+      error instanceof RangeError ||
+      (error as { code?: string }).code === "ERR_BUFFER_TOO_LARGE"
+    ) {
+      throw new ZipError(`"${entry.name}" is larger than the archive says.`);
+    }
+    throw new ZipError(`"${entry.name}" is damaged in the archive.`);
+  }
 }
 
 async function collect(stream: Transform, data: Buffer): Promise<Buffer> {

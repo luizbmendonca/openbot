@@ -26,6 +26,10 @@ uses `OpenBot Dev` instead.
 | `openbot-browser-state-v1.json` | Embedded browser tabs. |
 | `attachment-drafts/` | Files attached to a message you have not sent yet. |
 | `profile.json` | Which Bastion version last wrote this profile, each file's version and, after a restore, where it came from. |
+| `research.v1.bak.json` | A copy of `research.json` in its first format, written once when Bastion migrated it. Kept, never read. |
+| `restore-pending.json` | A restore you confirmed that runs (or resumes, or rolls back) at the next launch. Present only until it finishes. |
+| `restore-staging-<time>/` | The checked backup waiting for that restore. Removed when the restore finishes or is abandoned. |
+| `restore-failed-<time>.json` | The record of a restore that was rolled back or could not run. Your data is as before it; safe to delete. |
 | `backups/before-<version>-<time>/` | Automatic copies taken before a new version first opens the profile. |
 | `copilot-runtime/` | The GitHub Copilot runtime Bastion downloads. Rebuilt when missing. |
 | Everything else | Chromium's own files: browser cookies, sign-ins, cache, local storage. |
@@ -62,11 +66,13 @@ A backup never includes:
 - **provider history and sign-ins** (`~/.codex`, `~/.claude`). See [Restoring on another
   computer](#restoring-on-another-computer).
 - browser cookies and sign-ins, `~/OpenBot/Downloads`, the automatic copies in `backups/`,
-  `node_modules` folders, links (symlinks), and single files over 1 GB. The last three are listed in
-  the manifest under `skipped`.
+  `node_modules` and `.git` folders, links (symlinks), and single files over 1 GB. The last four are
+  listed in the manifest under `skipped`. A `.git` folder holds a repository's history, which you
+  can clone again from its remote; the files checked out next to it are backed up.
 
-A backup larger than 3.5 GB is refused. Move large files out of `~/OpenBot/Bots` and
-`~/OpenBot/Shared` and try again.
+A backup larger than 3.5 GB, or with more than 65,534 files and folders, is refused before anything
+is written. Move large files or repositories out of `~/OpenBot/Bots` and `~/OpenBot/Shared` and try
+again.
 
 ## Restore
 
@@ -85,7 +91,8 @@ Bastion then tells you where your current data will go and restarts. Before anyt
 
 and puts the backup's files in their place. Nothing is deleted. Chromium's files, `backups/` and
 `~/OpenBot/Downloads` stay where they are. If the restart is interrupted, the next launch finishes
-the restore; if a move fails, Bastion puts your data back and says the backup was not restored.
+the restore; if a move fails, Bastion puts your data back and says the backup was not restored. If
+putting it back is interrupted too, the next launch finishes putting it back, never the restore.
 
 When you no longer need the `before-restore` folders, delete them yourself.
 
@@ -127,3 +134,8 @@ changed. Either:
 - install that version of Bastion or a newer one from
   [GitHub Releases](https://github.com/luizbmendonca/openbot/releases); or
 - quit, move the profile aside, and restore an older backup or a `backups/before-*` copy by hand.
+
+This check covers Bastion's own files, which stay untouched. Chromium's files in the same folder
+(browser cookies, local storage) are opened by Electron before Bastion checks anything, so after
+going back to an older version the embedded browser may have lost its website sign-ins. Sign in to
+those websites again.

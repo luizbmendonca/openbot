@@ -44,10 +44,11 @@ it from [GitHub Releases](https://github.com/luizbmendonca/openbot/releases).
    the Bastion message, then confirm.
 
 Updates: Bastion tells you when a new version is available and opens its download page. Download
-the new DMG and drag Bastion to Applications, replacing the old one. Your data is kept. On the first
-launch of a new version macOS may ask to allow access to **Bastion Safe Storage** in the Keychain:
-choose **Always Allow**. Otherwise Bastion can't read the saved Gmail app password and you must
-enter it again.
+the new DMG, quit Bastion, then drag Bastion to Applications, replacing the old one. Your data is
+kept. On the first launch of a new version macOS may ask to allow access to **Bastion Safe Storage**
+in the Keychain: choose **Always Allow**. That key protects the saved Gmail app password and the
+embedded browser's cookies; without it you must enter the Gmail app password again and sign in to
+websites again.
 
 ### Windows
 

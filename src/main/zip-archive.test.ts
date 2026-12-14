@@ -3,6 +3,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   extractZip,
@@ -113,6 +114,27 @@ describe("zip archive", () => {
     const destination = join(root, "out");
     await mkdir(destination);
     await expect(extractZip(archive, destination, entries)).rejects.toThrow(/damaged/);
+  });
+
+  it("stops inflating an entry that expands beyond its declared size", async () => {
+    const root = await temporaryRoot();
+    const archive = join(root, "bomb.zip");
+    // 8 MB of zeros compress to about 8 KB; the archive claims 10 bytes.
+    const expanded = Buffer.alloc(8 * 1024 * 1024);
+    await writeFile(
+      archive,
+      rawZip([{ name: "manifest.json", data: deflateRawSync(expanded), method: 8, size: 10 }]),
+    );
+    const [entry] = await readZipEntries(archive);
+    expect(entry?.size).toBe(10);
+    await expect(readZipEntry(archive, entry as NonNullable<typeof entry>)).rejects.toThrow(
+      /larger than the archive says/,
+    );
+    const destination = join(root, "out");
+    await mkdir(destination);
+    await expect(
+      extractZip(archive, destination, [entry as NonNullable<typeof entry>]),
+    ).rejects.toThrow(/larger than the archive says/);
   });
 
   it("refuses a file that is not a ZIP", async () => {

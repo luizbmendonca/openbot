@@ -43,6 +43,10 @@ that version or a newer one from [GitHub Releases](https://github.com/luizbmendo
 To go back to this version instead, restore an older backup or a `backups/before-*` copy by hand:
 see [PROFILE.md](PROFILE.md#by-hand).
 
+Bastion's own data is untouched by this check. Chromium's files in the same folder (browser cookies,
+local storage) are opened by Electron before Bastion checks anything, so after going back to an
+older version the embedded browser may have lost its website sign-ins: sign in again.
+
 ## Restore a backup
 
 Choose **Restore from backup…** in the account menu and pick a ZIP made with **Back up data…**.
