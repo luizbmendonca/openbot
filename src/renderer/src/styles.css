@@ -5106,3 +5106,76 @@ textarea {
 .routine-state-failed {
   color: #ff8278;
 }
+
+.email-send-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.email-send-status-compact {
+  margin-top: 4px;
+}
+
+.email-chip {
+  border: 0;
+  cursor: pointer;
+}
+
+.email-send-details {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.email-send-row {
+  align-items: flex-start;
+}
+
+.email-receipt {
+  overflow-wrap: anywhere;
+}
+
+.email-preview-text {
+  align-self: stretch;
+  max-height: 260px;
+  margin: 0;
+  overflow: auto;
+  border: 1px solid var(--openbot-line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #101010;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.email-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.email-state-sent {
+  color: #8dc29c;
+}
+
+.email-state-waiting,
+.email-state-uncertain {
+  color: #e7c27a;
+}
+
+.email-state-failed {
+  color: #ff8278;
+}

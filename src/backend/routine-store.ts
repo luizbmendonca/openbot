@@ -107,7 +107,11 @@ export class RoutineStore {
           "Routine state is corrupt or from a newer version; refusing to overwrite it.",
         );
       }
-      return structuredClone(parsed);
+      const state = structuredClone(parsed);
+      // Routines and occurrences stored before e-mail results existed never send one.
+      for (const routine of state.routines) routine.emailResult ??= false;
+      for (const occurrence of state.occurrences) occurrence.emailResult ??= false;
+      return state;
     } catch (error) {
       if (isRecord(error) && error.code === "ENOENT") return emptyState();
       throw error;
@@ -160,6 +164,7 @@ function isStoredRoutine(value: unknown): value is Routine {
     typeof value.text === "string" &&
     (value.schedule === null || isSchedule(value.schedule)) &&
     typeof value.requiresApproval === "boolean" &&
+    (value.emailResult === undefined || typeof value.emailResult === "boolean") &&
     typeof value.version === "number" &&
     typeof value.checkedAt === "number" &&
     (value.webhookKey === null || typeof value.webhookKey === "string") &&
@@ -180,6 +185,7 @@ function isStoredOccurrence(value: unknown): value is Occurrence {
     typeof value.botId === "string" &&
     typeof value.text === "string" &&
     typeof value.sha256 === "string" &&
+    (value.emailResult === undefined || typeof value.emailResult === "boolean") &&
     OCCURRENCE_STATES.includes(value.state as OccurrenceState) &&
     (value.messageId === null || typeof value.messageId === "string") &&
     (value.detail === null || typeof value.detail === "string") &&

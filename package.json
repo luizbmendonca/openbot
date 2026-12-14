@@ -69,6 +69,8 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.228",
     "electron-updater": "6.8.9",
+    "imapflow": "2.12.4",
+    "nodemailer": "10.6.7",
     "solid-js": "1.9.14",
     "zod": "4.4.3"
   },
@@ -83,6 +85,7 @@
     "electron-builder": "26.15.3",
     "electron-vite": "5.0.0",
     "jsdom": "30.0.1",
+    "smtp-server": "3.21.12",
     "tailwindcss": "4.3.3",
     "typescript": "5.9.3",
     "vite": "7.3.6",

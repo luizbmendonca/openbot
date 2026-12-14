@@ -13,6 +13,7 @@ import type {
   AttachmentDataInput,
   BotSummary,
   ConnectionSetupSnapshot,
+  ConversationMessage,
   ConversationSnapshot,
   DraftAttachment,
   McpConnection,
@@ -73,6 +74,23 @@ import {
 interface AgentServiceEvents {
   event: [event: AgentEvent];
 }
+
+/**
+ * How one mailbox delivery ended, for backend consumers (never sent over IPC). `text` is the
+ * turn's latest non-commentary assistant reply when it completed, otherwise null. `turnId` is null
+ * when the delivery failed before a turn started; `idempotencyKey` is null for messages queued
+ * without one. "cancelled" is a queued delivery the user cancelled before it started.
+ */
+export interface TurnResult {
+  botId: string;
+  turnId: string | null;
+  mailboxMessageId: string;
+  idempotencyKey: string | null;
+  terminal: "completed" | "failed" | "interrupted" | "cancelled";
+  text: string | null;
+}
+
+export type TurnResultListener = (result: TurnResult) => void | Promise<void>;
 
 interface PendingPrompt {
   client: AgentClient;
@@ -203,6 +221,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #restartAttempts = 0;
   #restartTimer: NodeJS.Timeout | null = null;
   #models = structuredClone(FALLBACK_MODELS);
+  #turnResultListener: TurnResultListener | null = null;
 
   constructor(
     store: BotStore,
@@ -240,6 +259,42 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#browser.onControlChanged((state) => {
       this.#emit({ type: "browser-control-changed", state });
     });
+  }
+
+  /**
+   * Sets the backend-only listener told once whenever a mailbox delivery reaches a terminal state:
+   * a turn completed, failed or was interrupted (also when recovered after a restart), its start
+   * failed, or the user cancelled it while queued. Null removes it. The listener runs after the
+   * mailbox recorded the state; its errors are logged and never change the delivery.
+   */
+  setTurnResultListener(listener: TurnResultListener | null): void {
+    this.#turnResultListener = listener;
+  }
+
+  /**
+   * The text and turn of an assistant message, only when it is a completed, non-commentary final
+   * reply of a turn that is no longer running. Otherwise null.
+   */
+  async assistantReply(
+    botId: string,
+    messageId: string,
+  ): Promise<{ text: string; turnId: string } | null> {
+    if (!this.#store.list().some((bot) => bot.id === botId)) return null;
+    const snapshot = await this.readConversation(botId);
+    const message = snapshot.messages.find((candidate) => candidate.id === messageId);
+    if (
+      message?.author !== "assistant" ||
+      message.status !== "completed" ||
+      message.itemType === "commentary" ||
+      !message.turnId ||
+      !message.text.trim() ||
+      snapshot.activeTurnId === message.turnId
+    ) {
+      return null;
+    }
+    const delivery = this.#mailbox.findDeliveryByTurn(message.turnId);
+    if (delivery && delivery.delivery.status !== "completed") return null;
+    return { text: message.text, turnId: message.turnId };
   }
 
   getStatus(): AgentStatus {
@@ -485,8 +540,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   async cancelQueuedMessage(botId: string, deliveryId: string): Promise<void> {
+    const context = this.#mailbox.getDelivery(deliveryId);
     await this.#mailbox.cancel(botId, deliveryId);
     this.#emitQueue(botId);
+    if (context) await this.#reportTurnResult(context, "cancelled", null);
   }
 
   async setQueuePaused(botId: string, paused: boolean): Promise<void> {
@@ -1139,12 +1196,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const threadId = await this.#ensureThread(bot, client);
       const snapshot = this.#ensureSnapshot(bot.id, threadId);
       if (snapshot.activeTurnId) {
-        await this.#mailbox.markTerminal(
+        const ended = await this.#markTerminal(
           delivery.id,
           "failed",
           "The recipient already has an active turn.",
         );
         this.#emitQueue(bot.id);
+        if (ended) await this.#reportTurnResult(context, "failed", null);
         return;
       }
 
@@ -1247,13 +1305,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         );
         return;
       }
-      await this.#mailbox.markTerminal(
+      const ended = await this.#markTerminal(
         delivery.id,
         "failed",
         error instanceof Error ? error.message : String(error),
       );
       this.#emitQueue(delivery.recipientBotId);
       this.#emitError("delivery_start_failed", error, delivery.recipientBotId);
+      if (ended) await this.#reportTurnResult(context, "failed", null);
       this.#scheduleDrain(delivery.recipientBotId);
     }
   }
@@ -1306,6 +1365,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const { delivery } = context;
       let terminal: "completed" | "failed" | "interrupted" = "interrupted";
       let reason = "Bastion restarted before this delivery reached a confirmed terminal state.";
+      let turnId = delivery.turnId;
+      let text: string | null = null;
       try {
         const bot = this.#store
           .list()
@@ -1326,9 +1387,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           if (turn && !delivery.turnId) {
             await this.#mailbox.markRunning(delivery.id, turn.id);
           }
+          if (turn) turnId = turn.id;
           if (turn?.status === "completed") {
             terminal = "completed";
             reason = "Recovered completed delivery after restart.";
+            const recovered = snapshotFromThread(bot.id, response.thread, (deliveryId) =>
+              this.#mailbox.getDelivery(deliveryId),
+            );
+            text = finalAssistantReply(recovered.messages, turn.id)?.text ?? null;
           } else if (turn?.status === "failed") {
             terminal = "failed";
             reason = "The recovered Codex turn failed.";
@@ -1337,12 +1403,48 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       } catch {
         // Conservatively keep the interrupted result; never repeat uncertain side effects.
       }
-      await this.#mailbox.markTerminal(
+      const ended = await this.#markTerminal(
         delivery.id,
         terminal,
         terminal === "completed" ? null : reason,
       );
       this.#emitQueue(delivery.recipientBotId);
+      if (ended) await this.#reportTurnResult(context, terminal, text, turnId);
+    }
+  }
+
+  /** Records a terminal delivery state; true only when this call ended a starting/running one. */
+  async #markTerminal(
+    deliveryId: string,
+    terminal: "completed" | "failed" | "interrupted",
+    error: string | null = null,
+  ): Promise<boolean> {
+    const before = this.#mailbox.getDelivery(deliveryId)?.delivery.status;
+    await this.#mailbox.markTerminal(deliveryId, terminal, error);
+    return before === "starting" || before === "running";
+  }
+
+  /** Tells the backend listener how a delivery ended; see setTurnResultListener. */
+  async #reportTurnResult(
+    context: DeliveryContext,
+    terminal: TurnResult["terminal"],
+    text: string | null,
+    turnId: string | null = context.delivery.turnId,
+  ): Promise<void> {
+    const listener = this.#turnResultListener;
+    if (!listener) return;
+    const { delivery } = context;
+    try {
+      await listener({
+        botId: delivery.recipientBotId,
+        turnId,
+        mailboxMessageId: delivery.messageId,
+        idempotencyKey: this.#mailbox.idempotencyKeyFor(delivery.messageId),
+        terminal,
+        text: terminal === "completed" ? text : null,
+      });
+    } catch (error) {
+      console.error("Turn result listener failed:", error);
     }
   }
 
@@ -1538,23 +1640,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       message.status = normalizeCompletionStatus(status);
     }
     const delivery = this.#mailbox.findDeliveryByTurn(turnId);
-    const latestAssistant = [...snapshot.messages]
-      .reverse()
-      .find(
-        (message) =>
-          message.author === "assistant" &&
-          message.turnId === turnId &&
-          message.itemType !== "commentary" &&
-          message.text.trim(),
-      );
+    const latestAssistant = finalAssistantReply(snapshot.messages, turnId);
     if (delivery) {
       const terminal =
         status === "failed" ? "failed" : status === "interrupted" ? "interrupted" : "completed";
-      await this.#mailbox.markTerminal(delivery.delivery.id, terminal);
+      const ended = await this.#markTerminal(delivery.delivery.id, terminal);
       this.#syncDeliveryMessage(snapshot, delivery.delivery.id);
       this.#emitQueue(botId);
       if (terminal === "completed" && latestAssistant && delivery.delivery.sender.kind === "bot") {
         await this.#relayAgentResult(botId, turnId, delivery, latestAssistant.text);
+      }
+      if (ended) {
+        await this.#reportTurnResult(delivery, terminal, latestAssistant?.text ?? null, turnId);
       }
     }
     if (latestAssistant) {
@@ -1889,6 +1986,22 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #emit(event: AgentEvent): void {
     this.emit("event", event);
   }
+}
+
+/** The latest non-commentary assistant reply with text in a turn. */
+function finalAssistantReply(
+  messages: readonly ConversationMessage[],
+  turnId: string,
+): ConversationMessage | undefined {
+  return [...messages]
+    .reverse()
+    .find(
+      (message) =>
+        message.author === "assistant" &&
+        message.turnId === turnId &&
+        message.itemType !== "commentary" &&
+        message.text.trim(),
+    );
 }
 
 function normalizeAccountUsage(rateLimits: AccountRateLimitsReadResult | null): AccountUsage {

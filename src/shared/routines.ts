@@ -17,6 +17,8 @@ export interface RoutineDraft {
   text: string;
   schedule: RoutineSchedule | null;
   requiresApproval: boolean;
+  /** Send the agent's final reply to each occurrence by e-mail. Stored routines without it: false. */
+  emailResult: boolean;
 }
 
 export interface Routine extends RoutineDraft {
@@ -54,8 +56,13 @@ export interface Occurrence {
   version: number;
   botId: string;
   text: string;
-  /** sha256 of [version, botId, text]: what an approval binds to. */
+  /**
+   * What an approval binds to: sha256 of [version, botId, text, emailResult]. Occurrences stored
+   * before emailResult existed keep their sha256 of [version, botId, text].
+   */
   sha256: string;
+  /** The routine's emailResult when the occurrence was created. Stored without it: false. */
+  emailResult: boolean;
   state: OccurrenceState;
   /** The mailbox message, once delivered. */
   messageId: string | null;

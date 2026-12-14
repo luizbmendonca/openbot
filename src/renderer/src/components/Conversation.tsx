@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import type { EmailSend } from "../../../shared/email";
 import type {
   AgentEvent,
   AgentModelId,
@@ -27,6 +28,7 @@ import { AVATAR_COLORS, AVATAR_SHAPES } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
 import { ChoiceCard, PromptCard } from "./ConversationPrompts";
+import { EmailSendStatus } from "./EmailSendStatus";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 import { SidebarToggleIcon } from "./Sidebar";
@@ -71,6 +73,9 @@ interface ConversationProps {
   onToggleLeftSidebar: () => void;
   onOpenAgentSetup: () => Promise<void>;
   onStop: () => void;
+  /** Email sends of this agent's replies, by reply message id. */
+  emailSends?: Record<string, EmailSend>;
+  onSendByEmail?: (messageId: string) => void;
 }
 
 interface ComposerDraft {
@@ -223,6 +228,28 @@ function CopyIcon() {
       <rect x="6.5" y="6.5" width="9" height="9" rx="1.5" />
       <path d="M13 6.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v6.5A1.5 1.5 0 0 0 5 13h1.5" />
     </svg>
+  );
+}
+
+function MailIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20">
+      <rect x="3" y="5" width="14" height="10.5" rx="1.5" />
+      <path d="m3.5 6 6.5 5 6.5-5" />
+    </svg>
+  );
+}
+
+/** A finished reply of the agent itself: the only kind of message that can be sent by email. */
+export function canSendByEmail(message: BotMessage): boolean {
+  return (
+    message.author === "bot" &&
+    message.kind === "text" &&
+    !message.streaming &&
+    !message.status &&
+    !message.exchange &&
+    message.itemType !== "commentary" &&
+    message.body.trim().length > 0
   );
 }
 
@@ -502,6 +529,7 @@ function MessageActions(props: {
   onReact: (emoji: MessageReaction | null) => void;
   onReply: () => void;
   onCopy: () => void;
+  onSendByEmail?: () => void;
 }) {
   return (
     <div
@@ -590,6 +618,14 @@ function MessageActions(props: {
               {props.copied ? <CheckIcon /> : <CopyIcon />}
               <span>{props.copied ? "Copied" : "Copy"}</span>
             </button>
+            <Show when={props.onSendByEmail}>
+              {(onSendByEmail) => (
+                <button type="button" role="menuitem" onClick={() => onSendByEmail()()}>
+                  <MailIcon />
+                  <span>Send by email</span>
+                </button>
+              )}
+            </Show>
           </div>
         </Show>
       </div>
@@ -1818,8 +1854,19 @@ export function Conversation(props: ConversationProps) {
                               onReact={(emoji) => void reactToMessage(message, emoji)}
                               onReply={() => replyToMessage(message)}
                               onCopy={() => void copyMessage(message)}
+                              onSendByEmail={
+                                props.onSendByEmail && canSendByEmail(message)
+                                  ? () => {
+                                      setOpenMoreMessageId(null);
+                                      props.onSendByEmail?.(message.id);
+                                    }
+                                  : undefined
+                              }
                             />
                           </div>
+                          <Show when={props.emailSends?.[message.id]}>
+                            {(send) => <EmailSendStatus send={send()} compact />}
+                          </Show>
                           <Show when={message.reaction}>
                             {(reaction) => (
                               <button

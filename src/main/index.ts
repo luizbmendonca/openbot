@@ -11,6 +11,7 @@ import {
   Notification,
   type OpenDialogOptions,
   protocol,
+  safeStorage,
   session,
   shell,
   systemPreferences,
@@ -19,9 +20,13 @@ import electronUpdater from "electron-updater";
 import { AgentService } from "../backend/agent-service";
 import { BotStore } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
+import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-transport";
 import { MailboxStore } from "../backend/mailbox-store";
+import { PublicationService } from "../backend/publication-service";
+import { PublicationStore } from "../backend/publication-store";
 import { RoutineService } from "../backend/routine-service";
 import { RoutineStore } from "../backend/routine-store";
+import { safeStorageVault } from "../backend/secret-vault";
 import { APP_NAME } from "../shared/branding";
 import {
   type AgentEvent,
@@ -47,6 +52,7 @@ import {
 import type { RoutineDraft } from "../shared/routines";
 import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
+import { conversationReplies } from "./conversation-replies";
 import { exportDiagnostics, exportOpenBotData } from "./maintenance-service";
 import { readSetupState, writeSetupState } from "./setup-store";
 import { handleTrusted } from "./trusted-ipc";
@@ -81,6 +87,7 @@ let browserHost: BrowserHost | null = null;
 let agentService: AgentService | null = null;
 let mailboxStore: MailboxStore | null = null;
 let routineService: RoutineService | null = null;
+let publicationService: PublicationService | null = null;
 let updateService: UpdateService | null = null;
 let isQuitting = false;
 let shutdownStarted = false;
@@ -420,6 +427,19 @@ if (!hasSingleInstanceLock) {
       });
       const routines = routineService;
       routines.onChanged((board) => forwardAgentEvent({ type: "routines-changed", board }));
+      const publicationStore = new PublicationStore(app.getPath("userData"));
+      await publicationStore.load();
+      const mailEndpoints = gmailEndpoints();
+      // The app password stays in main: encrypted by the OS keychain at rest, never sent over IPC.
+      publicationService = new PublicationService(publicationStore, {
+        vault: safeStorageVault(safeStorage, process.platform),
+        smtp: new GmailSmtp(mailEndpoints.smtp),
+        sentMailbox: (account, secret) => new ImapSentMailbox(mailEndpoints.imap, account, secret),
+        replies: conversationReplies(service),
+        allowBasicSecret: process.env.OPENBOT_ALLOW_BASIC_SECRET === "1",
+      });
+      const publication = publicationService;
+      publication.onChanged((board) => forwardAgentEvent({ type: "email-changed", board }));
       const { autoUpdater } = electronUpdater;
       updateService = new UpdateService(autoUpdater, {
         currentVersion: app.getVersion(),
@@ -443,6 +463,7 @@ if (!hasSingleInstanceLock) {
         agentInitialization.start(),
       );
       registerRoutineHandlers(routines);
+      registerEmailHandlers(publication);
       configureApplicationMenu(service, updateService);
       await loadRenderer(mainWindow);
       void agentInitialization
@@ -454,6 +475,9 @@ if (!hasSingleInstanceLock) {
         .finally(() => {
           if (shutdownStarted) return;
           routines.start().catch((error) => console.error("Unable to start routines:", error));
+          publication
+            .start()
+            .catch((error) => console.error("Unable to start email sends:", error));
         });
 
       app.on("activate", () => {
@@ -551,6 +575,7 @@ async function prepareForShutdown(): Promise<void> {
   updateService?.stop();
   await (browserHost?.destroy() ?? Promise.resolve());
   await (routineService?.stop() ?? Promise.resolve());
+  await (publicationService?.stop() ?? Promise.resolve());
   await (agentService?.stop() ?? Promise.resolve());
 }
 
@@ -587,6 +612,44 @@ function registerRoutineHandlers(routines: RoutineService): void {
       }
       return routines.configureWebhook(requireString(routineId, "routineId"), publicKeyPem);
     },
+  );
+}
+
+function registerEmailHandlers(publication: PublicationService): void {
+  handleTrusted(IPC_CHANNELS.emailBoard, () => publication.board());
+  handleTrusted(IPC_CHANNELS.emailConnect, (input: unknown) => {
+    if (!isObject(input)) throw new Error("Invalid Gmail connection.");
+    return publication.connect({
+      account: requireString(input.account, "account"),
+      appPassword: requireString(input.appPassword, "appPassword"),
+    });
+  });
+  handleTrusted(IPC_CHANNELS.emailDisconnect, () => publication.disconnect());
+  handleTrusted(IPC_CHANNELS.emailPreviewConversationSend, (botId: unknown, messageId: unknown) =>
+    publication.previewConversationSend(
+      requireString(botId, "botId"),
+      requireString(messageId, "messageId"),
+    ),
+  );
+  handleTrusted(IPC_CHANNELS.emailSendConversation, (input: unknown) => {
+    if (!isObject(input)) throw new Error("Invalid email send.");
+    return publication.sendConversation(
+      requireString(input.botId, "botId"),
+      requireString(input.messageId, "messageId"),
+      requireString(input.sha256, "sha256"),
+    );
+  });
+  handleTrusted(IPC_CHANNELS.emailConfirm, (sendId: unknown, sha256: unknown) =>
+    publication.confirm(requireString(sendId, "sendId"), requireString(sha256, "sha256")),
+  );
+  handleTrusted(IPC_CHANNELS.emailRetry, (sendId: unknown) =>
+    publication.retry(requireString(sendId, "sendId")),
+  );
+  handleTrusted(IPC_CHANNELS.emailReconcile, (sendId: unknown) =>
+    publication.reconcile(requireString(sendId, "sendId")),
+  );
+  handleTrusted(IPC_CHANNELS.emailDeclareNotSent, (sendId: unknown) =>
+    publication.declareNotSent(requireString(sendId, "sendId")),
   );
 }
 
