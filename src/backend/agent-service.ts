@@ -79,6 +79,7 @@ import {
   ConnectionsService,
 } from "./connections/connections-service";
 import { BASTION_SETUP_NAMESPACE, ConnectionSetupSession } from "./connections/setup-session";
+import { ConversationLogStore } from "./conversation-log-store";
 import {
   CONVERSATION_BREAK_ID_PREFIX,
   isConversationBreakNote,
@@ -89,6 +90,12 @@ import {
   snapshotFromThread,
   sortConversationMessages,
 } from "./conversation-snapshots";
+import {
+  buildTranscript,
+  logInputsFromSnapshot,
+  messageFromLogEntry,
+  type Transcript,
+} from "./conversation-transcript";
 import { CopilotAgentClient, copilotSignInMessage, isCopilotNoAccess } from "./copilot-client";
 import {
   COPILOT_RUNTIME_RETRY_COOLDOWN_MS,
@@ -490,6 +497,8 @@ function copilotProviderRuntime(userDataPath: string, fetch?: FetchLike): AgentP
 export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #store: BotStore;
   readonly #mailbox: MailboxStore;
+  /** Each agent's conversation text, kept so a provider switch never loses it. */
+  readonly #conversationLog: ConversationLogStore;
   readonly #browser: BrowserHost;
   readonly #connections: ConnectionsService;
   readonly #connectionSetup: ConnectionSetupSession;
@@ -500,6 +509,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #snapshots = new Map<string, ConversationSnapshot>();
   readonly #threadToBot = new Map<string, string>();
   readonly #loadedThreads = new Set<string>();
+  /** Sessions a switch back to their provider restored; one that cannot resume is replaced. */
+  readonly #restoredThreads = new Set<string>();
+  /** "botId:provider" of sessions that replaced a lost one: their first transcript is whole. */
+  readonly #freshSessions = new Set<string>();
   readonly #pendingPrompts = new Map<RequestId, PendingPrompt>();
   readonly #itemTurns = new Map<string, string>();
   readonly #turnAssociations = new Map<string, Promise<void>>();
@@ -585,6 +598,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     };
     this.#store = store;
     this.#mailbox = mailbox;
+    this.#conversationLog = new ConversationLogStore(store.userDataPath);
     this.#browser = browser;
     this.#computerUsePrerequisites = computerUsePrerequisites;
     this.#requestTimeoutMs = requestTimeoutMs;
@@ -770,44 +784,49 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       input.description !== undefined ||
       input.model !== undefined ||
       input.reasoningEffort !== undefined;
+    const providerChange =
+      previous && input.model && providerOfModel(input.model) !== providerForBot(previous);
+    // Everything said on the provider being left is logged under it before the switch.
+    if (previous && providerChange) await this.#captureBeforeSwitch(previous);
     let bot = await this.#store.updateBot(input);
     if (previous && providerForBot(previous) !== providerForBot(bot)) {
-      // The new provider starts its own conversation. The open one is replaced by it, with a note
-      // where it starts, live and after a reload alike.
+      // The conversation continues: it stays on screen with a note where the switch happened, the
+      // new provider resumes its own session if it had one, and gets what it has not seen.
       if (previous.threadId) {
         this.#threadToBot.delete(previous.threadId);
         this.#loadedThreads.delete(previous.threadId);
       }
+      if (bot.threadId) {
+        // A restored session is resumed with the current instructions before its next turn.
+        this.#loadedThreads.delete(bot.threadId);
+        this.#restoredThreads.add(bot.threadId);
+      }
       const messages = this.#mailbox.conversationMessages(bot.id);
-      if (previous.threadId || messages.length > 0) {
-        const earlierBreak = previous.conversationBreak;
-        const earlierStart = earlierBreak ? Date.parse(earlierBreak.at) : Number.NaN;
-        const earlierCarried = new Set(earlierBreak?.carriedDeliveryIds ?? []);
-        // Nothing was said since the last change: the history still stays where that one left it.
-        const unchangedSinceBreak =
-          earlierBreak &&
-          !previous.threadId &&
-          messages.every(
-            (message) =>
-              Date.parse(message.createdAt) < earlierStart || earlierCarried.has(message.id),
-          );
+      if (
+        previous.threadId ||
+        messages.length > 0 ||
+        this.#conversationLog.entries(bot.id).length > 0
+      ) {
         const waiting = (status: string) => ["queued", "starting", "running"].includes(status);
-        bot = await this.#store.setConversationBreak(bot.id, {
+        // Deliveries to this agent and messages it sent to others that are still waiting.
+        const carriedDeliveryIds = messages
+          .filter((message) =>
+            message.delivery
+              ? waiting(message.delivery.status)
+              : message.exchange?.direction === "outgoing" &&
+                message.exchange.deliveries.some((delivery) => waiting(delivery.status)),
+          )
+          .map((message) => message.id);
+        const { omitted } = this.#transcriptFor(bot, new Set(carriedDeliveryIds));
+        bot = await this.#store.addConversationBreak(bot.id, {
           at: new Date().toISOString(),
-          fromModel: unchangedSinceBreak ? earlierBreak.fromModel : previous.model,
+          fromModel: previous.model,
           toModel: bot.model,
-          // Deliveries to this agent and messages it sent to others that are still waiting.
-          carriedDeliveryIds: messages
-            .filter((message) =>
-              message.delivery
-                ? waiting(message.delivery.status)
-                : message.exchange?.direction === "outgoing" &&
-                  message.exchange.deliveries.some((delivery) => waiting(delivery.status)),
-            )
-            .map((message) => message.id),
+          carriedDeliveryIds,
+          ...(omitted > 0 ? { omittedCount: omitted } : {}),
         });
       }
-      this.#resetConversation(bot.id);
+      this.#resetConversation(bot.id, bot.threadId);
     }
     if (profileChanged && bot.threadId) {
       // Re-resume before the next turn so App Server receives the updated standing instructions.
@@ -921,6 +940,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         replyToMessageId: context.delivery.replyToMessageId,
       });
       if (this.#resendOffers.get(botId) === offer) this.#resendOffers.delete(botId);
+      // The new provider gets the message itself; the cut-off copy never joins its transcript.
+      this.#conversationLog.exclude(botId, deliveryId);
       this.#emitQueue(botId);
       return receipt;
     } finally {
@@ -1067,6 +1088,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
     await this.#mailbox.deleteBotData(botId);
     await this.#store.deleteBot(botId);
+    await this.#conversationLog.deleteBot(botId);
     this.#snapshots.delete(botId);
     this.#lastConversationSignatures.delete(botId);
     this.#drainingBots.delete(botId);
@@ -1078,7 +1100,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#clearCompactionTimer(bot.threadId);
     }
     this.#compactingBots.delete(botId);
-    if (bot.threadId) await this.#forgetProviderThread(bot.threadId);
+    // Every provider's session of the agent goes, not only the current one.
+    const threads = new Set(
+      [bot.threadId, ...Object.values(bot.providerThreads ?? {})].filter(
+        (threadId): threadId is string => typeof threadId === "string",
+      ),
+    );
+    for (const threadId of threads) {
+      this.#threadToBot.delete(threadId);
+      this.#loadedThreads.delete(threadId);
+      this.#restoredThreads.delete(threadId);
+      await this.#forgetProviderThread(threadId);
+    }
     this.#providerFailures.delete(botId);
     this.#resendOffers.delete(botId);
     this.#dismissedOffers.delete(botId);
@@ -1108,6 +1141,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     await Promise.all([
       this.#store.initialize(),
       this.#mailbox.initialize(),
+      this.#conversationLog.initialize(),
       this.#connections.initialize(),
     ]);
     this.#initialized = true;
@@ -1279,7 +1313,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...this.#drainTasks.values(),
       this.#research?.settle(),
     ]);
-    await Promise.all([this.#store.flush(), this.#mailbox.flush()]);
+    await Promise.all([this.#store.flush(), this.#mailbox.flush(), this.#conversationLog.flush()]);
     this.#setStatus({ phase: "stopped", message: null });
   }
 
@@ -2392,7 +2426,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (bot.threadId) {
       this.#threadToBot.set(bot.threadId, bot.id);
       if (!this.#loadedThreads.has(bot.threadId)) {
-        await this.#resumeThread(bot, client);
+        const restored = this.#restoredThreads.has(bot.threadId);
+        try {
+          await this.#resumeThread(bot, client);
+        } catch (error) {
+          if (!restored || !isMissingSession(error)) throw error;
+          // The session a switch back restored is gone: a new one starts, and as it has seen
+          // nothing, the whole transcript goes with its first message.
+          this.#restoredThreads.delete(bot.threadId);
+          this.#threadToBot.delete(bot.threadId);
+          this.#freshSessions.add(`${bot.id}:${providerForBot(bot)}`);
+          const cleared = await this.#store.clearThreadId(bot.id);
+          return this.#ensureThread(cleared, client);
+        }
+        this.#restoredThreads.delete(bot.threadId);
       }
       return bot.threadId;
     }
@@ -2799,6 +2846,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (managedAttachments.length) {
         text += `\n\nAttached local files:\n${managedAttachments.map((item) => `- ${item.name}: ${item.path}`).join("\n")}`;
       }
+      // After a provider switch, what other providers saw and this one has not goes first, as
+      // hidden context: the conversation shows only the message. Deliveries still waiting are
+      // not in it; they come as their own messages.
+      const transcriptAt = new Date().toISOString();
+      const waitingIds = new Set(
+        this.#mailbox
+          .listQueue(bot.id)
+          .deliveries.filter((item) => ["queued", "starting", "running"].includes(item.status))
+          .map((item) => item.id),
+      );
+      waitingIds.add(delivery.id);
+      const transcript = this.#transcriptFor(this.#store.find(bot.id) ?? bot, waitingIds);
+      if (transcript.text) text = `${transcript.text}${text}`;
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {
         input.push(
@@ -2841,6 +2901,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         },
       );
       await this.#mailbox.markRunning(delivery.id, response.turn.id);
+      this.#freshSessions.delete(`${bot.id}:${providerForBot(bot)}`);
+      if (transcript.text) {
+        await this.#store.setProviderSeenUntil(bot.id, providerForBot(bot), transcriptAt);
+      }
       // A conversation read during the awaits may have replaced the snapshot taken above.
       const current = this.#ensureSnapshot(bot.id, threadId);
       // The runtime may have died while the turn was recorded: its exit already ended the turn on
@@ -3129,63 +3193,129 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   /**
-   * Starts an agent's conversation over after its provider changed. The snapshot keeps its
-   * revision so the renderer, which ignores older revisions, takes the new conversation.
+   * Rebuilds an agent's conversation after its provider changed, from what was logged and the
+   * mailbox; a reread of the provider's session fills in the rest. The snapshot keeps its
+   * revision so the renderer, which ignores older revisions, takes the rebuilt one.
    */
-  #resetConversation(botId: string): void {
+  #resetConversation(botId: string, threadId: string | null): void {
     const previous = this.#snapshots.get(botId);
     const snapshot: ConversationSnapshot = {
       botId,
-      threadId: null,
+      threadId,
       activeTurnId: null,
       revision: previous?.revision ?? 0,
       messages: [],
     };
     this.#snapshots.set(botId, snapshot);
+    if (threadId) this.#threadToBot.set(threadId, botId);
     this.#syncMailboxMessages(snapshot);
     this.#emitConversation(snapshot);
   }
 
-  /** The note where a provider change started a new conversation, or null without one. */
+  /** The note where the agent switched provider. */
   #conversationBreakNote(conversationBreak: ConversationBreak): ConversationMessage {
     const model =
       this.#models.find((option) => option.id === conversationBreak.toModel)?.name ??
       conversationBreak.toModel;
-    const earlier = providerLabel(providerOfModel(conversationBreak.fromModel));
+    const provider = providerLabel(providerOfModel(conversationBreak.toModel));
+    const omitted = conversationBreak.omittedCount ?? 0;
+    const cut =
+      omitted > 0
+        ? ` ${omitted} earlier ${omitted === 1 ? "message was" : "messages were"} left out.`
+        : "";
     return {
       id: `${CONVERSATION_BREAK_ID_PREFIX}${conversationBreak.at}`,
       author: "system",
       source: "system",
-      text: `Switched to ${model}. New conversation; earlier history stays with ${earlier}.`,
+      text: `Switched to ${model}. The conversation continues; ${provider} receives what it has not seen.${cut}`,
       createdAt: conversationBreak.at,
       status: "completed",
       itemType: "notice",
     };
   }
 
+  /**
+   * The transcript the agent's current provider gets with its next message: what other providers
+   * saw and it has not, without the deliveries in `excludedIds`.
+   */
+  #transcriptFor(bot: BotSummary, excludedIds: Set<string>): Transcript {
+    const provider = providerForBot(bot);
+    return buildTranscript(this.#conversationLog.entries(bot.id), {
+      provider,
+      seenUntil: bot.providerSeenUntil?.[provider],
+      includeOwn: this.#freshSessions.has(`${bot.id}:${provider}`),
+      excludedIds,
+      agentName: bot.name,
+      nameOf: (botId) => this.#store.find(botId)?.name,
+    });
+  }
+
+  /** Logs what was said on an agent's current provider, before it switches to another. */
+  async #captureBeforeSwitch(bot: BotSummary): Promise<void> {
+    if (
+      !this.#snapshots.has(bot.id) &&
+      bot.threadId &&
+      this.#clientForBot(bot) &&
+      this.#status.phase === "ready"
+    ) {
+      // Reading the session logs it; a session that cannot be read keeps what was logged.
+      await this.readConversation(bot.id).catch(() => undefined);
+    }
+    this.#syncMailboxMessages(this.#ensureSnapshot(bot.id, bot.threadId));
+    await this.#conversationLog.flush();
+  }
+
+  /** Logs the complete messages of a snapshot under the agent's current provider. */
+  #captureConversation(snapshot: ConversationSnapshot, bot: BotSummary): void {
+    const inputs = logInputsFromSnapshot(
+      snapshot,
+      providerForBot(bot),
+      this.#conversationLog.entries(bot.id),
+      (botId) => this.#store.find(botId)?.name,
+    );
+    this.#conversationLog.upsert(bot.id, inputs, new Date().toISOString());
+  }
+
   #syncMailboxMessages(snapshot: ConversationSnapshot): void {
-    const conversationBreak = this.#store
-      .list()
-      .find((bot) => bot.id === snapshot.botId)?.conversationBreak;
-    // Messages from before a provider change belong to the earlier conversation, except those
-    // still waiting at the change: the new provider answers them.
-    const startedAt = conversationBreak ? Date.parse(conversationBreak.at) : Number.NaN;
-    const carried = new Set(conversationBreak?.carriedDeliveryIds ?? []);
-    const earlier = (message: ConversationMessage) =>
-      Date.parse(message.createdAt) < startedAt && !carried.has(message.id);
-    if (conversationBreak) {
-      const note = this.#conversationBreakNote(conversationBreak);
-      snapshot.messages = snapshot.messages.filter(
-        (message) => !isConversationBreakNote(message) || message.id === note.id,
-      );
-      if (!snapshot.messages.some((message) => message.id === note.id)) {
-        snapshot.messages.push(note);
-      }
+    const bot = this.#store.find(snapshot.botId);
+    // One note per provider switch, at its time. The conversation continues across them.
+    const notes = (bot?.conversationBreaks ?? []).map((conversationBreak) =>
+      this.#conversationBreakNote(conversationBreak),
+    );
+    const noteIds = new Set(notes.map((note) => note.id));
+    snapshot.messages = snapshot.messages.filter(
+      (message) => !isConversationBreakNote(message) || noteIds.has(message.id),
+    );
+    for (const note of notes) {
+      const index = snapshot.messages.findIndex((message) => message.id === note.id);
+      if (index >= 0) snapshot.messages[index] = note;
+      else snapshot.messages.push(note);
     }
     this.#syncInstructionUpdates(snapshot);
+    // What the session read back does not hold, such as what another provider answered, comes
+    // from the log. A reply the session holds under other ids (the same turn) is not repeated.
+    const entries = this.#conversationLog.entries(snapshot.botId);
+    const loggedIds = new Set(entries.map((entry) => entry.id));
+    const present = new Set(snapshot.messages.map((message) => message.id));
+    const sessionReplyTurns = new Set(
+      snapshot.messages.flatMap((message) =>
+        message.author === "assistant" &&
+        message.itemType !== "tool" &&
+        message.turnId &&
+        !loggedIds.has(message.id)
+          ? [message.turnId]
+          : [],
+      ),
+    );
+    for (const entry of entries) {
+      if (present.has(entry.id)) continue;
+      if (entry.author === "assistant" && entry.turnId && sessionReplyTurns.has(entry.turnId)) {
+        continue;
+      }
+      snapshot.messages.push(messageFromLogEntry(entry));
+    }
     const indexes = new Map(snapshot.messages.map((message, index) => [message.id, index]));
     for (const mailboxMessage of this.#mailbox.conversationMessages(snapshot.botId)) {
-      if (earlier(mailboxMessage)) continue;
       const index = indexes.get(mailboxMessage.id);
       if (index !== undefined) snapshot.messages[index] = mailboxMessage;
       else {
@@ -3198,6 +3328,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       message.reaction = reactions.get(message.id) ?? null;
     }
     sortConversationMessages(snapshot.messages);
+    if (bot) this.#captureConversation(snapshot, bot);
   }
 
   /** One discreet "Instructions updated" line per prompt edit made after creation. */
@@ -4148,6 +4279,14 @@ function providerFailureStatus(
  * The Copilot runtime or Antigravity CLI has no session by that id (it was reinstalled, its state
  * was lost, or the session belongs to another project folder).
  */
+/** A provider's answer that the session asked for no longer exists. */
+function isMissingSession(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /not found|no such|does not exist|unknown (thread|session)|no (thread|session)/i.test(
+    message,
+  );
+}
+
 function isMissingCopilotSession(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /session not found|No previous sessions found|Invalid session identifier/i.test(message);

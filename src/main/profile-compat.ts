@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { BOT_STATE_VERSION } from "../backend/bot-store";
 import { BROWSER_STATE_VERSION } from "../backend/browser-state";
 import { CONNECTION_STATE_VERSION } from "../backend/connections/connection-store";
+import { CONVERSATION_LOG_STATE_VERSION } from "../backend/conversation-log-store";
 import { MAILBOX_STATE_VERSION } from "../backend/mailbox-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { RESEARCH_STATE_VERSION } from "../backend/research-store";
@@ -37,6 +38,11 @@ export interface ProfileStore {
 export const PROFILE_STORES: readonly ProfileStore[] = [
   { file: "bots.json", label: "Agents and conversations", supportedVersion: BOT_STATE_VERSION },
   { file: "mailbox.json", label: "Inbox", supportedVersion: MAILBOX_STATE_VERSION },
+  {
+    file: "conversation-log.json",
+    label: "Conversation history",
+    supportedVersion: CONVERSATION_LOG_STATE_VERSION,
+  },
   { file: "routines.json", label: "Routines", supportedVersion: ROUTINE_STATE_VERSION },
   { file: "research.json", label: "Research", supportedVersion: RESEARCH_STATE_VERSION },
   { file: "connections.json", label: "Connectors", supportedVersion: CONNECTION_STATE_VERSION },

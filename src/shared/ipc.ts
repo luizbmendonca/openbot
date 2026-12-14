@@ -274,19 +274,34 @@ export interface BotSummary {
    */
   fallbackModel?: AgentModelId | null;
   /**
-   * The latest provider change that started a new conversation. Messages from before it stay with
-   * the provider that answered them; the conversation shows a note where the new one starts.
+   * Each provider change of this agent, oldest first (at most CONVERSATION_BREAKS_MAX). The
+   * conversation continues across them; each shows a note at its time.
    */
-  conversationBreak?: ConversationBreak | null;
+  conversationBreaks?: ConversationBreak[];
+  /**
+   * The native session (thread) each provider this agent used keeps. `threadId` is the current
+   * provider's; switching back to a provider resumes its own.
+   */
+  providerThreads?: Partial<Record<AgentProviderId, string>>;
+  /**
+   * Per provider: until when (ISO) it has seen this agent's conversation. What other providers
+   * said after it goes to it as a transcript with its next message.
+   */
+  providerSeenUntil?: Partial<Record<AgentProviderId, string>>;
 }
 
 export interface ConversationBreak {
   at: string;
   fromModel: AgentModelId;
   toModel: AgentModelId;
-  /** Deliveries still waiting at the change: the new conversation answers and shows them. */
+  /** Deliveries still waiting at the change: the new provider answers them. */
   carriedDeliveryIds: string[];
+  /** Messages the transcript for the new provider left out at the change because of its cap. */
+  omittedCount?: number;
 }
+
+/** How many provider changes an agent keeps notes for. */
+export const CONVERSATION_BREAKS_MAX = 100;
 
 /** The initial prompt of an agent is stored in `description` and capped at this length. */
 export const AGENT_INSTRUCTIONS_MAX_LENGTH = 8_000;

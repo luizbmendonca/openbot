@@ -13,11 +13,13 @@ import {
   AGENT_SETUP_STAGES,
   type AgentModelId,
   type AgentPromptQuestion,
+  type AgentProviderId,
   type AgentReasoningEffort,
   type AgentSetupDraft,
   BOT_AVATAR_SHAPES,
   type BotAvatarShape,
   type BotSummary,
+  CONVERSATION_BREAKS_MAX,
   type ConfirmAgentSetupInput,
   type ConversationBreak,
   DEFAULT_AVATAR_SHAPE,
@@ -28,7 +30,7 @@ import {
   type SaveAgentSetupStepInput,
   type UpdateBotInput,
 } from "../shared/ipc";
-import { providerOfModel } from "../shared/providers";
+import { AGENT_PROVIDER_IDS, providerOfModel } from "../shared/providers";
 import { isRecord } from "./protocol";
 
 type StoredBot = BotSummary;
@@ -140,11 +142,17 @@ export class BotStore {
       }
     }
     if (input.model !== undefined) {
-      // A thread is the provider's native session: another provider cannot continue it.
-      if (providerOfModel(input.model) !== providerOfModel(bot.model)) {
-        // A new provider starts a new conversation: the update lines of the old one go with it.
-        bot.threadId = null;
-        delete bot.instructionUpdates;
+      // A thread is the provider's native session: another provider cannot continue it. Each
+      // provider keeps its own, so switching back resumes the one it had.
+      const from = providerOfModel(bot.model);
+      const to = providerOfModel(input.model);
+      if (to !== from) {
+        const threads = { ...(bot.providerThreads ?? {}) };
+        if (bot.threadId) threads[from] = bot.threadId;
+        bot.threadId = threads[to] ?? null;
+        bot.providerThreads = threads;
+        // What each provider has seen moves only when a transcript reaches it: a provider left
+        // before its first message after a switch still gets that transcript when it returns.
       }
       // Switching to the fallback keeps the person's pair: the model it left becomes the fallback.
       if (input.model === bot.fallbackModel) bot.fallbackModel = bot.model;
@@ -304,20 +312,60 @@ export class BotStore {
   async setThreadId(id: string, threadId: string): Promise<void> {
     const bot = this.#requireBot(id);
     bot.threadId = threadId;
+    bot.providerThreads = {
+      ...(bot.providerThreads ?? {}),
+      [providerOfModel(bot.model)]: threadId,
+    };
     bot.updatedAt = new Date().toISOString();
     await this.#persist();
   }
 
-  /** Records where a provider change started a new conversation for this agent. */
-  async setConversationBreak(
+  /**
+   * Forgets the current provider's session, which could not be resumed: the next turn starts a
+   * new one. That provider then has seen nothing of the conversation.
+   */
+  async clearThreadId(id: string): Promise<BotSummary> {
+    const bot = this.#requireBot(id);
+    const provider = providerOfModel(bot.model);
+    bot.threadId = null;
+    if (bot.providerThreads) {
+      const threads = { ...bot.providerThreads };
+      delete threads[provider];
+      bot.providerThreads = threads;
+    }
+    if (bot.providerSeenUntil) {
+      const seen = { ...bot.providerSeenUntil };
+      delete seen[provider];
+      bot.providerSeenUntil = seen;
+    }
+    await this.#persist();
+    return { ...bot };
+  }
+
+  /** Records that a provider has seen this agent's conversation up to `at`. */
+  async setProviderSeenUntil(id: string, provider: AgentProviderId, at: string): Promise<void> {
+    const bot = this.#requireBot(id);
+    bot.providerSeenUntil = { ...(bot.providerSeenUntil ?? {}), [provider]: at };
+    await this.#persist();
+  }
+
+  /** Records a provider change of this agent; its conversation shows a note there. */
+  async addConversationBreak(
     id: string,
     conversationBreak: ConversationBreak,
   ): Promise<BotSummary> {
     const bot = this.#requireBot(id);
-    bot.conversationBreak = {
-      ...conversationBreak,
-      carriedDeliveryIds: [...conversationBreak.carriedDeliveryIds],
-    };
+    const breaks = bot.conversationBreaks ?? [];
+    // Each note is named by its time: two switches within a millisecond still get two notes.
+    const last = breaks.at(-1);
+    const at =
+      last && Date.parse(conversationBreak.at) <= Date.parse(last.at)
+        ? new Date(Date.parse(last.at) + 1).toISOString()
+        : conversationBreak.at;
+    bot.conversationBreaks = [
+      ...breaks,
+      { ...conversationBreak, at, carriedDeliveryIds: [...conversationBreak.carriedDeliveryIds] },
+    ].slice(-CONVERSATION_BREAKS_MAX);
     await this.#persist();
     return { ...bot };
   }
@@ -456,16 +504,36 @@ function isStoredBot(value: unknown): value is StoredBot {
 function migrateStoredBot(bot: StoredBot): StoredBot {
   const storedShape: unknown = bot.avatarShape;
   const storedFallback: unknown = bot.fallbackModel;
-  const storedBreak: unknown = bot.conversationBreak;
-  const migrated: StoredBot = {
+  const legacy = bot as StoredBot & { conversationBreak?: unknown };
+  const storedBreak: unknown = legacy.conversationBreak;
+  const storedBreaks: unknown = bot.conversationBreaks;
+  const migrated: StoredBot & { conversationBreak?: unknown } = {
     ...bot,
     avatarShape: normalizeAvatarShape(storedShape) ?? DEFAULT_AVATAR_SHAPE,
     acceptsResearch: bot.acceptsResearch === true,
     fallbackModel:
       isAgentModel(storedFallback) && storedFallback !== bot.model ? storedFallback : null,
   };
-  // A break this build cannot read is dropped: the conversation then shows all of its messages.
-  if (!isConversationBreak(storedBreak)) delete migrated.conversationBreak;
+  // Builds before per-provider sessions kept only the latest change, in `conversationBreak`. A
+  // break this build cannot read is dropped: only its note goes.
+  delete migrated.conversationBreak;
+  const breaks = Array.isArray(storedBreaks)
+    ? storedBreaks.filter(isConversationBreak)
+    : isConversationBreak(storedBreak)
+      ? [storedBreak]
+      : [];
+  if (breaks.length) migrated.conversationBreaks = breaks.slice(-CONVERSATION_BREAKS_MAX);
+  else delete migrated.conversationBreaks;
+  const threads = providerRecord(bot.providerThreads, (value) => value.length > 0);
+  // Agents saved before per-provider sessions: the current thread is the current provider's.
+  if (bot.threadId && threads[providerOfModel(bot.model)] === undefined) {
+    threads[providerOfModel(bot.model)] = bot.threadId;
+  }
+  if (Object.keys(threads).length) migrated.providerThreads = threads;
+  else delete migrated.providerThreads;
+  const seen = providerRecord(bot.providerSeenUntil, (value) => !Number.isNaN(Date.parse(value)));
+  if (Object.keys(seen).length) migrated.providerSeenUntil = seen;
+  else delete migrated.providerSeenUntil;
   // Fields added after version 1 are optional: a malformed value is dropped, never fatal.
   const updatedAt: unknown = bot.instructionsUpdatedAt;
   if (updatedAt !== undefined && updatedAt !== null && typeof updatedAt !== "string") {
@@ -493,8 +561,26 @@ function isConversationBreak(value: unknown): value is ConversationBreak {
     isAgentModel(value.fromModel) &&
     isAgentModel(value.toModel) &&
     Array.isArray(value.carriedDeliveryIds) &&
-    value.carriedDeliveryIds.every((id) => typeof id === "string")
+    value.carriedDeliveryIds.every((id) => typeof id === "string") &&
+    (value.omittedCount === undefined ||
+      (typeof value.omittedCount === "number" &&
+        Number.isInteger(value.omittedCount) &&
+        value.omittedCount >= 0))
   );
+}
+
+/** The string values a stored per-provider record holds for known providers; others are dropped. */
+function providerRecord(
+  value: unknown,
+  valid: (value: string) => boolean,
+): Partial<Record<AgentProviderId, string>> {
+  const record: Partial<Record<AgentProviderId, string>> = {};
+  if (!isRecord(value)) return record;
+  for (const provider of AGENT_PROVIDER_IDS) {
+    const entry = value[provider];
+    if (typeof entry === "string" && valid(entry)) record[provider] = entry;
+  }
+  return record;
 }
 
 function isSetupDraft(value: unknown): value is AgentSetupDraft {
