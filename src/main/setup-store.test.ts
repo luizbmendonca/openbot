@@ -51,7 +51,7 @@ describe("setup store", () => {
     });
     await writeFile(
       path,
-      '{"version":2,"preferredProvider":"gemini","completedAt":"2026-01-01T00:00:00.000Z"}\n',
+      '{"version":2,"preferredProvider":"mistral","completedAt":"2026-01-01T00:00:00.000Z"}\n',
     );
     await expect(readSetupState(path)).resolves.toEqual({
       completed: false,

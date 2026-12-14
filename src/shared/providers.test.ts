@@ -4,9 +4,15 @@ import {
   AGENT_PROVIDER_IDS,
   AGENT_PROVIDERS,
   isAgentProviderId,
+  isBetaProvider,
   isCopilotModelId,
+  isGeminiModelId,
+  isGrokModelId,
+  isLazyProvider,
   providerOfModel,
   qualifyCopilotModel,
+  qualifyGeminiModel,
+  qualifyGrokModel,
   unqualifyModel,
 } from "./providers";
 
@@ -16,6 +22,45 @@ describe("agent providers", () => {
     expect(providerOfModel("claude-opus-5")).toBe("claude");
     expect(providerOfModel("copilot:gpt-5.4")).toBe("copilot");
     expect(providerOfModel("copilot:claude-sonnet-4.6")).toBe("copilot");
+    expect(providerOfModel("gemini:auto")).toBe("gemini");
+    expect(providerOfModel("gemini:gemini-2.5-pro")).toBe("gemini");
+  });
+
+  it("qualifies Gemini model ids and accepts only well-formed ones", () => {
+    expect(qualifyGeminiModel("gemini-2.5-pro")).toBe("gemini:gemini-2.5-pro");
+    expect(unqualifyModel("gemini:gemini-2.5-pro")).toBe("gemini-2.5-pro");
+    expect(isGeminiModelId("gemini:auto")).toBe(true);
+    expect(isGeminiModelId("gemini:")).toBe(false);
+    expect(isGeminiModelId("gemini:../../etc")).toBe(false);
+    expect(isAgentModel("gemini:gemini-3-pro-preview")).toBe(true);
+    expect(isAgentModel("gemini:a b")).toBe(false);
+    expect(isLazyProvider("gemini")).toBe(true);
+    expect(isLazyProvider("codex")).toBe(false);
+    expect(AGENT_PROVIDERS.gemini).toMatchObject({
+      label: "Gemini",
+      defaultModel: "gemini:auto",
+      capabilities: { bastionTools: true, askUser: true, nativeMemory: true, usage: "unavailable" },
+    });
+  });
+
+  it("qualifies Grok model ids and accepts only well-formed ones", () => {
+    expect(providerOfModel("grok:auto")).toBe("grok");
+    expect(providerOfModel("grok:grok-4.6")).toBe("grok");
+    expect(qualifyGrokModel("grok-4.6")).toBe("grok:grok-4.6");
+    expect(unqualifyModel("grok:grok-4.6")).toBe("grok-4.6");
+    expect(isGrokModelId("grok:auto")).toBe(true);
+    expect(isGrokModelId("grok:")).toBe(false);
+    expect(isGrokModelId("grok:../../etc")).toBe(false);
+    expect(isAgentModel("grok:grok-4.6")).toBe(true);
+    expect(isAgentModel("grok:a b")).toBe(false);
+    expect(isLazyProvider("grok")).toBe(true);
+    expect(AGENT_PROVIDERS.grok).toMatchObject({
+      label: "Grok",
+      runtimeLabel: "Grok Build",
+      defaultModel: "grok:auto",
+      beta: true,
+      capabilities: { bastionTools: true, askUser: true, nativeMemory: true, usage: "unavailable" },
+    });
   });
 
   it("qualifies and unqualifies Copilot model ids", () => {
@@ -35,9 +80,11 @@ describe("agent providers", () => {
   });
 
   it("declares capabilities for every provider", () => {
-    expect(AGENT_PROVIDER_IDS).toEqual(["codex", "claude", "copilot"]);
+    expect(AGENT_PROVIDER_IDS).toEqual(["codex", "claude", "copilot", "gemini", "grok"]);
     expect(isAgentProviderId("copilot")).toBe(true);
-    expect(isAgentProviderId("gemini")).toBe(false);
+    expect(isAgentProviderId("gemini")).toBe(true);
+    expect(isAgentProviderId("grok")).toBe(true);
+    expect(isAgentProviderId("xai")).toBe(false);
     expect(AGENT_PROVIDERS.copilot.capabilities).toMatchObject({
       workspaceTools: true,
       bastionTools: true,
@@ -46,5 +93,13 @@ describe("agent providers", () => {
       usage: "reported",
     });
     expect(AGENT_PROVIDERS.claude.capabilities.usage).toBe("unavailable");
+  });
+
+  it("labels the providers not yet tested with a real account as beta", () => {
+    expect(isBetaProvider("gemini")).toBe(true);
+    expect(isBetaProvider("grok")).toBe(true);
+    expect(isBetaProvider("codex")).toBe(false);
+    expect(isBetaProvider("claude")).toBe(false);
+    expect(isBetaProvider("copilot")).toBe(false);
   });
 });

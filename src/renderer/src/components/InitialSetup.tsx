@@ -10,7 +10,11 @@ import type {
   MacPermissionId,
   MacPermissionsState,
 } from "../../../shared/ipc";
-import { AGENT_PROVIDER_IDS, AGENT_PROVIDERS } from "../../../shared/providers";
+import {
+  AGENT_PROVIDER_IDS,
+  AGENT_PROVIDERS,
+  LAZY_AGENT_PROVIDERS,
+} from "../../../shared/providers";
 import { BastionMark } from "./BastionMark";
 import { ProviderPicker, type ProviderPickerOption } from "./ProviderPicker";
 
@@ -36,10 +40,15 @@ const RETRYABLE_STATES = new Set<AgentProviderState>([
 const PROVIDERS: Array<{
   id: AgentProviderId;
   name: string;
-}> = AGENT_PROVIDER_IDS.map((id) => ({ id, name: AGENT_PROVIDERS[id].label }));
+  beta: boolean;
+}> = AGENT_PROVIDER_IDS.map((id) => ({
+  id,
+  name: AGENT_PROVIDERS[id].label,
+  beta: AGENT_PROVIDERS[id].beta === true,
+}));
 
 /** Providers that start only on use; choosing one as the default checks it first. */
-const VERIFIED_ON_SAVE = new Set<AgentProviderId>(["copilot"]);
+const VERIFIED_ON_SAVE = new Set<AgentProviderId>(LAZY_AGENT_PROVIDERS);
 
 const PERMISSIONS: Array<{
   id: MacPermissionId;
@@ -93,7 +102,7 @@ export function InitialSetup(props: InitialSetupProps) {
   const selectedOption = createMemo(() =>
     providerOptions().find((provider) => provider.id === selectedProvider()),
   );
-  /** Copilot connects lazily: before it is the default, say whether it is verified or broken. */
+  /** Copilot, Gemini and Grok connect lazily: before one is the default, say whether it works. */
   const verificationNote = createMemo(() => {
     const option = selectedOption();
     if (!option || !VERIFIED_ON_SAVE.has(option.id) || option.state === "available") return null;

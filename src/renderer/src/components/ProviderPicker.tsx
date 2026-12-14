@@ -1,5 +1,6 @@
 import { createEffect, For, Show } from "solid-js";
 import type { AgentProviderId, AgentProviderState } from "../../../shared/ipc";
+import { BETA_PROVIDER_NOTE } from "../../../shared/providers";
 
 export interface ProviderPickerOption {
   id: AgentProviderId;
@@ -9,6 +10,8 @@ export interface ProviderPickerOption {
   email?: string | null;
   /** What the provider can do, in a few words. */
   detail?: string | null;
+  /** Not yet tested with a real account: labelled Beta. */
+  beta?: boolean;
 }
 
 interface ProviderPickerProps {
@@ -77,7 +80,12 @@ export function ProviderPicker(props: ProviderPickerProps) {
                   onChange={() => props.onChange(option.id)}
                 />
                 <span class="provider-picker-identity">
-                  <span class="provider-picker-name">{option.name}</span>
+                  <span class="provider-picker-name">
+                    {option.name}
+                    <Show when={option.beta}>
+                      <BetaBadge />
+                    </Show>
+                  </span>
                   <Show when={option.email}>
                     {(email) => <small class="provider-picker-email">{email()}</small>}
                   </Show>
@@ -96,6 +104,15 @@ export function ProviderPicker(props: ProviderPickerProps) {
       </div>
       <Show when={props.hint}>{(hint) => <p class="provider-picker-hint">{hint()}</p>}</Show>
     </div>
+  );
+}
+
+/** The Beta label of a provider not yet tested with a real account. */
+export function BetaBadge() {
+  return (
+    <small class="provider-beta-badge" title={BETA_PROVIDER_NOTE}>
+      Beta
+    </small>
   );
 }
 

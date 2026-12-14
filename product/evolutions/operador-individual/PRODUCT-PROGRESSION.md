@@ -1,13 +1,13 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "in_development"
-updated_at: "2026-12-14T12:15:00Z"
+status: "ready_for_deploy"
+updated_at: "2026-12-14T16:00:00Z"
 ---
 
 # Product Progression — Um operador que continua o trabalho
 
-> **Próximo alvo:** [Pacote e atualização](progression/pacote-e-atualizacao.md)
+> **Próximo alvo:** nenhuma fase pendente. A linha está `ready_for_deploy`.
 >
 > Em 13/12/2026 o owner ordenou as fases e escolheu começar por mais provedores. A linha e a fase
 > 01 ficam `ready_for_development`. Uma tarefa de Development executa uma fase por vez.
@@ -66,6 +66,20 @@ updated_at: "2026-12-14T12:15:00Z"
 > continua dentro do app. No mesmo dia a fase foi implementada, testada e validada de forma
 > independente. Falta o owner instalar o pacote no Mac e exercitar a atualização e a restauração,
 > então a fase continua `in_development`.
+>
+> Em 14/12/2026 a fase 05 foi entregue (PRs #48 e #50, release v0.2.0 instalada pelo owner). A
+> fase 05 fica `delivered`. O teste de atualização da 0.2.0 para a 0.2.1 fica para quando a 0.2.1
+> sair com o Grok.
+>
+> Em 14/12/2026 o GitHub Copilot (PR #31) e o modelo de reserva (PR #42) entraram na `main`,
+> testados no Mac do owner. O teste do Gemini no Mac mostrou que o Google não aceita mais login
+> pessoal no Gemini CLI desde 18/06/2026, então o Gemini passou a rodar pelo Antigravity CLI
+> (`agy acp`), com o mesmo adaptador ACP e a conta Google da pessoa. O owner não tem Gemini,
+> Antigravity nem Grok, e decidiu que Gemini e Grok entram implementados sem teste real, marcados
+> como beta no app, com uma issue para testar cada um depois. Gemini e Grok foram entregues na
+> mesma PR (#49), e não uma por provedor, porque ambos usam o mesmo adaptador e nenhum tem teste
+> real a separar. A fase foi implementada, testada por testes automatizados e validada de forma
+> independente. A fase 01 fica `delivered`, e a linha passa a `ready_for_deploy`.
 
 ## Base da mudança
 
@@ -77,11 +91,11 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | in_development |
+| 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | delivered |
 | 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | delivered |
 | 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | delivered |
 | 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O resultado de uma rotina ou conversa chega ao Gmail da pessoa, com aprovação, recibo e sem envio duplicado. | delivered |
-| 05 | [Pacote e atualização](progression/pacote-e-atualizacao.md) | A pessoa instala a primeira versão do Bastion por um pacote próprio e atualiza sem perder agentes e conversas. | in_development |
+| 05 | [Pacote e atualização](progression/pacote-e-atualizacao.md) | A pessoa instala a primeira versão do Bastion por um pacote próprio e atualiza sem perder agentes e conversas. | delivered |
 
 ## Cobertura da mudança
 
