@@ -793,6 +793,13 @@ export function App() {
             researchBoard={researchBoard()}
             researchConversations={researchConversations}
             onResearchBoardChange={setResearchBoard}
+            routineBoard={routineBoard()}
+            onRoutineBoardChange={applyRoutineBoard}
+            renderRoutineEmailStatus={(occurrence) => (
+              <Show when={routineEmailSends()[occurrence.id]}>
+                {(send) => <EmailSendStatus send={send()} compact />}
+              </Show>
+            )}
             onSendMessage={sendMessage}
             onSaveSetupIdentity={saveSetupIdentity}
             onChooseSetupWritingMode={chooseSetupWritingMode}

@@ -562,6 +562,79 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.getByRole("region", { name: "Missed runs" })).toBeInTheDocument();
   });
 
+  it("shows only this agent's routines in the Routines tab, opened from Settings", async () => {
+    const routine = {
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "Supplier summary",
+      botId: "chief",
+      text: "Summarize",
+      schedule: null,
+      requiresApproval: false,
+      emailResult: false,
+      endsAt: null,
+      version: 1,
+      checkedAt: 0,
+      webhookKey: null,
+      createdAt: "2026-12-14T12:00:00.000Z",
+      updatedAt: "2026-12-14T12:00:00.000Z",
+    };
+    const board = {
+      routines: [
+        routine,
+        {
+          ...routine,
+          id: "44444444-4444-4444-8444-444444444444",
+          name: "Sales digest",
+          botId: "sales",
+        },
+      ],
+      occurrences: [],
+      webhook: { origin: null, error: null },
+      started: true,
+      revision: 0,
+    };
+    Object.assign(window.openbot, { routines: { board: vi.fn().mockResolvedValue(board) } });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "View agent settings" }));
+    const section = screen.getByRole("region", { name: "Routines" });
+    expect(within(section).getByText("1 routine")).toBeInTheDocument();
+    await fireEvent.click(within(section).getByRole("button", { name: "Manage routines" }));
+
+    const panel = screen.getByRole("complementary", { name: "Subagents" });
+    const tab = within(panel).getByRole("tab", { name: "Routines" });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(within(panel).getByTestId("agent-panel-tab-badge-routines")).toHaveTextContent("1");
+    expect(await within(panel).findByText("Supplier summary")).toBeInTheDocument();
+    expect(within(panel).queryByText("Sales digest")).not.toBeInTheDocument();
+
+    // A missed run of this agent's routine, pushed live, highlights the tab and asks.
+    const missed = { count: 1, from: 0, to: 0, identity: "daily.UTC.2026-12-14 08:00" };
+    emitAgentEvent?.({
+      type: "routines-changed",
+      board: { ...board, routines: [{ ...routine, missed }, board.routines[1]], revision: 1 },
+    });
+    expect(await within(panel).findByRole("region", { name: "Missed runs" })).toBeInTheDocument();
+    expect(within(panel).getByTestId("agent-panel-tab-badge-routines")).toHaveClass(
+      "agent-panel-tab-badge-attention",
+    );
+
+    // A live board change keeps an open form: the tab's content is not rebuilt.
+    await fireEvent.click(within(panel).getByRole("button", { name: "New routine" }));
+    const form = within(panel).getByRole("form", { name: "New routine" });
+    expect(within(form).getByLabelText("Agent")).toHaveValue("chief");
+    await fireEvent.input(within(form).getByLabelText("Name"), { target: { value: "Kept" } });
+    emitAgentEvent?.({ type: "routines-changed", board: { ...board, revision: 2 } });
+    await waitFor(() =>
+      expect(within(panel).getByTestId("agent-panel-tab-badge-routines")).not.toHaveClass(
+        "agent-panel-tab-badge-attention",
+      ),
+    );
+    expect(within(panel).getByRole("form", { name: "New routine" })).toBe(form);
+    expect(within(form).getByLabelText("Name")).toHaveValue("Kept");
+  });
+
   it("shows a notice in the main window for missed routine runs", async () => {
     const routine = {
       id: "11111111-1111-4111-8111-111111111111",
@@ -3122,14 +3195,14 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.queryByRole("textbox", { name: "Agent description" })).not.toBeInTheDocument();
     expect(screen.queryByText("Description")).not.toBeInTheDocument();
 
-    // The Subagents button opens one panel with two tabs: Subagents first, then Context.
+    // The Subagents button opens one panel with its tabs: Subagents first, then Context, Routines.
     await fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
     const panel = screen.getByRole("complementary", { name: "Subagents" });
     expect(
       within(panel)
         .getAllByRole("tab")
         .map((tab) => tab.textContent),
-    ).toEqual(["Subagents", "Context"]);
+    ).toEqual(["Subagents", "Context", "Routines"]);
     expect(within(panel).getByRole("tab", { name: "Subagents" })).toHaveAttribute(
       "aria-selected",
       "true",

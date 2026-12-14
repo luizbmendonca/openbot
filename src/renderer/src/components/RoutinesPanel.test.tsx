@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-lib
 import { createSignal, type JSX } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Occurrence, Routine, RoutineBoard } from "../../../shared/routines";
-import { RoutinesPanel } from "./RoutinesPanel";
+import { RoutinesManager, RoutinesPanel } from "./RoutinesPanel";
 
 const BOTS = [
   { id: "chief", name: "Chief" },
@@ -575,5 +575,201 @@ describe("RoutinesPanel", () => {
       "Chief",
       "Sales",
     ]);
+  });
+});
+
+describe("RoutinesManager for one agent", () => {
+  const SALES_ROUTINE: Routine = {
+    ...ROUTINE,
+    id: "55555555-5555-4555-8555-555555555555",
+    name: "Sales digest",
+    botId: "sales",
+  };
+  const MISSED = { count: 1, from: 0, to: 0, identity: "daily.UTC.2026-12-14 09:00" };
+
+  function renderTab(initial: RoutineBoard | null = null, botId = "sales") {
+    render(() => {
+      const [value, setValue] = createSignal<RoutineBoard | null>(initial);
+      return <RoutinesManager botId={botId} bots={BOTS} board={value()} onBoardChange={setValue} />;
+    });
+  }
+
+  it("shows only this agent's routines, missed runs and occurrences", async () => {
+    current = board(
+      [
+        { ...ROUTINE, missed: MISSED },
+        { ...SALES_ROUTINE, missed: { ...MISSED, count: 3 } },
+      ],
+      [
+        occurrence({ id: "66666666-6666-4666-8666-666666666666", detail: "Chief run" }),
+        occurrence({
+          id: "77777777-7777-4777-8777-777777777777",
+          routineId: SALES_ROUTINE.id,
+          botId: "sales",
+          detail: "Sales run",
+        }),
+      ],
+    );
+    renderTab();
+    await screen.findByRole("button", { name: "Edit Sales digest" });
+    const list = screen.getByRole("region", { name: "Routines" });
+    expect(within(list).getByText("Sales digest")).toBeInTheDocument();
+    expect(within(list).queryByText("Supplier summary")).not.toBeInTheDocument();
+    // The agent is implied: no "Agent:" line per routine, and no Close button.
+    expect(within(list).queryByText(/^Agent:/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
+
+    const occurrences = screen.getByRole("region", { name: "Occurrences" });
+    expect(within(occurrences).getByText("Sales run")).toBeInTheDocument();
+    expect(within(occurrences).queryByText("Chief run")).not.toBeInTheDocument();
+
+    const banner = screen.getByRole("region", { name: "Missed runs" });
+    expect(banner).toHaveTextContent(/^Sales digest: 3 runs between/);
+    expect(banner).not.toHaveTextContent("Supplier summary");
+    await fireEvent.click(
+      within(banner).getByRole("button", { name: "Run the missed run of Sales digest now" }),
+    );
+    expect(window.openbot.routines.runMissed).toHaveBeenCalledWith(
+      SALES_ROUTINE.id,
+      MISSED.identity,
+    );
+  });
+
+  it("keeps Run now disabled with the hint until agents finish starting", async () => {
+    current = { ...board([{ ...SALES_ROUTINE, missed: MISSED }]), started: false };
+    renderTab(current);
+    const banner = await screen.findByRole("region", { name: "Missed runs" });
+    expect(banner).toHaveTextContent("Available once agents finish starting.");
+    expect(
+      within(banner).getByRole("button", { name: "Run the missed run of Sales digest now" }),
+    ).toBeDisabled();
+    await fireEvent.click(
+      within(banner).getByRole("button", { name: "Dismiss the missed runs of Sales digest" }),
+    );
+    expect(window.openbot.routines.dismissMissed).toHaveBeenCalledWith(SALES_ROUTINE.id);
+  });
+
+  it("creates a new routine for this agent, with the agent locked", async () => {
+    renderTab();
+    expect(await screen.findByText("This agent has no routines yet.")).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "New routine" }));
+    const form = screen.getByRole("form", { name: "New routine" });
+    const agent = within(form).getByLabelText("Agent");
+    expect(agent).toHaveValue("sales");
+    expect(agent).toBeDisabled();
+    await fireEvent.input(within(form).getByLabelText("Name"), { target: { value: "Digest" } });
+    await fireEvent.input(within(form).getByLabelText("Request"), {
+      target: { value: "Summarize sales" },
+    });
+    await fireEvent.change(within(form).getByLabelText("Schedule"), {
+      target: { value: "random" },
+    });
+    await fireEvent.input(within(form).getByLabelText("Time zone"), { target: { value: "UTC" } });
+    await fireEvent.click(within(form).getByLabelText("Requires approval before each delivery"));
+    await fireEvent.click(within(form).getByLabelText("Send the result by e-mail"));
+    await fireEvent.click(within(form).getByRole("button", { name: "Save routine" }));
+    await waitFor(() =>
+      expect(window.openbot.routines.save).toHaveBeenCalledWith({
+        id: null,
+        expectedVersion: 0,
+        draft: {
+          name: "Digest",
+          botId: "sales",
+          text: "Summarize sales",
+          schedule: {
+            kind: "random",
+            count: 3,
+            window: { start: "08:00", end: "18:00" },
+            zone: "UTC",
+            missed: "ask",
+          },
+          requiresApproval: true,
+          emailResult: true,
+          endsAt: null,
+        },
+      }),
+    );
+  });
+
+  it("does not offer New routine while this agent is being created", async () => {
+    render(() => (
+      <RoutinesManager
+        botId="draft"
+        bots={[{ id: "draft", name: "Draft agent", settingUp: true }, ...BOTS]}
+        board={board([])}
+        onBoardChange={() => undefined}
+      />
+    ));
+    expect(await screen.findByRole("button", { name: "New routine" })).toBeDisabled();
+  });
+
+  it("edits, fires and deletes this agent's routine", async () => {
+    current = board([ROUTINE, SALES_ROUTINE]);
+    vi.mocked(window.openbot.routines.save).mockImplementation(async () => SALES_ROUTINE);
+    vi.mocked(window.openbot.routines.fire).mockImplementation(async () =>
+      occurrence({ routineId: SALES_ROUTINE.id, botId: "sales" }),
+    );
+    renderTab(current);
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Sales digest" }));
+    const form = screen.getByRole("form", { name: "Edit routine" });
+    expect(within(form).getByLabelText("Agent")).toBeDisabled();
+    expect(within(form).getByRole("region", { name: "Webhook" })).toBeInTheDocument();
+    await fireEvent.input(within(form).getByLabelText("Name"), {
+      target: { value: "Sales digest v2" },
+    });
+    await fireEvent.click(within(form).getByRole("button", { name: "Save routine" }));
+    await waitFor(() =>
+      expect(window.openbot.routines.save).toHaveBeenCalledWith({
+        id: SALES_ROUTINE.id,
+        expectedVersion: 1,
+        draft: expect.objectContaining({ name: "Sales digest v2", botId: "sales" }),
+      }),
+    );
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Fire Sales digest now" }));
+    await waitFor(() =>
+      expect(window.openbot.routines.fire).toHaveBeenCalledWith(
+        SALES_ROUTINE.id,
+        expect.any(String),
+      ),
+    );
+    const remove = await screen.findByRole("button", { name: "Delete Sales digest" });
+    await waitFor(() => expect(remove).toBeEnabled());
+    await fireEvent.click(remove);
+    await waitFor(() =>
+      expect(window.openbot.routines.delete).toHaveBeenCalledWith(SALES_ROUTINE.id),
+    );
+  });
+
+  it("approves and reconciles this agent's occurrences", async () => {
+    current = board(
+      [SALES_ROUTINE],
+      [
+        occurrence({ routineId: SALES_ROUTINE.id, botId: "sales", state: "awaiting-approval" }),
+        occurrence({
+          id: "88888888-8888-4888-8888-888888888888",
+          routineId: SALES_ROUTINE.id,
+          botId: "sales",
+          state: "uncertain",
+        }),
+      ],
+    );
+    renderTab(current);
+    const occurrences = await screen.findByRole("region", { name: "Occurrences" });
+    await fireEvent.click(within(occurrences).getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(window.openbot.routines.approve).toHaveBeenCalledWith(
+        "22222222-2222-4222-8222-222222222222",
+        "digest-synth",
+      ),
+    );
+    const reconcile = within(occurrences).getByRole("button", { name: "Reconcile" });
+    await waitFor(() => expect(reconcile).toBeEnabled());
+    await fireEvent.click(reconcile);
+    await waitFor(() =>
+      expect(window.openbot.routines.reconcile).toHaveBeenCalledWith(
+        "88888888-8888-4888-8888-888888888888",
+      ),
+    );
   });
 });

@@ -6144,3 +6144,57 @@ textarea {
   color: var(--text-secondary, rgba(255, 255, 255, 0.7));
   font-size: 11px;
 }
+
+.agent-panel-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-panel-tab-badge {
+  display: inline-grid;
+  min-width: 16px;
+  height: 16px;
+  place-items: center;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  padding: 0 4px;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+.agent-panel-tab-badge-attention {
+  background: #ffb35c;
+  color: #050505;
+}
+
+.agent-routines-intro {
+  margin: 0;
+}
+
+/* The routine list, form and occurrences fit the narrow agent panel. */
+.agent-routines .connection-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 10px 11px;
+}
+
+.agent-routines .connection-row > .routine-row-actions {
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+}
+
+.agent-routines .routine-missed-row {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.agent-routines .routine-schedule {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.agent-routines .connections-list {
+  margin-top: 16px;
+}
