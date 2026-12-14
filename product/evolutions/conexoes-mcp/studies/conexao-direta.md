@@ -1,7 +1,8 @@
 # Estudo · Como cadastrar um MCP direto no Bastion
 
-> **Leia quando:** for decidir a estratégia de implementação da conexão direta da
-> [fase 02](../progression/qualquer-origem-e-ferramenta-corporativa.md). É material de apoio, não
+> **Leia quando:** for entregar a conexão direta das fases
+> [02A](../progression/qualquer-endereco-ou-comando.md) e
+> [02B](../progression/servicos-com-app-proprio-e-catalogo.md). É material de apoio, não
 > decide escopo nem ordem. Escrito em 14/12/2026 a pedido do owner, antes de qualquer código.
 
 ## Pergunta
@@ -115,14 +116,14 @@ virar uma evolução depois, se o atrito do modo pessoal pesar.
 - Produto e direção técnica: incluir o cliente informado pela pessoa (obrigatório no Google), o
   campo seguro para segredos e o caso stdio com segredos no cofre. É um ajuste pequeno no
   [PRODUCT-CHANGE](../PRODUCT-CHANGE.md), na [direção técnica](../TECHNICAL-DIRECTION.md#conexão-direta)
-  e no brief da fase 02. Precisa da decisão do owner.
+  e nos briefs das fases. Feito em 14/12/2026, depois da decisão do owner.
 - Código: tipo de referência `direct`, cliente MCP (HTTP e stdio), fluxo OAuth com retorno local,
   tokens no cofre e renovação, despacho no `ConnectionsService`, passos novos no assistente, grupo
   "configurados direto" na tela.
 - Testes: servidor MCP falso com OAuth (401, metadata, troca de código, renovação, `403` de escopo)
   para MCP01, MCP02 e MCP05, e ensaio real com o Google no Mac do owner.
 
-## Dúvidas que o Development confirma ao entregar a fase 02
+## Dúvidas que o Development confirma ao entregar a fase 02B
 
 Não é uma fase nem um portão. São as primeiras coisas a checar com o Google real no Mac do owner,
 porque podem mudar o desenho do login:
@@ -134,11 +135,10 @@ porque podem mudar o desenho do login:
 3. O token de renovação do modo pessoal dura, ou vence em dias como apps em teste?
 4. Um login só com escopos de Gmail, Drive e Calendar serve para os três servidores?
 
-## Decisões em aberto para o owner
+## O que o owner decidiu depois deste estudo
 
-- Adotar a opção A como direção da conexão direta.
-- Aceitar que, no Google, a pessoa cria o próprio cliente no Google Cloud (modo pessoal), e deixar o
-  cliente embutido (opção C) para depois.
-- Onde publicar o metadata document do Bastion (uma URL HTTPS fixa sob controle do owner), ou adiar
-  e usar só cliente informado e registro dinâmico.
-- A ordem de entrega dentro da fase 02 (por exemplo, conexão direta primeiro).
+Em 14/12/2026 o owner aprovou o plano que adota a opção A, aceita o cliente criado pela pessoa no
+Google e deixa o cliente embutido (opção C) fora. A fase 02 foi dividida: a conexão direta por
+endereço ou comando é a [fase 02A](../progression/qualquer-endereco-ou-comando.md), e os serviços
+com app próprio, como o Google, são a [fase 02B](../progression/servicos-com-app-proprio-e-catalogo.md).
+Continua em aberto onde publicar o metadata document e a página de retorno do Bastion.

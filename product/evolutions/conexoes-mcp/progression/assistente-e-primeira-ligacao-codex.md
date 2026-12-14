@@ -48,7 +48,7 @@ O Bastion sobre o OpenBot v0.1.11, com os agentes que ele já entrega.
 
 ## Fora desta fase
 
-- Outras origens, ferramentas corporativas e conexão direta (fase 02).
+- Conexão direta, catálogo, outras origens e ferramentas corporativas (fases 02A, 02B e 02C).
 - Reinício, mesmo nome em origens diferentes e remover ligação (fase 03).
 - Controle por agente ou tarefa ([issue #23](https://github.com/luizbmendonca/openbot/issues/23)).
 
