@@ -17,8 +17,11 @@ export interface WebhookEventRecord {
   occurrenceId: string;
 }
 
+/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
+export const ROUTINE_STATE_VERSION = 1;
+
 export interface RoutineState {
-  version: 1;
+  version: typeof ROUTINE_STATE_VERSION;
   /** The loopback port the webhook listened on last; null until it listened once. */
   port: number | null;
   routines: Routine[];
@@ -144,7 +147,7 @@ export class RoutineStore {
 function isStoredState(value: unknown): value is RoutineState {
   return (
     isRecord(value) &&
-    value.version === 1 &&
+    value.version === ROUTINE_STATE_VERSION &&
     (value.port === null ||
       (typeof value.port === "number" && Number.isInteger(value.port) && value.port >= 0)) &&
     Array.isArray(value.routines) &&

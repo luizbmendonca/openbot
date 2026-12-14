@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "in_development"
-updated_at: "2026-12-14T08:45:00Z"
+updated_at: "2026-12-14T12:15:00Z"
 ---
 
 # Product Progression — Um operador que continua o trabalho
@@ -57,6 +57,10 @@ updated_at: "2026-12-14T08:45:00Z"
 >
 > Em 14/12/2026 os ajustes do agendador foram implementados, validados de forma independente e
 > testados no Mac do owner com o Codex respondendo de verdade. A fase 02 volta a `delivered`.
+>
+> Em 14/12/2026 o owner pediu para começar a fase 05 já, com o modelo de reserva e o Grok na
+> `main`, sem esperar o fim da fase 01. O Development da fase 05 começou (fase 05
+> `in_development`).
 
 ## Base da mudança
 
@@ -72,7 +76,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | delivered |
 | 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | delivered |
 | 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O resultado de uma rotina ou conversa chega ao Gmail da pessoa, com aprovação, recibo e sem envio duplicado. | delivered |
-| 05 | [Pacote e atualização](progression/pacote-e-atualizacao.md) | A pessoa instala a primeira versão do Bastion por um pacote próprio e atualiza sem perder agentes e conversas. | ready_for_development |
+| 05 | [Pacote e atualização](progression/pacote-e-atualizacao.md) | A pessoa instala a primeira versão do Bastion por um pacote próprio e atualiza sem perder agentes e conversas. | in_development |
 
 ## Cobertura da mudança
 

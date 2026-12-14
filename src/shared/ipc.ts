@@ -15,6 +15,7 @@ export const IPC_CHANNELS = {
   updateCheck: "update:check",
   updateDownload: "update:download",
   updateInstall: "update:install",
+  updateOpenDownload: "update:open-download",
   updateEvent: "update:event",
   maintenanceExportData: "maintenance:export-data",
   maintenanceExportDiagnostics: "maintenance:export-diagnostics",
@@ -86,11 +87,26 @@ export const IPC_CHANNELS = {
 
 export type DesktopPlatform = "darwin" | "win32" | "linux";
 
+/** Where an installed build came from and updates from; null for a development build. */
+export interface AppOrigin {
+  owner: string;
+  repo: string;
+  channel: "stable";
+}
+
 export interface AppInfo {
   name: string;
   version: string;
   platform: DesktopPlatform;
+  origin: AppOrigin | null;
 }
+
+/**
+ * "install": the app downloads and installs updates itself (Windows).
+ * "notify": the app only says a version is available and links to its download (macOS, ad-hoc
+ * signed, cannot replace itself).
+ */
+export type UpdateMode = "install" | "notify";
 
 export type UpdatePhase =
   | "idle"
@@ -105,11 +121,14 @@ export type UpdatePhase =
 
 export interface UpdateStatus {
   phase: UpdatePhase;
+  mode: UpdateMode;
   currentVersion: string;
   availableVersion: string | null;
   progress: number | null;
   checkedAt: string | null;
   message: string | null;
+  /** Notify mode: the release page of availableVersion, opened by `openDownload`. */
+  downloadUrl: string | null;
 }
 
 export interface ExportResult {
@@ -900,6 +919,8 @@ export interface UpdateDesktopApi {
   check: () => Promise<UpdateStatus>;
   download: () => Promise<UpdateStatus>;
   install: () => Promise<void>;
+  /** Notify mode: opens the available version's release page in the default browser. */
+  openDownload: () => Promise<void>;
   onEvent: (listener: (status: UpdateStatus) => void) => () => void;
 }
 

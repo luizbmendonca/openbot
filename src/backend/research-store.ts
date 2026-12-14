@@ -13,8 +13,11 @@ import type {
 } from "../shared/research";
 import { isRecord } from "./protocol";
 
+/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
+export const RESEARCH_STATE_VERSION = 2;
+
 export interface ResearchState {
-  version: 2;
+  version: typeof RESEARCH_STATE_VERSION;
   runs: ResearchRun[];
   /** Normalized revoked URLs per agent. */
   revocations: Record<string, string[]>;
@@ -233,7 +236,7 @@ function isRevocations(value: unknown): value is Record<string, string[]> {
 function isStoredState(value: unknown): value is ResearchState {
   return (
     isRecord(value) &&
-    value.version === 2 &&
+    value.version === RESEARCH_STATE_VERSION &&
     Array.isArray(value.runs) &&
     value.runs.every(isStoredRun) &&
     isRevocations(value.revocations)

@@ -132,6 +132,7 @@ const openbotApi: OpenBotDesktopApi = {
     check: () => ipcRenderer.invoke(IPC_CHANNELS.updateCheck),
     download: () => ipcRenderer.invoke(IPC_CHANNELS.updateDownload),
     install: () => ipcRenderer.invoke(IPC_CHANNELS.updateInstall),
+    openDownload: () => ipcRenderer.invoke(IPC_CHANNELS.updateOpenDownload),
     onEvent: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, status: UpdateStatus) => listener(status);
       ipcRenderer.on(IPC_CHANNELS.updateEvent, handler);

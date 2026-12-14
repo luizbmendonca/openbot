@@ -33,8 +33,11 @@ import { isRecord } from "./protocol";
 
 type StoredBot = BotSummary;
 
+/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
+export const BOT_STATE_VERSION = 1;
+
 interface StoredState {
-  version: 1;
+  version: typeof BOT_STATE_VERSION;
   examplesInitialized: boolean;
   bots: StoredBot[];
 }
@@ -326,7 +329,7 @@ export class BotStore {
       const parsed: unknown = JSON.parse(await readFile(this.#statePath, "utf8"));
       if (
         !isRecord(parsed) ||
-        parsed.version !== 1 ||
+        parsed.version !== BOT_STATE_VERSION ||
         typeof parsed.examplesInitialized !== "boolean" ||
         !Array.isArray(parsed.bots) ||
         !parsed.bots.every(isStoredBot)

@@ -7,3 +7,6 @@ export const APP_NAME = "Bastion";
  */
 export const USER_DATA_FOLDER = "OpenBot";
 export const DEVELOPMENT_USER_DATA_FOLDER = "OpenBot Dev";
+
+/** The GitHub repository that publishes Bastion releases (electron-builder.yml `publish`). */
+export const RELEASE_REPOSITORY = { owner: "luizbmendonca", repo: "openbot" } as const;
