@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoutineDraft } from "../shared/routines";
 import {
   type RoutinePort,
@@ -171,5 +171,71 @@ describe("RoutineService manual fire", () => {
     const routine = await service.save(null, 0, DRAFT);
     await service.fire(routine.id, randomUUID());
     expect(boards.at(-1)).toBe(1);
+  });
+});
+
+describe("RoutineService restart and reconcile", () => {
+  /** Fires with an enqueue that never returns, then reopens the store as after a crash. */
+  async function interruptedFire(commitInMailbox: boolean) {
+    const routine = await service.save(null, 0, DRAFT);
+    mailbox.gate = new Promise<void>(() => undefined);
+    const pending = service.fire(routine.id, randomUUID());
+    void pending;
+    await vi.waitFor(() => expect(mailbox.enqueues).toBe(1));
+    const [occurrence] = service.board().occurrences;
+    expect(occurrence.state).toBe("delivering");
+    if (commitInMailbox) {
+      mailbox.messages.set(routineIdempotencyKey(routine.id, occurrence.id), {
+        id: "message-committed",
+        botId: "chief",
+        text: DRAFT.text,
+      });
+    }
+    mailbox.gate = null;
+    service = await open();
+    return { routine, occurrence };
+  }
+
+  it("shows an interrupted delivery as uncertain and never redelivers it on its own", async () => {
+    const { occurrence } = await interruptedFire(false);
+    expect(service.board().occurrences[0]).toMatchObject({
+      id: occurrence.id,
+      state: "uncertain",
+      detail: "App restarted during delivery; reconcile.",
+    });
+    await service.start();
+    await service.tick();
+    expect(mailbox.enqueues).toBe(1);
+    expect(service.board().occurrences[0].state).toBe("uncertain");
+  });
+
+  it("reconciles to delivered without enqueueing when the mailbox already has it", async () => {
+    const { occurrence } = await interruptedFire(true);
+    const reconciled = await service.reconcile(occurrence.id);
+    expect(reconciled).toMatchObject({ state: "delivered", messageId: "message-committed" });
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("delivers once under the same key when the mailbox does not have it", async () => {
+    const { routine, occurrence } = await interruptedFire(false);
+    const reconciled = await service.reconcile(occurrence.id);
+    expect(reconciled.state).toBe("delivered");
+    expect(mailbox.enqueues).toBe(2);
+    expect(mailbox.messages.size).toBe(1);
+    expect(reconciled.messageId).toBe(
+      mailbox.messages.get(routineIdempotencyKey(routine.id, occurrence.id))?.id,
+    );
+    await expect(service.reconcile(occurrence.id)).rejects.toThrow("Only an uncertain");
+    expect(mailbox.enqueues).toBe(2);
+  });
+
+  it("reconciles only uncertain occurrences", async () => {
+    const routine = await service.save(null, 0, DRAFT);
+    const delivered = await service.fire(routine.id, randomUUID());
+    await expect(service.reconcile(delivered.id)).rejects.toThrow("Only an uncertain");
+    const held = await service.save(null, 0, { ...DRAFT, requiresApproval: true });
+    const waiting = await service.fire(held.id, randomUUID());
+    await expect(service.reconcile(waiting.id)).rejects.toThrow("Only an uncertain");
+    expect(mailbox.enqueues).toBe(1);
   });
 });

@@ -136,4 +136,28 @@ describe("RoutinesPanel", () => {
     await fireEvent.click(await screen.findByRole("button", { name: "Fire Supplier summary now" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("no longer exists");
   });
+
+  it("shows an uncertain delivery with its reason and reconciles it", async () => {
+    current = board(
+      [ROUTINE],
+      [
+        occurrence({
+          state: "uncertain",
+          messageId: null,
+          detail: "App restarted during delivery; reconcile.",
+        }),
+      ],
+    );
+    renderPanel();
+    const occurrences = await screen.findByRole("region", { name: "Occurrences" });
+    expect(within(occurrences).getByText("Uncertain")).toBeInTheDocument();
+    expect(within(occurrences).getByText(/App restarted during delivery/)).toBeInTheDocument();
+    current = board([ROUTINE], [occurrence({ state: "delivered" })]);
+    await fireEvent.click(within(occurrences).getByRole("button", { name: "Reconcile" }));
+    expect(window.openbot.routines.reconcile).toHaveBeenCalledWith(
+      "22222222-2222-4222-8222-222222222222",
+    );
+    await waitFor(() => expect(screen.getByText("Delivered")).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Reconcile" })).not.toBeInTheDocument();
+  });
 });
