@@ -1,12 +1,28 @@
 # Changelog
 
-All notable changes to OpenBot will be documented here. The project follows
+All notable changes to Bastion will be documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### Added
 
+- Routines: run an agent's task by hand, on a schedule (daily, by interval or weekdays, with an
+  optional end date) or from a local webhook, with one delivery per run and a prompt about missed
+  runs after reopening.
+- Delegated research: an agent opens a child session to research and returns findings, sources
+  and gaps; child sessions appear in the sidebar.
+- Send a routine or conversation result by Gmail, with approval, receipt and no duplicate sends.
+- GitHub Copilot as an agent provider, and a backup model with a confirmed switch.
+- Guided agent creation with an editable prompt in the Context tab, and avatar choice on the name
+  card.
+- Installed builds show their version and origin (`luizbmendonca/openbot`) in the account menu.
+  On macOS a new version is announced and its release page opens; on Windows it downloads and
+  installs in the app.
+- The first launch of a new version copies the profile into `backups/` (last three kept). A
+  version that finds a profile written by a newer one lists what it can't read and changes nothing.
 - Back up data… in the account menu saves a complete backup (format 2): agents, conversation
   snapshots, inbox, routines, research, connectors, email history, setup, and the `~/OpenBot/Bots`
   and `~/OpenBot/Shared` folders, with a SHA-256 checksum per file. The Gmail app password is never
