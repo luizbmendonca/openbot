@@ -5366,3 +5366,68 @@ textarea {
 .email-state-failed {
   color: #ff8278;
 }
+
+/* Guided agent creation: identity step and the proposed prompt card. */
+.agent-identity-card {
+  display: grid;
+  gap: 2px;
+}
+
+.agent-identity-card .choice-options {
+  margin-top: 8px;
+}
+
+.agent-identity-card .prompt-submit {
+  margin-top: 8px;
+}
+
+.prompt-proposal-card {
+  width: 100%;
+  margin: 0;
+}
+
+.prompt-proposal-editor {
+  display: block;
+  width: 100%;
+  min-height: 240px;
+  resize: vertical;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  outline: 0;
+  background: rgba(0, 0, 0, 0.22);
+  padding: 10px 11px;
+  color: var(--openbot-white);
+  caret-color: var(--openbot-white);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.prompt-proposal-editor:focus {
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.prompt-proposal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prompt-proposal-count {
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 11px;
+}
+
+.prompt-proposal-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.prompt-proposal-secondary {
+  border: 0;
+  background: transparent;
+  padding: 7px 9px;
+  color: var(--text-secondary, rgba(255, 255, 255, 0.7));
+  font-size: 11px;
+}

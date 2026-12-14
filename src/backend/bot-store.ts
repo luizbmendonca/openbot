@@ -2,6 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
+  AGENT_NAME_MAX_LENGTH,
+  AGENT_PURPOSE_MAX_LENGTH,
+  roleFromPurpose,
+  templatePrompt,
+} from "../shared/agent-setup";
+import {
   AGENT_INSTRUCTION_UPDATES_MAX,
   AGENT_INSTRUCTIONS_MAX_LENGTH,
   AGENT_SETUP_STAGES,
@@ -11,12 +17,14 @@ import {
   BOT_AVATAR_SHAPES,
   type BotAvatarShape,
   type BotSummary,
+  type ConfirmAgentSetupInput,
   DEFAULT_AVATAR_SHAPE,
   isAgentModel,
   isAvatarColor,
   isClaudeModel,
   isReasoningEffort,
   normalizeAvatarShape,
+  type SaveAgentSetupStepInput,
   type UpdateBotInput,
 } from "../shared/ipc";
 import { isRecord } from "./protocol";
@@ -88,6 +96,7 @@ export class BotStore {
 
   async createBot(): Promise<BotSummary> {
     const record = this.#createRecord(`bot-${randomUUID()}`, "New agent", "New teammate");
+    record.setup = { stage: "model", updatedAt: new Date().toISOString() };
     this.#state.bots.unshift(record);
     await mkdir(record.workspacePath, { recursive: true, mode: 0o700 });
     await this.#persist();
@@ -122,6 +131,70 @@ export class BotStore {
     if (input.avatarShape !== undefined) bot.avatarShape = input.avatarShape;
     if (input.avatarColor !== undefined) bot.avatarColor = input.avatarColor;
     bot.updatedAt = new Date().toISOString();
+    await this.#persist();
+    return { ...bot };
+  }
+
+  /**
+   * Saves progress of the guided creation so closing the app resumes it. The name and the title
+   * (from the purpose line) are applied as soon as they are given. Reaching `review` without a
+   * proposal fills it with the deterministic template; the prompt itself is not saved here.
+   */
+  async saveSetupStep(input: SaveAgentSetupStepInput): Promise<BotSummary> {
+    const bot = this.#requireBot(input.botId);
+    const current = bot.setup;
+    if (!current) throw new Error("This agent is already set up.");
+    const setup = { ...current };
+    const now = new Date().toISOString();
+    if (input.name !== undefined || input.purpose !== undefined) {
+      if (input.name !== undefined) {
+        setup.name = requiredText(input.name, "Agent name", AGENT_NAME_MAX_LENGTH);
+        bot.name = setup.name;
+      }
+      if (input.purpose !== undefined) {
+        setup.purpose = requiredText(input.purpose, "Purpose", AGENT_PURPOSE_MAX_LENGTH);
+        bot.role = roleFromPurpose(setup.purpose);
+      }
+      // A new identity makes any earlier questions and proposal stale.
+      delete setup.questions;
+      delete setup.answers;
+      delete setup.proposal;
+    }
+    if (input.stage !== "model" && (!setup.name || !setup.purpose)) {
+      throw new Error("Give the agent a name and a purpose first.");
+    }
+    if (input.answers !== undefined) setup.answers = input.answers;
+    if (input.stage === "review" && setup.proposal === undefined) {
+      setup.proposal = templatePrompt({
+        name: setup.name ?? bot.name,
+        purpose: setup.purpose ?? bot.role,
+        questions: setup.questions,
+        answers: setup.answers,
+      });
+    }
+    setup.stage = input.stage;
+    setup.updatedAt = now;
+    bot.setup = setup;
+    bot.updatedAt = now;
+    await this.#persist();
+    return { ...bot };
+  }
+
+  /**
+   * Saves the reviewed prompt as the agent's initial prompt and ends the guided creation. Writing
+   * the first prompt is not a later change, so it adds no "Instructions updated" line.
+   */
+  async confirmSetup(input: ConfirmAgentSetupInput): Promise<BotSummary> {
+    const bot = this.#requireBot(input.botId);
+    if (!bot.setup) throw new Error("This agent is already set up.");
+    if (!bot.setup.name || !bot.setup.purpose) {
+      throw new Error("Give the agent a name and a purpose first.");
+    }
+    const now = new Date().toISOString();
+    bot.description = requiredText(input.prompt, "Prompt", AGENT_INSTRUCTIONS_MAX_LENGTH);
+    bot.instructionsUpdatedAt = now;
+    delete bot.setup;
+    bot.updatedAt = now;
     await this.#persist();
     return { ...bot };
   }
@@ -315,8 +388,24 @@ function isSetupDraft(value: unknown): value is AgentSetupDraft {
     (value.name === undefined || typeof value.name === "string") &&
     (value.purpose === undefined || typeof value.purpose === "string") &&
     (value.proposal === undefined || typeof value.proposal === "string") &&
-    (value.questions === undefined || Array.isArray(value.questions)) &&
-    (value.answers === undefined || isRecord(value.answers))
+    (value.questions === undefined ||
+      (Array.isArray(value.questions) && value.questions.every(isSetupQuestion))) &&
+    (value.answers === undefined ||
+      (isRecord(value.answers) &&
+        Object.values(value.answers).every(
+          (answer) => Array.isArray(answer) && answer.every((item) => typeof item === "string"),
+        )))
+  );
+}
+
+function isSetupQuestion(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.header === "string" &&
+    typeof value.question === "string" &&
+    typeof value.isSecret === "boolean" &&
+    (value.options === null || Array.isArray(value.options))
   );
 }
 

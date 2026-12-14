@@ -5,10 +5,8 @@ import type { EmailBoard, EmailSend } from "../../shared/email";
 import type {
   AccountUsage,
   AgentEvent,
-  AgentModelId,
   AgentModelOption,
   AgentProviderId,
-  AgentReasoningEffort,
   AgentStatus,
   AppInfo,
   AppSetupState,
@@ -29,6 +27,7 @@ import {
   normalizeAvatarShape,
 } from "../../shared/ipc";
 import type { RoutineBoard } from "../../shared/routines";
+import type { AgentWritingMode } from "./components/AgentSetupFlow";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
 import { EmailConnectorPanel } from "./components/EmailConnectorPanel";
@@ -70,33 +69,6 @@ const LEFT_PANEL_DEFAULT = 275;
 const LEFT_PANEL_MIN = 220;
 const LEFT_PANEL_MAX = 360;
 
-const ONBOARDING_PROFILES: Record<
-  string,
-  { role: string; description: string; firstMessage: string }
-> = {
-  "Work & projects": {
-    role: "Work & projects",
-    description:
-      "Helps plan, organize, and execute ongoing work and projects while keeping priorities, next steps, and deliverables clear.",
-    firstMessage:
-      "Focus on my work and projects. Help me plan, organize, and execute them proactively.",
-  },
-  "Research & writing": {
-    role: "Research & writing",
-    description:
-      "Researches topics, synthesizes reliable sources, and helps draft, edit, and refine clear writing.",
-    firstMessage:
-      "Focus on research and writing. Help me investigate topics and turn the findings into clear, useful writing.",
-  },
-  "Sales & outreach": {
-    role: "Sales & outreach",
-    description:
-      "Supports prospect research, sales preparation, personalized outreach, and organized follow-up work.",
-    firstMessage:
-      "Focus on sales and outreach. Help me research prospects, prepare personalized outreach, and manage follow-ups.",
-  },
-};
-
 export function App() {
   const [botList, setBotList] = createSignal<BotProfile[]>([]);
   const [modelOptions, setModelOptions] = createSignal<AgentModelOption[]>([]);
@@ -119,10 +91,6 @@ export function App() {
   const [agentPickerOpen, setAgentPickerOpen] = createSignal(false);
   const [creatingAgent, setCreatingAgent] = createSignal(false);
   const [settingsRequest, setSettingsRequest] = createSignal<{
-    botId: string;
-    nonce: number;
-  } | null>(null);
-  const [onboardingRequest, setOnboardingRequest] = createSignal<{
     botId: string;
     nonce: number;
   } | null>(null);
@@ -414,7 +382,6 @@ export function App() {
       setConversationLoaded((current) => ({ ...current, [newAgent.id]: true }));
       setAgentPickerOpen(false);
       setActiveBotId(newAgent.id);
-      setOnboardingRequest({ botId: newAgent.id, nonce: Date.now() });
     } catch (error) {
       setAgentPickerOpen(false);
       if (activeBotId()) appendUiError(activeBotId(), error, "Create failed");
@@ -470,10 +437,7 @@ export function App() {
 
   async function updateBot(botId: string, updates: Omit<UpdateBotInput, "botId">) {
     try {
-      const stored = await window.openbot.agent.updateBot({ botId, ...updates });
-      const existing = botList().find((bot) => bot.id === botId);
-      if (existing) Object.assign(existing, toBotProfile(stored));
-      else setBotList((current) => [...current, createMutable(toBotProfile(stored))]);
+      applyStoredBot(await window.openbot.agent.updateBot({ botId, ...updates }));
     } catch (error) {
       appendUiError(botId, error, "Settings failed");
       throw error;
@@ -541,31 +505,26 @@ export function App() {
     }
   }
 
-  async function completeOnboarding(
-    answer: string,
-    model: AgentModelId,
-    reasoningEffort: AgentReasoningEffort,
-  ): Promise<boolean> {
-    const bot = activeBot();
-    const topic = answer.trim();
-    if (!bot || !topic) return false;
-    const predefined = ONBOARDING_PROFILES[topic];
-    const profile = predefined ?? {
-      role: topic.length <= 60 ? topic : "Custom focus",
-      description: `Primary focus: ${topic.slice(0, 1_900)}.`,
-      firstMessage: `My main focus for you is: ${topic}. Treat this as your ongoing specialty.`,
-    };
-    try {
-      await updateBot(bot.id, {
-        role: profile.role,
-        description: profile.description,
-        model,
-        reasoningEffort,
-      });
-    } catch {
-      return false;
-    }
-    return sendMessageToBot(bot.id, profile.firstMessage, []);
+  function applyStoredBot(stored: BotSummary) {
+    const existing = botList().find((bot) => bot.id === stored.id);
+    if (existing) Object.assign(existing, toBotProfile(stored));
+    else setBotList((current) => [...current, createMutable(toBotProfile(stored))]);
+  }
+
+  async function saveSetupIdentity(botId: string, name: string, purpose: string) {
+    applyStoredBot(
+      await window.openbot.agent.saveSetupStep({ botId, stage: "identity", name, purpose }),
+    );
+  }
+
+  async function chooseSetupWritingMode(botId: string, _mode: AgentWritingMode) {
+    // Both ways lead to the proposal for now: "help" will ask questions and draft with the model
+    // (stage "questions") once a drafter exists; until then it starts from the template.
+    applyStoredBot(await window.openbot.agent.saveSetupStep({ botId, stage: "review" }));
+  }
+
+  async function confirmSetup(botId: string, prompt: string) {
+    applyStoredBot(await window.openbot.agent.confirmSetup({ botId, prompt }));
   }
 
   async function answerPrompt(answers: Record<string, string[]>): Promise<boolean> {
@@ -755,13 +714,14 @@ export function App() {
             agentPickerOpen={agentPickerOpen()}
             creatingAgent={creatingAgent()}
             settingsRequest={settingsRequest()}
-            onboardingRequest={onboardingRequest()}
             onCloseAgentPicker={() => setAgentPickerOpen(false)}
             onCreateAgent={() => void createAgent()}
             onSelectAgent={selectBot}
             onUpdateBot={updateBot}
             onSendMessage={sendMessage}
-            onCompleteOnboarding={completeOnboarding}
+            onSaveSetupIdentity={saveSetupIdentity}
+            onChooseSetupWritingMode={chooseSetupWritingMode}
+            onConfirmSetup={confirmSetup}
             onAnswerPrompt={answerPrompt}
             onCancelQueuedMessage={cancelQueuedMessage}
             onResumeQueue={resumeQueue}
@@ -843,6 +803,7 @@ function toBotProfile(stored: BotSummary): BotProfile {
     role: stored.role,
     description: stored.description,
     instructionsUpdatedAt: stored.instructionsUpdatedAt ?? null,
+    setup: stored.setup ?? null,
     notifications: stored.notifications,
     model: stored.model,
     reasoningEffort: stored.reasoningEffort,

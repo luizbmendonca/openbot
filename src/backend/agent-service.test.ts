@@ -239,6 +239,50 @@ describe.sequential("AgentService", () => {
     expect(instructions).toContain("standing remit");
   });
 
+  it("starts a guided agent with the prompt saved at the end of its creation", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    const created = await service.createBot();
+
+    const named = await service.saveSetupStep({
+      botId: created.id,
+      stage: "identity",
+      name: "Contract reviewer",
+      purpose: "Reviews supplier contracts before signing",
+    });
+    expect(named).toMatchObject({
+      name: "Contract reviewer",
+      role: "Reviews supplier contracts before signing",
+    });
+    const changed = events.findLast((event) => event.type === "bots-changed");
+    expect(
+      changed?.type === "bots-changed" ? changed.bots.find((bot) => bot.id === created.id) : null,
+    ).toMatchObject({ name: "Contract reviewer", setup: { stage: "identity" } });
+
+    await service.saveSetupStep({ botId: created.id, stage: "review" });
+    await service.confirmSetup({
+      botId: created.id,
+      prompt: "Review supplier contracts. Always point out the penalty clause.",
+    });
+    expect(service.listBots().find((bot) => bot.id === created.id)?.setup).toBeUndefined();
+
+    await service.sendMessage({ botId: created.id, text: "First contract" });
+    await waitFor(() => service?.listQueue(created.id).deliveries[0]?.status === "completed");
+    const start = (await protocolMessages()).find((message) => message.method === "thread/start");
+    expect(
+      String((start?.params as Record<string, unknown> | undefined)?.developerInstructions),
+    ).toContain("Always point out the penalty clause.");
+    expect(
+      (await service.readConversation(created.id)).messages.filter(
+        (message) => message.itemType === "instructionsUpdated",
+      ),
+    ).toEqual([]);
+  });
+
   it("shows an edited prompt as one update line and sends it with the next turn", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
     const { store, mailbox } = stores();

@@ -12,6 +12,7 @@ import type {
   AgentStatus,
   AttachmentDataInput,
   BotSummary,
+  ConfirmAgentSetupInput,
   ConnectionSetupSnapshot,
   ConversationMessage,
   ConversationSnapshot,
@@ -20,6 +21,7 @@ import type {
   QueuedMessageReceipt,
   QueueSnapshot,
   RespondToPromptInput,
+  SaveAgentSetupStepInput,
   SendMessageInput,
   SetMessageReactionInput,
   UpdateBotInput,
@@ -406,6 +408,22 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#syncMailboxMessages(snapshot);
       this.#emitConversation(snapshot);
     }
+    return bot;
+  }
+
+  /** Saves a step of the guided creation; the name and title show as soon as they are given. */
+  async saveSetupStep(input: SaveAgentSetupStepInput): Promise<BotSummary> {
+    const bot = await this.#store.saveSetupStep(input);
+    if (bot.threadId) this.#loadedThreads.delete(bot.threadId);
+    this.#emit({ type: "bots-changed", bots: this.#store.list() });
+    return bot;
+  }
+
+  /** Saves the reviewed prompt of a new agent; its next turn starts with these instructions. */
+  async confirmSetup(input: ConfirmAgentSetupInput): Promise<BotSummary> {
+    const bot = await this.#store.confirmSetup(input);
+    if (bot.threadId) this.#loadedThreads.delete(bot.threadId);
+    this.#emit({ type: "bots-changed", bots: this.#store.list() });
     return bot;
   }
 

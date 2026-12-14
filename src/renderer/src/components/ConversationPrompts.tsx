@@ -144,3 +144,78 @@ export function PromptCard(props: {
     </section>
   );
 }
+
+/**
+ * The proposed initial prompt of a new agent: the whole text, editable, saved only on Save.
+ * `onWriteMyself` lets the person drop a drafted proposal and write the prompt themselves.
+ */
+export function PromptProposalCard(props: {
+  proposal: string;
+  title?: string;
+  hint?: string;
+  maxLength: number;
+  onSave: (prompt: string) => Promise<boolean>;
+  onWriteMyself?: () => void;
+}) {
+  const [text, setText] = createSignal(props.proposal);
+  const [saving, setSaving] = createSignal(false);
+  const tooLong = () => text().trim().length > props.maxLength;
+  const save = async () => {
+    if (saving() || !text().trim() || tooLong()) return;
+    setSaving(true);
+    try {
+      await props.onSave(text());
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <section class="prompt-card prompt-proposal-card" aria-label="Proposed prompt">
+      <div class="choice-card-heading">
+        <div>
+          <strong>{props.title ?? "Initial prompt"}</strong>
+          <span>
+            {props.hint ??
+              "Sent to the agent with every message. Edit anything, then save. You can change it later in Context."}
+          </span>
+        </div>
+      </div>
+      <textarea
+        class="prompt-proposal-editor"
+        aria-label="Proposed prompt"
+        rows="12"
+        maxLength={props.maxLength}
+        value={text()}
+        disabled={saving()}
+        onInput={(event) => setText(event.currentTarget.value)}
+      />
+      <div class="prompt-proposal-footer">
+        <span class="prompt-proposal-count">
+          {text().length.toLocaleString("en-US")} / {props.maxLength.toLocaleString("en-US")}
+        </span>
+        <div class="prompt-proposal-actions">
+          <Show when={props.onWriteMyself}>
+            {(writeMyself) => (
+              <button
+                type="button"
+                class="prompt-proposal-secondary"
+                disabled={saving()}
+                onClick={() => writeMyself()()}
+              >
+                Write it myself
+              </button>
+            )}
+          </Show>
+          <button
+            type="button"
+            class="prompt-submit"
+            disabled={saving() || !text().trim() || tooLong()}
+            onClick={() => void save()}
+          >
+            {saving() ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}

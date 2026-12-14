@@ -23,6 +23,8 @@ export const IPC_CHANNELS = {
   agentCreateBot: "agent:create-bot",
   agentUpdateBot: "agent:update-bot",
   agentDeleteBot: "agent:delete-bot",
+  agentSaveSetupStep: "agent:save-setup-step",
+  agentConfirmSetup: "agent:confirm-setup",
   agentReadConversation: "agent:read-conversation",
   agentSendMessage: "agent:send-message",
   agentSetMessageReaction: "agent:set-message-reaction",
@@ -218,6 +220,21 @@ export interface AgentSetupDraft {
   answers?: Record<string, string[]>;
   proposal?: string;
   updatedAt: string;
+}
+
+/** Saves progress of the guided creation; the name and title are set as soon as they are given. */
+export interface SaveAgentSetupStepInput {
+  botId: string;
+  stage: AgentSetupStage;
+  name?: string;
+  purpose?: string;
+  answers?: Record<string, string[]>;
+}
+
+/** Saves the reviewed prompt as the agent's initial prompt and finishes the guided creation. */
+export interface ConfirmAgentSetupInput {
+  botId: string;
+  prompt: string;
 }
 
 export const AGENT_MODELS = [
@@ -673,6 +690,8 @@ export interface AgentDesktopApi {
   createBot: () => Promise<BotSummary>;
   updateBot: (input: UpdateBotInput) => Promise<BotSummary>;
   deleteBot: (botId: string) => Promise<void>;
+  saveSetupStep: (input: SaveAgentSetupStepInput) => Promise<BotSummary>;
+  confirmSetup: (input: ConfirmAgentSetupInput) => Promise<BotSummary>;
   readConversation: (botId: string) => Promise<ConversationSnapshot>;
   chooseAttachments: () => Promise<DraftAttachment[]>;
   onAttachmentImport: (listener: (event: AttachmentImportEvent) => void) => () => void;

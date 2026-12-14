@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { templatePrompt } from "../shared/agent-setup";
 import { BotStore } from "./bot-store";
 
 const temporaryRoots: string[] = [];
@@ -282,6 +283,86 @@ describe("BotStore", () => {
     expect(parsed.version).toBe(1);
   });
 
+  it("keeps guided creation progress until the prompt is saved, and resumes it after a restart", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const home = join(root, "home");
+    const store = new BotStore(userData, home);
+    await store.initialize();
+
+    const created = await store.createBot();
+    expect(created.setup).toEqual({ stage: "model", updatedAt: expect.any(String) });
+    await expect(store.saveSetupStep({ botId: created.id, stage: "review" })).rejects.toThrow(
+      "Give the agent a name and a purpose first.",
+    );
+
+    const purpose = `Reviews supplier contracts before signing ${"and flags risks ".repeat(8)}`;
+    const named = await store.saveSetupStep({
+      botId: created.id,
+      stage: "identity",
+      name: "  Contract reviewer ",
+      purpose,
+    });
+    expect(named.name).toBe("Contract reviewer");
+    expect(named.role.length).toBeLessThanOrEqual(120);
+    expect(named.role.startsWith("Reviews supplier contracts before signing")).toBe(true);
+    expect(named.setup).toMatchObject({ stage: "identity", name: "Contract reviewer" });
+    expect(named.description).toBe("");
+
+    // Closing the app resumes the stage with the real name, never "New agent".
+    const resumed = new BotStore(userData, home);
+    await resumed.initialize();
+    expect(resumed.find(created.id)).toMatchObject({
+      name: "Contract reviewer",
+      setup: { stage: "identity", name: "Contract reviewer", purpose: purpose.trim() },
+    });
+
+    const review = await resumed.saveSetupStep({ botId: created.id, stage: "review" });
+    expect(review.setup?.proposal).toBe(
+      templatePrompt({ name: "Contract reviewer", purpose: purpose.trim() }),
+    );
+    // The proposal is not the prompt: nothing is saved as instructions before confirmation.
+    expect(review.description).toBe("");
+    expect(review.instructionsUpdatedAt).toBeUndefined();
+
+    const confirmed = await resumed.confirmSetup({
+      botId: created.id,
+      prompt: `  Always point out the penalty clause. ${"x".repeat(9_000)}`,
+    });
+    expect(confirmed.setup).toBeUndefined();
+    expect(confirmed.description).toHaveLength(8_000);
+    expect(confirmed.instructionsUpdatedAt).toEqual(expect.any(String));
+    expect(confirmed.instructionUpdates ?? []).toEqual([]);
+    await expect(resumed.saveSetupStep({ botId: created.id, stage: "review" })).rejects.toThrow(
+      "already set up",
+    );
+    await expect(resumed.confirmSetup({ botId: created.id, prompt: "Again" })).rejects.toThrow(
+      "already set up",
+    );
+
+    const parsed = JSON.parse(await readFile(join(userData, "bots.json"), "utf8"));
+    expect(parsed.version).toBe(1);
+    expect(parsed.bots[0]).not.toHaveProperty("setup");
+  });
+
+  it("refuses to finish a guided creation before the agent has a name and purpose", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const store = new BotStore(join(root, "user-data"), join(root, "home"));
+    await store.initialize();
+    const created = await store.createBot();
+    await expect(store.confirmSetup({ botId: created.id, prompt: "Hello" })).rejects.toThrow(
+      "Give the agent a name and a purpose first.",
+    );
+    expect(store.find(created.id)?.description).toBe("");
+    // Agents that never had the guided creation cannot enter it.
+    await store.getOrCreate("chief");
+    await expect(store.saveSetupStep({ botId: "chief", stage: "model" })).rejects.toThrow(
+      "already set up",
+    );
+  });
+
   it("loads legacy agents and drops malformed context fields instead of failing", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);
@@ -316,6 +397,18 @@ describe("BotStore", () => {
             instructionUpdates: "yesterday",
             setup: { stage: "nowhere" },
           }),
+          bot("bad-answers", {
+            setup: { stage: "review", updatedAt: "2026-12-01", answers: { a: [1] } },
+          }),
+          bot("resumable", {
+            setup: {
+              stage: "review",
+              updatedAt: "2026-12-01T00:00:00.000Z",
+              name: "resumable",
+              purpose: "Helps",
+              proposal: "Draft",
+            },
+          }),
           bot("mixed", { instructionUpdates: ["2026-12-01T00:00:00.000Z", 7] }),
         ],
       }),
@@ -333,6 +426,8 @@ describe("BotStore", () => {
     expect(malformed).not.toHaveProperty("instructionUpdates");
     expect(malformed).not.toHaveProperty("setup");
     expect(store.find("mixed")?.instructionUpdates).toEqual(["2026-12-01T00:00:00.000Z"]);
+    expect(store.find("bad-answers")).not.toHaveProperty("setup");
+    expect(store.find("resumable")?.setup).toMatchObject({ stage: "review", proposal: "Draft" });
   });
 
   it("starts a new thread when the model changes provider", async () => {

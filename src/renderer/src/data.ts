@@ -2,6 +2,7 @@ import {
   type AgentExchangeSummary,
   type AgentModelId,
   type AgentReasoningEffort,
+  type AgentSetupDraft,
   type AttachmentSummary,
   BOT_AVATAR_COLORS,
   BOT_AVATAR_SHAPES,
@@ -45,6 +46,8 @@ export interface BotProfile {
   /** The agent's initial prompt, shown and edited in the Context tab. */
   description: string;
   instructionsUpdatedAt: string | null;
+  /** Guided creation in progress; `null` once the prompt is saved, or for older agents. */
+  setup: AgentSetupDraft | null;
   notifications: boolean;
   model: AgentModelId;
   reasoningEffort: AgentReasoningEffort;
