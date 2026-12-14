@@ -239,3 +239,172 @@ describe("RoutineService restart and reconcile", () => {
     expect(mailbox.enqueues).toBe(1);
   });
 });
+
+describe("RoutineService daily schedule", () => {
+  const identities = () =>
+    service
+      .board()
+      .occurrences.map((item) => item.identity)
+      .reverse();
+
+  async function at(instant: string): Promise<void> {
+    now = Date.parse(instant);
+  }
+
+  /** Simulates closing the app at the current time and reopening it at `instant`. */
+  async function reopenAt(instant: string): Promise<void> {
+    await service.stop();
+    now = Date.parse(instant);
+    service = await open();
+  }
+
+  it("fires once at the local time of the routine's zone", async () => {
+    await reopenAt("2026-12-14T11:58:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "America/Sao_Paulo", missed: "latest" },
+    });
+    await at("2026-12-14T11:59:30Z");
+    await service.tick();
+    expect(identities()).toEqual([]);
+    await at("2026-12-14T12:00:10Z");
+    await service.tick();
+    await at("2026-12-14T12:00:40Z");
+    await service.tick();
+    await service.tick();
+    await at("2026-12-14T12:30:00Z");
+    await service.tick();
+
+    expect(identities()).toEqual(["daily.America/Sao_Paulo.2026-12-14 09:00"]);
+    expect(service.board().occurrences[0]).toMatchObject({
+      trigger: "schedule",
+      state: "delivered",
+    });
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("skips a wall time that does not exist on the DST forward day", async () => {
+    await reopenAt("2027-03-13T12:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "02:30", zone: "America/New_York", missed: "latest" },
+    });
+    for (const instant of [
+      "2027-03-14T06:30:00Z",
+      "2027-03-14T07:30:00Z",
+      "2027-03-14T08:15:00Z",
+    ]) {
+      await at(instant);
+      await service.tick();
+    }
+    expect(identities()).toEqual([]);
+    await at("2027-03-15T06:30:20Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.America/New_York.2027-03-15 02:30"]);
+  });
+
+  it("runs a repeated DST minute once, even across a restart", async () => {
+    await reopenAt("2026-10-31T00:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "01:30", zone: "America/New_York", missed: "latest" },
+    });
+    await at("2026-11-01T05:30:10Z");
+    await service.tick();
+    await reopenAt("2026-11-01T06:30:30Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.America/New_York.2026-11-01 01:30"]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("runs only the most recent missed occurrence after reopening with latest", async () => {
+    await reopenAt("2026-12-10T08:59:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    await reopenAt("2026-12-13T09:05:00Z");
+    await service.start();
+    await service.tick();
+    expect(identities()).toEqual(["daily.UTC.2026-12-13 09:00"]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("ignores missed occurrences with skip, after a short or a long shutdown", async () => {
+    await reopenAt("2026-12-10T08:59:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "skip" },
+    });
+    await reopenAt("2026-12-10T09:00:13Z");
+    await service.tick();
+    await reopenAt("2026-12-15T09:05:00Z");
+    await service.tick();
+    expect(identities()).toEqual([]);
+    await at("2026-12-16T09:00:05Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.UTC.2026-12-16 09:00"]);
+  });
+
+  it("keeps the occurrence already due when the routine is edited, then runs the new version", async () => {
+    await reopenAt("2026-12-10T08:59:40Z");
+    const before = { ...DRAFT, schedule: { time: "09:00", zone: "UTC", missed: "skip" as const } };
+    const routine = await service.save(null, 0, before);
+    await at("2026-12-10T09:00:10Z");
+    await service.save(routine.id, 1, { ...before, text: "New request" });
+    await service.tick();
+    await at("2026-12-11T09:00:10Z");
+    await service.tick();
+    await service.tick();
+
+    expect(
+      service
+        .board()
+        .occurrences.map((item) => [item.identity, item.version, item.text, item.state]),
+    ).toEqual([
+      ["daily.UTC.2026-12-11 09:00", 2, "New request", "delivered"],
+      ["daily.UTC.2026-12-10 09:00", 1, DRAFT.text, "delivered"],
+    ]);
+    expect(mailbox.enqueues).toBe(2);
+  });
+
+  it("stops the schedule and cancels pending work when the owner agent is deleted", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      requiresApproval: true,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    const waiting = await service.fire(routine.id, randomUUID());
+    expect(waiting.state).toBe("awaiting-approval");
+
+    mailbox.bots.delete("chief");
+    await service.handleBotsChanged([{ id: "sales" }]);
+    expect(service.board().routines[0]).toMatchObject({ ownerDeleted: true, schedule: null });
+    expect(service.board().occurrences[0]).toMatchObject({
+      state: "cancelled",
+      detail: "The routine's agent was deleted.",
+    });
+    await at("2026-12-10T09:00:05Z");
+    await service.tick();
+    await expect(service.fire(routine.id, randomUUID())).rejects.toThrow("no longer exists");
+    await expect(service.approve(waiting.id, waiting.sha256)).rejects.toThrow(
+      "not waiting for approval",
+    );
+    expect(service.board().occurrences).toHaveLength(1);
+    expect(mailbox.enqueues).toBe(0);
+  });
+
+  it("detects an owner deleted while the app was closed on start", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    mailbox.bots.delete("chief");
+    await reopenAt("2026-12-10T09:00:30Z");
+    await service.start();
+    expect(service.board().routines[0]).toMatchObject({ ownerDeleted: true, schedule: null });
+    expect(service.board().occurrences).toEqual([]);
+  });
+});
