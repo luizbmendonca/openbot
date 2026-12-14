@@ -40,6 +40,7 @@ export const IPC_CHANNELS = {
   agentSwitchToFallback: "agent:switch-to-fallback",
   agentResendAfterFallback: "agent:resend-after-fallback",
   agentDismissFallbackOffer: "agent:dismiss-fallback-offer",
+  agentRetryProvider: "agent:retry-provider",
   agentEvent: "agent:event",
   connectionsList: "connections:list",
   connectionsTest: "connections:test",
@@ -793,6 +794,8 @@ export interface AgentDesktopApi {
   /** Sends the message a provider failure cut off again, on the agent's new model. */
   resendAfterFallback: (input: ResendAfterFallbackInput) => Promise<QueuedMessageReceipt>;
   dismissFallbackOffer: (botId: string) => Promise<void>;
+  /** The person asked to retry a failed provider now, even within its retry cooldown. */
+  retryProvider: (provider: AgentProviderId) => Promise<AgentProviderStatus>;
   onEvent: (listener: (event: AgentEvent) => void) => () => void;
 }
 

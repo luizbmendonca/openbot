@@ -2952,6 +2952,23 @@ textarea {
   line-height: 16px;
 }
 
+.provider-model-retry {
+  margin: 0 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 4px 10px;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.provider-model-retry:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
 .provider-model-unavailable {
   margin: 0 4px 8px;
   border-radius: 6px;

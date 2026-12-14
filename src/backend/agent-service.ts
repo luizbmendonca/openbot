@@ -61,7 +61,12 @@ import {
   sortConversationMessages,
 } from "./conversation-snapshots";
 import { CopilotAgentClient, copilotSignInMessage, isCopilotNoAccess } from "./copilot-client";
-import { CopilotRuntimeInstaller, CopilotRuntimeResolver, type FetchLike } from "./copilot-runtime";
+import {
+  COPILOT_RUNTIME_RETRY_COOLDOWN_MS,
+  CopilotRuntimeInstaller,
+  CopilotRuntimeResolver,
+  type FetchLike,
+} from "./copilot-runtime";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import {
   type AccountRateLimitResult,
@@ -347,7 +352,18 @@ export interface AgentServiceOptions {
   providers?: Partial<Record<AgentProvider, AgentProviderRuntime>>;
   /** Downloads the Copilot runtime; the app passes Electron's net.fetch so proxies apply. */
   copilotFetch?: FetchLike;
+  /** The clock of the provider retry cooldown; tests inject one. */
+  now?: () => number;
+  /** How long a provider that failed to start is left alone by implicit paths. */
+  providerRetryCooldownMs?: number;
 }
+
+/**
+ * Providers that a failed start puts in a retry cooldown: no conversation read, queue drain or
+ * research start retries them until it passes, then one automatic retry runs if an agent uses
+ * them. Codex and Claude keep their own behaviour.
+ */
+const RETRY_COOLDOWN_PROVIDERS: ReadonlySet<AgentProvider> = new Set(["copilot"]);
 
 const DEFAULT_PROVIDER_RUNTIMES: Record<Exclude<AgentProvider, "copilot">, AgentProviderRuntime> = {
   codex: {
@@ -442,6 +458,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #turnErrors = new Map<string, TurnError>();
   readonly #offerSignatures = new Map<string, string>();
   #offerRefreshScheduled = false;
+  readonly #now: () => number;
+  readonly #retryCooldownMs: number;
+  /** When each cooldown provider last failed to start; cleared once it connects. */
+  readonly #providerFailedAt = new Map<AgentProvider, number>();
+  /** One automatic retry per cooldown provider, when its cooldown ends. */
+  readonly #autoRetryTimers = new Map<AgentProvider, NodeJS.Timeout>();
+  /** Agents whose latest queue snapshot showed the person a switch offer. */
+  readonly #visibleSwitchOffers = new Set<string>();
 
   constructor(
     store: BotStore,
@@ -464,6 +488,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#computerUsePrerequisites = computerUsePrerequisites;
     this.#requestTimeoutMs = requestTimeoutMs;
     this.#preferredProvider = preferredProvider;
+    this.#now = options.now ?? Date.now;
+    this.#retryCooldownMs = options.providerRetryCooldownMs ?? COPILOT_RUNTIME_RETRY_COOLDOWN_MS;
     const resolveCodexOrigin = () => this.#resolveCodexOrigin();
     this.#connections = new ConnectionsService(
       new ConnectionStore(store.userDataPath),
@@ -658,9 +684,26 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async switchToFallback(botId: string): Promise<BotSummary> {
     const bot = this.#store.list().find((candidate) => candidate.id === botId);
     if (!bot) throw new Error(`Unknown bot: ${botId}`);
-    const offer = this.#fallbackOffer(bot);
+    let offer = this.#fallbackOffer(bot);
+    // A second click after the switch: it already happened.
+    if (offer?.kind === "resend") return bot;
     if (offer?.kind !== "switch") {
-      throw new Error("This agent's provider is working; change its model instead.");
+      // The person confirmed the offer they saw. It stands, even while the provider retries,
+      // unless the provider is actually working again: then the banner goes and says why.
+      const provider = providerForBot(bot);
+      const shown = this.#visibleSwitchOffers.has(botId);
+      if (!shown || this.#providerWorking(provider)) {
+        this.#emitQueue(botId);
+        throw new Error(
+          this.#providerWorking(provider)
+            ? `${providerLabel(provider)} is working again, so this agent keeps its model; change its model instead if you still want to switch.`
+            : `${providerLabel(provider)} is reconnecting; wait for it, or change its model instead.`,
+        );
+      }
+      offer = this.#fallbackOffer(bot, true);
+      if (offer?.kind !== "switch") {
+        throw new Error("This agent's provider is working; change its model instead.");
+      }
     }
     const fallback = offer.fallbackModel;
     if (!fallback) {
@@ -777,6 +820,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#resendOffers.delete(botId);
     this.#dismissedOffers.delete(botId);
     this.#offerSignatures.delete(botId);
+    this.#visibleSwitchOffers.delete(botId);
     for (const [turnId, turnError] of this.#turnErrors) {
       if (turnError.botId === botId) this.#turnErrors.delete(turnId);
     }
@@ -854,11 +898,27 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     );
   }
 
-  async ensureProvider(provider: AgentProvider): Promise<void> {
+  /**
+   * Connects a provider if needed. An implicit start (a conversation read, a queue drain, a
+   * research child) never retries a provider still in its retry cooldown: only the person's own
+   * actions do.
+   */
+  async ensureProvider(
+    provider: AgentProvider,
+    options: { implicit?: boolean } = {},
+  ): Promise<void> {
     if (this.#clients.has(provider)) return;
     // Quitting: never start a runtime, or its download, again.
     if (this.#stopping)
       throw new Error(`${providerLabel(provider)} is not available while ${APP_NAME} stops.`);
+    if (options.implicit && this.#coolingDown(provider)) {
+      const status = this.#status.providers?.find((candidate) => candidate.id === provider);
+      throw new Error(
+        this.#startFailures.get(provider) ??
+          status?.message ??
+          `${providerLabel(provider)} is unavailable.`,
+      );
+    }
     await this.#startProvider(provider, "starting");
     if (this.#clients.has(provider)) return;
     const status = this.#status.providers?.find((candidate) => candidate.id === provider);
@@ -870,6 +930,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#initialized = false;
     for (const timer of this.#restartTimers.values()) clearTimeout(timer);
     this.#restartTimers.clear();
+    for (const timer of this.#autoRetryTimers.values()) clearTimeout(timer);
+    this.#autoRetryTimers.clear();
     this.#awaitingRecovery.clear();
     this.#startedDeliveries.clear();
     this.#clearCompactionRuntime();
@@ -900,8 +962,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (cached?.activeTurnId) return structuredClone(cached);
     const revisionAtStart = cached?.revision ?? 0;
 
-    if (!this.#clientForBot(bot) && this.#initialized) {
-      await this.ensureProvider(providerForBot(bot));
+    if (!this.#clientForBot(bot) && this.#initialized && !this.#coolingDown(providerForBot(bot))) {
+      // Reading never fails because the provider is down: the stored conversation is shown, and
+      // the provider's own status and offer say why.
+      await this.ensureProvider(providerForBot(bot), { implicit: true }).catch(() => undefined);
     }
     const client = this.#clientForBot(bot);
     if (!bot.threadId || !client || this.#status.phase !== "ready") {
@@ -935,7 +999,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#threadToBot.set(bot.threadId, botId);
       return structuredClone(snapshot);
     } catch (error) {
-      this.#emitError("thread_read_failed", error, botId);
+      // A Copilot session the runtime no longer has (such as after a reinstall) keeps the local
+      // conversation without an error card; its next turn resumes or recreates the session.
+      if (providerForBot(bot) !== "copilot" || !isMissingCopilotSession(error)) {
+        this.#emitError("thread_read_failed", error, botId);
+      }
       const snapshot = this.#ensureSnapshot(botId, bot.threadId);
       this.#syncMailboxMessages(snapshot);
       return structuredClone(snapshot);
@@ -961,6 +1029,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const queue = this.#mailbox.listQueue(botId);
     const bot = this.#store.list().find((candidate) => candidate.id === botId);
     const fallbackOffer = bot ? this.#fallbackOffer(bot) : null;
+    if (fallbackOffer?.kind === "switch") this.#visibleSwitchOffers.add(botId);
+    else this.#visibleSwitchOffers.delete(botId);
     return {
       ...queue,
       deliveries: queue.deliveries.map((delivery) =>
@@ -975,7 +1045,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * provider is unusable (no restart pending) or failed a reply, then, after a confirmed switch,
    * an explicit resend of the message the failure cut off. Null when there is nothing to offer.
    */
-  #fallbackOffer(bot: BotSummary): FallbackOffer | null {
+  #fallbackOffer(bot: BotSummary, honourShown = false): FallbackOffer | null {
     const resend = this.#resendOffers.get(bot.id);
     if (resend && resend.model === bot.model) {
       const uncertain = this.#uncertainDelivery(resend.deliveryId, resend.sent);
@@ -990,16 +1060,21 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         };
       }
     }
-    if (this.#dismissedOffers.has(bot.id)) return null;
+    if (this.#dismissedOffers.has(bot.id) && !honourShown) return null;
     const provider = providerForBot(bot);
     const failure = this.#providerFailures.get(bot.id);
     const current = failure?.provider === provider ? failure : undefined;
     // Only a provider-level failure offers the switch: an unusable provider, or a reply the
     // provider itself refused (recorded as "turn" only when provider-level).
-    if (!this.#providerUnusable(provider) && current?.kind !== "turn") return null;
+    if (!honourShown && !this.#providerUnusable(provider) && current?.kind !== "turn") return null;
     const status = this.#status.providers?.find((candidate) => candidate.id === provider);
+    // While a failed provider retries, its status is progress; the offer keeps the failure.
+    const statusReason =
+      status && UNUSABLE_PROVIDER_STATES.has(status.state)
+        ? status.message
+        : (this.#startFailures.get(provider) ?? status?.message);
     const reason =
-      (current?.kind === "turn" ? current.reason : status?.message) ??
+      (current?.kind === "turn" ? current.reason : statusReason) ??
       current?.reason ??
       `${providerLabel(provider)} is unavailable.`;
     // A fallback on the failed provider would fail the same way: ask for another provider's.
@@ -1049,7 +1124,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   /** The provider cannot run agents and no restart or connection attempt is pending. */
   #providerUnusable(provider: AgentProvider): boolean {
-    if (this.#clients.has(provider) || this.#isStarting(provider)) return false;
+    if (this.#clients.has(provider)) return false;
+    // A provider retrying after it failed to start stays unusable until it connects, so its
+    // offer does not flicker while it retries.
+    if (this.#providerFailedAt.has(provider)) return true;
+    if (this.#isStarting(provider)) return false;
     const state = this.#status.providers?.find((candidate) => candidate.id === provider)?.state;
     return state !== undefined && UNUSABLE_PROVIDER_STATES.has(state);
   }
@@ -1434,7 +1513,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#research = new ResearchBridge({
       service,
       clientFor: async (provider) => {
-        await this.ensureProvider(provider);
+        await this.ensureProvider(provider, { implicit: true });
         return this.#requireReadyClient(provider);
       },
       bots: () => this.#store.list(),
@@ -1638,6 +1717,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         });
         await client.stop().catch(() => undefined);
         await this.#settleFailedProvider(provider, message, hadClients);
+        this.#recordStartFailure(provider);
         return;
       }
       if (provider === "codex" && account.account.type !== "chatgpt") {
@@ -1656,10 +1736,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         error instanceof Error ? error.message : String(error),
         hadClients,
       );
+      // After the failure settled what it cut off, so the offer shows only once it is settled.
+      this.#recordStartFailure(provider);
       return;
     }
 
     this.#startFailures.delete(provider);
+    this.#providerFailedAt.delete(provider);
+    this.#clearAutoRetry(provider);
     for (const bot of this.#store.list()) {
       if (providerForBot(bot) === provider) this.#dismissedOffers.delete(bot.id);
     }
@@ -1750,6 +1834,45 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (botProvider !== provider && this.#isStarting(botProvider)) continue;
       this.#scheduleDrain(bot.id);
     }
+  }
+
+  /** Whether implicit paths must leave a provider that failed to start alone for now. */
+  #coolingDown(provider: AgentProvider): boolean {
+    const failedAt = this.#providerFailedAt.get(provider);
+    return failedAt !== undefined && this.#now() - failedAt < this.#retryCooldownMs;
+  }
+
+  /**
+   * Starts a provider's retry cooldown, and schedules its one automatic retry for when it ends:
+   * only if an agent still uses the provider then. A retry that fails starts the next cooldown.
+   */
+  #recordStartFailure(provider: AgentProvider): void {
+    if (!RETRY_COOLDOWN_PROVIDERS.has(provider) || this.#stopping) return;
+    this.#providerFailedAt.set(provider, this.#now());
+    this.#clearAutoRetry(provider);
+    const timer = setTimeout(() => {
+      this.#autoRetryTimers.delete(provider);
+      if (this.#stopping || !this.#initialized) return;
+      if (this.#clients.has(provider) || this.#isStarting(provider)) return;
+      if (!this.#store.list().some((bot) => providerForBot(bot) === provider)) return;
+      void this.#startProvider(provider, "starting").catch(() => undefined);
+    }, this.#retryCooldownMs);
+    timer.unref?.();
+    this.#autoRetryTimers.set(provider, timer);
+  }
+
+  #clearAutoRetry(provider: AgentProvider): void {
+    const timer = this.#autoRetryTimers.get(provider);
+    if (timer) clearTimeout(timer);
+    this.#autoRetryTimers.delete(provider);
+  }
+
+  /** Connected and reporting itself available: an agent of it runs now. */
+  #providerWorking(provider: AgentProvider): boolean {
+    return (
+      this.#clients.has(provider) &&
+      this.#status.providers?.find((candidate) => candidate.id === provider)?.state === "available"
+    );
   }
 
   #isStarting(provider: AgentProvider): boolean {
@@ -2207,7 +2330,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       // The recipient may not exist yet: getOrCreate creates it.
       if (!stillStarting(false)) return;
       const bot = await this.#store.getOrCreate(delivery.recipientBotId);
-      await this.ensureProvider(providerForBot(bot));
+      await this.ensureProvider(providerForBot(bot), { implicit: true });
       if (!stillStarting()) return;
       const client = this.#requireReadyClient(providerForBot(bot));
       const threadId = await this.#ensureThread(bot, client);
@@ -3501,6 +3624,12 @@ function providerFailureStatus(
     }
   }
   return { state: "error", version: version ?? null, message };
+}
+
+/** The Copilot runtime has no session by that id (it was reinstalled or its state was lost). */
+function isMissingCopilotSession(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /session not found/i.test(message);
 }
 
 function isRequestTimeout(error: unknown, method: string): boolean {

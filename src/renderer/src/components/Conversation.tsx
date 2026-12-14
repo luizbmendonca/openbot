@@ -4,6 +4,7 @@ import type {
   AgentEvent,
   AgentModelId,
   AgentModelOption,
+  AgentProviderId,
   AgentReasoningEffort,
   AgentStatus,
   AttachmentSummary,
@@ -85,6 +86,8 @@ interface ConversationProps {
   /** Sends the message a provider failure cut off again, on the new model. */
   onResendAfterFallback?: (deliveryId: string) => Promise<void>;
   onDismissFallbackOffer?: () => void;
+  /** The person's explicit Retry of a failed provider. */
+  onRetryProvider?: (provider: AgentProviderId) => Promise<void>;
   onActivateBrowserTab: (tabId: string) => void;
   onCloseBrowserTab: (tabId: string) => void;
   onToggleLeftSidebar: () => void;
@@ -259,8 +262,31 @@ function FallbackOfferNotice(props: {
   onSwitch: () => Promise<void>;
   onResend: (deliveryId: string) => Promise<void>;
   onDismiss: () => void;
+  onRetry?: () => Promise<void>;
 }) {
   const [busy, setBusy] = createSignal(false);
+  const [retrying, setRetrying] = createSignal(false);
+  const retryButton = () => (
+    <Show when={props.onRetry}>
+      {(retry) => (
+        <button
+          type="button"
+          disabled={busy() || retrying()}
+          onClick={async () => {
+            if (retrying()) return;
+            setRetrying(true);
+            try {
+              await retry()();
+            } finally {
+              setRetrying(false);
+            }
+          }}
+        >
+          {retrying() ? `Retrying ${provider()}…` : `Retry ${provider()}`}
+        </button>
+      )}
+    </Show>
+  );
   const provider = () => providerLabel(props.offer.provider);
   const fallbackName = () => {
     const model = props.offer.fallbackModel;
@@ -352,6 +378,7 @@ function FallbackOfferNotice(props: {
               <p class="fallback-offer-reason">{props.offer.reason}</p>
               {uncertainDetails()}
               <div class="fallback-offer-actions">
+                {retryButton()}
                 <button type="button" onClick={props.onDismiss}>
                   Not now
                 </button>
@@ -384,6 +411,7 @@ function FallbackOfferNotice(props: {
                 >
                   Switch to {name()}
                 </button>
+                {retryButton()}
                 <button type="button" disabled={busy()} onClick={props.onDismiss}>
                   Not now
                 </button>
@@ -1256,6 +1284,7 @@ export function Conversation(props: ConversationProps) {
                     onChange={(model) => void selectAndConfirmModel(model)}
                     fallbackModel={props.bot?.fallbackModel ?? null}
                     onFallbackChange={(model) => void saveBotPatch({ fallbackModel: model })}
+                    onRetryProvider={props.onRetryProvider}
                   />
                 </Show>
                 <Show when={props.bot}>
@@ -1559,6 +1588,18 @@ export function Conversation(props: ConversationProps) {
                 }
               }}
               onDismiss={() => props.onDismissFallbackOffer?.()}
+              onRetry={
+                props.onRetryProvider && offer().kind === "switch"
+                  ? async () => {
+                      setComposerError(null);
+                      try {
+                        await props.onRetryProvider?.(offer().provider);
+                      } catch (error) {
+                        setComposerError(error instanceof Error ? error.message : String(error));
+                      }
+                    }
+                  : undefined
+              }
             />
           )}
         </Show>
@@ -2051,6 +2092,7 @@ export function Conversation(props: ConversationProps) {
                     onChange={(model) => void selectAndConfirmModel(model)}
                     fallbackModel={props.bot?.fallbackModel ?? null}
                     onFallbackChange={(model) => void saveBotPatch({ fallbackModel: model })}
+                    onRetryProvider={props.onRetryProvider}
                   />
                   <Show when={selectedModel()} keyed>
                     {(model) => <p class="agent-settings-model-description">{model.description}</p>}

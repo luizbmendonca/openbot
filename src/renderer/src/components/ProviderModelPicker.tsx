@@ -23,6 +23,8 @@ interface ProviderModelPickerProps {
   /** The agent's fallback model; the picker offers it only when onFallbackChange is set. */
   fallbackModel?: AgentModelId | null;
   onFallbackChange?: (model: AgentModelId | null) => void;
+  /** Retries a provider that failed, at the person's request. */
+  onRetryProvider?: (provider: AgentProviderId) => Promise<void>;
 }
 
 const PROVIDERS: AgentProviderId[] = ["claude", "codex", "copilot"];
@@ -46,6 +48,21 @@ export function effectiveModel(
 
 export function ProviderModelPicker(props: ProviderModelPickerProps) {
   const [open, setOpen] = createSignal(false);
+  const [retrying, setRetrying] = createSignal(false);
+  const [retryError, setRetryError] = createSignal<string | null>(null);
+  async function retryRailProvider(): Promise<void> {
+    const retry = props.onRetryProvider;
+    if (!retry || retrying()) return;
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      await retry(railProvider());
+    } catch (error) {
+      setRetryError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRetrying(false);
+    }
+  }
   const value = createMemo(() =>
     effectiveModel(props.value, props.modelOptions, props.agentStatus),
   );
@@ -285,9 +302,30 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
             </div>
             <Show when={railProblem()}>
               {(problem) => (
-                <p class="provider-model-unavailable" role="note">
-                  {problem()}
-                </p>
+                <>
+                  <p class="provider-model-unavailable" role="note">
+                    {problem()}
+                  </p>
+                  <Show when={props.onRetryProvider}>
+                    <button
+                      type="button"
+                      class="provider-model-retry"
+                      disabled={retrying()}
+                      onClick={() => void retryRailProvider()}
+                    >
+                      {retrying()
+                        ? `Retrying ${providerName(railProvider())}…`
+                        : `Retry ${providerName(railProvider())}`}
+                    </button>
+                  </Show>
+                  <Show when={retryError()}>
+                    {(message) => (
+                      <p class="provider-model-unavailable" role="alert">
+                        {message()}
+                      </p>
+                    )}
+                  </Show>
+                </>
               )}
             </Show>
             <Show when={switchesProvider() && !railProblem()}>

@@ -100,6 +100,7 @@ const openbotApi: OpenBotDesktopApi = {
       ipcRenderer.invoke(IPC_CHANNELS.agentResendAfterFallback, input),
     dismissFallbackOffer: (botId) =>
       ipcRenderer.invoke(IPC_CHANNELS.agentDismissFallbackOffer, botId),
+    retryProvider: (provider) => ipcRenderer.invoke(IPC_CHANNELS.agentRetryProvider, provider),
     onEvent: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, payload: AgentEvent) => listener(payload);
       ipcRenderer.on(IPC_CHANNELS.agentEvent, handler);

@@ -280,6 +280,9 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.agentDismissFallbackOffer, (botId: unknown) =>
     service.dismissFallbackOffer(requireString(botId, "botId")),
   );
+  handleTrusted(IPC_CHANNELS.agentRetryProvider, (provider: unknown) =>
+    service.checkProvider(parseProviderId(provider)),
+  );
 
   handleTrusted(IPC_CHANNELS.connectionsList, () => service.listConnections());
   handleTrusted(IPC_CHANNELS.connectionsTest, (connectionId: unknown) =>
@@ -643,6 +646,11 @@ function parseProvider(input: unknown): AgentProviderId {
   const provider = Reflect.get(input, "preferredProvider");
   if (!isAgentProviderId(provider)) throw new Error("Unknown provider.");
   return provider;
+}
+
+function parseProviderId(input: unknown): AgentProviderId {
+  if (!isAgentProviderId(input)) throw new Error("Unknown provider.");
+  return input;
 }
 
 function parseMacPermission(input: unknown): MacPermissionId {

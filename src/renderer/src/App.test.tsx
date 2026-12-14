@@ -203,6 +203,12 @@ describe("OpenBot connected desktop shell", () => {
           })),
           resendAfterFallback: vi.fn().mockResolvedValue({ messageId: "m-2", deliveries: [] }),
           dismissFallbackOffer: vi.fn().mockResolvedValue(undefined),
+          retryProvider: vi.fn().mockImplementation(async (id) => ({
+            id,
+            state: "available",
+            version: "1.0.112",
+            message: null,
+          })),
           onEvent: vi.fn((listener) => {
             emitAgentEvent = listener;
             return () => undefined;
@@ -1027,6 +1033,145 @@ describe("OpenBot connected desktop shell", () => {
         deliveryId: "delivery-cut",
       }),
     );
+  });
+
+  it("does not re-read a failing conversation in a loop and shows its error once", async () => {
+    const failure = new Error(
+      "Error invoking remote method 'agent:read-conversation': Error: Could not download the Copilot runtime (Load failed).",
+    );
+    const status = (phase: AgentStatus["phase"]): AgentEvent => ({
+      type: "status",
+      status: {
+        phase,
+        cliVersion: null,
+        auth: { kind: "unknown" },
+        capabilities: {
+          chat: phase === "ready" ? "ready" : "unavailable",
+          browser: "ready",
+          computerUse: "unavailable",
+        },
+        message: null,
+        fullAccess: true,
+      },
+    });
+    let reads = 0;
+    vi.mocked(window.openbot.agent.readConversation).mockImplementation(async (botId) => {
+      reads += 1;
+      if (reads === 1) {
+        return { botId, threadId: "thread-chief", activeTurnId: null, revision: 0, messages: [] };
+      }
+      // As the backend did: every read restarted the provider, flipping the service's phase.
+      setTimeout(() => emitAgentEvent?.(status("starting")));
+      setTimeout(() => emitAgentEvent?.(status("ready")), 5);
+      throw failure;
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await waitFor(() => expect(reads).toBe(1));
+    emitAgentEvent?.(status("starting"));
+    emitAgentEvent?.(status("ready"));
+    await screen.findByText(/Could not download the Copilot runtime/);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(reads).toBeLessThanOrEqual(3);
+    expect(screen.getAllByText(/Could not download the Copilot runtime/)).toHaveLength(1);
+
+    // The same error reported again by the backend adds no second card.
+    emitAgentEvent?.({ type: "error", botId: "chief", code: "x", message: failure.message });
+    emitAgentEvent?.({ type: "error", botId: "chief", code: "x", message: failure.message });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getAllByText(/Could not download the Copilot runtime/)).toHaveLength(1);
+  });
+
+  it("shows why a switch to the fallback was refused, and retries the failed provider from the offer", async () => {
+    const offer = {
+      kind: "switch" as const,
+      provider: "copilot" as const,
+      reason: "Could not download the Copilot runtime (EACCES).",
+      fallbackModel: "gpt-5.6-sol" as const,
+      settling: false,
+      uncertain: null,
+    };
+    let offered = true;
+    vi.mocked(window.openbot.agent.listQueue).mockImplementation(async (botId) => ({
+      botId,
+      paused: false,
+      deliveries: [],
+      ...(botId === "chief" && offered ? { fallbackOffer: offer } : {}),
+    }));
+    vi.mocked(window.openbot.agent.switchToFallback).mockImplementationOnce(async () => {
+      offered = false;
+      throw new Error(
+        "Error invoking remote method 'agent:switch-to-fallback': Error: GitHub Copilot is working again, so this agent keeps its model; change its model instead if you still want to switch.",
+      );
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    let banner = await screen.findByRole("region", { name: "Fallback model" });
+    await fireEvent.click(within(banner).getByRole("button", { name: "Retry GitHub Copilot" }));
+    await waitFor(() => expect(window.openbot.agent.retryProvider).toHaveBeenCalledWith("copilot"));
+    expect(window.openbot.agent.switchToFallback).not.toHaveBeenCalled();
+
+    banner = screen.getByRole("region", { name: "Fallback model" });
+    await fireEvent.click(within(banner).getByRole("button", { name: "Switch to Sol" }));
+    const alert = await screen.findByText(
+      "GitHub Copilot is working again, so this agent keeps its model; change its model instead if you still want to switch.",
+    );
+    expect(alert).toBeVisible();
+    // The refused offer is gone at once, not left for another click.
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Fallback model" })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("retries a failed Copilot from Providers & permissions and from the model picker", async () => {
+    const failed = copilotStatus();
+    failed.providers = failed.providers?.map((provider) =>
+      provider.id === "copilot"
+        ? {
+            id: "copilot",
+            state: "error",
+            version: null,
+            message: "Could not download the Copilot runtime (EACCES). Use Retry.",
+          }
+        : provider,
+    );
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValue(failed);
+    vi.mocked(window.openbot.agent.retryProvider).mockResolvedValueOnce({
+      id: "copilot",
+      state: "error",
+      version: null,
+      message: "Could not download the Copilot runtime (EACCES). Use Retry.",
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
+    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    await fireEvent.click(within(picker).getByRole("tab", { name: /^GitHub Copilot:/ }));
+    await fireEvent.click(within(picker).getByRole("button", { name: "Retry GitHub Copilot" }));
+    await waitFor(() => expect(window.openbot.agent.retryProvider).toHaveBeenCalledTimes(1));
+    expect(window.openbot.agent.retryProvider).toHaveBeenLastCalledWith("copilot");
+    await fireEvent.keyDown(document, { key: "Escape" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Providers & permissions" }));
+    const providers = screen.getByRole("radiogroup", { name: "Default provider" });
+    await fireEvent.click(
+      within(providers).getByRole("radio", { name: /GitHub Copilot.*Unavailable/ }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Providers & permissions" });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Retry GitHub Copilot" }));
+    await waitFor(() => expect(window.openbot.agent.retryProvider).toHaveBeenCalledTimes(2));
+    // The retry connected Copilot: it is available and needs no Retry any more.
+    await waitFor(() =>
+      expect(
+        within(providers).getByRole("radio", { name: /GitHub Copilot.*Available/ }),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      within(dialog).queryByRole("button", { name: "Retry GitHub Copilot" }),
+    ).not.toBeInTheDocument();
   });
 
   it("suggests choosing a fallback when the provider fails and none is chosen", async () => {

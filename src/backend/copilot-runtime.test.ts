@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   utimes,
@@ -272,8 +273,34 @@ describe("CopilotRuntimeInstaller", () => {
     await installer.ensure();
     await appendFile(join(root, "runtime", "1.0.34-linux-x64", "builtin", "a.txt"), "!");
     await expect(installer.installed()).resolves.toBeNull();
+    // Ordinary use soon after the install does not download it again by itself.
+    await expect(installer.ensure()).rejects.toThrow("missing or damaged. Use Retry");
+    expect(calls()).toBe(1);
+    installer.allowRetry();
     await expect(installer.ensure()).resolves.toMatchObject({ source: "managed" });
     expect(calls()).toBe(2);
+  });
+
+  it("reinstalls a vanished runtime implicitly at most once per cooldown, and at once when asked", async () => {
+    const archive = runtimeArchive();
+    const { fetch, calls } = fakeFetch(archive);
+    let now = 5_000_000;
+    const installer = installerFor(archive, fetch, () => now);
+    await installer.ensure();
+    const installed = join(root, "runtime", "1.0.34-linux-x64");
+    await rename(installed, `${installed}.moved`);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await expect(installer.ensure()).rejects.toThrow("missing or damaged");
+    }
+    expect(calls()).toBe(1);
+    now += COPILOT_RUNTIME_RETRY_COOLDOWN_MS;
+    await expect(installer.ensure()).resolves.toMatchObject({ source: "managed" });
+    expect(calls()).toBe(2);
+    await rm(installed, { recursive: true, force: true });
+    await expect(installer.ensure()).rejects.toThrow("missing or damaged");
+    installer.allowRetry();
+    await expect(installer.ensure()).resolves.toMatchObject({ source: "managed" });
+    expect(calls()).toBe(3);
   });
 
   it("starts no download after cancel() until resume()", async () => {
