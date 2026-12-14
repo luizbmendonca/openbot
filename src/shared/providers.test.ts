@@ -9,7 +9,9 @@ import {
   isGeminiModelId,
   isGrokModelId,
   isLazyProvider,
+  providerInstallCommand,
   providerOfModel,
+  providerUpdateCommand,
   qualifyCopilotModel,
   qualifyGeminiModel,
   qualifyGrokModel,
@@ -101,5 +103,29 @@ describe("agent providers", () => {
     expect(isBetaProvider("codex")).toBe(false);
     expect(isBetaProvider("claude")).toBe(false);
     expect(isBetaProvider("copilot")).toBe(false);
+  });
+
+  it("gives each provider an install command for macOS and Linux, and one for Windows", () => {
+    expect(providerInstallCommand("codex", "darwin")).toBe("npm install -g @openai/codex");
+    expect(providerInstallCommand("claude", "linux")).toBe(
+      "curl -fsSL https://claude.ai/install.sh | bash",
+    );
+    expect(providerInstallCommand("claude", "win32")).toBe(
+      "irm https://claude.ai/install.ps1 | iex",
+    );
+    expect(providerInstallCommand("copilot", "darwin")).toBe("npm install -g @github/copilot");
+    expect(providerInstallCommand("copilot", "win32")).toBe("winget install GitHub.Copilot");
+    expect(providerInstallCommand("gemini", "win32")).toBe(
+      "irm https://antigravity.google/cli/install.ps1 | iex",
+    );
+    expect(providerInstallCommand("grok", "linux")).toBe(
+      "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+    );
+  });
+
+  it("updates an outdated CLI with the install command, except where the update differs", () => {
+    expect(providerUpdateCommand("copilot", "win32")).toBe("winget upgrade GitHub.Copilot");
+    expect(providerUpdateCommand("copilot", "darwin")).toBe("npm install -g @github/copilot");
+    expect(providerUpdateCommand("codex", "win32")).toBe("npm install -g @openai/codex");
   });
 });

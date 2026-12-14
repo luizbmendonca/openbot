@@ -16,7 +16,7 @@ import {
 } from "@github/copilot-sdk";
 import { APP_NAME } from "../shared/branding";
 import type { AccountUsageLimit } from "../shared/ipc";
-import { qualifyCopilotModel, unqualifyModel } from "../shared/providers";
+import { providerUpdateCommand, qualifyCopilotModel, unqualifyModel } from "../shared/providers";
 import type { AgentProvider } from "./agent-client";
 import { CodexCliError, type CopilotCliInfo, copilotSpawnEnv } from "./cli";
 import {
@@ -1311,7 +1311,7 @@ export function protocolMismatchError(message: string, cliVersion: string): Code
     );
   }
   return new CodexCliError(
-    `Copilot CLI ${cliVersion} is too old for ${APP_NAME}. Run \`copilot update\` and restart ${APP_NAME}.`,
+    `Copilot CLI ${cliVersion} is too old for ${APP_NAME}. Update it with \`${providerUpdateCommand("copilot", process.platform)}\` and restart ${APP_NAME}.`,
     "outdated",
   );
 }

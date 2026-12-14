@@ -35,6 +35,7 @@ import { EmailSendStatus } from "./components/EmailSendStatus";
 import { InitialSetup } from "./components/InitialSetup";
 import { MissedRunsNotice } from "./components/MissedRunsNotice";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
+import { ProvidersPanel } from "./components/ProvidersPanel";
 import { RoutinesPanel } from "./components/RoutinesPanel";
 import { Sidebar, type SidebarAgentState } from "./components/Sidebar";
 import {
@@ -135,7 +136,7 @@ export function App() {
   );
   const [setupState, setSetupState] = createSignal<AppSetupState | null>(null);
   const [setupLoaded, setSetupLoaded] = createSignal(false);
-  const [permissionsOpen, setPermissionsOpen] = createSignal(false);
+  const [providersOpen, setProvidersOpen] = createSignal(false);
   const [connectionsOpen, setConnectionsOpen] = createSignal(false);
   const [connections, setConnections] = createSignal<McpConnection[]>([]);
   const [connectionSetup, setConnectionSetup] = createSignal<ConnectionSetupSnapshot | null>(null);
@@ -851,7 +852,6 @@ export function App() {
   async function saveSetup(preferredProvider: AgentProviderId): Promise<void> {
     const state = await window.openbot.saveSetup({ preferredProvider });
     setSetupState(state);
-    setPermissionsOpen(false);
   }
 
   async function runUpdateAction(): Promise<void> {
@@ -912,7 +912,7 @@ export function App() {
               onRefreshUsage={refreshAccountUsage}
               onUpdateAction={runUpdateAction}
               onOpenExternal={(destination) => window.openbot.openExternal(destination)}
-              onOpenPermissions={() => setPermissionsOpen(true)}
+              onOpenProviders={() => setProvidersOpen(true)}
               onOpenConnections={() => setConnectionsOpen(true)}
               onOpenRoutines={() => setRoutinesOpen(true)}
               routinesAttention={
@@ -1054,15 +1054,14 @@ export function App() {
               />
             )}
           </Show>
-          <Show when={permissionsOpen()}>
-            <InitialSetup
-              reviewing
-              state={setupState() ?? { completed: true, preferredProvider: "codex" }}
+          <Show when={providersOpen()}>
+            <ProvidersPanel
               agentStatus={agentStatus()}
+              preferredProvider={setupState()?.preferredProvider ?? null}
               platform={appInfo()?.platform ?? "darwin"}
-              onSave={saveSetup}
+              onSetDefault={saveSetup}
               onRetryProvider={retryProvider}
-              onClose={() => setPermissionsOpen(false)}
+              onClose={() => setProvidersOpen(false)}
             />
           </Show>
         </div>

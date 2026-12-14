@@ -513,25 +513,37 @@ describe("OpenBot connected desktop shell", () => {
     expect(window.openbot.saveSetup).toHaveBeenCalledWith({ preferredProvider: "claude" });
   });
 
-  it("lets the user review providers and permissions from the account menu", async () => {
+  it("opens Providers from the account menu and changes the default for new agents", async () => {
+    vi.mocked(window.openbot.saveSetup).mockResolvedValue({
+      completed: true,
+      preferredProvider: "claude",
+    });
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
 
     await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Providers & permissions" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Providers" }));
 
-    expect(screen.getByRole("dialog", { name: "Providers & permissions" })).toBeInTheDocument();
-    const providers = screen.getByRole("radiogroup", { name: "Default provider" });
-    expect(within(providers).getByRole("radio", { name: /Codex.*Available/ })).toBeChecked();
-    expect(within(providers).getByText("norbert@example.com")).toBeInTheDocument();
-    expect(within(providers).getByText("claude@example.com")).toBeInTheDocument();
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-    await fireEvent.click(within(providers).getByRole("radio", { name: /Claude.*Available/ }));
-    await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Providers" });
+    const connected = within(dialog).getByRole("region", { name: "Connected" });
+    const codex = within(connected).getByRole("listitem", { name: "Codex" });
+    expect(within(codex).getByText("Default for new agents")).toBeInTheDocument();
+    expect(within(codex).getByText("norbert@example.com")).toBeInTheDocument();
+    const claude = within(connected).getByRole("listitem", { name: "Claude" });
+    expect(within(claude).getByText("claude@example.com")).toBeInTheDocument();
+    await fireEvent.click(
+      within(claude).getByRole("button", { name: "Make Claude the default for new agents" }),
+    );
     expect(window.openbot.saveSetup).toHaveBeenLastCalledWith({ preferredProvider: "claude" });
+    // The screen stays open and shows the new default.
+    await waitFor(() =>
+      expect(within(claude).getByText("Default for new agents")).toBeInTheDocument(),
+    );
     expect(
-      screen.queryByRole("dialog", { name: "Providers & permissions" }),
-    ).not.toBeInTheDocument();
+      within(codex).getByRole("button", { name: "Make Codex the default for new agents" }),
+    ).toBeInTheDocument();
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Providers" })).not.toBeInTheDocument();
   });
 
   it("shows missed routine runs reported after the Routines panel opened", async () => {
@@ -741,13 +753,13 @@ describe("OpenBot connected desktop shell", () => {
     );
   });
 
-  it("opens Connections from the account menu next to providers and permissions", async () => {
+  it("opens Connections from the account menu next to Providers", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
 
     await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
     const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
-    expect(items.indexOf("Connections")).toBe(items.indexOf("Providers & permissions") + 1);
+    expect(items.indexOf("Connections")).toBe(items.indexOf("Providers") + 1);
     await fireEvent.click(screen.getByRole("menuitem", { name: "Connections" }));
 
     expect(await screen.findByRole("dialog", { name: "Connections" })).toBeInTheDocument();
@@ -2373,7 +2385,7 @@ describe("OpenBot connected desktop shell", () => {
     );
   });
 
-  it("retries a failed Copilot from Providers & permissions and from the model picker", async () => {
+  it("retries a failed Copilot from Providers and from the model picker", async () => {
     const failed = copilotStatus();
     failed.providers = failed.providers?.map((provider) =>
       provider.id === "copilot"
@@ -2404,23 +2416,28 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.keyDown(document, { key: "Escape" });
 
     await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Providers & permissions" }));
-    const providers = screen.getByRole("radiogroup", { name: "Default provider" });
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Providers" }));
+    const dialog = screen.getByRole("dialog", { name: "Providers" });
+    const add = within(dialog).getByRole("region", { name: "Add a provider" });
+    const copilot = within(add).getByRole("listitem", { name: "GitHub Copilot" });
+    expect(copilot).toHaveTextContent("Unavailable");
     await fireEvent.click(
-      within(providers).getByRole("radio", { name: /GitHub Copilot.*Unavailable/ }),
+      within(copilot).getByRole("button", { name: "Check GitHub Copilot again" }),
     );
-    const dialog = screen.getByRole("dialog", { name: "Providers & permissions" });
-    await fireEvent.click(within(dialog).getByRole("button", { name: "Retry GitHub Copilot" }));
     await waitFor(() => expect(window.openbot.agent.retryProvider).toHaveBeenCalledTimes(2));
-    // The retry connected Copilot: it is available and needs no Retry any more.
+    // The retry connected Copilot: it moves to Connected and needs no check any more.
+    const connected = within(dialog).getByRole("region", { name: "Connected" });
     await waitFor(() =>
       expect(
-        within(providers).getByRole("radio", { name: /GitHub Copilot.*Available/ }),
+        within(connected).getByRole("listitem", { name: "GitHub Copilot" }),
       ).toBeInTheDocument(),
     );
     expect(
-      within(dialog).queryByRole("button", { name: "Retry GitHub Copilot" }),
+      within(dialog).queryByRole("button", { name: "Check GitHub Copilot again" }),
     ).not.toBeInTheDocument();
+    expect(await within(dialog).findByRole("status")).toHaveTextContent(
+      "GitHub Copilot is connected.",
+    );
   });
 
   it("suggests choosing a fallback when the provider fails and none is chosen", async () => {
@@ -2715,16 +2732,14 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.getByText("Usage not reported by Claude")).toBeInTheDocument();
     expect(screen.getByText("59%")).toBeInTheDocument();
 
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Providers & permissions" }));
-    const providers = screen.getByRole("radiogroup", { name: "Default provider" });
-    const copilot = within(providers).getByRole("radio", { name: /GitHub Copilot.*Available/ });
-    expect(copilot).toBeChecked();
-    expect(within(providers).getByText("Authorized by @octocat")).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Providers" }));
+    const connected = screen.getByRole("region", { name: "Connected" });
+    const copilot = within(connected).getByRole("listitem", { name: "GitHub Copilot" });
+    expect(within(copilot).getByText("Default for new agents")).toBeInTheDocument();
+    expect(within(copilot).getByText("Authorized by @octocat")).toBeInTheDocument();
     expect(
-      within(providers).getAllByText(
-        "Files & commands · Bastion tools · Asks you · Usage reported",
-      ),
-    ).not.toHaveLength(0);
+      within(copilot).getByText("Files & commands · Bastion tools · Asks you · Usage reported"),
+    ).toBeInTheDocument();
   });
 
   it("shows Copilot Free's chat quota instead of premium requests it does not have", async () => {

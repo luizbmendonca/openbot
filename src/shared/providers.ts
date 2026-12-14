@@ -16,11 +16,23 @@ export interface AgentProviderDefinition {
   runtimeLabel: string;
   /** Command the user runs to sign in to the provider's CLI. */
   signInCommand: string;
+  /** A short note the screen shows under signInCommand, such as another way to sign in. */
+  signInNote?: string;
+  /** Command that installs the provider's CLI, per platform family. */
+  installCommands: ProviderInstallCommands;
+  /** Command that updates an outdated CLI, where it differs from the install command. */
+  updateCommands?: Partial<ProviderInstallCommands>;
   /** Model new agents of this provider start with; null when the catalog decides. */
   defaultModel: AgentModelId | null;
   capabilities: AgentProviderCapabilities;
   /** Shipped without being tried on a real account yet; pickers label it Beta. */
   beta?: boolean;
+}
+
+/** Install commands: `unix` runs on macOS and Linux, `windows` in PowerShell. */
+export interface ProviderInstallCommands {
+  unix: string;
+  windows: string;
 }
 
 /** Why a provider is labelled Beta, shown next to the label. */
@@ -40,6 +52,10 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
     label: "Codex",
     runtimeLabel: "Codex CLI",
     signInCommand: "codex login",
+    installCommands: {
+      unix: "npm install -g @openai/codex",
+      windows: "npm install -g @openai/codex",
+    },
     defaultModel: "gpt-5.6-luna",
     capabilities: {
       workspaceTools: true,
@@ -56,6 +72,10 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
     label: "Claude",
     runtimeLabel: "Claude Code",
     signInCommand: "claude auth login",
+    installCommands: {
+      unix: "curl -fsSL https://claude.ai/install.sh | bash",
+      windows: "irm https://claude.ai/install.ps1 | iex",
+    },
     defaultModel: "claude-opus-5",
     capabilities: {
       workspaceTools: true,
@@ -72,6 +92,12 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
     label: "GitHub Copilot",
     runtimeLabel: "Copilot CLI",
     signInCommand: "copilot login",
+    installCommands: {
+      unix: "npm install -g @github/copilot",
+      windows: "winget install GitHub.Copilot",
+    },
+    // winget only updates an installed package with `upgrade`; npm reinstalls the latest.
+    updateCommands: { windows: "winget upgrade GitHub.Copilot" },
     defaultModel: "copilot:auto",
     capabilities: {
       workspaceTools: true,
@@ -88,7 +114,14 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
     label: "Gemini",
     // Google ended Gemini CLI for personal accounts; Antigravity CLI (`agy acp`) serves Gemini.
     runtimeLabel: "Antigravity CLI",
-    signInCommand: "agy",
+    // https://antigravity.google/docs/cli/acp.md: `agy acp --login` for a personal Google account.
+    signInCommand: "agy acp --login",
+    signInNote: "Or run `agy` and sign in with your Google account when it asks.",
+    // https://antigravity.google/docs/getting-started?tab=cli
+    installCommands: {
+      unix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+      windows: "irm https://antigravity.google/cli/install.ps1 | iex",
+    },
     defaultModel: "gemini:auto",
     beta: true,
     capabilities: {
@@ -108,6 +141,11 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
     // xAI's Grok Build CLI, driven over ACP (`grok agent stdio`).
     runtimeLabel: "Grok Build",
     signInCommand: "grok login",
+    // https://docs.x.ai/build/overview; `npm install -g @xai-official/grok` does the same.
+    installCommands: {
+      unix: "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+      windows: "irm https://x.ai/cli/unified/install.ps1 | iex",
+    },
     defaultModel: "grok:auto",
     beta: true,
     capabilities: {
@@ -204,4 +242,17 @@ export function isBetaProvider(provider: AgentProviderId): boolean {
 
 export function providerLabel(provider: AgentProviderId): string {
   return AGENT_PROVIDERS[provider].label;
+}
+
+/** The command that installs the provider's CLI on a platform (`process.platform` values). */
+export function providerInstallCommand(provider: AgentProviderId, platform: string): string {
+  const commands = AGENT_PROVIDERS[provider].installCommands;
+  return platform === "win32" ? commands.windows : commands.unix;
+}
+
+/** The command that updates an outdated provider CLI on a platform (`process.platform` values). */
+export function providerUpdateCommand(provider: AgentProviderId, platform: string): string {
+  const commands = AGENT_PROVIDERS[provider].updateCommands;
+  const update = platform === "win32" ? commands?.windows : commands?.unix;
+  return update ?? providerInstallCommand(provider, platform);
 }
