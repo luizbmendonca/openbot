@@ -429,10 +429,14 @@ describe("ClaudeAgentClient generateOnce", () => {
       allowedTools: [],
       mcpServers: {},
       strictMcpConfig: true,
-      settingSources: [],
+      settingSources: ["user"],
       maxTurns: 1,
       persistSession: false,
     });
+    expect(query.options.tools).toEqual([]);
+    expect(query.options.allowedTools).toEqual([]);
+    expect(query.options.mcpServers).toEqual({});
+    expect(query.options.settingSources).toEqual(["user"]);
     expect(query.options).not.toHaveProperty("resume");
     expect(query.options).not.toHaveProperty("sessionId");
     expect(query.options).not.toHaveProperty("permissionMode");

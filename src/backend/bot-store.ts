@@ -176,7 +176,13 @@ export class BotStore {
     if (input.stage !== "model" && (!setup.name || !setup.purpose)) {
       throw new Error("Give the agent a name and a purpose first.");
     }
-    if (input.answers !== undefined) setup.answers = input.answers;
+    if (input.answers !== undefined) {
+      // Only answers to the questions actually asked are kept.
+      const asked = new Set((setup.questions ?? []).map((question) => question.id));
+      setup.answers = Object.fromEntries(
+        Object.entries(input.answers).filter(([id]) => asked.has(id)),
+      );
+    }
     if (input.stage === "review" && setup.proposal === undefined) {
       setup.proposal = templatePrompt({
         name: setup.name ?? bot.name,
@@ -197,11 +203,11 @@ export class BotStore {
    * Stores what the model drafted while creating the agent, so closing the app resumes it: the
    * questions (stage `questions`) or the proposal (stage `review`). It applies only while the
    * creation is still at the questions stage with the same identity the draft was made for;
-   * otherwise the person moved on and the draft is dropped.
+   * (and, for a proposal, the same answers); otherwise the person moved on and the draft is dropped.
    */
   async saveSetupDraft(
     botId: string,
-    expected: { name: string; purpose: string },
+    expected: { name: string; purpose: string; answers?: Record<string, string[]> },
     draft: { questions: AgentPromptQuestion[] } | { proposal: string; fallback: boolean },
   ): Promise<BotSummary> {
     const bot = this.#requireBot(botId);
@@ -209,7 +215,8 @@ export class BotStore {
     if (
       current?.stage !== "questions" ||
       current.name !== expected.name ||
-      current.purpose !== expected.purpose
+      current.purpose !== expected.purpose ||
+      (expected.answers !== undefined && !sameAnswers(current.answers ?? {}, expected.answers))
     ) {
       return { ...bot };
     }
@@ -471,4 +478,18 @@ function avatarIndex(id: string): number {
 
 function defaultAvatarShape(id: string): BotAvatarShape {
   return BOT_AVATAR_SHAPES[avatarIndex(id) % BOT_AVATAR_SHAPES.length] ?? DEFAULT_AVATAR_SHAPE;
+}
+
+/** True when two sets of setup answers hold the same values for the same questions. */
+export function sameAnswers(a: Record<string, string[]>, b: Record<string, string[]>): boolean {
+  return answersKey(a) === answersKey(b);
+}
+
+/** A stable text for a set of setup answers, independent of key order. */
+export function answersKey(answers: Record<string, string[]>): string {
+  return JSON.stringify(
+    Object.keys(answers)
+      .sort()
+      .map((id) => [id, answers[id]]),
+  );
 }

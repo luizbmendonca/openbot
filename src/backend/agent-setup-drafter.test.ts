@@ -232,10 +232,57 @@ describe("CodexSetupDrafter", () => {
         }),
       },
     ]);
-    // Once finished, the thread's notifications are no longer diverted.
+    // Once finished, the thread's late notifications are still taken here, and dropped.
     expect(
-      drafter.handleNotification({ method: "turn/started", params: { threadId: "draft-1" } }),
+      drafter.handleNotification({
+        method: "error",
+        params: { threadId: "draft-1", message: "late" },
+      }),
+    ).toBe(true);
+    expect(
+      drafter.handleNotification({ method: "error", params: { threadId: "agent-thread" } }),
     ).toBe(false);
+  });
+
+  it("sends no turn when the draft is stopped while its thread starts", async () => {
+    const client = new FakeCodex();
+    const drafter = new CodexSetupDrafter({ declaredServers: async () => null, cwd: "/tmp" });
+    const controller = new AbortController();
+    client.onThreadStart = () => controller.abort();
+    await expect(
+      drafter.generate(client.asClient(), {
+        ...MODEL,
+        system: AGENT_SETUP_DRAFT_MARKER,
+        prompt: "x",
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow("stopped");
+    expect(client.requests.map((request) => request.method)).toEqual(["thread/start"]);
+    // The thread it started is still recognised as a drafting thread.
+    expect(drafter.handleNotification({ method: "warning", params: { threadId: "draft-1" } })).toBe(
+      true,
+    );
+  });
+
+  it("remembers a bounded number of finished drafting threads", async () => {
+    const client = new FakeCodex();
+    const drafter = new CodexSetupDrafter({ declaredServers: async () => null, cwd: "/tmp" });
+    client.onTurn = (threadId, turnId) =>
+      drafter.handleNotification({
+        method: "turn/completed",
+        params: { threadId, turn: { id: turnId, status: "completed" } },
+      });
+    const request = { ...MODEL, system: "s", prompt: "p", signal: new AbortController().signal };
+    for (let index = 0; index < 65; index += 1) await drafter.generate(client.asClient(), request);
+    expect(drafter.handleNotification({ method: "error", params: { threadId: "draft-1" } })).toBe(
+      false,
+    );
+    expect(drafter.handleNotification({ method: "error", params: { threadId: "draft-2" } })).toBe(
+      true,
+    );
+    expect(drafter.handleNotification({ method: "error", params: { threadId: "draft-65" } })).toBe(
+      true,
+    );
   });
 
   it("interrupts the turn and rejects when the draft is stopped", async () => {
@@ -277,12 +324,16 @@ class FakeCodex extends EventEmitter {
   readonly running = true;
   readonly requests: Array<{ method: string; params: unknown }> = [];
   onTurn: (threadId: string, turnId: string) => void = () => undefined;
+  onThreadStart: () => void = () => undefined;
   #threads = 0;
   #turns = 0;
 
   async request<T>(method: string, params: unknown): Promise<T> {
     this.requests.push({ method, params });
-    if (method === "thread/start") return { thread: { id: `draft-${++this.#threads}` } } as T;
+    if (method === "thread/start") {
+      this.onThreadStart();
+      return { thread: { id: `draft-${++this.#threads}` } } as T;
+    }
     if (method === "turn/start") {
       const turnId = `turn-${++this.#turns}`;
       const threadId = (params as { threadId: string }).threadId;

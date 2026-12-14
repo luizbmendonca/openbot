@@ -775,7 +775,11 @@ export function App() {
           </Show>
           <Show when={routinesOpen()}>
             <RoutinesPanel
-              bots={botList().map((bot) => ({ id: bot.id, name: bot.name }))}
+              bots={botList().map((bot) => ({
+                id: bot.id,
+                name: bot.name,
+                ...(bot.setup ? { settingUp: true } : {}),
+              }))}
               board={routineBoard()}
               onBoardChange={setRoutineBoard}
               renderEmailStatus={(occurrence) => (

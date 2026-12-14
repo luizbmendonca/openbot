@@ -286,6 +286,45 @@ describe.sequential("AgentService", () => {
     ).toEqual([]);
   });
 
+  it("refuses or holds messages to an agent still being created", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    const created = await service.createBot();
+    await service.saveSetupStep({
+      botId: created.id,
+      stage: "identity",
+      name: "Contract reviewer",
+      purpose: "Reviews supplier contracts",
+    });
+
+    await expect(service.sendMessage({ botId: created.id, text: "Too early" })).rejects.toThrow(
+      "Contract reviewer is still being created",
+    );
+    await expect(
+      service.enqueueRoutineMessage({ botId: created.id, text: "Daily", idempotencyKey: "r-1" }),
+    ).rejects.toThrow("still being created");
+    expect(service.listQueue(created.id).deliveries).toEqual([]);
+
+    // A delivery that reached the mailbox anyway waits for the prompt to be saved.
+    await mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: [created.id],
+      text: "Held message",
+    });
+    await service.setQueuePaused(created.id, false);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(service.listQueue(created.id).deliveries[0]?.status).toBe("queued");
+    expect((await protocolMessages()).some((message) => message.method === "turn/start")).toBe(
+      false,
+    );
+
+    await service.saveSetupStep({ botId: created.id, stage: "review" });
+    await service.confirmSetup({ botId: created.id, prompt: "Review supplier contracts." });
+    await waitFor(() => service?.listQueue(created.id).deliveries[0]?.status === "completed");
+  });
+
   it("drafts the setup questions and prompt with the agent's model on a one-shot thread", async () => {
     process.env.OPENBOT_FAKE_DRAFT_QUESTIONS = JSON.stringify({
       questions: [

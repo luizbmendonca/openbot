@@ -845,6 +845,12 @@ describe("OpenBot connected desktop shell", () => {
       }),
     );
     expect(await screen.findByRole("heading", { name: "Contract reviewer" })).toBeInTheDocument();
+    expect(
+      screen.getByText("How do you want to write the instructions for Contract reviewer?"),
+    ).toBeInTheDocument();
+    // Once named, the model is a compact line that can still be changed.
+    expect(screen.queryByText("Choose a model to get started.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Onboarding model: Luna" })).toBeInTheDocument();
 
     await fireEvent.click(screen.getByRole("button", { name: /Write it myself/ }));
     await waitFor(() =>
@@ -1004,6 +1010,136 @@ describe("OpenBot connected desktop shell", () => {
     );
   });
 
+  it("offers Write it myself while the questions load, and drops the late draft", async () => {
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "identity",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      {},
+    );
+    let finishDraft: () => void = () => undefined;
+    vi.mocked(window.openbot.agent.draftSetup).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          // The backend drops a draft that ends after the person moved on: it returns the agent
+          // as it is now.
+          finishDraft = () =>
+            void window.openbot.agent.listBots().then((bots) =>
+              resolve({
+                phase: "questions",
+                bot: bots.find((bot) => bot.id === "bot-new") as BotSummary,
+                questions: SETUP_QUESTIONS,
+              }),
+            );
+        }),
+    );
+    render(() => <App />);
+    await fireEvent.click(await screen.findByRole("button", { name: /Help me write it/ }));
+    expect(await screen.findByText("Thinking of a few questions…")).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Write it myself" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenLastCalledWith({
+        botId: "bot-new",
+        stage: "review",
+        useTemplate: true,
+      }),
+    );
+    const template = templatePrompt({
+      name: "Contract reviewer",
+      purpose: "Reviews supplier contracts before signing",
+    });
+    expect(await screen.findByRole("textbox", { name: "Proposed prompt" })).toHaveValue(template);
+
+    finishDraft();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole("textbox", { name: "Proposed prompt" })).toHaveValue(template);
+    expect(screen.queryByRole("region", { name: "Agent question" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("asks to answer or skip each question, and offers Write it myself on the card", async () => {
+    useGuidedCreationBackend({
+      ...NEW_AGENT,
+      name: "Contract reviewer",
+      role: "Reviews supplier contracts before signing",
+      setup: {
+        stage: "questions",
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+        questions: SETUP_QUESTIONS,
+        updatedAt: "2026-12-14T10:00:00.000Z",
+      },
+    });
+    render(() => <App />);
+    await screen.findByRole("textbox", { name: "Tone" });
+    await fireEvent.click(screen.getByRole("button", { name: "Supplier contracts" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getAllByText("Answer this question or skip it.")).toHaveLength(2);
+    expect(screen.getByRole("textbox", { name: "Tone" })).toHaveAttribute("aria-invalid", "true");
+    expect(window.openbot.agent.saveSetupStep).not.toHaveBeenCalled();
+    expect(window.openbot.agent.draftSetup).not.toHaveBeenCalled();
+
+    const skip = screen.getByRole("button", { name: "Skip Format" });
+    expect(skip).toHaveAttribute("aria-pressed", "false");
+    await fireEvent.click(skip);
+    expect(screen.getByRole("button", { name: "Skip Format" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getAllByText("Answer this question or skip it.")).toHaveLength(1);
+    await fireEvent.input(screen.getByRole("textbox", { name: "Tone" }), {
+      target: { value: "Formal" },
+    });
+    expect(screen.queryByText("Answer this question or skip it.")).not.toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Write it myself" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenLastCalledWith({
+        botId: "bot-new",
+        stage: "review",
+        useTemplate: true,
+      }),
+    );
+    expect(await screen.findByRole("textbox", { name: "Proposed prompt" })).toHaveValue(
+      templatePrompt({
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+      }),
+    );
+    expect(window.openbot.agent.draftSetup).not.toHaveBeenCalled();
+  });
+
+  it("keeps the Context prompt read-only while the agent is being created", async () => {
+    useGuidedCreationBackend({
+      ...NEW_AGENT,
+      name: "Contract reviewer",
+      setup: {
+        stage: "review",
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+        proposal: "A prompt.",
+        updatedAt: "2026-12-14T10:00:00.000Z",
+      },
+    });
+    render(() => <App />);
+    await screen.findByRole("textbox", { name: "Proposed prompt" });
+    await fireEvent.click(screen.getByRole("button", { name: "Open agent panel" }));
+    const panel = screen.getByRole("complementary", { name: "Agent panel" });
+    expect(within(panel).getByRole("button", { name: "Edit" })).toBeDisabled();
+    expect(
+      within(panel).getByText("Finish creating this agent to edit its prompt."),
+    ).toBeInTheDocument();
+  });
+
   it("resumes the guided creation at the questions stage with the stored questions", async () => {
     useGuidedCreationBackend(
       {
@@ -1059,7 +1195,7 @@ describe("OpenBot connected desktop shell", () => {
         purpose: "Reviews supplier contracts before signing",
       }),
     );
-    expect(screen.getByText(/couldn't draft this one/)).toBeInTheDocument();
+    expect(screen.getByText(/couldn't draft this one/)).toHaveAttribute("role", "status");
     expect(
       vi.mocked(window.openbot.agent.draftSetup).mock.calls.map(([input]) => input.phase),
     ).toEqual(["questions", "prompt"]);

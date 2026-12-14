@@ -70,20 +70,43 @@ export function AgentSetupFlow(props: {
     }
   }
 
-  async function draft(phase: AgentSetupDraftPhase, action: () => Promise<void>) {
-    if (busy()) return;
+  /**
+   * Runs a draft without holding the other actions: "Write it myself" stays available while the
+   * model works, and a draft that ends after the person moved on is ignored (the backend drops it).
+   */
+  async function draft(phase: AgentSetupDraftPhase, action: () => Promise<void>): Promise<boolean> {
+    if (drafting()) return false;
     setDrafting(phase);
     setDraftFailed(false);
-    const done = await run(action);
-    setDrafting(null);
-    if (!done) setDraftFailed(true);
+    setError(null);
+    try {
+      await action();
+      return true;
+    } catch (cause) {
+      if (props.setup.stage === "questions") {
+        setError(errorMessage(cause, "Something went wrong. Try again."));
+        setDraftFailed(true);
+      }
+      return false;
+    } finally {
+      setDrafting(null);
+    }
   }
+
+  const writeMyself = () => void run(() => props.onWriteMyself());
 
   // The questions stage drafts what it is missing: the questions first, then, with none to ask,
   // the prompt. It runs again on resume, and only once until the person retries after a failure.
   createEffect(
     on(
-      () => [props.setup.stage, props.setup.questions, identity(), busy(), draftFailed()] as const,
+      () =>
+        [
+          props.setup.stage,
+          props.setup.questions,
+          identity(),
+          busy() || drafting() !== null,
+          draftFailed(),
+        ] as const,
       ([stage, questions, given, isBusy, failed]) => {
         if (stage !== "questions" || !given || isBusy || failed) return;
         if (questions === undefined) void draft("questions", () => props.onDraft("questions"));
@@ -103,19 +126,39 @@ export function AgentSetupFlow(props: {
       class="message-entry message-entry-animated message-entry-bot onboarding-message"
       aria-label="Create agent"
     >
-      <div class="bot-bubble">
-        <p class="message-copy">Choose a model to get started.</p>
-      </div>
-      <div class="onboarding-model-picker">
-        <ProviderModelPicker
-          ariaLabel="Onboarding model"
-          value={props.model}
-          agentStatus={props.agentStatus}
-          modelOptions={props.modelOptions}
-          disabled={busy()}
-          onChange={props.onSelectModel}
-        />
-      </div>
+      <Show
+        when={identity()}
+        fallback={
+          <>
+            <div class="bot-bubble">
+              <p class="message-copy">Choose a model to get started.</p>
+            </div>
+            <div class="onboarding-model-picker">
+              <ProviderModelPicker
+                ariaLabel="Onboarding model"
+                value={props.model}
+                agentStatus={props.agentStatus}
+                modelOptions={props.modelOptions}
+                disabled={busy()}
+                onChange={props.onSelectModel}
+              />
+            </div>
+          </>
+        }
+      >
+        {/* Once the agent has a name, the model is a quiet line that can still be changed. */}
+        <div class="onboarding-model-picker onboarding-model-summary">
+          <span class="onboarding-model-summary-label">Model</span>
+          <ProviderModelPicker
+            ariaLabel="Onboarding model"
+            value={props.model}
+            agentStatus={props.agentStatus}
+            modelOptions={props.modelOptions}
+            disabled={busy() || drafting() !== null}
+            onChange={props.onSelectModel}
+          />
+        </div>
+      </Show>
       <Show
         when={identity()}
         fallback={
@@ -153,11 +196,7 @@ export function AgentSetupFlow(props: {
                           : undefined
                       }
                       onSave={(prompt) => run(() => props.onSavePrompt(prompt))}
-                      onWriteMyself={
-                        props.setup.questions !== undefined
-                          ? () => void run(() => props.onWriteMyself())
-                          : undefined
-                      }
+                      onWriteMyself={props.setup.questions !== undefined ? writeMyself : undefined}
                     />
                   </div>
                 )}
@@ -171,20 +210,26 @@ export function AgentSetupFlow(props: {
                     <Show
                       when={draftFailed()}
                       fallback={
-                        <div class="bot-bubble message-entry-animated onboarding-drafting">
-                          <p class="message-copy" role="status">
-                            {drafting() === "prompt" ||
-                            (props.setup.questions !== undefined && !drafting())
-                              ? "Writing a first draft of the instructions…"
-                              : "Thinking of a few questions…"}
-                          </p>
-                        </div>
+                        <>
+                          <div class="bot-bubble message-entry-animated onboarding-drafting">
+                            <p class="message-copy" role="status">
+                              {drafting() === "prompt" ||
+                              (props.setup.questions !== undefined && !drafting())
+                                ? "Writing a first draft of the instructions…"
+                                : "Thinking of a few questions…"}
+                            </p>
+                          </div>
+                          <div class="onboarding-specialty-step onboarding-setup-actions">
+                            <WriteMyselfButton busy={busy()} onClick={writeMyself} />
+                          </div>
+                        </>
                       }
                     >
-                      <div class="onboarding-specialty-step message-entry-animated">
+                      <div class="onboarding-specialty-step message-entry-animated onboarding-setup-actions">
                         <button type="button" class="prompt-submit" onClick={retryDraft}>
                           Try again
                         </button>
+                        <WriteMyselfButton busy={busy()} onClick={writeMyself} />
                       </div>
                     </Show>
                   }
@@ -201,13 +246,13 @@ export function AgentSetupFlow(props: {
                         allowSkip
                         initialAnswers={props.setup.answers}
                         submitLabel="Continue"
-                        onSubmit={async (answers) => {
-                          setDrafting("prompt");
-                          const done = await run(() => props.onAnswerQuestions(answers));
-                          setDrafting(null);
-                          return done;
-                        }}
+                        onSubmit={(answers) =>
+                          draft("prompt", () => props.onAnswerQuestions(answers))
+                        }
                       />
+                      <div class="onboarding-setup-actions">
+                        <WriteMyselfButton busy={busy()} onClick={writeMyself} />
+                      </div>
                     </div>
                   )}
                 </Show>
@@ -316,7 +361,7 @@ function WritingModeStep(props: {
       <div class="choice-card">
         <div class="choice-card-heading">
           <div>
-            <strong>How do you want to write {props.name}'s instructions?</strong>
+            <strong>How do you want to write the instructions for {props.name}?</strong>
             <span>They are sent with every message. Nothing is saved until you review them.</span>
           </div>
         </div>
@@ -337,5 +382,19 @@ function WritingModeStep(props: {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Leaves the model's help at any point of the questions stage, for the editable template. */
+function WriteMyselfButton(props: { busy: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      class="prompt-proposal-secondary"
+      disabled={props.busy}
+      onClick={() => props.onClick()}
+    >
+      Write it myself
+    </button>
   );
 }

@@ -2434,6 +2434,7 @@ export function Conversation(props: ConversationProps) {
                     botId={bot().id}
                     prompt={bot().description}
                     updatedAt={bot().instructionsUpdatedAt}
+                    settingUp={Boolean(bot().setup)}
                     onSave={(description) => props.onUpdateBot(bot().id, { description })}
                   />
                 ),

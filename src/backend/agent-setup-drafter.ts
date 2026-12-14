@@ -23,6 +23,8 @@ const MAX_OPTIONS = 4;
 const MAX_OPTION_LABEL_LENGTH = 80;
 const MAX_OPTION_DESCRIPTION_LENGTH = 160;
 const MAX_ID_LENGTH = 40;
+/** How many finished drafting threads are remembered so their late notifications are dropped. */
+const MAX_REMEMBERED_DRAFT_THREADS = 64;
 
 /** One prompt answered once, with no tools, by the agent's own provider and model. */
 export interface OneShotRequest {
@@ -255,6 +257,8 @@ export class CodexSetupDrafter {
   readonly #declaredServers: () => Promise<string[] | null>;
   readonly #cwd: string;
   readonly #runs = new Map<string, CodexRun>();
+  /** Every drafting thread seen recently, finished or not; insertion ordered, bounded. */
+  readonly #draftThreads = new Set<string>();
 
   constructor(options: { declaredServers: () => Promise<string[] | null>; cwd: string }) {
     this.#declaredServers = options.declaredServers;
@@ -277,6 +281,9 @@ export class CodexSetupDrafter {
       environments: SETUP_THREAD_ENVIRONMENTS,
     });
     const threadId = started.thread.id;
+    this.#rememberThread(threadId);
+    // Stopped (timeout or abort) while the thread was starting: no turn is sent.
+    if (request.signal.aborted) throw new Error("The draft was stopped.");
     let run!: CodexRun;
     const finished = new Promise<string>((resolve, reject) => {
       run = { turnId: null, text: "", final: null, resolve, reject };
@@ -292,7 +299,6 @@ export class CodexSetupDrafter {
           .catch(() => undefined);
       }
     };
-    if (request.signal.aborted) abort();
     request.signal.addEventListener("abort", abort, { once: true });
     try {
       const turn = await client.request<TurnResponse>("turn/start", {
@@ -312,12 +318,16 @@ export class CodexSetupDrafter {
     }
   }
 
-  /** True when the notification belongs to a drafting thread (it is then handled here). */
+  /**
+   * True when the notification belongs to a drafting thread: it is then handled here, or dropped
+   * when that draft already finished (a late notification is never an agent's error).
+   */
   handleNotification(notification: AppServerNotification): boolean {
     const params = notification.params;
     const threadId = getString(params, "threadId");
-    const run = threadId ? this.#runs.get(threadId) : undefined;
-    if (!run) return false;
+    if (!threadId || !this.#draftThreads.has(threadId)) return false;
+    const run = this.#runs.get(threadId);
+    if (!run) return true;
     switch (notification.method) {
       case "turn/started":
         run.turnId = getString(getRecord(params, "turn"), "id") ?? run.turnId;
@@ -344,6 +354,16 @@ export class CodexSetupDrafter {
         break;
     }
     return true;
+  }
+
+  #rememberThread(threadId: string): void {
+    this.#draftThreads.delete(threadId);
+    this.#draftThreads.add(threadId);
+    while (this.#draftThreads.size > MAX_REMEMBERED_DRAFT_THREADS) {
+      const oldest = this.#draftThreads.values().next().value;
+      if (oldest === undefined) break;
+      this.#draftThreads.delete(oldest);
+    }
   }
 
   /** The Codex process stopped: every draft in flight falls back. */

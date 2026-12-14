@@ -495,11 +495,29 @@ describe("BotStore", () => {
     );
     expect(store.find(bot.id)?.setup?.proposal).toBeUndefined();
 
-    await store.saveSetupStep({ botId: bot.id, stage: "questions", answers: { tone: ["Formal"] } });
-    const proposed = await store.saveSetupDraft(bot.id, identity, {
-      proposal: ` ${"p".repeat(9_000)} `,
-      fallback: true,
+    // Answers to questions that were never asked are not kept.
+    const answered = await store.saveSetupStep({
+      botId: bot.id,
+      stage: "questions",
+      answers: { tone: ["Formal"], stray: ["Kept?"] },
     });
+    expect(answered.setup?.answers).toEqual({ tone: ["Formal"] });
+    // A proposal drafted from other answers is dropped.
+    await store.saveSetupDraft(
+      bot.id,
+      { ...identity, answers: { tone: ["Casual"] } },
+      { proposal: "Stale answers.", fallback: false },
+    );
+    expect(store.find(bot.id)?.setup).toMatchObject({ stage: "questions" });
+    expect(store.find(bot.id)?.setup?.proposal).toBeUndefined();
+    const proposed = await store.saveSetupDraft(
+      bot.id,
+      { ...identity, answers: { tone: ["Formal"] } },
+      {
+        proposal: ` ${"p".repeat(9_000)} `,
+        fallback: true,
+      },
+    );
     expect(proposed.setup).toMatchObject({
       stage: "review",
       answers: { tone: ["Formal"] },

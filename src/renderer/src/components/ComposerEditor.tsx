@@ -46,6 +46,8 @@ export function ComposerEditor(props: ComposerEditorProps) {
     return props.bots.filter(
       (bot) =>
         bot.id !== props.botId &&
+        // An agent still being created cannot receive messages yet.
+        !bot.setup &&
         (!query || `${bot.name} ${bot.role}`.toLocaleLowerCase().includes(query)),
     );
   });

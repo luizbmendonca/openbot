@@ -260,7 +260,9 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         allowedTools: [],
         mcpServers: {},
         strictMcpConfig: true,
-        settingSources: [],
+        // The user's settings carry how Claude is reached (env, Bedrock/Vertex, apiKeyHelper);
+        // project settings and tools stay out of a draft.
+        settingSources: ["user"],
         maxTurns: 1,
         persistSession: false,
         canUseTool: async () => ({ behavior: "deny", message: "No tools are available here." }),

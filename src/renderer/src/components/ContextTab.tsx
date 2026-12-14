@@ -7,6 +7,8 @@ export function ContextTab(props: {
   botId: string;
   prompt: string;
   updatedAt: string | null;
+  /** The agent is still being created: its prompt is written in the creation flow, not here. */
+  settingUp?: boolean;
   onSave: (prompt: string) => Promise<void>;
 }) {
   const [editing, setEditing] = createSignal(false);
@@ -26,6 +28,9 @@ export function ContextTab(props: {
       { defer: true },
     ),
   );
+  createEffect(() => {
+    if (props.settingUp) setEditing(false);
+  });
 
   function startEditing() {
     setDraft(props.prompt);
@@ -53,11 +58,22 @@ export function ContextTab(props: {
       <div class="context-tab-heading">
         <strong>Initial prompt</strong>
         <Show when={!editing()}>
-          <button type="button" class="context-tab-button" onClick={startEditing}>
+          <button
+            type="button"
+            class="context-tab-button"
+            disabled={props.settingUp}
+            aria-describedby={props.settingUp ? `context-setup-${props.botId}` : undefined}
+            onClick={startEditing}
+          >
             Edit
           </button>
         </Show>
       </div>
+      <Show when={props.settingUp}>
+        <p class="context-tab-meta" id={`context-setup-${props.botId}`}>
+          Finish creating this agent to edit its prompt.
+        </p>
+      </Show>
       <Show when={props.updatedAt}>
         {(updatedAt) => <p class="context-tab-meta">Last changed {formatChange(updatedAt())}</p>}
       </Show>

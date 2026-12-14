@@ -391,7 +391,9 @@ async function main(): Promise<void> {
     await creation.getByLabel("What it's for").fill(AGENT_PURPOSE);
     await shot(page, "01-identidade-com-atalhos.png");
     await creation.getByRole("button", { name: "Continue" }).click();
-    await creation.getByText(`How do you want to write ${AGENT_NAME}'s instructions?`).waitFor();
+    await creation
+      .getByText(`How do you want to write the instructions for ${AGENT_NAME}?`)
+      .waitFor();
     results.push("1 + → Create new agent → model → name and purpose: passed");
 
     // 2. The app closes mid-creation and reopens at the same step, with the real name.
@@ -406,7 +408,9 @@ async function main(): Promise<void> {
     );
     await selectAgent(page, AGENT_NAME).click();
     const resumed = page.getByRole("article", { name: "Create agent" });
-    await resumed.getByText(`How do you want to write ${AGENT_NAME}'s instructions?`).waitFor();
+    await resumed
+      .getByText(`How do you want to write the instructions for ${AGENT_NAME}?`)
+      .waitFor();
     await resumed.getByText(AGENT_PURPOSE).first().waitFor();
     await shot(page, "08-criacao-retomada-apos-reiniciar.png");
     results.push("2 restart mid-creation → resumes at the writing step with the real name: passed");
@@ -418,7 +422,7 @@ async function main(): Promise<void> {
     await card.getByRole("textbox", { name: "Para quem" }).fill("Compras e jurídico");
     await card.getByRole("button", { name: "Direto e objetivo" }).click();
     await card.getByRole("button", { name: "Skip Valores" }).click();
-    await card.getByRole("button", { name: "Answer Valores" }).waitFor();
+    await card.locator('button[aria-label="Skip Valores"][aria-pressed="true"]').waitFor();
     await shot(page, "02-perguntas-com-pular.png");
     await card.getByRole("button", { name: "Continue" }).click();
 

@@ -5464,6 +5464,26 @@ textarea {
   color: rgba(255, 255, 255, 0.6);
 }
 
+.onboarding-setup-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.onboarding-model-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 11px;
+}
+
+.prompt-question-hint {
+  margin: 0;
+  color: rgba(255, 196, 120, 0.9);
+  font-size: 11px;
+}
+
 .prompt-proposal-secondary {
   border: 0;
   background: transparent;

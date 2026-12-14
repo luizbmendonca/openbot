@@ -55,6 +55,25 @@ describe("parseSaveSetupStep", () => {
       }),
     ).toThrow("Too many answers.");
   });
+
+  it("rejects reserved and overlong answer ids", () => {
+    for (const id of ["__proto__", "constructor", "prototype"]) {
+      expect(() =>
+        parseSaveSetupStep({
+          botId: "bot-1",
+          stage: "review",
+          answers: JSON.parse(`{"${id}":["x"]}`) as unknown,
+        }),
+      ).toThrow("Invalid answers.");
+    }
+    expect(() =>
+      parseSaveSetupStep({ botId: "bot-1", stage: "review", answers: { ["x".repeat(41)]: ["x"] } }),
+    ).toThrow("Invalid answers.");
+    expect(
+      parseSaveSetupStep({ botId: "bot-1", stage: "review", answers: { ["x".repeat(40)]: ["x"] } })
+        .answers,
+    ).toEqual({ ["x".repeat(40)]: ["x"] });
+  });
 });
 
 describe("parseConfirmSetup", () => {

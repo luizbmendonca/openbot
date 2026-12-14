@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, createUniqueId, For, Show } from "solid-js";
 import type { AgentPromptQuestion } from "../../../shared/ipc";
 
 export function ChoiceCard(props: {
@@ -99,15 +99,28 @@ export function PromptCard(props: {
         : [],
     ),
   );
+  const hintKey = createUniqueId();
   const [submitting, setSubmitting] = createSignal(false);
+  /** Questions left neither answered nor skipped on the last Continue; each shows a hint. */
+  const [missing, setMissing] = createSignal<ReadonlySet<string>>(new Set());
   const isSkipped = (id: string) => skipped().has(id);
-  const toggleSkip = (id: string) =>
+  const isMissing = (id: string) => missing().has(id);
+  const clearMissing = (id: string) =>
+    setMissing((current) => {
+      if (!current.has(id)) return current;
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+  const toggleSkip = (id: string) => {
+    clearMissing(id);
     setSkipped((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  };
   const submit = async () => {
     if (submitting()) return;
     const result = Object.fromEntries(
@@ -116,7 +129,11 @@ export function PromptCard(props: {
         isSkipped(question.id) ? [] : [answers()[question.id]?.trim() ?? ""],
       ]),
     );
-    if (Object.values(result).some((value) => value.length > 0 && !value[0])) return;
+    const unanswered = Object.entries(result)
+      .filter(([, value]) => value.length > 0 && !value[0])
+      .map(([id]) => id);
+    setMissing(new Set(unanswered));
+    if (unanswered.length) return;
     setSubmitting(true);
     try {
       await props.onSubmit(result);
@@ -139,7 +156,7 @@ export function PromptCard(props: {
                   type="button"
                   class="prompt-skip"
                   aria-pressed={isSkipped(question.id)}
-                  aria-label={`${isSkipped(question.id) ? "Answer" : "Skip"} ${question.header}`}
+                  aria-label={`Skip ${question.header}`}
                   disabled={submitting()}
                   onClick={() => toggleSkip(question.id)}
                 >
@@ -158,9 +175,10 @@ export function PromptCard(props: {
                         "choice-option-selected": answers()[question.id] === option.label,
                       }}
                       disabled={submitting()}
-                      onClick={() =>
-                        setAnswers((current) => ({ ...current, [question.id]: option.label }))
-                      }
+                      onClick={() => {
+                        clearMissing(question.id);
+                        setAnswers((current) => ({ ...current, [question.id]: option.label }));
+                      }}
                     >
                       <span>{option.label}</span>
                       <Show when={option.description}>
@@ -178,17 +196,27 @@ export function PromptCard(props: {
                 value={answers()[question.id] ?? ""}
                 placeholder="Type your answer"
                 aria-label={question.header}
+                aria-invalid={isMissing(question.id) || undefined}
+                aria-describedby={
+                  isMissing(question.id) ? `prompt-hint-${hintKey}-${question.id}` : undefined
+                }
                 disabled={submitting()}
-                onInput={(event) =>
+                onInput={(event) => {
+                  clearMissing(question.id);
                   setAnswers((current) => ({
                     ...current,
                     [question.id]: event.currentTarget.value,
-                  }))
-                }
+                  }));
+                }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") void submit();
                 }}
               />
+            </Show>
+            <Show when={isMissing(question.id)}>
+              <p class="prompt-question-hint" id={`prompt-hint-${hintKey}-${question.id}`}>
+                {props.allowSkip ? "Answer this question or skip it." : "Answer this question."}
+              </p>
             </Show>
           </div>
         )}
@@ -242,7 +270,13 @@ export function PromptProposalCard(props: {
           </span>
         </div>
       </div>
-      <Show when={props.note}>{(note) => <p class="prompt-proposal-note">{note()}</p>}</Show>
+      <Show when={props.note}>
+        {(note) => (
+          <p class="prompt-proposal-note" role="status">
+            {note()}
+          </p>
+        )}
+      </Show>
       <textarea
         class="prompt-proposal-editor"
         aria-label="Proposed prompt"

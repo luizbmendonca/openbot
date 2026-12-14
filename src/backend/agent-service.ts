@@ -38,7 +38,7 @@ import {
   type SetupDraftModel,
 } from "./agent-setup-drafter";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
-import type { BotStore } from "./bot-store";
+import { answersKey, type BotStore } from "./bot-store";
 import { BROWSER_DYNAMIC_TOOLS, type BrowserHost, OPENBOT_BROWSER_NAMESPACE } from "./browser-host";
 import { ClaudeAgentClient } from "./claude-client";
 import {
@@ -439,6 +439,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const bot = await this.#store.confirmSetup(input);
     if (bot.threadId) this.#loadedThreads.delete(bot.threadId);
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
+    // Anything held while the agent was being created is delivered now.
+    this.#scheduleDrain(bot.id);
     return bot;
   }
 
@@ -449,7 +451,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * questions, or the template prompt); the answers are only sent in this request.
    */
   draftSetup(input: DraftAgentSetupInput): Promise<DraftAgentSetupResult> {
-    const key = `${input.botId}:${input.phase}`;
+    // A prompt drafted from other answers is a different draft: the answers are part of the key.
+    const answers =
+      input.phase === "prompt"
+        ? answersKey(this.#store.find(input.botId)?.setup?.answers ?? {})
+        : "";
+    const key = `${input.botId}:${input.phase}:${answers}`;
     const running = this.#setupDrafts.get(key);
     if (running) return running;
     const task = this.#draftSetup(input).finally(() => {
@@ -487,15 +494,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       };
     }
     if (setup.stage !== "questions") throw new Error("This step is no longer current.");
+    const answers = setup.answers ?? {};
     const drafted = await draftSetupPrompt(generate, model, {
       ...identity,
       questions: setup.questions ?? [],
-      answers: setup.answers ?? {},
+      answers,
     });
-    const saved = await this.#store.saveSetupDraft(bot.id, identity, {
-      proposal: drafted.prompt,
-      fallback: drafted.fallback,
-    });
+    const saved = await this.#store.saveSetupDraft(
+      bot.id,
+      { ...identity, answers },
+      {
+        proposal: drafted.prompt,
+        fallback: drafted.fallback,
+      },
+    );
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
     return { phase: "prompt", bot: saved, ...drafted };
   }
@@ -694,6 +706,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async sendMessage(input: SendMessageInput): Promise<QueuedMessageReceipt> {
     const bot = await this.#store.getOrCreate(input.botId);
+    requireSetUp(bot);
     await this.ensureProvider(providerForBot(bot));
     const receipt = await this.#mailbox.enqueue({
       sender: { kind: "user" },
@@ -784,6 +797,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }): Promise<{ messageId: string }> {
     const bot = this.#store.list().find((candidate) => candidate.id === input.botId);
     if (!bot) throw new Error("The routine's agent no longer exists.");
+    requireSetUp(bot);
     const receipt = await this.#mailbox.enqueue({
       sender: { kind: "user" },
       recipientBotIds: [bot.id],
@@ -1178,19 +1192,23 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (!senderBotId) throw new Error(`The sending ${APP_NAME} agent is unknown.`);
 
     if (params.tool === "list_agents") {
-      const agents = this.#store.list().map((bot) => {
-        const queue = this.#mailbox.listQueue(bot.id);
-        return {
-          id: bot.id,
-          name: bot.name,
-          role: bot.role,
-          status: this.#snapshots.get(bot.id)?.activeTurnId
-            ? "working"
-            : queue.deliveries.some((delivery) => delivery.status === "queued")
-              ? "queued"
-              : "ready",
-        };
-      });
+      // An agent still being created has no instructions yet and cannot receive messages.
+      const agents = this.#store
+        .list()
+        .filter((bot) => !bot.setup)
+        .map((bot) => {
+          const queue = this.#mailbox.listQueue(bot.id);
+          return {
+            id: bot.id,
+            name: bot.name,
+            role: bot.role,
+            status: this.#snapshots.get(bot.id)?.activeTurnId
+              ? "working"
+              : queue.deliveries.some((delivery) => delivery.status === "queued")
+                ? "queued"
+                : "ready",
+          };
+        });
       return {
         success: true,
         contentItems: [{ type: "inputText", text: JSON.stringify({ agents }) }],
@@ -1211,9 +1229,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       throw new Error("Duplicate recipients are not allowed.");
     }
     if (recipientValues.includes(senderBotId)) throw new Error("An agent cannot message itself.");
-    const knownIds = new Set(this.#store.list().map((bot) => bot.id));
+    const known = new Map(this.#store.list().map((bot) => [bot.id, bot]));
     for (const recipient of recipientValues) {
-      if (!knownIds.has(recipient)) throw new Error(`Unknown ${APP_NAME} agent: ${recipient}`);
+      const bot = known.get(recipient);
+      if (!bot) throw new Error(`Unknown ${APP_NAME} agent: ${recipient}`);
+      requireSetUp(bot);
     }
     const paths = params.arguments.paths ?? [];
     if (!Array.isArray(paths) || !paths.every((item) => typeof item === "string")) {
@@ -1308,6 +1328,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // schedule their own drain; re-scheduling after an early return would spin on microtasks.
     let attempted = false;
     try {
+      // An agent still being created holds its queue until its prompt is saved.
+      if (this.#store.find(botId)?.setup) return;
       const snapshot = this.#snapshots.get(botId);
       if (snapshot?.activeTurnId) return;
       const context = this.#mailbox.nextQueued(botId);
@@ -2352,4 +2374,13 @@ function providerFailureStatus(
 
 function isRequestTimeout(error: unknown, method: string): boolean {
   return error instanceof Error && error.message === `Codex request timed out: ${method}`;
+}
+
+/** Refuses messages to an agent whose guided creation is not finished (it has no prompt yet). */
+function requireSetUp(bot: BotSummary): void {
+  if (bot.setup) {
+    throw new Error(
+      `${bot.name.trim() || "This agent"} is still being created. Finish its setup before sending it messages.`,
+    );
+  }
 }

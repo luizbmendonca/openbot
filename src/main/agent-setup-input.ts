@@ -11,6 +11,8 @@ import {
 const MAX_ANSWERED_QUESTIONS = 3;
 const MAX_ANSWER_VALUES = 8;
 const MAX_ANSWER_LENGTH = 1_000;
+const MAX_ANSWER_ID_LENGTH = 40;
+const RESERVED_ANSWER_IDS = new Set(["__proto__", "constructor", "prototype"]);
 
 /** Validates an untrusted renderer request to save a step of the guided agent creation. */
 export function parseSaveSetupStep(value: unknown): SaveAgentSetupStepInput {
@@ -66,10 +68,12 @@ function parseAnswers(value: unknown): Record<string, string[]> {
   if (!isObject(value)) throw new Error("Invalid answers.");
   const entries = Object.entries(value);
   if (entries.length > MAX_ANSWERED_QUESTIONS) throw new Error("Too many answers.");
-  const answers: Record<string, string[]> = {};
+  const answers: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
   for (const [id, values] of entries) {
     if (
       !id ||
+      id.length > MAX_ANSWER_ID_LENGTH ||
+      RESERVED_ANSWER_IDS.has(id) ||
       !Array.isArray(values) ||
       values.length > MAX_ANSWER_VALUES ||
       !values.every((item) => typeof item === "string" && item.length <= MAX_ANSWER_LENGTH)
@@ -78,7 +82,7 @@ function parseAnswers(value: unknown): Record<string, string[]> {
     }
     answers[id] = values as string[];
   }
-  return answers;
+  return { ...answers };
 }
 
 function boundedLine(value: unknown, label: string, max: number): string {
