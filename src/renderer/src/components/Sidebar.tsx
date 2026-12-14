@@ -30,6 +30,7 @@ interface SidebarProps {
   onOpenPermissions: () => void;
   onOpenConnections: () => void;
   onOpenRoutines: () => void;
+  onOpenResearch: () => void;
   onCollapse: () => void;
 }
 
@@ -199,6 +200,15 @@ function RoutinesIcon() {
     <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
       <circle cx="10" cy="10" r="6.5" />
       <path d="M10 6.5V10l2.4 1.6" />
+    </svg>
+  );
+}
+
+function ResearchIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
+      <circle cx="9" cy="9" r="5" />
+      <path d="m12.7 12.7 3.8 3.8" />
     </svg>
   );
 }
@@ -564,6 +574,18 @@ export function Sidebar(props: SidebarProps) {
             >
               <RoutinesIcon />
               <span>Routines</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              class="account-menu-row"
+              onClick={() => {
+                setAccountMenuOpen(false);
+                props.onOpenResearch();
+              }}
+            >
+              <ResearchIcon />
+              <span>Pesquisas</span>
             </button>
             <div class="account-menu-separator" />
             <button

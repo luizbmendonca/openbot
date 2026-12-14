@@ -23,11 +23,13 @@ import type {
   UpdateStatus,
 } from "../../shared/ipc";
 import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
+import type { ResearchBoard } from "../../shared/research";
 import type { RoutineBoard } from "../../shared/routines";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
 import { InitialSetup } from "./components/InitialSetup";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
+import { ResearchPanel } from "./components/ResearchPanel";
 import { RoutinesPanel } from "./components/RoutinesPanel";
 import { Sidebar, type SidebarAgentState } from "./components/Sidebar";
 import { accentForAvatarColor, accentForBot, type BotMessage, type BotProfile } from "./data";
@@ -139,6 +141,9 @@ export function App() {
   const [connectionSetup, setConnectionSetup] = createSignal<ConnectionSetupSnapshot | null>(null);
   const [routinesOpen, setRoutinesOpen] = createSignal(false);
   const [routineBoard, setRoutineBoard] = createSignal<RoutineBoard | null>(null);
+  const [researchOpen, setResearchOpen] = createSignal(false);
+  const [researchFocusRunId, setResearchFocusRunId] = createSignal<string | null>(null);
+  const [researchBoard, setResearchBoard] = createSignal<ResearchBoard | null>(null);
   const pendingConversationSnapshots = new Map<string, ConversationSnapshot>();
   const recentReplyTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let conversationFrame: number | undefined;
@@ -190,6 +195,11 @@ export function App() {
           setAgentStatus((current) => ({ ...current, message: String(error) }));
         }),
     ]);
+    // Research result cards render from the live board, so load it before any panel opens.
+    void window.openbot.research
+      ?.board()
+      .then(setResearchBoard)
+      .catch(() => undefined);
     void window.openbot.browser
       .listTabs()
       .then((tabs) => {
@@ -270,6 +280,9 @@ export function App() {
         return;
       case "routines-changed":
         setRoutineBoard(event.board);
+        return;
+      case "research-changed":
+        setResearchBoard(event.board);
         return;
       case "error":
         if (event.botId) appendUiError(event.botId, event.message, "Error");
@@ -430,6 +443,11 @@ export function App() {
 
   function closeBrowserTab(tabId: string) {
     void window.openbot.browser.close(tabId);
+  }
+
+  function openResearch(runId: string | null) {
+    setResearchFocusRunId(runId);
+    setResearchOpen(true);
   }
 
   async function updateBot(botId: string, updates: Omit<UpdateBotInput, "botId">) {
@@ -686,6 +704,7 @@ export function App() {
               onOpenPermissions={() => setPermissionsOpen(true)}
               onOpenConnections={() => setConnectionsOpen(true)}
               onOpenRoutines={() => setRoutinesOpen(true)}
+              onOpenResearch={() => openResearch(null)}
               onCollapse={() => setSidebarCollapsed(true)}
             />
             <PanelResizer
@@ -723,6 +742,8 @@ export function App() {
             onCreateAgent={() => void createAgent()}
             onSelectAgent={selectBot}
             onUpdateBot={updateBot}
+            researchBoard={researchBoard()}
+            onOpenResearch={openResearch}
             onSendMessage={sendMessage}
             onCompleteOnboarding={completeOnboarding}
             onAnswerPrompt={answerPrompt}
@@ -750,6 +771,19 @@ export function App() {
               board={routineBoard()}
               onBoardChange={setRoutineBoard}
               onClose={() => setRoutinesOpen(false)}
+            />
+          </Show>
+          <Show when={researchOpen()}>
+            <ResearchPanel
+              bots={botList().map((bot) => ({ id: bot.id, name: bot.name }))}
+              board={researchBoard()}
+              botId={activeBot()?.id}
+              focusRunId={researchFocusRunId()}
+              onBoardChange={setResearchBoard}
+              onClose={() => {
+                setResearchOpen(false);
+                setResearchFocusRunId(null);
+              }}
             />
           </Show>
           <Show when={permissionsOpen()}>
@@ -786,6 +820,7 @@ function toBotProfile(stored: BotSummary): BotProfile {
           : accentForBot(stored.id),
     avatarShape: normalizeAvatarShape(stored.avatarShape) ?? DEFAULT_AVATAR_SHAPE,
     avatarColor: stored.avatarColor ?? "auto",
+    acceptsResearch: stored.acceptsResearch === true,
     time: stored.updatedAt ? formatTime(stored.updatedAt) : "now",
     preview: cleanPreview(stored.preview),
   };
@@ -807,6 +842,7 @@ function toBotMessage(message: ConversationMessage): BotMessage {
     attachments: message.attachments,
     exchange: message.exchange,
     reaction: message.reaction,
+    researchRunId: message.researchRunId,
     status: message.exchange
       ? undefined
       : message.delivery?.status === "queued"
@@ -877,6 +913,7 @@ function botMessagesEqual(left: BotMessage, right: BotMessage): boolean {
     left.senderBotId === right.senderBotId &&
     left.replyToMessageId === right.replyToMessageId &&
     left.reaction === right.reaction &&
+    left.researchRunId === right.researchRunId &&
     JSON.stringify(left.attachments) === JSON.stringify(right.attachments) &&
     JSON.stringify(left.exchange) === JSON.stringify(right.exchange) &&
     JSON.stringify(left.items) === JSON.stringify(right.items)

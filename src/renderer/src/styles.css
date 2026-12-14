@@ -5106,3 +5106,171 @@ textarea {
 .routine-state-failed {
   color: #ff8278;
 }
+
+.research-agent {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 18px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.research-run {
+  align-items: start;
+}
+
+.research-run-focused {
+  outline: 1px solid rgba(231, 194, 122, 0.55);
+  outline-offset: -1px;
+}
+
+.research-run-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.research-run-detail h3,
+.research-sections h3 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.research-pages ul,
+.research-sections ul,
+.research-transcript {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.connections-list .research-pages ul,
+.connections-list .research-sections ul {
+  border: 0;
+  border-radius: 0;
+}
+
+.research-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+}
+
+.research-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.research-finding {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+}
+
+.research-contradiction ul {
+  padding-left: 12px;
+}
+
+.research-quote {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--openbot-line);
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.research-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.research-source-url,
+.research-route,
+.research-question {
+  overflow-wrap: anywhere;
+}
+
+.research-source-url {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.research-unsupported {
+  align-self: flex-start;
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: rgba(255, 130, 120, 0.12);
+  color: #ff8278;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.research-none {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.research-state-completed {
+  color: #8dc29c;
+}
+
+.research-state-running,
+.research-state-awaiting_approval,
+.research-state-partial,
+.research-page-pending_approval {
+  color: #e7c27a;
+}
+
+.research-state-cancelled,
+.research-state-interrupted,
+.research-page-denied,
+.research-page-revoked {
+  color: #ff8278;
+}
+
+.research-transcript li {
+  padding: 6px 0;
+}
+
+.research-transcript p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.research-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.research-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.research-card .research-question {
+  margin: 0;
+}
+
+.research-card-actions {
+  display: flex;
+  gap: 8px;
+}

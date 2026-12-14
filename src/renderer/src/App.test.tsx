@@ -2024,6 +2024,115 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.getByRole("complementary", { name: "Agent settings" })).toBeInTheDocument();
   });
 
+  it("persists the accepts-research setting through the agent update path", async () => {
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(screen.getByRole("button", { name: "View agent settings" }));
+    const settings = screen.getByRole("complementary", { name: "Agent settings" });
+    const toggle = within(settings).getByRole("switch", {
+      name: "Aceita pesquisas de outros agentes",
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    await fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
+        botId: "chief",
+        acceptsResearch: true,
+      }),
+    );
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("renders a research result from the live board and opens the research panel", async () => {
+    const page = "https://fornecedor-a.example/precos";
+    const run = {
+      id: "run-synth",
+      botId: "chief",
+      question: "Compare os fornecedores SYNTH",
+      route: "ephemeral" as const,
+      executorBotId: "chief",
+      reason: "comparar páginas longas",
+      provider: "codex",
+      model: "gpt-5.6-luna",
+      childThreadId: null,
+      childTurnId: null,
+      status: "completed" as const,
+      pages: [{ url: page, state: "authorized" as const, via: "message" as const }],
+      findings: [{ claim: "A custa 10", url: page, quote: "10/mês", verified: true }],
+      contradictions: [],
+      pending: [],
+      transcript: [],
+      deliveredMessageId: "research-message",
+      createdAt: "2026-12-14T12:00:00.000Z",
+    };
+    const research = {
+      board: vi.fn().mockResolvedValue({ runs: [run], revocations: {} }),
+      approve: vi.fn(),
+      deny: vi.fn(),
+      revoke: vi.fn(),
+      cancel: vi.fn(),
+      openCapture: vi.fn(),
+      openPage: vi.fn().mockResolvedValue(undefined),
+    };
+    Object.assign(window.openbot, { research });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await waitFor(() => expect(research.board).toHaveBeenCalled());
+
+    emitAgentEvent?.({
+      type: "conversation",
+      snapshot: {
+        botId: "chief",
+        threadId: "thread-chief",
+        activeTurnId: null,
+        revision: 1,
+        messages: [
+          {
+            id: "research-message",
+            author: "system",
+            source: "system",
+            text: "<research_result>texto entregue</research_result>",
+            createdAt: "2026-12-14T12:01:00.000Z",
+            status: "completed",
+            itemType: "research-result",
+            researchRunId: "run-synth",
+          },
+        ],
+      },
+    });
+
+    const card = await screen.findByTestId("research-result-card");
+    expect(within(card).getByText("A custa 10")).toBeInTheDocument();
+    expect(within(card).queryByText("não sustentado")).not.toBeInTheDocument();
+    expect(screen.queryByText(/texto entregue/)).not.toBeInTheDocument();
+
+    emitAgentEvent?.({
+      type: "research-changed",
+      board: { runs: [run], revocations: { chief: [page] } },
+    });
+    expect(await within(card).findByText("não sustentado")).toBeInTheDocument();
+
+    await fireEvent.click(within(card).getByRole("button", { name: "Abrir pesquisa" }));
+    const panel = await screen.findByRole("dialog", { name: "Pesquisas" });
+    expect(within(panel).getByText("Compare os fornecedores SYNTH")).toBeInTheDocument();
+
+    emitAgentEvent?.({
+      type: "research-changed",
+      board: {
+        runs: [run, { ...run, id: "run-next", question: "Segunda pesquisa", status: "running" }],
+        revocations: { chief: [page] },
+      },
+    });
+    expect(await within(panel).findByText("Segunda pesquisa")).toBeInTheDocument();
+    expect(within(panel).getByText("em andamento")).toBeInTheDocument();
+    await fireEvent.click(within(panel).getByRole("button", { name: "Fechar" }));
+    expect(screen.queryByRole("dialog", { name: "Pesquisas" })).not.toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Pesquisas" }));
+    expect(await screen.findByRole("dialog", { name: "Pesquisas" })).toBeInTheDocument();
+  });
+
   it("confirms and persistently deletes a bot from its context menu", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });

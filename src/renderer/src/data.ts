@@ -35,6 +35,8 @@ export interface BotMessage {
   exchange?: AgentExchangeSummary;
   reaction?: MessageReaction | null;
   items?: string[];
+  /** Set on a delegated research result (itemType "research-result"). */
+  researchRunId?: string;
 }
 
 export interface BotProfile {
@@ -49,6 +51,8 @@ export interface BotProfile {
   accent: BotAccent;
   avatarShape: BotAvatarShape;
   avatarColor: BotAvatarColor;
+  /** Runs delegated research for other agents ("aceita pesquisas"). */
+  acceptsResearch: boolean;
   time: string;
   preview: string;
 }

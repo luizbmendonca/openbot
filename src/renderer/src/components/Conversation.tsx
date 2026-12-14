@@ -21,6 +21,7 @@ import {
   MESSAGE_REACTIONS,
   MORE_MESSAGE_REACTIONS,
 } from "../../../shared/ipc";
+import type { ResearchBoard } from "../../../shared/research";
 import { AVATAR_SHAPE_NAMES } from "../avatar-art";
 import type { BotMessage, BotProfile } from "../data";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "../data";
@@ -29,6 +30,7 @@ import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
 import { ChoiceCard, PromptCard } from "./ConversationPrompts";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
 import { ProviderModelPicker } from "./ProviderModelPicker";
+import { ResearchResultCard } from "./ResearchResult";
 import { SidebarToggleIcon } from "./Sidebar";
 
 interface ConversationProps {
@@ -53,6 +55,9 @@ interface ConversationProps {
   onCreateAgent: () => void;
   onSelectAgent: (botId: string) => void;
   onUpdateBot: (botId: string, updates: Omit<UpdateBotInput, "botId">) => Promise<void>;
+  /** Live research board; research result messages render from it. */
+  researchBoard?: ResearchBoard | null;
+  onOpenResearch?: (runId: string) => void;
   onSendMessage: (
     body: string,
     attachmentDraftIds: string[],
@@ -448,6 +453,8 @@ function MessageBody(props: {
   message: BotMessage;
   referencedMessage?: BotMessage;
   bots: BotProfile[];
+  researchBoard?: ResearchBoard | null;
+  onOpenResearch?: (runId: string) => void;
   onSelectAgent: (botId: string) => void;
   onOpenLink: (url: string) => void;
   onPreview: (attachment: AttachmentSummary) => void;
@@ -463,15 +470,32 @@ function MessageBody(props: {
           </div>
         )}
       </Show>
-      <Show when={props.message.body}>
-        <p class="message-copy">
-          <RichMessageText
-            body={props.message.body}
-            bots={props.bots}
-            onSelectAgent={props.onSelectAgent}
-            onOpenLink={props.onOpenLink}
+      <Show
+        when={props.message.itemType === "research-result" && props.message.researchRunId}
+        fallback={
+          <Show when={props.message.body}>
+            <p class="message-copy">
+              <RichMessageText
+                body={props.message.body}
+                bots={props.bots}
+                onSelectAgent={props.onSelectAgent}
+                onOpenLink={props.onOpenLink}
+              />
+            </p>
+          </Show>
+        }
+      >
+        {(runId) => (
+          <ResearchResultCard
+            runId={runId()}
+            board={props.researchBoard}
+            fallback={props.message.body}
+            agentName={(botId) =>
+              props.bots.find((bot) => bot.id === botId)?.name ?? "Agente removido"
+            }
+            onOpenResearch={(id) => props.onOpenResearch?.(id)}
           />
-        </p>
+        )}
       </Show>
       <Show when={props.message.status}>
         <div class="message-status">
@@ -804,6 +828,7 @@ export function Conversation(props: ConversationProps) {
   const [settingsTitle, setSettingsTitle] = createSignal("");
   const [settingsDescription, setSettingsDescription] = createSignal("");
   const [settingsNotifications, setSettingsNotifications] = createSignal(true);
+  const [settingsAcceptsResearch, setSettingsAcceptsResearch] = createSignal(false);
   const [settingsModel, setSettingsModel] = createSignal<AgentModelId>("gpt-5.6-luna");
   const [settingsReasoning, setSettingsReasoning] = createSignal<AgentReasoningEffort>("medium");
   const [onboardingBots, setOnboardingBots] = createSignal<Record<string, true>>({});
@@ -1147,6 +1172,7 @@ export function Conversation(props: ConversationProps) {
       bot.role,
       bot.description,
       String(bot.notifications),
+      String(bot.acceptsResearch),
       bot.model,
       bot.reasoningEffort,
       bot.avatarShape,
@@ -1158,6 +1184,7 @@ export function Conversation(props: ConversationProps) {
     setSettingsTitle(bot.role);
     setSettingsDescription(bot.description);
     setSettingsNotifications(bot.notifications);
+    setSettingsAcceptsResearch(bot.acceptsResearch);
     setSettingsModel(bot.model);
     setSettingsReasoning(bot.reasoningEffort);
     setAvatarShape(bot.avatarShape);
@@ -1784,6 +1811,8 @@ export function Conversation(props: ConversationProps) {
                                   (candidate) => candidate.id === message.replyToMessageId,
                                 )}
                                 bots={props.bots}
+                                researchBoard={props.researchBoard}
+                                onOpenResearch={props.onOpenResearch}
                                 onSelectAgent={props.onSelectAgent}
                                 onOpenLink={(url) => void openMessageLink(url)}
                                 onPreview={(attachment) => void previewAttachment(attachment)}
@@ -2418,6 +2447,29 @@ export function Conversation(props: ConversationProps) {
                   const next = !settingsNotifications();
                   setSettingsNotifications(next);
                   saveBotPatch({ notifications: next });
+                }}
+              >
+                <span />
+              </button>
+            </div>
+            <div class="agent-settings-notifications">
+              <div>
+                <strong>Aceita pesquisas de outros agentes</strong>
+                <span>Outros agentes podem pedir pesquisas que este agente executa</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                class="settings-switch"
+                classList={{ "settings-switch-on": settingsAcceptsResearch() }}
+                aria-label="Aceita pesquisas de outros agentes"
+                aria-checked={settingsAcceptsResearch()}
+                onClick={async () => {
+                  const previous = settingsAcceptsResearch();
+                  setSettingsAcceptsResearch(!previous);
+                  if (!(await saveBotPatch({ acceptsResearch: !previous }))) {
+                    setSettingsAcceptsResearch(previous);
+                  }
                 }}
               >
                 <span />
