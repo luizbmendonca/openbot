@@ -4,6 +4,7 @@ import {
   AGENT_PROVIDER_IDS,
   AGENT_PROVIDERS,
   isAgentProviderId,
+  isBetaProvider,
   isCopilotModelId,
   isGeminiModelId,
   isLazyProvider,
@@ -69,5 +70,12 @@ describe("agent providers", () => {
       usage: "reported",
     });
     expect(AGENT_PROVIDERS.claude.capabilities.usage).toBe("unavailable");
+  });
+
+  it("labels the providers not yet tested with a real account as beta", () => {
+    expect(isBetaProvider("gemini")).toBe(true);
+    expect(isBetaProvider("codex")).toBe(false);
+    expect(isBetaProvider("claude")).toBe(false);
+    expect(isBetaProvider("copilot")).toBe(false);
   });
 });

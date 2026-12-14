@@ -1873,6 +1873,14 @@ describe("OpenBot connected desktop shell", () => {
     expect(
       within(picker).getByText("1.5.28 (Antigravity CLI) · person@example.com"),
     ).toBeInTheDocument();
+    // Gemini ships untested with a real account: its rail and heading say Beta.
+    expect(within(picker).getByRole("tab", { name: /^Gemini:/ })).toHaveAttribute(
+      "title",
+      expect.stringContaining("Beta: not yet tested with a real account."),
+    );
+    expect(
+      within(picker).getByTitle("Beta: not yet tested with a real account."),
+    ).toHaveTextContent("Beta");
     expect(within(picker).getByRole("option", { name: "Auto, default" })).toBeEnabled();
     await fireEvent.click(within(picker).getByRole("option", { name: "Gemini 2.5 Pro" }));
     await waitFor(() =>

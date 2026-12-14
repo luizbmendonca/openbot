@@ -8,10 +8,13 @@ import type {
 } from "../../../shared/ipc";
 import {
   AGENT_PROVIDERS,
+  BETA_PROVIDER_NOTE,
+  isBetaProvider,
   isLazyProvider,
   providerOfModel,
   unqualifyModel,
 } from "../../../shared/providers";
+import { BetaBadge } from "./ProviderPicker";
 
 interface ProviderModelPickerProps {
   value: AgentModelId;
@@ -282,7 +285,9 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                     aria-controls="provider-model-panel"
                     aria-label={`${providerName(provider)}: ${providerSummary(provider, status())}`}
                     tabIndex={selected() ? 0 : -1}
-                    title={`${providerName(provider)} · ${providerSummary(provider, status())}`}
+                    title={`${providerName(provider)} · ${providerSummary(provider, status())}${
+                      isBetaProvider(provider) ? ` · ${BETA_PROVIDER_NOTE}` : ""
+                    }`}
                     onClick={() => setRailProvider(provider)}
                     onKeyDown={(event) => {
                       if (event.key === "ArrowDown" || event.key === "ArrowRight") {
@@ -308,7 +313,12 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
             aria-label={`${providerName(railProvider())} models`}
           >
             <div class="provider-model-heading">
-              <strong>{providerName(railProvider())}</strong>
+              <strong>
+                {providerName(railProvider())}
+                <Show when={isBetaProvider(railProvider())}>
+                  <BetaBadge />
+                </Show>
+              </strong>
               <span>
                 {railProblem()
                   ? providerStatusLabel(railStatus().state)
@@ -437,7 +447,9 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                             (option) => providerForModel(option.id) === provider,
                           )}
                         >
-                          <optgroup label={providerName(provider)}>
+                          <optgroup
+                            label={`${providerName(provider)}${isBetaProvider(provider) ? " (Beta)" : ""}`}
+                          >
                             <For
                               each={fallbackChoices().filter(
                                 (option) => providerForModel(option.id) === provider,

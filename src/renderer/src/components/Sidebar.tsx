@@ -9,7 +9,7 @@ import type {
   ExternalDestination,
   UpdateStatus,
 } from "../../../shared/ipc";
-import { AGENT_PROVIDERS } from "../../../shared/providers";
+import { AGENT_PROVIDERS, isBetaProvider } from "../../../shared/providers";
 import type { BotProfile } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
 import { BastionMark } from "./BastionMark";
@@ -44,7 +44,9 @@ export type SidebarAgentState =
   | { kind: "unread"; count: number };
 
 function providerUsageRow(limit: AccountUsageLimit): { label: string; value: string } {
-  const name = limit.provider ? AGENT_PROVIDERS[limit.provider].label : "Provider";
+  const name = limit.provider
+    ? `${AGENT_PROVIDERS[limit.provider].label}${isBetaProvider(limit.provider) ? " (Beta)" : ""}`
+    : "Provider";
   if (limit.state === "unavailable") {
     return { label: `Usage not reported by ${name}`, value: "—" };
   }

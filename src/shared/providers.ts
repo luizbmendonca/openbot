@@ -18,7 +18,12 @@ export interface AgentProviderDefinition {
   /** Model new agents of this provider start with; null when the catalog decides. */
   defaultModel: AgentModelId | null;
   capabilities: AgentProviderCapabilities;
+  /** Shipped without being tried on a real account yet; pickers label it Beta. */
+  beta?: boolean;
 }
+
+/** Why a provider is labelled Beta, shown next to the label. */
+export const BETA_PROVIDER_NOTE = "Beta: not yet tested with a real account.";
 
 export const AGENT_PROVIDER_IDS = [
   "codex",
@@ -83,6 +88,7 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
     runtimeLabel: "Antigravity CLI",
     signInCommand: "agy",
     defaultModel: "gemini:auto",
+    beta: true,
     capabilities: {
       workspaceTools: true,
       bastionTools: true,
@@ -156,6 +162,10 @@ export function unqualifyModel(model: string): string {
     if (model.startsWith(prefix)) return model.slice(prefix.length);
   }
   return model;
+}
+
+export function isBetaProvider(provider: AgentProviderId): boolean {
+  return AGENT_PROVIDERS[provider].beta === true;
 }
 
 export function providerLabel(provider: AgentProviderId): string {

@@ -202,6 +202,20 @@ textarea {
   line-height: 18px;
 }
 
+.provider-beta-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 14px;
+  vertical-align: 1px;
+  cursor: help;
+}
+
 .provider-picker-email {
   color: var(--text-muted);
   font-size: 11px;

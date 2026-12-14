@@ -40,7 +40,12 @@ const RETRYABLE_STATES = new Set<AgentProviderState>([
 const PROVIDERS: Array<{
   id: AgentProviderId;
   name: string;
-}> = AGENT_PROVIDER_IDS.map((id) => ({ id, name: AGENT_PROVIDERS[id].label }));
+  beta: boolean;
+}> = AGENT_PROVIDER_IDS.map((id) => ({
+  id,
+  name: AGENT_PROVIDERS[id].label,
+  beta: AGENT_PROVIDERS[id].beta === true,
+}));
 
 /** Providers that start only on use; choosing one as the default checks it first. */
 const VERIFIED_ON_SAVE = new Set<AgentProviderId>(LAZY_AGENT_PROVIDERS);
