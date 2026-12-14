@@ -48,8 +48,15 @@ updated_at: "2026-12-14T08:45:00Z"
 > evolução própria [`modelos-locais`](../modelos-locais/PRODUCT-PROGRESSION.md). A fase de pacote
 > fica `ready_for_development` e começa quando as fases 01 e 03 terminarem.
 >
+> Em 14/12/2026 o owner pediu ajustes no agendador, já entregue na PR #32: agenda por intervalo e
+> por dias da semana, pergunta ao reabrir sobre disparos perdidos, webhook com conteúdo e data de
+> fim. A fase 02 volta a `in_development` até esses ajustes entrarem.
+>
 > Em 14/12/2026 o Development começou a fase 01 pelo GitHub Copilot como agente completo, escolha
 > do owner (fase 01 `in_development`).
+>
+> Em 14/12/2026 os ajustes do agendador foram implementados, validados de forma independente e
+> testados no Mac do owner com o Codex respondendo de verdade. A fase 02 volta a `delivered`.
 
 ## Base da mudança
 
