@@ -8,6 +8,7 @@ import {
   CodexCliError,
   copilotSpawnEnv,
   isSpawnableCopilotCandidate,
+  isWindowsNpmShellShim,
   parseClaudeVersion,
   parseCodexVersion,
   parseCopilotVersion,
@@ -106,6 +107,38 @@ describe("Copilot CLI", () => {
       await chmod(shim, 0o755);
       process.env.OPENBOT_COPILOT_PATH = shim;
 
+      await expect(resolveCopilotCli()).rejects.toMatchObject({
+        code: "missing",
+        message: expect.stringContaining("winget install GitHub.Copilot"),
+      });
+    },
+  );
+
+  it("skips npm's extensionless Windows shell shim next to its .cmd shim", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
+    temporaryPaths.push(root);
+    const shim = join(root, "copilot");
+    await writeFile(shim, "#!/bin/sh\n");
+    await expect(isWindowsNpmShellShim(shim, "win32")).resolves.toBe(false);
+    await writeFile(`${shim}.cmd`, "@echo off\n");
+    await expect(isWindowsNpmShellShim(shim, "win32")).resolves.toBe(true);
+    await expect(isWindowsNpmShellShim(`${shim}.cmd`, "win32")).resolves.toBe(false);
+    await expect(isWindowsNpmShellShim(shim, "linux")).resolves.toBe(false);
+
+    const ps1Only = join(root, "other");
+    await writeFile(`${ps1Only}.ps1`, "\n");
+    await expect(isWindowsNpmShellShim(ps1Only, "win32")).resolves.toBe(true);
+  });
+
+  it.runIf(process.platform === "win32")(
+    "reports npm's shell shims as not installed with the winget hint",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
+      temporaryPaths.push(root);
+      const shim = join(root, "copilot");
+      await writeFile(shim, "#!/bin/sh\n");
+      await writeFile(`${shim}.cmd`, "@echo 1.0.112\n");
+      process.env.OPENBOT_COPILOT_PATH = shim;
       await expect(resolveCopilotCli()).rejects.toMatchObject({
         code: "missing",
         message: expect.stringContaining("winget install GitHub.Copilot"),

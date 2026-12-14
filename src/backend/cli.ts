@@ -34,6 +34,26 @@ export function isSpawnableCopilotCandidate(path: string): boolean {
   return ![".js", ".cjs", ".mjs", ".cmd", ".bat", ".ps1"].includes(extname(path).toLowerCase());
 }
 
+/**
+ * On Windows npm installs an extensionless `#!/bin/sh` shim next to its `.cmd` and `.ps1` shims;
+ * `where.exe` lists it, but it cannot be started directly.
+ */
+export async function isWindowsNpmShellShim(
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  if (platform !== "win32" || extname(path) !== "") return false;
+  for (const extension of [".cmd", ".ps1"]) {
+    try {
+      await access(`${path}${extension}`, constants.F_OK);
+      return true;
+    } catch {
+      // Try the next sibling shim.
+    }
+  }
+  return false;
+}
+
 export class CodexCliError extends Error {
   constructor(
     message: string,
@@ -126,7 +146,7 @@ export async function resolveCopilotCli(): Promise<CopilotCliInfo> {
 
   for (const candidate of candidates) {
     if (!(await isExecutable(candidate))) continue;
-    if (!isSpawnableCopilotCandidate(candidate)) {
+    if (!isSpawnableCopilotCandidate(candidate) || (await isWindowsNpmShellShim(candidate))) {
       shellOnly = true;
       continue;
     }

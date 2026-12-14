@@ -236,6 +236,29 @@ describe("CopilotAgentClient", () => {
     );
   });
 
+  it("fails a turn on an unattributed error only after its prompt was consumed", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    session().consumeOnSend = false;
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    // Before the runtime consumed t1's prompt, an error naming no message is not t1's.
+    session().emit(event("session.error", { errorType: "model", message: "earlier work" }));
+    expect(turnStatuses(notifications)).toEqual([]);
+
+    session().emit(
+      event("user.message", { content: "", messageId: "message-1", clientTurnId: "t1" }),
+    );
+    session().emit(event("session.error", { errorType: "model", message: "Rate limited" }));
+    expect(turnStatuses(notifications)).toEqual([["t1", "failed"]]);
+    expect(notifications).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          method: "error",
+          params: { threadId, turnId: "t1", message: "Rate limited" },
+        }),
+      ]),
+    );
+  });
+
   it("interrupts a turn whose prompt the runtime never consumed", async () => {
     const { client, notifications, session, threadId } = await startedThread();
     session().consumeOnSend = false;
@@ -251,11 +274,51 @@ describe("CopilotAgentClient", () => {
       "Connection got disposed.",
       "Connection was disposed",
       "CLI server exited unexpectedly with code 1",
-      "write EPIPE",
+      "Client not connected",
+      "Session is disconnected",
     ]) {
       expect(isConnectionClosed(new Error(message)), message).toBe(true);
     }
-    expect(isConnectionClosed(new Error("Rate limited"))).toBe(false);
+    expect(isConnectionClosed(rpcError(1, "Connection is closed."))).toBe(true);
+    expect(isConnectionClosed(rpcError(2, "Connection is disposed."))).toBe(true);
+    expect(isConnectionClosed(rpcError(-32097, "Pending response rejected"))).toBe(true);
+    expect(isConnectionClosed(rpcError(-32099, "write EPIPE"))).toBe(true);
+    expect(isConnectionClosed(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))).toBe(
+      true,
+    );
+    expect(isConnectionClosed(Object.assign(new Error("read"), { code: "ECONNRESET" }))).toBe(true);
+  });
+
+  it("never treats an upstream network failure the CLI reports as a dead runtime", () => {
+    for (const message of [
+      "Rate limited",
+      "request to https://api.githubcopilot.com failed: read ECONNRESET",
+      "write EPIPE",
+      "Upstream connection lost",
+      "connection terminated by peer",
+    ]) {
+      expect(isConnectionClosed(new Error(message)), message).toBe(false);
+      expect(isConnectionClosed(rpcError(-32603, message)), message).toBe(false);
+    }
+    // A server error that merely quotes the local wording keeps its own JSON-RPC code.
+    expect(isConnectionClosed(rpcError(-32603, "Connection is closed."))).toBe(false);
+    expect(isConnectionClosed(Object.assign(new Error("x"), { code: "ENOTFOUND" }))).toBe(false);
+  });
+
+  it("keeps running when model/list fails upstream, and exits when the connection is disposed", async () => {
+    const { client, sdk } = await createHarness();
+    const exits: Error[] = [];
+    client.on("exit", (error) => exits.push(error));
+
+    sdk.listModelsError = rpcError(-32603, "fetch failed: read ECONNRESET (connection lost)");
+    await expect(client.request("model/list", {})).rejects.toThrow("ECONNRESET");
+    expect(exits).toEqual([]);
+    expect(client.running).toBe(true);
+
+    sdk.listModelsError = rpcError(2, "Connection is disposed.");
+    await expect(client.request("model/list", {})).rejects.toThrow("disposed");
+    expect(exits.map((error) => error.message)).toEqual(["Connection is disposed."]);
+    expect(client.running).toBe(false);
   });
 
   it("switches models inside the native session", async () => {
@@ -502,6 +565,25 @@ describe("CopilotAgentClient", () => {
     });
   });
 
+  it("reports a CLI that speaks a newer SDK protocol as needing a Bastion update", async () => {
+    const sdk = new FakeSdk();
+    sdk.startError = new Error(
+      "SDK protocol version mismatch: SDK supports versions 3-3, but server reports version 4. Please update your SDK or server to ensure compatibility.",
+    );
+    const client = new CopilotAgentClient({ ...CLI, version: "1.2.0" }, () => sdk, {
+      healthCheckIntervalMs: 0,
+    });
+    clients.push(client);
+    client.start();
+    const error = await client.request("initialize", {}).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      name: "CodexCliError",
+      code: "outdated",
+      message: expect.stringContaining("Copilot CLI 1.2.0 is newer than this Bastion version"),
+    });
+    expect((error as Error).message).not.toContain("copilot update");
+  });
+
   it("exits when the health check cannot reach the runtime", async () => {
     const sdk = new FakeSdk();
     const client = new CopilotAgentClient(CLI, () => sdk, { healthCheckIntervalMs: 5 });
@@ -540,6 +622,10 @@ const DYNAMIC_TOOLS = [
     tools: [{ type: "function", name: "list_connections", inputSchema: { type: "object" } }],
   },
 ];
+
+function rpcError(code: number, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
 
 async function createHarness() {
   const sdk = new FakeSdk();

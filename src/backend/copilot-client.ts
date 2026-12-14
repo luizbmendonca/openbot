@@ -237,13 +237,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         try {
           await sdk.start();
         } catch (error) {
-          if (/protocol version mismatch/i.test(asError(error).message)) {
-            throw new CodexCliError(
-              `Copilot CLI ${this.#cli.version} is too old for ${APP_NAME}. Run \`copilot update\` and restart ${APP_NAME}.`,
-              "outdated",
-            );
-          }
-          throw error;
+          throw protocolMismatchError(asError(error).message, this.#cli.version) ?? error;
         }
         this.#startHealthCheck();
         return {};
@@ -551,7 +545,8 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         const turn = runtime.activeTurn;
         if (!turn) return;
         const origin = event.data.originatingMessageId;
-        if (origin && origin !== turn.messageId) {
+        if (origin ? origin !== turn.messageId : !turn.started) {
+          // Before send() returns or the prompt is consumed, the error may still turn out to be ours.
           if (turn.messageId === null && !turn.started) turn.unmatchedErrors.push(event);
           return;
         }
@@ -938,10 +933,56 @@ function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
-/** The runtime is gone: its JSON-RPC connection closed or its process exited. */
+/** Node stream and socket codes the local stdio transport raises when the CLI is gone. */
+const TRANSPORT_ERROR_CODES = new Set([
+  "EPIPE",
+  "ECONNRESET",
+  "ERR_STREAM_DESTROYED",
+  "ERR_STREAM_WRITE_AFTER_END",
+]);
+/** vscode-jsonrpc ResponseError codes it creates locally: MessageWriteError, PendingResponseRejected, ConnectionInactive. */
+const LOCAL_JSONRPC_ERROR_CODES = new Set([-32099, -32097, -32096]);
+/** vscode-jsonrpc ConnectionError codes: Closed and Disposed. */
+const JSONRPC_CONNECTION_ERROR_CODES = new Set([1, 2]);
+const CLOSED_CONNECTION_WORDING =
+  /connection (?:is |was |has been |got )?(?:closed|disposed)|CLI server exited|Client (?:is )?not connected|Session (?:is )?disconnected/i;
+
+/**
+ * The runtime is gone: its JSON-RPC connection closed or its process exited. Only the error's code
+ * and the local transport's own wording count; an error the CLI reports from upstream (with a
+ * JSON-RPC code of its own) never does, whatever its message says.
+ */
 export function isConnectionClosed(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /connection (?:is |was |has been |got )?(?:closed|disposed|lost|ended|terminated)|pending response rejected|not connected|CLI server exited|disconnected|EPIPE|ECONNRESET|write after end|stream (?:was )?destroyed/i.test(
-    message,
+  const code =
+    isRecord(error) || error instanceof Error ? (error as { code?: unknown }).code : undefined;
+  if (typeof code === "string") return TRANSPORT_ERROR_CODES.has(code);
+  if (typeof code === "number") {
+    if (LOCAL_JSONRPC_ERROR_CODES.has(code)) return true;
+    return (
+      JSONRPC_CONNECTION_ERROR_CODES.has(code) &&
+      /^Connection is (?:closed|disposed)/i.test(message)
+    );
+  }
+  return CLOSED_CONNECTION_WORDING.test(message);
+}
+
+/**
+ * Maps the SDK's protocol version mismatch: a CLI older than the SDK supports needs `copilot
+ * update`; a CLI newer than it supports needs a newer Bastion.
+ */
+export function protocolMismatchError(message: string, cliVersion: string): CodexCliError | null {
+  if (!/protocol version mismatch/i.test(message)) return null;
+  const supported = message.match(/supports versions (\d+)-(\d+)/i);
+  const reported = message.match(/server reports version (\d+)/i);
+  if (supported && reported && Number(reported[1]) > Number(supported[2])) {
+    return new CodexCliError(
+      `Copilot CLI ${cliVersion} is newer than this ${APP_NAME} version supports. Update ${APP_NAME} to use it.`,
+      "outdated",
+    );
+  }
+  return new CodexCliError(
+    `Copilot CLI ${cliVersion} is too old for ${APP_NAME}. Run \`copilot update\` and restart ${APP_NAME}.`,
+    "outdated",
   );
 }

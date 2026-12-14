@@ -75,6 +75,7 @@ export class FakeCopilotSdk implements CopilotSdkClient {
   quotaError: Error | null = null;
   pingError: Error | null = null;
   startError: Error | null = null;
+  listModelsError: Error | null = null;
 
   async start(): Promise<void> {
     if (this.startError) throw this.startError;
@@ -90,6 +91,7 @@ export class FakeCopilotSdk implements CopilotSdkClient {
     return this.auth;
   }
   async listModels(): Promise<ModelInfo[]> {
+    if (this.listModelsError) throw this.listModelsError;
     return FAKE_COPILOT_MODELS;
   }
   async getQuota(): Promise<Record<string, CopilotQuotaSnapshot | undefined>> {
