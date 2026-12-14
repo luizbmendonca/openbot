@@ -2,7 +2,7 @@
 
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
-import { templatePrompt } from "../shared/agent-setup";
+import { sectionFor, templatePrompt } from "../shared/agent-setup";
 import { AGENT_INSTRUCTIONS_MAX_LENGTH } from "../shared/ipc";
 import type { AgentClient } from "./agent-client";
 import {
@@ -134,10 +134,8 @@ describe("templatePrompt", () => {
     });
     expect(prompt.split("\n").filter((line) => line.startsWith("## "))).toEqual([
       "## Role",
-      "## How to work",
       "## Always",
       "## Avoid",
-      "## Answer format",
     ]);
     expect(prompt).toContain("You are Revisor de contratos.");
     expect(prompt).toContain("## Always\n- O que sempre conferir? Multa, Prazo");
@@ -145,6 +143,66 @@ describe("templatePrompt", () => {
     expect(prompt).not.toContain("Qual tom?");
     // With no answers, the Always and Avoid sections are left out.
     expect(templatePrompt(IDENTITY)).not.toMatch(/## (Always|Avoid)/);
+  });
+
+  it("keeps only the Role when nothing else was said, with no generic filler", () => {
+    const prompt = templatePrompt(IDENTITY);
+    expect(prompt.startsWith("## Role\nYou are Revisor de contratos.")).toBe(true);
+    expect(prompt).not.toMatch(/## (How to work|Answer format)/);
+    expect(prompt.split("\n").filter((line) => line.startsWith("## "))).toEqual(["## Role"]);
+  });
+
+  it("puts answers in How to work and Answer format only when a question supports them", () => {
+    const prompt = templatePrompt({
+      ...IDENTITY,
+      questions: [
+        {
+          id: "q1",
+          header: "Dúvidas",
+          question: "O que fazer quando não souber?",
+          isSecret: false,
+          options: [],
+        },
+        {
+          id: "q2",
+          header: "Formato",
+          question: "Como devo responder?",
+          isSecret: false,
+          options: [],
+        },
+      ],
+      answers: { q1: ["Perguntar"], q2: ["Tópicos curtos"] },
+    });
+    expect(prompt).toContain("## How to work\n- O que fazer quando não souber? Perguntar");
+    expect(prompt).toContain("## Answer format\n- Como devo responder? Tópicos curtos");
+    expect(prompt).not.toMatch(/## (Always|Avoid)/);
+  });
+});
+
+describe("sectionFor", () => {
+  const place = (header: string, question: string) => sectionFor({ header, question });
+
+  it('does not treat every "não" or "check" as Avoid or Always', () => {
+    expect(place("Dúvidas", "O que fazer quando não souber?")).toBe("How to work");
+    expect(place("Prazos", "Você não tem um prazo preferido?")).toBe("How to work");
+    expect(place("Review", "What should I check in a contract?")).toBe("How to work");
+  });
+
+  it("places clear phrases", () => {
+    expect(place("Limites", "O que você não deve fazer?")).toBe("Avoid");
+    expect(place("Limites", "O que não fazer nas revisões?")).toBe("Avoid");
+    expect(place("Rules", "What should I never do?")).toBe("Avoid");
+    expect(place("Rules", "What must I not forget?")).toBe("Always");
+    expect(place("Rules", "What must not happen?")).toBe("Avoid");
+    expect(place("Checks", "What should I check every time?")).toBe("Always");
+    expect(place("Regras", "O que verificar sempre?")).toBe("Always");
+    expect(place("Length", "How long should answers be?")).toBe("Answer format");
+  });
+
+  it("lets the header decide before the question", () => {
+    expect(place("Evitar", "O que sempre esquecem?")).toBe("Avoid");
+    expect(place("Sempre", "O que nunca pode faltar?")).toBe("Always");
+    expect(place("Tom", "O que nunca dizer?")).toBe("Avoid");
   });
 });
 

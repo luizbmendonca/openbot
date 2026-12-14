@@ -123,6 +123,8 @@ export function PromptCard(props: {
     ),
   );
   const hintKey = createUniqueId();
+  const missingHintId = (id: string) => `prompt-hint-${hintKey}-${id}`;
+  const multiHintId = (id: string) => `prompt-multi-${hintKey}-${id}`;
   const [submitting, setSubmitting] = createSignal(false);
   /** Questions left neither answered nor skipped on the last Continue; each shows a hint. */
   const [missing, setMissing] = createSignal<ReadonlySet<string>>(new Set());
@@ -204,8 +206,12 @@ export function PromptCard(props: {
                 </button>
               </Show>
             </div>
-            <Show when={question.multiSelect && !isSkipped(question.id)}>
-              <p class="prompt-question-multi">Pick all that apply, or add your own.</p>
+            <Show
+              when={question.multiSelect && question.options?.length && !isSkipped(question.id)}
+            >
+              <p class="prompt-question-multi" id={multiHintId(question.id)}>
+                Pick all that apply, or add your own.
+              </p>
             </Show>
             <Show when={question.options?.length && !isSkipped(question.id)}>
               <Show
@@ -236,7 +242,17 @@ export function PromptCard(props: {
                   </div>
                 }
               >
-                <fieldset class="choice-options choice-options-multi" aria-label={question.header}>
+                <fieldset
+                  class="choice-options choice-options-multi"
+                  aria-label={question.header}
+                  aria-describedby={[
+                    multiHintId(question.id),
+                    isMissing(question.id) ? missingHintId(question.id) : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  aria-invalid={isMissing(question.id) || undefined}
+                >
                   <For each={question.options ?? []}>
                     {(option) => (
                       <button
@@ -272,9 +288,7 @@ export function PromptCard(props: {
                   question.multiSelect ? `Your own answer: ${question.header}` : question.header
                 }
                 aria-invalid={isMissing(question.id) || undefined}
-                aria-describedby={
-                  isMissing(question.id) ? `prompt-hint-${hintKey}-${question.id}` : undefined
-                }
+                aria-describedby={isMissing(question.id) ? missingHintId(question.id) : undefined}
                 disabled={submitting()}
                 onInput={(event) => {
                   clearMissing(question.id);
@@ -289,7 +303,7 @@ export function PromptCard(props: {
               />
             </Show>
             <Show when={isMissing(question.id)}>
-              <p class="prompt-question-hint" id={`prompt-hint-${hintKey}-${question.id}`}>
+              <p class="prompt-question-hint" id={missingHintId(question.id)}>
                 {props.allowSkip ? "Answer this question or skip it." : "Answer this question."}
               </p>
             </Show>

@@ -1208,7 +1208,8 @@ describe("OpenBot connected desktop shell", () => {
     );
     render(() => <App />);
     const group = await screen.findByRole("group", { name: "Always check" });
-    expect(screen.getByText("Pick all that apply, or add your own.")).toBeInTheDocument();
+    expect(group).toHaveAccessibleDescription("Pick all that apply, or add your own.");
+    expect(group).not.toHaveAttribute("aria-invalid");
     const penalty = within(group).getByRole("button", { name: "Penalty clause" });
     const deadlines = within(group).getByRole("button", { name: "Deadlines" });
     expect(penalty).toHaveAttribute("aria-pressed", "false");
@@ -1252,9 +1253,13 @@ describe("OpenBot connected desktop shell", () => {
       { prompt: "Drafted." },
     );
     render(() => <App />);
-    await screen.findByRole("group", { name: "Which contracts" });
+    const group = await screen.findByRole("group", { name: "Which contracts" });
     await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(screen.getByText("Answer this question or skip it.")).toBeInTheDocument();
+    expect(group).toHaveAttribute("aria-invalid", "true");
+    expect(group).toHaveAccessibleDescription(
+      "Pick all that apply, or add your own. Answer this question or skip it.",
+    );
     expect(window.openbot.agent.draftSetup).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole("button", { name: "Skip Which contracts" }));
     expect(screen.queryByRole("group", { name: "Which contracts" })).not.toBeInTheDocument();
@@ -1266,6 +1271,30 @@ describe("OpenBot connected desktop shell", () => {
         answers: { scope: [] },
       }),
     );
+  });
+
+  it("shows no pick-all hint on a multi-select question without options", async () => {
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "questions",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          questions: [
+            { ...(SETUP_QUESTIONS[0] as AgentPromptQuestion), multiSelect: true, options: [] },
+          ],
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      { prompt: "Drafted." },
+    );
+    render(() => <App />);
+    await screen.findByRole("textbox", { name: "Your own answer: Which contracts" });
+    expect(screen.queryByText("Pick all that apply, or add your own.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Which contracts" })).not.toBeInTheDocument();
   });
 
   it("goes straight to the template with a quiet note when drafting fails", async () => {
