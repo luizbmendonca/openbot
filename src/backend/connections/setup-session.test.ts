@@ -430,6 +430,68 @@ describe("ConnectionSetupSession batch proposals", () => {
     expect(snapshots.at(-1)?.error).toMatch(/^No preview was created:/);
   });
 
+  it("keeps its own wording readable in rejection reasons and masks only quoted values", async () => {
+    const { session, snapshots } = await createSession({ servers: batchServers(), declared: [] });
+    const secretTool = "token=sk-TEST-0000000000000000";
+
+    await session.handleTool(
+      setupCall("propose_connections", {
+        items: [
+          { server: "notion", testTool: "get_page" },
+          { server: "notion", testTool: "get_page", testArguments: { token: "TEST-synthetic" } },
+          { server: "notion", testTool: secretTool },
+        ],
+      }),
+    );
+    const rejected = snapshots.at(-1)?.preview?.rejected ?? [];
+    expect(rejected[0]?.reason).toContain(
+      "Bastion never stores credentials: Codex keeps the sign-in.",
+    );
+    expect(rejected[1]?.reason).toMatch(/^notion has no tool named "token=•+"/);
+    expect(JSON.stringify(rejected)).not.toContain("sk-TEST");
+
+    const single = await session.handleTool(
+      propose({ testTool: "get_page", testArguments: { token: "TEST-synthetic" } }),
+    );
+    expect(resultText(single)).toContain("Bastion never stores credentials: Codex keeps");
+    expect(snapshots.at(-1)?.error).toContain("Bastion never stores credentials: Codex keeps");
+    const unknown = await session.handleTool(propose({ testTool: secretTool }));
+    expect(snapshots.at(-1)?.error).toContain('no tool named "token=');
+    expect(JSON.stringify(unknown)).not.toContain("sk-TEST");
+    expect(snapshots.at(-1)?.error).not.toContain("sk-TEST");
+  });
+
+  it("refuses a second confirm of a preview that is being saved", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const added: string[] = [];
+    const connections = {
+      add: async (input: { name: string }) => {
+        await gate;
+        added.push(input.name);
+        return { id: `conn_${input.name}`, state: "testing" } as McpConnection;
+      },
+      test: async (id: string) => ({ id, state: "available" }) as McpConnection,
+    } as unknown as ConnectionsService;
+    const { session, snapshots } = await createSession({
+      connections,
+      servers: batchServers(),
+      declared: [],
+    });
+    await session.handleTool(setupCall("propose_connections", { items: batchItems }));
+    const proposalId = snapshots.at(-1)?.preview?.proposalId ?? "";
+
+    const first = session.confirm(proposalId);
+    const second = session.confirm(proposalId);
+    release();
+
+    await expect(second).rejects.toThrow("already being saved");
+    await expect(first).resolves.toHaveLength(5);
+    expect(added).toHaveLength(5);
+  });
+
   it("runs test reads at most three at a time and lands each state", async () => {
     let running = 0;
     let peak = 0;

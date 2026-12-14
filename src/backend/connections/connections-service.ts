@@ -65,6 +65,8 @@ export class ConnectionsService {
   readonly #bridge: CodexOriginBridge;
   readonly #onChanged: (connections: McpConnection[]) => void;
   readonly #inFlight = new Map<string, Promise<McpConnection>>();
+  /** The tail of each server's test-read queue (see #onServer). */
+  readonly #serverQueues = new Map<string, Promise<unknown>>();
 
   constructor(
     store: ConnectionStore,
@@ -100,15 +102,35 @@ export class ConnectionsService {
     return this.test((await this.add(input)).id);
   }
 
-  /** Runs a connection's test read; a second request while one runs joins it. */
+  /**
+   * Runs a connection's test read; a second request while one runs joins it. Test reads of one
+   * server run one at a time (different servers run in parallel), because the bridge tracks
+   * elicitations per server: two concurrent reads of apps of one bundle server would share it.
+   */
   test(connectionId: string): Promise<McpConnection> {
     const running = this.#inFlight.get(connectionId);
     if (running) return running;
-    const test = this.#runTest(connectionId).finally(() => {
+    const connection = this.#store.get(connectionId);
+    if (!connection) return Promise.reject(new Error(`Unknown connection: ${connectionId}`));
+    const test = this.#onServer(connection.reference.server, () =>
+      this.#runTest(connectionId),
+    ).finally(() => {
       if (this.#inFlight.get(connectionId) === test) this.#inFlight.delete(connectionId);
     });
     this.#inFlight.set(connectionId, test);
     return test;
+  }
+
+  /** Runs a task after the server's earlier queued tasks settle, whether they failed or not. */
+  #onServer<T>(server: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.#serverQueues.get(server) ?? Promise.resolve();
+    const run = previous.then(task);
+    const tail = run.catch(() => undefined);
+    this.#serverQueues.set(server, tail);
+    void tail.then(() => {
+      if (this.#serverQueues.get(server) === tail) this.#serverQueues.delete(server);
+    });
+    return run;
   }
 
   async #runTest(connectionId: string): Promise<McpConnection> {

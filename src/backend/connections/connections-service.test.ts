@@ -306,6 +306,88 @@ describe("ConnectionsService connections without a test read", () => {
   });
 });
 
+describe("ConnectionsService test reads per server", () => {
+  it("runs one test read per server at a time so elicitations land on the right app", async () => {
+    const elicitations = new Set<string>();
+    const running = new Map<string, number>();
+    const peaks = new Map<string, number>();
+    const docs = {
+      name: "docs",
+      title: "Docs",
+      pluginId: null,
+      tools: [{ name: "read_document", description: "Read a document" }],
+      apps: [],
+      unsafeTools: [],
+      needsSignIn: false,
+      toolsError: null,
+    };
+    const bridge = {
+      reset: () => undefined,
+      listServers: async () => [appsOrigin(), docs],
+      takeElicitation: (server: string) => elicitations.delete(server),
+      callTool: async (server: string, tool: string): Promise<McpCallResult> => {
+        const now = (running.get(server) ?? 0) + 1;
+        running.set(server, now);
+        peaks.set(server, Math.max(peaks.get(server) ?? 0, now));
+        // Gmail asks for interaction (declined); Drive answers after Gmail's request lands.
+        if (tool === "gmail_search") elicitations.add(server);
+        await new Promise((resolve) => setTimeout(resolve, tool === "gmail_search" ? 1 : 10));
+        running.set(server, (running.get(server) ?? 1) - 1);
+        return tool === "gmail_search"
+          ? { content: [{ type: "text", text: "Elicitation declined." }], isError: true }
+          : { content: [{ type: "text", text: "ok" }] };
+      },
+    } as unknown as CodexOriginBridge;
+    const service = new ConnectionsService(new ConnectionStore(root), bridge, () => undefined);
+    await service.initialize();
+    const scoped = (id: string, name: string, tool: string) => ({
+      name,
+      server: "codex_apps",
+      app: { id, name },
+      tools: [{ name: tool, description: tool }],
+      testRead: { tool, arguments: {} },
+    });
+    const drive = await service.add(
+      scoped("connector_drive", "Google Drive", "google_drive_search"),
+    );
+    const gmail = await service.add(scoped("connector_gmail", "Gmail", "gmail_search"));
+    const doc = await service.add(DOCS);
+
+    const [driveTested, gmailTested, docTested] = await Promise.all([
+      service.test(drive.id),
+      service.test(gmail.id),
+      service.test(doc.id),
+    ]);
+
+    expect(driveTested.state).toBe("available");
+    expect(gmailTested).toMatchObject({
+      state: "needs-origin-auth",
+      reason: expect.stringContaining("asked for interaction"),
+    });
+    expect(docTested.state).toBe("available");
+    expect(peaks.get("codex_apps")).toBe(1);
+    // A different server is not held back by the codex_apps queue.
+    expect(peaks.get("docs")).toBe(1);
+  });
+
+  it("keeps a server's queue running after a failed test read", async () => {
+    let fail = true;
+    const service = await createService([]);
+    const saved = await service.add(DOCS);
+    const bridgeCall = service.bridge.callTool.bind(service.bridge);
+    service.bridge.callTool = (async (...args: Parameters<typeof bridgeCall>) => {
+      if (fail) {
+        fail = false;
+        throw new Error("Codex stopped.");
+      }
+      return bridgeCall(...args);
+    }) as typeof bridgeCall;
+
+    await expect(service.test(saved.id)).resolves.toMatchObject({ state: "unavailable" });
+    await expect(service.test(saved.id)).resolves.toMatchObject({ state: "available" });
+  });
+});
+
 describe("checkArguments", () => {
   const schema = {
     type: "object",

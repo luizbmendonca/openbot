@@ -227,6 +227,8 @@ export function setupConfig(declaredServers: readonly string[] | null): {
 
 interface Proposal {
   preview: ConnectionPreview;
+  /** Set while a confirm saves this preview, so a second confirm cannot save it again. */
+  claimed: boolean;
 }
 
 interface SetupMessageState extends ConnectionSetupMessage {
@@ -383,6 +385,7 @@ export class ConnectionSetupSession {
     if (!this.#open || !proposal || proposal.preview.proposalId !== proposalId) {
       throw new Error("This preview is no longer current. Ask the assistant for a new one.");
     }
+    if (proposal.claimed) throw new Error("This preview is already being saved.");
     const { items } = proposal.preview;
     const wanted = itemIds ? new Set(itemIds) : null;
     if (wanted && [...wanted].some((id) => !items.some((item) => item.itemId === id))) {
@@ -390,26 +393,36 @@ export class ConnectionSetupSession {
     }
     const selected = wanted ? items.filter((item) => wanted.has(item.itemId)) : items;
     if (!selected.length) throw new Error("Select at least one connection to save.");
-    // The proposal stays until every connection is stored, so a failed save can be retried
-    // (saving is an upsert: items saved before the failure keep their id).
+    // Claimed before the first await, so a concurrent confirm is refused. The proposal stays until
+    // every connection is stored, so a failed save releases it for a retry (saving is an upsert:
+    // items saved before the failure keep their id).
+    proposal.claimed = true;
     const saved: McpConnection[] = [];
-    for (const item of selected) {
-      saved.push(
-        await this.#options.connections.add({
-          name: item.name,
-          server: item.server,
-          app: item.app,
-          tools: item.tools,
-          testRead: item.testRead,
-        }),
-      );
+    try {
+      for (const item of selected) {
+        saved.push(
+          await this.#options.connections.add({
+            name: item.name,
+            server: item.server,
+            app: item.app,
+            tools: item.tools,
+            testRead: item.testRead,
+          }),
+        );
+      }
+    } catch (error) {
+      proposal.claimed = false;
+      throw error;
     }
     if (this.#proposal === proposal) {
       this.#proposal = null;
       this.#emit();
     }
     this.#tests = runLimited(
-      saved.map((connection) => () => this.#options.connections.test(connection.id)),
+      saved.map((connection, index) => ({
+        key: selected[index]?.server ?? connection.id,
+        run: () => this.#options.connections.test(connection.id),
+      })),
       TEST_CONCURRENCY,
     );
     return saved;
@@ -671,11 +684,14 @@ export class ConnectionSetupSession {
         origin: "codex",
         via: VIA_CODEX,
         items,
+        // Labels and reasons are already masked where untrusted text enters them (itemLabel,
+        // buildItem): masking Bastion's own wording would hide words such as "credentials".
         rejected: rejected.map((item) => ({
-          name: redactText(item.name).slice(0, 120),
-          reason: redactText(item.reason).slice(0, 500),
+          name: item.name.slice(0, 120),
+          reason: item.reason.slice(0, 500),
         })),
       },
+      claimed: false,
     };
   }
 
@@ -706,20 +722,23 @@ export class ConnectionSetupSession {
 }
 
 function listNames(servers: OriginServer[]): string {
-  return servers.length ? servers.map((server) => server.name).join(", ") : "no servers";
+  return servers.length
+    ? servers.map((server) => redactText(server.name)).join(", ")
+    : "no servers";
 }
 
 function appNames(server: OriginServer): string {
   return (
     server.apps
-      .map((app) => (app.id === app.name ? app.id : `${app.name} (${app.id})`))
+      .map((app) => redactText(app.id === app.name ? app.id : `${app.name} (${app.id})`))
       .join(", ") || "none"
   );
 }
 
 function resultText(result: DynamicToolResult): string {
   const item = result.contentItems[0];
-  return item?.type === "inputText" ? redactText(item.text) : "The proposal was rejected.";
+  // Proposal errors mask the untrusted values they quote (buildItem), not Bastion's own wording.
+  return item?.type === "inputText" ? item.text : "The proposal was rejected.";
 }
 
 function textResult(success: boolean, text: string): DynamicToolResult {
@@ -741,19 +760,25 @@ function buildItem(
   const serverName = typeof args.server === "string" ? args.server.trim() : "";
   const testTool = typeof args.testTool === "string" ? args.testTool.trim() : "";
   const appQuery = typeof args.app === "string" ? args.app.trim() : "";
+  // Error texts are Bastion's own wording; only the values they quote (from the model or the
+  // server) are masked, so words such as "credentials" in the wording stay readable.
+  const mask = redactText;
   const server = servers.find((candidate) => candidate.name === serverName);
   if (!server) {
     return {
-      error: `Codex has no MCP server named "${serverName}". Codex App Server lists: ${listNames(servers)}. Nothing was saved.`,
+      error: `Codex has no MCP server named "${mask(serverName)}". Codex App Server lists: ${listNames(servers)}. Nothing was saved.`,
     };
   }
+  const serverLabel = mask(server.name);
   const app = appQuery ? findApp(server, appQuery) : null;
   if (appQuery && !app) {
-    return { error: `${server.name} has no app "${appQuery}". Its apps: ${appNames(server)}.` };
+    return {
+      error: `${serverLabel} has no app "${mask(appQuery)}". Its apps: ${appNames(server)}.`,
+    };
   }
   if (!app && isAggregator(server)) {
     return {
-      error: `${server.name} bundles apps. Pass app with the one the user asked for, so the connection covers only that app's tools. Its apps: ${appNames(server)}.`,
+      error: `${serverLabel} bundles apps. Pass app with the one the user asked for, so the connection covers only that app's tools. Its apps: ${appNames(server)}.`,
     };
   }
   const tools = scopedTools(server.tools, app);
@@ -762,33 +787,31 @@ function buildItem(
   if (testTool || requireTestTool) {
     const tool = tools.find((candidate) => candidate.name === testTool);
     if (!tool) {
-      const scope = app ? `${server.name} (${app.name})` : server.name;
+      const scope = app ? `${serverLabel} (${mask(app.name)})` : serverLabel;
       return {
-        error: `${scope} has no tool named "${testTool}". Its tools: ${tools.map((candidate) => candidate.name).join(", ") || "none"}.`,
+        error: `${scope} has no tool named "${mask(testTool)}". Its tools: ${tools.map((candidate) => mask(candidate.name)).join(", ") || "none"}.`,
       };
     }
     if (tool.writes) {
       return {
-        error: `${testTool} is marked by ${server.name} as a tool that changes or deletes data. Choose a read-only tool (one that lists, gets, reads or searches) for the test read.`,
+        error: `${mask(testTool)} is marked by ${serverLabel} as a tool that changes or deletes data. Choose a read-only tool (one that lists, gets, reads or searches) for the test read.`,
       };
     }
     const testArguments = isRecord(args.testArguments) ? args.testArguments : {};
     const credential = findCredentialArgument(testArguments);
     if (credential) {
       return {
-        error: `The test argument "${credential}" looks like a credential. Bastion never stores credentials: Codex keeps the sign-in. Propose the test read again without credential arguments.`,
+        error: `The test argument "${mask(credential)}" looks like a credential. Bastion never stores credentials: Codex keeps the sign-in. Propose the test read again without credential arguments.`,
       };
     }
     const check = checkArguments(tool.inputSchema, testArguments);
     if (check.missing.length || check.unknown.length) {
       const problems = [
-        check.missing.length ? `missing required ${check.missing.join(", ")}` : "",
-        check.unknown.length ? `unknown ${check.unknown.join(", ")}` : "",
+        check.missing.length ? `missing required ${mask(check.missing.join(", "))}` : "",
+        check.unknown.length ? `unknown ${mask(check.unknown.join(", "))}` : "",
       ].filter(Boolean);
       return {
-        error: redactText(
-          `The test arguments don't match ${testTool}'s inputSchema: ${problems.join("; ")}. Its properties: ${check.expected.join(", ") || "none"}. Propose again with corrected testArguments.`,
-        ),
+        error: `The test arguments don't match ${mask(testTool)}'s inputSchema: ${problems.join("; ")}. Its properties: ${mask(check.expected.join(", ")) || "none"}. Propose again with corrected testArguments.`,
       };
     }
     // Test arguments are functional values (ids, queries, limits): kept verbatim, never masked.
@@ -814,23 +837,38 @@ function itemLabel(args: Record<string, unknown>): string {
   const server = typeof args.server === "string" && args.server.trim() ? args.server.trim() : "?";
   const app = typeof args.app === "string" && args.app.trim() ? ` · ${args.app.trim()}` : "";
   const name = typeof args.name === "string" && args.name.trim() ? `${args.name.trim()} ` : "";
-  return name ? `${name}(${server}${app})` : `${server}${app}`;
+  return redactText(name ? `${name}(${server}${app})` : `${server}${app}`);
 }
 
-/** Runs tasks at most `limit` at a time; a failed task never stops the others. */
-async function runLimited<T>(tasks: Array<() => Promise<T>>, limit: number): Promise<T[]> {
+/**
+ * Runs tasks at most `limit` at a time; a failed task never stops the others. Tasks that share a
+ * key (a server) run one after another in one slot, so a slot never idles waiting on a server
+ * that another slot is testing (ConnectionsService runs one test read per server at a time).
+ */
+async function runLimited<T>(
+  tasks: Array<{ key: string; run: () => Promise<T> }>,
+  limit: number,
+): Promise<T[]> {
   const results: T[] = [];
+  const groups = new Map<string, number[]>();
+  tasks.forEach((task, index) => {
+    const group = groups.get(task.key);
+    if (group) group.push(index);
+    else groups.set(task.key, [index]);
+  });
+  const queue = [...groups.values()];
   let next = 0;
   const worker = async (): Promise<void> => {
-    while (next < tasks.length) {
-      const index = next++;
-      try {
-        results[index] = await tasks[index]();
-      } catch (error) {
-        console.warn(`Bastion connection test failed: ${redactError(error)}`);
+    while (next < queue.length) {
+      for (const index of queue[next++] ?? []) {
+        try {
+          results[index] = await tasks[index].run();
+        } catch (error) {
+          console.warn(`Bastion connection test failed: ${redactError(error)}`);
+        }
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, worker));
   return results.filter((result) => result !== undefined);
 }
