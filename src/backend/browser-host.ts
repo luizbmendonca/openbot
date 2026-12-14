@@ -19,7 +19,12 @@ import type {
   BrowserTab,
   BrowserVisibilityInput,
 } from "../shared/ipc";
-import { persistentBrowserUrl, xLoginUrlForLanding } from "./browser-state";
+import {
+  BROWSER_STATE_VERSION,
+  isBrowserStateFromNewerVersion,
+  persistentBrowserUrl,
+  xLoginUrlForLanding,
+} from "./browser-state";
 import type { DynamicToolCallParams, DynamicToolResult } from "./protocol";
 import { isRecord } from "./protocol";
 
@@ -40,7 +45,7 @@ interface InternalTab {
 }
 
 interface StoredBrowserState {
-  version: 1;
+  version: typeof BROWSER_STATE_VERSION;
   activeTabId: string | null;
   tabs: Array<{
     id: string;
@@ -154,6 +159,8 @@ export class BrowserHost {
   #attachedView: WebContentsView | null = null;
   readonly #mountedViews = new Set<WebContentsView>();
   #persistQueue: Promise<void> = Promise.resolve();
+  /** Set when the tabs file came from a newer Bastion: it is kept as is, never rewritten. */
+  #persistBlocked = false;
 
   constructor(window: BrowserWindow, downloadsRoot: string, statePath: string) {
     this.#window = window;
@@ -164,7 +171,12 @@ export class BrowserHost {
   }
 
   async restore(): Promise<void> {
-    const state = await readBrowserState(this.#statePath);
+    const { state, fromNewerVersion } = await readBrowserState(this.#statePath);
+    if (fromNewerVersion) {
+      this.#persistBlocked = true;
+      console.warn("Browser tabs were saved by a newer Bastion version; leaving them unchanged.");
+      return;
+    }
     if (state.tabs.length === 0) return;
 
     const tabs = state.tabs.map((stored) => {
@@ -646,8 +658,9 @@ export class BrowserHost {
   }
 
   #persistState(): Promise<void> {
+    if (this.#persistBlocked) return this.#persistQueue;
     const state: StoredBrowserState = {
-      version: 1,
+      version: BROWSER_STATE_VERSION,
       activeTabId: this.#activeTabId,
       tabs: [...this.#tabs.values()].map((tab) => ({
         id: tab.id,
@@ -778,25 +791,37 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-async function readBrowserState(path: string): Promise<StoredBrowserState> {
+async function readBrowserState(
+  path: string,
+): Promise<{ state: StoredBrowserState; fromNewerVersion: boolean }> {
+  const empty = (): StoredBrowserState => ({
+    version: BROWSER_STATE_VERSION,
+    activeTabId: null,
+    tabs: [],
+  });
   try {
     const parsed = JSON.parse(await readFile(path, "utf8")) as Partial<StoredBrowserState>;
-    if (parsed.version !== 1) return { version: 1, activeTabId: null, tabs: [] };
+    if (isBrowserStateFromNewerVersion(parsed)) return { state: empty(), fromNewerVersion: true };
+    if (parsed.version !== BROWSER_STATE_VERSION)
+      return { state: empty(), fromNewerVersion: false };
     const tabs = Array.isArray(parsed.tabs)
       ? parsed.tabs
           .filter(isStoredBrowserTab)
           .map((tab) => ({ ...tab, url: persistentBrowserUrl(tab.url) }))
       : [];
     return {
-      version: 1,
-      activeTabId: typeof parsed.activeTabId === "string" ? parsed.activeTabId : null,
-      tabs: tabs.filter(
-        (tab, index) => tabs.findIndex((candidate) => candidate.id === tab.id) === index,
-      ),
+      state: {
+        version: BROWSER_STATE_VERSION,
+        activeTabId: typeof parsed.activeTabId === "string" ? parsed.activeTabId : null,
+        tabs: tabs.filter(
+          (tab, index) => tabs.findIndex((candidate) => candidate.id === tab.id) === index,
+        ),
+      },
+      fromNewerVersion: false,
     };
   } catch (error) {
     if (isMissingFile(error) || error instanceof SyntaxError) {
-      return { version: 1, activeTabId: null, tabs: [] };
+      return { state: empty(), fromNewerVersion: false };
     }
     throw error;
   }

@@ -1,29 +1,25 @@
-import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
-import { arch, release as osRelease, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { promisify } from "node:util";
+import { writeFile } from "node:fs/promises";
+import { arch, homedir, release as osRelease } from "node:os";
+import { join } from "node:path";
 import { app, type BrowserWindow, dialog } from "electron";
 import type { AgentService } from "../backend/agent-service";
+import { workspaceRootFor } from "../backend/bot-store";
 import type { BrowserHost } from "../backend/browser-host";
-import type { MailboxStore } from "../backend/mailbox-store";
 import { APP_NAME } from "../shared/branding";
-import type { BotSummary, ExportResult } from "../shared/ipc";
+import type { ExportResult, RestoreResult } from "../shared/ipc";
+import { BackupError, formatBytes, runRestoreFlow, writeProfileBackup } from "./profile-backup";
 import type { UpdateService } from "./update-service";
-
-const execFileAsync = promisify(execFile);
 
 interface MaintenanceContext {
   service: AgentService;
   browser: BrowserHost;
-  mailbox: MailboxStore;
   updater: UpdateService;
   parentWindow: BrowserWindow | null;
 }
 
-export async function exportOpenBotData(
-  context: Pick<MaintenanceContext, "service" | "mailbox" | "parentWindow">,
+/** Saves a complete profile backup (format 2): see profile-backup.ts and docs/PROFILE.md. */
+export async function exportProfileBackup(
+  context: Pick<MaintenanceContext, "parentWindow">,
 ): Promise<ExportResult> {
   const destination = await chooseExportDestination(
     context.parentWindow,
@@ -31,68 +27,102 @@ export async function exportOpenBotData(
     [{ name: "ZIP archive", extensions: ["zip"] }],
   );
   if (!destination) return { saved: false };
-
-  const temporaryRoot = await mkdtemp(join(tmpdir(), "openbot-export-"));
-  const exportRoot = join(temporaryRoot, `${APP_NAME} Backup`);
-  const archiveCandidate = `${destination}.${randomUUID()}.tmp.zip`;
+  let summary: Awaited<ReturnType<typeof writeProfileBackup>>;
   try {
-    await mkdir(exportRoot, { recursive: true, mode: 0o700 });
-    const bots = context.service.listBots();
-    const [conversations, queues, attachments] = await Promise.all([
-      Promise.all(bots.map((bot) => context.service.readConversation(bot.id))),
-      Promise.resolve(bots.map((bot) => context.service.listQueue(bot.id))),
-      context.mailbox.listExportAttachments(),
-    ]);
-    const manifest = {
-      schemaVersion: 1,
-      exportedAt: new Date().toISOString(),
-      application: { name: APP_NAME, version: app.getVersion() },
-      scope: {
-        includes: ["agent profiles", "conversation snapshots", "queues", "attachments"],
-        excludes: ["Codex credentials", "browser cookies", "agent workspace files"],
-      },
-      bots: bots.map(toBackupBot),
-      conversations,
-      queues,
-    };
-    await writeFile(
-      join(exportRoot, "openbot-data.json"),
-      `${JSON.stringify(manifest, null, 2)}\n`,
-      { encoding: "utf8", mode: 0o600 },
-    );
-    for (const attachment of attachments) {
-      const target = join(exportRoot, attachment.relativePath);
-      await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-      await copyFile(attachment.sourcePath, target);
-    }
-    if (process.platform === "win32") {
-      await execFileAsync("powershell.exe", [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `Compress-Archive -LiteralPath '${powerShellLiteral(exportRoot)}' -DestinationPath '${powerShellLiteral(archiveCandidate)}' -Force`,
-      ]);
-    } else {
-      await execFileAsync("/usr/bin/ditto", [
-        "-c",
-        "-k",
-        "--keepParent",
-        exportRoot,
-        archiveCandidate,
-      ]);
-    }
-    await rename(archiveCandidate, destination);
-    return { saved: true };
-  } finally {
-    await Promise.all([
-      rm(temporaryRoot, { recursive: true, force: true }),
-      rm(archiveCandidate, { force: true }),
-    ]);
+    summary = await writeProfileBackup(destination, {
+      userDataDir: app.getPath("userData"),
+      workspaceRoot: workspaceRootFor(homedir()),
+      appVersion: app.getVersion(),
+      platform: process.platform,
+    });
+  } catch (error) {
+    if (error instanceof BackupError) throw new Error(error.message);
+    throw error;
   }
+  const skipped = summary.skipped.filter((item) => item.reason !== "rebuilt by its tools");
+  await showMessage(context.parentWindow, {
+    type: "info",
+    message: "Backup saved",
+    detail: [
+      `${summary.fileCount} files (${formatBytes(summary.totalBytes)}). The Gmail app password is never included: enter it again after a restore.`,
+      skipped.length > 0
+        ? `Left out: ${skipped
+            .slice(0, 5)
+            .map((item) => `${item.path} (${item.reason})`)
+            .join(", ")}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ""}.`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+    buttons: ["OK"],
+  });
+  return { saved: true };
 }
 
-function powerShellLiteral(value: string): string {
-  return value.replaceAll("'", "''");
+/**
+ * Restore from backup…: pick a ZIP, check it, confirm, then relaunch. The swap happens at the
+ * next launch, before any store opens (applyPendingRestore in index.ts).
+ */
+export async function restoreProfileBackup(
+  context: Pick<MaintenanceContext, "parentWindow"> & { prepareForShutdown: () => Promise<void> },
+): Promise<RestoreResult> {
+  const parent = context.parentWindow;
+  const result = await runRestoreFlow(
+    {
+      userDataDir: app.getPath("userData"),
+      workspaceRoot: workspaceRootFor(homedir()),
+      currentVersion: app.getVersion(),
+    },
+    {
+      chooseBackup: async () => {
+        const options: Electron.OpenDialogOptions = {
+          title: "Restore from backup",
+          defaultPath: app.getPath("documents"),
+          filters: [{ name: "ZIP archive", extensions: ["zip"] }],
+          properties: ["openFile"],
+        };
+        const picked = parent
+          ? await dialog.showOpenDialog(parent, options)
+          : await dialog.showOpenDialog(options);
+        return picked.canceled ? null : (picked.filePaths[0] ?? null);
+      },
+      confirm: async (text) => {
+        const { response } = await showMessage(parent, {
+          type: "warning",
+          message: text.message,
+          detail: text.detail,
+          buttons: ["Restore and restart", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        });
+        return response === 0;
+      },
+      showRefusal: async (text) => {
+        await showMessage(parent, {
+          type: "warning",
+          message: text.message,
+          detail: text.detail,
+          buttons: ["OK"],
+        });
+      },
+      relaunch: async () => {
+        await context.prepareForShutdown();
+        app.relaunch();
+        app.exit(0);
+      },
+    },
+  );
+  return { started: result.started };
+}
+
+function showMessage(
+  parent: BrowserWindow | null,
+  options: Electron.MessageBoxOptions,
+): Promise<Electron.MessageBoxReturnValue> {
+  return parent && !parent.isDestroyed()
+    ? dialog.showMessageBox(parent, options)
+    : dialog.showMessageBox(options);
 }
 
 export async function exportDiagnostics(
@@ -180,25 +210,4 @@ async function chooseExportDestination(
     ? await dialog.showSaveDialog(parentWindow, options)
     : await dialog.showSaveDialog(options);
   return result.canceled || !result.filePath ? null : result.filePath;
-}
-
-function toBackupBot(
-  bot: BotSummary,
-): Omit<BotSummary, "workspacePath" | "setup" | "instructionUpdates"> {
-  return {
-    id: bot.id,
-    name: bot.name,
-    role: bot.role,
-    description: bot.description,
-    notifications: bot.notifications,
-    model: bot.model,
-    reasoningEffort: bot.reasoningEffort,
-    threadId: bot.threadId,
-    preview: bot.preview,
-    updatedAt: bot.updatedAt,
-    avatarShape: bot.avatarShape,
-    avatarColor: bot.avatarColor,
-    ...(bot.instructionsUpdatedAt ? { instructionsUpdatedAt: bot.instructionsUpdatedAt } : {}),
-    acceptsResearch: bot.acceptsResearch,
-  };
 }

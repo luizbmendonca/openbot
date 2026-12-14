@@ -12,8 +12,11 @@ import type {
 import { isRecord } from "../protocol";
 import { findCredentialArgument, redactSecrets, redactText } from "./redact";
 
+/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
+export const CONNECTION_STATE_VERSION = 1;
+
 interface StoredState {
-  version: 1;
+  version: typeof CONNECTION_STATE_VERSION;
   connections: McpConnection[];
 }
 
@@ -185,7 +188,7 @@ export class ConnectionStore {
       const parsed: unknown = JSON.parse(await readFile(this.#statePath, "utf8"));
       if (
         !isRecord(parsed) ||
-        parsed.version !== 1 ||
+        parsed.version !== CONNECTION_STATE_VERSION ||
         !Array.isArray(parsed.connections) ||
         !parsed.connections.every(isStoredConnection)
       ) {
