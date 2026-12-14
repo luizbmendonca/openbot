@@ -46,7 +46,13 @@ function occurrence(patch: Partial<Occurrence>): Occurrence {
 }
 
 function board(routines: Routine[], occurrences: Occurrence[] = []): RoutineBoard {
-  return { routines, occurrences, webhook: { origin: null, error: null }, revision: 0 };
+  return {
+    routines,
+    occurrences,
+    webhook: { origin: null, error: null },
+    started: true,
+    revision: 0,
+  };
 }
 
 let current: RoutineBoard = board([]);
@@ -316,7 +322,7 @@ describe("RoutinesPanel", () => {
     renderPanel();
     const banner = await screen.findByRole("region", { name: "Missed runs" });
     expect(banner).toHaveTextContent(
-      `Supplier summary: 12 runs were missed between ${new Date(missed.from).toLocaleString()} and ${new Date(missed.to).toLocaleString()} while Bastion was closed. Run the latest now?`,
+      `Supplier summary: 12 runs between ${new Date(missed.from).toLocaleString()} and ${new Date(missed.to).toLocaleString()} didn't run while Bastion was closed or asleep. Run the latest now?`,
     );
     await fireEvent.click(
       within(banner).getByRole("button", { name: "Run the missed run of Supplier summary now" }),
@@ -326,6 +332,34 @@ describe("RoutinesPanel", () => {
       expect(screen.queryByRole("region", { name: "Missed runs" })).not.toBeInTheDocument(),
     );
     expect(await screen.findByText(/^Schedule · version 1/)).toBeInTheDocument();
+  });
+
+  it("shows missed runs before routines started, and runs them once they did", async () => {
+    const missed = { count: 2, from: 0, to: 0, identity: "daily.UTC.2026-12-14 09:00" };
+    current = { ...board([{ ...ROUTINE, missed }]), started: false };
+    const [value, setValue] = createSignal<RoutineBoard | null>(current);
+    render(() => (
+      <RoutinesPanel bots={BOTS} board={value()} onBoardChange={setValue} onClose={vi.fn()} />
+    ));
+    const banner = await screen.findByRole("region", { name: "Missed runs" });
+    expect(banner).toHaveTextContent("Available once agents finish starting.");
+    const runNow = within(banner).getByRole("button", {
+      name: "Run the missed run of Supplier summary now",
+    });
+    expect(runNow).toBeDisabled();
+    expect(within(banner).getByRole("button", { name: /Dismiss/ })).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    setValue({ ...board([{ ...ROUTINE, missed }]), revision: 1 });
+    // The row is drawn again for the new board.
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Run the missed run of Supplier summary now" }),
+      ).toBeEnabled(),
+    );
+    expect(screen.getByRole("region", { name: "Missed runs" })).not.toHaveTextContent(
+      "Available once agents finish starting.",
+    );
   });
 
   it("shows missed runs when the board changes while the panel is open", async () => {
@@ -340,7 +374,7 @@ describe("RoutinesPanel", () => {
     const missed = { count: 2, from: 0, to: 0, identity: "daily.UTC.2026-12-14 09:00" };
     setValue({ ...board([{ ...ROUTINE, missed }]), revision: 1 });
     expect(await screen.findByRole("region", { name: "Missed runs" })).toHaveTextContent(
-      /Supplier summary: 2 runs were missed/,
+      /Supplier summary: 2 runs between/,
     );
   });
 
@@ -350,7 +384,7 @@ describe("RoutinesPanel", () => {
     ]);
     renderPanel();
     const banner = await screen.findByRole("region", { name: "Missed runs" });
-    expect(banner).toHaveTextContent("1 run was missed at");
+    expect(banner).toHaveTextContent("1 run at");
     await fireEvent.click(
       within(banner).getByRole("button", { name: "Dismiss the missed runs of Supplier summary" }),
     );

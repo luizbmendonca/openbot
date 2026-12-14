@@ -248,16 +248,16 @@ function scheduleOf(form: Form): RoutineSchedule | null {
   return null;
 }
 
-/** The missed-runs prompt of a routine, for example "Inbox: 12 runs were missed between …". */
+/** The missed-runs prompt of a routine, for example "Inbox: 12 runs between … didn't run …". */
 export function describeMissed(routine: Routine): string {
   const missed = routine.missed;
   if (!missed) return "";
   const at = (stamp: number) => new Date(stamp).toLocaleString();
   return missed.count === 1
-    ? `${routine.name}: 1 run was missed at ${at(missed.to)} while Bastion was closed. Run it now?`
-    : `${routine.name}: ${missed.count} runs were missed between ${at(missed.from)} and ${at(
+    ? `${routine.name}: 1 run at ${at(missed.to)} didn't run while Bastion was closed or asleep. Run it now?`
+    : `${routine.name}: ${missed.count} runs between ${at(missed.from)} and ${at(
         missed.to,
-      )} while Bastion was closed. Run the latest now?`;
+      )} didn't run while Bastion was closed or asleep. Run the latest now?`;
 }
 
 export function RoutinesPanel(props: RoutinesPanelProps) {
@@ -268,6 +268,8 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
 
   const routines = () => props.board?.routines ?? [];
   const missedRoutines = () => routines().filter((routine) => routine.missed);
+  // Before the agents finish starting, missed runs show but cannot run yet.
+  const starting = () => props.board?.started === false;
   // The newest runs; the full history stays in routines.json.
   const occurrences = () => (props.board?.occurrences ?? []).slice(0, 50);
   const agentName = (botId: string) =>
@@ -376,13 +378,18 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
             <For each={missedRoutines()}>
               {(routine) => (
                 <div class="routine-missed-row" role="status">
-                  <p>{describeMissed(routine)}</p>
+                  <div>
+                    <p>{describeMissed(routine)}</p>
+                    <Show when={starting()}>
+                      <p class="routine-missed-hint">Available once agents finish starting.</p>
+                    </Show>
+                  </div>
                   <span class="routine-row-actions">
                     <button
                       type="button"
                       class="mac-permission-action"
                       aria-label={`Run the missed run of ${routine.name} now`}
-                      disabled={busy() || routine.ownerDeleted === true}
+                      disabled={busy() || starting() || routine.ownerDeleted === true}
                       onClick={() => {
                         const identity = routine.missed?.identity;
                         if (!identity) return;

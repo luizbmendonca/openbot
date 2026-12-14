@@ -5,7 +5,7 @@
  */
 export type MissedRunPolicy = "ask" | "skip" | "latest";
 
-/** Slots of an "ask" routine that came due while Bastion was closed, waiting for a choice. */
+/** Slots of an "ask" routine that came due while Bastion was closed or asleep, to decide on. */
 export interface MissedRuns {
   /** Distinct slots missed, within the last three days. */
   count: number;
@@ -148,6 +148,11 @@ export interface RoutineBoard {
   /** Newest first. */
   occurrences: Occurrence[];
   webhook: { origin: string | null; error: string | null };
+  /**
+   * Whether routines started: before, missed runs may already show, but nothing runs until the
+   * agents finish starting.
+   */
+  started: boolean;
   /**
    * Grows with each change pushed to the window; a board with a lower revision is older than one
    * already shown. Restarts at 0 with the app.

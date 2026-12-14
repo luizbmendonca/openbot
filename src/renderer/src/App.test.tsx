@@ -403,6 +403,7 @@ describe("OpenBot connected desktop shell", () => {
       routines: [routine],
       occurrences: [],
       webhook: { origin: null, error: null },
+      started: true,
       revision: 0,
     };
     // The panel's own read is answered only after the service pushed the missed runs.
@@ -457,6 +458,7 @@ describe("OpenBot connected desktop shell", () => {
       routines: [routine],
       occurrences: [],
       webhook: { origin: null, error: null },
+      started: true,
       revision: 0,
     };
     Object.assign(window.openbot, { routines: { board: vi.fn().mockResolvedValue(empty) } });
@@ -468,7 +470,9 @@ describe("OpenBot connected desktop shell", () => {
     const withMissed = { ...empty, routines: [{ ...routine, missed }], revision: 1 };
     emitAgentEvent?.({ type: "routines-changed", board: withMissed });
     const notice = await screen.findByRole("status", { name: "Missed routine runs" });
-    expect(notice).toHaveTextContent("2 routine runs were missed while Bastion was closed.");
+    expect(notice).toHaveTextContent(
+      "2 routine runs didn't run while Bastion was closed or asleep.",
+    );
 
     await fireEvent.click(within(notice).getByRole("button", { name: "Review" }));
     expect(await screen.findByRole("dialog", { name: "Routines" })).toBeInTheDocument();
@@ -483,6 +487,16 @@ describe("OpenBot connected desktop shell", () => {
     );
     expect(screen.queryByRole("status", { name: "Missed routine runs" })).not.toBeInTheDocument();
 
+    // Opening and closing the Routines panel does not bring the dismissed notice back.
+    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Routines/ }));
+    await screen.findByRole("dialog", { name: "Routines" });
+    await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Routines" })).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByRole("status", { name: "Missed routine runs" })).not.toBeInTheDocument();
+
     // Runs missed later show it again.
     emitAgentEvent?.({
       type: "routines-changed",
@@ -493,7 +507,7 @@ describe("OpenBot connected desktop shell", () => {
       },
     });
     expect(await screen.findByRole("status", { name: "Missed routine runs" })).toHaveTextContent(
-      "3 routine runs were missed",
+      "3 routine runs didn't run",
     );
   });
 

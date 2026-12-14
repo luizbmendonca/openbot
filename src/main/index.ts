@@ -433,6 +433,10 @@ if (!hasSingleInstanceLock) {
       });
       const routines = routineService;
       routines.onChanged((board) => forwardAgentEvent({ type: "routines-changed", board }));
+      // Missed runs show at once; nothing runs until start(), after the agents settle.
+      await routines
+        .prepare()
+        .catch((error) => console.error("Unable to read missed routine runs:", error));
       const publicationStore = new PublicationStore(app.getPath("userData"));
       await publicationStore.load();
       // Mail server and secret-storage overrides exist for local fakes (end-to-end runs) only:

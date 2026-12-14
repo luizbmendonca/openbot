@@ -127,6 +127,7 @@ export class RoutineService {
   #revision = 0;
   #webhookSync: Promise<void> = Promise.resolve();
   #timer: ReturnType<typeof setInterval> | null = null;
+  #prepared = false;
   #started = false;
   #stopped = false;
 
@@ -153,6 +154,7 @@ export class RoutineService {
       routines: [...state.routines].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       occurrences: [...state.occurrences].reverse(),
       webhook: { origin: this.#webhook.origin, error: this.#webhookError },
+      started: this.#started,
       revision: this.#revision,
     });
   }
@@ -237,6 +239,39 @@ export class RoutineService {
     });
     this.#changed();
     await this.#syncWebhook();
+  }
+
+  /**
+   * Records, right after the routines load and before the agents finish starting, the slots that
+   * "ask" routines missed while Bastion was closed, so their prompt shows at once. Nothing is
+   * delivered. Each recorded routine's check moves to the moment the app opened, in the same
+   * write, so start() never counts those slots again. "latest" and "skip" routines are left to
+   * start(). Doing it again, or after start(), changes nothing.
+   */
+  async prepare(): Promise<void> {
+    if (this.#prepared || this.#started || this.#stopped) return;
+    this.#prepared = true;
+    const now = this.#clock();
+    // The same boundary start() uses: what came due before the app opened was missed.
+    const opened = Math.min(this.#openedAt - 1, now);
+    let changed = false;
+    await this.#store.update(
+      (state) => {
+        for (const routine of state.routines) {
+          const schedule = routine.schedule;
+          if (schedule?.missed !== "ask" || routine.ownerDeleted) continue;
+          if (opened <= routine.checkedAt || routineEnded(routine, now)) continue;
+          if (!this.#port.botExists(routine.botId)) continue;
+          const until = routine.endsAt == null ? opened : Math.min(opened, routine.endsAt - 1);
+          const missed = dueSlots(schedule, routine.id, routine.checkedAt, until).slots;
+          if (!this.#recordMissed(state, routine, missed)) continue;
+          routine.checkedAt = opened;
+          changed = true;
+        }
+      },
+      () => changed,
+    );
+    if (changed) this.#changed();
   }
 
   /** Evaluates schedules now and every tick, and opens the webhook when a routine has a key. */

@@ -144,6 +144,9 @@ export function App() {
   const [connectionSetup, setConnectionSetup] = createSignal<ConnectionSetupSnapshot | null>(null);
   const [routinesOpen, setRoutinesOpen] = createSignal(false);
   const [routineBoard, setRoutineBoard] = createSignal<RoutineBoard | null>(null);
+  // The missed runs whose notice was dismissed: kept here, since the notice unmounts while the
+  // Routines panel is open.
+  const [dismissedMissedRuns, setDismissedMissedRuns] = createSignal("");
   /**
    * Shows a routine board unless a newer one is already shown: a board the window fetched can
    * arrive after a change the service pushed, and must not hide what that change showed.
@@ -788,7 +791,12 @@ export function App() {
             }}
           />
           <Show when={!routinesOpen()}>
-            <MissedRunsNotice board={routineBoard()} onReview={() => setRoutinesOpen(true)} />
+            <MissedRunsNotice
+              board={routineBoard()}
+              dismissed={dismissedMissedRuns()}
+              onDismiss={setDismissedMissedRuns}
+              onReview={() => setRoutinesOpen(true)}
+            />
           </Show>
           <Show when={connectionsOpen()}>
             <ConnectionsPanel

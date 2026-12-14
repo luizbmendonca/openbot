@@ -849,6 +849,77 @@ describe("RoutineService missed runs with ask", () => {
     expect(listener).toHaveBeenCalledOnce();
   });
 
+  it("records the missed runs at prepare(), before start(), without delivering", async () => {
+    await reopenAt("2026-12-14T08:10:00Z");
+    const routine = await service.save(null, 0, { ...DRAFT, schedule: EVERY_30 });
+    now = Date.parse("2026-12-14T08:20:00Z");
+    await service.tick();
+    await service.stop();
+    now = Date.parse("2026-12-14T14:05:00Z");
+    service = await open({ start: false });
+    const boards: RoutineBoard[] = [];
+    service.onChanged((board) => boards.push(board));
+    await service.prepare();
+    const expected = {
+      count: 12,
+      from: Date.parse("2026-12-14T08:30:00Z"),
+      to: Date.parse("2026-12-14T14:00:00Z"),
+      identity: "interval.UTC.2026-12-14 14:00",
+    };
+    expect(boards.at(-1)?.routines[0].missed).toEqual(expected);
+    expect(boards.at(-1)?.started).toBe(false);
+    expect(identities()).toEqual([]);
+    expect(mailbox.enqueues).toBe(0);
+    // Running it waits for start(); preparing again changes nothing.
+    await expect(service.runMissed(routine.id, expected.identity)).rejects.toThrow("starting");
+    await service.prepare();
+    expect(service.board().routines[0].missed).toEqual(expected);
+
+    // start() neither counts these slots again nor runs them.
+    now = Date.parse("2026-12-14T14:06:00Z");
+    await service.start();
+    expect(service.board().started).toBe(true);
+    expect(service.board().routines[0].missed).toEqual(expected);
+    expect(identities()).toEqual([]);
+    expect(mailbox.enqueues).toBe(0);
+
+    // Persisted together with the check: a restart before start() does not count them again.
+    await service.stop();
+    service = await open({ start: false });
+    await service.prepare();
+    expect(service.board().routines[0].missed).toEqual(expected);
+    await service.start();
+    expect(service.board().routines[0].missed).toEqual(expected);
+    await service.runMissed(routine.id, expected.identity);
+    expect(identities()).toEqual([expected.identity]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("leaves latest and skip to start() at prepare()", async () => {
+    await reopenAt("2026-12-14T08:10:00Z");
+    await service.save(null, 0, { ...DRAFT, schedule: { ...EVERY_30, missed: "latest" } });
+    await service.save(null, 0, {
+      ...DRAFT,
+      name: "Skipped",
+      schedule: { ...EVERY_30, missed: "skip" },
+    });
+    now = Date.parse("2026-12-14T08:20:00Z");
+    await service.tick();
+    await service.stop();
+    now = Date.parse("2026-12-14T14:05:00Z");
+    service = await open({ start: false });
+    const listener = vi.fn();
+    service.onChanged(listener);
+    await service.prepare();
+    expect(listener).not.toHaveBeenCalled();
+    expect(service.board().routines.every((routine) => !routine.missed)).toBe(true);
+    expect(mailbox.enqueues).toBe(0);
+
+    await service.start();
+    expect(identities()).toEqual(["interval.UTC.2026-12-14 14:00"]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
   it("asks instead of running the slots that came due while the app was closed", async () => {
     const routine = await missedWhileClosed();
     expect(identities()).toEqual([]);

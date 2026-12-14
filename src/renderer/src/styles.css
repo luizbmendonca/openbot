@@ -5097,6 +5097,12 @@ textarea {
   margin: 0;
 }
 
+.routine-missed-row p.routine-missed-hint {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
 .missed-runs-notice {
   position: absolute;
   z-index: 30;
