@@ -269,6 +269,8 @@ describe.sequential("AgentService", () => {
       async () =>
         (await protocolMessages()).filter((item) => item.method === "turn/start").length === 2,
     );
+    // The start request is logged before its response marks the delivery running.
+    await waitFor(() => service?.listQueue("chief").deliveries[1]?.status === "running");
     expect(service.listQueue("chief").deliveries[1]?.status).toBe("running");
 
     const conversationSignatures = events
