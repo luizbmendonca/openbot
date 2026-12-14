@@ -15,6 +15,8 @@ export class FakeCopilotSession implements CopilotSdkSession {
   aborted = 0;
   disconnected = false;
   sendError: Error | null = null;
+  /** Like the runtime, report the prompt as consumed (user.message) when it is sent. */
+  consumeOnSend = true;
 
   constructor(
     readonly sessionId: string,
@@ -29,7 +31,17 @@ export class FakeCopilotSession implements CopilotSdkSession {
   async send(options: MessageOptions): Promise<string> {
     if (this.sendError) throw this.sendError;
     this.sent.push(options);
-    return `message-${this.sent.length}`;
+    const messageId = `message-${this.sent.length}`;
+    if (this.consumeOnSend) {
+      this.emit(
+        copilotEvent("user.message", {
+          content: options.prompt,
+          messageId,
+          ...(options.clientTurnId ? { clientTurnId: options.clientTurnId } : {}),
+        }),
+      );
+    }
+    return messageId;
   }
 
   async abort(): Promise<void> {
@@ -62,8 +74,11 @@ export class FakeCopilotSdk implements CopilotSdkClient {
   history: SessionEvent[] = [];
   quotaError: Error | null = null;
   pingError: Error | null = null;
+  startError: Error | null = null;
 
-  async start(): Promise<void> {}
+  async start(): Promise<void> {
+    if (this.startError) throw this.startError;
+  }
   async stop(): Promise<unknown> {
     return [];
   }

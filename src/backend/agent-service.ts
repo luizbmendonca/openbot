@@ -337,10 +337,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async createBot(): Promise<BotSummary> {
     let bot = await this.#store.createBot();
-    if (this.#preferredProvider === "copilot") {
+    let provider: AgentProvider | null = this.#preferredProvider;
+    if (provider === "copilot") {
       await this.ensureProvider("copilot").catch(() => undefined);
+      // A Copilot that is not installed or signed in must not own new agents; use a ready one.
+      if (!this.#clients.has("copilot")) {
+        provider = (["codex", "claude"] as const).find((id) => this.#clients.has(id)) ?? null;
+      }
     }
-    const model = this.#defaultModelFor(this.#preferredProvider);
+    const model = provider ? this.#defaultModelFor(provider) : null;
     if (model && model.id !== bot.model) {
       bot = await this.#store.updateBot({
         botId: bot.id,
@@ -792,10 +797,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#connectionSetup.handleClientExit(client);
     }
     void client.stop().catch(() => undefined);
-    this.#loadedThreads.clear();
-    this.#clearCompactionRuntime();
-    this.#pendingPrompts.clear();
-    this.#browser.clearControls();
+    this.#clearProviderRuntime(client);
     this.#emitError(`${client.provider}_exited`, error);
     const providers = updateProviderStatus(this.#status.providers, client.provider, {
       state: "error",
@@ -1751,6 +1753,35 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const timer = this.#compactionTimers.get(threadId);
     if (timer) clearTimeout(timer);
     this.#compactionTimers.delete(threadId);
+  }
+
+  /** Forgets only what the exited client owned; other providers' turns and prompts go on. */
+  #clearProviderRuntime(client: AgentClient): void {
+    const provider = client.provider;
+    const ownsThread = (threadId: string): boolean => {
+      const botId = this.#threadToBot.get(threadId);
+      const bot = botId ? this.#store.list().find((candidate) => candidate.id === botId) : null;
+      // A thread no current agent owns cannot be attributed; forgetting it only costs a resume.
+      return !bot || providerForBot(bot) === provider;
+    };
+    for (const threadId of [...this.#loadedThreads]) {
+      if (ownsThread(threadId)) this.#loadedThreads.delete(threadId);
+    }
+    for (const threadId of [...this.#contextBudgets.keys()]) {
+      if (!ownsThread(threadId)) continue;
+      this.#clearCompactionTimer(threadId);
+      this.#contextBudgets.delete(threadId);
+    }
+    for (const botId of [...this.#compactingBots]) {
+      const bot = this.#store.list().find((candidate) => candidate.id === botId);
+      if (!bot || providerForBot(bot) === provider) this.#compactingBots.delete(botId);
+    }
+    for (const [requestId, prompt] of [...this.#pendingPrompts]) {
+      if (prompt.client === client) this.#pendingPrompts.delete(requestId);
+    }
+    for (const session of this.#browser.getControlState().sessions) {
+      if (ownsThread(session.threadId)) this.#browser.endControl(session.threadId, session.turnId);
+    }
   }
 
   #clearCompactionRuntime(): void {

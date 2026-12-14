@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   CodexCliError,
   copilotSpawnEnv,
+  isSpawnableCopilotCandidate,
   parseClaudeVersion,
   parseCodexVersion,
   parseCopilotVersion,
@@ -73,12 +74,44 @@ describe("Copilot CLI", () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
     temporaryPaths.push(root);
     const executable = join(root, "copilot");
-    await writeFile(executable, "#!/bin/sh\necho '0.0.330'\n");
+    await writeFile(executable, "#!/bin/sh\necho 'GitHub Copilot CLI 1.0.111.'\n");
     await chmod(executable, 0o755);
     process.env.OPENBOT_COPILOT_PATH = executable;
 
+    // 1.0.112 is the CLI paired with the bundled SDK; anything older is outdated.
     await expect(resolveCopilotCli()).rejects.toMatchObject({ code: "outdated" });
   });
+
+  it("only accepts candidates the SDK can start without a shell or Electron", () => {
+    expect(isSpawnableCopilotCandidate("/usr/local/bin/copilot")).toBe(true);
+    expect(isSpawnableCopilotCandidate("C:\\Links\\copilot.exe")).toBe(true);
+    for (const path of [
+      "C:\\Users\\Jane\\AppData\\Roaming\\npm\\copilot.cmd",
+      "C:\\tools\\copilot.BAT",
+      "C:\\tools\\copilot.ps1",
+      "/opt/copilot/index.js",
+      "/opt/copilot/index.mjs",
+    ]) {
+      expect(isSpawnableCopilotCandidate(path), path).toBe(false);
+    }
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "reports an npm command shim as not installed with an install hint",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
+      temporaryPaths.push(root);
+      const shim = join(root, "copilot.cmd");
+      await writeFile(shim, "@echo 1.0.112\n");
+      await chmod(shim, 0o755);
+      process.env.OPENBOT_COPILOT_PATH = shim;
+
+      await expect(resolveCopilotCli()).rejects.toMatchObject({
+        code: "missing",
+        message: expect.stringContaining("winget install GitHub.Copilot"),
+      });
+    },
+  );
 
   it("reports a missing CLI and never resolves to a JavaScript entry point", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));

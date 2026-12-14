@@ -17,7 +17,7 @@ import { APP_NAME } from "../shared/branding";
 import type { AccountUsageLimit } from "../shared/ipc";
 import { qualifyCopilotModel, unqualifyModel } from "../shared/providers";
 import type { AgentProvider } from "./agent-client";
-import { type CopilotCliInfo, copilotSpawnEnv } from "./cli";
+import { CodexCliError, type CopilotCliInfo, copilotSpawnEnv } from "./cli";
 import {
   type AppServerNotification,
   type AppServerRequest,
@@ -94,6 +94,12 @@ interface ActiveTurn {
   assistantMessages: Map<string, string>;
   /** Message id of the streamed deltas; a new message id starts a new paragraph. */
   streamingMessageId: string | null;
+  /** Id the SDK returned from send(); errors that name another message belong to another turn. */
+  messageId: string | null;
+  /** The runtime consumed this turn's prompt; only then can session.idle end it. */
+  started: boolean;
+  /** Errors naming a message before send() returned this turn's message id. */
+  unmatchedErrors: Array<Extract<SessionEvent, { type: "session.error" }>>;
 }
 
 interface ThreadRuntime {
@@ -228,7 +234,17 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       case "initialize": {
         const sdk = this.#createClient(this.#cli);
         this.#sdk = sdk;
-        await sdk.start();
+        try {
+          await sdk.start();
+        } catch (error) {
+          if (/protocol version mismatch/i.test(asError(error).message)) {
+            throw new CodexCliError(
+              `Copilot CLI ${this.#cli.version} is too old for ${APP_NAME}. Run \`copilot update\` and restart ${APP_NAME}.`,
+              "outdated",
+            );
+          }
+          throw error;
+        }
         this.#startHealthCheck();
         return {};
       }
@@ -258,7 +274,12 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         return this.#startTurn(params);
       case "turn/interrupt": {
         const runtime = this.#requireThread(requiredString(params, "threadId"));
+        const turn = runtime.activeTurn;
         await runtime.session.abort();
+        // A prompt the runtime never consumed gets no idle of its own.
+        if (turn && !turn.started && runtime.activeTurn === turn) {
+          this.#completeTurn(runtime, "interrupted", null);
+        }
         return {};
       }
       case "thread/compact/start":
@@ -407,7 +428,12 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         : {}),
     };
     runtime.session = resume
-      ? await sdk.resumeSession(threadId, { ...base, continuePendingWork: false })
+      ? await sdk.resumeSession(threadId, {
+          ...base,
+          continuePendingWork: false,
+          // Opening a session only to read its history must leave no trace in it.
+          ...(config ? {} : { suppressResumeEvent: true }),
+        })
       : await sdk.createSession({ ...base, sessionId: threadId, trustWorkingDirectory: "session" });
     this.#threads.set(threadId, runtime);
     return runtime;
@@ -444,20 +470,35 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       text: "",
       assistantMessages: new Map(),
       streamingMessageId: null,
+      messageId: null,
+      started: false,
+      unmatchedErrors: [],
     };
+    const turn = runtime.activeTurn;
     this.emit("notification", {
       method: "turn/started",
       params: { threadId, turn: { id: turnId, status: "inProgress" } },
     });
     try {
-      await runtime.session.send({
+      const messageId = await runtime.session.send({
         prompt,
         clientTurnId: turnId,
         mode: "enqueue",
         ...(attachments.length ? { attachments } : {}),
       });
+      if (runtime.activeTurn === turn) {
+        turn.messageId = messageId;
+        const buffered = turn.unmatchedErrors.splice(0);
+        for (const error of buffered) {
+          if (error.data.originatingMessageId === messageId) {
+            this.#completeTurn(runtime, "failed", error.data.message || error.data.errorType);
+            break;
+          }
+        }
+      }
     } catch (error) {
-      this.#completeTurn(runtime, "failed", asError(error).message);
+      if (runtime.activeTurn === turn)
+        this.#completeTurn(runtime, "failed", asError(error).message);
       throw error;
     }
     return { turn: { id: turnId, status: "inProgress" } };
@@ -494,10 +535,32 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         turn.streamingMessageId = event.data.messageId;
         return;
       }
-      case "session.error":
+      case "user.message": {
+        const turn = runtime.activeTurn;
+        if (!turn) return;
+        const ownMessage =
+          (turn.messageId !== null && event.data.messageId === turn.messageId) ||
+          event.data.clientTurnId === turn.id;
+        if (!ownMessage) return;
+        turn.started = true;
+        if (event.data.messageId) turn.messageId ??= event.data.messageId;
+        return;
+      }
+      case "session.error": {
+        // Correlated as the SDK's sendAndWait does: an error naming another message is not ours.
+        const turn = runtime.activeTurn;
+        if (!turn) return;
+        const origin = event.data.originatingMessageId;
+        if (origin && origin !== turn.messageId) {
+          if (turn.messageId === null && !turn.started) turn.unmatchedErrors.push(event);
+          return;
+        }
         this.#completeTurn(runtime, "failed", event.data.message || event.data.errorType);
         return;
+      }
       case "session.idle":
+        // A late idle from an earlier, already settled turn must never end a newer one.
+        if (!runtime.activeTurn?.started || event.data.mode === "autopilot") return;
         this.#completeTurn(runtime, event.data.aborted ? "interrupted" : "completed", null);
         this.#emitUsageChanged();
         return;
@@ -878,7 +941,7 @@ function asError(error: unknown): Error {
 /** The runtime is gone: its JSON-RPC connection closed or its process exited. */
 export function isConnectionClosed(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /connection (?:is )?(?:closed|disposed)|connection closed|not connected|CLI server exited|disconnected/i.test(
+  return /connection (?:is |was |has been |got )?(?:closed|disposed|lost|ended|terminated)|pending response rejected|not connected|CLI server exited|disconnected|EPIPE|ECONNRESET|write after end|stream (?:was )?destroyed/i.test(
     message,
   );
 }

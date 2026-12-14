@@ -26,6 +26,7 @@ files:
   # platform) and koffi (only for its in-process transport) are never loaded, so they stay out.
   - "!node_modules/@github/copilot-sdk-*/**"
   - "!node_modules/koffi/**"
+  - "!node_modules/@koromix/koffi-*/**"
 extraResources:
   # Window icon on Windows and Linux; prepared by `bun run brand:prepare`.
   - from: build/bastion/renderer/icon.png

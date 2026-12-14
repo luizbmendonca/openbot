@@ -1,5 +1,6 @@
 // @vitest-environment node
 
+import { EventEmitter } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1190,6 +1191,18 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     await expect(service.createBot()).resolves.toMatchObject({ model: "copilot:auto" });
   });
 
+  it("gives new agents a ready provider's model when preferred Copilot is not installed", async () => {
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot");
+    await service.initialize();
+
+    expect(service.getStatus().providers).toContainEqual(
+      expect.objectContaining({ id: "copilot", state: "not-installed" }),
+    );
+    const bot = await service.createBot();
+    expect(bot.model.startsWith("copilot:")).toBe(false);
+  });
+
   it("runs a Copilot agent turn with Bastion tools and ask-user, and reports usage", async () => {
     const copilot = fakeCopilot();
     const { store, mailbox } = stores();
@@ -1353,7 +1366,140 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       expect.objectContaining({ id: "codex", state: "available" }),
     );
   });
+
+  it("keeps another provider's ask-user prompt when one provider's runtime exits", async () => {
+    const copilot = fakeCopilot({ healthCheckIntervalMs: 20 });
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: { ...copilot.options.providers, claude: claude.runtime },
+    });
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await store.getOrCreate("scout");
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await service.updateBot({ botId: "scout", model: "claude-opus-5" });
+
+    await service.sendMessage({ botId: "chief", text: "Copilot task" });
+    await service.sendMessage({ botId: "scout", text: "Claude task" });
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    await waitFor(() => (sdk.sessions[0]?.sent.length ?? 0) > 0);
+    await waitFor(() => claude.turns.length > 0);
+
+    const copilotAnswer = (sdk.created[0] as SessionConfig).onUserInputRequest?.(
+      { question: "Copilot question?" },
+      { sessionId: "s" },
+    );
+    claude.client?.emit("request", {
+      id: "claude-prompt",
+      method: "item/tool/requestUserInput",
+      params: {
+        threadId: claude.threadId,
+        turnId: claude.turns[0],
+        itemId: "i",
+        questions: [{ id: "question-0", question: "Claude question?" }],
+      },
+    });
+    await waitFor(() => events.filter((event) => event.type === "prompt").length === 2);
+    const prompts = events.flatMap((event) => (event.type === "prompt" ? [event] : []));
+    const copilotPrompt = prompts.find((prompt) => prompt.botId === "chief");
+    const claudePrompt = prompts.find((prompt) => prompt.botId === "scout");
+    if (!copilotPrompt || !claudePrompt) throw new Error("Missing prompts.");
+
+    // Claude dies: Copilot's question is still answerable.
+    claude.client?.emit("exit", new Error("Claude exited"));
+    await service.respondToPrompt({
+      requestId: copilotPrompt.requestId,
+      answers: { "question-0": ["yes"] },
+    });
+    await expect(copilotAnswer).resolves.toMatchObject({ answer: "yes" });
+
+    // Claude restarts and asks again; then Copilot dies without taking Claude's question with it.
+    await waitFor(() => claude.clients.length === 2 && service?.getStatus().phase === "ready");
+    claude.client?.emit("request", {
+      id: "claude-prompt-2",
+      method: "item/tool/requestUserInput",
+      params: {
+        threadId: claude.threadId,
+        turnId: claude.turns.at(-1),
+        itemId: "i2",
+        questions: [{ id: "question-0", question: "Claude again?" }],
+      },
+    });
+    await waitFor(() => events.filter((event) => event.type === "prompt").length === 3);
+    sdk.pingError = new Error("Pending response rejected since connection got disposed");
+    await waitFor(() => copilot.sdks.length === 2);
+    await service.respondToPrompt({
+      requestId: "claude-prompt-2",
+      answers: { "question-0": ["ok"] },
+    });
+    expect(claude.responses).toContainEqual({
+      id: "claude-prompt-2",
+      result: { answers: { "question-0": { answers: ["ok"] } } },
+    });
+  });
 });
+
+function fakeClaudeRuntime() {
+  const state = {
+    clients: [] as Array<EventEmitter & AgentClientLike>,
+    client: null as (EventEmitter & AgentClientLike) | null,
+    threadId: "claude-thread",
+    turns: [] as string[],
+    responses: [] as Array<{ id: unknown; result: unknown }>,
+    runtime: null as unknown as NonNullable<AgentServiceOptions["providers"]>["claude"],
+  };
+  state.runtime = {
+    resolveCli: async () => ({ executable: join(root, "claude"), version: "2.1.231" }),
+    createClient: () => {
+      const client = Object.assign(new EventEmitter(), {
+        provider: "claude" as const,
+        running: false,
+        start() {
+          client.running = true;
+        },
+        async stop() {
+          client.running = false;
+        },
+        async request(method: string) {
+          switch (method) {
+            case "account/read":
+              return { account: { type: "claude", email: "scout@example.com" } };
+            case "model/list":
+              return { data: [] };
+            case "thread/start":
+            case "thread/resume":
+              return { thread: { id: state.threadId } };
+            case "thread/read":
+              return { thread: { id: state.threadId, turns: [] } };
+            case "turn/start": {
+              const id = `claude-turn-${state.turns.length + 1}`;
+              state.turns.push(id);
+              return { turn: { id, status: "inProgress" } };
+            }
+            default:
+              return {};
+          }
+        },
+        notify() {},
+        respond(id: unknown, result: unknown) {
+          state.responses.push({ id, result });
+        },
+        respondError() {},
+      });
+      state.clients.push(client);
+      state.client = client;
+      return client as never;
+    },
+  };
+  return state;
+}
+
+interface AgentClientLike {
+  running: boolean;
+}
 
 function fakeCopilot(options: { healthCheckIntervalMs?: number } = {}): {
   options: AgentServiceOptions;
@@ -1396,6 +1542,7 @@ function fakeBrowser(): BrowserHost {
     onChanged: () => () => undefined,
     onControlChanged: () => () => undefined,
     clearControls: () => undefined,
+    getControlState: () => ({ sessions: [] }),
     endControl: () => undefined,
     handleDynamicTool: async () => ({ success: true, contentItems: [] }),
   } as unknown as BrowserHost;

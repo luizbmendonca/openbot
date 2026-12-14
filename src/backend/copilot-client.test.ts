@@ -2,7 +2,7 @@
 
 import type { SessionConfig } from "@github/copilot-sdk";
 import { afterEach, describe, expect, it } from "vitest";
-import { CopilotAgentClient, copilotPremiumUsage } from "./copilot-client";
+import { CopilotAgentClient, copilotPremiumUsage, isConnectionClosed } from "./copilot-client";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
 import {
   copilotEvent as event,
@@ -189,6 +189,75 @@ describe("CopilotAgentClient", () => {
     );
   });
 
+  it("never lets a late idle from a failed turn complete the next turn", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    session().emit(
+      event("session.error", {
+        errorType: "model",
+        message: "Rate limited",
+        originatingMessageId: "message-1",
+      }),
+    );
+
+    session().consumeOnSend = false;
+    await client.request("turn/start", { threadId, clientUserMessageId: "t2", input: [] });
+    // t1's idle arrives after t2 was sent but before the runtime consumed t2's prompt.
+    session().emit(event("session.idle", {}));
+    // An error for t1 must not fail t2 either.
+    session().emit(
+      event("session.error", {
+        errorType: "model",
+        message: "late",
+        originatingMessageId: "message-1",
+      }),
+    );
+    expect(turnStatuses(notifications)).toEqual([["t1", "failed"]]);
+
+    session().emit(
+      event("user.message", { content: "", messageId: "message-2", clientTurnId: "t2" }),
+    );
+    session().emit(event("assistant.message", { messageId: "m2", content: "Second answer" }));
+    session().emit(event("session.idle", {}));
+    expect(turnStatuses(notifications)).toEqual([
+      ["t1", "failed"],
+      ["t2", "completed"],
+    ]);
+    expect(notifications).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          method: "item/completed",
+          params: expect.objectContaining({
+            turnId: "t2",
+            item: { id: "t2:assistant", type: "agentMessage", text: "Second answer" },
+          }),
+        }),
+      ]),
+    );
+  });
+
+  it("interrupts a turn whose prompt the runtime never consumed", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    session().consumeOnSend = false;
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    await client.request("turn/interrupt", { threadId, turnId: "t1" });
+    expect(turnStatuses(notifications)).toEqual([["t1", "interrupted"]]);
+  });
+
+  it("recognizes closed and disposed JSON-RPC connections", () => {
+    for (const message of [
+      "Connection is closed.",
+      "Pending response rejected since connection got disposed",
+      "Connection got disposed.",
+      "Connection was disposed",
+      "CLI server exited unexpectedly with code 1",
+      "write EPIPE",
+    ]) {
+      expect(isConnectionClosed(new Error(message)), message).toBe(true);
+    }
+    expect(isConnectionClosed(new Error("Rate limited"))).toBe(false);
+  });
+
   it("switches models inside the native session", async () => {
     const { client, session, threadId } = await startedThread();
     await client.request("turn/start", {
@@ -352,12 +421,16 @@ describe("CopilotAgentClient", () => {
       { threadId: "stored" },
     );
     expect(read.thread.turns).toMatchObject([{ status: "completed" }]);
-    expect(sdk.resumed[0]?.config).toMatchObject({ continuePendingWork: false });
+    expect(sdk.resumed[0]?.config).toMatchObject({
+      continuePendingWork: false,
+      suppressResumeEvent: true,
+    });
     expect(sdk.resumed[0]?.config).not.toHaveProperty("tools");
 
     await client.request("thread/resume", { threadId: "stored", cwd: "/w", dynamicTools: [] });
     expect(sdk.sessions[0]?.disconnected).toBe(true);
     expect(sdk.resumed).toHaveLength(2);
+    expect(sdk.resumed[1]?.config).not.toHaveProperty("suppressResumeEvent");
   });
 
   it("reports premium usage, unlimited entitlements and unavailable quota", async () => {
@@ -412,6 +485,21 @@ describe("CopilotAgentClient", () => {
     expect(exits.map((error) => error.message)).toEqual(["Connection is closed."]);
     expect(client.running).toBe(false);
     expect(turnStatuses(notifications)).toEqual([["t1", "failed"]]);
+  });
+
+  it("reports a CLI that speaks an older SDK protocol as outdated", async () => {
+    const sdk = new FakeSdk();
+    sdk.startError = new Error(
+      "SDK protocol version mismatch: SDK supports versions 3-4, but server reports version 2. Please update your SDK or server to ensure compatibility.",
+    );
+    const client = new CopilotAgentClient(CLI, () => sdk, { healthCheckIntervalMs: 0 });
+    clients.push(client);
+    client.start();
+    await expect(client.request("initialize", {})).rejects.toMatchObject({
+      name: "CodexCliError",
+      code: "outdated",
+      message: expect.stringContaining("copilot update"),
+    });
   });
 
   it("exits when the health check cannot reach the runtime", async () => {

@@ -23,8 +23,16 @@ export interface CopilotCliInfo {
   version: string;
 }
 
-/** Oldest Copilot CLI that speaks the protocol of the bundled @github/copilot-sdk. */
-const MINIMUM_COPILOT_VERSION = [1, 0, 0] as const;
+/** The Copilot CLI paired with the bundled @github/copilot-sdk (its `copilotCliVersion`). */
+const MINIMUM_COPILOT_VERSION = [1, 0, 112] as const;
+
+/**
+ * The SDK starts the CLI without a shell and starts a JavaScript entry point with
+ * process.execPath (Electron itself), so only a directly runnable executable is usable.
+ */
+export function isSpawnableCopilotCandidate(path: string): boolean {
+  return ![".js", ".cjs", ".mjs", ".cmd", ".bat", ".ps1"].includes(extname(path).toLowerCase());
+}
 
 export class CodexCliError extends Error {
   constructor(
@@ -114,10 +122,14 @@ export async function resolveClaudeCli(): Promise<ClaudeCliInfo> {
 export async function resolveCopilotCli(): Promise<CopilotCliInfo> {
   const candidates = await collectCandidates("copilot", process.env.OPENBOT_COPILOT_PATH);
   const failures: CodexCliError[] = [];
+  let shellOnly = false;
 
   for (const candidate of candidates) {
-    if (extname(candidate).toLowerCase() === ".js") continue;
     if (!(await isExecutable(candidate))) continue;
+    if (!isSpawnableCopilotCandidate(candidate)) {
+      shellOnly = true;
+      continue;
+    }
 
     try {
       const version = parseCopilotVersion(
@@ -148,6 +160,12 @@ export async function resolveCopilotCli(): Promise<CopilotCliInfo> {
     );
   }
 
+  if (shellOnly) {
+    throw new CodexCliError(
+      "Bastion cannot start the npm script install of GitHub Copilot CLI. Install it with `winget install GitHub.Copilot`, run `copilot login`, then restart Bastion.",
+      "missing",
+    );
+  }
   throw new CodexCliError(
     "GitHub Copilot CLI was not found. Install it, run `copilot login`, then restart Bastion.",
     "missing",
