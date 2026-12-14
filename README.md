@@ -24,7 +24,7 @@ messaging in one desktop app.
 - A persistent embedded browser that agents can open, inspect, and control.
 - Optional Computer Use integration for macOS through a locally installed Codex plugin.
 - Per-agent model, reasoning, profile, notification, browser, and panel state.
-- Local data and privacy-safe diagnostics exports from the account menu.
+- Complete local backup and restore from the account menu.
 - No OpenBot cloud backend, account system, telemetry service, or copied CLI credentials.
 
 OpenBot is local-first, not offline-only. Codex connects to OpenAI, Claude connects to Anthropic,
@@ -32,21 +32,40 @@ visited pages use the network, and installed plugins may connect to their own se
 
 ## Install
 
-OpenBot supports macOS 12 or newer on Apple Silicon and Windows 10 or newer on x64 systems.
+Bastion supports macOS 12 or newer on Apple Silicon and Windows 10 or newer on x64 systems. Download
+it from [GitHub Releases](https://github.com/luizbmendonca/openbot/releases).
 
 ### macOS
 
-1. Download the latest `OpenBot-*.dmg` from [GitHub Releases](https://github.com/NorbertBodziony/openbot/releases).
-2. Drag OpenBot to Applications and open it.
+1. Download the latest `Bastion-*-arm64.dmg`.
+2. Open it and drag Bastion to Applications.
+3. Open Bastion. macOS blocks it the first time: the build is ad-hoc signed, without an Apple
+   Developer ID. Open **System Settings → Privacy & Security** and choose **Open Anyway** next to
+   the Bastion message, then confirm.
+
+Updates: Bastion tells you when a new version is available and opens its download page. Download
+the new DMG and drag Bastion to Applications, replacing the old one. Your data is kept. On the first
+launch of a new version macOS may ask to allow access to **Bastion Safe Storage** in the Keychain:
+choose **Always Allow**. Otherwise Bastion can't read the saved Gmail app password and you must
+enter it again.
 
 ### Windows
 
-1. Download the latest `OpenBot-*-x64.exe` from [GitHub Releases](https://github.com/NorbertBodziony/openbot/releases).
-2. Run the installer and open OpenBot.
+1. Download the latest `Bastion-*-x64.exe`.
+2. Run the installer and open Bastion.
 
 > [!IMPORTANT]
-> The Windows preview is not code-signed. Windows can show an `Unknown publisher` or SmartScreen
-> warning. Check the release checksum or GitHub build attestation before you run the installer.
+> The Windows build is not code-signed. SmartScreen can show `Windows protected your PC` or
+> `Unknown publisher`: choose **More info → Run anyway**. Check the release checksum or GitHub build
+> attestation before you run the installer.
+
+Updates download and install in the app.
+
+### Your data
+
+Agents, conversations and settings stay on your computer. **Back up data…** and **Restore from
+backup…** in the account menu save and restore all of it. See [docs/PROFILE.md](docs/PROFILE.md) for
+where each file lives and what a backup includes.
 
 ### Agent setup
 
@@ -145,7 +164,8 @@ SolidJS renderer
 - `~/OpenBot/Bots/<bot-id>` — one working directory per agent.
 - `~/OpenBot/Shared` — files intentionally shared between agents.
 - `~/OpenBot/Downloads` — embedded-browser downloads.
-- Electron `userData` — bot metadata, queues, drafts, and attachment indexes.
+- Electron `userData` (`~/Library/Application Support/OpenBot`) — bot metadata, queues, drafts,
+  routines, research, email sends, and attachment indexes. See [docs/PROFILE.md](docs/PROFILE.md).
 - `~/.codex` — login and thread history managed exclusively by Codex CLI.
 - `~/.claude` — login and session history managed exclusively by Claude CLI.
 
@@ -166,11 +186,11 @@ described above.
 ## Releases
 
 Releases are tag-driven. `bun run release:patch`, `release:minor`, or `release:major` prepares the
-version and changelog. After review, commit, preflight, and tag the release; pushing the tag builds a
-signed and notarized macOS ARM64 release and an unsigned Windows x64 release in GitHub Actions.
-Installed builds check GitHub Releases for updates and expose download/restart controls in the account
-popover. Release signing secrets and the complete procedure are documented in
-[docs/RELEASING.md](docs/RELEASING.md).
+version and changelog. After review, commit, preflight, and tag the release; pushing the tag builds an
+ad-hoc signed macOS ARM64 release and an unsigned Windows x64 release in GitHub Actions and publishes
+them on [luizbmendonca/openbot](https://github.com/luizbmendonca/openbot/releases). Installed builds
+check GitHub Releases for updates: macOS opens the download page, Windows downloads and installs in
+the app. The complete procedure is documented in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Contributing
 

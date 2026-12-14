@@ -407,6 +407,7 @@ describe("OpenBot connected desktop shell", () => {
         maintenance: {
           exportData: vi.fn().mockResolvedValue({ saved: true }),
           exportDiagnostics: vi.fn().mockResolvedValue({ saved: true }),
+          restoreData: vi.fn().mockResolvedValue({ started: false }),
         },
       },
     });
@@ -885,6 +886,27 @@ describe("OpenBot connected desktop shell", () => {
     await waitFor(() => expect(window.openbot.openExternal).toHaveBeenCalledWith("agent-setup"));
   });
 
+  it("backs up and restores data from the account menu", async () => {
+    render(() => <App />);
+    const accountButton = await screen.findByRole("button", { name: "Open account menu" });
+
+    fireEvent.click(accountButton);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Back up data…" }));
+    await waitFor(() => expect(window.openbot.maintenance.exportData).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("menu", { name: "Account menu" })).not.toBeInTheDocument();
+
+    fireEvent.click(accountButton);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Restore from backup…" }));
+    await waitFor(() => expect(window.openbot.maintenance.restoreData).toHaveBeenCalledTimes(1));
+
+    vi.mocked(window.openbot.maintenance.exportData).mockRejectedValueOnce(
+      new Error("Your Bastion data is 5.0 GB, more than a backup can hold (3.5 GB)."),
+    );
+    fireEvent.click(accountButton);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Back up data…" }));
+    expect(await screen.findByText(/more than a backup can hold/)).toBeInTheDocument();
+  });
+
   it("shows a compact account menu with weekly usage and contact actions", async () => {
     render(() => <App />);
     const accountButton = await screen.findByRole("button", { name: "Open account menu" });
@@ -898,7 +920,6 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.queryByText(/Developer preview/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Lifetime/i)).not.toBeInTheDocument();
 
-    expect(screen.queryByRole("menuitem", { name: "Export data" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Export diagnostics" })).not.toBeInTheDocument();
 
     await screen.findByRole("menuitem", { name: "Send feedback" });

@@ -19,7 +19,7 @@ import {
 } from "electron";
 import electronUpdater from "electron-updater";
 import { AgentService } from "../backend/agent-service";
-import { BotStore } from "../backend/bot-store";
+import { BotStore, workspaceRootFor } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
 import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-transport";
 import { MailboxStore } from "../backend/mailbox-store";
@@ -62,7 +62,12 @@ import { notificationForAgentEvent } from "./agent-notifications";
 import { parseConfirmSetup, parseDraftSetup, parseSaveSetupStep } from "./agent-setup-input";
 import { isReleasePageUrl, readAppOrigin, releasePageUrl } from "./app-origin";
 import { conversationReplies } from "./conversation-replies";
-import { exportDiagnostics, exportOpenBotData } from "./maintenance-service";
+import {
+  exportDiagnostics,
+  exportProfileBackup,
+  restoreProfileBackup,
+} from "./maintenance-service";
+import { applyPendingRestore, type RestoreOutcome } from "./profile-backup";
 import {
   BROWSER_STATE_FILE,
   inspectProfile,
@@ -209,7 +214,10 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.updateInstall, () => updater.installUpdate());
   handleTrusted(IPC_CHANNELS.updateOpenDownload, () => openUpdateDownload(updater));
   handleTrusted(IPC_CHANNELS.maintenanceExportData, () =>
-    exportOpenBotData({ service, mailbox, parentWindow: mainWindow }),
+    exportProfileBackup({ parentWindow: mainWindow }),
+  );
+  handleTrusted(IPC_CHANNELS.maintenanceRestoreData, () =>
+    restoreProfileBackup({ parentWindow: mainWindow, prepareForShutdown }),
   );
   handleTrusted(IPC_CHANNELS.maintenanceExportDiagnostics, () =>
     exportDiagnostics({ service, browser, updater, parentWindow: mainWindow }),
@@ -507,8 +515,14 @@ if (!hasSingleInstanceLock) {
   void app
     .whenReady()
     .then(async () => {
-      // Before any store opens: a profile written by a newer Bastion is never opened or reset.
       const userData = app.getPath("userData");
+      // A restore confirmed before the relaunch swaps the profile first: nothing has opened it yet.
+      const restore = await applyPendingRestore({
+        userDataDir: userData,
+        workspaceRoot: workspaceRootFor(homedir()),
+        appVersion: app.getVersion(),
+      });
+      // Before any store opens: a profile written by a newer Bastion is never opened or reset.
       const profile = await inspectProfile(userData);
       if (profile.newerStores.length > 0) {
         await refuseNewerProfile(userData, profile);
@@ -665,6 +679,7 @@ if (!hasSingleInstanceLock) {
         console.error("Unable to record the profile version:", error),
       );
       await loadRenderer(mainWindow);
+      reportRestoreOutcome(restore);
       void agentInitialization
         .start()
         .catch((error) => {
@@ -701,6 +716,29 @@ if (!hasSingleInstanceLock) {
       );
       app.quit();
     });
+}
+
+/** Tells the person how the restore requested before this launch went. */
+function reportRestoreOutcome(outcome: RestoreOutcome): void {
+  if (outcome.kind === "none") return;
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  const options: Electron.MessageBoxOptions =
+    outcome.kind === "restored"
+      ? {
+          type: "info",
+          message: "Backup restored",
+          detail: `Restored the backup from ${outcome.pending.backupCreatedAt.slice(0, 16).replace("T", " ")}. Your previous data is kept in ${outcome.pending.asideUserDataDir} and ${outcome.pending.asideWorkspaceDir}. Connect Gmail again to send email.`,
+          buttons: ["OK"],
+        }
+      : {
+          type: "warning",
+          message: "The backup was not restored",
+          detail: `${outcome.kind === "rolled-back" ? outcome.error : outcome.reason} Your data was not changed.`,
+          buttons: ["OK"],
+        };
+  if (outcome.kind === "restored") console.info("Restored a backup:", outcome.pending);
+  else console.error("A restore did not complete:", outcome);
+  void (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options));
 }
 
 async function refuseNewerProfile(userData: string, profile: ProfileInspection): Promise<void> {

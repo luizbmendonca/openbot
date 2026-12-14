@@ -45,6 +45,11 @@ interface StoredState {
 export const DEFAULT_AGENT_MODEL: AgentModelId = "gpt-5.6-luna";
 export const DEFAULT_REASONING_EFFORT: AgentReasoningEffort = "medium";
 
+/** ~/OpenBot: the agents' workspaces (Bots), shared files (Shared) and browser Downloads. */
+export function workspaceRootFor(homePath: string): string {
+  return join(homePath, "OpenBot");
+}
+
 export class BotStore {
   readonly #userDataPath: string;
   readonly #statePath: string;
@@ -55,7 +60,7 @@ export class BotStore {
   #writeQueue: Promise<void> = Promise.resolve();
 
   constructor(userDataPath: string, homePath: string) {
-    const openbotRoot = join(homePath, "OpenBot");
+    const openbotRoot = workspaceRootFor(homePath);
     this.#userDataPath = userDataPath;
     this.#statePath = join(userDataPath, "bots.json");
     this.#botsRoot = join(openbotRoot, "Bots");

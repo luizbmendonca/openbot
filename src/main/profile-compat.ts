@@ -16,6 +16,8 @@ export const BROWSER_STATE_FILE = "openbot-browser-state-v1.json";
 /** Written after each successful boot: which build last wrote this profile, and its file versions. */
 export const PROFILE_MANIFEST_FILE = "profile.json";
 export const BACKUPS_FOLDER = "backups";
+/** userData folders that belong to the profile (besides the PROFILE_STORES files). */
+export const PROFILE_FOLDERS = ["research", "attachment-drafts"] as const;
 /** Snapshots taken before a new version first opens the profile; older ones are removed. */
 export const SNAPSHOTS_TO_KEEP = 3;
 /** The research folder joins a snapshot only while it stays below this size. */
@@ -54,10 +56,21 @@ export interface NewerStore {
   supportedVersion: number;
 }
 
+/** Set when the profile came from a backup; kept by later manifest writes. */
+export interface RestoredFrom {
+  backupCreatedAt: string;
+  backupAppVersion: string;
+  restoredAt: string;
+  /** Where the profile in use before the restore was moved. */
+  previousDataFolder: string;
+  previousWorkspaceFolder: string;
+}
+
 export interface ProfileManifest {
   lastWrittenBy: string;
   lastWrittenAt: string;
   stores: Record<string, number>;
+  restoredFrom?: RestoredFrom;
 }
 
 export interface ProfileInspection {
@@ -112,29 +125,37 @@ export async function readProfileManifest(userDataDir: string): Promise<ProfileM
         if (typeof version === "number") stores[file] = version;
       }
     }
-    return { lastWrittenBy: parsed.lastWrittenBy, lastWrittenAt: parsed.lastWrittenAt, stores };
+    const restoredFrom = parseRestoredFrom(parsed.restoredFrom);
+    return {
+      lastWrittenBy: parsed.lastWrittenBy,
+      lastWrittenAt: parsed.lastWrittenAt,
+      stores,
+      ...(restoredFrom ? { restoredFrom } : {}),
+    };
   } catch (error) {
     if (isMissing(error) || error instanceof SyntaxError) return null;
     throw error;
   }
 }
 
-/** Records which build last wrote this profile and the version of each store file on disk. */
+/**
+ * Records which build last wrote this profile and the version of each store file on disk. A
+ * `restoredFrom` already in the manifest is kept unless a new one is given.
+ */
 export async function writeProfileManifest(
   userDataDir: string,
   appVersion: string,
   now: Date = new Date(),
   stores: readonly ProfileStore[] = PROFILE_STORES,
+  restoredFrom?: RestoredFrom,
 ): Promise<ProfileManifest> {
-  const versions: Record<string, number> = {};
-  for (const store of stores) {
-    const read = await readStoreVersion(join(userDataDir, store.file));
-    if (typeof read.version === "number") versions[store.file] = read.version;
-  }
+  const versions = await readStoreVersions(userDataDir, stores);
+  const kept = restoredFrom ?? (await readProfileManifest(userDataDir))?.restoredFrom;
   const manifest: ProfileManifest = {
     lastWrittenBy: appVersion,
     lastWrittenAt: now.toISOString(),
     stores: versions,
+    ...(kept ? { restoredFrom: kept } : {}),
   };
   const path = join(userDataDir, PROFILE_MANIFEST_FILE);
   const temporary = `${path}.${process.pid}.tmp`;
@@ -271,6 +292,38 @@ export function compareVersions(left: string, right: string): number {
   return (a.prerelease ?? "").localeCompare(b.prerelease ?? "");
 }
 
+/** The `version` of each store file present in a folder. */
+export async function readStoreVersions(
+  userDataDir: string,
+  stores: readonly ProfileStore[] = PROFILE_STORES,
+): Promise<Record<string, number>> {
+  const versions: Record<string, number> = {};
+  for (const store of stores) {
+    const read = await readStoreVersion(join(userDataDir, store.file));
+    if (typeof read.version === "number") versions[store.file] = read.version;
+  }
+  return versions;
+}
+
+function parseRestoredFrom(value: unknown): RestoredFrom | undefined {
+  if (!isRecord(value)) return undefined;
+  const keys = [
+    "backupCreatedAt",
+    "backupAppVersion",
+    "restoredAt",
+    "previousDataFolder",
+    "previousWorkspaceFolder",
+  ] as const;
+  if (!keys.every((key) => typeof value[key] === "string")) return undefined;
+  return {
+    backupCreatedAt: value.backupCreatedAt as string,
+    backupAppVersion: value.backupAppVersion as string,
+    restoredAt: value.restoredAt as string,
+    previousDataFolder: value.previousDataFolder as string,
+    previousWorkspaceFolder: value.previousWorkspaceFolder as string,
+  };
+}
+
 async function readStoreVersion(path: string): Promise<{ exists: boolean; version: unknown }> {
   let text: string;
   try {
@@ -317,7 +370,7 @@ async function folderSize(path: string, limit: number): Promise<number | null> {
   return total;
 }
 
-function compactTimestamp(date: Date): string {
+export function compactTimestamp(date: Date): string {
   return date.toISOString().replace(/[-:.]/g, "");
 }
 

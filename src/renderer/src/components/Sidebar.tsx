@@ -35,6 +35,10 @@ interface SidebarProps {
   /** Routines waiting for the person (missed runs to run or dismiss); 0 shows no badge. */
   routinesAttention?: number;
   onOpenEmail?: () => void;
+  /** Saves a complete backup; resolves once saved or cancelled. */
+  onBackupData?: () => Promise<void>;
+  /** Picks a backup to restore; the app restarts once the person confirms. */
+  onRestoreData?: () => Promise<void>;
   onCollapse: () => void;
 }
 
@@ -210,6 +214,24 @@ function UpdateIcon(props: { active: boolean }) {
     >
       <path d="M15.4 6.8A6 6 0 1 0 16 10" />
       <path d="M15.4 3.8v3h-3" />
+    </svg>
+  );
+}
+
+function BackupIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
+      <path d="M10 3.4v8.2M6.8 8.5 10 11.8l3.2-3.3" />
+      <path d="M4.4 12.5v3.1h11.2v-3.1" />
+    </svg>
+  );
+}
+
+function RestoreIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
+      <path d="M10 11.8V3.6M6.8 6.7 10 3.4l3.2 3.3" />
+      <path d="M4.4 12.5v3.1h11.2v-3.1" />
     </svg>
   );
 }
@@ -457,6 +479,15 @@ export function Sidebar(props: SidebarProps) {
       );
   }
 
+  function runDataAction(action: () => Promise<void>, fallback: string) {
+    setAccountError(null);
+    setAccountMenuOpen(false);
+    void action().catch((error) => {
+      setAccountMenuOpen(true);
+      setAccountError(error instanceof Error ? error.message : fallback);
+    });
+  }
+
   function runUpdateAction() {
     setAccountError(null);
     void props
@@ -673,6 +704,33 @@ export function Sidebar(props: SidebarProps) {
                   <span>Email</span>
                 </button>
               )}
+            </Show>
+            <Show when={props.onBackupData && props.onRestoreData}>
+              <div class="account-menu-separator" />
+              <button
+                type="button"
+                role="menuitem"
+                class="account-menu-row"
+                onClick={() =>
+                  props.onBackupData &&
+                  runDataAction(props.onBackupData, "Could not back up your data.")
+                }
+              >
+                <BackupIcon />
+                <span>Back up data…</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="account-menu-row"
+                onClick={() =>
+                  props.onRestoreData &&
+                  runDataAction(props.onRestoreData, "Could not restore the backup.")
+                }
+              >
+                <RestoreIcon />
+                <span>Restore from backup…</span>
+              </button>
             </Show>
             <div class="account-menu-separator" />
             <button

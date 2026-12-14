@@ -142,6 +142,7 @@ const openbotApi: OpenBotDesktopApi = {
   maintenance: {
     exportData: () => ipcRenderer.invoke(IPC_CHANNELS.maintenanceExportData),
     exportDiagnostics: () => ipcRenderer.invoke(IPC_CHANNELS.maintenanceExportDiagnostics),
+    restoreData: () => ipcRenderer.invoke(IPC_CHANNELS.maintenanceRestoreData),
   },
   routines: {
     board: () => ipcRenderer.invoke(IPC_CHANNELS.routinesBoard),

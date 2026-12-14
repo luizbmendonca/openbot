@@ -914,6 +914,12 @@ export function App() {
                 routineBoard()?.routines.filter((routine) => routine.missed).length ?? 0
               }
               onOpenEmail={() => setEmailOpen(true)}
+              onBackupData={async () => {
+                await window.openbot.maintenance.exportData();
+              }}
+              onRestoreData={async () => {
+                await window.openbot.maintenance.restoreData();
+              }}
               onCollapse={() => setSidebarCollapsed(true)}
             />
             <PanelResizer

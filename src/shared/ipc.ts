@@ -19,6 +19,7 @@ export const IPC_CHANNELS = {
   updateEvent: "update:event",
   maintenanceExportData: "maintenance:export-data",
   maintenanceExportDiagnostics: "maintenance:export-diagnostics",
+  maintenanceRestoreData: "maintenance:restore-data",
   agentGetStatus: "agent:get-status",
   agentGetUsage: "agent:get-usage",
   agentListModels: "agent:list-models",
@@ -133,6 +134,11 @@ export interface UpdateStatus {
 
 export interface ExportResult {
   saved: boolean;
+}
+
+/** started: the backup was checked and confirmed; the app is restarting to restore it. */
+export interface RestoreResult {
+  started: boolean;
 }
 
 export type AgentPhase = "idle" | "starting" | "ready" | "restarting" | "blocked" | "stopped";
@@ -925,8 +931,11 @@ export interface UpdateDesktopApi {
 }
 
 export interface MaintenanceDesktopApi {
+  /** Saves a complete profile backup (ZIP) chosen in a save dialog. */
   exportData: () => Promise<ExportResult>;
   exportDiagnostics: () => Promise<ExportResult>;
+  /** Picks a backup, checks it and, once confirmed, restarts the app to restore it. */
+  restoreData: () => Promise<RestoreResult>;
 }
 
 /** One connection the user can save from a preview. Never contains secret values. */
