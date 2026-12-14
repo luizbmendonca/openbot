@@ -1,8 +1,8 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "ready_for_development"
-updated_at: "2026-12-14T09:25:00Z"
+status: "in_development"
+updated_at: "2026-12-14T09:30:00Z"
 ---
 
 # Product Progression — Criação guiada e contexto do agente
@@ -10,7 +10,7 @@ updated_at: "2026-12-14T09:25:00Z"
 > **Próximo alvo:** [Criação guiada e prompt na aba Context](progression/criacao-guiada-e-prompt.md)
 >
 > Em 14/12/2026 o owner escolheu a fase 01 como alvo. A linha e a fase estão
-> `ready_for_development`. Uma tarefa de Development executa uma fase por vez. As outras evoluções
+> `in_development`. Uma tarefa de Development executa uma fase por vez. As outras evoluções
 > têm lifecycle e alvo próprios.
 
 ## Base da mudança
@@ -22,7 +22,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Criação guiada e prompt na aba Context](progression/criacao-guiada-e-prompt.md) | A pessoa cria um agente com nome e propósito, responde a até três perguntas, revisa o prompt proposto e salva. Na aba Context, ao lado de Subagents, ela vê e edita esse prompt, e a próxima resposta já segue a versão nova. | ready_for_development |
+| 01 | [Criação guiada e prompt na aba Context](progression/criacao-guiada-e-prompt.md) | A pessoa cria um agente com nome e propósito, responde a até três perguntas, revisa o prompt proposto e salva. Na aba Context, ao lado de Subagents, ela vê e edita esse prompt, e a próxima resposta já segue a versão nova. | in_development |
 | 02 | [Notas e arquivos como contexto](progression/notas-e-arquivos.md) | Na aba Context a pessoa acrescenta notas e arquivos ao agente. O agente segue as notas, lê um arquivo quando a tarefa pede, diz qual item usou, para de usar o que foi removido, e sugere notas que só entram com aprovação. | planned |
 | 03 | [Ajustar o agente conversando](progression/ajustar-conversando.md) | Da aba, a pessoa pede ao agente para refinar o prompt. Ele pergunta, mostra o que muda, e ela aceita, edita ou descarta. | planned |
 
