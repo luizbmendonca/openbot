@@ -112,6 +112,8 @@ export interface AgentProviderStatus {
   email?: string | null;
   /** Account that authorized the provider, as the provider names it (an email or `@login`). */
   account?: string | null;
+  /** What serves the provider when it is not the provider's own CLI, such as Bastion's runtime. */
+  runtime?: string | null;
   capabilities?: AgentProviderCapabilities;
 }
 

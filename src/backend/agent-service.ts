@@ -121,6 +121,8 @@ const INITIAL_STATUS: AgentStatus = {
 };
 
 const DEFAULT_CODEX_MODEL = "gpt-5.6-luna";
+/** Names the Copilot runtime Bastion downloaded, so it is not mistaken for the person's CLI. */
+const MANAGED_COPILOT_RUNTIME_LABEL = "Bastion runtime";
 
 const FALLBACK_MODELS: AgentModelOption[] = [
   {
@@ -275,11 +277,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #providerRuntimes: Record<AgentProvider, AgentProviderRuntime>;
   readonly #accounts = new Map<AgentProvider, AccountReadResult["account"]>();
   readonly #providerStarts = new Map<AgentProvider, Promise<void>>();
+  /** Why each provider that is not connected failed to start; cleared when it connects. */
+  readonly #startFailures = new Map<AgentProvider, string>();
+  readonly #discoveredModels = new Map<AgentProvider, AgentModelOption[]>();
   #preferredProvider: AgentProvider;
   #initialized = false;
   #stopping = false;
   #restartAttempts = 0;
-  #restartTimer: NodeJS.Timeout | null = null;
+  readonly #restartTimers = new Map<AgentProvider, NodeJS.Timeout>();
   #models = structuredClone(FALLBACK_MODELS);
 
   constructor(
@@ -473,11 +478,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const copilotInUse =
       this.#preferredProvider === "copilot" ||
       this.#store.list().some((bot) => providerForBot(bot) === "copilot");
-    await this.#connect(
-      "starting",
-      copilotInUse ? ["codex", "claude", "copilot"] : ["codex", "claude"],
-    );
-    if (!copilotInUse) await this.#probeProvider("copilot");
+    await Promise.all([
+      this.#connect(
+        "starting",
+        copilotInUse ? ["codex", "claude", "copilot"] : ["codex", "claude"],
+      ),
+      copilotInUse ? undefined : this.#probeProvider("copilot"),
+    ]);
   }
 
   /** Reports whether a lazy provider's CLI is installed, without starting its runtime. */
@@ -534,14 +541,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // Quitting: never start a runtime, or its download, again.
     if (this.#stopping)
       throw new Error(`${providerLabel(provider)} is not available while ${APP_NAME} stops.`);
-    let start = this.#providerStarts.get(provider);
-    if (!start) {
-      start = this.#connect("starting", [provider]).finally(() => {
-        this.#providerStarts.delete(provider);
-      });
-      this.#providerStarts.set(provider, start);
-    }
-    await start;
+    await this.#startProvider(provider, "starting");
     if (this.#clients.has(provider)) return;
     const status = this.#status.providers?.find((candidate) => candidate.id === provider);
     throw new Error(status?.message ?? `${providerLabel(provider)} CLI is not ready or signed in.`);
@@ -550,8 +550,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async stop(): Promise<void> {
     this.#stopping = true;
     this.#initialized = false;
-    if (this.#restartTimer) clearTimeout(this.#restartTimer);
-    this.#restartTimer = null;
+    for (const timer of this.#restartTimers.values()) clearTimeout(timer);
+    this.#restartTimers.clear();
     this.#clearCompactionRuntime();
     this.#pendingPrompts.clear();
     const turnAssociations = [...this.#turnAssociations.values()];
@@ -766,143 +766,218 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return { messageId: receipt.messageId };
   }
 
+  /**
+   * Connects each requested provider on its own: a provider becomes ready, with its models, as
+   * soon as its own CLI answers, never after a slower provider's.
+   */
   async #connect(
     phase: "starting" | "restarting",
     requestedProviders: readonly AgentProvider[],
   ): Promise<void> {
-    const hadClients = this.#clients.size > 0;
-    const providerStatuses: AgentProviderStatus[] = structuredClone(
-      this.#status.providers ?? INITIAL_STATUS.providers ?? [],
-    );
-    for (const provider of requestedProviders) {
-      setProviderStatus(providerStatuses, provider, {
-        state: this.#clients.has(provider) ? "available" : "checking",
-        version: this.#cli.get(provider)?.version ?? null,
-        message: null,
-        email: this.#accounts.get(provider)?.email ?? null,
-        account: accountName(this.#accounts.get(provider)),
+    await Promise.all(requestedProviders.map((provider) => this.#startProvider(provider, phase)));
+  }
+
+  /** One connection attempt per provider at a time, whoever asks for it. */
+  #startProvider(provider: AgentProvider, phase: "starting" | "restarting"): Promise<void> {
+    const pending = this.#providerStarts.get(provider);
+    if (pending) return pending;
+    const start = this.#connectProvider(provider, phase).finally(() => {
+      if (this.#providerStarts.get(provider) === start) this.#providerStarts.delete(provider);
+    });
+    this.#providerStarts.set(provider, start);
+    return start;
+  }
+
+  /** Whether another provider than `provider` is still connecting. */
+  #otherProviderStarting(provider: AgentProvider): boolean {
+    return [...this.#providerStarts.keys()].some((candidate) => candidate !== provider);
+  }
+
+  #setProviderStatus(provider: AgentProvider, patch: Omit<AgentProviderStatus, "id">): void {
+    this.#setStatus({
+      providers: updateProviderStatus(this.#status.providers, provider, {
+        ...patch,
         capabilities: AGENT_PROVIDERS[provider].capabilities,
-      });
-    }
+      }),
+    });
+  }
+
+  async #connectProvider(provider: AgentProvider, phase: "starting" | "restarting"): Promise<void> {
+    if (this.#clients.has(provider)) return;
+    const hadClients = this.#clients.size > 0;
+    const checking: AgentProviderStatus = {
+      id: provider,
+      state: "checking",
+      version: this.#cli.get(provider)?.version ?? null,
+      message: null,
+      email: this.#accounts.get(provider)?.email ?? null,
+      account: accountName(this.#accounts.get(provider)),
+      capabilities: AGENT_PROVIDERS[provider].capabilities,
+    };
+    const providers = updateProviderStatus(this.#status.providers, provider, checking);
     this.#setStatus(
       hadClients
-        ? { providers: providerStatuses }
+        ? { providers }
         : {
             phase,
             auth: { kind: "unknown" },
-            providers: providerStatuses,
+            providers,
             capabilities: { ...this.#status.capabilities, chat: "unavailable" },
             message:
               phase === "starting" ? "Starting local agent CLI…" : "Restarting local agent CLI…",
           },
     );
 
-    const failures: string[] = [];
-    for (const provider of requestedProviders) {
-      if (this.#clients.has(provider)) continue;
-      let client: AgentClient | null = null;
-      let cli: ProviderCliInfo | null = null;
-      try {
-        const runtime = this.#providerRuntimes[provider];
-        const report = (message: string) => {
-          if (this.#stopping) return;
-          setProviderStatus(providerStatuses, provider, {
-            state: "checking",
-            version: null,
-            message,
-            capabilities: AGENT_PROVIDERS[provider].capabilities,
-          });
-          this.#setStatus({ providers: structuredClone(providerStatuses) });
-        };
-        cli = await runtime.resolveCli(report);
-        client = runtime.createClient(cli, this.#requestTimeoutMs, report);
-        this.#bindClient(client);
-        client.start();
-        await client.request("initialize", {
-          clientInfo: { name: "openbot", title: APP_NAME, version: "0.1.0" },
-          capabilities: { experimentalApi: true, mcpServerOpenaiFormElicitation: true },
-        });
-        client.notify("initialized");
-        // Copilot may have replaced an incompatible installed CLI with its managed runtime.
-        if (client instanceof CopilotAgentClient) cli = client.cli;
-        const account = await client.request<AccountReadResult>("account/read", {
-          refreshToken: false,
-        });
-        if (!account.account) {
-          const message =
-            provider === "copilot"
-              ? copilotSignInMessage((cli as CopilotCliInfo).source)
-              : `Run \`${AGENT_PROVIDERS[provider].signInCommand}\` to use ${providerLabel(provider)}.`;
-          setProviderStatus(providerStatuses, provider, {
-            state: "sign-in-required",
-            version: cli.version,
-            message,
-            email: null,
-            account: null,
-            capabilities: AGENT_PROVIDERS[provider].capabilities,
-          });
-          failures.push(message);
-          await client.stop().catch(() => undefined);
-          continue;
-        }
-        if (provider === "codex" && account.account.type !== "chatgpt") {
-          throw new Error("Codex requires a ChatGPT subscription login. Run `codex login`.");
-        }
-        this.#cli.set(provider, cli);
-        this.#clients.set(provider, client);
-        this.#accounts.set(provider, account.account);
-        setProviderStatus(providerStatuses, provider, {
-          state: "available",
-          version: cli.version,
-          message: null,
-          email: account.account.email ?? null,
-          account: accountName(account.account),
-          capabilities: AGENT_PROVIDERS[provider].capabilities,
-        });
-      } catch (error) {
-        if (client) await client.stop().catch(() => undefined);
-        const message = error instanceof Error ? error.message : String(error);
-        failures.push(message);
-        setProviderStatus(providerStatuses, provider, {
-          ...providerFailureStatus(error, cli?.version),
-          capabilities: AGENT_PROVIDERS[provider].capabilities,
-        });
-        if (!(error instanceof CodexCliError)) this.#emitError(`${provider}_start_failed`, error);
-      }
-    }
-
-    if (this.#clients.size === 0) {
-      this.#setStatus({
-        phase: "blocked",
-        cliVersion: null,
-        auth: { kind: "unknown" },
-        providers: providerStatuses,
-        capabilities: { ...this.#status.capabilities, chat: "unavailable" },
-        message: failures.join(" "),
+    let client: AgentClient | null = null;
+    let cli: ProviderCliInfo | null = null;
+    try {
+      const runtime = this.#providerRuntimes[provider];
+      const report = (message: string) => {
+        if (this.#stopping) return;
+        this.#setProviderStatus(provider, { state: "checking", version: null, message });
+      };
+      cli = await runtime.resolveCli(report);
+      client = runtime.createClient(cli, this.#requestTimeoutMs, report);
+      this.#bindClient(client);
+      client.start();
+      await client.request("initialize", {
+        clientInfo: { name: "openbot", title: APP_NAME, version: "0.1.0" },
+        capabilities: { experimentalApi: true, mcpServerOpenaiFormElicitation: true },
       });
+      client.notify("initialized");
+      // Copilot may have replaced an incompatible installed CLI with its managed runtime.
+      if (client instanceof CopilotAgentClient) cli = client.cli;
+      const account = await client.request<AccountReadResult>("account/read", {
+        refreshToken: false,
+      });
+      if (this.#stopping) {
+        await client.stop().catch(() => undefined);
+        return;
+      }
+      if (!account.account) {
+        const message =
+          provider === "copilot"
+            ? copilotSignInMessage((cli as CopilotCliInfo).source)
+            : `Run \`${AGENT_PROVIDERS[provider].signInCommand}\` to use ${providerLabel(provider)}.`;
+        this.#setProviderStatus(provider, {
+          state: "sign-in-required",
+          version: cli.version,
+          message,
+          email: null,
+          account: null,
+        });
+        await client.stop().catch(() => undefined);
+        await this.#settleFailedProvider(provider, message, hadClients);
+        return;
+      }
+      if (provider === "codex" && account.account.type !== "chatgpt") {
+        throw new Error("Codex requires a ChatGPT subscription login. Run `codex login`.");
+      }
+      this.#cli.set(provider, cli);
+      this.#clients.set(provider, client);
+      this.#accounts.set(provider, account.account);
+    } catch (error) {
+      if (client) await client.stop().catch(() => undefined);
+      if (this.#stopping) return;
+      this.#setProviderStatus(provider, providerFailureStatus(error, cli?.version));
+      if (!(error instanceof CodexCliError)) this.#emitError(`${provider}_start_failed`, error);
+      await this.#settleFailedProvider(
+        provider,
+        error instanceof Error ? error.message : String(error),
+        hadClients,
+      );
       return;
     }
 
-    await this.#refreshModelCatalog();
+    this.#startFailures.delete(provider);
+    await this.#refreshModelCatalog(provider);
+    const computerUse =
+      provider === "codex"
+        ? await this.#probeComputerUse(client)
+        : this.#clients.has("codex")
+          ? this.#status.capabilities.computerUse
+          : "unavailable";
+    // The client may have exited, or the service stopped, while its catalog was read.
+    if (this.#clients.get(provider) !== client || this.#stopping) return;
+    this.#restartAttempts = 0;
+    const account = this.#accounts.get(provider);
+    const providerStatuses = updateProviderStatus(this.#status.providers, provider, {
+      state: "available",
+      version: cli.version,
+      message: null,
+      email: account?.email ?? null,
+      account: accountName(account),
+      capabilities: AGENT_PROVIDERS[provider].capabilities,
+      ...(provider === "copilot" && (cli as CopilotCliInfo).source === "managed"
+        ? { runtime: MANAGED_COPILOT_RUNTIME_LABEL }
+        : {}),
+    });
+    this.#setReady(providerStatuses, computerUse);
+    void this.#refreshUsage().catch(() => undefined);
+    await this.#settleProviderDeliveries(provider, hadClients);
+  }
+
+  /** Reports the service ready: the preferred provider, if connected, names the account. */
+  #setReady(
+    providers: AgentProviderStatus[] | undefined,
+    computerUse: AgentStatus["capabilities"]["computerUse"] = this.#status.capabilities.computerUse,
+  ): void {
     const primaryProvider: AgentProvider = this.#clients.has(this.#preferredProvider)
       ? this.#preferredProvider
       : ((["codex", "claude", "copilot"] as const).find((id) => this.#clients.has(id)) ?? "codex");
-    const primaryAccount = this.#accounts.get(primaryProvider);
-    const codexClient = this.#clients.get("codex");
-    const computerUse = codexClient ? await this.#probeComputerUse(codexClient) : "unavailable";
-    this.#restartAttempts = 0;
     this.#setStatus({
       phase: "ready",
       cliVersion: this.#cli.get(primaryProvider)?.version ?? null,
-      auth: authState(primaryProvider, primaryAccount ?? null),
-      providers: providerStatuses,
+      auth: authState(primaryProvider, this.#accounts.get(primaryProvider) ?? null),
+      providers,
       capabilities: { chat: "ready", browser: "ready", computerUse },
       message: null,
     });
-    void this.#refreshUsage().catch(() => undefined);
-    // A provider that connects later must not settle another provider's work in flight.
-    await this.#reconcileUnresolvedDeliveries(hadClients ? requestedProviders : null);
-    for (const bot of this.#store.list()) this.#scheduleDrain(bot.id);
+  }
+
+  async #settleFailedProvider(
+    provider: AgentProvider,
+    message: string,
+    hadClients: boolean,
+  ): Promise<void> {
+    this.#startFailures.set(provider, message);
+    if (this.#clients.size > 0) {
+      this.#setReady(this.#status.providers);
+      await this.#settleProviderDeliveries(provider, hadClients);
+      return;
+    }
+    // Another provider may still become ready; only the last one to fail blocks the service.
+    if (this.#otherProviderStarting(provider)) return;
+    this.#setStatus({
+      phase: "blocked",
+      cliVersion: null,
+      auth: { kind: "unknown" },
+      capabilities: { ...this.#status.capabilities, chat: "unavailable" },
+      message: [...this.#startFailures.values()].join(" "),
+    });
+  }
+
+  /**
+   * Settles what a provider left unresolved before it (re)connected, then lets its agents' queues
+   * drain. The first provider to connect also settles deliveries no connected or connecting
+   * provider owns. A provider still connecting settles its own when it is ready.
+   */
+  async #settleProviderDeliveries(provider: AgentProvider, hadClients: boolean): Promise<void> {
+    await this.#reconcileUnresolvedDeliveries((owner) => {
+      if (!owner) return !hadClients;
+      const ownerProvider = providerForBot(owner);
+      if (ownerProvider === provider) return true;
+      return !hadClients && !this.#clients.has(ownerProvider) && !this.#isStarting(ownerProvider);
+    });
+    for (const bot of this.#store.list()) {
+      const botProvider = providerForBot(bot);
+      if (botProvider !== provider && this.#isStarting(botProvider)) continue;
+      this.#scheduleDrain(bot.id);
+    }
+  }
+
+  #isStarting(provider: AgentProvider): boolean {
+    return this.#providerStarts.has(provider) || this.#restartTimers.has(provider);
   }
 
   #bindClient(client: AgentClient): void {
@@ -976,10 +1051,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             message: `${providerLabel(client.provider)} stopped. Retrying (${this.#restartAttempts}/3)…`,
           },
     );
-    this.#restartTimer = setTimeout(() => {
-      this.#restartTimer = null;
-      void this.#connect("restarting", [client.provider]);
-    }, delayMs);
+    this.#restartTimers.set(
+      client.provider,
+      setTimeout(() => {
+        this.#restartTimers.delete(client.provider);
+        // A start still finishing for the dead client must not stand in for the restart.
+        void (this.#providerStarts.get(client.provider) ?? Promise.resolve())
+          .catch(() => undefined)
+          .then(() => {
+            if (!this.#stopping) return this.#startProvider(client.provider, "restarting");
+          });
+      }, delayMs),
+    );
   }
 
   async #ensureThread(bot: BotSummary, client: AgentClient): Promise<string> {
@@ -1430,50 +1513,50 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
   }
 
-  async #refreshModelCatalog(): Promise<void> {
+  /** Reads one provider's models; the others' entries stay as they were last read. */
+  async #refreshModelCatalog(provider: AgentProvider): Promise<void> {
+    const client = this.#clients.get(provider);
+    if (!client) return;
     const discovered: AgentModelOption[] = [];
-    for (const client of this.#clients.values()) {
-      try {
-        const response = await client.request<ModelListResponse>(
-          "model/list",
-          { limit: 100, includeHidden: false },
-          5_000,
-        );
-        const serverModels = new Map(
-          response.data
-            .filter((item) => !item.hidden && typeof item.model === "string")
-            .map((item) => [item.model as string, item]),
-        );
-        for (const fallback of FALLBACK_MODELS) {
-          if (providerOfModel(fallback.id) !== client.provider || !serverModels.has(fallback.id)) {
-            continue;
-          }
-          const server = serverModels.get(fallback.id);
-          const efforts = (server?.supportedReasoningEfforts ?? [])
-            .map((item) => item.reasoningEffort)
-            .filter(isReasoningEffort);
-          discovered.push({
-            ...fallback,
-            name: cleanModelName(server?.displayName, fallback.name),
-            defaultReasoningEffort: isReasoningEffort(server?.defaultReasoningEffort)
-              ? server.defaultReasoningEffort
-              : fallback.defaultReasoningEffort,
-            supportedReasoningEfforts: efforts.length
-              ? efforts
-              : fallback.supportedReasoningEfforts,
-          });
+    try {
+      const response = await client.request<ModelListResponse>(
+        "model/list",
+        { limit: 100, includeHidden: false },
+        5_000,
+      );
+      const serverModels = new Map(
+        response.data
+          .filter((item) => !item.hidden && typeof item.model === "string")
+          .map((item) => [item.model as string, item]),
+      );
+      for (const fallback of FALLBACK_MODELS) {
+        if (providerOfModel(fallback.id) !== provider || !serverModels.has(fallback.id)) {
+          continue;
         }
-        if (client.provider === "copilot") discovered.push(...dynamicModels(response));
-      } catch {
-        discovered.push(
-          ...FALLBACK_MODELS.filter((model) => providerOfModel(model.id) === client.provider),
-        );
+        const server = serverModels.get(fallback.id);
+        const efforts = (server?.supportedReasoningEfforts ?? [])
+          .map((item) => item.reasoningEffort)
+          .filter(isReasoningEffort);
+        discovered.push({
+          ...fallback,
+          name: cleanModelName(server?.displayName, fallback.name),
+          defaultReasoningEffort: isReasoningEffort(server?.defaultReasoningEffort)
+            ? server.defaultReasoningEffort
+            : fallback.defaultReasoningEffort,
+          supportedReasoningEfforts: efforts.length ? efforts : fallback.supportedReasoningEfforts,
+        });
       }
+      if (provider === "copilot") discovered.push(...dynamicModels(response));
+    } catch {
+      discovered.push(...FALLBACK_MODELS.filter((model) => providerOfModel(model.id) === provider));
     }
-    const discoveredById = new Map(discovered.map((model) => [model.id, model]));
+    this.#discoveredModels.set(provider, discovered);
+    const discoveredById = new Map(
+      [...this.#discoveredModels.values()].flat().map((model) => [model.id, model]),
+    );
     this.#models = [
       ...FALLBACK_MODELS.map((fallback) => discoveredById.get(fallback.id) ?? fallback),
-      ...discovered.filter(
+      ...[...discoveredById.values()].filter(
         (model) =>
           providerOfModel(model.id) === "copilot" &&
           !FALLBACK_MODELS.some((fallback) => fallback.id === model.id),
@@ -1491,13 +1574,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     );
   }
 
-  async #reconcileUnresolvedDeliveries(providers: readonly AgentProvider[] | null): Promise<void> {
+  async #reconcileUnresolvedDeliveries(
+    includes: (owner: BotSummary | undefined) => boolean,
+  ): Promise<void> {
     for (const context of this.#mailbox.unresolvedDeliveries()) {
       const { delivery } = context;
-      if (providers) {
-        const owner = this.#store.list().find((bot) => bot.id === delivery.recipientBotId);
-        if (!owner || !providers.includes(providerForBot(owner))) continue;
-      }
+      const owner = this.#store.list().find((bot) => bot.id === delivery.recipientBotId);
+      if (!includes(owner)) continue;
+      // Settled meanwhile, by its turn's completion or by another provider's reconciliation.
+      const current = this.#mailbox.getDelivery(delivery.id)?.delivery.status;
+      if (current !== "starting" && current !== "running") continue;
       let terminal: "completed" | "failed" | "interrupted" = "interrupted";
       let reason = "Bastion restarted before this delivery reached a confirmed terminal state.";
       try {
@@ -1921,9 +2007,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const session of this.#browser.getControlState().sessions) {
       if (ownsThread(session.threadId)) this.#browser.endControl(session.threadId, session.turnId);
     }
-    // The dead client will never complete its turns. Release them so the queue can drain once
-    // reconciliation after restart has settled their deliveries; delivery state is left alone so
-    // an already-sent action is never re-run.
+    // The dead client will never complete its turns: they end now, as interrupted, keeping what
+    // they streamed, before any restart. Their deliveries become terminal, so an already-sent
+    // action is never re-run; a delivery whose turn had not started yet is left to reconciliation.
     for (const snapshot of this.#snapshots.values()) {
       const turnId = snapshot.activeTurnId;
       if (!turnId) continue;
@@ -1945,7 +2031,30 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
       this.#emitQueue(snapshot.botId);
       this.#emitConversation(snapshot);
+      const settled = this.#interruptDeadTurn(snapshot, turnId, provider).catch((error) =>
+        this.#emitError("turn_completion_failed", error, snapshot.botId),
+      );
+      this.#turnCompletions.add(settled);
+      void settled.finally(() => this.#turnCompletions.delete(settled));
     }
+  }
+
+  async #interruptDeadTurn(
+    snapshot: ConversationSnapshot,
+    turnId: string,
+    provider: AgentProvider,
+  ): Promise<void> {
+    await this.#turnAssociations.get(turnId)?.catch(() => undefined);
+    const delivery = this.#mailbox.findDeliveryByTurn(turnId);
+    if (!delivery) return;
+    await this.#mailbox.markTerminal(
+      delivery.delivery.id,
+      "interrupted",
+      `${providerLabel(provider)} stopped during this turn.`,
+    );
+    this.#syncDeliveryMessage(snapshot, delivery.delivery.id);
+    this.#emitQueue(snapshot.botId);
+    this.#emitConversation(snapshot);
   }
 
   #clearCompactionRuntime(): void {

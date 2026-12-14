@@ -7,7 +7,8 @@ import { join } from "node:path";
 import type { SessionConfig } from "@github/copilot-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, ConnectionSetupSnapshot } from "../shared/ipc";
-import { AgentService, type AgentServiceOptions } from "./agent-service";
+import { type AgentProviderRuntime, AgentService, type AgentServiceOptions } from "./agent-service";
+import { CodexAppServerClient } from "./app-server-client";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
 import { CodexCliError } from "./cli";
@@ -1507,7 +1508,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     });
   });
 
-  it("settles a Copilot delivery from the session history after the runtime dies", async () => {
+  it("settles a Copilot delivery as interrupted when the runtime dies, and never resumes its work", async () => {
     const copilot = fakeCopilot({ healthCheckIntervalMs: 20 });
     const { store, mailbox } = stores();
     service = new AgentService(
@@ -1539,7 +1540,14 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     (copilot.sdks[0] as FakeCopilotSdk).pingError = new Error("Connection is closed.");
 
     await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "interrupted");
-    expect(copilot.sdks).toHaveLength(2);
+    await waitFor(() => copilot.sdks.length === 2 && service?.getStatus().phase === "ready");
+    await waitFor(() =>
+      service
+        ?.getStatus()
+        .providers?.some((provider) => provider.id === "copilot" && provider.state === "available"),
+    );
+    // Reading the conversation from the new runtime opens the session without continuing it.
+    await service.readConversation("chief");
     expect(copilot.sdks[1]?.resumed[0]).toMatchObject({
       id: threadId,
       config: { continuePendingWork: false },
@@ -1654,6 +1662,166 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       }),
     ]);
     // Nothing is sent again.
+    const sent = copilot.sdks.flatMap((candidate) => candidate.sessions.flatMap((s) => s.sent));
+    expect(sent.filter((options) => options.prompt.includes("Long task"))).toHaveLength(1);
+  });
+
+  it("makes Copilot ready, with its models, without waiting for a slow Codex or Claude", async () => {
+    const copilot = fakeCopilot();
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const claude = fakeClaudeRuntime();
+    const claudeRuntime = claude.runtime as AgentProviderRuntime;
+    const slowClaude: AgentProviderRuntime = {
+      ...claudeRuntime,
+      resolveCli: async () => {
+        await released;
+        return claudeRuntime.resolveCli();
+      },
+    };
+    const realCodex = process.env.OPENBOT_CODEX_PATH as string;
+    const slowCodex: AgentProviderRuntime = {
+      resolveCli: async () => {
+        await released;
+        return { executable: realCodex, version: "0.144.1" };
+      },
+      createClient: (cli, timeoutMs) => new CodexAppServerClient(cli.executable, timeoutMs),
+    };
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: { ...copilot.options.providers, codex: slowCodex, claude: slowClaude },
+    });
+    const initialized = service.initialize();
+
+    await waitFor(() =>
+      service
+        ?.getStatus()
+        .providers?.some((provider) => provider.id === "copilot" && provider.state === "available"),
+    );
+    expect(service.getStatus()).toMatchObject({
+      phase: "ready",
+      auth: { kind: "copilot", login: "octocat" },
+      capabilities: { chat: "ready" },
+    });
+    expect(service.getStatus().providers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "codex", state: "checking" }),
+        expect.objectContaining({ id: "claude", state: "checking" }),
+      ]),
+    );
+    expect(service.listModels().map((model) => model.id)).toContain("copilot:gpt-5.4");
+
+    release();
+    await initialized;
+    expect(service.getStatus().providers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "codex", state: "available" }),
+        expect.objectContaining({ id: "claude", state: "available" }),
+        expect.objectContaining({ id: "copilot", state: "available" }),
+      ]),
+    );
+    // One runtime: the start at launch and any later ensureProvider share it.
+    expect(copilot.sdks).toHaveLength(1);
+  });
+
+  it("names Bastion's own Copilot runtime instead of calling it the Copilot CLI", async () => {
+    const copilot = fakeCopilot();
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("missing fake");
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: {
+        copilot: {
+          ...runtime,
+          resolveCli: async () => ({
+            executable: join(root, "copilot-runtime"),
+            version: "1.0.112",
+            source: "managed",
+          }),
+        },
+      },
+    });
+    await service.initialize();
+    expect(service.getStatus().providers).toContainEqual(
+      expect.objectContaining({
+        id: "copilot",
+        state: "available",
+        version: "1.0.112",
+        runtime: "Bastion runtime",
+      }),
+    );
+  });
+
+  it("ends a turn as interrupted the moment the Copilot runtime dies, before any restart", async () => {
+    const copilot = fakeCopilot();
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("missing fake");
+    let resolves = 0;
+    let releaseRestart: () => void = () => undefined;
+    const restartReleased = new Promise<void>((resolve) => {
+      releaseRestart = resolve;
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: {
+        copilot: {
+          ...runtime,
+          resolveCli: async (report) => {
+            resolves += 1;
+            // The restart (and the reconciliation after it) cannot finish during this test.
+            if (resolves > 1) await restartReleased;
+            return runtime.resolveCli(report);
+          },
+        },
+      },
+    });
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "copilot:auto" });
+    await service.sendMessage({ botId: "chief", text: "Long task" });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    await waitFor(() => (sdk.sessions.at(-1)?.sent.length ?? 0) > 0);
+    sdk.sessions
+      .at(-1)
+      ?.emit(
+        copilotEvent("assistant.message_delta", { messageId: "m", deltaContent: "Half an answer" }),
+      );
+    await waitFor(() =>
+      events.some(
+        (event) => event.type === "conversation-delta" && event.delta === "Half an answer",
+      ),
+    );
+
+    sdk.exit();
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "turn-completed", botId: "chief", status: "interrupted" }),
+    );
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "interrupted");
+    // Nothing waited for the restart: no new runtime, and its reconciliation has not run.
+    expect(copilot.sdks).toHaveLength(1);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "conversation",
+        snapshot: expect.objectContaining({
+          activeTurnId: null,
+          messages: expect.arrayContaining([
+            expect.objectContaining({
+              author: "assistant",
+              text: "Half an answer",
+              status: "interrupted",
+            }),
+          ]),
+        }),
+      }),
+    );
+
+    releaseRestart();
+    await waitFor(() => copilot.sdks.length === 2 && service?.getStatus().phase === "ready");
     const sent = copilot.sdks.flatMap((candidate) => candidate.sessions.flatMap((s) => s.sent));
     expect(sent.filter((options) => options.prompt.includes("Long task"))).toHaveLength(1);
   });

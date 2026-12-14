@@ -361,7 +361,11 @@ function providerAvailability(
 function providerSummary(provider: AgentProviderId, status: AgentProviderStatus): string {
   const runtime = AGENT_PROVIDERS[provider].runtimeLabel;
   if (status.state === "available") {
-    const ready = status.version ? `${status.version} (${runtime})` : `${runtime} ready`;
+    const ready = status.runtime
+      ? [status.runtime, status.version].filter(Boolean).join(" ")
+      : status.version
+        ? `${status.version} (${runtime})`
+        : `${runtime} ready`;
     return status.account ? `${ready} · ${status.account}` : ready;
   }
   if (status.state === "not-started" && !status.message) {

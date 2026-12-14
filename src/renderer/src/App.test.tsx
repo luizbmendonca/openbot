@@ -808,6 +808,26 @@ describe("OpenBot connected desktop shell", () => {
     expect(window.openbot.agent.updateBot).not.toHaveBeenCalled();
   });
 
+  it("names Bastion's own Copilot runtime in the model picker", async () => {
+    const status = copilotStatus();
+    status.providers = status.providers?.map((provider) =>
+      provider.id === "copilot" ? { ...provider, runtime: "Bastion runtime" } : provider,
+    );
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce(status);
+    vi.mocked(window.openbot.agent.listModels).mockResolvedValueOnce([
+      ...(await window.openbot.agent.listModels()),
+      ...COPILOT_MODELS,
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
+    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    await fireEvent.click(within(picker).getByRole("tab", { name: /^GitHub Copilot:/ }));
+    expect(within(picker).getByText("Bastion runtime 1.0.112 · @octocat")).toBeInTheDocument();
+    expect(within(picker).queryByText(/Copilot CLI/)).not.toBeInTheDocument();
+  });
+
   it("offers GitHub Copilot models with their multiplier and warns before leaving the history", async () => {
     vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce(copilotStatus());
     vi.mocked(window.openbot.agent.listModels).mockResolvedValueOnce([
