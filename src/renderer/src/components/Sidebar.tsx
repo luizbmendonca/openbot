@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
+import { APP_NAME } from "../../../shared/branding";
 import type {
   AccountUsage,
   AgentStatus,
@@ -9,6 +10,7 @@ import type {
 } from "../../../shared/ipc";
 import type { BotProfile } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
+import { BastionMark } from "./BastionMark";
 
 interface SidebarProps {
   bots: BotProfile[];
@@ -216,9 +218,9 @@ export function Sidebar(props: SidebarProps) {
     const auth = props.agentStatus.auth;
     return auth.kind === "chatgpt" || auth.kind === "claude" ? auth.email : null;
   });
-  const accountName = createMemo(() => accountEmail() ?? "OpenBot");
+  const accountName = createMemo(() => accountEmail() ?? APP_NAME);
   const accountInitials = createMemo(() => {
-    const localPart = accountEmail()?.split("@")[0] ?? "OpenBot";
+    const localPart = accountEmail()?.split("@")[0] ?? APP_NAME;
     const parts = localPart.split(/[._\-\s]+/).filter(Boolean);
     return (
       parts.length > 1 ? `${parts[0]?.[0]}${parts[1]?.[0]}` : localPart.slice(0, 2)
@@ -379,7 +381,7 @@ export function Sidebar(props: SidebarProps) {
     void props
       .onUpdateAction()
       .catch((error) =>
-        setAccountError(error instanceof Error ? error.message : "Could not update OpenBot."),
+        setAccountError(error instanceof Error ? error.message : "Could not update Bastion."),
       );
   }
 
@@ -574,7 +576,9 @@ export function Sidebar(props: SidebarProps) {
           onClick={toggleAccountMenu}
           onPointerDown={(event) => event.stopPropagation()}
         >
-          <span class="profile-dot">{accountInitials()}</span>
+          <Show when={accountEmail()} fallback={<BastionMark class="profile-bastion-mark" />}>
+            <span class="profile-dot">{accountInitials()}</span>
+          </Show>
           <span class="profile-copy">
             <strong>{accountName()}</strong>
             <Show when={props.appInfo}>
@@ -587,7 +591,7 @@ export function Sidebar(props: SidebarProps) {
           </span>
           <Show when={updateAvailable()}>
             <span class="sidebar-update-pill">Update</span>
-            <span class="sr-only">OpenBot update available</span>
+            <span class="sr-only">Bastion update available</span>
           </Show>
         </button>
       </div>
@@ -657,7 +661,7 @@ export function Sidebar(props: SidebarProps) {
                 />
                 <h2 id="bot-delete-title">Delete {bot().name}?</h2>
                 <p id="bot-delete-description">
-                  This removes the agent, its OpenBot queue, and managed files used only by that
+                  This removes the agent, its Bastion queue, and managed files used only by that
                   conversation. Its workspace and CLI history stay on your Mac.
                 </p>
                 <Show when={deleteError()}>

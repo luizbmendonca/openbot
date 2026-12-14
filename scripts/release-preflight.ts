@@ -17,29 +17,6 @@ if (run("git", ["tag", "--list", `v${packageJson.version}`])) {
   failures.push(`tag v${packageJson.version} already exists`);
 }
 
-const identities = run("security", ["find-identity", "-v", "-p", "codesigning"]);
-if (!identities.includes("Developer ID Application:")) {
-  failures.push("Developer ID Application certificate is not installed locally");
-}
-
-let releaseSecrets = "";
-try {
-  releaseSecrets = run("gh", ["secret", "list", "--env", "release"]);
-} catch {
-  failures.push("GitHub release secrets could not be inspected");
-}
-for (const name of [
-  "CSC_LINK",
-  "CSC_KEY_PASSWORD",
-  "APPLE_ID",
-  "APPLE_APP_SPECIFIC_PASSWORD",
-  "APPLE_TEAM_ID",
-]) {
-  if (!releaseSecrets.split("\n").some((line) => line.startsWith(`${name}\t`))) {
-    failures.push(`GitHub release secret ${name} is missing`);
-  }
-}
-
 if (failures.length > 0) {
   console.error("OpenBot release preflight failed:\n");
   for (const failure of failures) console.error(`- ${failure}`);

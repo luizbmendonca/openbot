@@ -1,5 +1,5 @@
 appId: app.openbot.desktop
-productName: OpenBot
+productName: Bastion
 asar: true
 artifactName: ${productName}-${version}-${arch}.${ext}
 electronUpdaterCompatibility: ">=2.16"
@@ -15,7 +15,7 @@ electronFuses:
   grantFileProtocolExtraPrivileges: false
 publish:
   provider: github
-  owner: NorbertBodziony
+  owner: luizbmendonca
   repo: openbot
 files:
   - out/**/*
@@ -23,6 +23,9 @@ files:
   - LICENSE
   - NOTICE
 extraResources:
+  # Window icon on Windows and Linux; prepared by `bun run brand:prepare`.
+  - from: build/bastion/renderer/icon.png
+    to: bastion/icon.png
   - from: node_modules/electron/dist/LICENSE
     to: licenses/Electron-LICENSE
   - from: node_modules/electron/dist/LICENSES.chromium.html
@@ -32,9 +35,12 @@ directories:
 mac:
   category: public.app-category.productivity
   minimumSystemVersion: "12.0"
-  notarize: true
+  # macOS builds are distributed without a paid Developer ID: electron-builder leaves the ad-hoc
+  # signature that Apple Silicon needs, and Gatekeeper asks the user to allow the first launch.
+  identity: null
+  notarize: false
   hardenedRuntime: true
-  icon: build/icon.svg
+  icon: build/bastion/icon.icns
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.inherit.plist
   darkModeSupport: true
@@ -46,7 +52,7 @@ mac:
       arch:
         - arm64
 win:
-  icon: build/icon.ico
+  icon: build/bastion/icon.ico
   # Windows builds are intentionally unsigned until release signing is configured.
   signExecutable: false
   verifyUpdateCodeSignature: false
@@ -54,6 +60,9 @@ win:
     - target: nsis
       arch:
         - x64
+nsis:
+  installerIcon: build/bastion/icon.ico
+  uninstallerIcon: build/bastion/icon.ico
 dmg:
   title: ${productName} ${version}
   backgroundColor: "#0b0d0e"
@@ -64,3 +73,5 @@ dmg:
       y: 180
       type: link
       path: /Applications
+linux:
+  icon: build/bastion/renderer/icon.png

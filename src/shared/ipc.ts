@@ -194,19 +194,45 @@ export interface AgentModelOption {
   supportedReasoningEfforts: AgentReasoningEffort[];
 }
 
+/** The 13 Bastion avatar shapes (docs/brand/bastion/AVATARS.md). */
 export const BOT_AVATAR_SHAPES = [
-  "blob",
-  "pebble",
+  "cercle",
+  "galet",
   "squircle",
-  "tablet",
-  "wedge",
-  "hex",
-  "cloud",
-  "teardrop",
+  "capsule",
+  "triangle",
+  "hexagone",
+  "nuage",
+  "carre",
+  "losange",
+  "pentagone",
+  "fantome",
+  "meduse",
+  "poulpe",
 ] as const;
 export type BotAvatarShape = (typeof BOT_AVATAR_SHAPES)[number];
 
+/** Shapes saved before the Bastion avatars. They are still accepted and read as Bastion shapes. */
+export const LEGACY_BOT_AVATAR_SHAPES = {
+  blob: "cercle",
+  pebble: "galet",
+  squircle: "squircle",
+  tablet: "capsule",
+  wedge: "triangle",
+  hex: "hexagone",
+  cloud: "nuage",
+  teardrop: "fantome",
+} as const satisfies Record<string, BotAvatarShape>;
+export type LegacyBotAvatarShape = keyof typeof LEGACY_BOT_AVATAR_SHAPES;
+
+export const DEFAULT_AVATAR_SHAPE: BotAvatarShape = "cercle";
+
+/**
+ * `auto` follows the approved Bastion palette of each shape; the named colors are explicit
+ * choices.
+ */
 export const BOT_AVATAR_COLORS = [
+  "auto",
   "black",
   "brown",
   "red",
@@ -220,6 +246,7 @@ export const BOT_AVATAR_COLORS = [
   "gray",
 ] as const;
 export type BotAvatarColor = (typeof BOT_AVATAR_COLORS)[number];
+export type NamedBotAvatarColor = Exclude<BotAvatarColor, "auto">;
 
 export function isAgentModel(value: unknown): value is AgentModelId {
   return typeof value === "string" && AGENT_MODELS.includes(value as AgentModelId);
@@ -237,6 +264,17 @@ export function isReasoningEffort(value: unknown): value is AgentReasoningEffort
 
 export function isAvatarShape(value: unknown): value is BotAvatarShape {
   return typeof value === "string" && BOT_AVATAR_SHAPES.includes(value as BotAvatarShape);
+}
+
+export function isLegacyAvatarShape(value: unknown): value is LegacyBotAvatarShape {
+  return typeof value === "string" && Object.hasOwn(LEGACY_BOT_AVATAR_SHAPES, value);
+}
+
+/** Returns the Bastion shape for a Bastion or legacy shape id, or null for anything else. */
+export function normalizeAvatarShape(value: unknown): BotAvatarShape | null {
+  if (isAvatarShape(value)) return value;
+  if (isLegacyAvatarShape(value)) return LEGACY_BOT_AVATAR_SHAPES[value];
+  return null;
 }
 
 export function isAvatarColor(value: unknown): value is BotAvatarColor {

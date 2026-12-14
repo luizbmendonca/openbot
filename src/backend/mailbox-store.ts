@@ -754,7 +754,7 @@ export class MailboxStore {
       const value: unknown = JSON.parse(await readFile(this.#statePath, "utf8"));
       if (!isStoredState(value)) {
         throw new Error(
-          "Mailbox state is corrupt or from a newer OpenBot version; refusing to overwrite it.",
+          "Mailbox state is corrupt or from a newer Bastion version; refusing to overwrite it.",
         );
       }
       return value;
@@ -762,6 +762,11 @@ export class MailboxStore {
       if (isRecord(error) && error.code === "ENOENT") return structuredClone(EMPTY_STATE);
       throw error;
     }
+  }
+
+  /** Resolves once every write queued so far has finished, whether it succeeded or not. */
+  async flush(): Promise<void> {
+    await this.#writeQueue.catch(() => undefined);
   }
 
   async #persist(): Promise<void> {

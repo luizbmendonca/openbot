@@ -7,9 +7,9 @@ import { FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 const FUSE_DISABLED = 48;
 const FUSE_ENABLED = 49;
 
-const appPath = resolve(process.argv[2] ?? "dist/mac-arm64/OpenBot.app");
+const appPath = resolve(process.argv[2] ?? "dist/mac-arm64/Bastion.app");
 const contentsPath = resolve(appPath, "Contents");
-const executablePath = resolve(contentsPath, "MacOS/OpenBot");
+const executablePath = resolve(contentsPath, "MacOS/Bastion");
 const resourcesPath = resolve(contentsPath, "Resources");
 const plistPath = resolve(contentsPath, "Info.plist");
 
@@ -17,6 +17,7 @@ await Promise.all([
   access(executablePath),
   access(resolve(resourcesPath, "app.asar")),
   access(resolve(resourcesPath, "icon.icns")),
+  access(resolve(resourcesPath, "bastion/icon.png")),
   access(resolve(resourcesPath, "licenses/Electron-LICENSE")),
   access(resolve(resourcesPath, "licenses/LICENSES.chromium.html")),
 ]);
@@ -25,8 +26,8 @@ const plist = JSON.parse(run("plutil", ["-convert", "json", "-o", "-", plistPath
   string,
   unknown
 >;
-expectEqual(plist.CFBundleDisplayName, "OpenBot", "display name");
-expectEqual(plist.CFBundleExecutable, "OpenBot", "executable name");
+expectEqual(plist.CFBundleDisplayName, "Bastion", "display name");
+expectEqual(plist.CFBundleExecutable, "Bastion", "executable name");
 expectEqual(plist.CFBundleIdentifier, "app.openbot.desktop", "bundle identifier");
 expectEqual(plist.CFBundleIconFile, "icon.icns", "application icon");
 expectEqual(plist.LSMinimumSystemVersion, "12.0", "minimum macOS version");
@@ -60,7 +61,7 @@ await verifyLaunch(executablePath);
 
 console.log(`Verified ${appPath}`);
 console.log(
-  `OpenBot ${String(packageJson.version)} · ARM64 · icon · licenses · ASAR integrity · hardened fuses · launch`,
+  `Bastion ${String(packageJson.version)} · ARM64 · icon · licenses · ASAR integrity · hardened fuses · launch`,
 );
 
 function expectEqual(actual: unknown, expected: unknown, label: string): void {
@@ -91,7 +92,7 @@ async function verifyLaunch(executable: string): Promise<void> {
         child.once("exit", (code, signal) => {
           reject(
             new Error(
-              `Packaged OpenBot exited during launch (${signal ?? `code ${String(code)}`}): ${stderr.trim()}`,
+              `Packaged Bastion exited during launch (${signal ?? `code ${String(code)}`}): ${stderr.trim()}`,
             ),
           );
         });
@@ -127,11 +128,11 @@ async function verifySecondInstanceExits(executable: string, userDataPath: strin
   ]);
   if (!result) {
     second.kill("SIGKILL");
-    throw new Error("A second OpenBot instance did not exit.");
+    throw new Error("A second Bastion instance did not exit.");
   }
   if (result.code !== 0 || result.signal) {
     throw new Error(
-      `A second OpenBot instance exited unexpectedly (${result.signal ?? `code ${String(result.code)}`}).`,
+      `A second Bastion instance exited unexpectedly (${result.signal ?? `code ${String(result.code)}`}).`,
     );
   }
 }

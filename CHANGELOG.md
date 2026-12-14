@@ -5,6 +5,22 @@ All notable changes to OpenBot will be documented here. The project follows
 
 ## [Unreleased]
 
+### Changed
+
+- Show the product as Bastion: app and installer name, window title, setup and sidebar mark, and
+  messages. User data stays in the existing `OpenBot` folders and the app id is unchanged.
+- Use the 13 Bastion agent avatar shapes and an automatic color that follows each shape's approved
+  palette. Saved legacy shapes are read as their Bastion equivalents.
+- Download the Bastion icons and avatar pack at build time and verify them by SHA-256; builds
+  without the art fall back to a "B" mark and the built-in silhouettes.
+
+- Publish releases and look for updates on `luizbmendonca/openbot`.
+- Build the macOS release without a paid Developer ID; the release workflow can also run as a dry run.
+
+### Fixed
+
+- Wait for pending bot and mailbox writes when the agent service stops.
+
 ## [0.1.11] - 2026-08-16
 
 ### Added

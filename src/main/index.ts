@@ -20,6 +20,7 @@ import { AgentService } from "../backend/agent-service";
 import { BotStore } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
 import { MailboxStore } from "../backend/mailbox-store";
+import { APP_NAME } from "../shared/branding";
 import {
   type AgentEvent,
   type AgentProviderId,
@@ -33,18 +34,13 @@ import {
   type ImportAttachmentsInput,
   type InterruptTurnInput,
   IPC_CHANNELS,
-  isAgentModel,
-  isAvatarColor,
-  isAvatarShape,
   isMessageReaction,
-  isReasoningEffort,
   type MacPermissionId,
   type MacPermissionsState,
   type OpenAttachmentInput,
   type RespondToPromptInput,
   type SendMessageInput,
   type SetQueuePausedInput,
-  type UpdateBotInput,
 } from "../shared/ipc";
 import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
@@ -52,14 +48,20 @@ import { exportDiagnostics, exportOpenBotData } from "./maintenance-service";
 import { readSetupState, writeSetupState } from "./setup-store";
 import { handleTrusted } from "./trusted-ipc";
 import { isTrustedRendererUrl } from "./trusted-renderer";
+import { parseUpdateBot } from "./update-bot-input";
 import { supportsInstalledUpdates, UpdateService } from "./update-service";
+import { userDataPath } from "./user-data";
 
-if (!app.isPackaged) {
-  app.setPath("userData", join(app.getPath("appData"), "OpenBot Dev"));
-}
+app.setName(APP_NAME);
+// Pin userData before anything reads it: the default would follow the new product name.
+app.setPath("userData", userDataPath(app.getPath("appData"), app.isPackaged));
 app.enableSandbox();
 if (process.platform === "win32") app.setAppUserModelId("app.openbot.desktop");
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
+// Prepared by scripts/prepare-bastion-assets.ts; absent when the brand art was not downloaded.
+const applicationIcon = app.isPackaged
+  ? join(process.resourcesPath, "bastion", "icon.png")
+  : join(app.getAppPath(), "build", "bastion", "renderer", "icon.png");
 protocol.registerSchemesAsPrivileged([
   {
     scheme: "openbot-app",
@@ -84,7 +86,7 @@ const BROWSER_STATE_FILE = "openbot-browser-state-v1.json";
 
 const EXTERNAL_DESTINATIONS: Record<ExternalDestination, string> = {
   "agent-setup": "https://github.com/NorbertBodziony/openbot/blob/main/docs/TROUBLESHOOTING.md",
-  feedback: "https://x.com/intent/post?text=Feedback%20for%20OpenBot%20%40norbertbodziony%3A%20",
+  feedback: `https://x.com/intent/post?text=${encodeURIComponent(`Feedback for ${APP_NAME} @norbertbodziony: `)}`,
   message: "https://x.com/norbertbodziony",
 };
 
@@ -270,7 +272,10 @@ function createWindow(): BrowserWindow {
     minHeight: 640,
     show: false,
     backgroundColor: "#0b0d0e",
-    title: "OpenBot",
+    title: APP_NAME,
+    ...(process.platform !== "darwin" && existsSync(applicationIcon)
+      ? { icon: applicationIcon }
+      : {}),
     ...(process.platform === "darwin"
       ? { titleBarStyle: "hidden" as const, trafficLightPosition: { x: 13, y: 14 } }
       : {}),
@@ -375,6 +380,7 @@ if (!hasSingleInstanceLock) {
   void app
     .whenReady()
     .then(async () => {
+      if (!app.isPackaged && existsSync(applicationIcon)) app.dock?.setIcon(applicationIcon);
       configureContentSecurityPolicy();
       mainWindow = createWindow();
       const store = new BotStore(app.getPath("userData"), homedir());
@@ -433,9 +439,9 @@ if (!hasSingleInstanceLock) {
     })
     .catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
-      console.error("OpenBot failed to start:", error);
+      console.error(`${APP_NAME} failed to start:`, error);
       dialog.showErrorBox(
-        "OpenBot couldn’t start",
+        `${APP_NAME} couldn’t start`,
         `${message}\n\nYour local data was not reset or overwritten. See the troubleshooting guide for recovery steps.`,
       );
       app.quit();
@@ -560,38 +566,6 @@ function parseMessageReaction(value: unknown) {
     messageId: requireString(value.messageId, "messageId"),
     emoji,
   };
-}
-
-function parseUpdateBot(value: unknown): UpdateBotInput {
-  if (!isObject(value)) throw new Error("Invalid bot update request.");
-  const result: UpdateBotInput = { botId: requireString(value.botId, "botId") };
-  for (const field of ["name", "role", "description"] as const) {
-    if (value[field] !== undefined && typeof value[field] !== "string") {
-      throw new Error(`Invalid ${field}.`);
-    }
-    if (typeof value[field] === "string") result[field] = value[field];
-  }
-  if (value.notifications !== undefined) {
-    if (typeof value.notifications !== "boolean") throw new Error("Invalid notifications value.");
-    result.notifications = value.notifications;
-  }
-  if (value.model !== undefined) {
-    if (!isAgentModel(value.model)) throw new Error("Invalid agent model.");
-    result.model = value.model;
-  }
-  if (value.reasoningEffort !== undefined) {
-    if (!isReasoningEffort(value.reasoningEffort)) throw new Error("Invalid reasoning effort.");
-    result.reasoningEffort = value.reasoningEffort;
-  }
-  if (value.avatarShape !== undefined) {
-    if (!isAvatarShape(value.avatarShape)) throw new Error("Invalid avatar shape.");
-    result.avatarShape = value.avatarShape;
-  }
-  if (value.avatarColor !== undefined) {
-    if (!isAvatarColor(value.avatarColor)) throw new Error("Invalid avatar color.");
-    result.avatarColor = value.avatarColor;
-  }
-  return result;
 }
 
 function parseImportAttachments(value: unknown): ImportAttachmentsInput {

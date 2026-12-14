@@ -85,6 +85,9 @@ textarea {
 }
 
 .initial-setup-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0 0 9px;
   color: var(--text-muted);
   font-size: 11px;
@@ -1276,6 +1279,12 @@ textarea {
   overflow: visible;
 }
 
+.agent-mark-bastion {
+  display: block;
+  object-fit: contain;
+  user-select: none;
+}
+
 .agent-mark__head {
   fill: currentColor;
 }
@@ -1386,7 +1395,7 @@ textarea {
   min-width: 0;
   margin: 0;
   border: 0;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 5px;
   padding: 13px 10px 12px;
 }
@@ -1450,6 +1459,19 @@ textarea {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
 }
 
+/* Automatic follows the approved palette of each Bastion shape. */
+.avatar-color-swatch-auto {
+  background: conic-gradient(
+    #e52d3f,
+    #f1b51e,
+    #08a866,
+    #21b7ad,
+    #397fe4,
+    #8056e8,
+    #d33b9b,
+    #e52d3f
+  );
+}
 .avatar-color-swatch-black {
   background: #f1f1ef;
 }
@@ -1602,6 +1624,35 @@ textarea {
   background: rgba(255, 255, 255, 0.08);
   color: #b4b4b0;
   font-size: 11px;
+}
+
+/* The Bastion app icon, or a styled "B" when the brand art was not prepared at build time. */
+.bastion-mark {
+  display: inline-grid;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #fff;
+  color: #243043;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 1;
+  text-transform: none;
+}
+
+.bastion-mark img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.profile-bastion-mark {
+  width: 28px;
+  height: 28px;
 }
 
 .profile-copy {
@@ -4227,28 +4278,39 @@ textarea {
   left: 11px;
 }
 
-.composer-mention-shape-pebble {
+.composer-mention-shape-galet,
+.composer-mention-shape-meduse {
   border-radius: 47% 53% 50% 50%;
 }
 
 .composer-mention-shape-squircle,
-.composer-mention-shape-tablet {
+.composer-mention-shape-capsule,
+.composer-mention-shape-carre {
   border-radius: 4px;
 }
 
-.composer-mention-shape-wedge {
+.composer-mention-shape-triangle {
   clip-path: polygon(50% 0, 100% 88%, 75% 100%, 25% 100%, 0 88%);
 }
 
-.composer-mention-shape-hex {
+.composer-mention-shape-hexagone {
   clip-path: polygon(24% 0, 76% 0, 100% 50%, 76% 100%, 24% 100%, 0 50%);
 }
 
-.composer-mention-shape-cloud {
+.composer-mention-shape-losange {
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+
+.composer-mention-shape-pentagone {
+  clip-path: polygon(50% 0, 100% 38%, 82% 100%, 18% 100%, 0 38%);
+}
+
+.composer-mention-shape-nuage,
+.composer-mention-shape-poulpe {
   border-radius: 58% 42% 54% 46%;
 }
 
-.composer-mention-shape-teardrop {
+.composer-mention-shape-fantome {
   clip-path: polygon(50% 0, 100% 48%, 78% 88%, 50% 100%, 22% 88%, 0 48%);
 }
 

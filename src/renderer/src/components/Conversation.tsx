@@ -16,7 +16,12 @@ import type {
   QueueSnapshot,
   UpdateBotInput,
 } from "../../../shared/ipc";
-import { MESSAGE_REACTIONS, MORE_MESSAGE_REACTIONS } from "../../../shared/ipc";
+import {
+  DEFAULT_AVATAR_SHAPE,
+  MESSAGE_REACTIONS,
+  MORE_MESSAGE_REACTIONS,
+} from "../../../shared/ipc";
+import { AVATAR_SHAPE_NAMES } from "../avatar-art";
 import type { BotMessage, BotProfile } from "../data";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
@@ -116,6 +121,7 @@ const BROWSER_ACTION_LABELS: Record<BrowserControlAction, string> = {
 };
 
 const AVATAR_COLOR_LABELS: Record<BotAvatarColor, string> = {
+  auto: "Automatic",
   black: "Black",
   brown: "Brown",
   red: "Red",
@@ -127,17 +133,6 @@ const AVATAR_COLOR_LABELS: Record<BotAvatarColor, string> = {
   violet: "Violet",
   magenta: "Magenta",
   gray: "Gray",
-};
-
-const AVATAR_SHAPE_LABELS: Record<BotAvatarShape, string> = {
-  blob: "blob",
-  pebble: "pebble",
-  squircle: "squircle",
-  tablet: "tablet",
-  wedge: "wedge",
-  hex: "hex",
-  cloud: "cloud",
-  teardrop: "teardrop",
 };
 
 function CloseIcon() {
@@ -817,7 +812,7 @@ export function Conversation(props: ConversationProps) {
     {},
   );
   const [avatarPickerOpen, setAvatarPickerOpen] = createSignal(false);
-  const [avatarShape, setAvatarShape] = createSignal<BotAvatarShape>("blob");
+  const [avatarShape, setAvatarShape] = createSignal<BotAvatarShape>(DEFAULT_AVATAR_SHAPE);
   const [avatarColor, setAvatarColor] = createSignal<BotAvatarColor>("orange");
   const [browserAddress, setBrowserAddress] = createSignal("https://www.google.com");
   const [mediaPreview, setMediaPreview] = createSignal<MediaPreview | null>(null);
@@ -1689,7 +1684,7 @@ export function Conversation(props: ConversationProps) {
                 </strong>
                 <p>
                   {props.agentStatus.message ??
-                    "Install and sign in to Codex CLI or Claude CLI, then restart OpenBot."}
+                    "Install and sign in to Codex CLI or Claude CLI, then restart Bastion."}
                 </p>
               </div>
               <Show
@@ -2292,7 +2287,8 @@ export function Conversation(props: ConversationProps) {
                         type="button"
                         class="avatar-shape-choice"
                         classList={{ "avatar-choice-selected": avatarShape() === shape }}
-                        aria-label={`${AVATAR_SHAPE_LABELS[shape]} character shape`}
+                        aria-label={`${AVATAR_SHAPE_NAMES[shape]} character shape`}
+                        title={AVATAR_SHAPE_NAMES[shape]}
                         aria-pressed={avatarShape() === shape}
                         onClick={() => {
                           setAvatarShape(shape);

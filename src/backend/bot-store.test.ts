@@ -114,6 +114,109 @@ describe("BotStore", () => {
     await expect(readFile(statePath, "utf8")).resolves.toBe(unsupported);
   });
 
+  it("reads legacy avatar shapes as Bastion shapes and never rewrites stored colors", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const home = join(root, "home");
+    const legacyBot = (id: string, avatarShape: string, avatarColor: string) => ({
+      id,
+      name: id,
+      role: "Teammate",
+      description: "",
+      notifications: true,
+      model: "gpt-5.6-luna",
+      reasoningEffort: "medium",
+      threadId: null,
+      workspacePath: join(home, "OpenBot", "Bots", id),
+      preview: "No messages yet",
+      updatedAt: null,
+      avatarShape,
+      avatarColor,
+    });
+    const legacyShapes = {
+      blob: "cercle",
+      pebble: "galet",
+      squircle: "squircle",
+      tablet: "capsule",
+      wedge: "triangle",
+      hex: "hexagone",
+      cloud: "nuage",
+      teardrop: "fantome",
+    };
+    const namedColors = [
+      "black",
+      "brown",
+      "red",
+      "orange",
+      "yellow",
+      "green",
+      "cyan",
+      "blue",
+      "violet",
+      "magenta",
+      "gray",
+    ];
+    const stored = [
+      ...Object.keys(legacyShapes).map((shape) =>
+        legacyBot(`legacy-${shape}`, shape, legacyDefaultColor(`legacy-${shape}`)),
+      ),
+      // The color assigned automatically before Bastion is kept, not switched to `auto`.
+      legacyBot("auto-colored", "cloud", legacyDefaultColor("auto-colored")),
+      legacyBot("bastion", "poulpe", legacyDefaultColor("bastion")),
+      // `squircle` is both a legacy and a Bastion id: every explicit color survives.
+      ...namedColors.map((color) => legacyBot(`squircle-${color}`, "squircle", color)),
+      legacyBot("squircle-auto", "squircle", "auto"),
+    ];
+    await mkdir(userData, { recursive: true });
+    await writeFile(
+      join(userData, "bots.json"),
+      JSON.stringify({ version: 1, examplesInitialized: true, bots: stored }),
+    );
+
+    const store = new BotStore(userData, home);
+    await store.initialize();
+    const expectColorsKept = (bots: Map<string, { avatarColor: string }>) => {
+      for (const bot of stored) expect(bots.get(bot.id)?.avatarColor).toBe(bot.avatarColor);
+    };
+    const bots = new Map(store.list().map((bot) => [bot.id, bot]));
+    for (const [legacy, bastion] of Object.entries(legacyShapes)) {
+      expect(bots.get(`legacy-${legacy}`)?.avatarShape).toBe(bastion);
+    }
+    expect(bots.get("auto-colored")).toMatchObject({
+      avatarShape: "nuage",
+      avatarColor: legacyDefaultColor("auto-colored"),
+    });
+    expect(bots.get("bastion")?.avatarShape).toBe("poulpe");
+    expectColorsKept(bots);
+
+    const created = await store.createBot();
+    expect(created.avatarColor).toBe("auto");
+    await expect(
+      store.updateBot({ botId: created.id, avatarShape: "meduse", avatarColor: "auto" }),
+    ).resolves.toMatchObject({ avatarShape: "meduse", avatarColor: "auto" });
+
+    // Saving and reloading twice still keeps every stored color.
+    for (let reload = 0; reload < 2; reload += 1) {
+      const reloaded = new BotStore(userData, home);
+      await reloaded.initialize();
+      const reloadedBots = new Map(reloaded.list().map((bot) => [bot.id, bot]));
+      expectColorsKept(reloadedBots);
+      expect(reloadedBots.get("legacy-blob")?.avatarShape).toBe("cercle");
+      expect(reloadedBots.get(created.id)?.avatarColor).toBe("auto");
+      await reloaded.createBot();
+    }
+  });
+
+  it("refuses unknown avatar shapes instead of overwriting the state", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    await writeStateWithUnknownShape(userData);
+    const store = new BotStore(userData, join(root, "home"));
+    await expect(store.initialize()).rejects.toThrow("refusing to overwrite");
+  });
+
   it("persists editable agent settings", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);
@@ -176,3 +279,51 @@ describe("BotStore", () => {
     expect(restored.list()).toEqual([]);
   });
 });
+
+/** The color bots created before the Bastion avatars received automatically at creation. */
+function legacyDefaultColor(id: string): string {
+  const colors = [
+    "black",
+    "brown",
+    "red",
+    "orange",
+    "yellow",
+    "green",
+    "cyan",
+    "blue",
+    "violet",
+    "magenta",
+    "gray",
+  ];
+  let hash = 0;
+  for (const character of `${id}:color`) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+  return colors[hash % colors.length] ?? "orange";
+}
+
+async function writeStateWithUnknownShape(userData: string): Promise<void> {
+  await mkdir(userData, { recursive: true });
+  await writeFile(
+    join(userData, "bots.json"),
+    JSON.stringify({
+      version: 1,
+      examplesInitialized: true,
+      bots: [
+        {
+          id: "chief",
+          name: "Chief",
+          role: "",
+          description: "",
+          notifications: true,
+          model: "gpt-5.6-luna",
+          reasoningEffort: "medium",
+          threadId: null,
+          workspacePath: "/tmp/chief",
+          preview: "",
+          updatedAt: null,
+          avatarShape: "dodecahedron",
+          avatarColor: "red",
+        },
+      ],
+    }),
+  );
+}
