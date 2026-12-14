@@ -369,6 +369,8 @@ describe("direct add flow", () => {
     const second = await add(`${server.url}/`);
     expect(second).toBe(first);
     expect(service.list()).toHaveLength(1);
+    // Each save starts a test read; let it finish writing before the folder is removed.
+    await service.test(first ?? "");
   });
 
   it("falls back to the SSE transport", async () => {
