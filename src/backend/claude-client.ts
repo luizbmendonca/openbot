@@ -15,6 +15,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { APP_NAME } from "../shared/branding";
 import type { AgentProvider } from "./agent-client";
 import type { ClaudeCliInfo } from "./cli";
 import {
@@ -425,11 +426,11 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         tools: [
           tool(
             "open",
-            "Open an HTTP(S) URL in OpenBot's private browser.",
+            `Open an HTTP(S) URL in ${APP_NAME}'s private browser.`,
             { url: z.string() },
             (args) => call("openbot_browser", "open", args),
           ),
-          tool("list_tabs", "List OpenBot browser tabs.", {}, (args) =>
+          tool("list_tabs", `List ${APP_NAME} browser tabs.`, {}, (args) =>
             call("openbot_browser", "list_tabs", args),
           ),
           tool(
@@ -440,7 +441,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           ),
           tool(
             "act",
-            "Click, type, press a key, scroll, navigate, or reload in OpenBot's browser.",
+            `Click, type, press a key, scroll, navigate, or reload in ${APP_NAME}'s browser.`,
             {
               tabId: z.string(),
               revision: z.number().int(),
@@ -458,7 +459,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           tool("screenshot", "Capture the visible browser page.", { tabId: z.string() }, (args) =>
             call("openbot_browser", "screenshot", args),
           ),
-          tool("close_tab", "Close an OpenBot browser tab.", { tabId: z.string() }, (args) =>
+          tool("close_tab", `Close a ${APP_NAME} browser tab.`, { tabId: z.string() }, (args) =>
             call("openbot_browser", "close_tab", args),
           ),
         ],
@@ -467,12 +468,15 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         name: "openbot",
         version: "0.1.0",
         tools: [
-          tool("list_agents", "List OpenBot agents that can receive local messages.", {}, (args) =>
-            call("openbot", "list_agents", args),
+          tool(
+            "list_agents",
+            `List ${APP_NAME} agents that can receive local messages.`,
+            {},
+            (args) => call("openbot", "list_agents", args),
           ),
           tool(
             "send_message",
-            "Send an asynchronous message or local files to OpenBot teammates.",
+            `Send an asynchronous message or local files to ${APP_NAME} teammates.`,
             {
               recipientBotIds: z.array(z.string()).min(1).max(32),
               text: z.string().min(1).max(100_000),

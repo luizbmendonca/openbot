@@ -1,0 +1,41 @@
+// @vitest-environment node
+
+import { describe, expect, it } from "vitest";
+import { LEGACY_BOT_AVATAR_SHAPES } from "../shared/ipc";
+import { parseUpdateBot } from "./update-bot-input";
+
+describe("parseUpdateBot", () => {
+  it.each(Object.entries(LEGACY_BOT_AVATAR_SHAPES))(
+    "accepts the legacy shape %s and normalizes it to %s",
+    (legacy, bastion) => {
+      expect(parseUpdateBot({ botId: "chief", avatarShape: legacy })).toEqual({
+        botId: "chief",
+        avatarShape: bastion,
+      });
+    },
+  );
+
+  it("keeps Bastion shapes and explicit colors as sent", () => {
+    expect(
+      parseUpdateBot({ botId: "chief", avatarShape: "poulpe", avatarColor: "magenta" }),
+    ).toEqual({ botId: "chief", avatarShape: "poulpe", avatarColor: "magenta" });
+    expect(parseUpdateBot({ botId: "chief", avatarColor: "auto" })).toEqual({
+      botId: "chief",
+      avatarColor: "auto",
+    });
+  });
+
+  it("rejects unknown shapes, colors and malformed requests", () => {
+    expect(() => parseUpdateBot({ botId: "chief", avatarShape: "star" })).toThrow(
+      "Invalid avatar shape.",
+    );
+    expect(() => parseUpdateBot({ botId: "chief", avatarShape: "toString" })).toThrow(
+      "Invalid avatar shape.",
+    );
+    expect(() => parseUpdateBot({ botId: "chief", avatarColor: "pink" })).toThrow(
+      "Invalid avatar color.",
+    );
+    expect(() => parseUpdateBot({ avatarShape: "blob" })).toThrow("botId is required.");
+    expect(() => parseUpdateBot(null)).toThrow("Invalid bot update request.");
+  });
+});

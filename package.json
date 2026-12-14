@@ -1,6 +1,6 @@
 {
   "name": "openbot",
-  "productName": "OpenBot",
+  "productName": "Bastion",
   "version": "0.1.11",
   "description": "A local-first multi-agent desktop workspace for Codex and Claude.",
   "author": {
@@ -34,9 +34,11 @@
   },
   "scripts": {
     "postinstall": "install-electron",
-    "dev": "electron-vite dev --watch",
+    "dev": "bun run brand:prepare:optional && electron-vite dev --watch",
     "dev:reset": "bun scripts/reset-dev-state.ts",
-    "build": "electron-vite build",
+    "brand:prepare": "bun scripts/prepare-bastion-assets.ts && bun scripts/prepare-bastion-avatars.ts",
+    "brand:prepare:optional": "bun scripts/prepare-bastion-assets.ts --optional && bun scripts/prepare-bastion-avatars.ts --optional",
+    "build": "bun run brand:prepare:optional && electron-vite build",
     "preview": "electron-vite preview",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:renderer": "tsc --noEmit -p tsconfig.web.json",
@@ -55,14 +57,14 @@
     "release:minor": "bun scripts/prepare-release.ts minor",
     "release:major": "bun scripts/prepare-release.ts major",
     "check": "bun run lint && bun run typecheck && bun run test && bun run test:browser && bun run build",
-    "package": "bun run build && electron-builder --dir --mac --arm64 --config.mac.identity=null --config.mac.notarize=false",
+    "package": "bun run brand:prepare && bun run build && electron-builder --dir --mac --arm64 --config.mac.identity=null --config.mac.notarize=false",
     "verify:package": "bun scripts/verify-macos-package.ts",
     "package:verify": "bun run package && bun run verify:package",
-    "package:win": "bun run build && electron-builder --dir --win --x64 --publish never",
+    "package:win": "bun run brand:prepare && bun run build && electron-builder --dir --win --x64 --publish never",
     "verify:package:win": "bun scripts/verify-windows-package.ts",
     "package:win:verify": "bun run package:win && bun run verify:package:win",
-    "dist:mac": "bun run build && electron-builder --mac --arm64 --publish never --config.mac.identity=null --config.mac.notarize=false",
-    "dist:win": "bun run build && electron-builder --win nsis --x64 --publish never"
+    "dist:mac": "bun run brand:prepare && bun run build && electron-builder --mac --arm64 --publish never --config.mac.identity=null --config.mac.notarize=false",
+    "dist:win": "bun run brand:prepare && bun run build && electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.228",

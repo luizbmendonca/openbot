@@ -130,6 +130,7 @@ async function main(): Promise<void> {
     if (
       headerSnapshot.text.includes("Electron/") ||
       headerSnapshot.text.includes("OpenBot/") ||
+      headerSnapshot.text.includes("Bastion/") ||
       identity.requestHeaders["user-agent"] !== identity.navigatorUserAgent ||
       (clientHintBrands.length > 0 &&
         identity.navigatorBrands.some(

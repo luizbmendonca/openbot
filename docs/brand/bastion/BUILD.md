@@ -12,3 +12,17 @@ O acervo fica no ChatGPT Sites. Os artefatos já saem do build com os ícones em
 | Janela do app | [O mesmo PNG](https://bastion-assets.bmn-luiz.chatgpt.site/v1/icon.png), incluído localmente pelo Vite. |
 
 A [branch do piloto](https://github.com/luizbmendonca/openbot/tree/codex/bastion-piloto) usa `scripts/prepare-bastion-assets.ts` antes de empacotar, com o diretório HTTPS `https://bastion-assets.bmn-luiz.chatgpt.site/v1/` como padrão. `BASTION_BRAND_URL` permite informar um espelho com os mesmos arquivos. `BASTION_BRAND_DIR` permite usar uma cópia local. O nome exibido na instalação e no app é **Bastion**.
+
+## Desktop Bastion nesta base
+
+`bun run brand:prepare` baixa os ícones para `build/bastion/` e o pacote de avatares para
+`build/bastion/avatar-pack.generated.json`, ambos fora do Git, e falha se o acervo estiver
+inacessível ou um hash divergir. Os scripts de empacotamento e de distribuição o executam antes do
+build. `bun run dev` e `bun run build` usam `--optional`: sem cache válido e sem origem
+configurada, não acessam a rede, e o app mostra um "B" e as silhuetas internas.
+
+| Variável | Uso |
+| --- | --- |
+| `BASTION_BRAND_DIR` / `BASTION_BRAND_URL` | Cópia local ou espelho HTTPS de `icon.icns`, `icon.ico` e `icon.png`. |
+| `BASTION_AVATAR_PACK` / `BASTION_AVATAR_PACK_URL` | Arquivo local ou URL HTTPS do `pack.json`. |
+| `BASTION_BRAND_CHECKSUMS` / `BASTION_AVATAR_PACK_SHA256` | Só para testes com arte que não é a publicada: substituem os hashes fixados e avisam no log. Aceitas apenas com `--optional`; o modo estrito (empacotamento e release) as recusa. |

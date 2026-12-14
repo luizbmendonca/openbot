@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { APP_NAME } from "../../../shared/branding";
 import type {
   AgentProviderId,
   AgentProviderState,
@@ -8,6 +9,7 @@ import type {
   MacPermissionId,
   MacPermissionsState,
 } from "../../../shared/ipc";
+import { BastionMark } from "./BastionMark";
 import { ProviderPicker, type ProviderPickerOption } from "./ProviderPicker";
 
 interface InitialSetupProps {
@@ -92,7 +94,7 @@ export function InitialSetup(props: InitialSetupProps) {
     try {
       setPermissions(await window.openbot.getMacPermissions());
     } catch (cause) {
-      setError(errorMessage(cause, "OpenBot could not read macOS permissions."));
+      setError(errorMessage(cause, `${APP_NAME} could not read macOS permissions.`));
     }
   }
 
@@ -110,7 +112,7 @@ export function InitialSetup(props: InitialSetupProps) {
     try {
       setPermissions(await window.openbot.requestMacPermission(permission));
     } catch (cause) {
-      setError(errorMessage(cause, "OpenBot could not open this macOS permission."));
+      setError(errorMessage(cause, `${APP_NAME} could not open this macOS permission.`));
     } finally {
       setPermissionBusy(null);
     }
@@ -124,7 +126,7 @@ export function InitialSetup(props: InitialSetupProps) {
     try {
       await props.onSave(provider);
     } catch (cause) {
-      setError(errorMessage(cause, "OpenBot could not save your provider."));
+      setError(errorMessage(cause, `${APP_NAME} could not save your provider.`));
       setSaving(false);
     }
   }
@@ -139,7 +141,10 @@ export function InitialSetup(props: InitialSetupProps) {
         aria-describedby="initial-setup-description"
       >
         <header class="initial-setup-header">
-          <p class="initial-setup-eyebrow">OpenBot setup</p>
+          <p class="initial-setup-eyebrow">
+            <BastionMark />
+            {APP_NAME} setup
+          </p>
           <h1 id="initial-setup-title">
             {props.reviewing ? "Providers & permissions" : "Choose your provider"}
           </h1>

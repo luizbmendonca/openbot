@@ -754,7 +754,7 @@ export class MailboxStore {
       const value: unknown = JSON.parse(await readFile(this.#statePath, "utf8"));
       if (!isStoredState(value)) {
         throw new Error(
-          "Mailbox state is corrupt or from a newer OpenBot version; refusing to overwrite it.",
+          "Mailbox state is corrupt or from a newer Bastion version; refusing to overwrite it.",
         );
       }
       return value;

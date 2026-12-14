@@ -94,7 +94,7 @@ jobs:
         run: |
           # Apple Silicon only runs signed code, so the app must carry a valid ad-hoc signature.
           # A Developer ID here means the unsigned release contract changed unexpectedly.
-          app_path="dist/mac-arm64/OpenBot.app"
+          app_path="dist/mac-arm64/Bastion.app"
           test -d "$app_path"
           codesign --verify --verbose=2 "$app_path"
           details="$(codesign --display --verbose=2 "$app_path" 2>&1)"
@@ -130,10 +130,10 @@ jobs:
       - name: Generate macOS release SBOM
         uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
         with:
-          path: dist/mac-arm64/OpenBot.app
+          path: dist/mac-arm64/Bastion.app
           format: spdx-json
-          output-file: dist/OpenBot-${{ env.RELEASE_VERSION }}-macos.spdx.json
-          artifact-name: OpenBot-${{ env.RELEASE_VERSION }}-macOS-SBOM
+          output-file: dist/Bastion-${{ env.RELEASE_VERSION }}-macos.spdx.json
+          artifact-name: Bastion-${{ env.RELEASE_VERSION }}-macOS-SBOM
           upload-artifact: false
           upload-release-assets: false
 
@@ -211,8 +211,8 @@ jobs:
         with:
           path: dist/win-unpacked
           format: spdx-json
-          output-file: dist/OpenBot-${{ env.RELEASE_VERSION }}-windows.spdx.json
-          artifact-name: OpenBot-${{ env.RELEASE_VERSION }}-Windows-SBOM
+          output-file: dist/Bastion-${{ env.RELEASE_VERSION }}-windows.spdx.json
+          artifact-name: Bastion-${{ env.RELEASE_VERSION }}-Windows-SBOM
           upload-artifact: false
           upload-release-assets: false
 
@@ -277,5 +277,5 @@ jobs:
               --generate-notes \
               --latest \
               --repo "$GITHUB_REPOSITORY" \
-              --title "OpenBot $RELEASE_TAG"
+              --title "Bastion $RELEASE_TAG"
           fi

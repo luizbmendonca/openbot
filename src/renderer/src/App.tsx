@@ -1,5 +1,6 @@
 import { batch, createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { createMutable } from "solid-js/store";
+import { APP_NAME } from "../../shared/branding";
 import type {
   AccountUsage,
   AgentEvent,
@@ -19,6 +20,7 @@ import type {
   UpdateBotInput,
   UpdateStatus,
 } from "../../shared/ipc";
+import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
 import { Conversation } from "./components/Conversation";
 import { InitialSetup } from "./components/InitialSetup";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
@@ -162,7 +164,7 @@ export function App() {
       window.openbot
         .getAppInfo()
         .then(setAppInfo)
-        .catch(() => setAppInfo({ name: "OpenBot", version: "unavailable", platform: "darwin" })),
+        .catch(() => setAppInfo({ name: APP_NAME, version: "unavailable", platform: "darwin" })),
       window.openbot.agent
         .getStatus()
         .then(setAgentStatus)
@@ -626,7 +628,9 @@ export function App() {
   return (
     <Show
       when={setupLoaded() && appInfo() !== null}
-      fallback={<div class="initial-setup-screen" role="status" aria-label="Loading OpenBot" />}
+      fallback={
+        <div class="initial-setup-screen" role="status" aria-label={`Loading ${APP_NAME}`} />
+      }
     >
       <Show
         when={setupState()?.completed}
@@ -741,8 +745,8 @@ function toBotProfile(stored: BotSummary): BotProfile {
         : stored.avatarColor
           ? accentForAvatarColor(stored.avatarColor)
           : accentForBot(stored.id),
-    avatarShape: stored.avatarShape ?? "blob",
-    avatarColor: stored.avatarColor ?? "orange",
+    avatarShape: normalizeAvatarShape(stored.avatarShape) ?? DEFAULT_AVATAR_SHAPE,
+    avatarColor: stored.avatarColor ?? "auto",
     time: stored.updatedAt ? formatTime(stored.updatedAt) : "now",
     preview: cleanPreview(stored.preview),
   };

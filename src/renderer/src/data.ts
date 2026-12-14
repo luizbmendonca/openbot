@@ -55,6 +55,7 @@ export interface BotProfile {
 
 export function accentForAvatarColor(color: BotAvatarColor): BotAccent {
   const accents: Record<BotAvatarColor, BotAccent> = {
+    auto: "neutral",
     black: "neutral",
     brown: "coral",
     red: "coral",
