@@ -23,7 +23,7 @@ import type {
   UpdateStatus,
 } from "../../shared/ipc";
 import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
-import { AGENT_PROVIDER_IDS } from "../../shared/providers";
+import { AGENT_PROVIDER_IDS, providerOfModel } from "../../shared/providers";
 import type { ResearchBoard } from "../../shared/research";
 import type { RoutineBoard } from "../../shared/routines";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
@@ -267,12 +267,22 @@ export function App() {
       .catch(() => undefined);
   });
 
-  // Only whether chat is ready reloads the conversation: a provider flapping between starting
-  // and failed must not re-read it each time.
+  // Only whether chat is ready, or whether the active agent's own provider is available, reloads
+  // the conversation: a provider flapping between checking and failed must not re-read it each time.
   const chatReady = createMemo(() => agentStatus().phase === "ready");
+  const activeProviderAvailable = createMemo(() => {
+    const model = activeBot()?.model;
+    if (!model) return false;
+    const provider = providerOfModel(model);
+    return (
+      (agentStatus().providers ?? []).find((candidate) => candidate.id === provider)?.state ===
+      "available"
+    );
+  });
   createEffect(() => {
     const botId = activeBotId();
     chatReady();
+    activeProviderAvailable();
     if (!botId) return;
     loadConversation(botId);
   });
@@ -315,6 +325,15 @@ export function App() {
       .catch((error) => {
         current.failedAt = Date.now();
         appendUiError(botId, error, "Load failed");
+        // A first load that fails still shows its error card, and reads once more by itself
+        // after the backoff, through the same one-in-flight and backoff rules.
+        if (conversationLoaded()[botId] === true) return;
+        setConversationLoaded((loaded) => ({ ...loaded, [botId]: true }));
+        if (current.timer) return;
+        current.timer = setTimeout(() => {
+          current.timer = undefined;
+          if (conversationLoads.get(botId) === current) loadConversation(botId);
+        }, CONVERSATION_RETRY_MS);
       })
       .finally(() => {
         current.inFlight = false;

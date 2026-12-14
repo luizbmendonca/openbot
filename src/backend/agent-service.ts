@@ -1363,7 +1363,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       replyToMessageId: string | null;
     },
   ): Promise<QueuedMessageReceipt> {
-    await this.ensureProvider(providerForBot(bot));
+    const provider = providerForBot(bot);
+    // The person's message is an explicit action: within the retry cooldown it still tries to
+    // start the provider once, as Retry does.
+    if (!this.#clients.has(provider) && this.#coolingDown(provider)) {
+      this.#providerRuntimes[provider].allowRetry?.();
+    }
+    await this.ensureProvider(provider);
     const receipt = await this.#mailbox.enqueue({
       sender: { kind: "user" },
       recipientBotIds: [bot.id],
@@ -1717,7 +1723,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         });
         await client.stop().catch(() => undefined);
         await this.#settleFailedProvider(provider, message, hadClients);
-        this.#recordStartFailure(provider);
+        // Signing in is the person's step: retrying by itself cannot succeed before it.
+        this.#recordStartFailure(provider, { autoRetry: false });
         return;
       }
       if (provider === "codex" && account.account.type !== "chatgpt") {
@@ -1845,11 +1852,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /**
    * Starts a provider's retry cooldown, and schedules its one automatic retry for when it ends:
    * only if an agent still uses the provider then. A retry that fails starts the next cooldown.
+   * A provider that needs sign-in gets no automatic retry.
    */
-  #recordStartFailure(provider: AgentProvider): void {
+  #recordStartFailure(provider: AgentProvider, options: { autoRetry?: boolean } = {}): void {
     if (!RETRY_COOLDOWN_PROVIDERS.has(provider) || this.#stopping) return;
     this.#providerFailedAt.set(provider, this.#now());
     this.#clearAutoRetry(provider);
+    if (options.autoRetry === false) return;
     const timer = setTimeout(() => {
       this.#autoRetryTimers.delete(provider);
       if (this.#stopping || !this.#initialized) return;

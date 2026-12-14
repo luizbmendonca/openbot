@@ -3943,6 +3943,62 @@ describe.sequential("AgentService provider retry cooldown", () => {
     expect(used.resolveCli).toHaveBeenCalledTimes(3);
   });
 
+  it("does not retry a Copilot that needs sign-in by itself when its cooldown ends", async () => {
+    const cooldownMs = 150;
+    const copilot = fakeCopilot({
+      configure: (sdk) => {
+        sdk.auth = { isAuthenticated: false, statusMessage: "Not logged in" };
+      },
+    });
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("Missing Copilot runtime.");
+    const resolveCli = vi.fn(runtime.resolveCli);
+    const { store, mailbox } = stores();
+    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: { copilot: { ...runtime, resolveCli } },
+      providerRetryCooldownMs: cooldownMs,
+    });
+    service = agents;
+    await agents.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "copilot:auto" });
+    await agents.readConversation("chief");
+    expect(copilotState(agents)).toBe("sign-in-required");
+    const starts = resolveCli.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, cooldownMs + 150));
+    expect(resolveCli).toHaveBeenCalledTimes(starts);
+  });
+
+  it("tries a cooling-down Copilot once when the person sends a message", async () => {
+    let now = 1_000_000;
+    const { agents, store, control, resolveCli, allowRetry } = failingCopilot({
+      now: () => now,
+    });
+    await agents.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "copilot:auto" });
+    await agents.readConversation("chief");
+    expect(resolveCli).toHaveBeenCalledTimes(1);
+    expect(copilotState(agents)).toBe("error");
+
+    // Within the cooldown, the message is an explicit action: one start, with the runtime retry
+    // allowed, and nothing else.
+    now += 1_000;
+    await expect(agents.sendMessage({ botId: "chief", text: "Still there?" })).rejects.toThrow(
+      /Could not download the Copilot runtime/,
+    );
+    expect(allowRetry).toHaveBeenCalledTimes(1);
+    expect(resolveCli).toHaveBeenCalledTimes(2);
+
+    control.failing = false;
+    await expect(agents.sendMessage({ botId: "chief", text: "And now?" })).resolves.toMatchObject({
+      deliveries: [expect.anything()],
+    });
+    expect(allowRetry).toHaveBeenCalledTimes(2);
+    expect(resolveCli).toHaveBeenCalledTimes(3);
+    expect(copilotState(agents)).toBe("available");
+  });
+
   it("honours a switch offer the person saw while Copilot retries, and refuses it once Copilot works", async () => {
     const { agents, store, control } = failingCopilot();
     await agents.initialize();

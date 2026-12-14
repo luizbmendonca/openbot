@@ -643,9 +643,7 @@ async function requestMacPermission(permission: MacPermissionId): Promise<MacPer
 
 function parseProvider(input: unknown): AgentProviderId {
   if (!input || typeof input !== "object") throw new Error("Setup input is required.");
-  const provider = Reflect.get(input, "preferredProvider");
-  if (!isAgentProviderId(provider)) throw new Error("Unknown provider.");
-  return provider;
+  return parseProviderId(Reflect.get(input, "preferredProvider"));
 }
 
 function parseProviderId(input: unknown): AgentProviderId {

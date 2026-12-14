@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-lib
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentEvent,
+  AgentProviderState,
   AgentStatus,
   AttachmentImportEvent,
   BotSummary,
@@ -1080,6 +1081,81 @@ describe("OpenBot connected desktop shell", () => {
     emitAgentEvent?.({ type: "error", botId: "chief", code: "x", message: failure.message });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.getAllByText(/Could not download the Copilot runtime/)).toHaveLength(1);
+  });
+
+  it("shows a failed first load's error and reads the conversation again after the backoff", async () => {
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout", "Date"],
+    });
+    try {
+      let reads = 0;
+      vi.mocked(window.openbot.agent.readConversation).mockImplementation(async (botId) => {
+        reads += 1;
+        if (reads === 1) throw new Error("Could not read the stored conversation.");
+        return {
+          botId,
+          threadId: "thread-chief",
+          activeTurnId: null,
+          revision: 1,
+          messages: [
+            {
+              id: "restored-after-retry",
+              author: "assistant",
+              text: "Restored after the retry",
+              createdAt: "2026-08-12T10:00:00.000Z",
+              status: "completed",
+            },
+          ],
+        };
+      });
+      render(() => <App />);
+      // The error card shows even though no conversation ever loaded.
+      expect(
+        await screen.findByText("Could not read the stored conversation."),
+      ).toBeInTheDocument();
+      expect(reads).toBe(1);
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(reads).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(await screen.findByText("Restored after the retry")).toBeInTheDocument();
+      expect(reads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("re-reads the conversation once when the active agent's provider becomes available", async () => {
+    const withCodex = (state: AgentProviderState): AgentStatus => ({
+      phase: "ready",
+      cliVersion: "2.1.231",
+      auth: { kind: "unknown" },
+      providers: [
+        { id: "codex", state, version: null, message: null },
+        { id: "claude", state: "available", version: "2.1.231", message: null },
+      ],
+      capabilities: { chat: "ready", browser: "ready", computerUse: "unavailable" },
+      message: null,
+      fullAccess: true,
+    });
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValue(withCodex("error"));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await waitFor(() => expect(window.openbot.agent.readConversation).toHaveBeenCalledTimes(1));
+
+    // Codex flapping between checking and failed re-reads nothing.
+    emitAgentEvent?.({ type: "status", status: withCodex("checking") });
+    emitAgentEvent?.({ type: "status", status: withCodex("error") });
+    emitAgentEvent?.({ type: "status", status: withCodex("checking") });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(window.openbot.agent.readConversation).toHaveBeenCalledTimes(1);
+
+    // Chief runs on Codex: Codex connecting re-reads its history once.
+    emitAgentEvent?.({ type: "status", status: withCodex("available") });
+    emitAgentEvent?.({ type: "status", status: withCodex("available") });
+    await waitFor(() => expect(window.openbot.agent.readConversation).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(window.openbot.agent.readConversation).toHaveBeenCalledTimes(2);
   });
 
   it("shows why a switch to the fallback was refused, and retries the failed provider from the offer", async () => {
