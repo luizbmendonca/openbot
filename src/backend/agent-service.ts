@@ -427,6 +427,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #pendingPrompts = new Map<RequestId, PendingPrompt>();
   readonly #itemTurns = new Map<string, string>();
   readonly #turnAssociations = new Map<string, Promise<void>>();
+  /**
+   * Turns whose completion already arrived. A turn can complete while its delivery is still being
+   * recorded as running; that late record must not make the finished turn active again.
+   */
+  readonly #finishedTurns = new Set<string>();
   readonly #drainingBots = new Set<string>();
   readonly #scheduledDrains = new Set<string>();
   readonly #drainTasks = new Map<string, Promise<void>>();
@@ -2637,7 +2642,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       // The runtime may have died while the turn was recorded: its exit already ended the turn on
       // screen, and its delivery awaits recovery. A dead turn must not own the conversation again,
       // or the recovered reply would never replace its stopped one.
-      if (this.#clients.get(client.provider) === client) current.activeTurnId = response.turn.id;
+      // The turn may also have completed during those awaits: a finished turn never becomes
+      // active again, or the agent's queue and conversation reads would wait on it forever.
+      if (
+        this.#clients.get(client.provider) === client &&
+        !this.#finishedTurns.has(response.turn.id)
+      ) {
+        current.activeTurnId = response.turn.id;
+      }
       this.#syncDeliveryMessage(current, delivery.id);
       this.#emitQueue(bot.id);
       this.#emitConversation(current);
@@ -3122,6 +3134,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             providerLevel: isProviderLevelError(turnError, error?.codexErrorInfo),
           });
         }
+        this.#rememberFinishedTurn(turnId);
         if (this.#contextBudgets.get(threadId)?.compactionTurnId === turnId) {
           this.#turnErrors.delete(turnId);
           this.#finishContextCompaction(botId, threadId, status);
@@ -3180,6 +3193,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         this.#emitError(`agent_${notification.method}`, message, botId);
       }
+    }
+  }
+
+  #rememberFinishedTurn(turnId: string): void {
+    this.#finishedTurns.add(turnId);
+    // Only a recent completion can race its own start; keep the set small.
+    if (this.#finishedTurns.size > 256) {
+      const oldest = this.#finishedTurns.values().next().value;
+      if (oldest !== undefined) this.#finishedTurns.delete(oldest);
     }
   }
 

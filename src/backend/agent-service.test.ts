@@ -4429,6 +4429,16 @@ describe.sequential("AgentService provider retry cooldown", () => {
       text: "Routine while Copilot is down",
       idempotencyKey: "routine.cooldown.1",
     });
+    // The routine's delivery fails on its own drain, after the mailbox writes: wait for that.
+    await waitFor(() =>
+      events.some(
+        (event) =>
+          event.type === "error" &&
+          event.botId === "chief" &&
+          event.code === "delivery_start_failed",
+      ),
+    );
+    // Then leave room for any duplicate report or extra install attempt to show up.
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(resolveCli).toHaveBeenCalledTimes(1);
     expect(allowRetry).not.toHaveBeenCalled();
