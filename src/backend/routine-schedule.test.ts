@@ -18,6 +18,11 @@ describe("dueSlots", () => {
       count: 3,
       first: { identity: "daily.UTC.2026-12-10 09:00", instant: at("2026-12-10T09:00:00Z") },
       latest: { identity: "daily.UTC.2026-12-12 09:00", instant: at("2026-12-12T09:00:00Z") },
+      slots: [
+        { identity: "daily.UTC.2026-12-10 09:00", instant: at("2026-12-10T09:00:00Z") },
+        { identity: "daily.UTC.2026-12-11 09:00", instant: at("2026-12-11T09:00:00Z") },
+        { identity: "daily.UTC.2026-12-12 09:00", instant: at("2026-12-12T09:00:00Z") },
+      ],
     });
     // (from, now]: a slot at `from` is not due again; one at `now` is.
     expect(dueSlots(daily, "r", at("2026-12-10T09:00:00Z"), at("2026-12-10T09:00:00Z")).count).toBe(

@@ -1,6 +1,9 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 
 export const WEBHOOK_MAX_BYTES = 16_384;
+/** Why an event over WEBHOOK_MAX_BYTES is refused; the limit counts the body as sent. */
+export const WEBHOOK_TOO_LARGE_MESSAGE =
+  "The event body exceeds 16 KB, counting its JSON escaping; send less text.";
 export const WEBHOOK_SIGNATURE_HEADER = "x-openbot-signature";
 /** How long a client may take to send a whole event. */
 export const WEBHOOK_READ_TIMEOUT_MS = 10_000;
@@ -109,7 +112,7 @@ export class RoutineWebhookServer {
       for await (const chunk of request) {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         size += buffer.length;
-        if (size > WEBHOOK_MAX_BYTES) throw new WebhookError(413, "The event exceeds 16 KB.");
+        if (size > WEBHOOK_MAX_BYTES) throw new WebhookError(413, WEBHOOK_TOO_LARGE_MESSAGE);
         chunks.push(buffer);
       }
     } catch (error) {

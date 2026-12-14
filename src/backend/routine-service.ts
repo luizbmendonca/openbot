@@ -8,9 +8,14 @@ import {
   type RoutineDraft,
 } from "../shared/routines";
 import { isRecord } from "./protocol";
-import { type DueSlots, dueSlots, normalizeSchedule } from "./routine-schedule";
+import { dueSlots, identityPrefix, normalizeSchedule, type ScheduleSlot } from "./routine-schedule";
 import type { RoutineState, RoutineStore } from "./routine-store";
-import { RoutineWebhookServer, WEBHOOK_MAX_BYTES, WebhookError } from "./routine-webhook";
+import {
+  RoutineWebhookServer,
+  WEBHOOK_MAX_BYTES,
+  WEBHOOK_TOO_LARGE_MESSAGE,
+  WebhookError,
+} from "./routine-webhook";
 
 /** What the routine service needs from the agents: existence and an idempotent mailbox. */
 export interface RoutinePort {
@@ -59,6 +64,23 @@ const VERSION_CHANGED_DETAIL = "Routine changed; approve the new version.";
 const ROUTINE_DELETED_DETAIL = "The routine was deleted.";
 const STARTING_MESSAGE = "Routines are starting. Try again in a moment.";
 const ENDED_MESSAGE = "This routine has ended; it no longer runs on schedule or from events.";
+const PAST_END_MESSAGE = "The end date must be in the future.";
+const STALE_MISSED_MESSAGE = "A newer scheduled run already exists; the missed run was dropped.";
+/**
+ * A gap between two checks longer than this, while the app is open, means the computer slept or
+ * the app froze: the slots in that gap are handled as missed, like slots that came due while the
+ * app was closed. It is at least twice the tick, so a normal late tick is never a gap.
+ */
+const SLEEP_GAP_MS = 5 * 60_000;
+/** The most slots one normal tick materializes; older ones in the same tick are dropped. */
+const MAX_SLOTS_PER_TICK = 5;
+
+/** What identifies when a schedule runs; the missed-run policy is left out. */
+function scheduleTiming(schedule: Routine["schedule"]): string {
+  if (!schedule) return "";
+  const { missed: _missed, ...timing } = schedule;
+  return JSON.stringify(timing, Object.keys(timing).sort());
+}
 
 /** Whether a routine's end date has passed: nothing but a manual fire creates occurrences. */
 export function routineEnded(routine: Pick<Routine, "endsAt">, now: number): boolean {
@@ -98,6 +120,7 @@ export class RoutineService {
   readonly #inFlight = new Set<Promise<unknown>>();
   readonly #openedAt: number;
   readonly #tickMs: number;
+  readonly #sleepGapMs: number;
   readonly #webhook: RoutineWebhookServer;
   #webhookError: string | null = null;
   #webhookSync: Promise<void> = Promise.resolve();
@@ -110,6 +133,7 @@ export class RoutineService {
     this.#port = port;
     this.#clock = options.clock ?? Date.now;
     this.#tickMs = options.tickMs ?? 60_000;
+    this.#sleepGapMs = Math.max(SLEEP_GAP_MS, 2 * this.#tickMs);
     this.#openedAt = this.#clock();
     this.#webhook = new RoutineWebhookServer((id, body, signature) =>
       this.acceptWebhook(id, body, signature),
@@ -138,6 +162,7 @@ export class RoutineService {
     const routine = await this.#store.update((state) => {
       if (id === null) {
         if (expectedVersion !== 0) throw new Error("Invalid initial version.");
+        if (draft.endsAt !== null && draft.endsAt <= now) throw new Error(PAST_END_MESSAGE);
         const created: Routine = {
           ...draft,
           id: randomUUID(),
@@ -154,14 +179,17 @@ export class RoutineService {
       if (previous.version !== expectedVersion) {
         throw new Error("This routine has a newer version. Reload before saving.");
       }
+      if (draft.endsAt !== null && draft.endsAt <= now && draft.endsAt !== previous.endsAt) {
+        throw new Error(PAST_END_MESSAGE);
+      }
       // A routine whose agent was deleted resumes from now: nothing it missed meanwhile runs.
       const reowned = previous.ownerDeleted === true;
       // An occurrence already due under the previous version is kept, with that version. Before
       // start() nothing is delivered, so the check is left to the first tick.
       if (this.#started && !reowned) {
-        const pending = this.#collectDue(state, previous, now).deliver;
-        if (pending) due.push(pending);
+        due.push(...this.#collectDue(state, previous, now).deliver);
       }
+      const retimed = scheduleTiming(previous.schedule) !== scheduleTiming(draft.schedule);
       Object.assign(previous, draft, {
         version: previous.version + 1,
         checkedAt: reowned
@@ -172,8 +200,9 @@ export class RoutineService {
         updatedAt: stamp,
       });
       delete previous.ownerDeleted;
-      // Missed runs belong to a schedule; without one, or after a new owner, nothing is pending.
-      if (!previous.schedule || reowned) delete previous.missed;
+      // Missed runs belong to a schedule; without one, after a new owner, or once it runs at other
+      // times, nothing is pending.
+      if (!previous.schedule || reowned || retimed) delete previous.missed;
       // An approval binds to one version: what waits for an older one can never be approved.
       for (const occurrence of state.occurrences) {
         if (occurrence.routineId !== previous.id || occurrence.state !== "awaiting-approval") {
@@ -230,10 +259,11 @@ export class RoutineService {
   }
 
   /**
-   * Materializes the latest due scheduled occurrence of each routine, at most once, and records
-   * the slots an "ask" routine missed while the app was closed. Only a tick that changed something
-   * is written: the persisted checkedAt may lag, which is safe because an occurrence identity is
-   * created once and missed slots are counted only up to when the app opened.
+   * Materializes the scheduled occurrences that came due since each routine's last check, each at
+   * most once, and applies the missed-run policy to slots that came due while the app was closed
+   * or asleep. Only a tick that changed something is written: the persisted checkedAt may lag,
+   * which is safe because an occurrence identity is created once and a slot that already has an
+   * occurrence is never counted as missed.
    */
   async tick(): Promise<void> {
     if (this.#stopped || !this.#started) return;
@@ -250,7 +280,7 @@ export class RoutineService {
             changed = true;
           }
           const result = this.#collectDue(state, routine, now);
-          if (result.deliver) due.push(result.deliver);
+          due.push(...result.deliver);
           if (result.changed) changed = true;
           routine.checkedAt = now;
         }
@@ -262,59 +292,109 @@ export class RoutineService {
   }
 
   /**
-   * The due occurrence of a routine between its last check and now, created at most once;
-   * `deliver` is set only when it was just created and must be delivered. With "ask", the slots
-   * that came due while the app was closed are recorded on the routine instead of run.
+   * The scheduled occurrences of a routine that came due in (checkedAt, now], each created at most
+   * once; `deliver` lists those just created that must be delivered.
+   *
+   * Slots that came due while the app was closed, or during a gap between checks longer than the
+   * sleep gap, were missed: "ask" records them for the prompt, "latest" runs only the most recent,
+   * "skip" leaves them. Once the routine has ended, missed slots are dropped. Slots that came due
+   * between two normal checks all run, oldest first, at most MAX_SLOTS_PER_TICK of them, as long
+   * as they came due before the end date.
    */
   #collectDue(
     state: RoutineState,
     routine: Routine,
     now: number,
-  ): { deliver: Occurrence | null; changed: boolean } {
+  ): { deliver: Occurrence[]; changed: boolean } {
+    const deliver: Occurrence[] = [];
     const schedule = routine.schedule;
-    if (!schedule || now <= routine.checkedAt) return { deliver: null, changed: false };
-    // A slot runs only before the end date; one that came due before it still runs late.
-    const until = routine.endsAt === null ? now : Math.min(now, routine.endsAt - 1);
-    // Whatever came due since the app opened runs, however far apart the ticks are.
+    const checked = routine.checkedAt;
+    if (!schedule || now <= checked) return { deliver, changed: false };
+    // No slot comes due at or after the end date.
+    const until = routine.endsAt == null ? now : Math.min(now, routine.endsAt - 1);
     const opened = this.#openedAt - 1;
+    // (checked, missedUntil] is what the app missed: the time it was closed, or asleep.
+    let missedUntil = Math.max(checked, Math.min(opened, now));
+    if (now - missedUntil > this.#sleepGapMs) missedUntil = now;
     let changed = false;
-    if (schedule.missed === "ask" && routine.checkedAt < opened && !routineEnded(routine, now)) {
-      changed = this.#recordMissed(
-        state,
-        routine,
-        dueSlots(schedule, routine.id, routine.checkedAt, Math.min(until, opened)),
-      );
-    }
-    // "latest" runs the most recent slot even if it came due while the app was closed.
-    const from =
-      schedule.missed === "latest" ? routine.checkedAt : Math.max(routine.checkedAt, opened);
-    const due = dueSlots(schedule, routine.id, from, until).latest;
-    if (!due) return { deliver: null, changed };
-    const { occurrence, created } = this.#materialize(state, routine, "schedule", due.identity);
-    return {
-      deliver: created && occurrence.state === "delivering" ? occurrence : null,
-      changed: changed || created,
+    const run = (slot: ScheduleSlot) => {
+      const { occurrence, created } = this.#materialize(state, routine, "schedule", slot.identity);
+      if (created) changed = true;
+      if (created && occurrence.state === "delivering") deliver.push(occurrence);
+      if (this.#dropStaleMissed(routine, slot.identity)) changed = true;
     };
+    if (missedUntil > checked && !routineEnded(routine, now)) {
+      const missed = dueSlots(schedule, routine.id, checked, Math.min(missedUntil, until)).slots;
+      if (schedule.missed === "ask") {
+        if (this.#recordMissed(state, routine, missed)) changed = true;
+      } else if (schedule.missed === "latest" && missed.length) {
+        run(missed[missed.length - 1]);
+      }
+    }
+    if (missedUntil < now) {
+      const slots = dueSlots(schedule, routine.id, missedUntil, until).slots;
+      for (const slot of slots.slice(-MAX_SLOTS_PER_TICK)) run(slot);
+    }
+    return { deliver, changed };
   }
 
-  /** Adds missed slots to the routine's pending prompt. Returns whether it changed. */
-  #recordMissed(state: RoutineState, routine: Routine, slots: DueSlots): boolean {
-    const { first, latest } = slots;
-    if (!first || !latest) return false;
-    // A slot that already has an occurrence (a repeated DST minute) was not missed.
-    const ran = state.occurrences.some(
-      (candidate) => candidate.routineId === routine.id && candidate.identity === latest.identity,
+  /**
+   * Whether a scheduled occurrence of the routine's current schedule exists for a slot after its
+   * pending missed run. Identities of one schedule end in "YYYY-MM-DD HH:mm", so they sort by time.
+   */
+  #newerScheduled(state: RoutineState, routine: Routine): boolean {
+    const missed = routine.missed;
+    if (!missed || !routine.schedule) return false;
+    const prefix = identityPrefix(routine.schedule);
+    if (!missed.identity.startsWith(prefix)) return false;
+    return state.occurrences.some(
+      (candidate) =>
+        candidate.routineId === routine.id &&
+        candidate.trigger === "schedule" &&
+        candidate.identity.startsWith(prefix) &&
+        candidate.identity > missed.identity,
     );
-    if (ran && slots.count === 1) return false;
+  }
+
+  /** Drops the pending missed run once a later slot of the same schedule has an occurrence. */
+  #dropStaleMissed(routine: Routine, identity: string): boolean {
+    const missed = routine.missed;
+    if (!missed || !routine.schedule) return false;
+    const prefix = identityPrefix(routine.schedule);
+    if (!identity.startsWith(prefix) || !missed.identity.startsWith(prefix)) return false;
+    if (identity <= missed.identity) return false;
+    delete routine.missed;
+    return true;
+  }
+
+  /**
+   * Adds missed slots to the routine's pending prompt, leaving out any slot that already has an
+   * occurrence (it ran, or a repeated DST minute). Returns whether it changed.
+   */
+  #recordMissed(state: RoutineState, routine: Routine, slots: ScheduleSlot[]): boolean {
+    const ran = new Set(
+      state.occurrences
+        .filter((candidate) => candidate.routineId === routine.id)
+        .map((candidate) => candidate.identity),
+    );
+    const pending = slots.filter((slot) => !ran.has(slot.identity));
+    const first = pending[0];
+    const latest = pending[pending.length - 1];
+    if (!first || !latest) return false;
     const previous = routine.missed;
     routine.missed = previous
       ? {
-          count: previous.count + slots.count,
+          count: previous.count + pending.length,
           from: Math.min(previous.from, first.instant),
           to: Math.max(previous.to, latest.instant),
           identity: latest.instant >= previous.to ? latest.identity : previous.identity,
         }
-      : { count: slots.count, from: first.instant, to: latest.instant, identity: latest.identity };
+      : {
+          count: pending.length,
+          from: first.instant,
+          to: latest.instant,
+          identity: latest.identity,
+        };
     return true;
   }
 
@@ -327,7 +407,7 @@ export class RoutineService {
     if (typeof identity !== "string" || !identity) throw new Error("Invalid missed run.");
     this.#requireStarted();
     if (this.#stopped) throw new Error("Routines are stopping.");
-    const { occurrence, created } = await this.#store.update((state) => {
+    const result = await this.#store.update((state) => {
       const routine = requireRoutine(state, routineId);
       if (routine.missed?.identity !== identity) {
         const existing = state.occurrences.find(
@@ -338,11 +418,18 @@ export class RoutineService {
       }
       this.#requireOwner(routine);
       if (routineEnded(routine, this.#clock())) throw new Error(ENDED_MESSAGE);
-      const result = this.#materialize(state, routine, "schedule", identity);
+      // A prompt shown before a newer slot ran never runs the older slot after it.
+      if (this.#newerScheduled(state, routine)) {
+        delete routine.missed;
+        return null;
+      }
+      const materialized = this.#materialize(state, routine, "schedule", identity);
       delete routine.missed;
-      return result;
+      return materialized;
     });
     this.#changed();
+    if (!result) throw new Error(STALE_MISSED_MESSAGE);
+    const { occurrence, created } = result;
     if (!created || occurrence.state !== "delivering") return occurrence;
     return this.#track(this.#finishDelivery(occurrence));
   }
@@ -500,12 +587,12 @@ export class RoutineService {
   async acceptWebhook(id: string, body: Buffer, signature: string): Promise<WebhookReceipt> {
     if (this.#stopped) throw new WebhookError(503, "Routines are stopping.");
     if (!this.#started) throw new WebhookError(503, STARTING_MESSAGE);
+    if (body.length > WEBHOOK_MAX_BYTES) throw new WebhookError(413, WEBHOOK_TOO_LARGE_MESSAGE);
     const routine = this.#store.state.routines.find((candidate) => candidate.id === id);
     if (
       !routine?.webhookKey ||
       routine.ownerDeleted ||
       !this.#port.botExists(routine.botId) ||
-      body.length > WEBHOOK_MAX_BYTES ||
       !/^[\da-f]{128}$/i.test(signature) ||
       !verifySignature(body, routine.webhookKey, signature)
     ) {

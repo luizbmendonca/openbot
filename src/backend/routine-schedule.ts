@@ -134,6 +134,8 @@ export interface DueSlots {
   count: number;
   first: ScheduleSlot | null;
   latest: ScheduleSlot | null;
+  /** Every distinct slot in the range, oldest first. */
+  slots: ScheduleSlot[];
 }
 
 /**
@@ -149,7 +151,7 @@ export function dueSlots(
   from: number,
   now: number,
 ): DueSlots {
-  const result: DueSlots = { count: 0, first: null, latest: null };
+  const result: DueSlots = { count: 0, first: null, latest: null, slots: [] };
   const lower = Math.max(from, now - SCHEDULE_LOOKBACK_MS);
   if (now <= lower) return result;
   const zone = schedule.zone;
@@ -176,13 +178,17 @@ export function dueSlots(
         if (instant <= lower || instant > now) continue;
         if (offsets.length > 1 && offsetAt(instant, zone) !== offset) continue;
         const slot = { identity: `${prefix}${formatWall(wall)}`, instant };
-        if (!counted) result.count += 1;
+        if (!counted) {
+          result.count += 1;
+          result.slots.push(slot);
+        }
         counted = true;
         if (!result.first || instant < result.first.instant) result.first = slot;
         if (!result.latest || instant > result.latest.instant) result.latest = slot;
       }
     }
   }
+  result.slots.sort((a, b) => a.instant - b.instant);
   return result;
 }
 

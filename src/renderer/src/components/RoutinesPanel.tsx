@@ -141,10 +141,13 @@ function localDateTime(stamp: number): string {
   )}:${pad(date.getMinutes())}`;
 }
 
-/** "Ended" once the end date passed, "Ends <date>" before it, nothing without one. */
+/**
+ * "Ended" once the end date passed, "Ends <date> (<this computer's zone>)" before it, nothing
+ * without one. The end date is in this computer's time, not the schedule's zone.
+ */
 export function describeEnd(endsAt: number | null, now = Date.now()): string {
   if (endsAt === null) return "";
-  return endsAt <= now ? "Ended" : `Ends ${new Date(endsAt).toLocaleString()}`;
+  return endsAt <= now ? "Ended" : `Ends ${new Date(endsAt).toLocaleString()} (${localZone()})`;
 }
 
 function localZone(): string {
@@ -713,7 +716,7 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                 </div>
               </Show>
               <label>
-                <span>Ends (optional)</span>
+                <span>Ends (optional, this computer's local time, {localZone()})</span>
                 <input
                   type="datetime-local"
                   value={current().endsAt}

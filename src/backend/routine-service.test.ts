@@ -397,6 +397,8 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-15T09:05:00Z");
     await service.tick();
     expect(identities()).toEqual([]);
+    await at("2026-12-16T08:58:00Z");
+    await service.tick();
     await at("2026-12-16T09:00:05Z");
     await service.tick();
     expect(identities()).toEqual(["daily.UTC.2026-12-16 09:00"]);
@@ -411,6 +413,8 @@ describe("RoutineService daily schedule", () => {
     const routine = await service.save(null, 0, before);
     await at("2026-12-10T09:00:10Z");
     await service.save(routine.id, 1, { ...before, text: "New request" });
+    await service.tick();
+    await at("2026-12-11T08:58:00Z");
     await service.tick();
     await at("2026-12-11T09:00:10Z");
     await service.tick();
@@ -653,6 +657,8 @@ describe("RoutineService interval and weekdays", () => {
       id: routine.id,
       schedule: { kind: "daily", times: ["09:00"], zone: "UTC", missed: "skip" },
     });
+    now = Date.parse("2026-12-10T08:59:00Z");
+    await service.tick();
     now = Date.parse("2026-12-10T09:00:20Z");
     await service.tick();
     expect(identities()).toEqual(["daily.UTC.2026-12-10 09:00"]);
@@ -890,14 +896,16 @@ describe("RoutineService missed runs with ask", () => {
       from: Date.parse("2026-12-11T09:00:00Z"),
       identity: "daily.UTC.2026-12-13 09:00",
     });
-    // The 09:00 slot after opening runs on its own, even with a late tick.
+    // The 09:00 slot after opening runs on its own, even with a late tick. Once it exists, the
+    // prompt for the older missed slot is dropped: it never runs after a newer one.
     now = Date.parse("2026-12-14T09:03:00Z");
     await service.tick();
     expect(identities()).toEqual(["daily.UTC.2026-12-14 09:00"]);
-    expect(service.board().routines[0].missed?.identity).toBe("daily.UTC.2026-12-13 09:00");
-    await service.runMissed(routine.id, "daily.UTC.2026-12-13 09:00");
-    expect(identities()).toEqual(["daily.UTC.2026-12-14 09:00", "daily.UTC.2026-12-13 09:00"]);
-    expect(mailbox.enqueues).toBe(2);
+    expect(service.board().routines[0].missed).toBeUndefined();
+    await expect(service.runMissed(routine.id, "daily.UTC.2026-12-13 09:00")).rejects.toThrow(
+      "no missed run",
+    );
+    expect(mailbox.enqueues).toBe(1);
   });
 
   it("clears the prompt when the agent is deleted and refuses a stale identity", async () => {
@@ -908,6 +916,112 @@ describe("RoutineService missed runs with ask", () => {
     mailbox.bots.delete("chief");
     await service.handleBotsChanged([{ id: "sales" }]);
     expect(service.board().routines[0].missed).toBeUndefined();
+    expect(mailbox.enqueues).toBe(0);
+  });
+
+  /** Creates a 30-minute routine at 08:10, ticks at 08:20, then the computer sleeps to 10:05. */
+  async function sleptWhileOpen(missed: "ask" | "latest" | "skip") {
+    await reopenAt("2026-12-14T08:10:00Z");
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { ...EVERY_30, missed },
+    });
+    now = Date.parse("2026-12-14T08:20:00Z");
+    await service.tick();
+    now = Date.parse("2026-12-14T10:05:00Z");
+    await service.tick();
+    return routine;
+  }
+
+  it("treats slots missed while the computer slept like slots missed while closed", async () => {
+    const routine = await sleptWhileOpen("ask");
+    expect(identities()).toEqual([]);
+    // 08:30, 09:00, 09:30 and 10:00.
+    expect(service.board().routines[0].missed).toEqual({
+      count: 4,
+      from: Date.parse("2026-12-14T08:30:00Z"),
+      to: Date.parse("2026-12-14T10:00:00Z"),
+      identity: "interval.UTC.2026-12-14 10:00",
+    });
+    await service.runMissed(routine.id, "interval.UTC.2026-12-14 10:00");
+    expect(identities()).toEqual(["interval.UTC.2026-12-14 10:00"]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("runs only the latest slot missed during sleep with latest, and none with skip", async () => {
+    await sleptWhileOpen("latest");
+    expect(identities()).toEqual(["interval.UTC.2026-12-14 10:00"]);
+    await service.delete(service.board().routines[0].id);
+    await sleptWhileOpen("skip");
+    expect(service.board().routines[0].missed).toBeUndefined();
+    expect(mailbox.enqueues).toBe(1);
+    // The next slot after waking runs normally.
+    now = Date.parse("2026-12-14T10:29:00Z");
+    await service.tick();
+    now = Date.parse("2026-12-14T10:30:10Z");
+    await service.tick();
+    expect(mailbox.enqueues).toBe(2);
+  });
+
+  it("runs every slot that came due within one normal tick", async () => {
+    await reopenAt("2026-12-14T08:58:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { kind: "daily", times: ["09:00", "09:01"], zone: "UTC", missed: "ask" },
+    });
+    now = Date.parse("2026-12-14T09:01:30Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.UTC.2026-12-14 09:00", "daily.UTC.2026-12-14 09:01"]);
+    expect(mailbox.enqueues).toBe(2);
+  });
+
+  it("refuses a stale missed run once a newer scheduled occurrence exists", async () => {
+    const routine = await missedWhileClosed();
+    // The prompt was left open; a newer slot ran.
+    now = Date.parse("2026-12-14T14:29:00Z");
+    await service.tick();
+    expect(service.board().routines[0].missed?.count).toBe(12);
+    now = Date.parse("2026-12-14T14:30:10Z");
+    await service.tick();
+    expect(identities()).toEqual(["interval.UTC.2026-12-14 14:30"]);
+    expect(service.board().routines[0].missed).toBeUndefined();
+    await expect(service.runMissed(routine.id, "interval.UTC.2026-12-14 14:00")).rejects.toThrow(
+      "no missed run",
+    );
+    // A prompt stored next to a newer occurrence (for example from an older version) never runs.
+    await service.stop();
+    const path = join(root, "routines.json");
+    const stored = JSON.parse(await readFile(path, "utf8"));
+    stored.routines[0].missed = {
+      count: 1,
+      from: Date.parse("2026-12-14T14:00:00Z"),
+      to: Date.parse("2026-12-14T14:00:00Z"),
+      identity: "interval.UTC.2026-12-14 14:00",
+    };
+    stored.routines[0].checkedAt = now;
+    await writeFile(path, JSON.stringify(stored));
+    service = await open();
+    await expect(service.runMissed(routine.id, "interval.UTC.2026-12-14 14:00")).rejects.toThrow(
+      "newer scheduled run",
+    );
+    expect(service.board().routines[0].missed).toBeUndefined();
+    expect(identities()).toEqual(["interval.UTC.2026-12-14 14:30"]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("clears the prompt when the schedule's timing changes, not for other edits", async () => {
+    const routine = await missedWhileClosed();
+    const renamed = await service.save(routine.id, 1, {
+      ...DRAFT,
+      name: "Renamed",
+      schedule: { ...EVERY_30, missed: "latest" },
+    });
+    expect(renamed.missed?.count).toBe(12);
+    const retimed = await service.save(routine.id, 2, {
+      ...DRAFT,
+      schedule: { ...EVERY_30, everyMinutes: 60 },
+    });
+    expect(retimed.missed).toBeUndefined();
     expect(mailbox.enqueues).toBe(0);
   });
 
@@ -976,6 +1090,8 @@ describe("RoutineService end date", () => {
       schedule: { kind: "daily", times: ["10:00"], zone: "UTC", missed: "skip" },
       endsAt: Date.parse("2026-12-14T10:00:30Z"),
     });
+    now = Date.parse("2026-12-14T09:59:00Z");
+    await service.tick();
     now = Date.parse("2026-12-14T10:02:00Z");
     await service.tick();
     expect(identities()).toEqual(["daily.UTC.2026-12-14 10:00"]);
@@ -996,15 +1112,50 @@ describe("RoutineService end date", () => {
     );
     await service.tick();
     expect(service.board().routines[0].missed).toBeUndefined();
-    // 11:30 came due while open and before the end: it runs, late. Nothing after 12:00 does.
-    expect(identities()).toEqual(["interval.UTC.2026-12-14 11:30"]);
+    // 11:30 came due while the computer slept (no check since 11:05); after the end, a missed
+    // slot never runs. Nothing after 12:00 does either.
+    expect(identities()).toEqual([]);
+    now = Date.parse("2026-12-14T12:00:30Z");
+    await service.fire(routine.id, randomUUID());
+    const manual = service.board().occurrences[0].identity;
     // Closed past the end: no prompt at all.
     await reopenAt("2026-12-14T15:05:00Z");
     expect(service.board().routines[0].missed).toBeUndefined();
     now = Date.parse("2026-12-14T16:00:10Z");
     await service.tick();
-    expect(identities()).toEqual(["interval.UTC.2026-12-14 11:30"]);
+    expect(identities()).toEqual([manual]);
     expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("never catches up with latest once the end date passed while the app was closed", async () => {
+    await reopenAt("2026-12-13T08:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { kind: "daily", times: ["10:00"], zone: "UTC", missed: "latest" },
+      endsAt: Date.parse("2026-12-14T12:00:00Z"),
+    });
+    await reopenAt("2026-12-15T09:00:00Z");
+    await service.tick();
+    expect(identities()).toEqual([]);
+    expect(mailbox.enqueues).toBe(0);
+  });
+
+  it("refuses an end date in the past unless it is the stored one", async () => {
+    await expect(service.save(null, 0, { ...DRAFT, endsAt: now - 1 })).rejects.toThrow(
+      "must be in the future",
+    );
+    const routine = await service.save(null, 0, { ...DRAFT, endsAt: now + 60_000 });
+    now += 120_000;
+    // Editing an ended routine keeps its end date.
+    const edited = await service.save(routine.id, 1, {
+      ...DRAFT,
+      name: "Renamed",
+      endsAt: now - 60_000,
+    });
+    expect(edited).toMatchObject({ version: 2, endsAt: now - 60_000 });
+    await expect(service.save(routine.id, 2, { ...DRAFT, endsAt: now - 1_000 })).rejects.toThrow(
+      "must be in the future",
+    );
   });
 
   it("refuses new webhook events after the end date with 410 and replays an earlier one", async () => {
@@ -1418,6 +1569,18 @@ describe("RoutineService webhook", () => {
     expect((await post(url, { id: randomUUID(), text: { nested: true } })).status).toBe(400);
     expect((await post(url, { id: randomUUID(), text: "x".repeat(8_192) })).status).toBe(200);
     expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("explains a body over 16 KB because of JSON escaping with 413", async () => {
+    const { url } = await enabled();
+    // 8,190 quotes fit the 8 KB text limit but escape to more than 16 KB of JSON.
+    const response = await post(url, { id: randomUUID(), text: '"'.repeat(8_190) });
+    expect(response.status).toBe(413);
+    expect((await response.json()).error).toMatch(/body exceeds 16 KB, counting its JSON escaping/);
+    await expect(
+      service.acceptWebhook(randomUUID(), Buffer.alloc(16_385), "00"),
+    ).rejects.toMatchObject({ status: 413 });
+    expect(mailbox.enqueues).toBe(0);
   });
 
   it("refuses the same event id with a different body", async () => {

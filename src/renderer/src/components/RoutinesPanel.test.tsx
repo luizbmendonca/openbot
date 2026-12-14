@@ -228,7 +228,9 @@ describe("RoutinesPanel", () => {
     expect(within(form).getByLabelText("Sat")).not.toBeChecked();
     await fireEvent.input(within(form).getByLabelText("Time zone"), { target: { value: "UTC" } });
     // No end date unless one is chosen.
-    expect(within(form).getByLabelText("Ends (optional)")).toHaveValue("");
+    expect(within(form).getByLabelText(/^Ends \(optional, this computer's local time/)).toHaveValue(
+      "",
+    );
     expect(within(form).getByText("No end date: the routine keeps running.")).toBeInTheDocument();
     const schedule = {
       kind: "daily" as const,
@@ -351,8 +353,9 @@ describe("RoutinesPanel", () => {
     ]);
     renderPanel();
     const routines = await screen.findByRole("region", { name: "Routines" });
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     expect(
-      await within(routines).findByText(`Ends ${new Date(future).toLocaleString()}`),
+      await within(routines).findByText(`Ends ${new Date(future).toLocaleString()} (${zone})`),
     ).toBeInTheDocument();
     expect(within(routines).getByText("Ended")).toBeInTheDocument();
     // An ended routine can still be fired by hand.
@@ -360,7 +363,9 @@ describe("RoutinesPanel", () => {
 
     await fireEvent.click(within(routines).getByRole("button", { name: "Edit Supplier summary" }));
     const form = screen.getByRole("form", { name: "Edit routine" });
-    const ends = within(form).getByLabelText("Ends (optional)");
+    const ends = within(form).getByLabelText(
+      `Ends (optional, this computer's local time, ${zone})`,
+    );
     const local = new Date(future);
     const pad = (value: number) => String(value).padStart(2, "0");
     expect(ends).toHaveValue(
