@@ -7,6 +7,7 @@ import type {
   ConnectionSetupMessage,
   ConnectionSetupSnapshot,
   ConnectionTestRead,
+  DirectAddStage,
   McpConnection,
 } from "../../shared/ipc";
 import type { AgentClient } from "../agent-client";
@@ -34,6 +35,7 @@ import {
   toConnectionTool,
 } from "./codex-origin";
 import type { ConnectionsService } from "./connections-service";
+import { targetCarriesSecret } from "./direct-flow";
 import { findCredentialArgument, redactError, redactSecrets, redactText } from "./redact";
 import { hasWriteName, MAX_TEST_CANDIDATES, pickTestCandidates } from "./test-candidates";
 
@@ -49,7 +51,7 @@ export const BASTION_SETUP_DYNAMIC_TOOLS = {
   type: "namespace",
   name: BASTION_SETUP_NAMESPACE,
   description:
-    "Find MCP servers configured in Codex and propose one, or all of them, for the user to link in Bastion.",
+    "Find MCP servers configured in Codex and propose one, or all of them, for the user to link in Bastion; or open Bastion's add dialog for a server given by its address or command.",
   tools: [
     {
       type: "function",
@@ -158,12 +160,35 @@ export const BASTION_SETUP_DYNAMIC_TOOLS = {
         additionalProperties: false,
       },
     },
+    {
+      type: "function",
+      name: "propose_direct_connection",
+      description:
+        "Open Bastion's add dialog, prefilled, for an MCP server configured directly in Bastion: its address (https://…) or the command that starts it (for example npx -y @scope/server@1.2.3). The user signs in or enters any key in the dialog's secure field. Nothing is saved until the user confirms in the dialog. Never put a key, token or password in target.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          target: {
+            type: "string",
+            description:
+              "The server's address or start command, without any key, token or password (a variable the command needs is named only, e.g. GITHUB_TOKEN= npx …).",
+          },
+        },
+        required: ["target"],
+        additionalProperties: false,
+      },
+    },
   ],
 } as const;
 
+/** Refusal of a target that carries a credential; never quotes the target. */
+export const DIRECT_TARGET_SECRET_REFUSED =
+  "Nothing was opened: what you proposed carries a key, token or password. Never put credentials in chat or in a proposal. Propose the address or command without the secret (name a variable the command needs, e.g. GITHUB_TOKEN= npx …), and tell the user to enter the secret in the add dialog's secure field, or to paste the full address there themselves.";
+
 export const SETUP_INSTRUCTIONS = [
   "You are Bastion's connection setup assistant. You help the user link an MCP server that is already configured and signed in inside another app (the origin) so every Bastion agent can use it.",
-  "In this version the only origin is Codex: Bastion calls the server through the Codex App Server, and Codex keeps the sign-in and renews credentials. Bastion stores only a reference to the server, never credentials.",
+  "The only origin app is Codex: Bastion calls the server through the Codex App Server, and Codex keeps the sign-in and renews credentials. Bastion stores only a reference to the server, never credentials.",
+  `The user can also add a server directly in Bastion, by its address (an https URL) or by the command that starts it on this computer. When the user gives an address or a command, or the server they want is not in Codex but they know its address or command, call ${BASTION_SETUP_NAMESPACE}.propose_direct_connection with that target. Bastion opens its add dialog prefilled; there the user signs in through the browser or enters a key in a secure field, reviews the tools and confirms. Never ask for keys, tokens or passwords in chat and never put one in target: a variable a command needs is named only (GITHUB_TOKEN= npx …) and its value goes in the dialog's secure field. If propose_direct_connection refuses a target, do not repeat the target back.`,
   "The user does not need to know what MCP is. Explain briefly in plain words when it helps.",
   `Always call ${BASTION_SETUP_NAMESPACE}.list_codex_mcp_servers before answering a request for a server. Match the request against server names, titles, app names and tool names.`,
   "If nothing matches, say that nothing was saved, what you searched for and where: the Codex App Server and the names of the servers it listed (or that it listed none).",
@@ -543,10 +568,59 @@ export class ConnectionSetupSession {
         this.#emit();
         return result;
       }
+      if (params.tool === "propose_direct_connection") {
+        return await this.#proposeDirect(params.arguments);
+      }
       return textResult(false, `Unsupported ${BASTION_SETUP_NAMESPACE} tool: ${params.tool}`);
     } catch (error) {
       return textResult(false, `Codex could not be reached: ${redactError(error)}`);
     }
+  }
+
+  /**
+   * Opens the direct add flow, prefilled, so the panel shows its dialog. Its only effect is that
+   * start: the person continues (and enters any secret) in the dialog. A target that carries a
+   * credential is refused without being repeated.
+   */
+  async #proposeDirect(value: unknown): Promise<DynamicToolResult> {
+    const args = isRecord(value) ? value : {};
+    const target = typeof args.target === "string" ? args.target.trim() : "";
+    if (!target) {
+      return textResult(false, "Pass target: the server's address or the command that starts it.");
+    }
+    if (target.length > 2_000) return textResult(false, "The target is too long.");
+    if (targetCarriesSecret(target)) return textResult(false, DIRECT_TARGET_SECRET_REFUSED);
+    let direct: ConnectionsService["direct"];
+    try {
+      direct = this.#options.connections.direct;
+    } catch {
+      return textResult(
+        false,
+        "Adding a server directly is not available in this build of Bastion.",
+      );
+    }
+    const current = direct.snapshot();
+    if (current && current.stage !== "failed") {
+      return textResult(
+        false,
+        "The user is already adding a server in the dialog. Ask them to finish or cancel it first.",
+      );
+    }
+    // A local address is not contacted on the assistant's word: the person continues first.
+    const flow = await direct.start(target, null, { confirmLocal: true });
+    return textResult(
+      flow.stage !== "failed",
+      [
+        flow.stage === "failed"
+          ? "Bastion opened the add dialog, but it cannot add this server."
+          : "Bastion opened the add dialog for this server.",
+        `Step: ${DIRECT_STAGE_HINTS[flow.stage] ?? flow.stage}.`,
+        flow.error ? `Bastion says: ${redactText(flow.error)}` : null,
+        "Tell the user to continue in the dialog. Nothing is saved until they confirm there; never ask them for keys in chat.",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
   }
 
   async #listServers(value: unknown): Promise<DynamicToolResult> {
@@ -763,6 +837,21 @@ export class ConnectionSetupSession {
     this.#options.onChanged(this.snapshot());
   }
 }
+
+/** What each step of the add dialog asks of the user, for the assistant's reply. */
+const DIRECT_STAGE_HINTS: Partial<Record<DirectAddStage, string>> = {
+  probing: "Bastion is checking what the server needs",
+  "confirm-address":
+    "the address is on the user's computer or local network; Bastion contacts it only after the user continues in the dialog",
+  "confirm-open": "the server needs no sign-in; the user confirms to list its tools",
+  "needs-key": "the server needs an access key, which the user enters in the secure field",
+  "needs-login": "the server signs in through the browser (or takes an access key)",
+  explained:
+    "the server's browser sign-in cannot register Bastion; the dialog explains why and offers an access key",
+  "confirm-command":
+    "the user reviews the command (and enters any values it needs in secure fields) before Bastion runs it",
+  failed: "the dialog shows why; the user can edit the address or command",
+};
 
 function listNames(servers: OriginServer[]): string {
   return servers.length

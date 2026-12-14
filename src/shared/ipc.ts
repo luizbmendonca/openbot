@@ -53,6 +53,13 @@ export const IPC_CHANNELS = {
   connectionsSendSetupMessage: "connections:send-setup-message",
   connectionsConfirmProposal: "connections:confirm-proposal",
   connectionsCloseSetup: "connections:close-setup",
+  connectionsDirectStart: "connections:direct-start",
+  connectionsDirectSubmitSecret: "connections:direct-submit-secret",
+  connectionsDirectLogin: "connections:direct-login",
+  connectionsDirectConfirm: "connections:direct-confirm",
+  connectionsDirectCancel: "connections:direct-cancel",
+  connectionsReconnect: "connections:reconnect",
+  connectionsRemove: "connections:remove",
   browserOpen: "browser:open",
   browserActivate: "browser:activate",
   browserClose: "browser:close",
@@ -755,6 +762,8 @@ export type AgentEvent =
   | { type: "browser-control-changed"; state: BrowserControlState }
   | { type: "connections-changed"; connections: McpConnection[] }
   | { type: "connection-setup"; session: ConnectionSetupSnapshot }
+  /** The direct add flow changed; null once it closed (saved or cancelled). */
+  | { type: "direct-add"; flow: DirectAddSnapshot | null }
   | { type: "error"; botId?: string; code: string; message: string }
   | { type: "routines-changed"; board: RoutineBoard }
   | { type: "research-changed"; board: ResearchBoard }
@@ -771,10 +780,19 @@ export type AgentEvent =
     }
   | { type: "email-changed"; board: EmailBoard };
 
-/** Where a connection's MCP server is configured and authenticated. Only Codex in phase 01. */
-export type ConnectionOrigin = "codex";
+/**
+ * Where a connection's MCP server is configured and authenticated: Codex keeps it (phase 01), or
+ * the person configured it directly in Bastion.
+ */
+export type ConnectionOrigin = "codex" | "direct";
 
-export type ConnectionState = "testing" | "available" | "needs-origin-auth" | "unavailable";
+export type ConnectionState =
+  | "testing"
+  | "available"
+  | "needs-origin-auth"
+  /** A direct connection's saved access no longer works: the person has to connect again. */
+  | "needs-connect"
+  | "unavailable";
 
 export type ConnectionFailure =
   | "transport"
@@ -818,7 +836,7 @@ export interface McpConnection {
   id: string;
   name: string;
   origin: ConnectionOrigin;
-  reference: { kind: "origin-app-server"; server: string; app?: ConnectionAppScope };
+  reference: OriginAppServerReference | DirectReference;
   tools: ConnectionTool[];
   /** Null when no read-only tool could be chosen: the connection stays unavailable. */
   testRead: ConnectionTestRead | null;
@@ -833,6 +851,46 @@ export interface McpConnection {
   createdAt: string;
   testedAt: string | null;
 }
+
+/** A server that the origin app (Codex) configures and authenticates. */
+export interface OriginAppServerReference {
+  kind: "origin-app-server";
+  server: string;
+  app?: ConnectionAppScope;
+}
+
+/** How Bastion authenticates to a direct HTTP server. */
+export type DirectAuth = "oauth" | "key" | "open";
+
+export type DirectHttpTransport = "streamable-http" | "sse";
+
+/**
+ * An MCP server configured directly in Bastion. Credentials never live here: they stay encrypted
+ * in userData/connection-secrets.json, keyed by the connection id.
+ */
+export type DirectReference =
+  | {
+      kind: "direct";
+      transport: DirectHttpTransport;
+      url: string;
+      auth: DirectAuth;
+      /** The header that carries a key (key auth only); absent means Authorization: Bearer. */
+      header?: string;
+      /**
+       * Set when the address carries a credential in its path: `url` is then masked and the full
+       * address stays in the vault. The value is a one-way fingerprint, to recognise it again.
+       */
+      secretAddress?: string;
+    }
+  | {
+      kind: "direct";
+      transport: "stdio";
+      command: string;
+      args: string[];
+      package: { name: string; version: string | null } | null;
+      /** Names of the environment values the command gets; the values stay in the vault. */
+      envNames: string[];
+    };
 
 export interface BrowserTab {
   id: string;
@@ -972,6 +1030,18 @@ export interface ConnectionPreviewItem {
   defaultSelected: boolean;
   /** Why the item is risky (for example "Payments or finance"); absent when it is not. */
   risk?: string;
+  /** Set for a server configured directly in Bastion: what the person is about to connect. */
+  direct?: {
+    auth: DirectAuth | "command";
+    transport: DirectReference["transport"];
+    /** The address, or the full command line. */
+    address: string;
+    package?: { name: string; version: string | null } | null;
+    pinned?: boolean;
+    envNames?: string[];
+  };
+  /** Tools that write or delete (annotations or name); a direct server is accepted whole. */
+  writeTools?: string[];
 }
 
 /** What the assistant proposed that Bastion refused to put in the preview, and why. */
@@ -1018,6 +1088,92 @@ export interface ConnectionsDesktopApi {
    */
   confirmProposal: (proposalId: string, itemIds?: string[]) => Promise<McpConnection[]>;
   closeSetup: () => Promise<void>;
+  /** Starts adding a server by address (or command); replaces any flow in progress. */
+  startDirect: (target: string) => Promise<DirectAddSnapshot>;
+  /** Sends a key from the secure field; it goes to the vault on save and never comes back. */
+  submitDirectSecret: (flowId: string, input: DirectSecretInput) => Promise<DirectAddSnapshot>;
+  /** Signs in through the browser; the tokens go to the vault on save and never come back. */
+  loginDirect: (flowId: string) => Promise<DirectAddSnapshot>;
+  /** Confirms the current step: an open server, or the preview (which saves and tests it). */
+  confirmDirect: (flowId: string) => Promise<DirectConfirmResult>;
+  /** Cancels the flow; nothing it gathered is saved. */
+  cancelDirect: (flowId: string) => Promise<void>;
+  /** Starts the same add flow for an existing direct connection, to replace its access. */
+  reconnect: (connectionId: string) => Promise<DirectAddSnapshot>;
+  /** Removes a connection and, for a direct one, its saved access. */
+  remove: (connectionId: string) => Promise<ConnectionRemoveResult>;
+}
+
+export type DirectAddStage =
+  | "probing"
+  /** An assistant proposed a local address: Bastion contacts it only after the person continues. */
+  | "confirm-address"
+  | "confirm-open"
+  | "needs-key"
+  | "needs-login"
+  | "waiting-browser"
+  | "confirm-command"
+  | "explained"
+  | "listing"
+  | "preview"
+  | "saving"
+  | "failed";
+
+/** The add-a-server flow as the panel shows it. Never contains secret values. */
+export interface DirectAddSnapshot {
+  flowId: string;
+  stage: DirectAddStage;
+  /** What the person typed, as Bastion understood it (a normalized address or the command). */
+  target: string;
+  kind: "http" | "command" | null;
+  /** Why the flow stopped or what the server needs, for the person. */
+  explanation: string | null;
+  /** The last step's error; the flow stays where it was. */
+  error: string | null;
+  /** Whether the person may answer with an access key ("I have an access key"). */
+  canUseKey: boolean;
+  /** Whether a key typed now would be refused because the computer offers no secure storage. */
+  secretStorageUnavailable: boolean;
+  preview: ConnectionPreview | null;
+  /** The connection this flow replaces the access of, if any. */
+  reconnectOf: string | null;
+  /** The local command as Bastion will run it, for the confirm-command step; null for addresses. */
+  command: DirectCommandView | null;
+}
+
+/** A local command as the person confirms it before Bastion runs it. Never holds secret values. */
+export interface DirectCommandView {
+  /** The canonical full command line shown to the person (no secret values). */
+  commandLine: string;
+  /** The executable, e.g. "npx". */
+  command: string;
+  args: string[];
+  runner: "npx" | "uvx" | "bunx" | "pipx" | null;
+  package: { name: string; version: string | null } | null;
+  /** false: the UI warns that the version is not pinned and suggests editing the command. */
+  pinned: boolean;
+  /** Variables the command needs; their values only go through the secure field. */
+  envNames: string[];
+}
+
+export interface DirectSecretInput {
+  value?: string;
+  /** A custom header for the key (for example X-API-Key); default Authorization: Bearer. */
+  header?: string;
+  /** Environment values for a local command, by name. */
+  env?: Record<string, string>;
+}
+
+export interface DirectConfirmResult {
+  /** The flow after the step; null once the connection was saved. */
+  flow: DirectAddSnapshot | null;
+  /** The saved connection, in the "testing" state; its test read lands via connections-changed. */
+  connection: McpConnection | null;
+}
+
+export interface ConnectionRemoveResult {
+  /** A reminder to revoke the access at the service too; null when there is nothing to revoke. */
+  revokeHint: string | null;
 }
 
 export interface RoutineSaveInput {

@@ -21,6 +21,10 @@ import electronUpdater from "electron-updater";
 import { AgentService } from "../backend/agent-service";
 import { BotStore, workspaceRootFor } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
+import {
+  type ManualRequestLike,
+  manualRedirectFetch,
+} from "../backend/connections/manual-redirect-fetch";
 import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-transport";
 import { MailboxStore } from "../backend/mailbox-store";
 import { PublicationService } from "../backend/publication-service";
@@ -43,6 +47,7 @@ import {
   type BrowserOpenInput,
   type BrowserVisibilityInput,
   type CancelQueuedMessageInput,
+  type DirectSecretInput,
   type ExternalDestination,
   type ImportAttachmentsInput,
   type InterruptTurnInput,
@@ -328,6 +333,28 @@ function registerIpcHandlers(
     ),
   );
   handleTrusted(IPC_CHANNELS.connectionsCloseSetup, () => service.closeConnectionSetup());
+  // A key typed in the secure field reaches main only here and goes to the vault on save.
+  handleTrusted(IPC_CHANNELS.connectionsDirectStart, (target: unknown) =>
+    service.startDirectConnection(requireString(target, "target")),
+  );
+  handleTrusted(IPC_CHANNELS.connectionsDirectSubmitSecret, (flowId: unknown, input: unknown) =>
+    service.submitDirectSecret(requireString(flowId, "flowId"), parseDirectSecretInput(input)),
+  );
+  handleTrusted(IPC_CHANNELS.connectionsDirectLogin, (flowId: unknown) =>
+    service.loginDirectConnection(requireString(flowId, "flowId")),
+  );
+  handleTrusted(IPC_CHANNELS.connectionsDirectConfirm, (flowId: unknown) =>
+    service.confirmDirectConnection(requireString(flowId, "flowId")),
+  );
+  handleTrusted(IPC_CHANNELS.connectionsDirectCancel, (flowId: unknown) =>
+    service.cancelDirectConnection(requireString(flowId, "flowId")),
+  );
+  handleTrusted(IPC_CHANNELS.connectionsReconnect, (connectionId: unknown) =>
+    service.reconnectConnection(requireString(connectionId, "connectionId")),
+  );
+  handleTrusted(IPC_CHANNELS.connectionsRemove, (connectionId: unknown) =>
+    service.removeConnection(requireString(connectionId, "connectionId")),
+  );
 
   handleTrusted(IPC_CHANNELS.browserOpen, (input: unknown) => {
     const parsed = parseBrowserOpen(input);
@@ -555,6 +582,16 @@ if (!hasSingleInstanceLock) {
       await browserHost.restore();
       const setupFile = join(app.getPath("userData"), SETUP_FILE);
       const setupState = await readSetupState(setupFile);
+      // Mail server and secret-storage overrides exist for local fakes (end-to-end runs) only:
+      // an installed build always talks to Gmail over TLS and needs the OS keychain.
+      const allowOverrides = !app.isPackaged;
+      const allowBasicSecret = allowOverrides && process.env.OPENBOT_ALLOW_BASIC_SECRET === "1";
+      // Without a keyring Linux reports no encryption at all unless plain-text mode is opted into;
+      // only end-to-end runs do that, and the vault then reports "basic".
+      if (allowBasicSecret && process.platform === "linux")
+        safeStorage.setUsePlainTextEncryption(true);
+      // One vault for every secret main keeps: the app password and direct connections' access.
+      const secretVault = safeStorageVault(safeStorage, process.platform);
       agentService = new AgentService(
         store,
         mailboxStore,
@@ -563,7 +600,21 @@ if (!hasSingleInstanceLock) {
         30_000,
         setupState.preferredProvider ?? "codex",
         // Electron's network stack honours system and corporate proxy settings.
-        { copilotFetch: (url, init) => net.fetch(url, init) },
+        {
+          copilotFetch: (url, init) => net.fetch(url, init),
+          directConnections: {
+            vault: secretVault,
+            allowBasicSecret,
+            openExternal: (url) => shell.openExternal(url),
+            // net.fetch fails a redirect: "manual" request instead of returning the 3xx; the
+            // adapter reads it through net.request so same-origin redirects can be followed.
+            fetch: manualRedirectFetch({
+              request: (options) => net.request(options) as unknown as ManualRequestLike,
+              fetch: (url, init) => net.fetch(String(url), init),
+            }),
+            version: app.getVersion(),
+          },
+        },
       );
       const service = agentService;
       const mailbox = mailboxStore;
@@ -603,18 +654,10 @@ if (!hasSingleInstanceLock) {
       conversations.onEvent(forwardAgentEvent);
       const publicationStore = new PublicationStore(app.getPath("userData"));
       await publicationStore.load();
-      // Mail server and secret-storage overrides exist for local fakes (end-to-end runs) only:
-      // an installed build always talks to Gmail over TLS and needs the OS keychain.
-      const allowOverrides = !app.isPackaged;
       const mailEndpoints = gmailEndpoints(process.env, allowOverrides);
-      const allowBasicSecret = allowOverrides && process.env.OPENBOT_ALLOW_BASIC_SECRET === "1";
-      // Without a keyring Linux reports no encryption at all unless plain-text mode is opted into;
-      // only end-to-end runs do that, and the vault then reports "basic".
-      if (allowBasicSecret && process.platform === "linux")
-        safeStorage.setUsePlainTextEncryption(true);
       // The app password stays in main: encrypted by the OS keychain at rest, never sent over IPC.
       publicationService = new PublicationService(publicationStore, {
-        vault: safeStorageVault(safeStorage, process.platform),
+        vault: secretVault,
         smtp: new GmailSmtp(mailEndpoints.smtp),
         sentMailbox: (account, secret) => new ImapSentMailbox(mailEndpoints.imap, account, secret),
         replies: conversationReplies(service),
@@ -1168,4 +1211,28 @@ function parseOptionalItemIds(value: unknown): string[] | undefined {
     throw new Error("itemIds must be a list of preview item ids.");
   }
   return value as string[];
+}
+
+/** The secure field's input for a direct connection; values are never logged or echoed. */
+function parseDirectSecretInput(value: unknown): DirectSecretInput {
+  if (!isObject(value)) throw new Error("Invalid key input.");
+  const text = (field: unknown, label: string, max: number) => {
+    if (field === undefined || field === null) return undefined;
+    if (typeof field !== "string" || field.length > max) throw new Error(`Invalid ${label}.`);
+    return field;
+  };
+  let env: Record<string, string> | undefined;
+  if (value.env !== undefined && value.env !== null) {
+    if (!isObject(value.env)) throw new Error("Invalid environment values.");
+    const entries = Object.entries(value.env);
+    if (entries.length > 50 || !entries.every(([, item]) => typeof item === "string")) {
+      throw new Error("Invalid environment values.");
+    }
+    env = Object.fromEntries(entries) as Record<string, string>;
+  }
+  return {
+    value: text(value.value, "key", 16_384),
+    header: text(value.header, "header", 200),
+    ...(env ? { env } : {}),
+  };
 }

@@ -1,7 +1,7 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "ready_for_development"
+status: "ready_for_deploy"
 updated_at: "2026-12-14T14:45:00Z"
 ---
 
@@ -10,8 +10,8 @@ updated_at: "2026-12-14T14:45:00Z"
 > **Próximo alvo:** [Qualquer endereço ou comando, direto no Bastion](progression/qualquer-endereco-ou-comando.md) (fase 02A)
 >
 > Em 14/12/2026 o owner aprovou o plano de conectar qualquer MCP direto pelo Bastion e pediu para
-> seguir o fluxo. A fase 02 foi dividida em 02A, 02B e 02C, e a 02A é o alvo: linha e fase 02A
-> `ready_for_development`. A fase 01 continua `delivered`. A linha estava `ready_for_deploy`; este
+> seguir o fluxo. Em 14/12/2026 o Development começou a fase 02A: linha e fase 02A `in_development`. Em 14/12/2026 a fase 02A foi entregue: testes automatizados, validação independente e o exercício no Mac do owner passaram (servidor local de arquivos por comando confirmado, Notion por login no navegador, GitHub por token no campo seguro depois da explicação de que ele não aceita registro automático, leituras por um agente Claude e um Codex, e as três conexões e o login mantidos depois de reiniciar). Linha `ready_for_deploy`, fase 02A `delivered`. A fase 02 foi dividida em 02A, 02B e 02C, e a 02A é o alvo (na época, linha e fase 02A
+> `ready_for_development`). A fase 01 continua `delivered`. A linha estava `ready_for_deploy`; este
 > mapa não registra se a fase 01 já foi para produção.
 >
 > Em 13/12/2026 o owner disse que a Parte 2 está pronta para desenvolvimento e pediu para começar
@@ -28,7 +28,7 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
 | 01 | [Assistente de configuração e primeira ligação com o Codex](progression/assistente-e-primeira-ligacao-codex.md) | A pessoa pede numa conversa um MCP que já está no Codex, confirma a prévia, e qualquer agente lê um documento sintético por ele, sem novo login e sem nada copiado. Também traz todos os MCPs do Codex de uma vez, numa prévia única. | delivered |
-| 02A | [Qualquer endereço ou comando, direto no Bastion](progression/qualquer-endereco-ou-comando.md) | A pessoa cola um endereço ou um comando e o Bastion descobre o que o servidor exige: login no navegador, chave num campo seguro, nada, ou um comando local confirmado. A conexão aparece em "configurados direto" e qualquer agente a usa. | ready_for_development |
+| 02A | [Qualquer endereço ou comando, direto no Bastion](progression/qualquer-endereco-ou-comando.md) | A pessoa cola um endereço ou um comando e o Bastion descobre o que o servidor exige: login no navegador, chave num campo seguro, nada, ou um comando local confirmado. A conexão aparece em "configurados direto" e qualquer agente a usa. | delivered |
 | 02A2 | [MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md) | A pessoa conecta um MCP que ela mesma fez, na própria máquina, na rede interna ou atrás de um login que ela controla, dizendo ela mesma como ele conecta: cabeçalhos, login com um cliente dela ou login informado à mão. | planned |
 | 02B | [Serviços com app próprio e catálogo de serviços conhecidos](progression/servicos-com-app-proprio-e-catalogo.md) | A pessoa escolhe um serviço num catálogo e é conduzida até a conexão, inclusive nos serviços que exigem um app criado por ela, como Google e Slack. | planned |
 | 02C | [Qualquer origem, inclusive ferramenta corporativa e plugins](progression/qualquer-origem-e-ferramenta-corporativa.md) | Conexões vira o lugar central com três grupos. A pessoa liga um ou todos os MCPs de outro programa, de um plugin ou de uma ferramenta corporativa. | planned |
