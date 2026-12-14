@@ -28,7 +28,7 @@ import {
   type ResearchConversationStore,
 } from "../research-conversations";
 import { AgentAvatar } from "./AgentAvatar";
-import { AgentPanel, AgentPanelIcon } from "./AgentPanel";
+import { AgentPanel } from "./AgentPanel";
 import { AgentSetupFlow, type AgentWritingMode } from "./AgentSetupFlow";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
 import { ContextTab } from "./ContextTab";
@@ -106,7 +106,8 @@ interface MediaPreview {
   error: string | null;
 }
 
-type RightPanelMode = "none" | "browser" | "settings" | "agent" | "subagents";
+type RightPanelMode = "none" | "browser" | "settings" | "subagents";
+type AgentPanelTabId = "subagents" | "context";
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [], replyToMessageId: null };
 const SETTINGS_PANEL_STORAGE_KEY = "openbot:settings-panel-width";
@@ -349,8 +350,8 @@ export function Conversation(props: ConversationProps) {
   });
   const screenOpen = () => activeRightPanel() === "browser";
   const settingsOpen = () => activeRightPanel() === "settings";
-  const agentPanelOpen = () => activeRightPanel() === "agent";
-  const [agentPanelTab, setAgentPanelTab] = createSignal("context");
+  // The Subagents button opens one panel with two tabs; it reopens on the tab last used.
+  const [agentPanelTab, setAgentPanelTab] = createSignal<AgentPanelTabId>("subagents");
   const subagentsOpen = () => activeRightPanel() === "subagents";
   const runningSubagents = createMemo(
     () =>
@@ -854,6 +855,7 @@ export function Conversation(props: ConversationProps) {
   /** "Open research" on a result: the subagents panel, on that run's child session. */
   function openResearchRun(runId: string) {
     selectSubagentRun(runId);
+    setAgentPanelTab("subagents");
     setActiveRightPanel("subagents");
   }
 
@@ -1000,15 +1002,6 @@ export function Conversation(props: ConversationProps) {
                   />
                 </Show>
                 <Show when={props.bot}>
-                  <button
-                    type="button"
-                    class="header-panel-toggle agent-panel-button"
-                    aria-label={agentPanelOpen() ? "Hide agent panel" : "Open agent panel"}
-                    aria-expanded={agentPanelOpen()}
-                    onClick={() => setActiveRightPanel(agentPanelOpen() ? "none" : "agent")}
-                  >
-                    <AgentPanelIcon />
-                  </button>
                   <button
                     type="button"
                     class="header-panel-toggle subagents-button"
@@ -1574,49 +1567,74 @@ export function Conversation(props: ConversationProps) {
 
       <Show when={subagentsOpen() && props.bot}>
         {(bot) => (
-          <aside
-            id="subagents-side-panel"
-            class="subagents-panel"
-            aria-label="Subagents"
-            data-testid="subagents-panel"
-          >
-            <PanelResizer
-              class="right-panel-resizer"
-              label="Resize right panel"
-              controls="subagents-side-panel"
-              direction="right"
-              value={subagentsPanelWidth()}
-              defaultValue={SUBAGENTS_PANEL_DEFAULT}
-              min={SUBAGENTS_PANEL_MIN}
-              max={() =>
-                Math.min(
-                  SUBAGENTS_PANEL_MAX,
-                  Math.max(
-                    SUBAGENTS_PANEL_MIN,
-                    (conversationPanel?.clientWidth || window.innerWidth) - CONVERSATION_PANEL_MIN,
-                  ),
-                )
-              }
-              onResize={setSubagentsPanelWidth}
-              onResizeEnd={(value) => savePanelWidth(SUBAGENTS_PANEL_STORAGE_KEY, value)}
-            />
-            <SubagentsPanel
-              botId={bot().id}
-              bots={props.bots}
-              board={props.researchBoard}
-              conversations={researchConversations}
-              selectedRunId={selectedSubagentRun()}
-              browserTabs={props.browserTabs}
-              onSelectRun={selectSubagentRun}
-              onClose={() => setActiveRightPanel("none")}
-              onShowBrowserTab={showBrowserTab}
-              onSelectAgent={props.onSelectAgent}
-              onOpenLink={(url) => void openMessageLink(url)}
-              onPreview={(attachment) => void previewAttachment(attachment)}
-              onAttachmentAction={attachmentAction}
-              onBoardChange={props.onResearchBoardChange}
-            />
-          </aside>
+          <AgentPanel
+            activeTab={agentPanelTab()}
+            onSelectTab={(id) => setAgentPanelTab(id === "context" ? "context" : "subagents")}
+            onClose={() => setActiveRightPanel("none")}
+            resizer={
+              <PanelResizer
+                class="right-panel-resizer"
+                label="Resize right panel"
+                controls="subagents-side-panel"
+                direction="right"
+                value={subagentsPanelWidth()}
+                defaultValue={SUBAGENTS_PANEL_DEFAULT}
+                min={SUBAGENTS_PANEL_MIN}
+                max={() =>
+                  Math.min(
+                    SUBAGENTS_PANEL_MAX,
+                    Math.max(
+                      SUBAGENTS_PANEL_MIN,
+                      (conversationPanel?.clientWidth || window.innerWidth) -
+                        CONVERSATION_PANEL_MIN,
+                    ),
+                  )
+                }
+                onResize={setSubagentsPanelWidth}
+                onResizeEnd={(value) => savePanelWidth(SUBAGENTS_PANEL_STORAGE_KEY, value)}
+              />
+            }
+            tabs={[
+              {
+                id: "subagents",
+                label: "Subagents",
+                content: () => (
+                  <SubagentsPanel
+                    embedded
+                    botId={bot().id}
+                    bots={props.bots}
+                    board={props.researchBoard}
+                    conversations={researchConversations}
+                    selectedRunId={selectedSubagentRun()}
+                    browserTabs={props.browserTabs}
+                    onSelectRun={selectSubagentRun}
+                    onClose={() => setActiveRightPanel("none")}
+                    onShowBrowserTab={showBrowserTab}
+                    onSelectAgent={props.onSelectAgent}
+                    onOpenLink={(url) => void openMessageLink(url)}
+                    onPreview={(attachment) => void previewAttachment(attachment)}
+                    onAttachmentAction={attachmentAction}
+                    onBoardChange={props.onResearchBoardChange}
+                  />
+                ),
+              },
+              {
+                id: "context",
+                label: "Context",
+                content: () => (
+                  <div class="agent-panel-scroll">
+                    <ContextTab
+                      botId={bot().id}
+                      prompt={bot().description}
+                      updatedAt={bot().instructionsUpdatedAt}
+                      settingUp={Boolean(bot().setup)}
+                      onSave={(description) => props.onUpdateBot(bot().id, { description })}
+                    />
+                  </div>
+                ),
+              },
+            ]}
+          />
         )}
       </Show>
 
@@ -1830,54 +1848,6 @@ export function Conversation(props: ConversationProps) {
             </div>
           </div>
         </aside>
-      </Show>
-
-      <Show when={agentPanelOpen() && props.bot}>
-        {(bot) => (
-          <AgentPanel
-            activeTab={agentPanelTab()}
-            onSelectTab={setAgentPanelTab}
-            onClose={() => setActiveRightPanel("none")}
-            resizer={
-              <PanelResizer
-                class="right-panel-resizer"
-                label="Resize right panel"
-                controls="agent-side-panel"
-                direction="right"
-                value={settingsPanelWidth()}
-                defaultValue={SETTINGS_PANEL_DEFAULT}
-                min={SETTINGS_PANEL_MIN}
-                max={() =>
-                  Math.min(
-                    SETTINGS_PANEL_MAX,
-                    Math.max(
-                      SETTINGS_PANEL_MIN,
-                      (conversationPanel?.clientWidth || window.innerWidth) -
-                        CONVERSATION_PANEL_MIN,
-                    ),
-                  )
-                }
-                onResize={setSettingsPanelWidth}
-                onResizeEnd={(value) => savePanelWidth(SETTINGS_PANEL_STORAGE_KEY, value)}
-              />
-            }
-            tabs={[
-              {
-                id: "context",
-                label: "Context",
-                content: () => (
-                  <ContextTab
-                    botId={bot().id}
-                    prompt={bot().description}
-                    updatedAt={bot().instructionsUpdatedAt}
-                    settingUp={Boolean(bot().setup)}
-                    onSave={(description) => props.onUpdateBot(bot().id, { description })}
-                  />
-                ),
-              },
-            ]}
-          />
-        )}
       </Show>
     </main>
   );

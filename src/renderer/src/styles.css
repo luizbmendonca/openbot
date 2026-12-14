@@ -2515,16 +2515,17 @@ textarea {
 }
 
 .agent-panel-content {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+.agent-panel-scroll {
   min-height: 0;
   flex: 1 1 auto;
   overflow-y: auto;
   padding: 18px 15px 28px;
-}
-
-.agent-panel-button[aria-expanded="true"] {
-  border-color: var(--openbot-line-strong);
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--openbot-white);
 }
 
 .context-tab-heading {

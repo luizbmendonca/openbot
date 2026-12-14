@@ -2095,6 +2095,80 @@ async function seedConnection(state = "testing"): Promise<string> {
 }
 
 describe.sequential("AgentService with GitHub Copilot", () => {
+  it("drafts the guided creation of a Copilot agent in a tool-less session it deletes", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      ...copilot.options,
+    });
+    await service.initialize();
+    const created = await service.createBot();
+    await service.updateBot({ botId: created.id, model: "copilot:auto" });
+    await service.saveSetupStep({
+      botId: created.id,
+      stage: "identity",
+      name: "Revisor",
+      purpose: "Revisa contratos",
+    });
+    await service.saveSetupStep({ botId: created.id, stage: "questions" });
+
+    const asked = service.draftSetup({ botId: created.id, phase: "questions" });
+    await waitFor(() => (copilot.sdks[0]?.sessions.at(-1)?.sent.length ?? 0) > 0);
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    const session = sdk.sessions.at(-1);
+    const config = sdk.created.at(-1);
+    expect(config).toMatchObject({
+      availableTools: [],
+      tools: [],
+      mcpServers: {},
+      systemMessage: { content: expect.stringContaining("BASTION_AGENT_SETUP_DRAFT") },
+    });
+    session?.emit(
+      copilotEvent("assistant.message", {
+        messageId: "m1",
+        content: JSON.stringify({
+          questions: [{ id: "scope", header: "Escopo", question: "Quais?", options: [] }],
+        }),
+      }),
+    );
+    session?.emit(copilotEvent("session.idle", {}));
+    const result = await asked;
+    expect(result.phase === "questions" && result.questions.map((q) => q.id)).toEqual(["scope"]);
+    expect(sdk.deleted).toContain(config?.sessionId);
+    const bot = service.listBots().find((candidate) => candidate.id === created.id);
+    expect(bot?.threadId).toBeNull();
+    expect(bot?.description).toBe("");
+  });
+
+  it("gives a Copilot agent its edited prompt on the next message, with the update line", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      ...copilot.options,
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "copilot:auto", description: "Be brief." });
+    await service.sendMessage({ botId: "chief", text: "First task" });
+    await waitFor(() => (copilot.sdks[0]?.sessions.at(-1)?.sent.length ?? 0) > 0);
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    expect(sdk.created.at(-1)?.systemMessage?.content).toContain("Be brief.");
+    sdk.sessions.at(-1)?.emit(copilotEvent("session.idle", {}));
+    await waitFor(
+      () => !service?.listQueue("chief").deliveries.some((d) => d.status === "running"),
+    );
+
+    await service.updateBot({ botId: "chief", description: "Always cite the fine clause." });
+    const bot = service.listBots().find((candidate) => candidate.id === "chief");
+    expect(bot?.instructionUpdates).toHaveLength(1);
+    await service.sendMessage({ botId: "chief", text: "Second task" });
+    await waitFor(() => sdk.resumed.length > 0 && (sdk.sessions.at(-1)?.sent.length ?? 0) > 0);
+    expect(sdk.resumed.at(-1)?.config.systemMessage?.content).toContain(
+      "Always cite the fine clause.",
+    );
+    expect(sdk.sessions.at(-1)?.sent[0]?.prompt).toContain("Second task");
+  });
+
   it("delegates research from a Copilot agent to a Copilot research child", async () => {
     const PAGE = "https://fornecedor-a.example/precos";
     const copilot = fakeCopilot();

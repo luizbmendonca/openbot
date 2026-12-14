@@ -273,10 +273,17 @@ function selectAgent(page: Page, name: string) {
   return page.locator("nav[aria-label='Bot list'] button.bot-row").filter({ hasText: name });
 }
 
+/** The Subagents button of the header opens one panel with two tabs: Subagents and Context. */
 async function openContext(page: Page) {
-  const toggle = page.getByRole("button", { name: "Open agent panel" });
-  if (await toggle.count()) await toggle.click();
-  const panel = page.getByRole("complementary", { name: "Agent panel" });
+  const toggle = page.getByTestId("subagents-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  const panel = page.getByTestId("subagents-panel");
+  await panel.waitFor();
+  const tabs = (await panel.getByRole("tab").allInnerTexts()).map((tab) => tab.trim());
+  assert(
+    tabs.join(",") === "Subagents,Context",
+    `the panel has the Subagents and Context tabs (got ${tabs.join(",")})`,
+  );
   await panel.getByRole("tab", { name: "Context" }).click();
   const context = panel.getByRole("region", { name: "Context" });
   await context.waitFor();
@@ -284,7 +291,7 @@ async function openContext(page: Page) {
 }
 
 async function closePanel(page: Page): Promise<void> {
-  const close = page.getByRole("button", { name: "Close agent panel" });
+  const close = page.getByRole("button", { name: "Close subagents" });
   if (await close.count()) await close.click();
 }
 

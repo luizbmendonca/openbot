@@ -71,6 +71,16 @@ export interface CopilotSdkClient {
   onExit?(handler: (error: Error) => void): void;
 }
 
+/** One prompt answered once, with no tools; see `CopilotAgentClient.generateOnce`. */
+export interface CopilotGenerateOnceRequest {
+  model: string;
+  effort?: string;
+  system: string;
+  prompt: string;
+  cwd: string;
+  signal?: AbortSignal;
+}
+
 export type CopilotClientFactory = (cli: CopilotCliInfo) => CopilotSdkClient;
 
 export interface CopilotAgentClientOptions {
@@ -263,6 +273,81 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     const sdk = this.#sdk;
     this.#sdk = null;
     if (sdk) await sdk.stop().catch(() => undefined);
+  }
+
+  /**
+   * Answers one prompt with no tools, no MCP servers, no sub-agents and no memory, as the guided
+   * creation of an agent needs. The session is deleted once it answers, so nothing is left to
+   * resume or list.
+   */
+  async generateOnce(request: CopilotGenerateOnceRequest): Promise<string> {
+    if (!this.#running) throw new Error("GitHub Copilot is not running.");
+    const sdk = this.#requireSdk();
+    const sessionId = randomUUID();
+    const texts = new Map<string, string>();
+    let settle: { resolve: () => void; reject: (error: Error) => void } | null = null;
+    const answered = new Promise<void>((resolve, reject) => {
+      settle = { resolve, reject };
+    });
+    const onEvent = (event: SessionEvent) => {
+      if ("agentId" in event && event.agentId) return;
+      if (event.type === "assistant.message" && !event.data.parentToolCallId) {
+        if (event.data.content) {
+          const previous = texts.get(event.data.messageId) ?? "";
+          const chunked = typeof event.data.chunkIndex === "number" && event.data.chunkIndex > 0;
+          texts.set(
+            event.data.messageId,
+            chunked ? previous + event.data.content : event.data.content,
+          );
+        }
+      } else if (event.type === "session.error") {
+        settle?.reject(new Error(event.data.message || event.data.errorType));
+      } else if (event.type === "session.idle" && event.data.mode !== "autopilot") {
+        if (event.data.aborted) settle?.reject(new Error("Copilot generation was stopped."));
+        else settle?.resolve();
+      }
+    };
+    const abort = () => settle?.reject(new Error("Copilot generation was stopped."));
+    if (request.signal?.aborted) abort();
+    request.signal?.addEventListener("abort", abort, { once: true });
+    const model = this.#runnableModel(request.model);
+    const effort = this.#effortFor(model, request.effort);
+    let session: CopilotSdkSession | null = null;
+    try {
+      session = await sdk.createSession({
+        clientName: "bastion",
+        sessionId,
+        streaming: false,
+        memory: { enabled: false },
+        workingDirectory: request.cwd,
+        systemMessage: { mode: "append", content: request.system },
+        tools: [],
+        availableTools: [],
+        mcpServers: {},
+        includedBuiltinAgents: [],
+        customAgents: [],
+        model,
+        ...(effort ? { reasoningEffort: effort } : {}),
+        onPermissionRequest: () => ({
+          kind: "reject",
+          feedback: "No tools are available here.",
+        }),
+        onUserInputRequest: () => {
+          throw new Error("No questions can be asked here.");
+        },
+        onEvent,
+      });
+      await session.send({ prompt: request.prompt });
+      await answered;
+      return [...texts.values()].join(TEXT_SEPARATOR);
+    } finally {
+      request.signal?.removeEventListener("abort", abort);
+      if (session) {
+        if (request.signal?.aborted) await session.abort().catch(() => undefined);
+        await session.disconnect().catch(() => undefined);
+      }
+      await sdk.deleteSession?.(sessionId).catch(() => undefined);
+    }
   }
 
   async request<T>(method: string, params: unknown): Promise<T> {

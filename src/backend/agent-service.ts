@@ -656,7 +656,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (!this.#clients.has(provider) && this.#initialized) await this.ensureProvider(provider);
       const client = this.#clients.get(provider);
       if (!client?.running) throw new Error(`${providerLabel(provider)} is not available.`);
-      if (client instanceof ClaudeAgentClient) {
+      if (client instanceof ClaudeAgentClient || client instanceof CopilotAgentClient) {
         return client.generateOnce({ ...request, cwd: this.#store.sharedRoot });
       }
       return this.#setupDrafter.generate(client, request);

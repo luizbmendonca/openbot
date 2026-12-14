@@ -1135,8 +1135,7 @@ describe("OpenBot connected desktop shell", () => {
     });
     render(() => <App />);
     await screen.findByRole("textbox", { name: "Proposed prompt" });
-    await fireEvent.click(screen.getByRole("button", { name: "Open agent panel" }));
-    const panel = screen.getByRole("complementary", { name: "Agent panel" });
+    const panel = await openContextTab();
     expect(within(panel).getByRole("button", { name: "Edit" })).toBeDisabled();
     expect(
       within(panel).getByText("Finish creating this agent to edit its prompt."),
@@ -2866,8 +2865,19 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.queryByRole("textbox", { name: "Agent description" })).not.toBeInTheDocument();
     expect(screen.queryByText("Description")).not.toBeInTheDocument();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Open agent panel" }));
-    const panel = screen.getByRole("complementary", { name: "Agent panel" });
+    // The Subagents button opens one panel with two tabs: Subagents first, then Context.
+    await fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+    const panel = screen.getByRole("complementary", { name: "Subagents" });
+    expect(
+      within(panel)
+        .getAllByRole("tab")
+        .map((tab) => tab.textContent),
+    ).toEqual(["Subagents", "Context"]);
+    expect(within(panel).getByRole("tab", { name: "Subagents" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await fireEvent.click(within(panel).getByRole("tab", { name: "Context" }));
     expect(within(panel).getByRole("tab", { name: "Context" })).toHaveAttribute(
       "aria-selected",
       "true",
@@ -2941,8 +2951,7 @@ describe("OpenBot connected desktop shell", () => {
     );
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
-    await fireEvent.click(screen.getByRole("button", { name: "Open agent panel" }));
-    const panel = screen.getByRole("complementary", { name: "Agent panel" });
+    const panel = await openContextTab();
     await fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
     await fireEvent.input(within(panel).getByRole("textbox", { name: "Edit initial prompt" }), {
       target: { value: "New prompt" },
@@ -3238,4 +3247,12 @@ function copilotStatus(): AgentStatus {
     message: null,
     fullAccess: true,
   };
+}
+
+/** The Context tab of the agent panel, opened from the Subagents button of the header. */
+async function openContextTab(): Promise<HTMLElement> {
+  await fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+  const panel = screen.getByRole("complementary", { name: "Subagents" });
+  await fireEvent.click(within(panel).getByRole("tab", { name: "Context" }));
+  return panel;
 }

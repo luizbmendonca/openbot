@@ -1,13 +1,17 @@
 import { For, type JSX, Show } from "solid-js";
 
-/** One tab of the agent panel. Context is the only tab today; Subagents can join it. */
+/** One tab of the agent panel: Subagents and Context today. */
 export interface AgentPanelTab {
   id: string;
   label: string;
   content: () => JSX.Element;
 }
 
-/** The right-side panel of an agent, opened from the conversation header. */
+/**
+ * The right-side panel of an agent, opened from the Subagents button of the conversation header.
+ * It keeps the Subagents panel's names so the button, "Open research" and its tests stay as they
+ * were; Context is a second tab of the same panel.
+ */
 export function AgentPanel(props: {
   tabs: AgentPanelTab[];
   activeTab: string;
@@ -18,7 +22,13 @@ export function AgentPanel(props: {
 }) {
   const active = () => props.tabs.find((tab) => tab.id === props.activeTab) ?? props.tabs[0];
   return (
-    <aside id="agent-side-panel" class="agent-settings-panel agent-panel" aria-label="Agent panel">
+    <aside
+      id="subagents-side-panel"
+      class="subagents-panel agent-panel"
+      aria-label="Subagents"
+      data-testid="subagents-panel"
+      data-active-tab={active()?.id}
+    >
       {props.resizer}
       <header class="agent-panel-header">
         <div class="agent-panel-tabs" role="tablist" aria-label="Agent panel tabs">
@@ -41,7 +51,7 @@ export function AgentPanel(props: {
         <button
           type="button"
           class="agent-settings-nav-button"
-          aria-label="Close agent panel"
+          aria-label="Close subagents"
           onClick={() => props.onClose()}
         >
           <svg aria-hidden="true" viewBox="0 0 20 20" class="size-[14px] fill-none stroke-current">
@@ -62,14 +72,5 @@ export function AgentPanel(props: {
         )}
       </Show>
     </aside>
-  );
-}
-
-export function AgentPanelIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20" class="size-[14px] fill-none stroke-current">
-      <rect x="2.5" y="3.5" width="15" height="13" rx="2" stroke-width="1.3" />
-      <path d="M12 3.5v13" stroke-width="1.3" />
-    </svg>
   );
 }
