@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "in_development"
-updated_at: "2026-12-14T01:45:00Z"
+updated_at: "2026-12-14T02:40:00Z"
 ---
 
 # Product Progression — Um operador que continua o trabalho
@@ -10,9 +10,17 @@ updated_at: "2026-12-14T01:45:00Z"
 > **Próximo alvo:** [Mais provedores](progression/mais-provedores.md)
 >
 > Em 13/12/2026 o owner ordenou as fases e escolheu começar por mais provedores. A linha e a fase
-> 01 ficaram `ready_for_development`. Em 14/12/2026 o Development começou a fase 01 pelo GitHub
-> Copilot como agente completo, escolha do owner (linha e fase `in_development`). Uma tarefa de
-> Development executa uma fase por vez.
+> 01 ficam `ready_for_development`. Uma tarefa de Development executa uma fase por vez.
+>
+> Em 14/12/2026 o owner decidiu desenvolver as fases 01 e 02 em paralelo, cada uma numa tarefa
+> própria. A fase 02 também fica `ready_for_development`, com a `main` como base. O próximo alvo
+> continua sendo a fase 01; a fase 02 é a segunda tarefa em paralelo.
+>
+> Em 14/12/2026 a fase 02 foi implementada, testada e validada de forma independente. A linha
+> continuou `ready_for_development` porque a fase 01 ainda estava em desenvolvimento.
+>
+> Em 14/12/2026 o Development começou a fase 01 pelo GitHub Copilot como agente completo, escolha
+> do owner. Linha e fase 01 `in_development`.
 
 ## Base da mudança
 
@@ -25,7 +33,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
 | 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | in_development |
-| 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | planned |
+| 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | delivered |
 | 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | planned |
 | 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O agente manda o resultado para o e-mail da pessoa, com aprovação e sem envio duplicado. | planned |
 | 05 | [Autorizações, prazos e recibos](progression/autorizacoes-prazos-e-recibos.md) | A pessoa autoriza com prazo, define a guarda de uma informação e vê o recibo. O app confere na hora da ação. | planned |
@@ -54,6 +62,9 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 ## Ordem e interações
 
 - A ordem é a prioridade do owner: provedores, agendador, pesquisa delegada, e o resto depois.
+- As fases 01 e 02 correm em paralelo por decisão do owner em 14/12/2026. A fase 02 não usa os
+  provedores novos: uma rotina fala com o agente pelo provedor que ele já tiver. Quem chegar
+  depois na `main` faz o rebase dos arquivos compartilhados.
 - A fase 01 é quase toda construção nova. O piloto não tem versão autenticada desses provedores.
 - A fase 02 é a mais importante para o owner e a mais fácil de trazer do piloto, porque não depende
   da memória OpenBot.

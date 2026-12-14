@@ -292,6 +292,14 @@ export class MailboxStore {
     return this.#receipt(messageId);
   }
 
+  /** The message stored under an idempotency key, or null when none was committed. */
+  findByIdempotencyKey(key: string): string | null {
+    const messageId = this.#state.idempotency[key];
+    return messageId && this.#state.messages.some((message) => message.id === messageId)
+      ? messageId
+      : null;
+  }
+
   listQueue(botId: string): QueueSnapshot {
     const positions = this.#queuedPositions();
     return {

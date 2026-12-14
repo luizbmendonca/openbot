@@ -1,0 +1,761 @@
+// @vitest-environment node
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { connect, createServer } from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RoutineDraft } from "../shared/routines";
+import {
+  type RoutinePort,
+  RoutineService,
+  routineDigest,
+  routineIdempotencyKey,
+} from "./routine-service";
+import { RoutineStore } from "./routine-store";
+import { RoutineWebhookServer } from "./routine-webhook";
+
+let root: string;
+let now: number;
+let service: RoutineService;
+let mailbox: FakeMailbox;
+
+const DRAFT: RoutineDraft = {
+  name: "Supplier summary",
+  botId: "chief",
+  text: "Summarize ROUTINE-SYNTH-27",
+  schedule: null,
+  requiresApproval: false,
+};
+
+/** An idempotent mailbox like MailboxStore: one message per key. */
+class FakeMailbox implements RoutinePort {
+  readonly bots = new Set(["chief", "sales"]);
+  readonly messages = new Map<string, { id: string; botId: string; text: string }>();
+  enqueues = 0;
+  /** When set, the next enqueue waits for this before committing. */
+  gate: Promise<void> | null = null;
+  failNext: string | null = null;
+
+  botExists = (botId: string) => this.bots.has(botId);
+
+  enqueue = async (input: { botId: string; text: string; idempotencyKey: string }) => {
+    this.enqueues += 1;
+    if (this.gate) await this.gate;
+    if (this.failNext) {
+      const message = this.failNext;
+      this.failNext = null;
+      throw new Error(message);
+    }
+    if (!this.bots.has(input.botId)) throw new Error("The routine's agent no longer exists.");
+    const existing = this.messages.get(input.idempotencyKey);
+    if (existing) return { messageId: existing.id };
+    const message = { id: randomUUID(), botId: input.botId, text: input.text };
+    this.messages.set(input.idempotencyKey, message);
+    return { messageId: message.id };
+  };
+
+  findDelivered = (key: string) => this.messages.get(key)?.id ?? null;
+}
+
+/** Opens the service as the app does; `start: false` leaves it as before the agents loaded. */
+async function open({ start = true } = {}): Promise<RoutineService> {
+  const store = new RoutineStore(root);
+  await store.load();
+  const opened = new RoutineService(store, mailbox, { clock: () => now });
+  if (start) await opened.start();
+  return opened;
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "openbot-routines-"));
+  now = Date.parse("2026-12-14T12:00:00Z");
+  mailbox = new FakeMailbox();
+  service = await open();
+});
+
+afterEach(async () => {
+  await service.stop();
+  await rm(root, { recursive: true, force: true });
+});
+
+describe("RoutineService manual fire", () => {
+  it("delivers a manual fire once with a deterministic mailbox key", async () => {
+    const routine = await service.save(null, 0, DRAFT);
+    const requestId = randomUUID();
+    const occurrence = await service.fire(routine.id, requestId);
+
+    expect(occurrence).toMatchObject({
+      routineId: routine.id,
+      identity: `manual.${requestId}`,
+      trigger: "manual",
+      state: "delivered",
+      botId: "chief",
+      text: DRAFT.text,
+    });
+    const key = routineIdempotencyKey(routine.id, occurrence.id);
+    expect(key).not.toContain(":");
+    expect(mailbox.messages.get(key)).toMatchObject({ botId: "chief", text: DRAFT.text });
+    expect(occurrence.messageId).toBe(mailbox.messages.get(key)?.id);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("returns the existing occurrence for the same request id", async () => {
+    const routine = await service.save(null, 0, DRAFT);
+    const requestId = randomUUID();
+    const first = await service.fire(routine.id, requestId);
+    const again = await service.fire(routine.id, requestId);
+    const concurrent = await Promise.all([
+      service.fire(routine.id, requestId),
+      service.fire(routine.id, requestId),
+    ]);
+
+    expect(again.id).toBe(first.id);
+    expect(concurrent.map((item) => item.id)).toEqual([first.id, first.id]);
+    expect(mailbox.enqueues).toBe(1);
+    expect(service.board().occurrences).toHaveLength(1);
+  });
+
+  it("snapshots the version, text and agent on the occurrence", async () => {
+    const routine = await service.save(null, 0, DRAFT);
+    const first = await service.fire(routine.id, randomUUID());
+    const edited = await service.save(routine.id, 1, { ...DRAFT, botId: "sales", text: "New" });
+    const second = await service.fire(routine.id, randomUUID());
+
+    expect(edited.version).toBe(2);
+    expect(first).toMatchObject({
+      version: 1,
+      botId: "chief",
+      text: DRAFT.text,
+      sha256: routineDigest(1, "chief", DRAFT.text),
+    });
+    expect(second).toMatchObject({ version: 2, botId: "sales", text: "New" });
+    expect(service.board().occurrences.find((item) => item.id === first.id)).toMatchObject({
+      version: 1,
+      text: DRAFT.text,
+    });
+  });
+
+  it("rejects a save from a stale version", async () => {
+    const routine = await service.save(null, 0, DRAFT);
+    await service.save(routine.id, 1, { ...DRAFT, name: "Renamed" });
+    await expect(service.save(routine.id, 1, DRAFT)).rejects.toThrow("newer version");
+    expect(service.board().routines[0]).toMatchObject({ version: 2, name: "Renamed" });
+  });
+
+  it("rejects an unknown agent and invalid input", async () => {
+    await expect(service.save(null, 0, { ...DRAFT, botId: "ghost" })).rejects.toThrow(
+      "Unknown agent",
+    );
+    await expect(service.save(null, 0, { ...DRAFT, text: "  " })).rejects.toThrow("required");
+    await expect(
+      service.save(null, 0, {
+        ...DRAFT,
+        schedule: { time: "25:00", zone: "UTC", missed: "latest" },
+      }),
+    ).rejects.toThrow("Invalid daily schedule");
+    await expect(
+      service.save(null, 0, {
+        ...DRAFT,
+        schedule: { time: "09:00", zone: "Mars/Olympus", missed: "latest" },
+      }),
+    ).rejects.toThrow("time zone");
+    expect(service.board().routines).toEqual([]);
+  });
+
+  it("marks a refused enqueue as failed with the reason", async () => {
+    const routine = await service.save(null, 0, DRAFT);
+    mailbox.failNext = "Mailbox is full.";
+    const occurrence = await service.fire(routine.id, randomUUID());
+    expect(occurrence).toMatchObject({ state: "failed", detail: "Mailbox is full." });
+  });
+
+  it("notifies listeners with the board", async () => {
+    const boards: number[] = [];
+    service.onChanged((board) => boards.push(board.occurrences.length));
+    const routine = await service.save(null, 0, DRAFT);
+    await service.fire(routine.id, randomUUID());
+    expect(boards.at(-1)).toBe(1);
+  });
+});
+
+describe("RoutineService restart and reconcile", () => {
+  /** Fires with an enqueue that never returns, then reopens the store as after a crash. */
+  async function interruptedFire(commitInMailbox: boolean) {
+    const routine = await service.save(null, 0, DRAFT);
+    mailbox.gate = new Promise<void>(() => undefined);
+    const pending = service.fire(routine.id, randomUUID());
+    void pending;
+    await vi.waitFor(() => expect(mailbox.enqueues).toBe(1));
+    const [occurrence] = service.board().occurrences;
+    expect(occurrence.state).toBe("delivering");
+    if (commitInMailbox) {
+      mailbox.messages.set(routineIdempotencyKey(routine.id, occurrence.id), {
+        id: "message-committed",
+        botId: "chief",
+        text: DRAFT.text,
+      });
+    }
+    mailbox.gate = null;
+    service = await open();
+    return { routine, occurrence };
+  }
+
+  it("shows an interrupted delivery as uncertain and never redelivers it on its own", async () => {
+    const { occurrence } = await interruptedFire(false);
+    expect(service.board().occurrences[0]).toMatchObject({
+      id: occurrence.id,
+      state: "uncertain",
+      detail: "App restarted during delivery; reconcile.",
+    });
+    await service.start();
+    await service.tick();
+    expect(mailbox.enqueues).toBe(1);
+    expect(service.board().occurrences[0].state).toBe("uncertain");
+  });
+
+  it("reconciles to delivered without enqueueing when the mailbox already has it", async () => {
+    const { occurrence } = await interruptedFire(true);
+    const reconciled = await service.reconcile(occurrence.id);
+    expect(reconciled).toMatchObject({ state: "delivered", messageId: "message-committed" });
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("delivers once under the same key when the mailbox does not have it", async () => {
+    const { routine, occurrence } = await interruptedFire(false);
+    const reconciled = await service.reconcile(occurrence.id);
+    expect(reconciled.state).toBe("delivered");
+    expect(mailbox.enqueues).toBe(2);
+    expect(mailbox.messages.size).toBe(1);
+    expect(reconciled.messageId).toBe(
+      mailbox.messages.get(routineIdempotencyKey(routine.id, occurrence.id))?.id,
+    );
+    await expect(service.reconcile(occurrence.id)).rejects.toThrow("Only an uncertain");
+    expect(mailbox.enqueues).toBe(2);
+  });
+
+  it("cancels open occurrences when the routine is deleted and refuses to reconcile them", async () => {
+    const { routine, occurrence } = await interruptedFire(false);
+    const held = await service.save(null, 0, { ...DRAFT, requiresApproval: true });
+    const waiting = await service.fire(held.id, randomUUID());
+    await service.delete(routine.id);
+    await service.delete(held.id);
+    expect(service.board().occurrences.map((item) => [item.id, item.state, item.detail])).toEqual(
+      expect.arrayContaining([
+        [occurrence.id, "cancelled", "The routine was deleted."],
+        [waiting.id, "cancelled", "The routine was deleted."],
+      ]),
+    );
+    await expect(service.reconcile(occurrence.id)).rejects.toThrow("Only an uncertain");
+    await expect(service.approve(waiting.id, waiting.sha256)).rejects.toThrow(
+      "not waiting for approval",
+    );
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("reconciles only uncertain occurrences", async () => {
+    const routine = await service.save(null, 0, DRAFT);
+    const delivered = await service.fire(routine.id, randomUUID());
+    await expect(service.reconcile(delivered.id)).rejects.toThrow("Only an uncertain");
+    const held = await service.save(null, 0, { ...DRAFT, requiresApproval: true });
+    const waiting = await service.fire(held.id, randomUUID());
+    await expect(service.reconcile(waiting.id)).rejects.toThrow("Only an uncertain");
+    expect(mailbox.enqueues).toBe(1);
+  });
+});
+
+describe("RoutineService daily schedule", () => {
+  const identities = () =>
+    service
+      .board()
+      .occurrences.map((item) => item.identity)
+      .reverse();
+
+  async function at(instant: string): Promise<void> {
+    now = Date.parse(instant);
+  }
+
+  /** Simulates closing the app at the current time and reopening it at `instant`. */
+  async function reopenAt(instant: string): Promise<void> {
+    await service.stop();
+    now = Date.parse(instant);
+    service = await open();
+  }
+
+  it("fires once at the local time of the routine's zone", async () => {
+    await reopenAt("2026-12-14T11:58:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "America/Sao_Paulo", missed: "latest" },
+    });
+    await at("2026-12-14T11:59:30Z");
+    await service.tick();
+    expect(identities()).toEqual([]);
+    await at("2026-12-14T12:00:10Z");
+    await service.tick();
+    await at("2026-12-14T12:00:40Z");
+    await service.tick();
+    await service.tick();
+    await at("2026-12-14T12:30:00Z");
+    await service.tick();
+
+    expect(identities()).toEqual(["daily.America/Sao_Paulo.2026-12-14 09:00"]);
+    expect(service.board().occurrences[0]).toMatchObject({
+      trigger: "schedule",
+      state: "delivered",
+    });
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("skips a wall time that does not exist on the DST forward day", async () => {
+    await reopenAt("2027-03-13T12:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "02:30", zone: "America/New_York", missed: "latest" },
+    });
+    for (const instant of [
+      "2027-03-14T06:30:00Z",
+      "2027-03-14T07:30:00Z",
+      "2027-03-14T08:15:00Z",
+    ]) {
+      await at(instant);
+      await service.tick();
+    }
+    expect(identities()).toEqual([]);
+    await at("2027-03-15T06:30:20Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.America/New_York.2027-03-15 02:30"]);
+  });
+
+  it("runs a repeated DST minute once, even across a restart", async () => {
+    await reopenAt("2026-10-31T00:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "01:30", zone: "America/New_York", missed: "latest" },
+    });
+    await at("2026-11-01T05:30:10Z");
+    await service.tick();
+    await reopenAt("2026-11-01T06:30:30Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.America/New_York.2026-11-01 01:30"]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("runs only the most recent missed occurrence after reopening with latest", async () => {
+    await reopenAt("2026-12-10T08:59:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    await reopenAt("2026-12-13T09:05:00Z");
+    await service.start();
+    await service.tick();
+    expect(identities()).toEqual(["daily.UTC.2026-12-13 09:00"]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("ignores missed occurrences with skip, after a short or a long shutdown", async () => {
+    await reopenAt("2026-12-10T08:59:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "skip" },
+    });
+    await reopenAt("2026-12-10T09:00:13Z");
+    await service.tick();
+    await reopenAt("2026-12-15T09:05:00Z");
+    await service.tick();
+    expect(identities()).toEqual([]);
+    await at("2026-12-16T09:00:05Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.UTC.2026-12-16 09:00"]);
+  });
+
+  it("keeps the occurrence already due when the routine is edited, then runs the new version", async () => {
+    await reopenAt("2026-12-10T08:59:40Z");
+    const before = { ...DRAFT, schedule: { time: "09:00", zone: "UTC", missed: "skip" as const } };
+    const routine = await service.save(null, 0, before);
+    await at("2026-12-10T09:00:10Z");
+    await service.save(routine.id, 1, { ...before, text: "New request" });
+    await service.tick();
+    await at("2026-12-11T09:00:10Z");
+    await service.tick();
+    await service.tick();
+
+    expect(
+      service
+        .board()
+        .occurrences.map((item) => [item.identity, item.version, item.text, item.state]),
+    ).toEqual([
+      ["daily.UTC.2026-12-11 09:00", 2, "New request", "delivered"],
+      ["daily.UTC.2026-12-10 09:00", 1, DRAFT.text, "delivered"],
+    ]);
+    expect(mailbox.enqueues).toBe(2);
+  });
+
+  it("stops the schedule and cancels pending work when the owner agent is deleted", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      requiresApproval: true,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    const waiting = await service.fire(routine.id, randomUUID());
+    expect(waiting.state).toBe("awaiting-approval");
+
+    mailbox.bots.delete("chief");
+    await service.handleBotsChanged([{ id: "sales" }]);
+    expect(service.board().routines[0]).toMatchObject({
+      ownerDeleted: true,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    expect(service.board().occurrences[0]).toMatchObject({
+      state: "cancelled",
+      detail: "The routine's agent was deleted.",
+    });
+    await at("2026-12-10T09:00:05Z");
+    await service.tick();
+    await expect(service.fire(routine.id, randomUUID())).rejects.toThrow("no longer exists");
+    await expect(service.approve(waiting.id, waiting.sha256)).rejects.toThrow(
+      "not waiting for approval",
+    );
+    expect(service.board().occurrences).toHaveLength(1);
+    expect(mailbox.enqueues).toBe(0);
+  });
+
+  it("detects an owner deleted while the app was closed on start", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    mailbox.bots.delete("chief");
+    await reopenAt("2026-12-10T09:00:30Z");
+    await service.start();
+    expect(service.board().routines[0]).toMatchObject({ ownerDeleted: true });
+    expect(service.board().occurrences).toEqual([]);
+  });
+
+  it("runs a skip occurrence that came due between ticks more than a minute apart", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "skip" },
+    });
+    await at("2026-12-10T08:59:59.500Z");
+    await service.tick();
+    await at("2026-12-10T09:01:00.200Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.UTC.2026-12-10 09:00"]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("runs a skip occurrence that came due after opening but before start", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "skip" },
+    });
+    await service.stop();
+    now = Date.parse("2026-12-10T08:59:30Z");
+    service = await open({ start: false });
+    await at("2026-12-10T09:00:30Z");
+    await service.tick();
+    expect(identities()).toEqual([]);
+    await service.start();
+    expect(identities()).toEqual(["daily.UTC.2026-12-10 09:00"]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("resumes the kept schedule from now when another agent is chosen", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    mailbox.bots.delete("chief");
+    await service.handleBotsChanged([{ id: "sales" }]);
+    await at("2026-12-12T10:00:00Z");
+    await service.tick();
+    const saved = await service.save(routine.id, 1, {
+      ...DRAFT,
+      botId: "sales",
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    expect(saved).toMatchObject({ checkedAt: now, schedule: { time: "09:00" } });
+    expect(saved.ownerDeleted).toBeUndefined();
+    await service.tick();
+    expect(identities()).toEqual([]);
+    await at("2026-12-13T09:00:10Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.UTC.2026-12-13 09:00"]);
+    expect(service.board().occurrences[0]).toMatchObject({ botId: "sales", state: "delivered" });
+  });
+
+  it("does not rewrite routines.json on a tick that created nothing", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    const path = join(root, "routines.json");
+    const before = await readFile(path, "utf8");
+    await at("2026-12-10T08:30:00Z");
+    await service.tick();
+    expect(await readFile(path, "utf8")).toBe(before);
+    await at("2026-12-10T09:00:10Z");
+    await service.tick();
+    expect(await readFile(path, "utf8")).not.toBe(before);
+    expect(identities()).toEqual(["daily.UTC.2026-12-10 09:00"]);
+  });
+});
+
+describe("RoutineService before start", () => {
+  it("refuses to deliver and keeps the webhook closed until start", async () => {
+    await service.stop();
+    service = await open({ start: false });
+    const routine = await service.save(null, 0, DRAFT);
+    await expect(service.fire(routine.id, randomUUID())).rejects.toThrow("Routines are starting");
+    await expect(service.approve(randomUUID(), "0")).rejects.toThrow("Routines are starting");
+    await expect(service.reconcile(randomUUID())).rejects.toThrow("Routines are starting");
+    await expect(
+      service.acceptWebhook(routine.id, Buffer.from("{}"), "0".repeat(128)),
+    ).rejects.toMatchObject({ status: 503 });
+    const keys = generateKeyPairSync("ed25519");
+    await service.configureWebhook(
+      routine.id,
+      keys.publicKey.export({ type: "spki", format: "pem" }).toString(),
+    );
+    expect(service.board().webhook.origin).toBeNull();
+    expect(mailbox.enqueues).toBe(0);
+
+    await service.start();
+    expect(service.board().webhook.origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect((await service.fire(routine.id, randomUUID())).state).toBe("delivered");
+  });
+});
+
+describe("RoutineService approval", () => {
+  it("holds a routine that requires approval until the exact version is approved", async () => {
+    const routine = await service.save(null, 0, { ...DRAFT, requiresApproval: true });
+    const waiting = await service.fire(routine.id, randomUUID());
+    expect(waiting).toMatchObject({
+      state: "awaiting-approval",
+      sha256: routineDigest(1, "chief", DRAFT.text),
+    });
+    expect(mailbox.enqueues).toBe(0);
+
+    await expect(service.approve(waiting.id, routineDigest(1, "chief", "Other"))).rejects.toThrow(
+      "Review it again",
+    );
+    expect(service.board().occurrences[0].state).toBe("awaiting-approval");
+    expect(mailbox.enqueues).toBe(0);
+
+    const approved = await service.approve(waiting.id, waiting.sha256);
+    expect(approved.state).toBe("delivered");
+    expect(mailbox.enqueues).toBe(1);
+    await expect(service.approve(waiting.id, waiting.sha256)).rejects.toThrow(
+      "not waiting for approval",
+    );
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("cancels an approval for a routine edited after the request", async () => {
+    const routine = await service.save(null, 0, { ...DRAFT, requiresApproval: true });
+    const waiting = await service.fire(routine.id, randomUUID());
+    await service.save(routine.id, 1, { ...DRAFT, requiresApproval: true, text: "Changed" });
+
+    expect(service.board().occurrences[0]).toMatchObject({
+      id: waiting.id,
+      state: "cancelled",
+      detail: "Routine changed; approve the new version.",
+    });
+    await expect(service.approve(waiting.id, waiting.sha256)).rejects.toThrow(
+      "not waiting for approval",
+    );
+    expect(mailbox.enqueues).toBe(0);
+    const next = await service.fire(routine.id, randomUUID());
+    expect(next).toMatchObject({ version: 2, text: "Changed", state: "awaiting-approval" });
+    expect((await service.approve(next.id, next.sha256)).state).toBe("delivered");
+  });
+
+  it("rejects a waiting occurrence without delivering", async () => {
+    const routine = await service.save(null, 0, { ...DRAFT, requiresApproval: true });
+    const waiting = await service.fire(routine.id, randomUUID());
+    expect((await service.reject(waiting.id)).state).toBe("cancelled");
+    expect(mailbox.enqueues).toBe(0);
+  });
+});
+
+describe("RoutineService webhook", () => {
+  const keys = generateKeyPairSync("ed25519");
+  const publicPem = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+
+  /** Posts a signed event; an object payload gets the URL's routine id unless it names one. */
+  function post(url: string, payload: unknown, signature?: string): Promise<Response> {
+    const routineId = url.split("/").at(-1);
+    const body = JSON.stringify(
+      payload && typeof payload === "object" && !("routineId" in payload)
+        ? { ...payload, routineId }
+        : payload,
+    );
+    return fetch(url, {
+      method: "POST",
+      body,
+      headers: {
+        "x-openbot-signature":
+          signature ?? sign(null, Buffer.from(body), keys.privateKey).toString("hex"),
+      },
+    });
+  }
+
+  async function enabled() {
+    const routine = await service.save(null, 0, DRAFT);
+    await service.start();
+    expect(service.board().webhook.origin).toBeNull();
+    await service.configureWebhook(routine.id, publicPem);
+    const origin = service.board().webhook.origin;
+    expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    return { routine, url: `${origin}/routines/${routine.id}` };
+  }
+
+  it("listens on loopback only while a routine has a key", async () => {
+    const { routine, url } = await enabled();
+    const port = Number(new URL(url).port);
+    const external = Object.values(networkInterfaces())
+      .flat()
+      .find((address) => address && address.family === "IPv4" && !address.internal);
+    if (external) {
+      await expect(
+        fetch(`http://${external.address}:${port}/routines/${routine.id}`, { method: "POST" }),
+      ).rejects.toThrow();
+    }
+    await service.configureWebhook(routine.id, null);
+    expect(service.board().webhook.origin).toBeNull();
+    await expect(post(url, { id: randomUUID() })).rejects.toThrow();
+
+    // The port is kept for the next time the webhook opens.
+    await service.configureWebhook(routine.id, publicPem);
+    expect(service.board().webhook.origin).toBe(`http://127.0.0.1:${port}`);
+  });
+
+  it("refuses a bad signature and an invalid key", async () => {
+    const { routine, url } = await enabled();
+    expect((await post(url, { id: randomUUID() }, "0".repeat(128))).status).toBe(403);
+    expect((await post(url, { id: randomUUID() }, "not-hex")).status).toBe(403);
+    const other = generateKeyPairSync("ed25519");
+    const body = JSON.stringify({ id: randomUUID() });
+    const forged = sign(null, Buffer.from(body), other.privateKey).toString("hex");
+    expect((await post(url, JSON.parse(body), forged)).status).toBe(403);
+    await expect(service.configureWebhook(routine.id, "not a key")).rejects.toThrow("SPKI PEM");
+    const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    await expect(
+      service.configureWebhook(
+        routine.id,
+        rsa.publicKey.export({ type: "spki", format: "pem" }).toString(),
+      ),
+    ).rejects.toThrow("Ed25519");
+    expect(service.board().occurrences).toEqual([]);
+    expect(mailbox.enqueues).toBe(0);
+  });
+
+  it("returns the same occurrence for the same event and delivers it once", async () => {
+    const { routine, url } = await enabled();
+    const event = { id: randomUUID() };
+    const first = await post(url, event);
+    expect(first.status).toBe(200);
+    const receipt = await first.json();
+    expect(receipt).toMatchObject({ identity: `webhook.${event.id}`, state: "delivered" });
+    const again = await post(url, event);
+    expect(await again.json()).toEqual(receipt);
+    expect(service.board().occurrences).toHaveLength(1);
+    expect(service.board().occurrences[0]).toMatchObject({
+      routineId: routine.id,
+      trigger: "webhook",
+    });
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("refuses the same event id with a different body", async () => {
+    const { url } = await enabled();
+    const id = randomUUID();
+    expect((await post(url, { id })).status).toBe(200);
+    expect((await post(url, { id, extra: "changed" })).status).toBe(409);
+    expect((await post(url, { id: "not-a-uuid" })).status).toBe(400);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("refuses an event signed for another routine with the same key", async () => {
+    const { routine, url } = await enabled();
+    const other = await service.save(null, 0, { ...DRAFT, name: "Other" });
+    await service.configureWebhook(other.id, publicPem);
+    const otherUrl = `${service.board().webhook.origin}/routines/${other.id}`;
+    const event = { id: randomUUID(), routineId: routine.id };
+    expect((await post(otherUrl, event)).status).toBe(403);
+    expect((await post(url, { id: randomUUID(), routineId: null })).status).toBe(403);
+    expect((await post(url, event)).status).toBe(200);
+    expect(service.board().occurrences.map((item) => item.routineId)).toEqual([routine.id]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("opens on a free port when the saved one is taken and shows the new origin", async () => {
+    const { url } = await enabled();
+    const port = Number(new URL(url).port);
+    await service.stop();
+    const squatter = createServer();
+    await new Promise<void>((resolve) => squatter.listen(port, "127.0.0.1", resolve));
+    try {
+      service = await open();
+      const origin = service.board().webhook.origin;
+      expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(origin).not.toBe(`http://127.0.0.1:${port}`);
+      expect(service.board().webhook.error).toBeNull();
+      const stored = JSON.parse(await readFile(join(root, "routines.json"), "utf8"));
+      expect(stored.port).toBe(Number(new URL(origin ?? "").port));
+    } finally {
+      await new Promise<void>((resolve) => squatter.close(() => resolve()));
+    }
+  });
+
+  it("closes the webhook when the owner agent is deleted", async () => {
+    const { url } = await enabled();
+    mailbox.bots.delete("chief");
+    await service.handleBotsChanged([{ id: "sales" }]);
+    expect(service.board().webhook.origin).toBeNull();
+    expect(service.board().routines[0].webhookKey).toBeNull();
+    await expect(post(url, { id: randomUUID() })).rejects.toThrow();
+  });
+
+  it("closes the webhook on stop", async () => {
+    const { url } = await enabled();
+    await service.stop();
+    await expect(post(url, { id: randomUUID() })).rejects.toThrow();
+  });
+});
+
+describe("RoutineWebhookServer", () => {
+  it("drops a client that stalls while sending the event", async () => {
+    const handler = vi.fn(async () => ({}));
+    const server = new RoutineWebhookServer(handler, 100);
+    const port = await server.listen(0);
+    try {
+      const socket = connect(port, "127.0.0.1");
+      const closed = new Promise<string>((resolve) => {
+        let received = "";
+        socket.on("data", (chunk) => {
+          received += chunk.toString();
+        });
+        socket.on("close", () => resolve(received));
+        socket.on("error", () => undefined);
+      });
+      socket.write(
+        `POST /routines/${randomUUID()} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\n{"id"`,
+      );
+      const started = Date.now();
+      await closed;
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+    }
+  });
+});
