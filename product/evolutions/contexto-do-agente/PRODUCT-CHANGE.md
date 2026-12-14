@@ -68,13 +68,15 @@ regra, e a próxima resposta já segue a regra nova.
 
 ## Experiência que muda
 
-1. **Criar.** A pessoa clica em **+** e em **Create new agent**. Antes de o agente existir, ela
-   informa o nome e, numa linha, para que ele serve. Os três focos prontos de hoje continuam como
-   atalhos para essa linha. Ela escolhe o modelo como já faz.
+1. **Criar.** A pessoa clica em **+** e em **Create new agent**. Tudo o que segue acontece na
+   conversa principal do agente novo, como o roteiro de hoje, sem abrir a aba Context. Ela escolhe
+   o modelo, informa o nome e, numa linha, para que ele serve. Os três focos prontos de hoje
+   continuam como atalhos para essa linha.
 2. **Ser perguntada.** O agente lê a linha e faz até três perguntas no cartão de perguntas que o
    app já tem (com opções e resposta livre). Ela pode responder ou pular.
-3. **Revisar o prompt.** O agente propõe o prompt inicial. A pessoa lê, edita e salva. Nada é
-   salvo sem esse clique. Ela também pode escrever o prompt do zero.
+3. **Revisar o prompt.** O agente propõe o prompt inicial num cartão na própria conversa. A pessoa
+   lê, edita e salva ali mesmo. Nada é salvo sem esse clique. Ela também pode escrever o prompt do
+   zero. A aba Context é o lugar de ver e ajustar depois, e de acrescentar notas e arquivos.
 4. **Ver e editar depois.** No cabeçalho da conversa, o mesmo botão que abre **Subagents** dá
    acesso à aba **Context**. Ali está o prompt inicial. A pessoa edita e salva; a conversa mostra
    uma linha discreta "Instructions updated", e a mudança vale a partir da próxima mensagem.

@@ -9,12 +9,15 @@ versão nova.
 
 ## Comportamentos incluídos
 
-- **Create new agent** pede o nome e, numa linha, para que o agente serve, antes de criar. Os três
+- A criação guiada acontece inteira na conversa principal do agente novo, no lugar do roteiro de
+  hoje. A pessoa não precisa abrir a aba Context para ser guiada.
+- Depois do modelo, a conversa pede o nome e, numa linha, para que o agente serve. Os três
   focos de hoje (Work & projects, Research & writing, Sales & outreach) viram atalhos que preenchem
   essa linha. A escolha de modelo continua como hoje.
 - Depois disso o agente faz até três perguntas pelo cartão de perguntas que o app já tem. A pessoa
   responde ou pula cada uma.
-- O agente propõe o prompt inicial. A pessoa vê o texto inteiro, edita e salva. Nada é salvo sem a
+- O agente propõe o prompt inicial num cartão na conversa. A pessoa vê o texto inteiro, edita e
+  salva ali mesmo. Nada é salvo sem a
   confirmação. Ela também pode escolher escrever o prompt ela mesma e pular as perguntas.
 - O título do agente vem da linha de propósito, e a pessoa pode mudar no Settings.
 - O botão do cabeçalho que abre **Subagents** passa a abrir o painel com duas abas: **Subagents** e
