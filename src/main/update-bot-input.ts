@@ -24,6 +24,10 @@ export function parseUpdateBot(value: unknown): UpdateBotInput {
     if (typeof value.notifications !== "boolean") throw new Error("Invalid notifications value.");
     result.notifications = value.notifications;
   }
+  if (value.acceptsResearch !== undefined) {
+    if (typeof value.acceptsResearch !== "boolean") throw new Error("Invalid acceptsResearch.");
+    result.acceptsResearch = value.acceptsResearch;
+  }
   if (value.model !== undefined) {
     if (!isAgentModel(value.model)) throw new Error("Invalid agent model.");
     result.model = value.model;

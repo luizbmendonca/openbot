@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
   McpSdkServerConfigWithInstance,
+  Options,
   Query,
   SDKMessage,
   SDKUserMessage,
@@ -12,7 +13,8 @@ import type {
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { ClaudeAgentClient } from "./claude-client";
+import { ClaudeAgentClient, RESEARCH_CHILD_DISALLOWED_TOOLS } from "./claude-client";
+import { OPENBOT_RESEARCH_TOOL, RESEARCH_CHILD_DYNAMIC_TOOLS } from "./research-bridge";
 
 let root: string | null = null;
 
@@ -156,6 +158,61 @@ fi
   });
 });
 
+describe("ClaudeAgentClient tool steps", () => {
+  it("reports each main tool use as a toolCall item, never a sub-agent's", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    const turnId = "66666666-6666-4666-8666-666666666666";
+    await startTurn(client, threadId, turnId);
+
+    output.push({
+      type: "assistant",
+      parent_tool_use_id: null,
+      session_id: threadId,
+      uuid: "message-tool",
+      message: {
+        content: [
+          { type: "text", text: "Opening the page." },
+          {
+            type: "tool_use",
+            id: "toolu_1",
+            name: "mcp__openbot_browser__open",
+            input: { url: "https://a.example/" },
+          },
+        ],
+      },
+    } as unknown as SDKMessage);
+    output.push({
+      type: "assistant",
+      parent_tool_use_id: "toolu_parent",
+      session_id: threadId,
+      uuid: "message-nested",
+      message: { content: [{ type: "tool_use", id: "toolu_nested", name: "Bash", input: {} }] },
+    } as unknown as SDKMessage);
+    output.push(resultMessage(threadId, turnId, "Opening the page."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    const tools = notifications.filter(
+      (event) =>
+        event.method === "item/completed" &&
+        (event.params as { item: { type: string } }).item.type === "toolCall",
+    );
+    expect(tools.map((event) => event.params)).toEqual([
+      {
+        threadId,
+        turnId,
+        item: {
+          id: "toolu_1",
+          type: "toolCall",
+          name: "mcp__openbot_browser__open",
+          input: { url: "https://a.example/" },
+        },
+      },
+    ]);
+    expect(completedText(notifications)).toBe("Opening the page.");
+    await client.stop();
+  });
+});
+
 describe("ClaudeAgentClient text across blocks and messages", () => {
   it("separates assistant messages around a tool call instead of gluing them", async () => {
     const { client, notifications, output, threadId } = await createHarness();
@@ -281,6 +338,228 @@ describe("ClaudeAgentClient bastion_connections", () => {
   });
 });
 
+describe("ClaudeAgentClient tool profiles", () => {
+  it("gives a research child the agent's tools and settings, the research server and no openbot server", async () => {
+    const harness = await createProfileHarness();
+    const { client, options, requests } = harness;
+    const thread = await client.request<{ thread: { id: string } }>("thread/start", {
+      cwd: harness.root,
+      model: "claude-sonnet-5",
+      developerInstructions: "Research only.",
+      ephemeral: true,
+      dynamicTools: [RESEARCH_CHILD_DYNAMIC_TOOLS],
+      toolProfile: "research-child",
+    });
+
+    const started = options[0];
+    expect(Object.keys(started.mcpServers as object)).toEqual([
+      "openbot_browser",
+      "bastion_connections",
+      "openbot_research",
+    ]);
+    // Same settings and permissions as an agent; only the sub-agent tools are removed.
+    expect(started.tools).toBeUndefined();
+    expect(started.settingSources).toEqual(["user", "project", "local"]);
+    expect(started.strictMcpConfig).toBeUndefined();
+    expect(started.permissionMode).toBe("bypassPermissions");
+    expect(started.allowDangerouslySkipPermissions).toBe(true);
+    expect(started.allowedTools).toBeUndefined();
+    expect(started.disallowedTools).toEqual(["Task", "Agent"]);
+    expect(RESEARCH_CHILD_DISALLOWED_TOOLS).toEqual(["Task", "Agent"]);
+
+    const mcp = await connect(started, "openbot_research");
+    const listed = (await mcp.listTools()).tools;
+    expect(listed.map((tool) => tool.name)).toEqual(["read_page", "capture_page", "submit_result"]);
+    for (const spec of RESEARCH_CHILD_DYNAMIC_TOOLS.tools) {
+      // The MCP listing drops length limits; the call validation below still enforces them.
+      const schema = listed.find((tool) => tool.name === spec.name)?.inputSchema;
+      expect(Object.keys(schema?.properties ?? {})).toEqual(
+        Object.keys(spec.inputSchema.properties),
+      );
+      expect(schema?.required).toEqual(spec.inputSchema.required);
+    }
+    await expect(
+      mcp.callTool({ name: "read_page", arguments: { url: "" } }),
+    ).resolves.toMatchObject({ isError: true });
+    await mcp.callTool({ name: "read_page", arguments: { url: "https://a.example/p" } });
+    expect(requests).toEqual([
+      expect.objectContaining({
+        method: "item/tool/call",
+        params: expect.objectContaining({
+          threadId: thread.thread.id,
+          namespace: "openbot_research",
+          tool: "read_page",
+          arguments: { url: "https://a.example/p" },
+        }),
+      }),
+    ]);
+
+    const canUseTool = started.canUseTool as NonNullable<Options["canUseTool"]>;
+    const signal = new AbortController().signal;
+    const decide = (name: string, input: Record<string, unknown> = {}) =>
+      canUseTool(name, input, { signal, toolUseID: name } as never);
+    for (const allowed of [
+      "Bash",
+      "WebFetch",
+      "mcp__openbot_browser__open",
+      "mcp__bastion_connections__list_connections",
+      "mcp__openbot_research__read_page",
+    ]) {
+      await expect(decide(allowed)).resolves.toMatchObject({ behavior: "allow" });
+    }
+    for (const refused of [
+      "Task",
+      "Agent",
+      "mcp__openbot__send_message",
+      "mcp__openbot__research",
+      "mcp__openbot__list_agents",
+      "AskUserQuestion",
+    ]) {
+      await expect(decide(refused)).resolves.toMatchObject({ behavior: "deny" });
+    }
+    await mcp.close();
+    await client.stop();
+  });
+
+  it("exposes openbot.research to an agent only when it is attached", async () => {
+    const harness = await createProfileHarness();
+    const { client, options, requests } = harness;
+    const base = { cwd: harness.root, model: "claude-sonnet-5", developerInstructions: "" };
+    await client.request("thread/start", {
+      ...base,
+      dynamicTools: [{ type: "namespace", name: "openbot", tools: [{ name: "list_agents" }] }],
+    });
+    const attached = await client.request<{ thread: { id: string } }>("thread/start", {
+      ...base,
+      dynamicTools: [
+        {
+          type: "namespace",
+          name: "openbot",
+          tools: [{ name: "list_agents" }, OPENBOT_RESEARCH_TOOL],
+        },
+      ],
+    });
+
+    const [plain, research] = options;
+    expect(Object.keys(plain.mcpServers as object)).toEqual([
+      "openbot_browser",
+      "openbot",
+      "bastion_connections",
+    ]);
+    expect(plain.settingSources).toEqual(["user", "project", "local"]);
+    expect(plain.strictMcpConfig).toBeUndefined();
+    expect(plain.tools).toBeUndefined();
+    const plainMcp = await connect(plain, "openbot");
+    expect((await plainMcp.listTools()).tools.map((tool) => tool.name)).toEqual([
+      "list_agents",
+      "send_message",
+    ]);
+
+    const researchMcp = await connect(research, "openbot");
+    const tools = (await researchMcp.listTools()).tools;
+    expect(tools.map((tool) => tool.name)).toEqual(["list_agents", "send_message", "research"]);
+    const researchSchema = tools.find((tool) => tool.name === "research")?.inputSchema;
+    expect(Object.keys(researchSchema?.properties ?? {})).toEqual(
+      Object.keys(OPENBOT_RESEARCH_TOOL.inputSchema.properties),
+    );
+    expect(researchSchema?.required).toEqual(OPENBOT_RESEARCH_TOOL.inputSchema.required);
+    const args = {
+      question: "Qual o preço?",
+      urls: ["https://a.example/p"],
+      route: "ephemeral",
+      reason: "páginas longas",
+    };
+    await researchMcp.callTool({ name: "research", arguments: args });
+    expect(requests).toEqual([
+      expect.objectContaining({
+        method: "item/tool/call",
+        params: expect.objectContaining({
+          threadId: attached.thread.id,
+          namespace: "openbot",
+          tool: "research",
+          arguments: args,
+        }),
+      }),
+    ]);
+    await plainMcp.close();
+    await researchMcp.close();
+    await client.stop();
+  });
+
+  it("keeps a thread's tool profile when it is resumed", async () => {
+    const harness = await createProfileHarness();
+    const { client, options } = harness;
+    const thread = await client.request<{ thread: { id: string } }>("thread/start", {
+      cwd: harness.root,
+      model: "claude-sonnet-5",
+      developerInstructions: "Research only.",
+      toolProfile: "research-child",
+    });
+    await client.stop();
+    client.start();
+    // The resume does not repeat the profile; the adapter remembers it.
+    await client.request("thread/resume", {
+      threadId: thread.thread.id,
+      cwd: harness.root,
+      model: "claude-sonnet-5",
+      developerInstructions: "Research only.",
+    });
+
+    const resumed = options[1];
+    expect(resumed.resume).toBe(thread.thread.id);
+    expect(Object.keys(resumed.mcpServers as object)).toEqual([
+      "openbot_browser",
+      "bastion_connections",
+      "openbot_research",
+    ]);
+    expect(resumed.disallowedTools).toEqual(["Task", "Agent"]);
+    await client.stop();
+  });
+});
+
+async function createProfileHarness(): Promise<{
+  client: ClaudeAgentClient;
+  options: Options[];
+  requests: Array<{ id: string | number; method: string; params: unknown }>;
+  root: string;
+}> {
+  root = await mkdtemp(join(tmpdir(), "openbot-claude-client-"));
+  const options: Options[] = [];
+  const client = new ClaudeAgentClient(
+    { executable: "/bin/true", version: "2.1.231" },
+    (params) => {
+      options.push(params.options ?? {});
+      const output = new TestQueue<SDKMessage>();
+      const generator = output[Symbol.asyncIterator]() as Query;
+      Object.assign(generator, {
+        [Symbol.asyncIterator]: () => generator,
+        interrupt: async () => undefined,
+        close: () => output.close(),
+      });
+      return generator;
+    },
+  );
+  const requests: Array<{ id: string | number; method: string; params: unknown }> = [];
+  client.on("request", (request) => {
+    requests.push(request);
+    client.respond(request.id, {
+      success: true,
+      contentItems: [{ type: "inputText", text: "ok" }],
+    });
+  });
+  client.start();
+  return { client, options, requests, root };
+}
+
+async function connect(options: Options, name: string): Promise<Client> {
+  const servers = options.mcpServers as Record<string, McpSdkServerConfigWithInstance>;
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await servers[name].instance.connect(serverTransport);
+  const mcp = new Client({ name: "test", version: "0.0.0" });
+  await mcp.connect(clientTransport);
+  return mcp;
+}
+
 async function createHarness(): Promise<{
   client: ClaudeAgentClient;
   notifications: Array<{ method: string; params: unknown }>;
@@ -376,7 +655,11 @@ function notificationDeltas(notifications: Array<{ method: string; params: unkno
 }
 
 function completedText(notifications: Array<{ method: string; params: unknown }>): string {
-  const completed = notifications.find((event) => event.method === "item/completed");
+  const completed = notifications.find(
+    (event) =>
+      event.method === "item/completed" &&
+      (event.params as { item?: { type?: string } }).item?.type === "agentMessage",
+  );
   return (completed?.params as { item?: { text?: string } } | undefined)?.item?.text ?? "";
 }
 

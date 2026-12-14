@@ -1,5 +1,6 @@
 import type { EmailBoard, EmailDesktopApi } from "./email";
 import { isCopilotModelId, providerOfModel } from "./providers";
+import type { ResearchBoard, ResearchRun } from "./research";
 import type { Occurrence, Routine, RoutineBoard, RoutineDraft } from "./routines";
 
 export const IPC_CHANNELS = {
@@ -57,6 +58,12 @@ export const IPC_CHANNELS = {
   routinesReject: "routines:reject",
   routinesReconcile: "routines:reconcile",
   routinesConfigureWebhook: "routines:configure-webhook",
+  researchBoard: "research:board",
+  researchConversation: "research:conversation",
+  researchRevoke: "research:revoke",
+  researchCancel: "research:cancel",
+  researchOpenCapture: "research:open-capture",
+  researchOpenPage: "research:open-page",
   emailBoard: "email:board",
   emailConnect: "email:connect",
   emailDisconnect: "email:disconnect",
@@ -217,6 +224,8 @@ export interface BotSummary {
   updatedAt: string | null;
   avatarShape: BotAvatarShape;
   avatarColor: BotAvatarColor;
+  /** The agent opted in to run delegated research for other agents ("Accepts research from other agents"). */
+  acceptsResearch: boolean;
 }
 
 export const AGENT_MODELS = [
@@ -345,6 +354,7 @@ export interface UpdateBotInput {
   reasoningEffort?: AgentReasoningEffort;
   avatarShape?: BotAvatarShape;
   avatarColor?: BotAvatarColor;
+  acceptsResearch?: boolean;
 }
 
 export type ConversationMessageAuthor = "user" | "assistant" | "agent" | "system";
@@ -394,11 +404,17 @@ export type QueueDeliveryStatus =
   | "interrupted"
   | "cancelled";
 
+/** Who sent a mailbox message: the person, another agent, or a delegated research run. */
+export type MessageSender =
+  | { kind: "user" }
+  | { kind: "bot"; botId: string }
+  | { kind: "research"; runId: string; botId: string };
+
 export interface QueueDelivery {
   id: string;
   messageId: string;
   recipientBotId: string;
-  sender: { kind: "user" } | { kind: "bot"; botId: string };
+  sender: MessageSender;
   text: string;
   attachments: AttachmentSummary[];
   replyToMessageId: string | null;
@@ -436,6 +452,8 @@ export interface ConversationMessage {
   delivery?: Pick<QueueDelivery, "id" | "status" | "position">;
   exchange?: AgentExchangeSummary;
   reaction?: MessageReaction | null;
+  /** Set on a delegated research result (itemType "research-result"). */
+  researchRunId?: string;
 }
 
 export const MESSAGE_REACTIONS = ["👍", "👎", "❤️", "😂", "🎉", "😮"] as const;
@@ -555,6 +573,18 @@ export type AgentEvent =
   | { type: "connection-setup"; session: ConnectionSetupSnapshot }
   | { type: "error"; botId?: string; code: string; message: string }
   | { type: "routines-changed"; board: RoutineBoard }
+  | { type: "research-changed"; board: ResearchBoard }
+  /** A research child chat changed (throttled); `snapshot` is the whole chat. */
+  | { type: "research-conversation-changed"; runId: string; snapshot: ConversationSnapshot }
+  /** Streamed text of a research child message, between two snapshots. */
+  | {
+      type: "research-conversation-delta";
+      runId: string;
+      messageId: string;
+      delta: string;
+      createdAt: string;
+      revision: number;
+    }
   | { type: "email-changed"; board: EmailBoard };
 
 /** Where a connection's MCP server is configured and authenticated. Only Codex in phase 01. */
@@ -813,6 +843,23 @@ export interface RoutinesDesktopApi {
   configureWebhook: (routineId: string, publicKeyPem: string | null) => Promise<Routine>;
 }
 
+export interface ResearchDesktopApi {
+  /** Every run (newest first) and revocation; only one agent's when botId is given. */
+  board: (botId?: string) => Promise<ResearchBoard>;
+  /**
+   * The research's child chat (same message shapes as an agent conversation; tool steps have
+   * itemType "tool", the final result itemType "research-result").
+   */
+  conversation: (runId: string) => Promise<ConversationSnapshot>;
+  /** Revokes a URL for an agent: running research loses it, past findings become unsupported. */
+  revoke: (botId: string, url: string) => Promise<void>;
+  cancel: (runId: string) => Promise<ResearchRun>;
+  /** Opens the PNG the app captured for that page of the run. */
+  openCapture: (runId: string, url: string) => Promise<void>;
+  /** Opens an http(s) page in the external browser. */
+  openPage: (url: string) => Promise<void>;
+}
+
 export interface OpenBotDesktopApi {
   getAppInfo: () => Promise<AppInfo>;
   getSetupState: () => Promise<AppSetupState>;
@@ -827,5 +874,6 @@ export interface OpenBotDesktopApi {
   update: UpdateDesktopApi;
   maintenance: MaintenanceDesktopApi;
   routines: RoutinesDesktopApi;
+  research: ResearchDesktopApi;
   email: EmailDesktopApi;
 }

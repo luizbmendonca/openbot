@@ -25,6 +25,9 @@ import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-tra
 import { MailboxStore } from "../backend/mailbox-store";
 import { PublicationService } from "../backend/publication-service";
 import { PublicationStore } from "../backend/publication-store";
+import { ResearchConversations } from "../backend/research-conversations";
+import { ResearchService } from "../backend/research-service";
+import { ResearchConversationStore, ResearchStore } from "../backend/research-store";
 import { RoutineEmailBridge } from "../backend/routine-email";
 import { RoutineService } from "../backend/routine-service";
 import { RoutineStore } from "../backend/routine-store";
@@ -57,16 +60,27 @@ import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
 import { conversationReplies } from "./conversation-replies";
 import { exportDiagnostics, exportOpenBotData } from "./maintenance-service";
+import { createResearchReader } from "./research-browser";
+import { registerResearchHandlers } from "./research-ipc";
 import { readSetupState, writeSetupState } from "./setup-store";
 import { handleTrusted } from "./trusted-ipc";
 import { isTrustedRendererUrl } from "./trusted-renderer";
 import { parseUpdateBot } from "./update-bot-input";
 import { supportsInstalledUpdates, UpdateService } from "./update-service";
-import { userDataPath } from "./user-data";
+import { resolveUserDataPath } from "./user-data";
 
 app.setName(APP_NAME);
 // Pin userData before anything reads it: the default would follow the new product name.
-app.setPath("userData", userDataPath(app.getPath("appData"), app.isPackaged));
+// Unpackaged only: --user-data-dir and OPENBOT_USER_DATA_DIR select another folder (tests, E2E).
+app.setPath(
+  "userData",
+  resolveUserDataPath({
+    appDataPath: app.getPath("appData"),
+    isPackaged: app.isPackaged,
+    userDataDirSwitch: app.commandLine.getSwitchValue("user-data-dir"),
+    environmentOverride: process.env.OPENBOT_USER_DATA_DIR,
+  }),
+);
 app.enableSandbox();
 if (process.platform === "win32") app.setAppUserModelId("app.openbot.desktop");
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -90,6 +104,8 @@ let browserHost: BrowserHost | null = null;
 let agentService: AgentService | null = null;
 let mailboxStore: MailboxStore | null = null;
 let routineService: RoutineService | null = null;
+let researchService: ResearchService | null = null;
+let researchConversations: ResearchConversations | null = null;
 let publicationService: PublicationService | null = null;
 let updateService: UpdateService | null = null;
 let isQuitting = false;
@@ -445,6 +461,23 @@ if (!hasSingleInstanceLock) {
       });
       const routines = routineService;
       routines.onChanged((board) => forwardAgentEvent({ type: "routines-changed", board }));
+      // Delegated research: attached before initialize() so threads receive openbot.research.
+      const researchRoot = join(app.getPath("userData"), "research");
+      const researchStore = new ResearchStore(app.getPath("userData"));
+      await researchStore.load();
+      researchService = new ResearchService(researchStore, {
+        ...service.researchPorts(),
+        ...createResearchReader({ researchRoot }),
+      });
+      const research = researchService;
+      researchConversations = new ResearchConversations(
+        new ResearchConversationStore(app.getPath("userData")),
+        research,
+      );
+      const conversations = researchConversations;
+      service.attachResearch(research, conversations);
+      research.onChanged((board) => forwardAgentEvent({ type: "research-changed", board }));
+      conversations.onEvent(forwardAgentEvent);
       const publicationStore = new PublicationStore(app.getPath("userData"));
       await publicationStore.load();
       // Mail server and secret-storage overrides exist for local fakes (end-to-end runs) only:
@@ -500,6 +533,14 @@ if (!hasSingleInstanceLock) {
         agentInitialization.start(),
       );
       registerRoutineHandlers(routines);
+      registerResearchHandlers({
+        handle: handleTrusted,
+        service: research,
+        conversation: (runId) => conversations.read(runId),
+        researchRoot,
+        openPath: (path) => shell.openPath(path),
+        openExternal: (url) => shell.openExternal(url),
+      });
       registerEmailHandlers(publication);
       configureApplicationMenu(service, updateService);
       await loadRenderer(mainWindow);
@@ -512,6 +553,9 @@ if (!hasSingleInstanceLock) {
         .finally(() => {
           if (shutdownStarted) return;
           routines.start().catch((error) => console.error("Unable to start routines:", error));
+          research
+            .start()
+            .catch((error) => console.error("Unable to resume research deliveries:", error));
           publication
             .start()
             .then(() => bridge.sweep())
@@ -613,6 +657,8 @@ async function prepareForShutdown(): Promise<void> {
   updateService?.stop();
   await (browserHost?.destroy() ?? Promise.resolve());
   await (routineService?.stop() ?? Promise.resolve());
+  await (researchService?.stop() ?? Promise.resolve());
+  await (researchConversations?.flush() ?? Promise.resolve());
   await (publicationService?.stop() ?? Promise.resolve());
   await (agentService?.stop() ?? Promise.resolve());
 }

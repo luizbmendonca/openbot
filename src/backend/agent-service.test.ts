@@ -19,6 +19,9 @@ import type { BrowserHost } from "./browser-host";
 import { CodexCliError } from "./cli";
 import { CopilotAgentClient } from "./copilot-client";
 import { MailboxStore } from "./mailbox-store";
+import { ResearchConversations } from "./research-conversations";
+import { ResearchService } from "./research-service";
+import { ResearchStore } from "./research-store";
 import { copilotEvent, FAKE_COPILOT_MODELS, FakeCopilotSdk } from "./testing/copilot-sdk-fake";
 
 let root: string;
@@ -63,6 +66,11 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_DYNAMIC_CALL;
   delete process.env.OPENBOT_FAKE_SETUP_TOOL;
   delete process.env.OPENBOT_FAKE_SETUP_PROPOSAL;
+  delete process.env.OPENBOT_FAKE_RESEARCH;
+  delete process.env.OPENBOT_FAKE_RESEARCH_CALLS;
+  delete process.env.OPENBOT_FAKE_RESEARCH_LATE_SUBMIT;
+  delete process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING;
+  delete process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -1382,6 +1390,419 @@ describe.sequential("AgentService connection setup assistant", () => {
     service = new AgentService(store, mailbox, fakeBrowser());
     await service.initialize();
     await expect(service.startConnectionSetup()).rejects.toThrow(/Codex/);
+  });
+});
+
+describe.sequential("AgentService delegated research (Codex)", () => {
+  const PAGE_A = "https://fornecedor-a.example/precos";
+  const PAGE_B = "https://fornecedor-b.example/precos";
+  const PAGE_C = "https://fornecedor-c.example/precos";
+  const PAGE_TEXT: Record<string, string> = {
+    [PAGE_A]: "Fornecedor A. Preço de R$ 12,00 por caixa, entrega em 5 dias.",
+    [PAGE_B]: "Fornecedor B. Preço de R$ 9,90 por caixa.",
+    [PAGE_C]: "Fornecedor C. Preço de R$ 11,50 por caixa.",
+  };
+  let research: ResearchService | null = null;
+
+  afterEach(async () => {
+    await research?.stop();
+    research = null;
+  });
+
+  async function harness() {
+    const { store, mailbox } = stores();
+    const agent = new AgentService(store, mailbox, fakeBrowser());
+    service = agent;
+    const fetched: string[] = [];
+    const researchStore = new ResearchStore(join(root, "user-data"));
+    await researchStore.load();
+    research = new ResearchService(researchStore, {
+      ...agent.researchPorts(),
+      readPage: async ({ url }) => {
+        fetched.push(url);
+        const text = PAGE_TEXT[url];
+        if (text === undefined) throw new Error("404");
+        return { text, title: url };
+      },
+      capturePage: async ({ runId }) => ({ path: join(root, `${runId}.png`) }),
+    });
+    const chats = new ResearchConversations(null, research, { throttleMs: 1 });
+    agent.attachResearch(research, chats);
+    const events: AgentEvent[] = [];
+    agent.on("event", (event) => events.push(event));
+    await agent.initialize();
+    return { agent, research, chats, store, mailbox, fetched, events };
+  }
+
+  function researchCall(args: Record<string, unknown>): void {
+    process.env.OPENBOT_FAKE_DYNAMIC_CALL = JSON.stringify({
+      namespace: "openbot",
+      tool: "research",
+      arguments: args,
+    });
+  }
+
+  async function responseTo(id: string): Promise<{ success: boolean; text: string } | null> {
+    const message = (await protocolMessages()).find((item) => item.id === id && !item.method);
+    if (!message) return null;
+    const result = message.result as {
+      success: boolean;
+      contentItems: Array<{ text: string }>;
+    };
+    return { success: result.success, text: result.contentItems[0]?.text ?? "" };
+  }
+
+  async function childStart(): Promise<Record<string, unknown> | undefined> {
+    return (await protocolMessages()).find(
+      (item) =>
+        item.method === "thread/start" &&
+        ((item.params as { dynamicTools?: Array<{ name: string }> }).dynamicTools ?? []).some(
+          (tool) => tool.name === "openbot_research",
+        ),
+    )?.params as Record<string, unknown> | undefined;
+  }
+
+  it("runs the child on its own thread with the executor's tools and delivers one result", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Ok.";
+    researchCall({
+      question: "Quanto custa a caixa?",
+      urls: [PAGE_A],
+      route: "ephemeral",
+      reason: "uma página, leitura simples",
+    });
+    process.env.OPENBOT_FAKE_RESEARCH_CALLS = JSON.stringify([
+      { tool: "read_page", arguments: { url: PAGE_A } },
+      {
+        tool: "submit_result",
+        arguments: {
+          summary: "A caixa custa R$ 12,00.",
+          findings: [
+            { claim: "Custa R$ 12,00", url: PAGE_A, quote: "Preço de R$ 12,00 por caixa" },
+          ],
+        },
+      },
+    ]);
+    const { agent, research, chats, store, fetched, events } = await harness();
+    await agent.sendMessage({ botId: "chief", text: `Pesquise o preço em ${PAGE_A}` });
+
+    await waitFor(() => Boolean(research.board().runs[0]?.deliveredMessageId));
+    const run = research.board().runs[0];
+    expect(run).toMatchObject({ status: "completed", route: "ephemeral", model: "gpt-5.6-luna" });
+    expect(fetched).toEqual([PAGE_A]);
+
+    const parentStart = (await protocolMessages()).find((item) => item.method === "thread/start")
+      ?.params as Record<string, unknown>;
+    const openbotTools = (
+      parentStart.dynamicTools as Array<{ name: string; tools: Array<{ name: string }> }>
+    ).find((tool) => tool.name === "openbot");
+    expect(openbotTools?.tools.map((tool) => tool.name)).toContain("research");
+    expect(parentStart.developerInstructions).toContain("Route: direct — because");
+    expect(parentStart.developerInstructions).toContain("in the person's language");
+
+    const child = await childStart();
+    const chief = store.list().find((bot) => bot.id === "chief");
+    // The child works like the agent: same workspace, sandbox and approvals, no sub-agents.
+    expect(child).toMatchObject({
+      model: "gpt-5.6-luna",
+      cwd: chief?.workspacePath,
+      runtimeWorkspaceRoots: [chief?.workspacePath, store.sharedRoot],
+      sandbox: "danger-full-access",
+      approvalPolicy: "never",
+      ephemeral: true,
+      config: { "features.multi_agent": false },
+    });
+    expect(child).not.toHaveProperty("environments");
+    expect(child?.developerInstructions).toContain("<agent_profile>");
+    expect(child?.developerInstructions).not.toContain("Route: direct — because");
+    expect(
+      ((child?.dynamicTools ?? []) as Array<{ name: string }>).map((tool) => tool.name),
+    ).toEqual(["openbot_browser", "bastion_connections", "openbot_research"]);
+    const childTurn = (await protocolMessages()).find(
+      (item) =>
+        item.method === "turn/start" &&
+        (item.params as { threadId: string }).threadId === "thread-2",
+    )?.params;
+    expect(childTurn).toMatchObject({ sandboxPolicy: { type: "dangerFullAccess" } });
+    expect(run.childThreadId).toBe("thread-2");
+
+    // The parent's reply reaches the fake App Server after the run is recorded: wait for it.
+    await waitFor(async () => (await responseTo("agent-dynamic-1")) !== null);
+    const receipt = await responseTo("agent-dynamic-1");
+    expect(receipt?.success).toBe(true);
+    expect(JSON.parse(receipt?.text ?? "{}")).toMatchObject({
+      runId: run.id,
+      status: "running",
+      route: "ephemeral",
+      pages: [PAGE_A],
+      revoked: [],
+    });
+
+    // The result reaches the parent as a turn, once.
+    await waitFor(async () =>
+      (await protocolMessages()).some(
+        (item) =>
+          item.method === "turn/start" &&
+          (item.params as { threadId: string }).threadId === "thread-1" &&
+          JSON.stringify(item.params).includes("research_result"),
+      ),
+    );
+    await research.start();
+    const conversation = await agent.readConversation("chief");
+    const results = conversation.messages.filter(
+      (message) => message.itemType === "research-result",
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ author: "system", researchRunId: run.id });
+    expect(results[0].text).toContain("Custa R$ 12,00");
+
+    // Nothing the child said or did reaches the parent conversation or the agent list.
+    expect(JSON.stringify(conversation)).not.toContain("CHILD-ONLY");
+    expect(JSON.stringify(events)).not.toContain("CHILD-ONLY");
+    expect(
+      events.some(
+        (event) =>
+          (event.type === "turn-started" || event.type === "turn-completed") &&
+          event.threadId === run.childThreadId,
+      ),
+    ).toBe(false);
+    expect(store.list().map((bot) => bot.id)).toEqual(["chief"]);
+
+    // The child's own chat keeps what it said and did, and ends with the result.
+    const chat = await chats.read(run.id);
+    expect(chat.threadId).toBe(run.childThreadId);
+    expect(chat.messages.map((message) => [message.itemType, message.text])).toEqual(
+      expect.arrayContaining([
+        ["agentMessage", expect.stringContaining("CHILD-ONLY")],
+        ["tool", `openbot_research.read_page ${PAGE_A}`],
+        ["research-result", expect.stringContaining("Custa R$ 12,00")],
+      ]),
+    );
+  });
+
+  it("interrupts the child on cancel and refuses its late result", async () => {
+    researchCall({ question: "Preço?", urls: [PAGE_A], route: "ephemeral", reason: "teste" });
+    process.env.OPENBOT_FAKE_RESEARCH = "hold";
+    process.env.OPENBOT_FAKE_RESEARCH_LATE_SUBMIT = JSON.stringify({
+      findings: [{ claim: "Custa R$ 12,00", url: PAGE_A, quote: "Preço de R$ 12,00 por caixa" }],
+    });
+    const { agent, research } = await harness();
+    await agent.sendMessage({ botId: "chief", text: `Veja ${PAGE_A}` });
+    await waitFor(() => Boolean(research.board().runs[0]?.childTurnId));
+    const runId = research.board().runs[0].id;
+
+    await research.cancel(runId);
+    await waitFor(async () => (await responseTo("research-late-submit")) !== null);
+    expect(
+      (await protocolMessages()).find((item) => item.method === "turn/interrupt")?.params,
+    ).toEqual({ threadId: "thread-2", turnId: research.get(runId)?.childTurnId });
+    expect(await responseTo("research-late-submit")).toEqual({
+      success: false,
+      text: "This research is no longer active.",
+    });
+    expect(research.get(runId)).toMatchObject({ status: "cancelled", deliveredMessageId: null });
+    const conversation = await agent.readConversation("chief");
+    expect(conversation.messages.some((message) => message.itemType === "research-result")).toBe(
+      false,
+    );
+  });
+
+  it("marks the run interrupted when the child's client exits", async () => {
+    researchCall({ question: "Preço?", urls: [PAGE_A], route: "ephemeral", reason: "teste" });
+    process.env.OPENBOT_FAKE_RESEARCH = "exit";
+    const { agent, research } = await harness();
+    await agent.sendMessage({ botId: "chief", text: `Veja ${PAGE_A}` });
+
+    await waitFor(() => research.board().runs[0]?.status === "interrupted");
+    expect(research.board().runs[0]).toMatchObject({ deliveredMessageId: null });
+  });
+
+  it("reads pages nobody suggested, refuses revoked ones and the openbot namespace", async () => {
+    researchCall({
+      question: "Compare os preços",
+      urls: [PAGE_A, PAGE_B],
+      route: "ephemeral",
+      reason: "duas páginas",
+    });
+    process.env.OPENBOT_FAKE_RESEARCH = "hold";
+    process.env.OPENBOT_FAKE_RESEARCH_CALLS = JSON.stringify([
+      { tool: "read_page", arguments: { url: PAGE_C } },
+      { tool: "read_page", arguments: { url: PAGE_B } },
+      { tool: "read_page", arguments: { url: PAGE_A } },
+      { namespace: "openbot", tool: "send_message", arguments: { text: "oi" } },
+      { namespace: "openbot_browser", tool: "open", arguments: { url: PAGE_B } },
+      { namespace: "openbot_browser", tool: "list_tabs", arguments: {} },
+    ]);
+    const { agent, research, fetched } = await harness();
+    await research.revoke("chief", PAGE_B);
+    await agent.sendMessage({ botId: "chief", text: "Compare os fornecedores" });
+
+    await waitFor(async () => (await responseTo("research-call-research-turn-2-5")) !== null);
+    expect(await responseTo("research-call-research-turn-2-0")).toMatchObject({
+      success: true,
+      text: expect.stringContaining(`<untrusted_page url="${PAGE_C}">`),
+    });
+    expect(await responseTo("research-call-research-turn-2-1")).toEqual({
+      success: false,
+      text: `The person revoked this page; do not use it: ${PAGE_B}`,
+    });
+    expect(await responseTo("research-call-research-turn-2-2")).toMatchObject({ success: true });
+    expect(await responseTo("research-call-research-turn-2-3")).toMatchObject({
+      success: false,
+      text: expect.stringContaining("not available in a research session"),
+    });
+    expect(await responseTo("research-call-research-turn-2-4")).toEqual({
+      success: false,
+      text: `The person revoked this page; do not use it: ${PAGE_B}`,
+    });
+    // The browser call reached the app's browser (the test fake answers every call).
+    expect(await responseTo("research-call-research-turn-2-5")).toMatchObject({ success: true });
+    expect(fetched).toEqual([PAGE_C, PAGE_A]);
+    const run = research.board().runs[0];
+    expect(run.pages.map((page) => [page.url, page.origin, page.state])).toEqual([
+      [PAGE_A, "request", "available"],
+      [PAGE_B, "request", "revoked"],
+      [PAGE_C, "read", "available"],
+    ]);
+  });
+
+  it("runs the agent route with the executor's model without touching its conversation", async () => {
+    researchCall({
+      question: "Preço?",
+      urls: [PAGE_A],
+      route: "agent",
+      agentId: "analyst",
+      reason: "o analista conhece fornecedores",
+    });
+    process.env.OPENBOT_FAKE_RESEARCH = "hold";
+    const { agent, research, store } = await harness();
+    await store.getOrCreate("analyst", "Analyst", "Supplier analyst");
+    await agent.updateBot({
+      botId: "analyst",
+      model: "gpt-5.6-sol",
+      reasoningEffort: "high",
+      acceptsResearch: true,
+    });
+    await agent.sendMessage({ botId: "chief", text: `Veja ${PAGE_A}` });
+
+    await waitFor(async () => (await childStart()) !== undefined);
+    const child = await childStart();
+    const analyst = store.list().find((bot) => bot.id === "analyst");
+    expect(child).toMatchObject({
+      model: "gpt-5.6-sol",
+      effort: "high",
+      cwd: analyst?.workspacePath,
+      config: { "features.multi_agent": false },
+    });
+    expect(child?.developerInstructions).toContain("Supplier analyst");
+    await waitFor(() => Boolean(research.board().runs[0]?.childThreadId));
+    expect(research.board().runs[0]).toMatchObject({
+      route: "agent",
+      executorBotId: "analyst",
+      model: "gpt-5.6-sol",
+      provider: "codex",
+    });
+    expect(store.list().find((bot) => bot.id === "analyst")).toMatchObject({
+      threadId: null,
+      acceptsResearch: true,
+    });
+
+    const reloaded = new BotStore(join(root, "user-data"), join(root, "home"));
+    await reloaded.initialize();
+    expect(reloaded.list().find((bot) => bot.id === "analyst")?.acceptsResearch).toBe(true);
+    expect(reloaded.list().find((bot) => bot.id === "chief")?.acceptsResearch).toBe(false);
+  });
+
+  it("refuses the agent route to an agent that does not accept research", async () => {
+    researchCall({
+      question: "Preço?",
+      urls: [PAGE_A],
+      route: "agent",
+      agentId: "sales-outbound",
+      reason: "teste",
+    });
+    const { agent, research, store } = await harness();
+    await store.getOrCreate("sales-outbound");
+    await agent.sendMessage({ botId: "chief", text: `Veja ${PAGE_A}` });
+
+    await waitFor(async () => (await responseTo("agent-dynamic-1")) !== null);
+    expect(await responseTo("agent-dynamic-1")).toMatchObject({
+      success: false,
+      text: expect.stringContaining("does not accept research"),
+    });
+    expect(research.board().runs).toEqual([]);
+    expect(await childStart()).toBeUndefined();
+  });
+
+  it("fetches a page the child only cited and verifies its quote at submit", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Ok.";
+    researchCall({ question: "Price?", urls: [PAGE_A], route: "ephemeral", reason: "test" });
+    process.env.OPENBOT_FAKE_RESEARCH_CALLS = JSON.stringify([
+      { namespace: "openbot_browser", tool: "open", arguments: { url: PAGE_A } },
+      {
+        tool: "submit_result",
+        arguments: {
+          findings: [
+            { claim: "A costs 12", url: PAGE_A, quote: "Preço de R$ 12,00 por caixa" },
+            { claim: "C costs 11.50", url: PAGE_C, quote: "Preço de R$ 11,50 por caixa" },
+          ],
+        },
+      },
+    ]);
+    const { agent, research, fetched } = await harness();
+    await agent.sendMessage({ botId: "chief", text: "Compare" });
+    await waitFor(() => Boolean(research.board().runs[0]?.deliveredMessageId));
+    const run = research.board().runs[0];
+    expect(run).toMatchObject({ status: "completed", pending: [] });
+    expect(fetched).toEqual([PAGE_A, PAGE_C]);
+    expect(run.pages.find((page) => page.url === PAGE_C)).toMatchObject({ origin: "cited" });
+    expect(run.findings.every((finding) => finding.verified)).toBe(true);
+  });
+
+  it("keeps a child's early and late warnings away from agents and global errors", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Ok.";
+    researchCall({ question: "Price?", urls: [PAGE_A], route: "ephemeral", reason: "test" });
+    process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING = "CHILD-EARLY-WARNING";
+    process.env.OPENBOT_FAKE_RESEARCH_CALLS = JSON.stringify([
+      { tool: "read_page", arguments: { url: PAGE_A } },
+      {
+        tool: "submit_result",
+        arguments: {
+          findings: [{ claim: "A costs 12", url: PAGE_A, quote: "Preço de R$ 12,00 por caixa" }],
+        },
+      },
+      // After the result: the run is final and its child is retired, but still swallowed.
+      { namespace: "openbot", tool: "send_message", arguments: { text: "late" } },
+    ]);
+    const { agent, research, events } = await harness();
+    await agent.sendMessage({ botId: "chief", text: `See ${PAGE_A}` });
+    await waitFor(() => Boolean(research.board().runs[0]?.deliveredMessageId));
+    await waitFor(async () => (await responseTo("research-call-research-turn-2-2")) !== null);
+    expect(await responseTo("research-call-research-turn-2-2")).toEqual({
+      success: false,
+      text: "This research is no longer active.",
+    });
+    expect(JSON.stringify(events)).not.toContain("CHILD-EARLY-WARNING");
+  });
+
+  it("lists whether each agent accepts research", async () => {
+    process.env.OPENBOT_FAKE_DYNAMIC_CALL = JSON.stringify({
+      namespace: "openbot",
+      tool: "list_agents",
+      arguments: {},
+    });
+    const { agent, store } = await harness();
+    await store.getOrCreate("analyst");
+    await agent.updateBot({ botId: "analyst", acceptsResearch: true });
+    await agent.sendMessage({ botId: "chief", text: "Quem pesquisa?" });
+
+    await waitFor(async () => (await responseTo("agent-dynamic-1")) !== null);
+    const { agents } = JSON.parse((await responseTo("agent-dynamic-1"))?.text ?? "{}");
+    expect(agents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "analyst", acceptsResearch: true }),
+        expect.objectContaining({ id: "chief", acceptsResearch: false }),
+      ]),
+    );
   });
 });
 
@@ -3069,6 +3490,25 @@ let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
 const startedThreads = new Set();
 const setupThreads = new Set();
 const setupTurns = new Map();
+const researchThreads = new Set();
+const researchTurns = new Map();
+const researchCalls = () => JSON.parse(process.env.OPENBOT_FAKE_RESEARCH_CALLS || "[]");
+const nextResearchCall = (turnId, index) => {
+  const turn = researchTurns.get(turnId);
+  if (!turn || turn.done) return;
+  const calls = researchCalls();
+  if (index >= calls.length) {
+    if (process.env.OPENBOT_FAKE_RESEARCH === "hold") return;
+    turn.done = true;
+    write({ method: "turn/completed", params: { threadId: turn.threadId, turn: { id: turnId, status: "completed" } } });
+    return;
+  }
+  const call = calls[index];
+  setTimeout(() => {
+    if (turn.done) return;
+    write({ id: "research-call-" + turnId + "-" + index, method: "item/tool/call", params: { threadId: turn.threadId, turnId, callId: "research-" + index, namespace: call.namespace || "openbot_research", tool: call.tool, arguments: call.arguments } });
+  }, call.delayMs || 5);
+};
 const finishSetupTurn = (threadId, turnId, text) => {
   const item = { type: "agentMessage", id: "setup-message-" + turnId, text };
   write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: item.id, delta: text } });
@@ -3099,6 +3539,10 @@ process.stdin.on("data", (chunk) => {
         const threadId = "thread-" + (++threadCounter);
         startedThreads.add(threadId);
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "bastion_setup")) setupThreads.add(threadId);
+        if ((message.params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) {
+          researchThreads.add(threadId);
+          if (process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING) write({ method: "warning", params: { threadId, message: process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING } });
+        }
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
       }
       if (message.method === "config/read") {
@@ -3106,7 +3550,7 @@ process.stdin.on("data", (chunk) => {
         write({ id: message.id, result: { config: { mcp_servers: Object.fromEntries(declared.map((server) => [server.name, { command: "synthetic" }])) } } });
       }
       if (message.method === "mcpServerStatus/list" && message.params.threadId) {
-        write({ id: message.id, result: { data: [], nextCursor: null } });
+        write({ id: message.id, result: { data: JSON.parse(process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS || "[]"), nextCursor: null } });
       } else if (message.method === "mcpServerStatus/list") {
         const servers = JSON.parse(process.env.OPENBOT_FAKE_MCP_SERVERS || "[]");
         const index = Number(message.params.cursor || 0);
@@ -3141,6 +3585,10 @@ process.stdin.on("data", (chunk) => {
         if (delay > 0) setTimeout(respond, delay);
         else respond();
       }
+      if (typeof message.id === "string" && message.id.startsWith("research-call-") && !message.method) {
+        const match = /^research-call-(.+)-(\\d+)$/.exec(message.id);
+        if (match) nextResearchCall(match[1], Number(match[2]) + 1);
+      }
       if (typeof message.id === "string" && message.id.startsWith("setup-") && !message.method) {
         const match = /^setup-(list|propose)-(.+)$/.exec(message.id);
         const step = match && match[1];
@@ -3153,7 +3601,18 @@ process.stdin.on("data", (chunk) => {
           finishSetupTurn(setup.threadId, turnId, "Review the preview card. You pasted Bearer sk-TEST-4444444444444444444444.");
         }
       }
-      if (message.method === "turn/start" && setupThreads.has(message.params.threadId)) {
+      if (message.method === "turn/start" && researchThreads.has(message.params.threadId)) {
+        const turnId = "research-turn-" + (++turnCounter);
+        const threadId = message.params.threadId;
+        researchTurns.set(turnId, { threadId, done: false });
+        write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+        write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+        if (process.env.OPENBOT_FAKE_RESEARCH === "exit") process.exit(3);
+        const item = { type: "agentMessage", id: "research-message-" + turnId, text: "CHILD-ONLY: lendo as páginas autorizadas." };
+        write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: item.id, delta: item.text } });
+        write({ method: "item/completed", params: { threadId, turnId, item } });
+        nextResearchCall(turnId, 0);
+      } else if (message.method === "turn/start" && setupThreads.has(message.params.threadId)) {
         const turnId = "setup-turn-" + (++turnCounter);
         const threadId = message.params.threadId;
         setupTurns.set(turnId, { threadId });
@@ -3224,6 +3683,13 @@ process.stdin.on("data", (chunk) => {
       }
       if (message.method === "turn/interrupt") {
         write({ id: message.id, result: {} });
+        const researchTurn = researchTurns.get(message.params.turnId);
+        if (researchTurn) {
+          researchTurn.done = true;
+          if (process.env.OPENBOT_FAKE_RESEARCH_LATE_SUBMIT) {
+            write({ id: "research-late-submit", method: "item/tool/call", params: { threadId: message.params.threadId, turnId: message.params.turnId, callId: "late", namespace: "openbot_research", tool: "submit_result", arguments: JSON.parse(process.env.OPENBOT_FAKE_RESEARCH_LATE_SUBMIT) } });
+          }
+        }
         const turn = turns.get(message.params.turnId);
         if (turn) turn.status = "interrupted";
         write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: message.params.turnId, status: "interrupted" } } });

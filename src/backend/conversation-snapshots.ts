@@ -1,6 +1,6 @@
 import type { ConversationMessage, ConversationSnapshot } from "../shared/ipc";
 import type { DeliveryContext } from "./mailbox-store";
-import type { ThreadResponse } from "./protocol";
+import type { ThreadItem, ThreadResponse } from "./protocol";
 
 export function snapshotFromThread(
   botId: string,
@@ -159,4 +159,179 @@ export function normalizeCompletionStatus(status: string): ConversationMessage["
   if (status === "failed") return "failed";
   if (status === "interrupted") return "interrupted";
   return "completed";
+}
+
+/**
+ * Applies an agentMessage item (started or completed) to a snapshot. Returns the message, or null
+ * when the item is not an agent message.
+ */
+export function applyAgentItem(
+  snapshot: ConversationSnapshot,
+  item: ThreadItem,
+  turnId: string,
+  completed: boolean,
+): ConversationMessage | null {
+  if (item.type !== "agentMessage" || typeof item.id !== "string") return null;
+  let message = snapshot.messages.find((candidate) => candidate.id === item.id);
+  if (!message) {
+    message = newAssistantMessage(item.id, turnId);
+    snapshot.messages.push(message);
+  }
+  if (typeof item.text === "string") message.text = item.text;
+  if (typeof item.phase === "string") message.itemType = item.phase;
+  message.status = completed ? "completed" : "streaming";
+  snapshot.revision += 1;
+  return message;
+}
+
+/** Appends streamed text to an agent message, creating it on the first delta. */
+export function applyAgentDelta(
+  snapshot: ConversationSnapshot,
+  itemId: string,
+  turnId: string,
+  delta: string,
+): ConversationMessage {
+  let message = snapshot.messages.find((candidate) => candidate.id === itemId);
+  if (!message) {
+    message = newAssistantMessage(itemId, turnId);
+    snapshot.messages.push(message);
+  }
+  message.text += delta;
+  message.status = "streaming";
+  snapshot.revision += 1;
+  return message;
+}
+
+/** Item types that are tool steps, across Codex and the Claude adapter ("toolCall"). */
+const TOOL_ITEM_TYPES = new Set([
+  "commandExecution",
+  "mcpToolCall",
+  "webSearch",
+  "fileChange",
+  "dynamicToolCall",
+  "toolCall",
+]);
+
+const MAX_TOOL_ARGUMENT = 160;
+
+/**
+ * Applies a tool item as one message with itemType "tool" and text "<namespace.tool> <short
+ * argument>"; the same item id updates the same message. Returns null for other items.
+ */
+export function applyToolItem(
+  snapshot: ConversationSnapshot,
+  item: ThreadItem,
+  turnId: string,
+  completed: boolean,
+): ConversationMessage | null {
+  if (typeof item.id !== "string") return null;
+  const text = toolItemText(item);
+  if (text === null) return null;
+  return upsertToolMessage(snapshot, item.id, turnId, text, completed);
+}
+
+/** Records a tool step by id (dedup: the same id updates the same message). */
+export function upsertToolMessage(
+  snapshot: ConversationSnapshot,
+  id: string,
+  turnId: string,
+  text: string,
+  completed: boolean,
+): ConversationMessage {
+  let message = snapshot.messages.find((candidate) => candidate.id === id);
+  if (!message) {
+    message = {
+      id,
+      turnId,
+      author: "assistant",
+      text,
+      createdAt: new Date().toISOString(),
+      status: completed ? "completed" : "streaming",
+      itemType: "tool",
+    };
+    snapshot.messages.push(message);
+  } else {
+    message.text = text;
+    if (message.status === "streaming") message.status = completed ? "completed" : "streaming";
+  }
+  snapshot.revision += 1;
+  return message;
+}
+
+/** "<namespace.tool> <short argument>" for a tool item, or null when the item is not a tool. */
+export function toolItemText(item: ThreadItem): string | null {
+  if (!TOOL_ITEM_TYPES.has(item.type)) return null;
+  switch (item.type) {
+    case "commandExecution":
+      return toolLabel("shell", item.command);
+    case "mcpToolCall":
+      return toolLabel(
+        `${stringField(item.server) || "mcp"}.${stringField(item.tool) || "tool"}`,
+        item.arguments,
+      );
+    case "webSearch":
+      return toolLabel("web_search", item.query);
+    case "fileChange": {
+      const paths = Array.isArray(item.changes)
+        ? item.changes
+            .map((change) =>
+              typeof change === "object" && change !== null
+                ? stringField((change as Record<string, unknown>).path)
+                : "",
+            )
+            .filter(Boolean)
+        : [];
+      return toolLabel("file_change", paths.join(", "));
+    }
+    case "dynamicToolCall": {
+      const name = stringField(item.tool) || "tool";
+      const namespace = stringField(item.namespace);
+      return toolLabel(namespace ? `${namespace}.${name}` : name, item.arguments);
+    }
+    default:
+      return toolLabel(claudeToolName(stringField(item.name) || "tool"), item.input);
+  }
+}
+
+/** Formats a tool step label from its name and arguments. */
+export function toolLabel(name: string, argument: unknown): string {
+  const short = shortArgument(argument);
+  return short ? `${name} ${short}` : name;
+}
+
+/** "mcp__openbot_browser__open" → "openbot_browser.open"; built-ins keep their name. */
+function claudeToolName(name: string): string {
+  const match = /^mcp__(.+?)__(.+)$/.exec(name);
+  return match ? `${match[1]}.${match[2]}` : name;
+}
+
+const ARGUMENT_KEYS = [
+  "url",
+  "command",
+  "query",
+  "path",
+  "file_path",
+  "pattern",
+  "tabId",
+  "tool",
+  "question",
+  "text",
+];
+
+function shortArgument(value: unknown): string {
+  let text = "";
+  if (typeof value === "string") text = value;
+  else if (Array.isArray(value)) text = value.filter((part) => typeof part === "string").join(" ");
+  else if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    const key = ARGUMENT_KEYS.find((candidate) => typeof record[candidate] === "string");
+    if (key) text = String(record[key]);
+    else if (Object.keys(record).length) text = JSON.stringify(record);
+  }
+  text = text.replace(/\s+/g, " ").trim();
+  return text.length > MAX_TOOL_ARGUMENT ? `${text.slice(0, MAX_TOOL_ARGUMENT - 1)}…` : text;
+}
+
+function stringField(value: unknown): string {
+  return typeof value === "string" ? value : "";
 }
