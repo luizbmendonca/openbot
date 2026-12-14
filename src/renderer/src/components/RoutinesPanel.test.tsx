@@ -553,4 +553,27 @@ describe("RoutinesPanel", () => {
     expect(within(occurrences).getByText(`Email status for ${waiting.id}`)).toBeInTheDocument();
     expect(within(occurrences).queryByText(`Email status for ${plain.id}`)).toBeNull();
   });
+
+  it("does not offer an agent still being created as a routine target", async () => {
+    render(() => {
+      const [value, setValue] = createSignal<RoutineBoard | null>(null);
+      return (
+        <RoutinesPanel
+          bots={[{ id: "draft", name: "Draft agent", settingUp: true }, ...BOTS]}
+          board={value()}
+          onBoardChange={setValue}
+          onClose={() => undefined}
+        />
+      );
+    });
+    await fireEvent.click(await screen.findByRole("button", { name: "New routine" }));
+    const form = screen.getByRole("form", { name: "New routine" });
+    const select = within(form).getByLabelText("Agent") as HTMLSelectElement;
+    expect(select.value).toBe("chief");
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      "Choose an agent",
+      "Chief",
+      "Sales",
+    ]);
+  });
 });

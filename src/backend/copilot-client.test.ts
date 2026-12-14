@@ -941,6 +941,101 @@ function rpcError(code: number, message: string): Error {
   return Object.assign(new Error(message), { code });
 }
 
+describe("CopilotAgentClient generateOnce", () => {
+  it("answers once in a tool-less session and deletes it", async () => {
+    const { client, sdk, notifications } = await createHarness();
+    const answer = client.generateOnce({
+      model: "copilot:auto",
+      effort: "medium",
+      system: "BASTION_AGENT_SETUP_DRAFT\nDraft.",
+      prompt: "Task: ask questions.",
+      cwd: "/tmp/shared",
+    });
+    await waitFor(() => sdk.sessions.length === 1);
+    const config = sdk.created[0] as SessionConfig;
+    expect(config).toMatchObject({
+      workingDirectory: "/tmp/shared",
+      systemMessage: { mode: "append", content: "BASTION_AGENT_SETUP_DRAFT\nDraft." },
+      tools: [],
+      availableTools: [],
+      mcpServers: {},
+      includedBuiltinAgents: [],
+      customAgents: [],
+      memory: { enabled: false },
+      model: "auto",
+    });
+    expect(
+      await config.onPermissionRequest?.({ kind: "shell" } as never, { sessionId: "s" }),
+    ).toMatchObject({ kind: "reject" });
+    const session = sdk.sessions[0] as FakeSession;
+    await waitFor(() => session.sent.length === 1);
+    expect(session.sent[0]?.prompt).toBe("Task: ask questions.");
+    session.emit(event("assistant.message", { messageId: "m1", content: '{"questions":[]}' }));
+    session.emit(event("session.idle", {}));
+    await expect(answer).resolves.toBe('{"questions":[]}');
+    expect(session.disconnected).toBe(true);
+    expect(sdk.deleted).toEqual([config.sessionId]);
+    // Nothing of the draft reaches a conversation.
+    expect(notifications).toEqual([]);
+  });
+
+  it("rejects a session error and stops on abort", async () => {
+    const { client, sdk } = await createHarness();
+    const failed = client.generateOnce({
+      model: "copilot:auto",
+      system: "s",
+      prompt: "p",
+      cwd: "/",
+    });
+    await waitFor(() => sdk.sessions[0]?.sent.length === 1);
+    sdk.sessions[0]?.emit(event("session.error", { message: "Rate limited", errorType: "quota" }));
+    await expect(failed).rejects.toThrow("Rate limited");
+
+    const controller = new AbortController();
+    const aborted = client.generateOnce({
+      model: "copilot:auto",
+      system: "s",
+      prompt: "p",
+      cwd: "/",
+      signal: controller.signal,
+    });
+    await waitFor(() => sdk.sessions[1]?.sent.length === 1);
+    controller.abort();
+    await expect(aborted).rejects.toThrow("stopped");
+    expect(sdk.sessions[1]?.aborted).toBe(1);
+    expect(sdk.deleted).toHaveLength(2);
+  });
+
+  it("rejects an already aborted request without an unhandled rejection", async () => {
+    const { client, sdk } = await createHarness();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    // A slow session creation leaves the early rejection waiting across a macrotask.
+    const createSession = sdk.createSession.bind(sdk);
+    sdk.createSession = async (config) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return createSession(config);
+    };
+    try {
+      const controller = new AbortController();
+      controller.abort();
+      const aborted = client.generateOnce({
+        model: "copilot:auto",
+        system: "s",
+        prompt: "p",
+        cwd: "/",
+        signal: controller.signal,
+      });
+      const outcome = expect(aborted).rejects.toThrow("stopped");
+      await outcome;
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+});
+
 async function createHarness() {
   const sdk = new FakeSdk();
   const client = new CopilotAgentClient(CLI, () => sdk, { healthCheckIntervalMs: 0 });

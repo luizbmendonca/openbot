@@ -48,6 +48,8 @@ export interface SubagentsPanelProps {
   onPreview: (attachment: AttachmentSummary) => void;
   onAttachmentAction: (attachment: AttachmentSummary, action: "open" | "reveal") => void;
   onBoardChange?: (board: ResearchBoard) => void;
+  /** Inside the tabbed agent panel, whose tab strip already names the list and closes it. */
+  embedded?: boolean;
 }
 
 /** The agent's subagents: one row per research child session, its chat one click away. */
@@ -71,23 +73,25 @@ export function SubagentsPanel(props: SubagentsPanelProps) {
       when={selectedRun()}
       fallback={
         <section class="subagents-list-view" aria-label="Subagents list">
-          <header class="subagents-header">
-            <h2>Subagents</h2>
-            <button
-              type="button"
-              class="agent-settings-nav-button"
-              aria-label="Close subagents"
-              onClick={() => props.onClose()}
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 20 20"
-                class="size-[14px] fill-none stroke-current"
+          <Show when={!props.embedded}>
+            <header class="subagents-header">
+              <h2>Subagents</h2>
+              <button
+                type="button"
+                class="agent-settings-nav-button"
+                aria-label="Close subagents"
+                onClick={() => props.onClose()}
               >
-                <path d="m5 5 10 10M15 5 5 15" stroke-width="1.4" stroke-linecap="round" />
-              </svg>
-            </button>
-          </header>
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 20 20"
+                  class="size-[14px] fill-none stroke-current"
+                >
+                  <path d="m5 5 10 10M15 5 5 15" stroke-width="1.4" stroke-linecap="round" />
+                </svg>
+              </button>
+            </header>
+          </Show>
           <Show
             when={runs().length}
             fallback={

@@ -12,6 +12,8 @@ import type {
 interface RoutineAgent {
   id: string;
   name: string;
+  /** Still being created: it cannot receive messages yet, so it is not offered as a target. */
+  settingUp?: boolean;
 }
 
 interface RoutinesPanelProps {
@@ -272,6 +274,8 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
   const starting = () => props.board?.started === false;
   // The newest runs; the full history stays in routines.json.
   const occurrences = () => (props.board?.occurrences ?? []).slice(0, 50);
+  /** The agents a routine can target: not the ones still being created. */
+  const targets = () => props.bots.filter((bot) => !bot.settingUp);
   const agentName = (botId: string) =>
     props.bots.find((bot) => bot.id === botId)?.name ?? "Deleted agent";
   const routineName = (routineId: string) =>
@@ -522,7 +526,11 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                   <option value="" disabled>
                     Choose an agent
                   </option>
-                  <For each={props.bots}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
+                  <For
+                    each={props.bots.filter((bot) => !bot.settingUp || bot.id === current().botId)}
+                  >
+                    {(bot) => <option value={bot.id}>{bot.name}</option>}
+                  </For>
                 </select>
               </label>
               <label>
@@ -949,10 +957,10 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
             <button
               type="button"
               class="initial-setup-save"
-              disabled={busy() || props.bots.length === 0}
+              disabled={busy() || targets().length === 0}
               onClick={() => {
                 setWebhookKey("");
-                setForm(emptyForm(props.bots[0]?.id ?? ""));
+                setForm(emptyForm(targets()[0]?.id ?? ""));
               }}
             >
               New routine

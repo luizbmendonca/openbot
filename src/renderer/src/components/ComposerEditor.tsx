@@ -46,6 +46,8 @@ export function ComposerEditor(props: ComposerEditorProps) {
     return props.bots.filter(
       (bot) =>
         bot.id !== props.botId &&
+        // An agent still being created cannot receive messages yet.
+        !bot.setup &&
         (!query || `${bot.name} ${bot.role}`.toLocaleLowerCase().includes(query)),
     );
   });
@@ -281,6 +283,8 @@ function renderEditorValue(editor: HTMLDivElement, value: string, bots: BotProfi
           name,
           role: "Agent",
           description: "",
+          instructionsUpdatedAt: null,
+          setup: null,
           notifications: true,
           model: "gpt-5.6-luna",
           reasoningEffort: "medium",

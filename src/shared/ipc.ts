@@ -25,6 +25,9 @@ export const IPC_CHANNELS = {
   agentCreateBot: "agent:create-bot",
   agentUpdateBot: "agent:update-bot",
   agentDeleteBot: "agent:delete-bot",
+  agentSaveSetupStep: "agent:save-setup-step",
+  agentConfirmSetup: "agent:confirm-setup",
+  agentDraftSetup: "agent:draft-setup",
   agentReadConversation: "agent:read-conversation",
   agentSendMessage: "agent:send-message",
   agentSetMessageReaction: "agent:set-message-reaction",
@@ -226,8 +229,72 @@ export interface BotSummary {
   updatedAt: string | null;
   avatarShape: BotAvatarShape;
   avatarColor: BotAvatarColor;
+  /** When the initial prompt (`description`) last changed. Absent for agents never edited. */
+  instructionsUpdatedAt?: string | null;
+  /** ISO times of prompt edits made after creation; each shows "Instructions updated". */
+  instructionUpdates?: string[];
+  /** Guided creation still in progress. Absent for agents that finished it, or never had it. */
+  setup?: AgentSetupDraft;
   /** The agent opted in to run delegated research for other agents ("Accepts research from other agents"). */
   acceptsResearch: boolean;
+}
+
+/** The initial prompt of an agent is stored in `description` and capped at this length. */
+export const AGENT_INSTRUCTIONS_MAX_LENGTH = 8_000;
+/** How many prompt edit times an agent keeps for its conversation. */
+export const AGENT_INSTRUCTION_UPDATES_MAX = 50;
+/** `itemType` of the conversation line added when the person edits the prompt. */
+export const INSTRUCTIONS_UPDATED_ITEM_TYPE = "instructionsUpdated";
+
+export const AGENT_SETUP_STAGES = ["model", "identity", "questions", "review"] as const;
+export type AgentSetupStage = (typeof AGENT_SETUP_STAGES)[number];
+
+/** Progress of the guided creation of an agent, saved so it can be resumed. */
+export interface AgentSetupDraft {
+  stage: AgentSetupStage;
+  name?: string;
+  purpose?: string;
+  questions?: AgentPromptQuestion[];
+  answers?: Record<string, string[]>;
+  proposal?: string;
+  /** Set when the model could not draft the proposal and the template stands in for it. */
+  proposalFallback?: boolean;
+  updatedAt: string;
+}
+
+/** Saves progress of the guided creation; the name and title are set as soon as they are given. */
+export interface SaveAgentSetupStepInput {
+  botId: string;
+  stage: AgentSetupStage;
+  name?: string;
+  purpose?: string;
+  answers?: Record<string, string[]>;
+  /** Drop the questions and any drafted proposal and start the proposal from the template. */
+  useTemplate?: boolean;
+}
+
+/** What the model is asked to draft while creating an agent. */
+export type AgentSetupDraftPhase = "questions" | "prompt";
+
+/** Asks the agent's own provider and model to draft the questions or the initial prompt. */
+export interface DraftAgentSetupInput {
+  botId: string;
+  phase: AgentSetupDraftPhase;
+}
+
+/**
+ * The drafted step, also stored in the agent's `setup` so closing the app resumes it. Drafting
+ * never fails the creation: no questions means going straight to the proposal, and a prompt the
+ * model could not write is replaced by the template (`fallback`).
+ */
+export type DraftAgentSetupResult =
+  | { phase: "questions"; bot: BotSummary; questions: AgentPromptQuestion[] }
+  | { phase: "prompt"; bot: BotSummary; prompt: string; fallback: boolean };
+
+/** Saves the reviewed prompt as the agent's initial prompt and finishes the guided creation. */
+export interface ConfirmAgentSetupInput {
+  botId: string;
+  prompt: string;
 }
 
 export const AGENT_MODELS = [
@@ -530,6 +597,8 @@ export interface AgentPromptQuestion {
   question: string;
   isSecret: boolean;
   options: Array<{ label: string; description: string }> | null;
+  /** True when several options can apply at once; the person may also add their own answer. */
+  multiSelect?: boolean;
 }
 
 export interface RespondToPromptInput {
@@ -718,6 +787,9 @@ export interface AgentDesktopApi {
   createBot: () => Promise<BotSummary>;
   updateBot: (input: UpdateBotInput) => Promise<BotSummary>;
   deleteBot: (botId: string) => Promise<void>;
+  saveSetupStep: (input: SaveAgentSetupStepInput) => Promise<BotSummary>;
+  confirmSetup: (input: ConfirmAgentSetupInput) => Promise<BotSummary>;
+  draftSetup: (input: DraftAgentSetupInput) => Promise<DraftAgentSetupResult>;
   readConversation: (botId: string) => Promise<ConversationSnapshot>;
   chooseAttachments: () => Promise<DraftAttachment[]>;
   onAttachmentImport: (listener: (event: AttachmentImportEvent) => void) => () => void;

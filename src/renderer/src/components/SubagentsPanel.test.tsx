@@ -17,6 +17,8 @@ function bot(id: string, name: string): BotProfile {
     name,
     role: "",
     description: "",
+    instructionsUpdatedAt: null,
+    setup: null,
     notifications: true,
     model: "gpt-5.6-luna",
     reasoningEffort: "medium",
