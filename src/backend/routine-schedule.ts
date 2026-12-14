@@ -1,4 +1,5 @@
-import type { RoutineSchedule } from "../shared/routines";
+import { createHash } from "node:crypto";
+import type { RandomSchedule, RoutineSchedule } from "../shared/routines";
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
@@ -7,6 +8,8 @@ const DAY = 86_400_000;
 export const SCHEDULE_LOOKBACK_MS = 3 * DAY;
 export const MIN_INTERVAL_MINUTES = 5;
 export const MAX_INTERVAL_MINUTES = 1_440;
+/** Most fixed times, or random runs, per day. */
+export const MAX_RUNS_PER_DAY = 24;
 
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const LOCAL = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
@@ -57,14 +60,12 @@ export function isTime(value: unknown): value is string {
   return typeof value === "string" && TIME.test(value);
 }
 
-/** The local minutes of day at which a schedule has a slot, before the weekday filter. */
-function slotMinutes(schedule: RoutineSchedule): number[] {
-  if (schedule.kind === "daily") return [minuteOfDay(schedule.time)];
+/** The minutes of day inside an "HH:mm" window (end exclusive, may cross midnight), every `step`. */
+function windowMinutes(window: { start: string; end: string } | undefined, step: number): number[] {
   const minutes: number[] = [];
-  const window = schedule.window;
   const start = window ? minuteOfDay(window.start) : 0;
   const end = window ? minuteOfDay(window.end) : 0;
-  for (let minute = 0; minute < 1_440; minute += schedule.everyMinutes) {
+  for (let minute = 0; minute < 1_440; minute += step) {
     if (window) {
       const inside =
         start < end ? minute >= start && minute < end : minute >= start || minute < end;
@@ -75,7 +76,48 @@ function slotMinutes(schedule: RoutineSchedule): number[] {
   return minutes;
 }
 
-/** The occurrence identity prefix of a schedule: daily.<zone>. or interval.<zone>. */
+/**
+ * The minutes of one local date of a random schedule: `count` distinct minutes of its window,
+ * drawn by a partial Fisher–Yates shuffle from a SHA-256 stream seeded with the routine, the date
+ * and the schedule's parameters. The same inputs always draw the same minutes.
+ */
+export function randomMinutes(schedule: RandomSchedule, routineId: string, date: string): number[] {
+  const pool = windowMinutes(schedule.window, 1);
+  const params = JSON.stringify({
+    count: schedule.count,
+    window: schedule.window,
+    zone: schedule.zone,
+  });
+  let block = createHash("sha256").update(`${routineId}|${date}|${params}`).digest();
+  let offset = 0;
+  const next = (): number => {
+    if (offset + 4 > block.length) {
+      block = createHash("sha256").update(block).digest();
+      offset = 0;
+    }
+    const value = block.readUInt32BE(offset);
+    offset += 4;
+    return value;
+  };
+  const count = Math.min(schedule.count, pool.length);
+  for (let index = 0; index < count; index += 1) {
+    const pick = index + (next() % (pool.length - index));
+    [pool[index], pool[pick]] = [pool[pick], pool[index]];
+  }
+  return pool.slice(0, count).sort((a, b) => a - b);
+}
+
+/**
+ * The local minutes of day at which a schedule has a slot on a local date ("YYYY-MM-DD"), before
+ * the weekday filter. Only a random schedule depends on the routine and the date.
+ */
+function slotMinutes(schedule: RoutineSchedule, routineId: string, date: string): number[] {
+  if (schedule.kind === "daily") return schedule.times.map(minuteOfDay);
+  if (schedule.kind === "random") return randomMinutes(schedule, routineId, date);
+  return windowMinutes(schedule.window, schedule.everyMinutes);
+}
+
+/** The occurrence identity prefix of a schedule: <kind>.<zone>., for example daily.UTC. */
 export function identityPrefix(schedule: RoutineSchedule): string {
   return `${schedule.kind}.${schedule.zone}.`;
 }
@@ -98,15 +140,20 @@ export interface DueSlots {
  * The slots of a schedule that came due in (from, now], looking back at most three days. A local
  * wall time that does not exist on a DST forward day has no slot; a wall time repeated on a DST
  * backward day keeps one identity, so it materializes once. Works per local day rather than per
- * minute: two or three time-zone lookups per day, plus one per slot on a transition day.
+ * minute: two or three time-zone lookups per day, plus one per slot on a transition day. The
+ * routine id seeds the daily draw of a random schedule; other kinds ignore it.
  */
-export function dueSlots(schedule: RoutineSchedule, from: number, now: number): DueSlots {
+export function dueSlots(
+  schedule: RoutineSchedule,
+  routineId: string,
+  from: number,
+  now: number,
+): DueSlots {
   const result: DueSlots = { count: 0, first: null, latest: null };
   const lower = Math.max(from, now - SCHEDULE_LOOKBACK_MS);
   if (now <= lower) return result;
   const zone = schedule.zone;
   const prefix = identityPrefix(schedule);
-  const minutes = slotMinutes(schedule);
   const days = schedule.days?.length ? new Set(schedule.days) : null;
   const firstDay = Math.floor(wallOf(lower, zone) / DAY) * DAY;
   const lastDay = Math.floor(wallOf(now, zone) / DAY) * DAY;
@@ -120,6 +167,7 @@ export function dueSlots(schedule: RoutineSchedule, from: number, now: number): 
         offsetAt(dayWall + 36 * HOUR, zone),
       ]),
     ];
+    const minutes = slotMinutes(schedule, routineId, formatWall(dayWall).slice(0, 10));
     for (const minute of minutes) {
       const wall = dayWall + minute * MINUTE;
       let counted = false;
@@ -180,10 +228,38 @@ export function normalizeSchedule(input: unknown): RoutineSchedule {
   const policy = missed as RoutineSchedule["missed"];
   const kind = value.kind ?? "daily";
   if (kind === "daily") {
-    if (!isTime(value.time)) throw new Error("Invalid daily schedule.");
+    // Daily schedules from before several times existed carry a single time.
+    const raw = value.times ?? (value.time === undefined ? undefined : [value.time]);
+    if (!Array.isArray(raw) || !raw.every(isTime)) throw new Error("Invalid daily schedule.");
+    const times = [...new Set(raw as string[])].sort();
+    if (!times.length || times.length > MAX_RUNS_PER_DAY) {
+      throw new Error(`Choose 1 to ${MAX_RUNS_PER_DAY} times a day.`);
+    }
     const zone = cleanZone(value.zone);
     const days = cleanDays(value.days);
-    return { kind, time: value.time, zone, ...(days ? { days } : {}), missed: policy };
+    return { kind, times, zone, ...(days ? { days } : {}), missed: policy };
+  }
+  if (kind === "random") {
+    const count = value.count;
+    if (
+      typeof count !== "number" ||
+      !Number.isInteger(count) ||
+      count < 1 ||
+      count > MAX_RUNS_PER_DAY
+    ) {
+      throw new Error(`Choose 1 to ${MAX_RUNS_PER_DAY} random runs a day.`);
+    }
+    const zone = cleanZone(value.zone);
+    if (value.window === undefined || value.window === null) {
+      throw new Error("Random times need a time window.");
+    }
+    const window = cleanWindow(value.window);
+    const fits = windowMinutes(window, 1).length;
+    if (fits < count) {
+      throw new Error(`Only ${fits} minutes fit in the time window, fewer than ${count} runs.`);
+    }
+    const days = cleanDays(value.days);
+    return { kind, count, window, zone, ...(days ? { days } : {}), missed: policy };
   }
   if (kind !== "interval") throw new Error("Invalid schedule.");
   const every = value.everyMinutes;
@@ -198,17 +274,11 @@ export function normalizeSchedule(input: unknown): RoutineSchedule {
     );
   }
   const zone = cleanZone(value.zone);
-  let window: { start: string; end: string } | undefined;
-  if (value.window !== undefined && value.window !== null) {
-    const raw = value.window as Record<string, unknown>;
-    if (typeof raw !== "object" || !isTime(raw.start) || !isTime(raw.end)) {
-      throw new Error("Invalid time window.");
-    }
-    if (raw.start === raw.end) throw new Error("The time window must not be empty.");
-    window = { start: raw.start, end: raw.end };
-  }
+  const window =
+    value.window === undefined || value.window === null ? undefined : cleanWindow(value.window);
   const days = cleanDays(value.days);
-  const schedule: RoutineSchedule = {
+  if (!windowMinutes(window, every).length) throw new Error("No run fits in the time window.");
+  return {
     kind,
     everyMinutes: every,
     zone,
@@ -216,6 +286,13 @@ export function normalizeSchedule(input: unknown): RoutineSchedule {
     ...(days ? { days } : {}),
     missed: policy,
   };
-  if (!slotMinutes(schedule).length) throw new Error("No run fits in the time window.");
-  return schedule;
+}
+
+function cleanWindow(value: unknown): { start: string; end: string } {
+  const raw = value as Record<string, unknown>;
+  if (!raw || typeof raw !== "object" || !isTime(raw.start) || !isTime(raw.end)) {
+    throw new Error("Invalid time window.");
+  }
+  if (raw.start === raw.end) throw new Error("The time window must not be empty.");
+  return { start: raw.start, end: raw.end };
 }

@@ -282,13 +282,13 @@ export class RoutineService {
       changed = this.#recordMissed(
         state,
         routine,
-        dueSlots(schedule, routine.checkedAt, Math.min(until, opened)),
+        dueSlots(schedule, routine.id, routine.checkedAt, Math.min(until, opened)),
       );
     }
     // "latest" runs the most recent slot even if it came due while the app was closed.
     const from =
       schedule.missed === "latest" ? routine.checkedAt : Math.max(routine.checkedAt, opened);
-    const due = dueSlots(schedule, from, until).latest;
+    const due = dueSlots(schedule, routine.id, from, until).latest;
     if (!due) return { deliver: null, changed };
     const { occurrence, created } = this.#materialize(state, routine, "schedule", due.identity);
     return {

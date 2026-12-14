@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, type JSX, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, Index, type JSX, onMount, Show } from "solid-js";
 import type {
   MissedRunPolicy,
   Occurrence,
@@ -33,8 +33,11 @@ interface Form {
   botId: string;
   text: string;
   scheduleKind: "none" | RoutineSchedule["kind"];
-  time: string;
+  /** Local "HH:mm" times of a daily schedule. */
+  times: string[];
   everyMinutes: string;
+  /** Random runs per day. */
+  count: string;
   windowOn: boolean;
   windowStart: string;
   windowEnd: string;
@@ -71,22 +74,62 @@ const MISSED_LABELS: Record<MissedRunPolicy, string> = {
   skip: "skip",
 };
 
-function describeDays(days: number[] | undefined): string {
-  return days?.length ? ` on ${days.map((day) => WEEKDAYS[day]).join(", ")}` : "";
+/** Monday first, so Mon–Fri and Sat, Sun read as one run each. */
+const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
+const DAY_PRESETS: { label: string; days: number[] }[] = [
+  { label: "Every day", days: [] },
+  { label: "Weekdays", days: [1, 2, 3, 4, 5] },
+  { label: "Weekends", days: [0, 6] },
+];
+
+/** Chosen weekdays, three or more in a row as a range: "Mon–Fri", "Mon, Wed", "every day". */
+export function describeDays(days: number[] | undefined): string {
+  if (!days?.length || days.length === 7) return "every day";
+  const ordered = WEEK_ORDER.filter((day) => days.includes(day));
+  const parts: string[] = [];
+  let run: number[] = [];
+  const flush = () => {
+    if (run.length >= 3) parts.push(`${WEEKDAYS[run[0]]}–${WEEKDAYS[run[run.length - 1]]}`);
+    else parts.push(...run.map((day) => WEEKDAYS[day]));
+    run = [];
+  };
+  for (const day of ordered) {
+    const previous = run[run.length - 1];
+    if (run.length && WEEK_ORDER.indexOf(day) !== WEEK_ORDER.indexOf(previous) + 1) flush();
+    run.push(day);
+  }
+  flush();
+  return parts.join(", ");
 }
 
-/** One line for the routine list, for example "Every 30 min, 08:00–18:00 on Mon, Tue (UTC)". */
+/** "08:00", "08:00 and 17:30", "08:00, 12:00 and 17:30". */
+function listTimes(times: string[]): string {
+  return times.length > 1
+    ? `${times.slice(0, -1).join(", ")} and ${times[times.length - 1]}`
+    : (times[0] ?? "");
+}
+
+/**
+ * One line for the routine list, for example "Mon–Fri at 08:00 and 17:30 (UTC)", "3 random times
+ * between 09:00 and 18:00, every day (UTC)" or "Every 30 min, 08:00–18:00 on Mon, Tue (UTC)".
+ */
 export function describeSchedule(schedule: RoutineSchedule | null): string {
   if (!schedule) return "No schedule";
-  const when =
-    schedule.kind === "daily"
-      ? `Daily at ${schedule.time}`
-      : `Every ${schedule.everyMinutes} min${
-          schedule.window ? `, ${schedule.window.start}–${schedule.window.end}` : ""
-        }`;
-  return `${when}${describeDays(schedule.days)} (${schedule.zone}) · missed: ${
-    MISSED_LABELS[schedule.missed]
-  }`;
+  const days = describeDays(schedule.days);
+  let when: string;
+  if (schedule.kind === "daily") {
+    when = `${days === "every day" ? "Every day" : days} at ${listTimes(schedule.times)}`;
+  } else if (schedule.kind === "random") {
+    when = `${schedule.count} random time${schedule.count === 1 ? "" : "s"} between ${
+      schedule.window.start
+    } and ${schedule.window.end}, ${days}`;
+  } else {
+    when = `Every ${schedule.everyMinutes} min${
+      schedule.window ? `, ${schedule.window.start}–${schedule.window.end}` : ""
+    }${schedule.days?.length ? ` on ${days}` : ""}`;
+  }
+  return `${when} (${schedule.zone}) · missed: ${MISSED_LABELS[schedule.missed]}`;
 }
 
 /** An epoch as a datetime-local value in this computer's time zone. */
@@ -120,8 +163,9 @@ function emptyForm(botId: string): Form {
     botId,
     text: "",
     scheduleKind: "none",
-    time: "09:00",
+    times: ["09:00"],
     everyMinutes: "30",
+    count: "3",
     windowOn: false,
     windowStart: "08:00",
     windowEnd: "18:00",
@@ -143,11 +187,12 @@ function formFor(routine: Routine): Form {
     botId: routine.ownerDeleted ? "" : routine.botId,
     text: routine.text,
     scheduleKind: schedule?.kind ?? "none",
-    time: schedule?.kind === "daily" ? schedule.time : "09:00",
+    times: schedule?.kind === "daily" ? [...schedule.times] : ["09:00"],
     everyMinutes: schedule?.kind === "interval" ? String(schedule.everyMinutes) : "30",
+    count: schedule?.kind === "random" ? String(schedule.count) : "3",
     windowOn: schedule?.kind === "interval" && schedule.window !== undefined,
-    windowStart: (schedule?.kind === "interval" && schedule.window?.start) || "08:00",
-    windowEnd: (schedule?.kind === "interval" && schedule.window?.end) || "18:00",
+    windowStart: (schedule?.kind !== "daily" && schedule?.window?.start) || "08:00",
+    windowEnd: (schedule?.kind !== "daily" && schedule?.window?.end) || "18:00",
     days: schedule?.days ?? [],
     zone: schedule?.zone ?? localZone(),
     missed: routine.schedule?.missed ?? "ask",
@@ -174,7 +219,18 @@ function scheduleOf(form: Form): RoutineSchedule | null {
   const zone = form.zone.trim();
   const days = form.days.length ? { days: [...form.days].sort((a, b) => a - b) } : {};
   if (form.scheduleKind === "daily") {
-    return { kind: "daily", time: form.time, zone, ...days, missed: form.missed };
+    // The backend sorts and drops repeated times.
+    return { kind: "daily", times: [...form.times], zone, ...days, missed: form.missed };
+  }
+  if (form.scheduleKind === "random") {
+    return {
+      kind: "random",
+      count: Number(form.count),
+      window: { start: form.windowStart, end: form.windowEnd },
+      zone,
+      ...days,
+      missed: form.missed,
+    };
   }
   if (form.scheduleKind === "interval") {
     return {
@@ -476,21 +532,89 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                   }
                 >
                   <option value="none">No schedule</option>
-                  <option value="daily">Daily at a time</option>
+                  <option value="daily">At set times</option>
                   <option value="interval">Every few minutes</option>
+                  <option value="random">Random times</option>
                 </select>
               </label>
               <Show when={current().scheduleKind !== "none"}>
                 <div class="routine-schedule">
                   <Show when={current().scheduleKind === "daily"}>
+                    <fieldset class="routine-times">
+                      <legend>Times</legend>
+                      <Index each={current().times}>
+                        {(time, index) => (
+                          <span class="routine-time">
+                            <input
+                              type="time"
+                              aria-label={`Time ${index + 1}`}
+                              value={time()}
+                              onInput={(event) => {
+                                const times = [...current().times];
+                                times[index] = event.currentTarget.value;
+                                update({ times });
+                              }}
+                            />
+                            <Show when={current().times.length > 1}>
+                              <button
+                                type="button"
+                                class="mac-permission-action"
+                                aria-label={`Remove time ${index + 1}`}
+                                onClick={() =>
+                                  update({
+                                    times: current().times.filter((_, other) => other !== index),
+                                  })
+                                }
+                              >
+                                Remove
+                              </button>
+                            </Show>
+                          </span>
+                        )}
+                      </Index>
+                      <Show when={current().times.length < 24}>
+                        <button
+                          type="button"
+                          class="mac-permission-action"
+                          onClick={() => update({ times: [...current().times, "12:00"] })}
+                        >
+                          Add time
+                        </button>
+                      </Show>
+                    </fieldset>
+                  </Show>
+                  <Show when={current().scheduleKind === "random"}>
                     <label>
-                      <span>Time</span>
+                      <span>Runs per day</span>
                       <input
-                        type="time"
-                        value={current().time}
-                        onInput={(event) => update({ time: event.currentTarget.value })}
+                        type="number"
+                        min="1"
+                        max="24"
+                        step="1"
+                        value={current().count}
+                        onInput={(event) => update({ count: event.currentTarget.value })}
                       />
                     </label>
+                    <label>
+                      <span>From</span>
+                      <input
+                        type="time"
+                        value={current().windowStart}
+                        onInput={(event) => update({ windowStart: event.currentTarget.value })}
+                      />
+                    </label>
+                    <label>
+                      <span>Until (not included)</span>
+                      <input
+                        type="time"
+                        value={current().windowEnd}
+                        onInput={(event) => update({ windowEnd: event.currentTarget.value })}
+                      />
+                    </label>
+                    <p class="connections-note routine-wide">
+                      Bastion picks these times once for each day, so restarting it does not pick
+                      again. Changing the schedule picks new times.
+                    </p>
                   </Show>
                   <Show when={current().scheduleKind === "interval"}>
                     <label>
@@ -533,6 +657,20 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                   </Show>
                   <fieldset class="routine-days">
                     <legend>Days (none chosen: every day)</legend>
+                    <For each={DAY_PRESETS}>
+                      {(preset) => (
+                        <button
+                          type="button"
+                          class="mac-permission-action"
+                          aria-pressed={
+                            [...current().days].sort().join() === [...preset.days].sort().join()
+                          }
+                          onClick={() => update({ days: [...preset.days] })}
+                        >
+                          {preset.label}
+                        </button>
+                      )}
+                    </For>
                     <For each={WEEKDAYS}>
                       {(label, day) => (
                         <label class="routine-check">
@@ -582,11 +720,21 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                   onInput={(event) => update({ endsAt: event.currentTarget.value })}
                 />
               </label>
-              <Show when={current().endsAt}>
+              <Show
+                when={current().endsAt}
+                fallback={<p class="connections-note">No end date: the routine keeps running.</p>}
+              >
                 <p class="connections-note">
                   After this date and time, the routine no longer runs on schedule or from the
                   webhook. You can still fire it by hand.
                 </p>
+                <button
+                  type="button"
+                  class="mac-permission-action"
+                  onClick={() => update({ endsAt: "" })}
+                >
+                  No end date
+                </button>
               </Show>
               <label class="routine-check">
                 <input

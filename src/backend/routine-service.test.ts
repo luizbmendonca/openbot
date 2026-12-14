@@ -5,7 +5,8 @@ import { connect, createServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Occurrence, RoutineDraft } from "../shared/routines";
+import type { Occurrence, RoutineDraft, RoutineSchedule } from "../shared/routines";
+import { randomMinutes } from "./routine-schedule";
 import {
   type RoutinePort,
   RoutineService,
@@ -162,13 +163,18 @@ describe("RoutineService manual fire", () => {
     await expect(
       service.save(null, 0, {
         ...DRAFT,
-        schedule: { kind: "daily" as const, time: "25:00", zone: "UTC", missed: "latest" },
+        schedule: { kind: "daily" as const, times: ["25:00"], zone: "UTC", missed: "latest" },
       }),
     ).rejects.toThrow("Invalid daily schedule");
     await expect(
       service.save(null, 0, {
         ...DRAFT,
-        schedule: { kind: "daily" as const, time: "09:00", zone: "Mars/Olympus", missed: "latest" },
+        schedule: {
+          kind: "daily" as const,
+          times: ["09:00"],
+          zone: "Mars/Olympus",
+          missed: "latest",
+        },
       }),
     ).rejects.toThrow("time zone");
     expect(service.board().routines).toEqual([]);
@@ -299,7 +305,7 @@ describe("RoutineService daily schedule", () => {
       ...DRAFT,
       schedule: {
         kind: "daily" as const,
-        time: "09:00",
+        times: ["09:00"],
         zone: "America/Sao_Paulo",
         missed: "latest",
       },
@@ -329,7 +335,7 @@ describe("RoutineService daily schedule", () => {
       ...DRAFT,
       schedule: {
         kind: "daily" as const,
-        time: "02:30",
+        times: ["02:30"],
         zone: "America/New_York",
         missed: "latest",
       },
@@ -354,7 +360,7 @@ describe("RoutineService daily schedule", () => {
       ...DRAFT,
       schedule: {
         kind: "daily" as const,
-        time: "01:30",
+        times: ["01:30"],
         zone: "America/New_York",
         missed: "latest",
       },
@@ -371,7 +377,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:59:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, times: ["09:00"], zone: "UTC", missed: "latest" },
     });
     await reopenAt("2026-12-13T09:05:00Z");
     await service.start();
@@ -384,7 +390,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:59:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "skip" },
+      schedule: { kind: "daily" as const, times: ["09:00"], zone: "UTC", missed: "skip" },
     });
     await reopenAt("2026-12-10T09:00:13Z");
     await service.tick();
@@ -400,7 +406,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:59:40Z");
     const before = {
       ...DRAFT,
-      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "skip" as const },
+      schedule: { kind: "daily" as const, times: ["09:00"], zone: "UTC", missed: "skip" as const },
     };
     const routine = await service.save(null, 0, before);
     await at("2026-12-10T09:00:10Z");
@@ -426,7 +432,7 @@ describe("RoutineService daily schedule", () => {
     const routine = await service.save(null, 0, {
       ...DRAFT,
       requiresApproval: true,
-      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, times: ["09:00"], zone: "UTC", missed: "latest" },
     });
     const waiting = await service.fire(routine.id, randomUUID());
     expect(waiting.state).toBe("awaiting-approval");
@@ -435,7 +441,7 @@ describe("RoutineService daily schedule", () => {
     await service.handleBotsChanged([{ id: "sales" }]);
     expect(service.board().routines[0]).toMatchObject({
       ownerDeleted: true,
-      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, times: ["09:00"], zone: "UTC", missed: "latest" },
     });
     expect(service.board().occurrences[0]).toMatchObject({
       state: "cancelled",
@@ -455,7 +461,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:00:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, times: ["09:00"], zone: "UTC", missed: "latest" },
     });
     mailbox.bots.delete("chief");
     await reopenAt("2026-12-10T09:00:30Z");
@@ -468,7 +474,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:00:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "skip" },
+      schedule: { kind: "daily" as const, times: ["09:00"], zone: "UTC", missed: "skip" },
     });
     await at("2026-12-10T08:59:59.500Z");
     await service.tick();
@@ -482,7 +488,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:00:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "skip" },
+      schedule: { kind: "daily" as const, times: ["09:00"], zone: "UTC", missed: "skip" },
     });
     await service.stop();
     now = Date.parse("2026-12-10T08:59:30Z");
@@ -499,7 +505,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:00:00Z");
     const routine = await service.save(null, 0, {
       ...DRAFT,
-      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, times: ["09:00"], zone: "UTC", missed: "latest" },
     });
     mailbox.bots.delete("chief");
     await service.handleBotsChanged([{ id: "sales" }]);
@@ -508,11 +514,11 @@ describe("RoutineService daily schedule", () => {
     const saved = await service.save(routine.id, 1, {
       ...DRAFT,
       botId: "sales",
-      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, times: ["09:00"], zone: "UTC", missed: "latest" },
     });
     expect(saved).toMatchObject({
       checkedAt: now,
-      schedule: { kind: "daily" as const, time: "09:00" },
+      schedule: { kind: "daily" as const, times: ["09:00"] },
     });
     expect(saved.ownerDeleted).toBeUndefined();
     await service.tick();
@@ -527,7 +533,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:00:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, times: ["09:00"], zone: "UTC", missed: "latest" },
     });
     const path = join(root, "routines.json");
     const before = await readFile(path, "utf8");
@@ -605,7 +611,7 @@ describe("RoutineService interval and weekdays", () => {
     await reopenAt("2026-12-12T08:00:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { kind: "daily", time: "09:00", zone: "UTC", days: [1, 3], missed: "latest" },
+      schedule: { kind: "daily", times: ["09:00"], zone: "UTC", days: [1, 3], missed: "latest" },
     });
     for (const day of ["12", "13", "14", "15", "16"]) {
       now = Date.parse(`2026-12-${day}T09:00:30Z`);
@@ -630,25 +636,152 @@ describe("RoutineService interval and weekdays", () => {
     ]);
   });
 
-  it("loads a daily schedule stored before intervals existed and keeps running it", async () => {
+  it("loads a daily schedule stored before intervals and several times existed", async () => {
     await reopenAt("2026-12-10T08:00:00Z");
     const routine = await service.save(null, 0, {
       ...DRAFT,
-      schedule: { kind: "daily", time: "09:00", zone: "UTC", missed: "skip" },
+      schedule: { kind: "daily", times: ["09:00"], zone: "UTC", missed: "skip" },
     });
     await service.stop();
     const path = join(root, "routines.json");
     const stored = JSON.parse(await readFile(path, "utf8"));
-    delete stored.routines[0].schedule.kind;
+    // The shape stored before intervals and several times existed.
+    stored.routines[0].schedule = { time: "09:00", zone: "UTC", missed: "skip" };
     await writeFile(path, JSON.stringify(stored));
     service = await open();
     expect(service.board().routines[0]).toMatchObject({
       id: routine.id,
-      schedule: { kind: "daily", time: "09:00", zone: "UTC", missed: "skip" },
+      schedule: { kind: "daily", times: ["09:00"], zone: "UTC", missed: "skip" },
     });
     now = Date.parse("2026-12-10T09:00:20Z");
     await service.tick();
     expect(identities()).toEqual(["daily.UTC.2026-12-10 09:00"]);
+  });
+});
+
+describe("RoutineService several times and random times", () => {
+  const identities = () =>
+    service
+      .board()
+      .occurrences.map((item) => item.identity)
+      .reverse();
+
+  async function reopenAt(instant: string): Promise<void> {
+    await service.stop();
+    now = Date.parse(instant);
+    service = await open();
+  }
+
+  /** Ticks twice every `stepMs` over [start, end). */
+  async function tickThrough(start: string, end: string, stepMs: number): Promise<void> {
+    for (let instant = Date.parse(start); instant < Date.parse(end); instant += stepMs) {
+      now = instant;
+      await service.tick();
+      await service.tick();
+    }
+  }
+
+  const minuteText = (minute: number) =>
+    `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+
+  it("runs each of several daily times once, Monday to Friday only", async () => {
+    // Saturday 12 Dec 2026.
+    await reopenAt("2026-12-12T07:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: {
+        kind: "daily",
+        times: ["17:30", "08:00"],
+        zone: "UTC",
+        days: [1, 2, 3, 4, 5],
+        missed: "latest",
+      },
+    });
+    for (const day of ["12", "13", "14", "15"]) {
+      for (const time of ["08:00:20", "08:01:00", "17:30:20", "17:31:00"]) {
+        now = Date.parse(`2026-12-${day}T${time}Z`);
+        await service.tick();
+        await service.tick();
+      }
+    }
+    expect(identities()).toEqual([
+      "daily.UTC.2026-12-14 08:00",
+      "daily.UTC.2026-12-14 17:30",
+      "daily.UTC.2026-12-15 08:00",
+      "daily.UTC.2026-12-15 17:30",
+    ]);
+    expect(mailbox.enqueues).toBe(4);
+  });
+
+  it("runs random times inside the window, the same ones across a restart", async () => {
+    await reopenAt("2026-12-14T08:50:00Z");
+    const schedule = {
+      kind: "random" as const,
+      count: 4,
+      window: { start: "09:00", end: "18:00" },
+      zone: "UTC",
+      missed: "latest" as const,
+    };
+    const routine = await service.save(null, 0, { ...DRAFT, schedule });
+    const expected = randomMinutes(schedule, routine.id, "2026-12-14").map(
+      (minute) => `random.UTC.2026-12-14 ${minuteText(minute)}`,
+    );
+    expect(expected).toHaveLength(4);
+    await tickThrough("2026-12-14T08:50:00Z", "2026-12-14T13:30:00Z", 60_000);
+    // Bastion closes and opens again at once: nothing is drawn again.
+    await reopenAt("2026-12-14T13:30:00Z");
+    await tickThrough("2026-12-14T13:30:00Z", "2026-12-14T18:10:00Z", 60_000);
+    expect(identities()).toEqual(expected);
+    for (const identity of identities()) {
+      const time = identity.slice(-5);
+      expect(time >= "09:00" && time < "18:00").toBe(true);
+    }
+    expect(mailbox.enqueues).toBe(4);
+    // Another day draws other times.
+    expect(randomMinutes(schedule, routine.id, "2026-12-15")).not.toEqual(
+      randomMinutes(schedule, routine.id, "2026-12-14"),
+    );
+  });
+
+  it("counts missed runs of several times and of random times with ask", async () => {
+    // Monday 14 Dec 2026, before 08:00.
+    await reopenAt("2026-12-14T07:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { kind: "daily", times: ["08:00", "17:30"], zone: "UTC", missed: "ask" },
+    });
+    const random = await service.save(null, 0, {
+      ...DRAFT,
+      name: "Random check",
+      schedule: {
+        kind: "random",
+        count: 5,
+        window: { start: "09:00", end: "18:00" },
+        zone: "UTC",
+        missed: "ask",
+      },
+    });
+    now = Date.parse("2026-12-14T07:01:00Z");
+    await service.tick();
+    // Closed until Tuesday 08:30.
+    await reopenAt("2026-12-15T08:30:00Z");
+    const [daily, drawn] = service.board().routines;
+    expect(daily.missed).toMatchObject({
+      count: 3,
+      from: Date.parse("2026-12-14T08:00:00Z"),
+      to: Date.parse("2026-12-15T08:00:00Z"),
+      identity: "daily.UTC.2026-12-15 08:00",
+    });
+    const minutes = randomMinutes(
+      drawn.schedule as Extract<RoutineSchedule, { kind: "random" }>,
+      random.id,
+      "2026-12-14",
+    );
+    expect(drawn.missed).toMatchObject({
+      count: 5,
+      identity: `random.UTC.2026-12-14 ${minuteText(minutes[4])}`,
+    });
+    expect(identities()).toEqual([]);
   });
 });
 
@@ -749,7 +882,7 @@ describe("RoutineService missed runs with ask", () => {
     await reopenAt("2026-12-01T08:10:00Z");
     const routine = await service.save(null, 0, {
       ...DRAFT,
-      schedule: { kind: "daily", time: "09:00", zone: "UTC", missed: "ask" },
+      schedule: { kind: "daily", times: ["09:00"], zone: "UTC", missed: "ask" },
     });
     await reopenAt("2026-12-14T08:59:30Z");
     expect(service.board().routines[0].missed).toMatchObject({
@@ -840,7 +973,7 @@ describe("RoutineService end date", () => {
     await reopenAt("2026-12-14T09:50:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { kind: "daily", time: "10:00", zone: "UTC", missed: "skip" },
+      schedule: { kind: "daily", times: ["10:00"], zone: "UTC", missed: "skip" },
       endsAt: Date.parse("2026-12-14T10:00:30Z"),
     });
     now = Date.parse("2026-12-14T10:02:00Z");

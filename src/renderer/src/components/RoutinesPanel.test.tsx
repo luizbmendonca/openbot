@@ -140,7 +140,7 @@ describe("RoutinesPanel", () => {
           name: "Supplier summary",
           botId: "sales",
           text: "Summarize ROUTINE-SYNTH-27",
-          schedule: { kind: "daily", time: "09:00", zone: "America/Sao_Paulo", missed: "ask" },
+          schedule: { kind: "daily", times: ["09:00"], zone: "America/Sao_Paulo", missed: "ask" },
           requiresApproval: false,
           emailResult: false,
           endsAt: null,
@@ -203,6 +203,103 @@ describe("RoutinesPanel", () => {
     const routines = await screen.findByRole("region", { name: "Routines" });
     expect(
       await within(routines).findByText(/Every 30 min, 08:00–18:00 on Mon, Fri \(UTC\)/),
+    ).toBeInTheDocument();
+  });
+
+  it("saves several times a day on weekdays, and describes them", async () => {
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "New routine" }));
+    const form = screen.getByRole("form", { name: "New routine" });
+    await fireEvent.input(within(form).getByLabelText("Name"), { target: { value: "Inbox" } });
+    await fireEvent.input(within(form).getByLabelText("Request"), {
+      target: { value: "Check ROUTINE-SYNTH-41" },
+    });
+    await fireEvent.change(within(form).getByLabelText("Schedule"), {
+      target: { value: "daily" },
+    });
+    await fireEvent.input(within(form).getByLabelText("Time 1"), { target: { value: "08:00" } });
+    await fireEvent.click(within(form).getByRole("button", { name: "Add time" }));
+    await fireEvent.click(within(form).getByRole("button", { name: "Add time" }));
+    await fireEvent.input(within(form).getByLabelText("Time 2"), { target: { value: "17:30" } });
+    await fireEvent.click(within(form).getByRole("button", { name: "Remove time 3" }));
+    expect(within(form).queryByLabelText("Time 3")).toBeNull();
+    await fireEvent.click(within(form).getByRole("button", { name: "Weekdays" }));
+    expect(within(form).getByLabelText("Mon")).toBeChecked();
+    expect(within(form).getByLabelText("Sat")).not.toBeChecked();
+    await fireEvent.input(within(form).getByLabelText("Time zone"), { target: { value: "UTC" } });
+    // No end date unless one is chosen.
+    expect(within(form).getByLabelText("Ends (optional)")).toHaveValue("");
+    expect(within(form).getByText("No end date: the routine keeps running.")).toBeInTheDocument();
+    const schedule = {
+      kind: "daily" as const,
+      times: ["08:00", "17:30"],
+      zone: "UTC",
+      days: [1, 2, 3, 4, 5],
+      missed: "ask" as const,
+    };
+    vi.mocked(window.openbot.routines.save).mockImplementationOnce(async () => {
+      const saved = { ...ROUTINE, name: "Inbox", schedule };
+      current = board([saved]);
+      return saved;
+    });
+    await fireEvent.click(within(form).getByRole("button", { name: "Save routine" }));
+    await waitFor(() =>
+      expect(window.openbot.routines.save).toHaveBeenCalledWith({
+        id: null,
+        expectedVersion: 0,
+        draft: expect.objectContaining({ schedule, endsAt: null }),
+      }),
+    );
+    const routines = await screen.findByRole("region", { name: "Routines" });
+    expect(
+      await within(routines).findByText(/Mon–Fri at 08:00 and 17:30 \(UTC\)/),
+    ).toBeInTheDocument();
+  });
+
+  it("saves random times in a window, and describes them", async () => {
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "New routine" }));
+    const form = screen.getByRole("form", { name: "New routine" });
+    await fireEvent.input(within(form).getByLabelText("Name"), { target: { value: "Check" } });
+    await fireEvent.input(within(form).getByLabelText("Request"), {
+      target: { value: "Check ROUTINE-SYNTH-42" },
+    });
+    await fireEvent.change(within(form).getByLabelText("Schedule"), {
+      target: { value: "random" },
+    });
+    await fireEvent.input(within(form).getByLabelText("Runs per day"), {
+      target: { value: "3" },
+    });
+    await fireEvent.input(within(form).getByLabelText("From"), { target: { value: "09:00" } });
+    await fireEvent.input(within(form).getByLabelText("Until (not included)"), {
+      target: { value: "18:00" },
+    });
+    await fireEvent.input(within(form).getByLabelText("Time zone"), { target: { value: "UTC" } });
+    const schedule = {
+      kind: "random" as const,
+      count: 3,
+      window: { start: "09:00", end: "18:00" },
+      zone: "UTC",
+      missed: "ask" as const,
+    };
+    vi.mocked(window.openbot.routines.save).mockImplementationOnce(async () => {
+      const saved = { ...ROUTINE, name: "Check", schedule };
+      current = board([saved]);
+      return saved;
+    });
+    await fireEvent.click(within(form).getByRole("button", { name: "Save routine" }));
+    await waitFor(() =>
+      expect(window.openbot.routines.save).toHaveBeenCalledWith({
+        id: null,
+        expectedVersion: 0,
+        draft: expect.objectContaining({ schedule }),
+      }),
+    );
+    const routines = await screen.findByRole("region", { name: "Routines" });
+    expect(
+      await within(routines).findByText(
+        /3 random times between 09:00 and 18:00, every day \(UTC\)/,
+      ),
     ).toBeInTheDocument();
   });
 

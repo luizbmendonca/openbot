@@ -5120,6 +5120,34 @@ textarea {
   font-size: 12px;
 }
 
+.routine-times {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.routine-times legend {
+  margin-bottom: 4px;
+  padding: 0;
+}
+
+.routine-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.routine-wide {
+  grid-column: 1 / -1;
+}
+
 .routine-days legend {
   margin-bottom: 4px;
   padding: 0;

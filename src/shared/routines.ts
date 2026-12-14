@@ -19,11 +19,14 @@ export interface MissedRuns {
 /** Days of the week as Date.getDay(): 0 = Sunday … 6 = Saturday. Absent or empty: every day. */
 export type Weekdays = number[];
 
-/** Once a day at a local wall time, optionally on chosen weekdays only. */
+/**
+ * At one or more local wall times each day, optionally on chosen weekdays only. Stored schedules
+ * from before several times existed carry a single `time`; they load as `times: [time]`.
+ */
 export interface DailySchedule {
   kind: "daily";
-  /** Local wall time, "HH:mm". */
-  time: string;
+  /** Local wall times, "HH:mm": 1 to 24, unique and sorted. */
+  times: string[];
   /** IANA time zone, for example "America/Sao_Paulo". */
   zone: string;
   days?: Weekdays;
@@ -48,7 +51,23 @@ export interface IntervalSchedule {
   missed: MissedRunPolicy;
 }
 
-export type RoutineSchedule = DailySchedule | IntervalSchedule;
+/**
+ * A number of distinct minutes per local date, drawn inside a daily window. The draw is fixed for
+ * a routine, a date and the schedule's parameters (count, window, zone): restarting Bastion never
+ * draws again, while editing those parameters does.
+ */
+export interface RandomSchedule {
+  kind: "random";
+  /** Runs per day, 1 to 24. */
+  count: number;
+  /** Local "HH:mm" window, end exclusive; when end is earlier than start it crosses midnight. */
+  window: { start: string; end: string };
+  zone: string;
+  days?: Weekdays;
+  missed: MissedRunPolicy;
+}
+
+export type RoutineSchedule = DailySchedule | IntervalSchedule | RandomSchedule;
 
 /** What the user edits: a fixed request delivered to one agent's conversation. */
 export interface RoutineDraft {
@@ -101,7 +120,7 @@ export interface Occurrence {
   routineId: string;
   /**
    * Unique per routine: manual.<requestId>, daily.<zone>.<YYYY-MM-DD HH:mm>,
-   * interval.<zone>.<YYYY-MM-DD HH:mm> or webhook.<eventId>.
+   * interval.<zone>.<YYYY-MM-DD HH:mm>, random.<zone>.<YYYY-MM-DD HH:mm> or webhook.<eventId>.
    */
   identity: string;
   trigger: OccurrenceTrigger;

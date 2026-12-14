@@ -120,6 +120,38 @@ describe("RoutineStore", () => {
     expect(store.state.occurrences[0]).toEqual(occurrence("delivered"));
   });
 
+  it("reads a single-time daily schedule as one time, and keeps a random schedule", async () => {
+    const random = {
+      kind: "random",
+      count: 3,
+      window: { start: "22:00", end: "02:00" },
+      zone: "UTC",
+      days: [1, 2, 3, 4, 5],
+      missed: "ask",
+    };
+    await writeFile(
+      join(root, "routines.json"),
+      JSON.stringify({
+        version: 1,
+        port: null,
+        routines: [
+          { ...ROUTINE, schedule: { kind: "daily", time: "07:15", zone: "UTC", missed: "ask" } },
+          { ...ROUTINE, id: "r2", schedule: { time: "08:00", zone: "UTC", missed: "skip" } },
+          { ...ROUTINE, id: "r3", schedule: random },
+        ],
+        occurrences: [],
+        webhookEvents: {},
+      }),
+    );
+    const store = new RoutineStore(root);
+    await store.load();
+    expect(store.state.routines.map((routine) => routine.schedule)).toEqual([
+      { kind: "daily", times: ["07:15"], zone: "UTC", missed: "ask" },
+      { kind: "daily", times: ["08:00"], zone: "UTC", missed: "skip" },
+      random,
+    ]);
+  });
+
   it("refuses a non-boolean e-mail flag instead of overwriting it", async () => {
     await writeFile(
       join(root, "routines.json"),

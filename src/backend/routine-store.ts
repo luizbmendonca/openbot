@@ -118,6 +118,12 @@ export class RoutineStore {
         if (routine.schedule && routine.schedule.kind === undefined) {
           (routine.schedule as { kind: string }).kind = "daily";
         }
+        // Daily schedules stored before several times existed carry a single time.
+        const schedule = routine.schedule as (RoutineSchedule & { time?: string }) | null;
+        if (schedule?.kind === "daily" && !Array.isArray(schedule.times)) {
+          schedule.times = [schedule.time as string];
+          delete schedule.time;
+        }
       }
       for (const occurrence of state.occurrences) occurrence.emailResult ??= false;
       return state;
@@ -172,7 +178,21 @@ function isSchedule(value: unknown): value is RoutineSchedule {
   ) {
     return false;
   }
-  if (value.kind === undefined || value.kind === "daily") return typeof value.time === "string";
+  if (value.kind === undefined || value.kind === "daily") {
+    return Array.isArray(value.times)
+      ? value.times.length > 0 && value.times.every((time) => typeof time === "string")
+      : typeof value.time === "string";
+  }
+  if (value.kind === "random") {
+    return (
+      typeof value.count === "number" &&
+      Number.isInteger(value.count) &&
+      value.count > 0 &&
+      isRecord(value.window) &&
+      typeof value.window.start === "string" &&
+      typeof value.window.end === "string"
+    );
+  }
   return (
     value.kind === "interval" &&
     typeof value.everyMinutes === "number" &&
