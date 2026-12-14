@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { persistentBrowserUrl, X_LOGIN_URL, xLoginUrlForLanding } from "./browser-state";
+import {
+  isBrowserStateFromNewerVersion,
+  persistentBrowserUrl,
+  X_LOGIN_URL,
+  xLoginUrlForLanding,
+} from "./browser-state";
 
 describe("xLoginUrlForLanding", () => {
   it("moves the logged-out X landing form to the stable login route", () => {
@@ -30,5 +35,15 @@ describe("persistentBrowserUrl", () => {
     expect(persistentBrowserUrl("https://example.com/app#/saved-view")).toBe(
       "https://example.com/app#/saved-view",
     );
+  });
+});
+
+describe("isBrowserStateFromNewerVersion", () => {
+  it("flags only a numeric version above the supported one", () => {
+    expect(isBrowserStateFromNewerVersion({ version: 2, tabs: [] })).toBe(true);
+    expect(isBrowserStateFromNewerVersion({ version: 1, tabs: [] })).toBe(false);
+    expect(isBrowserStateFromNewerVersion({ version: "2" })).toBe(false);
+    expect(isBrowserStateFromNewerVersion({})).toBe(false);
+    expect(isBrowserStateFromNewerVersion(null)).toBe(false);
   });
 });

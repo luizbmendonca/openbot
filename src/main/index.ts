@@ -19,7 +19,7 @@ import {
 } from "electron";
 import electronUpdater from "electron-updater";
 import { AgentService } from "../backend/agent-service";
-import { BotStore } from "../backend/bot-store";
+import { BotStore, workspaceRootFor } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
 import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-transport";
 import { MailboxStore } from "../backend/mailbox-store";
@@ -32,11 +32,12 @@ import { RoutineEmailBridge } from "../backend/routine-email";
 import { RoutineService } from "../backend/routine-service";
 import { RoutineStore } from "../backend/routine-store";
 import { safeStorageVault } from "../backend/secret-vault";
-import { APP_NAME } from "../shared/branding";
+import { APP_NAME, RELEASE_REPOSITORY } from "../shared/branding";
 import {
   type AgentEvent,
   type AgentProviderId,
   type AppInfo,
+  type AppOrigin,
   type AppSetupState,
   type BrowserBounds,
   type BrowserOpenInput,
@@ -59,15 +60,30 @@ import type { RoutineDraft } from "../shared/routines";
 import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
 import { parseConfirmSetup, parseDraftSetup, parseSaveSetupStep } from "./agent-setup-input";
+import { isReleasePageUrl, readAppOrigin, releasePageUrl } from "./app-origin";
 import { conversationReplies } from "./conversation-replies";
-import { exportDiagnostics, exportOpenBotData } from "./maintenance-service";
+import {
+  exportDiagnostics,
+  exportProfileBackup,
+  restoreProfileBackup,
+} from "./maintenance-service";
+import { applyPendingRestore, type RestoreOutcome } from "./profile-backup";
+import {
+  BROWSER_STATE_FILE,
+  inspectProfile,
+  newerProfileMessage,
+  type ProfileInspection,
+  SETUP_FILE,
+  snapshotBeforeUpgrade,
+  writeProfileManifest,
+} from "./profile-compat";
 import { createResearchReader } from "./research-browser";
 import { registerResearchHandlers } from "./research-ipc";
 import { readSetupState, writeSetupState } from "./setup-store";
 import { handleTrusted } from "./trusted-ipc";
 import { isTrustedRendererUrl } from "./trusted-renderer";
 import { parseUpdateBot } from "./update-bot-input";
-import { supportsInstalledUpdates, UpdateService } from "./update-service";
+import { UpdateService, updateModeFor } from "./update-service";
 import { resolveUserDataPath } from "./user-data";
 
 app.setName(APP_NAME);
@@ -109,14 +125,13 @@ let researchService: ResearchService | null = null;
 let researchConversations: ResearchConversations | null = null;
 let publicationService: PublicationService | null = null;
 let updateService: UpdateService | null = null;
+/** Read once at boot from app-update.yml; null in development builds. */
+let appOrigin: AppOrigin | null = null;
 let isQuitting = false;
 let shutdownStarted = false;
 
-const SETUP_FILE = "openbot-setup-v2.json";
-const BROWSER_STATE_FILE = "openbot-browser-state-v1.json";
-
 const EXTERNAL_DESTINATIONS: Record<ExternalDestination, string> = {
-  "agent-setup": "https://github.com/NorbertBodziony/openbot/blob/main/docs/TROUBLESHOOTING.md",
+  "agent-setup": `https://github.com/${RELEASE_REPOSITORY.owner}/${RELEASE_REPOSITORY.repo}/blob/main/docs/TROUBLESHOOTING.md`,
   feedback: `https://x.com/intent/post?text=${encodeURIComponent(`Feedback for ${APP_NAME} @norbertbodziony: `)}`,
   message: "https://x.com/norbertbodziony",
 };
@@ -158,7 +173,7 @@ function registerIpcHandlers(
     if (platform !== "darwin" && platform !== "win32" && platform !== "linux") {
       throw new Error(`Unsupported desktop platform: ${platform}`);
     }
-    return { name: app.getName(), version: app.getVersion(), platform };
+    return { name: app.getName(), version: app.getVersion(), platform, origin: appOrigin };
   });
   handleTrusted(IPC_CHANNELS.getSetupState, () => readSetupState(setupFile));
   handleTrusted(IPC_CHANNELS.saveSetup, async (input: unknown): Promise<AppSetupState> => {
@@ -197,8 +212,12 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.updateCheck, () => updater.checkForUpdates());
   handleTrusted(IPC_CHANNELS.updateDownload, () => updater.downloadUpdate());
   handleTrusted(IPC_CHANNELS.updateInstall, () => updater.installUpdate());
+  handleTrusted(IPC_CHANNELS.updateOpenDownload, () => openUpdateDownload(updater));
   handleTrusted(IPC_CHANNELS.maintenanceExportData, () =>
-    exportOpenBotData({ service, mailbox, parentWindow: mainWindow }),
+    exportProfileBackup({ parentWindow: mainWindow }),
+  );
+  handleTrusted(IPC_CHANNELS.maintenanceRestoreData, () =>
+    restoreProfileBackup({ parentWindow: mainWindow, prepareForShutdown }),
   );
   handleTrusted(IPC_CHANNELS.maintenanceExportDiagnostics, () =>
     exportDiagnostics({ service, browser, updater, parentWindow: mainWindow }),
@@ -392,7 +411,7 @@ function configureApplicationMenu(service: AgentService, updater: UpdateService)
           { type: "separator" },
           {
             label: "Check for Updates…",
-            click: () => void updater.checkForUpdates(),
+            click: () => void checkForUpdatesFromMenu(updater),
           },
           { type: "separator" },
           { role: "hide" },
@@ -407,6 +426,58 @@ function configureApplicationMenu(service: AgentService, updater: UpdateService)
       { role: "windowMenu" },
     ]),
   );
+}
+
+async function openUpdateDownload(updater: UpdateService): Promise<void> {
+  const url = updater.getStatus().downloadUrl;
+  if (!isReleasePageUrl(url)) throw new Error("No Bastion release page to open.");
+  await shell.openExternal(url);
+}
+
+/** The app menu has no other feedback: answer the check with a short dialog. */
+async function checkForUpdatesFromMenu(updater: UpdateService): Promise<void> {
+  const status = await updater.checkForUpdates();
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  const show = (options: Electron.MessageBoxOptions) =>
+    parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
+  const version = status.availableVersion;
+  if (status.phase === "available" && status.mode === "notify" && version) {
+    const { response } = await show({
+      type: "info",
+      message: `${APP_NAME} ${version} is available`,
+      detail: `You have ${APP_NAME} ${status.currentVersion}. Download the new version from its release page and install it over this one. Your data stays where it is.`,
+      buttons: ["Download", "Later"],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (response === 0) await openUpdateDownload(updater).catch(() => undefined);
+    return;
+  }
+  if (status.phase === "downloading" && version) {
+    await show({ type: "info", message: `Downloading ${APP_NAME} ${version}…`, buttons: ["OK"] });
+  } else if (status.phase === "ready" && version) {
+    const { response } = await show({
+      type: "info",
+      message: `Restart to update to ${APP_NAME} ${version}`,
+      detail: "The update also installs the next time you quit.",
+      buttons: ["Restart to update", "Later"],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (response === 0) await updater.installUpdate().catch(() => undefined);
+  } else if (status.phase === "up-to-date") {
+    await show({
+      type: "info",
+      message: `${APP_NAME} ${status.currentVersion} is up to date`,
+      buttons: ["OK"],
+    });
+  } else if (status.phase === "error") {
+    await show({ type: "warning", message: status.message ?? "", buttons: ["OK"] });
+  } else if (status.phase === "unsupported") {
+    await show({ type: "info", message: status.message ?? "", buttons: ["OK"] });
+  }
 }
 
 function forwardAgentEvent(event: AgentEvent): void {
@@ -444,6 +515,28 @@ if (!hasSingleInstanceLock) {
   void app
     .whenReady()
     .then(async () => {
+      const userData = app.getPath("userData");
+      // A restore confirmed before the relaunch swaps the profile first: nothing has opened it yet.
+      const restore = await applyPendingRestore({
+        userDataDir: userData,
+        workspaceRoot: workspaceRootFor(homedir()),
+        appVersion: app.getVersion(),
+      });
+      // Before any store opens: a profile written by a newer Bastion is never opened or reset.
+      const profile = await inspectProfile(userData);
+      if (profile.newerStores.length > 0) {
+        await refuseNewerProfile(userData, profile);
+        return;
+      }
+      await snapshotBeforeUpgrade({
+        userDataDir: userData,
+        currentVersion: app.getVersion(),
+        inspection: profile,
+      })
+        .then((result) => {
+          if (result.created) console.info(`Saved a copy of the profile in ${result.path}.`);
+        })
+        .catch((error) => console.error("Unable to save a profile copy before the update:", error));
       // The macOS Dock icon comes from the app bundle: the packaged app and the dev Electron.app
       // (branded by scripts/prepare-bastion-brand.ts) both carry the verified Bastion icns.
       configureContentSecurityPolicy();
@@ -540,13 +633,21 @@ if (!hasSingleInstanceLock) {
       service.setTurnResultListener((result) => bridge.handleTurnResult(result));
       routines.onChanged(() => bridge.ownersChanged());
       const { autoUpdater } = electronUpdater;
+      appOrigin = await readAppOrigin({
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+      });
+      const updateMode = updateModeFor(process.platform);
       updateService = new UpdateService(autoUpdater, {
         currentVersion: app.getVersion(),
         enabled:
           app.isPackaged &&
-          supportsInstalledUpdates(process.platform) &&
+          updateMode !== null &&
           existsSync(join(process.resourcesPath, "app-update.yml")),
+        // macOS is ad-hoc signed and cannot replace itself: it only links to the release page.
+        mode: updateMode ?? "notify",
         beforeInstall: prepareForShutdown,
+        downloadUrl: releasePageUrl,
       });
       service.on("event", forwardAgentEvent);
       service.on("event", (event) => {
@@ -573,7 +674,12 @@ if (!hasSingleInstanceLock) {
       });
       registerEmailHandlers(publication);
       configureApplicationMenu(service, updateService);
+      // Every store opened: record which build last wrote this profile.
+      await writeProfileManifest(userData, app.getVersion()).catch((error) =>
+        console.error("Unable to record the profile version:", error),
+      );
       await loadRenderer(mainWindow);
+      reportRestoreOutcome(restore);
       void agentInitialization
         .start()
         .catch((error) => {
@@ -610,6 +716,56 @@ if (!hasSingleInstanceLock) {
       );
       app.quit();
     });
+}
+
+/** Tells the person how the restore requested before this launch went. */
+function reportRestoreOutcome(outcome: RestoreOutcome): void {
+  if (outcome.kind === "none") return;
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  const options: Electron.MessageBoxOptions =
+    outcome.kind === "restored"
+      ? {
+          type: "info",
+          message: "Backup restored",
+          detail: `Restored the backup from ${outcome.pending.backupCreatedAt.slice(0, 16).replace("T", " ")}. Your previous data is kept in ${outcome.pending.asideUserDataDir} and ${outcome.pending.asideWorkspaceDir}. Connect Gmail again to send email.`,
+          buttons: ["OK"],
+        }
+      : {
+          type: "warning",
+          message: "The backup was not restored",
+          detail: `${outcome.kind === "rolled-back" ? outcome.error : outcome.reason} Your data was not changed.`,
+          buttons: ["OK"],
+        };
+  if (outcome.kind === "restored") console.info("Restored a backup:", outcome.pending);
+  else console.error("A restore did not complete:", outcome);
+  void (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options));
+}
+
+async function refuseNewerProfile(userData: string, profile: ProfileInspection): Promise<void> {
+  const text = newerProfileMessage({
+    currentVersion: app.getVersion(),
+    lastWrittenBy: profile.manifest?.lastWrittenBy ?? null,
+    newerStores: profile.newerStores,
+  });
+  console.error(
+    `${APP_NAME} refused a profile from a newer version:`,
+    profile.newerStores.map((store) => `${store.file} v${store.foundVersion}`).join(", "),
+  );
+  const { response } = await dialog.showMessageBox({
+    type: "warning",
+    title: text.title,
+    message: text.message,
+    detail: text.detail,
+    buttons: ["Quit", "Show data folder"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  if (response === 1) {
+    const error = await shell.openPath(userData);
+    if (error) console.error("Unable to open the data folder:", error);
+  }
+  app.quit();
 }
 
 function readComputerUsePrerequisites(): {

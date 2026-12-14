@@ -132,6 +132,7 @@ const openbotApi: OpenBotDesktopApi = {
     check: () => ipcRenderer.invoke(IPC_CHANNELS.updateCheck),
     download: () => ipcRenderer.invoke(IPC_CHANNELS.updateDownload),
     install: () => ipcRenderer.invoke(IPC_CHANNELS.updateInstall),
+    openDownload: () => ipcRenderer.invoke(IPC_CHANNELS.updateOpenDownload),
     onEvent: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, status: UpdateStatus) => listener(status);
       ipcRenderer.on(IPC_CHANNELS.updateEvent, handler);
@@ -141,6 +142,7 @@ const openbotApi: OpenBotDesktopApi = {
   maintenance: {
     exportData: () => ipcRenderer.invoke(IPC_CHANNELS.maintenanceExportData),
     exportDiagnostics: () => ipcRenderer.invoke(IPC_CHANNELS.maintenanceExportDiagnostics),
+    restoreData: () => ipcRenderer.invoke(IPC_CHANNELS.maintenanceRestoreData),
   },
   routines: {
     board: () => ipcRenderer.invoke(IPC_CHANNELS.routinesBoard),

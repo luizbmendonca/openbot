@@ -5,6 +5,20 @@ All notable changes to OpenBot will be documented here. The project follows
 
 ## [Unreleased]
 
+### Added
+
+- Back up data… in the account menu saves a complete backup (format 2): agents, conversation
+  snapshots, inbox, routines, research, connectors, email history, setup, and the `~/OpenBot/Bots`
+  and `~/OpenBot/Shared` folders, with a SHA-256 checksum per file. The Gmail app password is never
+  included; `node_modules` and `.git` folders are left out, and a backup over 65,534 files is
+  refused before anything is written.
+- Restore from backup… checks the backup (safe paths, checksums, versions this build reads), then
+  restarts and swaps it in before anything opens. The data it replaces moves to
+  `OpenBot.before-restore-<time>` folders; nothing is deleted. An interrupted restore resumes on the
+  next launch and a failed one puts the data back.
+- `docs/PROFILE.md` lists every file of the profile, what a backup includes, and how to restore by
+  hand.
+
 ### Changed
 
 - Show the product as Bastion: app and installer name, window title, setup and sidebar mark, and
@@ -15,6 +29,9 @@ All notable changes to OpenBot will be documented here. The project follows
   without the art fall back to a "B" mark and the built-in silhouettes.
 
 - Publish releases and look for updates on `luizbmendonca/openbot`.
+- Replace the data export (format 1, `openbot-data.json`) with the complete backup; format 1 exports
+  can't be restored.
+- Install and update instructions for Bastion in the README, releasing and troubleshooting guides.
 - Build the macOS release without a paid Developer ID; the release workflow can also run as a dry run.
 
 ### Fixed

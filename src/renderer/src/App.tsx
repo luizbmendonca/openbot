@@ -63,11 +63,13 @@ const FALLBACK_STATUS: AgentStatus = {
 
 const FALLBACK_UPDATE_STATUS: UpdateStatus = {
   phase: "unsupported",
+  mode: "notify",
   currentVersion: "",
   availableVersion: null,
   progress: null,
   checkedAt: null,
   message: null,
+  downloadUrl: null,
 };
 
 type PromptEvent = Extract<AgentEvent, { type: "prompt" }>;
@@ -217,7 +219,9 @@ export function App() {
       window.openbot
         .getAppInfo()
         .then(setAppInfo)
-        .catch(() => setAppInfo({ name: APP_NAME, version: "unavailable", platform: "darwin" })),
+        .catch(() =>
+          setAppInfo({ name: APP_NAME, version: "unavailable", platform: "darwin", origin: null }),
+        ),
       window.openbot.agent
         .getStatus()
         .then(setAgentStatus)
@@ -846,7 +850,12 @@ export function App() {
   }
 
   async function runUpdateAction(): Promise<void> {
-    const phase = updateStatus().phase;
+    const { phase, mode } = updateStatus();
+    if (phase === "available" && mode === "notify") {
+      // This build cannot install updates: open the release page to download the new version.
+      await window.openbot.update.openDownload();
+      return;
+    }
     if (phase === "ready") {
       await window.openbot.update.install();
       return;
@@ -905,6 +914,12 @@ export function App() {
                 routineBoard()?.routines.filter((routine) => routine.missed).length ?? 0
               }
               onOpenEmail={() => setEmailOpen(true)}
+              onBackupData={async () => {
+                await window.openbot.maintenance.exportData();
+              }}
+              onRestoreData={async () => {
+                await window.openbot.maintenance.restoreData();
+              }}
               onCollapse={() => setSidebarCollapsed(true)}
             />
             <PanelResizer
