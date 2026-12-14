@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -7,7 +8,7 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { DirectAuth, DirectHttpTransport, DirectReference } from "../../shared/ipc";
 import { getRecord, isRecord } from "../protocol";
 import type { McpCallResult, OriginTool } from "./codex-origin";
-import { commandSearchPath } from "./command-spec";
+import { commandSearchPath, expandArgs, expandHome } from "./command-spec";
 import {
   DirectAuthError,
   DirectIncompatibleError,
@@ -69,6 +70,8 @@ export interface DirectClientPoolOptions {
   now?: () => number;
   /** The PATH a local command is looked up in (see commandSearchPath). */
   searchPath?: () => string;
+  /** The person's home folder: where a local command runs, and what a leading ~/ means. */
+  home?: () => string;
 }
 
 /** The access one client sends; a renewed sign-in replaces it in place. */
@@ -301,10 +304,14 @@ export class DirectClientPool {
     };
     for (const name of target.envNames) env[name] = values[name] as string;
     const scrub = target.envNames.map((name) => values[name] as string);
+    // No shell: Bastion fills in declared $NAME references and a leading ~/ itself, and runs the
+    // command from the person's home folder, as a terminal would.
+    const home = (this.#options.home ?? homedir)();
     const transport = new StdioClientTransport({
-      command: target.command,
-      args: target.args,
+      command: expandHome(target.command, home),
+      args: expandArgs(target.args, values, home),
       env,
+      cwd: home,
       stderr: "pipe",
     });
     let tail = "";

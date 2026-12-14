@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, on, Show } from "solid-js";
+import { editableCommandText } from "../../../shared/connections";
 import type {
   ConnectionPreviewItem,
   DirectAddSnapshot,
@@ -347,6 +348,39 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
         </div>
       </Show>
 
+      <Show when={view() === "confirm-address"}>
+        <p class="connections-note">
+          {props.flow?.explanation ??
+            "This address is on this computer or your local network. Bastion contacts it only after you continue."}
+        </p>
+        <div class="initial-setup-actions">
+          <button
+            type="button"
+            class="initial-setup-secondary"
+            disabled={busy()}
+            onClick={() => void cancel()}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="initial-setup-secondary"
+            disabled={busy()}
+            onClick={() => setEditing(props.flow?.target ?? "")}
+          >
+            Edit address
+          </button>
+          <button
+            type="button"
+            class="initial-setup-save"
+            disabled={busy()}
+            onClick={() => void confirm()}
+          >
+            {busy() ? "Checking…" : "Check this address"}
+          </button>
+        </div>
+      </Show>
+
       <Show when={view() === "needs-key"}>
         <p class="connections-note">This server needs an access key.</p>
         <KeyForm />
@@ -429,7 +463,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
             envFilled={envFilled()}
             registerEnv={(name, input) => envInputs.set(name, input)}
             onEnvInput={setEnvField}
-            onEdit={() => setEditing(command().commandLine)}
+            onEdit={() => setEditing(editableCommandText(command()))}
             onCancel={() => void cancel()}
             onRun={() => void confirm()}
           />
@@ -560,7 +594,7 @@ function CommandConfirm(props: CommandConfirmProps) {
       <Show when={!props.command.pinned}>
         <p class="connection-risk direct-add-unpinned">
           Version not pinned: each run may fetch a different version. Edit the command to pin one
-          (for example name@1.2.3).
+          (for example name@1.2.3, or image:1.2.3).
         </p>
       </Show>
       <Show when={props.command.envNames.length}>

@@ -1,4 +1,4 @@
-import { directAddress } from "../../shared/connections";
+import { directAddress, editableCommandText } from "../../shared/connections";
 import type {
   ConnectionFailure,
   ConnectionRemoveResult,
@@ -186,9 +186,11 @@ export class ConnectionsService {
     }
     if (reference.transport === "stdio") {
       // The same command, with its variable names, so the person enters their values again.
-      const names = reference.envNames.map((name) => `${name}=`);
       return this.direct.start(
-        [...names, commandLine(reference.command, reference.args)].join(" "),
+        editableCommandText({
+          commandLine: commandLine(reference.command, reference.args),
+          envNames: reference.envNames,
+        }),
         connection.id,
       );
     }

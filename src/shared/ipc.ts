@@ -1092,6 +1092,8 @@ export interface ConnectionsDesktopApi {
 
 export type DirectAddStage =
   | "probing"
+  /** An assistant proposed a local address: Bastion contacts it only after the person continues. */
+  | "confirm-address"
   | "confirm-open"
   | "needs-key"
   | "needs-login"

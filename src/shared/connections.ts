@@ -14,3 +14,11 @@ export function connectionLabel(connection: Pick<McpConnection, "reference">): s
     ? `Codex · ${reference.server} · only ${reference.app.name}`
     : `Codex · ${reference.server}`;
 }
+
+/**
+ * A local command as the person edits it again: its declared variable names (NAME=, never their
+ * values) before the canonical command line, so editing keeps what the command reads.
+ */
+export function editableCommandText(command: { commandLine: string; envNames: string[] }): string {
+  return [...command.envNames.map((name) => `${name}=`), command.commandLine].join(" ");
+}

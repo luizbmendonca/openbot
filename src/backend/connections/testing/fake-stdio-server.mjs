@@ -1,8 +1,9 @@
 // A real MCP server over stdio (SDK StdioServerTransport) for tests of local command connections.
 // Options: --pids <file> appends this process's pid when it starts; --exit-early writes to stderr
 // (including FAKE_TOKEN's value, to check that Bastion redacts it) and exits before answering.
+// --report <file> writes the arguments and working folder it got, as JSON.
 // The env_status tool reports whether FAKE_TOKEN is set, never its value.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
@@ -14,6 +15,8 @@ const option = (name) => {
 
 const pids = option("--pids");
 if (pids) appendFileSync(pids, `${process.pid}\n`);
+const report = option("--report");
+if (report) writeFileSync(report, JSON.stringify({ args, cwd: process.cwd() }));
 
 if (args.includes("--exit-early")) {
   process.stderr.write(`fatal: could not start with token ${process.env.FAKE_TOKEN ?? "(none)"}\n`);

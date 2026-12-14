@@ -33,6 +33,13 @@ const RESERVED_ENV =
   /^(?:PATH|HOME|USER|LOGNAME|SHELL|TERM|PWD|TMPDIR|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|LD_\w+|DYLD_\w+)$/;
 /** A value that only names a variable, or leaves it to fill in: not a secret. */
 const PLACEHOLDER = /^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^<>]*>|\.\.\.|…)$/;
+/** A value that only names a variable, or wraps references to variables ("Bearer ${TOKEN}"). */
+function placeholder(value: string): boolean {
+  return (
+    PLACEHOLDER.test(value) || (variableReferences(value).length > 0 && !secretArgument(value))
+  );
+}
+
 /** Options whose value is a credential. */
 const SECRET_FLAG =
   /^--?(?:token|access[-_]?token|auth[-_]?token|api[-_]?key|apikey|key|secret|client[-_]?secret|password|passwd|pwd|auth|authorization|bearer|credentials?|pat|private[-_]?key)$/i;
@@ -101,8 +108,13 @@ export function commandLine(command: string, args: readonly string[]): string {
 }
 
 /** An argument holds a credential: a known secret shape, or something redactText would mask. */
-function secretArgument(arg: string): boolean {
-  if (PLACEHOLDER.test(arg)) return false;
+function secretArgument(text: string): boolean {
+  if (PLACEHOLDER.test(text)) return false;
+  // A reference to a declared variable ($NAME, ${NAME}) is filled in from the vault at run time.
+  const arg = text.replace(VARIABLE_REFERENCE, "");
+  if (arg !== text && !arg.trim()) return false;
+  // A container image pinned by digest (name@sha256:…) is public, not a key.
+  if (/^[\w./:-]+@sha256:[0-9a-f]{64}$/i.test(arg)) return false;
   const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg;
   if (looksSecret(arg) || (value !== arg && looksSecret(value))) return true;
   // An address argument (npx mcp-remote https://…/s/<secret>/mcp) may carry a key in its path.
@@ -160,14 +172,14 @@ export function parseCommand(text: string): CommandSpec {
     if (SECRET_FLAG.test(flag)) {
       if (word.includes("=")) {
         const value = word.slice(word.indexOf("=") + 1);
-        if (value && !PLACEHOLDER.test(value)) {
+        if (value && !placeholder(value)) {
           flagSecret = true;
           masked.push(`${flag}=${SECRET_MASK}`);
           continue;
         }
       } else {
         const next = words[position + 1];
-        if (next !== undefined && !next.startsWith("-") && !PLACEHOLDER.test(next)) {
+        if (next !== undefined && !next.startsWith("-") && !placeholder(next)) {
           flagSecret = true;
           masked.push(word, SECRET_MASK);
           position += 1;
@@ -180,7 +192,7 @@ export function parseCommand(text: string): CommandSpec {
     if (ENV_FLAG.test(word)) {
       const next = words[position + 1];
       const value = next?.includes("=") ? next.slice(next.indexOf("=") + 1) : "";
-      if (next && value && !PLACEHOLDER.test(value)) {
+      if (next && value && !placeholder(value)) {
         flagSecret = true;
         masked.push(word, `${next.slice(0, next.indexOf("="))}=${SECRET_MASK}`);
         position += 1;
@@ -200,7 +212,7 @@ export function parseCommand(text: string): CommandSpec {
   // A credential split across words (--header "Authorization: Bearer" <key>) shows only together.
   const spread = words.some((word, position) => {
     const next = words[position + 1];
-    return /(?:^|\s|:)Bearer$/i.test(word) && next !== undefined && !PLACEHOLDER.test(next);
+    return /(?:^|\s|:)Bearer$/i.test(word) && next !== undefined && !placeholder(next);
   });
   if (inlineSecret || flagSecret || spread) {
     throw new CommandSpecError(INLINE_SECRET_MESSAGE, redactText(display.join(" ")));
@@ -227,17 +239,114 @@ export function parseCommand(text: string): CommandSpec {
       display.join(" "),
     );
   }
+  if (variableReferences(command).length) {
+    throw new CommandSpecError(
+      "The program to run cannot come from a variable; enter its name or path.",
+      display.join(" "),
+    );
+  }
+  // No shell expands $NAME: Bastion fills declared names in from the vault when it runs the
+  // command, so a reference must name a declared variable.
+  const undeclared = args
+    .flatMap((arg) => variableReferences(arg))
+    .find((name) => !envNames.includes(name));
+  if (undeclared) {
+    throw new CommandSpecError(
+      `The command uses $${undeclared}, which is not declared. Add ${undeclared}= before the program (for example ${undeclared}= ${command} …); Bastion asks for its value in a secure field.`,
+      display.join(" "),
+    );
+  }
   const runner = runnerOf(command);
   const pkg = runner ? packageOf(runner, args) : null;
+  const image = runner ? null : containerImage(command, args);
   return {
     commandLine: commandLine(command, args),
     command,
     args,
     runner,
     package: pkg,
-    pinned: pkg ? isPinned(runner, pkg.version) : true,
+    pinned: pkg ? isPinned(runner, pkg.version) : image === null || isPinnedImage(image),
     envNames,
   };
+}
+
+const VARIABLE_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
+
+/** The variable names an argument refers to ($NAME or ${NAME}). */
+export function variableReferences(arg: string): string[] {
+  return [...arg.matchAll(VARIABLE_REFERENCE)].map((match) => (match[1] ?? match[2]) as string);
+}
+
+/**
+ * The arguments as the command receives them, with no shell: each $NAME or ${NAME} of a declared
+ * variable becomes its value (from the vault), and a leading ~/ the home folder. The stored and
+ * shown command keeps the references and ~.
+ */
+export function expandArgs(
+  args: readonly string[],
+  values: Readonly<Record<string, string>>,
+  home: string,
+): string[] {
+  return args.map((arg) =>
+    expandHome(arg, home).replace(VARIABLE_REFERENCE, (whole, braced, bare) => {
+      const name = (braced ?? bare) as string;
+      return Object.hasOwn(values, name) ? (values[name] as string) : whole;
+    }),
+  );
+}
+
+/** A leading ~ or ~/ as the home folder; any other ~ stays as written. */
+export function expandHome(arg: string, home: string): string {
+  if (arg === "~") return home;
+  if (arg.startsWith("~/")) return join(home, arg.slice(2));
+  return arg;
+}
+
+/** docker run (or podman run) options that take no value. */
+const CONTAINER_FLAGS = new Set([
+  "--rm",
+  "--init",
+  "--privileged",
+  "--read-only",
+  "--interactive",
+  "--tty",
+  "--detach",
+  "--publish-all",
+  "--no-healthcheck",
+  "--oom-kill-disable",
+  "--sig-proxy",
+  "--quiet",
+]);
+
+/** The image of a docker run or podman run command; null for anything else. */
+export function containerImage(command: string, args: readonly string[]): string | null {
+  const name = basename(command)
+    .toLowerCase()
+    .replace(/\.exe$/, "");
+  if (name !== "docker" && name !== "podman") return null;
+  let index = 0;
+  if (args[0] === "container") index = 1;
+  if (args[index] !== "run") return null;
+  for (index += 1; index < args.length; index += 1) {
+    const arg = args[index] as string;
+    if (arg === "--") return args[index + 1] ?? null;
+    if (!arg.startsWith("-") || arg === "-") return arg;
+    if (arg.includes("=") || CONTAINER_FLAGS.has(arg)) continue;
+    // Short flags combined from value-less letters (-it, -d, -P).
+    if (/^-[itdPq]+$/.test(arg)) continue;
+    index += 1;
+  }
+  return null;
+}
+
+/** Whether an image names a fixed version: a digest, or a tag other than latest. */
+export function isPinnedImage(image: string): boolean {
+  if (/@sha256:[0-9a-f]{64}$/i.test(image)) return true;
+  const last = image.slice(image.lastIndexOf("/") + 1);
+  const colon = last.lastIndexOf(":");
+  if (colon < 0) return false;
+  const tag = last.slice(colon + 1);
+  return tag !== "" && tag.toLowerCase() !== "latest";
 }
 
 function runnerOf(command: string): CommandRunner | null {

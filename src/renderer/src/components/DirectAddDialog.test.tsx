@@ -146,6 +146,25 @@ describe("DirectAddDialog", () => {
     expect(await screen.findByText("Listing the server's tools…")).toBeInTheDocument();
   });
 
+  it("checks a local address the assistant proposed only when the person continues", async () => {
+    api().confirmDirect.mockResolvedValueOnce({
+      flow: { ...BASE, stage: "needs-key" },
+      connection: null,
+    });
+    renderDialog({
+      ...BASE,
+      stage: "confirm-address",
+      target: "http://127.0.0.1:8080/mcp",
+      explanation: "The assistant proposed an address on this computer.",
+    });
+    expect(screen.getByText("http://127.0.0.1:8080/mcp")).toBeInTheDocument();
+    expect(screen.getByText(/assistant proposed an address/)).toBeInTheDocument();
+    expect(api().confirmDirect).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole("button", { name: "Check this address" }));
+    expect(api().confirmDirect).toHaveBeenCalledWith("flow_synthetic");
+    expect(await screen.findByLabelText("Access key")).toBeInTheDocument();
+  });
+
   it("sends the key from a password field and clears it right away", async () => {
     const { container } = renderDialog({ ...BASE, stage: "needs-key" });
     const key = screen.getByLabelText("Access key") as HTMLInputElement;
@@ -229,6 +248,22 @@ describe("DirectAddDialog", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(api().startDirect).toHaveBeenCalledWith("npx -y @synthetic/files-server@1.2.4");
     expect(api().submitDirectSecret).not.toHaveBeenCalled();
+  });
+
+  it("keeps the declared variable names when the person edits the command", async () => {
+    renderDialog(COMMAND);
+    await fireEvent.click(screen.getByRole("button", { name: "Edit command" }));
+    const field = screen.getByRole("textbox", {
+      name: "Address or command",
+    }) as HTMLTextAreaElement;
+    expect(field.value).toBe("SYNTH_TOKEN= npx -y @synthetic/files-server");
+    await fireEvent.input(field, {
+      target: { value: "SYNTH_TOKEN= npx -y @synthetic/files-server@1.2.4" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(api().startDirect).toHaveBeenCalledWith(
+      "SYNTH_TOKEN= npx -y @synthetic/files-server@1.2.4",
+    );
   });
 
   it("explains a server that does not register Bastion and offers a key", async () => {

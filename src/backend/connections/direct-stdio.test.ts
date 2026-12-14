@@ -1,4 +1,5 @@
 // @vitest-environment node
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: commands under test carry literal ${NAME} references.
 
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -14,6 +15,7 @@ import type { CodexOriginBridge } from "./codex-origin";
 import {
   CommandSpecError,
   commandSearchPath,
+  expandArgs,
   INLINE_SECRET_MESSAGE,
   parseCommand,
 } from "./command-spec";
@@ -67,7 +69,7 @@ interface Harness {
   lists: McpConnection[][];
 }
 
-async function createService(vaultKind: VaultKind = "os"): Promise<Harness> {
+async function createService(vaultKind: VaultKind = "os", home?: string): Promise<Harness> {
   const flows: Array<DirectAddSnapshot | null> = [];
   const lists: McpConnection[][] = [];
   const bridge = {
@@ -80,6 +82,7 @@ async function createService(vaultKind: VaultKind = "os"): Promise<Harness> {
   const pool = new DirectClientPool({
     secretFor: (id) => secrets.get(id),
     requestTimeoutMs: 10_000,
+    ...(home ? { home: () => home } : {}),
   });
   const store = new ConnectionStore(root);
   const service = new ConnectionsService(store, bridge, (connections) => lists.push(connections), {
@@ -257,8 +260,60 @@ describe("parseCommand", () => {
       expect((caught as CommandSpecError).display).not.toMatch(/SYNTH/);
     }
     // Placeholders and file paths are not secrets.
-    expect(parseCommand("npx some-mcp --token $SOME_TOKEN").args).toContain("$SOME_TOKEN");
+    expect(parseCommand("SOME_TOKEN= npx some-mcp --token $SOME_TOKEN").args).toContain(
+      "$SOME_TOKEN",
+    );
     expect(parseCommand("npx some-mcp --token-file=/home/me/.token").args).toHaveLength(2);
+  });
+
+  it("takes $NAME references to declared variables and refuses undeclared ones", () => {
+    const spec = parseCommand(
+      'AUTH_HEADER= npx -y mcp-remote@0.1.29 https://mcp.example.com/sse --header "Authorization:${AUTH_HEADER}"',
+    );
+    expect(spec.envNames).toEqual(["AUTH_HEADER"]);
+    expect(spec.args.at(-1)).toBe("Authorization:${AUTH_HEADER}");
+    expect(
+      parseCommand(
+        'TOKEN= npx -y mcp-remote@0.1.29 https://mcp.example.com/mcp --header "Authorization: Bearer $TOKEN"',
+      ).args.at(-1),
+    ).toBe("Authorization: Bearer $TOKEN");
+    expect(() =>
+      parseCommand('npx -y mcp-remote@0.1.29 https://x.example.com --header "A:${AUTH_HEADER}"'),
+    ).toThrow(/\$AUTH_HEADER, which is not declared\. Add AUTH_HEADER= before the program/);
+    expect(() => parseCommand("X= $X --stdio")).toThrow(/cannot come from a variable/);
+    // A reference does not hide a real key written next to it.
+    expect(() =>
+      parseCommand(
+        'TOKEN= npx srv@1.0.0 --header "Authorization: Bearer ghp_SYNTHabcdefghijklmnop1234${TOKEN}"',
+      ),
+    ).toThrow(INLINE_SECRET_MESSAGE);
+    expect(
+      expandArgs(["--h", "A:${T}", "$T$U", "$OTHER", "~/x", "~", "a~/b"], { T: "v", U: "w" }, "/h"),
+    ).toEqual(["--h", "A:v", "vw", "$OTHER", join("/h", "x"), "/h", "a~/b"]);
+  });
+
+  it("flags a docker image without a version tag as not pinned", () => {
+    expect(parseCommand("docker run -i --rm mcp/fetch")).toMatchObject({
+      runner: null,
+      pinned: false,
+    });
+    expect(
+      parseCommand(
+        "GITHUB_TOKEN= docker run -i --rm -e GITHUB_TOKEN ghcr.io/github/github-mcp-server:latest",
+      ),
+    ).toMatchObject({ pinned: false });
+    expect(
+      parseCommand("docker run -it --name srv -v /data:/data localhost:5000/srv"),
+    ).toMatchObject({
+      pinned: false,
+    });
+    expect(parseCommand("docker run -i --rm ghcr.io/github/github-mcp-server:0.4.0")).toMatchObject(
+      { pinned: true },
+    );
+    expect(parseCommand(`podman run -i mcp/fetch@sha256:${"a".repeat(64)}`)).toMatchObject({
+      pinned: true,
+    });
+    expect(parseCommand("docker ps")).toMatchObject({ pinned: true });
   });
 
   it("refuses shell syntax and variables Bastion sets itself", () => {
@@ -364,6 +419,55 @@ describe("local command connections", () => {
       kind: "env",
       values: { FAKE_TOKEN: TOKEN },
     });
+  });
+
+  it("fills declared $NAME references and ~/ in at run time, from the home folder", async () => {
+    const home = await mkdtemp(join(tmpdir(), "bastion-home-"));
+    closers.push(() => rm(home, { recursive: true, force: true }));
+    const harness = await createService("os", home);
+    const typed = `FAKE_TOKEN= ${process.execPath} ${FAKE_SERVER} --pids ~/pids --report ~/report.json --header "Authorization:\${FAKE_TOKEN}"`;
+    const started = await harness.service.direct.start(typed);
+    expect(started.command?.args).toEqual([
+      FAKE_SERVER,
+      "--pids",
+      "~/pids",
+      "--report",
+      "~/report.json",
+      "--header",
+      "Authorization:${FAKE_TOKEN}",
+    ]);
+    await harness.service.direct.submitSecret(started.flowId, { env: { FAKE_TOKEN: TOKEN } });
+    const listed = await harness.service.direct.confirm(started.flowId);
+    expect(listed.flow?.stage).toBe("preview");
+    const report = JSON.parse(await readText(join(home, "report.json")));
+    expect(report.cwd).toBe(home);
+    expect(report.args).toEqual([
+      "--pids",
+      join(home, "pids"),
+      "--report",
+      join(home, "report.json"),
+      "--header",
+      `Authorization:${TOKEN}`,
+    ]);
+    const saved = await harness.service.direct.confirm(started.flowId);
+    expect(saved.connection?.reference).toMatchObject({
+      args: [
+        FAKE_SERVER,
+        "--pids",
+        "~/pids",
+        "--report",
+        "~/report.json",
+        "--header",
+        "Authorization:${FAKE_TOKEN}",
+      ],
+    });
+    for (const output of [
+      await readText(join(root, "connections.json")),
+      JSON.stringify(harness.flows),
+      JSON.stringify(harness.service.list()),
+    ]) {
+      expect(output).not.toContain(TOKEN);
+    }
   });
 
   it("kills the process on remove and forgets the values", async () => {

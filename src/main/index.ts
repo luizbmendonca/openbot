@@ -21,6 +21,10 @@ import electronUpdater from "electron-updater";
 import { AgentService } from "../backend/agent-service";
 import { BotStore, workspaceRootFor } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
+import {
+  type ManualRequestLike,
+  manualRedirectFetch,
+} from "../backend/connections/manual-redirect-fetch";
 import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-transport";
 import { MailboxStore } from "../backend/mailbox-store";
 import { PublicationService } from "../backend/publication-service";
@@ -602,7 +606,12 @@ if (!hasSingleInstanceLock) {
             vault: secretVault,
             allowBasicSecret,
             openExternal: (url) => shell.openExternal(url),
-            fetch: (url, init) => net.fetch(String(url), init),
+            // net.fetch fails a redirect: "manual" request instead of returning the 3xx; the
+            // adapter reads it through net.request so same-origin redirects can be followed.
+            fetch: manualRedirectFetch({
+              request: (options) => net.request(options) as unknown as ManualRequestLike,
+              fetch: (url, init) => net.fetch(String(url), init),
+            }),
             version: app.getVersion(),
           },
         },

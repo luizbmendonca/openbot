@@ -606,7 +606,8 @@ export class ConnectionSetupSession {
         "The user is already adding a server in the dialog. Ask them to finish or cancel it first.",
       );
     }
-    const flow = await direct.start(target);
+    // A local address is not contacted on the assistant's word: the person continues first.
+    const flow = await direct.start(target, null, { confirmLocal: true });
     return textResult(
       flow.stage !== "failed",
       [
@@ -840,6 +841,8 @@ export class ConnectionSetupSession {
 /** What each step of the add dialog asks of the user, for the assistant's reply. */
 const DIRECT_STAGE_HINTS: Partial<Record<DirectAddStage, string>> = {
   probing: "Bastion is checking what the server needs",
+  "confirm-address":
+    "the address is on the user's computer or local network; Bastion contacts it only after the user continues in the dialog",
   "confirm-open": "the server needs no sign-in; the user confirms to list its tools",
   "needs-key": "the server needs an access key, which the user enters in the secure field",
   "needs-login": "the server signs in through the browser (or takes an access key)",

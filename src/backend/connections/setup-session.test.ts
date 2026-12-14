@@ -1,6 +1,8 @@
 // @vitest-environment node
 
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -224,8 +226,13 @@ describe("ConnectionSetupSession direct proposals", () => {
       );
       expect(result.success).toBe(true);
       expect(resultText(result)).toMatch(/opened the add dialog/);
-      expect(resultText(result)).toMatch(/access key/);
       expect(resultText(result)).not.toContain(server.url);
+      // A local address is not contacted on the assistant's word: the person continues first.
+      const staged = service.direct.snapshot();
+      expect(staged).toMatchObject({ stage: "confirm-address", target: server.url });
+      expect(resultText(result)).toMatch(/only after the user continues/);
+      expect(flows.some((flow) => flow?.stage === "probing")).toBe(false);
+      await service.direct.confirm(staged?.flowId ?? "");
       expect(service.direct.snapshot()).toMatchObject({ stage: "needs-key", target: server.url });
       expect(flows.at(-1)).toMatchObject({ stage: "needs-key" });
       expect(service.list()).toEqual([]);
@@ -253,6 +260,33 @@ describe("ConnectionSetupSession direct proposals", () => {
     }
     expect(service.direct.snapshot()).toBeNull();
     expect(flows).toEqual([]);
+  });
+
+  it("does not contact a local address the assistant proposed until the person continues", async () => {
+    let requests = 0;
+    const local = createServer((_request, response) => {
+      requests += 1;
+      response.statusCode = 404;
+      response.end();
+    });
+    await new Promise<void>((resolve) => local.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = local.address() as AddressInfo;
+      const { session, service } = await directSession();
+      const result = await session.handleTool(
+        setupCall("propose_direct_connection", { target: `http://127.0.0.1:${port}/mcp` }),
+      );
+      expect(result.success).toBe(true);
+      expect(service.direct.snapshot()?.stage).toBe("confirm-address");
+      expect(requests).toBe(0);
+      // The person typing the same address is checked at once.
+      const typed = await service.direct.start(`http://127.0.0.1:${port}/mcp`);
+      expect(typed.stage).not.toBe("confirm-address");
+      expect(requests).toBeGreaterThan(0);
+      await service.stopDirect();
+    } finally {
+      await new Promise((resolve) => local.close(resolve));
+    }
   });
 
   it("takes a command that only names its variables", async () => {

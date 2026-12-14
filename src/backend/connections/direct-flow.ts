@@ -104,6 +104,8 @@ interface FlowState {
   abort: AbortController;
   /** The browser sign-in in progress; a new sign-in or a key aborts it. */
   login: { abort: AbortController; done: Promise<unknown> } | null;
+  /** An address the person has yet to let Bastion contact (an assistant's local proposal). */
+  staged: Extract<ReturnType<typeof normalizeTarget>, { kind: "http" }> | null;
   /** Set by cancel: a save in progress then undoes what it wrote. */
   cancelled: boolean;
   /** The save in progress; cancel waits for it, so nothing is saved once cancel returns. */
@@ -140,6 +142,8 @@ export const COMMAND_EXPLANATION =
   "Bastion will run this command on this computer, with your permissions, when it lists the tools and whenever an agent uses them. Run only commands you trust.";
 export const SECRET_ADDRESS_REFUSED =
   "This address carries a key in its path, and this computer offers no secure storage for it, so Bastion won't save it.";
+export const LOCAL_ADDRESS_EXPLANATION =
+  "The assistant proposed an address on this computer or your local network. Bastion contacts it only after you continue.";
 export const SAVING_CANCELLED = "The add was cancelled while saving; nothing was saved.";
 export const LOGIN_NOT_AVAILABLE = "This build of Bastion cannot open the browser to sign in.";
 export const LOGIN_NOT_ACCEPTED =
@@ -164,8 +168,16 @@ export class DirectAddFlow {
     return this.#flow ? this.#snapshot(this.#flow) : null;
   }
 
-  /** Starts a flow for a typed address; a flow in progress is cancelled first. */
-  async start(text: string, reconnectOf: string | null = null): Promise<DirectAddSnapshot> {
+  /**
+   * Starts a flow for a typed address; a flow in progress is cancelled first. With
+   * confirmLocal (an assistant's proposal), an address on this computer or the local network is
+   * not contacted until the person continues in the dialog.
+   */
+  async start(
+    text: string,
+    reconnectOf: string | null = null,
+    options: { confirmLocal?: boolean } = {},
+  ): Promise<DirectAddSnapshot> {
     if (this.#flow) await this.cancel(this.#flow.flowId);
     const flow: FlowState = {
       flowId: `direct_${randomUUID()}`,
@@ -185,6 +197,7 @@ export class DirectAddFlow {
       preview: null,
       abort: new AbortController(),
       login: null,
+      staged: null,
       cancelled: false,
       saving: null,
     };
@@ -231,6 +244,23 @@ export class DirectAddFlow {
         return this.#emit(flow);
       }
     }
+    if (options.confirmLocal && target.local) {
+      flow.staged = target;
+      flow.stage = "confirm-address";
+      flow.explanation = LOCAL_ADDRESS_EXPLANATION;
+      return this.#emit(flow);
+    }
+    return this.#probe(flow, target);
+  }
+
+  /** Probes the address and moves the flow to what the server needs. */
+  async #probe(
+    flow: FlowState,
+    target: Extract<ReturnType<typeof normalizeTarget>, { kind: "http" }>,
+  ): Promise<DirectAddSnapshot> {
+    flow.stage = "probing";
+    flow.explanation = null;
+    flow.error = null;
     this.#emit(flow);
     const probe = this.#deps.probe ?? probeServer;
     const label = hostLabel(target.url);
@@ -448,6 +478,11 @@ export class DirectAddFlow {
   /** Confirms an open server (lists its tools) or the preview (saves the connection). */
   async confirm(flowId: string): Promise<DirectConfirmResult> {
     const flow = this.#require(flowId);
+    if (flow.stage === "confirm-address" && flow.staged) {
+      const target = flow.staged;
+      flow.staged = null;
+      return { flow: await this.#probe(flow, target), connection: null };
+    }
     if (flow.stage === "confirm-open") {
       return { flow: await this.#list(flow), connection: null };
     }
