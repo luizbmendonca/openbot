@@ -60,7 +60,8 @@ describe("zip archive", () => {
     expect(await readdir(join(destination, "a", "empty-folder"))).toEqual([]);
     const notes = entries.find((entry) => entry.name === "ação/notes.md");
     expect((await readZipEntry(archive, notes as (typeof entries)[number])).toString()).toBe("olá");
-  });
+    // Compresses and inflates 1.6 MB: on a busy CI runner this alone can pass the 5 s default.
+  }, 20_000);
 
   it("refuses to write unsafe or duplicate names", async () => {
     const root = await temporaryRoot();
