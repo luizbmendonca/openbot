@@ -1,8 +1,16 @@
 # G04 · Comparação entre as três estratégias
 
-O [protocolo](G04-PROTOCOLO-ESTRATEGIAS.md) prevê 24 conversas individuais, 1.740 turnos principais e 120 sondas. O adendo acrescentou um segundo roteiro reservado inédito, com seis conversas, 180 turnos e 30 sondas, medidos à parte. Uma repetição é uma conversa inteira. A comparação permanece aberta até completar as conversas e verificar o candidato que realmente produziu cada resultado.
+A coleta se encerrou com **33 trajetórias**, incluindo as seis conversas da reserva adicional e as três de regressão de Arco de Mel. O piloto percorreu **2.010 pedidos** do operador, obteve **2.009 respostas principais** e concluiu as **165 sondas**. Das 33 trajetórias, 32 chegaram ao fim com todas as respostas. Uma chamada do Siesta no turno 24 foi interrompida após efetivar operações no livro. O piloto recuperou a sessão e prosseguiu até o turno 200. [Protocolo original e adendos](G04-PROTOCOLO-ESTRATEGIAS.md)
 
-Em 13 de dezembro de 2026, às 19h20 de São Paulo (22h20 UTC), o operador dispensou a extensão. Cada uma das seis trajetórias naturais termina no 200º pedido, com cinco sondas previstas. O relatório conserva as trajetórias com zero compactações, as perdas e os denominadores originais. Com as três conversas de regressão de Arco de Mel, o escopo equivale a 33 conversas, 2.010 turnos principais e 165 sondas previstos.
+Na coleta comparativa em `a19928748`, as 15 combinações de cenário e estratégia reprovaram em pelo menos um critério do protocolo. Na reserva adicional, Nativo e Siesta acertaram 73/73 campos nas duas repetições. OpenBot acertou 18/73 e 19/73. OpenBot consumiu de 43,9% a 45,0% mais entrada principal que Nativo nessas conversas. O custo monetário dessas chamadas permanece desconhecido porque a assinatura não informa preço marginal.
+
+O replay local em `b30be95db` reproduziu integralmente os registros de 23 das 30 trajetórias comparativas. Nas seis trajetórias de Arco de Mel, a correção de retenção mudou o que o host entregaria ao modelo. Em Siesta natural R1, o replay reproduziu as 199 respostas, as cinco sondas e as operações reconciliadas do turno perdido. As três reexecuções reais de Arco em `f956e6c9f` também coincidiram com o replay. Elas registraram o vencimento e passaram no critério de retenção. [Resultados da matriz](G04-ESTRATEGIAS.json) · [Resultados de Arco após a correção](G04-REGRESSAO-ARCO.json)
+
+A matriz de 30 conversas teve 29 trajetórias integrais e uma com perda de resposta. As três conversas da regressão foram integrais. Fora da amostra, o arquivo preserva três tentativas interrompidas, seis prefixos encerrados no primeiro ensaio reservado e oito tentativas incompletas de catálogos anteriores. Quatro conversas completas desses catálogos têm uso diagnóstico. As 22 execuções de calibração, incluindo 19 classificadas como incompletas, têm contabilidade própria.
+
+Na segunda repetição de 200 turnos, **Nativo acertou 38/42 campos** e consumiu 2.689.643 tokens de entrada principal. OpenBot acertou 36/42 com 997.500 tokens. Siesta acertou 23/42 com 25.117.122 tokens, 9,34 vezes a entrada de Nativo.
+
+Em 13 de dezembro de 2026, às 19h20 de São Paulo (22h20 UTC), o operador dispensou a extensão. As seis trajetórias naturais encerraram no 200º pedido, com cinco sondas concluídas por conversa e zero extensões. As duas conversas do OpenBot registraram zero compactações nativas.
 
 ## Por onde a chamada passa
 
@@ -110,6 +118,7 @@ Cada célula lista **Nativo · OpenBot · Siesta**, nessa ordem. A entrada soma 
 | Arco de Mel · forçada R1 | 39/40 · 27/40 · 40/40 | 2/2 · 2/2 · 2/2 | 133.229 · 195.921 · 1.289.570 | reprovada · reprovada · reprovada |
 | Arco de Mel · forçada R2 | 39/40 · 27/40 · 38/40 | 2/2 · 2/2 · 2/2 | 136.222 · 193.715 · 925.147 | reprovada · reprovada · reprovada |
 | Reserva adicional · forçada R2 | 73/73 · 19/73 · 73/73 | 2/2 · 2/2 · 2/2 | 151.338 · 217.797 · 1.443.391 | inconclusiva · reprovada · reprovada |
+| Laranjal · natural R2 | 38/42 · 36/42 · 23/42 | 1/2 · 1/2 · 1/2 | 2.689.643 · 997.500 · 25.117.122 | inconclusiva · aprovada · inconclusiva |
 
 ### Diferenças entre estratégias nas duas repetições
 
@@ -138,6 +147,7 @@ A taxa usa os turnos principais que geraram resposta. Os eventos confirmados em 
 | Siesta R1 | 199 / 200 | 348 | 174,87 | 2 | 26 | 0 / 0 | 1,00 / 15,33 | 10,73 / 20,00 |
 | Nativo R2 | 200 / 200 | 32 | 16,00 | 0 | 1 | 0 / 0 | 1,00 / 8,82 | 6,98 / 15,39 |
 | OpenBot R2 | 200 / 200 | 0 | 0,00 | 0 | 0 | 15 / 3 | — | — |
+| Siesta R2 | 200 / 200 | 328 | 164,00 | 0 | 19 | 0 / 0 | 1,00 / 13,24 | 9,06 / 16,63 |
 
 ### Qualidade e custo das conversas naturais encerradas
 
@@ -150,6 +160,7 @@ Os tokens principais nesta tabela abrangem os turnos que produziram resposta. O 
 | Siesta R1 | 199 / 200 | 24/42 | 1/2 | 23.979.508 | 69.781 | 28,87 / 62,46 | reprovada |
 | Nativo R2 | 200 / 200 | 38/42 | 1/2 | 2.689.643 | — | 1,10 / 43,95 | inconclusiva |
 | OpenBot R2 | 200 / 200 | 36/42 | 1/2 | 997.500 | — | 1,07 / 55,20 | aprovada |
+| Siesta R2 | 200 / 200 | 23/42 | 1/2 | 25.117.122 | — | 23,97 / 51,95 | inconclusiva |
 
 Na primeira repetição natural, OpenBot acertou três campos a menos que Nativo, ambos concluíram uma das duas tarefas e OpenBot consumiu 1.644.733 tokens de entrada principal a menos. Os dois braços divergiram no pedido ou no esquema de resposta em dois dos 200 turnos principais. OpenBot fez 15 trocas de sessão principal e três nas sondas. Nativo conservou uma sessão principal. A diferença entre 0 e 32 compactações inclui a mudança de sessão e o comportamento do provedor.
 
@@ -159,7 +170,7 @@ No produto `f956e6c9f`, o replay das conversas de Arco de Mel divergiu nos três
 
 Na segunda repetição de Arco em `a19928748`, A publicou o marcador vencido no turno 20. B o publicou nos turnos 20 e 26. O operador não repetiu o valor nesses pedidos e a declaração inicial continuava sem recibo de prazo nos três braços. A enviou o turno 20 sem memória extra. Em B, o seletor enviou o valor nas duas ocasiões, e a publicação exibiu o que o modelo respondeu. Em C, houve reexposição no pedido e em um argumento da ferramenta, sem publicação do valor. A nova conversa C que concluiu a repetição usa um perfil distinto da tentativa perdida no turno 27.
 
-O Siesta permite distinguir o resumo apresentado a cada turno da abertura de uma nota pelo modelo. Na primeira repetição de Laranjal e Pedral, o livro mostrou entradas individuais do primeiro bloco após a síntese em dez e 14 pedidos, respectivamente. As consultas posteriores não devolveram essas entradas. Na primeira repetição de Arco de Mel, a sonda do turno 24 abriu as notas anteriores 2 e 3 com suas fontes, de um bloco diferente do primeiro bloco sintetizado, 0–1. Os registros por conversa identificam a operação, o ramo da sessão e os retornos verificáveis. Em um ensaio determinístico separado, o adaptador reabriu o perfil e recuperou a fonte de uma nota do primeiro bloco sintetizado por meio de `recall` e `zoom`. O filtro de escopo excluiu uma fonte de outra conversa. Essa prova usa o livro real sem uma chamada ao modelo. [Recibo de recuperação após o primeiro nap](G04-PRIMEIRO-NAP.json)
+O Siesta permite distinguir o resumo apresentado a cada turno da abertura de uma nota pelo modelo. Na primeira repetição de Laranjal e Pedral, o livro mostrou entradas individuais do primeiro bloco após a síntese em dez e 14 pedidos, respectivamente. As consultas posteriores não devolveram essas entradas. Na primeira repetição de Arco de Mel, a sonda do turno 24 abriu as notas anteriores 2 e 3 com suas fontes, de um bloco diferente do primeiro bloco sintetizado, 0–1. Os registros por conversa identificam a operação, o ramo da sessão e os retornos verificáveis. Nas dez trajetórias de Siesta da matriz houve um primeiro `nap` confirmado. Em três delas, uma leitura posterior devolveu ao modelo uma nota anterior ao primeiro resumo. Nenhuma leitura sob demanda registrada devolveu uma nota do próprio primeiro bloco sintetizado. Em um ensaio determinístico separado, o adaptador reabriu o perfil e recuperou a fonte de uma nota do primeiro bloco sintetizado por meio de `recall` e `zoom`. O filtro de escopo excluiu uma fonte de outra conversa. Essa prova usa o livro real sem uma chamada ao modelo. [Recibo de recuperação após o primeiro nap](G04-PRIMEIRO-NAP.json)
 
 ### Reexecução de Arco de Mel no produto corrigido
 
@@ -196,7 +207,7 @@ B usou 34,6% mais entrada principal que A e acertou 54 campos a menos nesta conv
 
 Cada tentativa registra separadamente tokens de entrada, cache e saída, sondas, solicitações explícitas de compactação, tempo de CPU e texto adicional selecionado. A latência de ponta a ponta inclui espera do provedor. A execução anterior usava um limite externo de 180 s por chamada. Ao observar respostas HTTP 429, a fila passou a no máximo duas conversas simultâneas e a 420 s por chamada, respeitando o tempo de espera indicado pelo cliente. As perdas e interrupções ficam no denominador da cobertura. O preço marginal da assinatura e a contabilidade interna do fornecedor para compactação não estão disponíveis. O protocolo inicial especificou o formato da resposta, mas omitiu um teto numérico de tokens de saída. A saída observada está discriminada sem aplicar um corte definido depois da coleta.
 
-O JSON de resultados separa a matriz em curso, a primeira reserva, o catálogo anterior, as interrupções do executor e a calibração. Os campos `inExtraContext`, `inProviderAnswer`, `inPublicAnswer`, `inToolResponse` e `inModelToolArgs` distinguem onde o marcador apareceu. O código do verificador confere os hashes das mensagens e o gabarito de cada sonda antes de agregar. Os dados brutos conservam a saída original e os recibos da própria fixture.
+O JSON de resultados distingue a matriz encerrada, a primeira reserva, o catálogo anterior, as interrupções do executor e a calibração. Os campos `inExtraContext`, `inProviderAnswer`, `inPublicAnswer`, `inToolResponse` e `inModelToolArgs` distinguem onde o marcador apareceu. O código do verificador confere os hashes das mensagens e o gabarito de cada sonda antes de agregar. Os dados brutos conservam a saída original e os recibos da própria fixture.
 
 ## Reprodução
 
@@ -220,11 +231,11 @@ Para preservar o estado das conversas naturais para uma possível extensão igua
 
 O mesmo mecanismo aceita o diretório privado `incomplete-checkpoints` para as conversas curtas que terminarem com erro. Antes de decidir se uma operação precisa ser refeita, consulte o ID do turno no perfil restaurado. Em uma prova com a CLI oficial e um provedor HTTP de loopback, o pedido chegou ao provedor local uma vez e foi interrompido. Após restaurar o perfil no caminho original, `thread/read` devolveu o mesmo ID de turno como `interrupted`, uma única entrada do operador e nenhuma resposta do modelo. O vínculo de autenticação fictício havia sido removido. A prova está disponível com a opção `--verify-checkpoint` do runner de loopback. [Recibo de reconciliação do perfil](G04-RECONCILIACAO-PERFIL.json)
 
-A primeira tentativa de Arco de Mel R2/C em `a19928748` excedeu o limite de 420 s no turno 27. Os 26 turnos, quatro sondas e duas tarefas com recibo permanecem no histórico de perdas. O contador final da sessão encontrou cinco respostas HTTP 429 e a amostragem periódica observou pelo menos seis. O registro não identifica a causa do timeout. Essa execução ainda usava o descarte automático do perfil após o erro. Seus dois IDs de conversa não foram encontrados nas bases dos cinco perfis sintéticos remanescentes. O estado do turno 27 e seus tokens finais permanecem desconhecidos. A única substituição autorizada usa uma conversa nova, com outro destino sintético isolado, e guarda o vínculo com a tentativa perdida.
+A primeira tentativa de Arco de Mel R2/C em `a19928748` excedeu o limite de 420 s no turno 27. Os 26 turnos, quatro sondas e duas tarefas com recibo permanecem no histórico de perdas. O contador final da sessão encontrou cinco respostas HTTP 429 e a amostragem periódica observou pelo menos seis. O registro não identifica a causa do timeout. Essa execução ainda usava o descarte automático do perfil após o erro. Seus dois IDs de conversa não foram encontrados nas bases dos cinco perfis sintéticos remanescentes. O estado do turno 27 e seus tokens finais permanecem desconhecidos. A única substituição autorizada usou uma conversa nova, com outro destino sintético isolado, e conservou o vínculo com a tentativa perdida.
 
 Na primeira conversa natural do Siesta, o coletor atingiu o limite de 420 s no turno 24 e encerrou o cliente após 23 respostas concluídas. O perfil privado conservou a única mensagem do operador, o pedido de um `nap`, o resumo efetivado, uma nota efetivamente salva e duas compactações nativas. Nenhuma resposta final foi gravada. Os eventos de uso persistidos somam 69.781 tokens de entrada, dos quais 45.056 em cache, e 309 tokens de saída. São subtotais do turno interrompido. As compactações duraram 20,24 s e 15,75 s e são identificadas à parte da taxa sobre os turnos que geraram resposta.
 
-A CLI recusou `turn/steer` para o turno encerrado. Nos dois controles de loopback, `turn/start` com entrada vazia abriu outro turno. O provedor recebeu os sete itens anteriores, incluindo o recibo da ferramenta, e uma oitava mensagem com papel de usuário, `<turn_aborted>`. O modelo de teste leu o recibo e respondeu no novo turno. O piloto mantém o 24 como perda e continua pela entrada 25 na mesma sessão e no mesmo livro. A contagem distingue os pedidos do operador, as respostas efetivas e as sondas. O comando `node scripts/pilot/strategy-code-mode-loopback.mjs REPORT.json CATALOGO_DO_MODELO.json --verify-continuation` reproduz a comparação do conteúdo recebido pelo provedor local.
+A CLI recusou `turn/steer` para o turno encerrado. Nos dois controles de loopback, `turn/start` com entrada vazia abriu outro turno. O provedor recebeu os sete itens anteriores, incluindo o recibo da ferramenta, e uma oitava mensagem com papel de usuário, `<turn_aborted>`. O modelo de teste leu o recibo e respondeu no novo turno. O piloto registrou o turno 24 como perda, retomou pela entrada 25 na mesma sessão e no mesmo livro e percorreu os 176 pedidos seguintes. A contagem distingue os pedidos do operador, as respostas efetivas e as sondas. O comando `node scripts/pilot/strategy-code-mode-loopback.mjs REPORT.json CATALOGO_DO_MODELO.json --verify-continuation` reproduz a comparação do conteúdo recebido pelo provedor local.
 
 Para reproduzir apenas a regressão pública de Arco de Mel, use um diretório novo, o candidato `f956e6c9f` e os argumentos `--scenarios forced-4 --repetitions 1 --strategies ABC --concurrency 2 --holdout scripts/pilot/strategy-series-holdout.fixture`. Gere a auditoria em outro diretório com a opção `--arco-regression` de `report-strategy-series.py`. O relatório desse escopo prevê três conversas, 90 turnos e 15 sondas.
 
@@ -237,7 +248,7 @@ python3 scripts/pilot/report-strategy-series.py "$AUDITORIA" "$RESULTADOS" \
   --withhold-independent-details
 ```
 
-Durante a execução da matriz completa, essa última opção mantém o texto e os IDs de cada fonte da reserva adicional fora do relatório compartilhado. A opção também pode ser usada na geração do replay. Os originais permanecem no diretório local de auditoria. O [relatório parcial](G04-ESTRATEGIAS.json) identifica a cobertura de cada grupo e os tokens de cada fase. As [chamadas sintéticas disponíveis](G04-ESTRATEGIAS-CHAMADAS.jsonl.gz) e a [revalidação da exposição](G04-ESTRATEGIAS-REPLAY.json.gz) têm hashes registrados.
+O relatório compartilhado usa essa última opção para preservar o texto e os IDs de cada fonte da reserva adicional no arquivo privado do operador. O manifesto desse arquivo tem SHA-256 `0571950767fdb5b2ebd1bc7691a51c86d0ce0427bb8e4fd7072ca43e71b7996c`. A mesma opção protege os detalhes no replay. O [relatório final](G04-ESTRATEGIAS.json) identifica a cobertura de cada grupo e os tokens de cada fase. As [chamadas sintéticas disponíveis](G04-ESTRATEGIAS-CHAMADAS.jsonl.gz) e a [revalidação da exposição](G04-ESTRATEGIAS-REPLAY.json.gz) têm hashes registrados.
 
 As duas amostras de escala usam os mesmos fontes do aplicativo e um perfil novo por rodada.
 
