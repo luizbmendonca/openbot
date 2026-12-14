@@ -865,6 +865,64 @@ describe("OpenBot connected desktop shell", () => {
     expect(within(picker).getByRole("option", { name: "Auto, default" })).toBeEnabled();
   });
 
+  it("shows why a Copilot account without access has no usable models", async () => {
+    const message =
+      "Your GitHub account (@octocat) has no Copilot access. Turn on Copilot Free or a plan at github.com/settings/copilot.";
+    const status = copilotStatus();
+    status.auth = { kind: "chatgpt", email: "norbert@example.com" };
+    status.providers = status.providers?.map((provider) =>
+      provider.id === "copilot"
+        ? { id: "copilot", state: "error", version: "1.0.112", message }
+        : provider,
+    );
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce(status);
+    vi.mocked(window.openbot.agent.listModels).mockResolvedValueOnce([
+      ...(await window.openbot.agent.listModels()),
+      COPILOT_MODELS[0],
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
+    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    await fireEvent.click(within(picker).getByRole("tab", { name: /^GitHub Copilot:/ }));
+    expect(within(picker).getByRole("note")).toHaveTextContent(message);
+    expect(within(picker).queryByRole("option", { name: /Auto/ })).not.toBeInTheDocument();
+  });
+
+  it("checks a not-yet-connected Copilot before it becomes the default and refuses one without access", async () => {
+    const message =
+      "Your GitHub account (@octocat) has no Copilot access. Turn on Copilot Free or a plan at github.com/settings/copilot.";
+    vi.mocked(window.openbot.getSetupState).mockResolvedValueOnce({
+      completed: false,
+      preferredProvider: null,
+    });
+    const status = copilotStatus();
+    status.providers = status.providers?.map((provider) =>
+      provider.id === "copilot"
+        ? { id: "copilot", state: "not-started", version: "1.0.112", message: null }
+        : provider,
+    );
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce(status);
+    vi.mocked(window.openbot.saveSetup).mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'openbot:save-setup': Error: ${message}`),
+    );
+    render(() => <App />);
+
+    const providers = await screen.findByRole("radiogroup", { name: "Default provider" });
+    await fireEvent.click(within(providers).getByRole("radio", { name: /GitHub Copilot/ }));
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "GitHub Copilot is not verified yet. Bastion checks it when you continue.",
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Continue with GitHub Copilot" }));
+    expect(window.openbot.saveSetup).toHaveBeenCalledWith({ preferredProvider: "copilot" });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      new RegExp(`^${escapeRegExp(message)}$`),
+    );
+    expect(screen.getByRole("dialog", { name: "Choose your provider" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Chief" })).not.toBeInTheDocument();
+  });
+
   it("shows a stored Copilot model that is missing from the catalog by its id", async () => {
     vi.mocked(window.openbot.agent.listBots).mockResolvedValueOnce([
       { ...BOTS[0], model: "copilot:gpt-9-preview" },
@@ -2193,6 +2251,10 @@ const COPILOT_MODELS = [
     billingMultiplier: 0,
   },
 ];
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 function copilotStatus(): AgentStatus {
   return {

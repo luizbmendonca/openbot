@@ -348,6 +348,10 @@ textarea {
   line-height: 1.45;
 }
 
+.initial-setup-note {
+  color: rgba(235, 235, 245, 0.62);
+}
+
 .initial-setup-actions {
   display: flex;
   justify-content: flex-end;
@@ -2945,6 +2949,16 @@ textarea {
   margin-top: 1px;
   color: rgba(255, 255, 255, 0.49);
   font-size: 11px;
+  line-height: 16px;
+}
+
+.provider-model-unavailable {
+  margin: 0 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 130, 120, 0.1);
+  padding: 8px;
+  color: rgba(255, 200, 195, 0.9);
+  font-size: 12px;
   line-height: 16px;
 }
 

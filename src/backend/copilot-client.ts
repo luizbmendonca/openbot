@@ -290,8 +290,10 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
   }
 
   async #readAccount(): Promise<unknown> {
-    const status = await this.#requireSdk().getAuthStatus();
+    const sdk = this.#requireSdk();
+    const status = await sdk.getAuthStatus();
     if (!status.isAuthenticated) return { account: null, requiresOpenaiAuth: false };
+    await this.#probeEntitlement(sdk, status.login ?? null);
     return {
       account: {
         type: "copilot",
@@ -303,6 +305,21 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       },
       requiresOpenaiAuth: false,
     };
+  }
+
+  /**
+   * A signed-in GitHub account may still have no Copilot entitlement: the model list is then
+   * refused (HTTP 403). Only that refusal counts; a network or upstream failure leaves the
+   * account usable and the catalog falls back.
+   */
+  async #probeEntitlement(sdk: CopilotSdkClient, login: string | null): Promise<void> {
+    try {
+      // The SDK caches a successful list, so the catalog read that follows costs nothing.
+      await sdk.listModels();
+    } catch (error) {
+      if (isConnectionClosed(error)) throw error;
+      if (isCopilotNoAccess(error)) throw new CopilotAccessError(login);
+    }
   }
 
   async #listModels(): Promise<unknown[]> {
@@ -810,6 +827,40 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     if (!runtime) throw new Error(`Unknown Copilot thread: ${threadId}`);
     return runtime;
   }
+}
+
+/** The GitHub account is signed in but has no Copilot entitlement. */
+export class CopilotAccessError extends CodexCliError {
+  constructor(readonly login: string | null) {
+    super(copilotNoAccessMessage(login), "invalid");
+    this.name = "CopilotAccessError";
+  }
+}
+
+export function copilotNoAccessMessage(login: string | null): string {
+  const account = login
+    ? `Your GitHub account (@${login.replace(/^@/, "")})`
+    : "Your GitHub account";
+  return `${account} has no Copilot access. Turn on Copilot Free or a plan at github.com/settings/copilot.`;
+}
+
+const NO_ACCESS_WORDING =
+  /not authorized to use this Copilot feature|\bno_access\b|\b(?:HTTP|status(?:\s*code)?)\W{0,3}403\b|\b403\W{0,3}Forbidden\b/i;
+
+/**
+ * The Copilot service refused the account (HTTP 403, `no_access`). A transport, DNS, timeout or
+ * server failure never counts: those say nothing about the entitlement.
+ */
+export function isCopilotNoAccess(error: unknown): boolean {
+  if (isConnectionClosed(error)) return false;
+  const message = error instanceof Error ? error.message : String(error);
+  if (NO_ACCESS_WORDING.test(message)) return true;
+  const data =
+    isRecord(error) || error instanceof Error ? (error as { data?: unknown }).data : null;
+  if (!isRecord(data)) return false;
+  const status = data.status ?? data.statusCode;
+  if (status === 403) return true;
+  return typeof data.message === "string" && NO_ACCESS_WORDING.test(data.message);
 }
 
 export function copilotToolName(namespace: string | null, tool: string): string {

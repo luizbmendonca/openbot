@@ -45,6 +45,13 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
   );
   // A lazy provider that has not started yet connects when one of its models is chosen.
   const railAvailable = createMemo(() => ["available", "not-started"].includes(railStatus().state));
+  // A lazy provider that connected and cannot work (no Copilot access, not installed) has no
+  // usable models: its rail shows why instead of a model list.
+  const railProblem = createMemo(() => {
+    const status = railStatus();
+    if (railProvider() !== "copilot" || railAvailable() || status.state === "checking") return null;
+    return status.message ?? `${providerName(railProvider())} is unavailable.`;
+  });
   const switchesProvider = createMemo(
     () => props.warnOnProviderSwitch !== false && railProvider() !== activeProvider(),
   );
@@ -212,73 +219,87 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
           >
             <div class="provider-model-heading">
               <strong>{providerName(railProvider())}</strong>
-              <span>{providerSummary(railProvider(), railStatus())}</span>
+              <span>
+                {railProblem()
+                  ? providerStatusLabel(railStatus().state)
+                  : providerSummary(railProvider(), railStatus())}
+              </span>
             </div>
-            <Show when={switchesProvider()}>
+            <Show when={railProblem()}>
+              {(problem) => (
+                <p class="provider-model-unavailable" role="note">
+                  {problem()}
+                </p>
+              )}
+            </Show>
+            <Show when={switchesProvider() && !railProblem()}>
               <p class="provider-model-switch-warning" role="note">
                 Switching to {providerName(railProvider())} starts a new conversation without this
                 agent's history.
               </p>
             </Show>
-            <div
-              class="provider-model-list"
-              role="listbox"
-              aria-label={`${providerName(railProvider())} models`}
-            >
-              <For each={railModels()}>
-                {(model, index) => {
-                  const selected = () => props.value === model.id;
-                  const firstFocusable = () =>
-                    railAvailable() &&
-                    (selected() ||
-                      (!railModels().some((option) => option.id === props.value) && index() === 0));
-                  return (
-                    <button
-                      ref={(element) => modelButtons.set(model.id, element)}
-                      type="button"
-                      role="option"
-                      class="provider-model-option"
-                      classList={{ "provider-model-option-selected": selected() }}
-                      aria-label={`${displayModelName(model.name, model.id)}${
-                        model.id === defaultModel(railProvider()) ? ", default" : ""
-                      }${multiplierLabel(model) ? `, ${multiplierLabel(model)}` : ""}`}
-                      aria-selected={selected()}
-                      disabled={!railAvailable()}
-                      tabIndex={firstFocusable() ? 0 : -1}
-                      onClick={() => selectModel(model.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "ArrowDown") {
-                          event.preventDefault();
-                          moveModel(model.id, 1);
-                        } else if (event.key === "ArrowUp") {
-                          event.preventDefault();
-                          moveModel(model.id, -1);
-                        } else if (event.key === "Home") {
-                          event.preventDefault();
-                          modelButtons.get(railModels()[0]?.id ?? model.id)?.focus();
-                        } else if (event.key === "End") {
-                          event.preventDefault();
-                          modelButtons.get(railModels().at(-1)?.id ?? model.id)?.focus();
-                        }
-                      }}
-                    >
-                      <span class="provider-model-option-name">
-                        <span>{displayModelName(model.name, model.id)}</span>
-                        <Show when={model.id === defaultModel(railProvider())}>
-                          <small>default</small>
+            <Show when={!railProblem()}>
+              <div
+                class="provider-model-list"
+                role="listbox"
+                aria-label={`${providerName(railProvider())} models`}
+              >
+                <For each={railModels()}>
+                  {(model, index) => {
+                    const selected = () => props.value === model.id;
+                    const firstFocusable = () =>
+                      railAvailable() &&
+                      (selected() ||
+                        (!railModels().some((option) => option.id === props.value) &&
+                          index() === 0));
+                    return (
+                      <button
+                        ref={(element) => modelButtons.set(model.id, element)}
+                        type="button"
+                        role="option"
+                        class="provider-model-option"
+                        classList={{ "provider-model-option-selected": selected() }}
+                        aria-label={`${displayModelName(model.name, model.id)}${
+                          model.id === defaultModel(railProvider()) ? ", default" : ""
+                        }${multiplierLabel(model) ? `, ${multiplierLabel(model)}` : ""}`}
+                        aria-selected={selected()}
+                        disabled={!railAvailable()}
+                        tabIndex={firstFocusable() ? 0 : -1}
+                        onClick={() => selectModel(model.id)}
+                        onKeyDown={(event) => {
+                          if (event.key === "ArrowDown") {
+                            event.preventDefault();
+                            moveModel(model.id, 1);
+                          } else if (event.key === "ArrowUp") {
+                            event.preventDefault();
+                            moveModel(model.id, -1);
+                          } else if (event.key === "Home") {
+                            event.preventDefault();
+                            modelButtons.get(railModels()[0]?.id ?? model.id)?.focus();
+                          } else if (event.key === "End") {
+                            event.preventDefault();
+                            modelButtons.get(railModels().at(-1)?.id ?? model.id)?.focus();
+                          }
+                        }}
+                      >
+                        <span class="provider-model-option-name">
+                          <span>{displayModelName(model.name, model.id)}</span>
+                          <Show when={model.id === defaultModel(railProvider())}>
+                            <small>default</small>
+                          </Show>
+                          <Show when={multiplierLabel(model)}>
+                            {(label) => <small class="provider-model-multiplier">{label()}</small>}
+                          </Show>
+                        </span>
+                        <Show when={selected()}>
+                          <CheckIcon />
                         </Show>
-                        <Show when={multiplierLabel(model)}>
-                          {(label) => <small class="provider-model-multiplier">{label()}</small>}
-                        </Show>
-                      </span>
-                      <Show when={selected()}>
-                        <CheckIcon />
-                      </Show>
-                    </button>
-                  );
-                }}
-              </For>
-            </div>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
           </div>
         </div>
       </Show>

@@ -1294,6 +1294,69 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     await expect(service.createBot()).resolves.toMatchObject({ model: "copilot:auto" });
   });
 
+  it("reports a signed-in account without Copilot access and never runs agents on it", async () => {
+    const copilot = fakeCopilot({
+      configure: (sdk) => {
+        sdk.listModelsError = Object.assign(
+          new Error("Failed to list models: HTTP 403 not authorized to use this Copilot feature"),
+          { code: -32603 },
+        );
+      },
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      copilot.options,
+    );
+    const errors: unknown[] = [];
+    service.on("event", (event) => {
+      if (event.type === "error") errors.push(event);
+    });
+    await service.initialize();
+
+    const message =
+      "Your GitHub account (@octocat) has no Copilot access. Turn on Copilot Free or a plan at github.com/settings/copilot.";
+    const expected = expect.objectContaining({ id: "copilot", state: "error", message });
+    expect(service.getStatus().providers).toContainEqual(expected);
+    await expect(service.checkProvider("copilot")).resolves.toEqual(expected);
+    expect(service.getStatus().auth).toMatchObject({ kind: "chatgpt" });
+    expect(errors).toEqual([]);
+    const bot = await service.createBot();
+    expect(bot.model.startsWith("copilot:")).toBe(false);
+  });
+
+  it("keeps Copilot available when its model list fails on the network", async () => {
+    const copilot = fakeCopilot({
+      configure: (sdk) => {
+        sdk.listModelsError = Object.assign(new Error("fetch failed: read ECONNRESET"), {
+          code: -32603,
+        });
+      },
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "codex",
+      copilot.options,
+    );
+    await service.initialize();
+
+    await expect(service.checkProvider("copilot")).resolves.toMatchObject({
+      id: "copilot",
+      state: "available",
+      account: "@octocat",
+    });
+  });
+
   it("gives new agents a ready provider's model when preferred Copilot is not installed", async () => {
     const { store, mailbox } = stores();
     service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot");
@@ -1709,7 +1772,9 @@ interface AgentClientLike {
   running: boolean;
 }
 
-function fakeCopilot(options: { healthCheckIntervalMs?: number } = {}): {
+function fakeCopilot(
+  options: { healthCheckIntervalMs?: number; configure?: (sdk: FakeCopilotSdk) => void } = {},
+): {
   options: AgentServiceOptions;
   sdks: FakeCopilotSdk[];
   nextHistory: ReturnType<typeof copilotEvent>[];
@@ -1729,6 +1794,7 @@ function fakeCopilot(options: { healthCheckIntervalMs?: number } = {}): {
             () => {
               const sdk = new FakeCopilotSdk();
               sdk.history = state.nextHistory;
+              options.configure?.(sdk);
               state.sdks.push(sdk);
               return sdk;
             },

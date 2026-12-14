@@ -2,7 +2,13 @@
 
 import type { SessionConfig } from "@github/copilot-sdk";
 import { afterEach, describe, expect, it } from "vitest";
-import { CopilotAgentClient, copilotPremiumUsage, isConnectionClosed } from "./copilot-client";
+import {
+  CopilotAccessError,
+  CopilotAgentClient,
+  copilotPremiumUsage,
+  isConnectionClosed,
+  isCopilotNoAccess,
+} from "./copilot-client";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
 import {
   copilotEvent as event,
@@ -37,6 +43,48 @@ describe("CopilotAgentClient", () => {
       account: null,
       requiresOpenaiAuth: false,
     });
+  });
+
+  it("refuses a signed-in account without Copilot access, naming the account", async () => {
+    const { client, sdk } = await createHarness();
+    sdk.listModelsError = rpcError(
+      -32603,
+      'Failed to list models: 403 {"message":"You are not authorized to use this Copilot feature."}',
+    );
+    const read = client.request("account/read", {});
+    await expect(read).rejects.toBeInstanceOf(CopilotAccessError);
+    await expect(read).rejects.toThrow(
+      "Your GitHub account (@octocat) has no Copilot access. Turn on Copilot Free or a plan at github.com/settings/copilot.",
+    );
+    expect(client.running).toBe(true);
+  });
+
+  it("does not mistake a network failure for missing Copilot access", async () => {
+    const { client, sdk } = await createHarness();
+    sdk.listModelsError = rpcError(-32603, "fetch failed: getaddrinfo ENOTFOUND api.github.com");
+    await expect(client.request("account/read", {})).resolves.toMatchObject({
+      account: { type: "copilot", login: "octocat" },
+    });
+    for (const message of [
+      "fetch failed: read ECONNRESET",
+      "Request timed out after 30000ms",
+      "HTTP 503 Service Unavailable",
+      "HTTP 502 while listing models",
+      "Connection is closed.",
+    ]) {
+      expect(isCopilotNoAccess(rpcError(-32603, message)), message).toBe(false);
+    }
+    for (const message of [
+      "HTTP 403: not authorized to use this Copilot feature",
+      "copilot_internal access no_access",
+      "Request failed with status code 403",
+      "403 Forbidden",
+    ]) {
+      expect(isCopilotNoAccess(rpcError(-32603, message)), message).toBe(true);
+    }
+    expect(
+      isCopilotNoAccess(Object.assign(new Error("Request failed"), { data: { status: 403 } })),
+    ).toBe(true);
   });
 
   it("qualifies model ids, drops disabled models and keeps reasoning only where supported", async () => {

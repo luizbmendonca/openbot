@@ -460,6 +460,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     });
   }
 
+  /** Connects a provider if needed and reports whether it can actually run agents. */
+  async checkProvider(provider: AgentProvider): Promise<AgentProviderStatus> {
+    await this.ensureProvider(provider).catch(() => undefined);
+    return structuredClone(
+      this.#status.providers?.find((candidate) => candidate.id === provider) ?? {
+        id: provider,
+        state: "error",
+        version: null,
+        message: `${providerLabel(provider)} is not ready.`,
+      },
+    );
+  }
+
   async ensureProvider(provider: AgentProvider): Promise<void> {
     if (this.#clients.has(provider)) return;
     let start = this.#providerStarts.get(provider);

@@ -137,6 +137,14 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.getSetupState, () => readSetupState(setupFile));
   handleTrusted(IPC_CHANNELS.saveSetup, async (input: unknown): Promise<AppSetupState> => {
     const preferredProvider = parseProvider(input);
+    if (preferredProvider === "copilot") {
+      // Copilot connects lazily; check it now so a provider that cannot run is never the default.
+      await initializeAgent();
+      const status = await service.checkProvider(preferredProvider);
+      if (status.state !== "available") {
+        throw new Error(status.message ?? "GitHub Copilot is not ready.");
+      }
+    }
     const state = await writeSetupState(setupFile, preferredProvider);
     await service.setPreferredProvider(preferredProvider);
     await initializeAgent();

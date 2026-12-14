@@ -28,6 +28,9 @@ const PROVIDERS: Array<{
   name: string;
 }> = AGENT_PROVIDER_IDS.map((id) => ({ id, name: AGENT_PROVIDERS[id].label }));
 
+/** Providers that start only on use; choosing one as the default checks it first. */
+const VERIFIED_ON_SAVE = new Set<AgentProviderId>(["copilot"]);
+
 const PERMISSIONS: Array<{
   id: MacPermissionId;
   title: string;
@@ -76,6 +79,21 @@ export function InitialSetup(props: InitialSetupProps) {
       };
     }),
   );
+  const selectedOption = createMemo(() =>
+    providerOptions().find((provider) => provider.id === selectedProvider()),
+  );
+  /** Copilot connects lazily: before it is the default, say whether it is verified or broken. */
+  const verificationNote = createMemo(() => {
+    const option = selectedOption();
+    if (!option || !VERIFIED_ON_SAVE.has(option.id) || option.state === "available") return null;
+    if (option.state === "not-started" || option.state === "checking") {
+      return {
+        text: `${option.name} is not verified yet. ${APP_NAME} checks it when you continue.`,
+        unverified: true,
+      };
+    }
+    return { text: option.message ?? `${option.name} is unavailable.`, unverified: false };
+  });
   const availableProviders = createMemo(() =>
     providerOptions().filter((provider) => provider.state === "available"),
   );
@@ -126,7 +144,7 @@ export function InitialSetup(props: InitialSetupProps) {
     try {
       await props.onSave(provider);
     } catch (cause) {
-      setError(errorMessage(cause, `${APP_NAME} could not save your provider.`));
+      setError(ipcErrorMessage(errorMessage(cause, `${APP_NAME} could not save your provider.`)));
       setSaving(false);
     }
   }
@@ -208,6 +226,18 @@ export function InitialSetup(props: InitialSetupProps) {
           </section>
         </Show>
 
+        <Show when={!error() && verificationNote()}>
+          {(note) => (
+            <p
+              class="initial-setup-error"
+              classList={{ "initial-setup-note": note().unverified }}
+              role="note"
+            >
+              {note().text}
+            </p>
+          )}
+        </Show>
+
         <Show when={error()}>
           <p class="initial-setup-error" role="alert">
             {error()}
@@ -227,7 +257,9 @@ export function InitialSetup(props: InitialSetupProps) {
             onClick={() => void save()}
           >
             {saving()
-              ? "Saving…"
+              ? selectedOption() && verificationNote()
+                ? `Checking ${selectedOption()?.name}…`
+                : "Saving…"
               : props.reviewing
                 ? "Save changes"
                 : selectedProvider()
@@ -277,4 +309,9 @@ function fallbackProviderState(status: AgentStatus): AgentProviderState {
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
+}
+
+/** Electron prefixes errors thrown in the main process; show the person only the reason. */
+function ipcErrorMessage(message: string): string {
+  return message.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "");
 }
