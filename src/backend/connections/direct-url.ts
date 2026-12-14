@@ -1,8 +1,22 @@
+import { createHash } from "node:crypto";
 import { isIP } from "node:net";
+import { SECRET_MASK } from "./redact";
 
-/** What the person typed: an HTTP address, or a local command (S3). */
+/**
+ * What the person typed: an HTTP address, or a local command. An address whose path carries a
+ * credential (for example https://mcp.zapier.com/api/mcp/s/<secret>/mcp) has a masked form that
+ * is the only one shown or written outside the vault, and the secret path segments to scrub.
+ */
 export type DirectTarget =
-  | { kind: "http"; url: string; local: boolean }
+  | {
+      kind: "http";
+      url: string;
+      local: boolean;
+      /** The address with secret path segments masked; equal to url when there are none. */
+      display: string;
+      /** The secret path segments (empty when the address carries none). */
+      secrets: string[];
+    }
   | { kind: "command"; text: string };
 
 export type FetchFn = (input: string | URL, init?: RequestInit) => Promise<Response>;
@@ -53,14 +67,105 @@ export function normalizeTarget(text: string): DirectTarget {
       );
     }
   }
-  const local = isLocalHost(url.hostname);
-  if (url.protocol === "http:" && !local) {
+  if (url.protocol === "http:" && !isLocalHost(url.hostname)) {
     throw new DirectTargetError(
       "Use an https:// address; plain http is accepted only on this computer.",
     );
   }
   url.hash = "";
-  return { kind: "http", url: url.href, local };
+  const { display, secrets } = maskSecretPath(url.href);
+  return { kind: "http", url: url.href, local: isLocalTarget(url.hostname), display, secrets };
+}
+
+/**
+ * Whether an address the person typed is on this computer or their local network: loopback, a
+ * private or link-local IP literal, or a .local (mDNS) name. Discovery from such an address may
+ * then follow addresses on the same kind of network.
+ */
+export function isLocalTarget(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return isPrivateAddress(host) || host === "local" || host.endsWith(".local");
+}
+
+/** Prefixes of well-known credentials (API keys, personal access tokens, webhooks). */
+const SECRET_PREFIX =
+  /^(?:sk|pk|rk|ak|whsec|sec|key|tok|token|api|ghp|gho|ghs|ghu|ghr|github_pat|glpat|xox[abeoprs]|xapp|shpat|shpss|npm|pypi|hf|dop_v1|AKIA|AIza|ya29)[_.-]?[A-Za-z0-9_-]{8,}$/;
+
+/** Bits of entropy per character of a text. */
+function entropy(text: string): number {
+  const counts = new Map<string, number>();
+  for (const char of text) counts.set(char, (counts.get(char) ?? 0) + 1);
+  let bits = 0;
+  for (const count of counts.values()) {
+    const p = count / text.length;
+    bits -= p * Math.log2(p);
+  }
+  return bits;
+}
+
+/**
+ * Whether a path segment or argument looks like a credential: a known key prefix (sk_, ghp_,
+ * xoxb-…), a JWT, or a long token that mixes letters and digits with high entropy.
+ */
+export function looksSecret(value: string): boolean {
+  const text = value.trim();
+  if (text.length < 12) return false;
+  if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\./.test(text)) return true;
+  if (/^[A-Za-z0-9._-]+$/.test(text) && SECRET_PREFIX.test(text) && /\d/.test(text)) return true;
+  if (!/^[A-Za-z0-9_\-+=.~]+$/.test(text)) return false;
+  // One unbroken run that mixes letters and digits; words joined by - or . (package names,
+  // versions, UUIDs) are not keys.
+  return text.split(/[-_.=~+]/).some((part) => {
+    if (part.length < 20) return false;
+    const digits = (part.match(/\d/g) ?? []).length;
+    const letters = (part.match(/[A-Za-z]/g) ?? []).length;
+    return digits >= 3 && letters >= 3 && entropy(part) >= 3.5;
+  });
+}
+
+/** The address with each secret-looking path segment masked, and those segments. */
+export function maskSecretPath(href: string): { display: string; secrets: string[] } {
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return { display: href, secrets: [] };
+  }
+  const secrets: string[] = [];
+  const segments = url.pathname.split("/").map((segment) => {
+    let decoded = segment;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      decoded = segment;
+    }
+    if (!looksSecret(decoded)) return segment;
+    secrets.push(segment);
+    if (decoded !== segment) secrets.push(decoded);
+    return SECRET_MASK;
+  });
+  if (!secrets.length) return { display: url.href, secrets };
+  return { display: `${url.origin}${segments.join("/")}${url.search}`, secrets };
+}
+
+/**
+ * A short, one-way fingerprint of a secret address, so the same address is recognised again
+ * without keeping it outside the vault.
+ */
+export function addressFingerprint(href: string): string {
+  let normalized = href;
+  try {
+    const url = new URL(href);
+    url.hash = "";
+    if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, "");
+    normalized = url.href;
+  } catch {
+    normalized = href.trim();
+  }
+  return createHash("sha256")
+    .update(`bastion-direct-address\u0000${normalized}`)
+    .digest("hex")
+    .slice(0, 16);
 }
 
 /** localhost, 127.0.0.0/8 or ::1. */
@@ -68,26 +173,61 @@ export function isLocalHost(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (isIP(host) === 4) return host.startsWith("127.");
-  return host === "::1";
+  return isIP(host) === 6 && (/^[0:]+1$/.test(host) || isLoopbackLiteral(host));
 }
 
-/** A private, link-local or loopback IP literal (DNS names are not resolved). */
+/** localhost, 127.0.0.0/8, ::1 or an IPv4-mapped loopback. */
+function isLoopbackLiteral(host: string): boolean {
+  const mapped = mappedIpv4(host);
+  if (mapped) return mapped.startsWith("127.");
+  return false;
+}
+
+/** The IPv4 address inside an IPv4-mapped IPv6 literal (::ffff:a.b.c.d or ::ffff:XXXX:XXXX). */
+function mappedIpv4(host: string): string | null {
+  if (isIP(host) !== 6) return null;
+  const dotted = /^(?:0{0,4}:){0,4}:?(?:0{0,4}:)?ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(host);
+  if (dotted?.[1] && isIP(dotted[1]) === 4) return dotted[1];
+  const hex = /^(?:0{0,4}:){0,4}:?(?:0{0,4}:)?ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
+  if (hex?.[1] && hex[2]) {
+    const high = Number.parseInt(hex[1], 16);
+    const low = Number.parseInt(hex[2], 16);
+    return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+  }
+  return null;
+}
+
+function isPrivateIpv4(host: string): boolean {
+  const [a = 0, b = 0] = host.split(".").map(Number);
+  return (
+    a === 127 ||
+    a === 10 ||
+    a === 0 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+/**
+ * A private, link-local, loopback or unspecified IP literal, IPv4-mapped IPv6 included (DNS names
+ * are not resolved).
+ */
 export function isPrivateAddress(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (isLocalHost(host)) return true;
-  if (isIP(host) === 4) {
-    const [a = 0, b = 0] = host.split(".").map(Number);
-    return (
-      a === 10 ||
-      a === 0 ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 169 && b === 254) ||
-      (a === 100 && b >= 64 && b <= 127)
-    );
-  }
+  if (isIP(host) === 4) return isPrivateIpv4(host);
   if (isIP(host) === 6) {
-    return host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80");
+    const mapped = mappedIpv4(host);
+    if (mapped) return isPrivateIpv4(mapped);
+    const first = Number.parseInt(host.startsWith("::") ? "0" : (host.split(":")[0] ?? "0"), 16);
+    return (
+      /^[0:]+$/.test(host) || // :: (unspecified)
+      /^[0:]+1$/.test(host) || // ::1
+      (first & 0xfe00) === 0xfc00 || // fc00::/7 unique local
+      (first & 0xffc0) === 0xfe80 // fe80::/10 link-local
+    );
   }
   return false;
 }

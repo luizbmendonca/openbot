@@ -1,0 +1,47 @@
+// A real MCP server over stdio (SDK StdioServerTransport) for tests of local command connections.
+// Options: --pids <file> appends this process's pid when it starts; --exit-early writes to stderr
+// (including FAKE_TOKEN's value, to check that Bastion redacts it) and exits before answering.
+// The env_status tool reports whether FAKE_TOKEN is set, never its value.
+import { appendFileSync } from "node:fs";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+
+const args = process.argv.slice(2);
+const option = (name) => {
+  const index = args.indexOf(name);
+  return index >= 0 ? args[index + 1] : undefined;
+};
+
+const pids = option("--pids");
+if (pids) appendFileSync(pids, `${process.pid}\n`);
+
+if (args.includes("--exit-early")) {
+  process.stderr.write(`fatal: could not start with token ${process.env.FAKE_TOKEN ?? "(none)"}\n`);
+  process.exit(3);
+}
+
+const server = new McpServer({ name: "fake-stdio", version: "1.0.0" });
+server.registerTool(
+  "env_status",
+  {
+    description: "Reports whether FAKE_TOKEN is set (never its value).",
+    annotations: { readOnlyHint: true },
+  },
+  async () => ({
+    content: [
+      { type: "text", text: process.env.FAKE_TOKEN ? "FAKE_TOKEN is set" : "FAKE_TOKEN is unset" },
+    ],
+  }),
+);
+server.registerTool(
+  "list_items",
+  { description: "Lists items.", annotations: { readOnlyHint: true } },
+  async () => ({ content: [{ type: "text", text: JSON.stringify({ items: ["a", "b"] }) }] }),
+);
+server.registerTool(
+  "delete_item",
+  { description: "Deletes an item.", annotations: { destructiveHint: true } },
+  async () => ({ content: [{ type: "text", text: "deleted" }] }),
+);
+
+await server.connect(new StdioServerTransport());

@@ -124,6 +124,8 @@ describe("normalizeTarget", () => {
       kind: "http",
       url: "https://mcp.example.com/mcp",
       local: false,
+      display: "https://mcp.example.com/mcp",
+      secrets: [],
     });
     expect(normalizeTarget("http://localhost:3000/mcp")).toMatchObject({
       kind: "http",

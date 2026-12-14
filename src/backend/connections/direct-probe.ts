@@ -1,8 +1,9 @@
+import { checkResourceAllowed } from "@modelcontextprotocol/sdk/shared/auth-utils.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import type { ConnectionFailure, DirectHttpTransport } from "../../shared/ipc";
 import { isRecord } from "../protocol";
 import { classifyDirectError } from "./direct-errors";
-import { type FetchFn, isAllowedDiscoveredUrl } from "./direct-url";
+import { DirectTargetError, type FetchFn, isAllowedDiscoveredUrl } from "./direct-url";
 
 /** What a direct HTTP server needs before Bastion can list its tools. */
 export type ProbeResult =
@@ -105,10 +106,19 @@ async function probeSse(
   return classified(response.status, options.label);
 }
 
+/** A metadata document: read, absent (404 and the like), unreachable, or at a refused address. */
+type JsonRead =
+  | { kind: "ok"; value: Record<string, unknown> }
+  | { kind: "missing" }
+  | { kind: "unreachable"; error: unknown }
+  | { kind: "blocked" };
+
 /**
  * Reads OAuth Protected Resource Metadata (from WWW-Authenticate or the well-known paths), then
  * the authorization server's metadata. A registration endpoint means Bastion can register itself;
- * metadata without one cannot; no metadata at all means the server wants a key.
+ * metadata without one cannot; no metadata at all means the server wants a key. Metadata for
+ * another resource than this server is refused (RFC 9728), and an authorization server that cannot
+ * be reached is a network failure, not a server without registration.
  */
 async function discoverAuth(
   url: string,
@@ -131,11 +141,18 @@ async function discoverAuth(
   candidates.push(new URL("/.well-known/oauth-protected-resource", server));
   let authorizationServer: URL | null = null;
   for (const candidate of candidates) {
-    const metadata = await readJson(candidate, options, signal);
-    const issuer = Array.isArray(metadata?.authorization_servers)
+    const read = await readJson(candidate, options, signal);
+    if (read.kind !== "ok") continue;
+    const metadata = read.value;
+    const issuer = Array.isArray(metadata.authorization_servers)
       ? metadata.authorization_servers.find((item): item is string => typeof item === "string")
       : undefined;
     if (!issuer) continue;
+    if (typeof metadata.resource === "string" && !resourceMatches(server, metadata.resource)) {
+      return incompatible(
+        `${options.label} advertises sign-in for another address; Bastion did not follow it.`,
+      );
+    }
     try {
       authorizationServer = new URL(issuer);
     } catch {
@@ -143,24 +160,53 @@ async function discoverAuth(
     }
     break;
   }
+  if (authorizationServer && !isAllowedDiscoveredUrl(authorizationServer, options.local)) {
+    return incompatible(
+      `${options.label} names a sign-in server at an address Bastion does not follow (${authorizationServer.host}).`,
+    );
+  }
   // Servers from before Protected Resource Metadata keep the authorization server at their origin.
   const issuer = authorizationServer ?? new URL(server.origin);
-  const metadata = await authorizationMetadata(issuer, options, signal);
-  if (!metadata) {
-    return authorizationServer
-      ? { kind: "no-registration", authorizationServer: authorizationServer.href }
-      : { kind: "key" };
+  const found = await authorizationMetadata(issuer, options, signal);
+  if (found.kind === "ok") {
+    return typeof found.value.registration_endpoint === "string"
+      ? { kind: "oauth", authorizationServer: issuer.href }
+      : { kind: "no-registration", authorizationServer: issuer.href };
   }
-  return typeof metadata.registration_endpoint === "string"
-    ? { kind: "oauth", authorizationServer: issuer.href }
-    : { kind: "no-registration", authorizationServer: issuer.href };
+  if (!authorizationServer) return { kind: "key" };
+  if (found.kind === "unreachable") {
+    const outcome = classifyDirectError(found.error, authorizationServer.host);
+    return {
+      kind: "failed",
+      failure: "transport",
+      reason:
+        `Bastion could not reach ${options.label}'s sign-in server (${authorizationServer.host}). ${outcome.reason ?? ""}`.trim(),
+    };
+  }
+  return { kind: "no-registration", authorizationServer: authorizationServer.href };
 }
 
+/**
+ * Whether Protected Resource Metadata's resource is this server: the same origin, and a path that
+ * is the server's path or a parent of it.
+ */
+function resourceMatches(server: URL, resource: string): boolean {
+  try {
+    return checkResourceAllowed({ requestedResource: server, configuredResource: resource });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The authorization server's metadata: the first document found, else whether any attempt could
+ * not reach the server (a network failure) rather than finding nothing.
+ */
 async function authorizationMetadata(
   issuer: URL,
   options: ProbeOptions,
   signal: AbortSignal,
-): Promise<Record<string, unknown> | null> {
+): Promise<JsonRead> {
   const path = issuer.pathname.replace(/\/$/, "");
   const urls = path
     ? [
@@ -169,32 +215,45 @@ async function authorizationMetadata(
         `${path}/.well-known/openid-configuration`,
       ]
     : ["/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"];
+  let unreachable: JsonRead | null = null;
+  let answered = false;
   for (const item of urls) {
-    const metadata = await readJson(new URL(item, issuer), options, signal);
-    if (metadata && typeof metadata.authorization_endpoint === "string") return metadata;
+    const read = await readJson(new URL(item, issuer), options, signal);
+    if (read.kind === "ok" && typeof read.value.authorization_endpoint === "string") return read;
+    if (read.kind === "unreachable") unreachable ??= read;
+    else answered = true;
   }
-  return null;
+  // A server that answered at least once (404 at one path) is reachable: nothing was found.
+  return unreachable && !answered ? unreachable : { kind: "missing" };
 }
 
-async function readJson(
-  url: URL,
-  options: ProbeOptions,
-  signal: AbortSignal,
-): Promise<Record<string, unknown> | null> {
-  if (!isAllowedDiscoveredUrl(url, options.local)) return null;
+async function readJson(url: URL, options: ProbeOptions, signal: AbortSignal): Promise<JsonRead> {
+  if (!isAllowedDiscoveredUrl(url, options.local)) return { kind: "blocked" };
+  let response: Response;
   try {
-    const response = await options.fetch(url.href, {
+    response = await options.fetch(url.href, {
       headers: { accept: "application/json" },
       signal,
     });
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      return null;
-    }
+  } catch (error) {
+    // A refused redirect is a missing document; a network failure is unreachable.
+    return error instanceof DirectTargetError
+      ? { kind: "blocked" }
+      : { kind: "unreachable", error };
+  }
+  if (response.status >= 500) {
+    await response.body?.cancel().catch(() => undefined);
+    return { kind: "unreachable", error: new Error(`HTTP ${response.status}`) };
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { kind: "missing" };
+  }
+  try {
     const parsed: unknown = JSON.parse(await readLimited(response));
-    return isRecord(parsed) ? parsed : null;
+    return isRecord(parsed) ? { kind: "ok", value: parsed } : { kind: "missing" };
   } catch {
-    return null;
+    return { kind: "missing" };
   }
 }
 

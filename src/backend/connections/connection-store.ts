@@ -381,7 +381,8 @@ function isDirectReference(value: unknown): value is DirectReference {
     (value.transport === "streamable-http" || value.transport === "sse") &&
     typeof value.url === "string" &&
     DIRECT_AUTHS.includes(value.auth) &&
-    (value.header === undefined || typeof value.header === "string")
+    (value.header === undefined || typeof value.header === "string") &&
+    (value.secretAddress === undefined || typeof value.secretAddress === "string")
   );
 }
 
@@ -390,6 +391,8 @@ export function directKey(reference: DirectReference): string {
   if (reference.transport === "stdio") {
     return `command:${[reference.command, ...reference.args].join("\u0000")}`;
   }
+  // A secret address is recognised by its fingerprint: its masked form is shared by others.
+  if (reference.secretAddress) return `secret-url:${reference.secretAddress}`;
   return `url:${normalizedUrl(reference.url)}`;
 }
 
@@ -426,6 +429,7 @@ function cleanDirectReference(reference: DirectReference): DirectReference {
     url: requiredText(reference.url, "Address", 2_000),
     auth: reference.auth,
     ...(reference.auth === "key" && reference.header ? { header: reference.header } : {}),
+    ...(reference.secretAddress ? { secretAddress: reference.secretAddress } : {}),
   };
 }
 

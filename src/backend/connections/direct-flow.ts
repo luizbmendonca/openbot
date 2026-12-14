@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
 import type {
   ConnectionPreview,
   DirectAddSnapshot,
   DirectAddStage,
   DirectAuth,
+  DirectCommandView,
   DirectConfirmResult,
   DirectHttpTransport,
   DirectReference,
@@ -11,8 +13,15 @@ import type {
   McpConnection,
 } from "../../shared/ipc";
 import { toConnectionTool } from "./codex-origin";
+import { type CommandSpec, CommandSpecError, parseCommand } from "./command-spec";
 import type { ConnectionStore } from "./connection-store";
-import type { DirectClientPool, DirectHttpTarget, DirectToolList } from "./direct-client";
+import type {
+  DirectClientPool,
+  DirectHttpTarget,
+  DirectPoolTarget,
+  DirectStdioTarget,
+  DirectToolList,
+} from "./direct-client";
 import { classifyDirectError, scrubText } from "./direct-errors";
 import {
   type BrowserLoginOptions,
@@ -23,12 +32,13 @@ import {
   oauthScrubValues,
 } from "./direct-oauth";
 import { type ProbeResult, probeServer } from "./direct-probe";
-import type { DirectSecret, DirectSecretStore } from "./direct-secrets";
+import { addressSecretId, type DirectSecret, type DirectSecretStore } from "./direct-secrets";
 import {
+  addressFingerprint,
   DirectTargetError,
   type FetchFn,
   guardedFetch,
-  isLocalHost,
+  isLocalTarget,
   normalizeTarget,
 } from "./direct-url";
 import { redactText } from "./redact";
@@ -53,6 +63,10 @@ export interface DirectFlowDeps {
 
 interface HttpPlan {
   url: string;
+  /** The address as shown and saved: url with any secret path segment masked. */
+  display: string;
+  /** Whether the address carries a credential in its path (kept only in the vault). */
+  secretAddress: boolean;
   local: boolean;
   transport: DirectHttpTransport;
   auth: DirectAuth;
@@ -69,13 +83,21 @@ interface FlowState {
   canUseKey: boolean;
   reconnectOf: string | null;
   http: HttpPlan | null;
-  /** The key typed in the secure field; kept in memory only until save or cancel. */
+  /** The local command (a command flow). */
+  command: CommandSpec | null;
+  /** The key, sign-in or environment values; kept in memory only until save or cancel. */
   pending: DirectSecret | null;
-  /** The raw key, to scrub from any error text. */
+  /** The raw key or values, to scrub from any error text. */
   scrub: string[];
+  /** Secret path segments of the address, to scrub from any text. */
+  addressScrub: string[];
   listed: DirectToolList | null;
   preview: ConnectionPreview | null;
   abort: AbortController;
+  /** Set by cancel: a save in progress then undoes what it wrote. */
+  cancelled: boolean;
+  /** The save in progress; cancel waits for it, so nothing is saved once cancel returns. */
+  saving: Promise<unknown> | null;
 }
 
 const MAX_KEY_LENGTH = 8_192;
@@ -102,8 +124,11 @@ export const LOGIN_EXPLANATION =
   "This server signs in through the browser. You can also use an access key if the service gives you one.";
 export const NO_REGISTRATION_EXPLANATION =
   "This server signs in through the browser but does not let Bastion register itself. Either the service needs an app you create on its site (a later version of Bastion supports that), or it only accepts clients its vendor approved. Nothing was saved. If the service gives you an access key, you can use it instead.";
-export const COMMAND_NOT_YET =
-  "Bastion cannot run a local command as a connection yet. Enter an https:// address.";
+export const COMMAND_EXPLANATION =
+  "Bastion will run this command on this computer, with your permissions, when it lists the tools and whenever an agent uses them. Run only commands you trust.";
+export const SECRET_ADDRESS_REFUSED =
+  "This address carries a key in its path, and this computer offers no secure storage for it, so Bastion won't save it.";
+export const SAVING_CANCELLED = "The add was cancelled while saving; nothing was saved.";
 export const LOGIN_NOT_AVAILABLE = "This build of Bastion cannot open the browser to sign in.";
 export const LOGIN_NOT_ACCEPTED =
   "The server did not accept the sign-in. Sign in again, or use an access key if the service gives you one.";
@@ -140,11 +165,15 @@ export class DirectAddFlow {
       canUseKey: false,
       reconnectOf,
       http: null,
+      command: null,
       pending: null,
       scrub: [],
+      addressScrub: [],
       listed: null,
       preview: null,
       abort: new AbortController(),
+      cancelled: false,
+      saving: null,
     };
     this.#flow = flow;
     let target: ReturnType<typeof normalizeTarget>;
@@ -160,28 +189,62 @@ export class DirectAddFlow {
     }
     if (target.kind === "command") {
       flow.kind = "command";
-      flow.stage = "failed";
-      flow.error = COMMAND_NOT_YET;
+      try {
+        flow.command = parseCommand(target.text);
+      } catch (error) {
+        flow.stage = "failed";
+        if (error instanceof CommandSpecError) {
+          flow.target = error.display;
+          flow.error = error.message;
+        } else {
+          flow.target = redactText(flow.target);
+          flow.error = "Bastion could not read this command.";
+        }
+        return this.#emit(flow);
+      }
+      // Nothing runs yet: the person sees the whole command first and confirms it.
+      flow.target = flow.command.commandLine;
+      flow.stage = "confirm-command";
+      flow.explanation = COMMAND_EXPLANATION;
       return this.#emit(flow);
     }
     flow.kind = "http";
-    flow.target = target.url;
+    flow.target = target.display;
+    if (target.secrets.length) {
+      flow.addressScrub = [target.url, ...target.secrets];
+      if (!this.#deps.secrets.canStore()) {
+        flow.stage = "failed";
+        flow.error = SECRET_ADDRESS_REFUSED;
+        return this.#emit(flow);
+      }
+    }
     this.#emit(flow);
     const probe = this.#deps.probe ?? probeServer;
+    const label = hostLabel(target.url);
     const result = await probe(target.url, {
       fetch: guardedFetch({ allowLocal: target.local, fetch: this.#deps.fetch }),
       local: target.local,
-      label: hostLabel(target.url),
+      label,
       signal: flow.abort.signal,
     });
     if (this.#flow !== flow) return this.#snapshot(flow);
-    this.#applyProbe(flow, target.url, target.local, result);
+    this.#applyProbe(
+      flow,
+      {
+        url: target.url,
+        display: target.display,
+        secretAddress: target.secrets.length > 0,
+        local: target.local,
+      },
+      result,
+    );
     return this.#emit(flow);
   }
 
   /** Takes a key from the secure field and lists the server's tools with it. */
   async submitSecret(flowId: string, input: DirectSecretInput): Promise<DirectAddSnapshot> {
     const flow = this.#require(flowId);
+    if (flow.command) return this.#submitEnv(flow, flow.command, input);
     if (
       !flow.http ||
       !flow.canUseKey ||
@@ -228,6 +291,47 @@ export class DirectAddFlow {
   }
 
   /**
+   * Takes environment values for a local command from the secure field. They stay in memory until
+   * save; nothing runs until the person confirms the command.
+   */
+  #submitEnv(flow: FlowState, command: CommandSpec, input: DirectSecretInput): DirectAddSnapshot {
+    if (flow.stage !== "confirm-command" || !command.envNames.length) {
+      throw new Error("This step does not take environment values.");
+    }
+    flow.error = null;
+    const refusal = this.#deps.secrets.refusal();
+    if (refusal) {
+      flow.error = refusal;
+      return this.#emit(flow);
+    }
+    const env = input?.env;
+    if (!env || typeof env !== "object" || !Object.keys(env).length) {
+      flow.error = `Enter ${command.envNames.join(", ")} in the secure field.`;
+      return this.#emit(flow);
+    }
+    const values: Record<string, string> =
+      flow.pending?.kind === "env" ? { ...flow.pending.values } : {};
+    for (const [name, value] of Object.entries(env)) {
+      if (!command.envNames.includes(name)) {
+        flow.error = `The command does not declare ${name.slice(0, 64)}; add ${name.slice(0, 64)}= before the command to give it a value.`;
+        return this.#emit(flow);
+      }
+      if (typeof value !== "string" || !value) {
+        flow.error = `Enter a value for ${name}.`;
+        return this.#emit(flow);
+      }
+      if (value.length > MAX_KEY_LENGTH || value.includes("\u0000")) {
+        flow.error = `The value of ${name} cannot be passed to the command; check that it was pasted whole.`;
+        return this.#emit(flow);
+      }
+      values[name] = value;
+    }
+    flow.pending = { kind: "env", values };
+    flow.scrub = Object.values(values);
+    return this.#emit(flow);
+  }
+
+  /**
    * Signs in through the browser: a fresh client registration, the sign-in page in the default
    * browser and a one-shot callback on this computer. The tokens stay in memory until save.
    */
@@ -267,11 +371,13 @@ export class DirectAddFlow {
         return this.#emit(flow);
       }
       flow.stage = "needs-login";
-      flow.error =
+      flow.error = scrubText(
         error instanceof DirectLoginError || error instanceof DirectTargetError
           ? error.message
           : (classifyDirectError(error, hostLabel(http.url)).reason ??
-            "The sign-in did not complete. Try again.");
+              "The sign-in did not complete. Try again."),
+        flow.addressScrub,
+      );
       return this.#emit(flow);
     }
     if (this.#flow !== flow) return this.#snapshot(flow);
@@ -287,7 +393,17 @@ export class DirectAddFlow {
     if (flow.stage === "confirm-open") {
       return { flow: await this.#list(flow), connection: null };
     }
-    if (flow.stage !== "preview" || !flow.listed || !flow.http) {
+    if (flow.stage === "confirm-command" && flow.command) {
+      const values = flow.pending?.kind === "env" ? flow.pending.values : {};
+      const missing = flow.command.envNames.filter((name) => !values[name]);
+      if (missing.length) {
+        flow.error = `Enter ${missing.join(", ")} in the secure field first.`;
+        return { flow: this.#emit(flow), connection: null };
+      }
+      // The command runs for the first time only now, after the person confirmed it.
+      return { flow: await this.#list(flow), connection: null };
+    }
+    if (flow.stage !== "preview" || !flow.listed || (!flow.http && !flow.command)) {
       throw new Error("There is nothing to confirm at this step.");
     }
     return this.#save(flow);
@@ -298,20 +414,25 @@ export class DirectAddFlow {
     const flow = this.#flow;
     if (!flow || flow.flowId !== flowId) return;
     this.#flow = null;
+    flow.cancelled = true;
     flow.abort.abort();
+    // A save in progress sees the cancel and undoes what it wrote before this returns.
+    if (flow.saving) await flow.saving.catch(() => undefined);
     flow.pending = null;
     flow.scrub = [];
     await this.#deps.pool.close(tempId(flow));
     this.#deps.onChanged(null);
   }
 
-  #applyProbe(flow: FlowState, url: string, local: boolean, result: ProbeResult): void {
-    const plan = (auth: DirectAuth, transport: DirectHttpTransport = "streamable-http") => ({
-      url,
-      local,
-      transport,
-      auth,
-    });
+  #applyProbe(
+    flow: FlowState,
+    address: Pick<HttpPlan, "url" | "display" | "secretAddress" | "local">,
+    result: ProbeResult,
+  ): void {
+    const plan = (
+      auth: DirectAuth,
+      transport: DirectHttpTransport = "streamable-http",
+    ): HttpPlan => ({ ...address, transport, auth });
     switch (result.kind) {
       case "open":
         flow.http = plan("open", result.transport);
@@ -338,35 +459,45 @@ export class DirectAddFlow {
         return;
       case "failed":
         flow.stage = "failed";
-        flow.error = result.reason;
+        flow.error = scrubText(result.reason, flow.addressScrub);
         return;
     }
   }
 
+  /** All values to keep out of any text: the pending secret and the address's secret parts. */
+  #scrub(flow: FlowState): string[] {
+    return [...flow.scrub, ...flow.addressScrub];
+  }
+
   async #list(flow: FlowState): Promise<DirectAddSnapshot> {
-    const http = flow.http;
-    if (!http) throw new Error("This flow has no address.");
+    const target = poolTarget(flow);
+    const label = flowLabel(flow);
     const previous = flow.stage;
     flow.stage = "listing";
     flow.error = null;
     this.#emit(flow);
     let listed: DirectToolList;
     try {
-      listed = await this.#deps.pool.listTools(tempId(flow), toTarget(http), {
+      listed = await this.#deps.pool.listTools(tempId(flow), target, {
         secret: flow.pending,
         detect: true,
       });
     } catch (error) {
       if (this.#flow !== flow) return this.#snapshot(flow);
       await this.#deps.pool.close(tempId(flow));
-      const outcome = classifyDirectError(error, hostLabel(http.url), flow.scrub);
-      if (http.auth === "oauth") {
+      const outcome = classifyDirectError(error, label, this.#scrub(flow));
+      const auth = flow.http?.auth;
+      if (flow.command) {
+        // Back to the command: the person can fix a value, or edit the command and start again.
+        flow.stage = "confirm-command";
+        flow.error = outcome.reason;
+      } else if (auth === "oauth") {
         // Back to the sign-in step: the person can sign in again or use a key.
         flow.stage = "needs-login";
         flow.error = outcome.state === "needs-connect" ? LOGIN_NOT_ACCEPTED : outcome.reason;
         flow.pending = null;
         flow.scrub = [];
-      } else if (http.auth === "key") {
+      } else if (auth === "key") {
         // Stay on the key step: the person can fix the key or try again.
         flow.stage = previous === "listing" ? "needs-key" : previous;
         flow.error = outcome.state === "needs-connect" ? KEY_REFUSED : outcome.reason;
@@ -379,7 +510,9 @@ export class DirectAddFlow {
       return this.#emit(flow);
     }
     if (this.#flow !== flow) return this.#snapshot(flow);
-    flow.http = { ...http, transport: listed.transport };
+    if (flow.http && listed.transport !== "stdio") {
+      flow.http = { ...flow.http, transport: listed.transport };
+    }
     flow.listed = listed;
     flow.preview = this.#preview(flow, listed);
     flow.stage = "preview";
@@ -387,10 +520,25 @@ export class DirectAddFlow {
   }
 
   #preview(flow: FlowState, listed: DirectToolList): ConnectionPreview {
-    const http = flow.http as HttpPlan;
     const tools = listed.tools.filter((tool) => tool.name).map(toConnectionTool);
     const candidates = pickTestCandidates(listed.tools);
-    const label = hostLabel(http.url);
+    const label = flowLabel(flow);
+    const command = flow.command;
+    const http = flow.http;
+    const direct: NonNullable<ConnectionPreview["items"][number]["direct"]> = command
+      ? {
+          auth: "command",
+          transport: "stdio",
+          address: command.commandLine,
+          package: command.package,
+          pinned: command.pinned,
+          envNames: [...command.envNames],
+        }
+      : {
+          auth: (http as HttpPlan).auth,
+          transport: (http as HttpPlan).transport,
+          address: (http as HttpPlan).display,
+        };
     return {
       proposalId: flow.flowId,
       origin: "direct",
@@ -398,7 +546,7 @@ export class DirectAddFlow {
       items: [
         {
           itemId: "direct",
-          name: scrubText(listed.serverName ?? label, flow.scrub).slice(0, 120),
+          name: scrubText(listed.serverName ?? label, this.#scrub(flow)).slice(0, 120),
           server: label,
           app: null,
           tools,
@@ -407,7 +555,7 @@ export class DirectAddFlow {
           testReadSource: candidates.length ? "bastion" : null,
           needsSignIn: false,
           defaultSelected: true,
-          direct: { auth: http.auth, transport: http.transport, address: http.url },
+          direct,
           writeTools: listed.tools
             .filter((tool) => tool.name && (tool.writes || hasWriteName(tool.name)))
             .map((tool) => tool.name),
@@ -417,30 +565,80 @@ export class DirectAddFlow {
     };
   }
 
-  async #save(flow: FlowState): Promise<DirectConfirmResult> {
+  #reference(flow: FlowState): DirectReference {
+    const command = flow.command;
+    if (command) {
+      return {
+        kind: "direct",
+        transport: "stdio",
+        command: command.command,
+        args: [...command.args],
+        package: command.package,
+        envNames: [...command.envNames],
+      };
+    }
     const http = flow.http as HttpPlan;
+    return {
+      kind: "direct",
+      transport: http.transport,
+      // A secret address is saved masked; the full one goes to the vault.
+      url: http.display,
+      auth: http.auth,
+      ...(http.auth === "key" && http.header ? { header: http.header } : {}),
+      ...(http.secretAddress ? { secretAddress: addressFingerprint(http.url) } : {}),
+    };
+  }
+
+  /**
+   * Saves the connection: the vault entries first, then the record, so a saved record never lacks
+   * its access. A failed record write, or a cancel that arrives meanwhile, puts the previous vault
+   * entries (and record) back, so nothing mismatched is left behind.
+   */
+  async #save(flow: FlowState): Promise<DirectConfirmResult> {
     const item = (flow.preview as ConnectionPreview).items[0];
     if (!item) throw new Error("There is nothing to save.");
     flow.stage = "saving";
     flow.error = null;
     this.#emit(flow);
-    const reference: DirectReference = {
-      kind: "direct",
-      transport: http.transport,
-      url: http.url,
-      auth: http.auth,
-      ...(http.auth === "key" && http.header ? { header: http.header } : {}),
-    };
+    const saving = this.#write(flow, item);
+    flow.saving = saving;
+    try {
+      return await saving;
+    } finally {
+      flow.saving = null;
+    }
+  }
+
+  async #write(
+    flow: FlowState,
+    item: ConnectionPreview["items"][number],
+  ): Promise<DirectConfirmResult> {
+    const reference = this.#reference(flow);
     const store = this.#deps.store;
+    const secrets = this.#deps.secrets;
     const existing =
       store.findDirect(reference) ?? (flow.reconnectOf ? store.get(flow.reconnectOf) : null);
-    const id = existing?.reference.kind === "direct" ? existing.id : `conn_${randomUUID()}`;
-    let connection: McpConnection;
+    const previous = existing?.reference.kind === "direct" ? existing : null;
+    const id = previous ? previous.id : `conn_${randomUUID()}`;
+    const http = flow.http;
+    const writes: Array<[string, DirectSecret | null]> = [[id, flow.pending]];
+    writes.push([addressSecretId(id), http?.secretAddress ? { kind: "url", url: http.url } : null]);
+    const before = new Map<string, DirectSecret | null>();
+    const restore = async () => {
+      for (const [key, value] of before) {
+        if (value) await secrets.put(key, value).catch(() => undefined);
+        else await secrets.delete(key).catch(() => undefined);
+      }
+    };
+    let connection: McpConnection | null = null;
     try {
-      // The secret is stored first, so a saved record never lacks its access.
-      if (flow.pending) await this.#deps.secrets.put(id, flow.pending);
-      else if (existing) await this.#deps.secrets.delete(id);
-      try {
+      for (const [key, value] of writes) {
+        before.set(key, previous ? await secrets.get(key) : null);
+        if (flow.cancelled) break;
+        if (value) await secrets.put(key, value);
+        else await secrets.delete(key);
+      }
+      if (!flow.cancelled) {
         connection = await store.upsertDirect({
           id,
           name: item.name,
@@ -449,26 +647,45 @@ export class DirectAddFlow {
           testRead: item.testRead,
           testCandidates: item.testCandidates,
         });
-      } catch (error) {
-        if (flow.pending && !existing) await this.#deps.secrets.delete(id).catch(() => undefined);
-        throw error;
       }
     } catch (error) {
+      await restore();
       if (this.#flow === flow) {
         flow.stage = "preview";
         flow.error = scrubText(
           error instanceof Error ? error.message : "Bastion could not save this connection.",
-          flow.scrub,
+          this.#scrub(flow),
         );
         this.#emit(flow);
       }
-      return { flow: this.#snapshot(flow), connection: null };
+      return { flow: this.#flow === flow ? this.#snapshot(flow) : null, connection: null };
+    }
+    if (flow.cancelled || !connection) {
+      // Cancelled while saving: put back what was there before.
+      if (connection) {
+        if (previous) {
+          await store
+            .upsertDirect({
+              id,
+              name: previous.name,
+              reference: previous.reference as DirectReference,
+              tools: previous.tools,
+              testRead: previous.testRead,
+              testCandidates: previous.testCandidates,
+            })
+            .catch(() => undefined);
+        } else {
+          await store.remove(id).catch(() => undefined);
+        }
+      }
+      await restore();
+      return { flow: null, connection: null };
     }
     this.#flow = null;
     flow.pending = null;
     flow.scrub = [];
     await this.#deps.pool.close(tempId(flow));
-    // A client of the old access must not serve the new one.
+    // A client of the old access (or a process of the old command) must not serve the new one.
     await this.#deps.pool.close(connection.id);
     this.#deps.onChanged(null);
     this.#deps.onSaved(connection);
@@ -498,15 +715,66 @@ export class DirectAddFlow {
       explanation: flow.explanation,
       error: flow.error,
       canUseKey: flow.canUseKey,
-      secretStorageUnavailable: flow.canUseKey && !this.#deps.secrets.canStore(),
+      secretStorageUnavailable:
+        (flow.canUseKey ||
+          flow.addressScrub.length > 0 ||
+          (flow.command?.envNames.length ?? 0) > 0) &&
+        !this.#deps.secrets.canStore(),
       preview: flow.preview ? structuredClone(flow.preview) : null,
       reconnectOf: flow.reconnectOf,
+      command: flow.command ? commandView(flow.command) : null,
     };
   }
 }
 
 function tempId(flow: FlowState): string {
   return `flow:${flow.flowId}`;
+}
+
+function commandView(spec: CommandSpec): DirectCommandView {
+  return {
+    commandLine: spec.commandLine,
+    command: spec.command,
+    args: [...spec.args],
+    runner: spec.runner,
+    package: spec.package ? { ...spec.package } : null,
+    pinned: spec.pinned,
+    envNames: [...spec.envNames],
+  };
+}
+
+/** What the pool runs or reaches for a flow. */
+function poolTarget(flow: FlowState): DirectPoolTarget {
+  if (flow.command) return toStdioTarget(flow.command);
+  if (!flow.http) throw new Error("This flow has no address.");
+  return toTarget(flow.http);
+}
+
+/** The name a flow's server goes by in reasons: its host, or its command's package. */
+function flowLabel(flow: FlowState): string {
+  if (flow.command) return commandLabel(flow.command);
+  return flow.http ? hostLabel(flow.http.url) : "the server";
+}
+
+/** The name a local command goes by: its package, or the program. */
+export function commandLabel(spec: { command: string; package: { name: string } | null }): string {
+  return spec.package?.name ?? basename(spec.command);
+}
+
+/** A local command (a stdio reference or a parsed command) as the pool runs it. */
+export function toStdioTarget(spec: {
+  command: string;
+  args: string[];
+  envNames: string[];
+  package: { name: string } | null;
+}): DirectStdioTarget {
+  return {
+    transport: "stdio",
+    command: spec.command,
+    args: [...spec.args],
+    envNames: [...spec.envNames],
+    label: commandLabel(spec),
+  };
 }
 
 /** A direct HTTP reference (or plan) as the pool reaches it. */
@@ -518,7 +786,7 @@ export function toTarget(plan: {
 }): DirectHttpTarget {
   let local = false;
   try {
-    local = isLocalHost(new URL(plan.url).hostname);
+    local = isLocalTarget(new URL(plan.url).hostname);
   } catch {
     local = false;
   }

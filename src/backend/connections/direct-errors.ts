@@ -29,6 +29,21 @@ export class DirectIncompatibleError extends Error {
   }
 }
 
+/**
+ * A local command could not start or stopped before it answered. The message names the command
+ * and, at most, a redacted tail of what it wrote to stderr.
+ */
+export class DirectProcessError extends Error {
+  /** Whether the command never got the request (it did not start, or exited while starting). */
+  readonly notSent: boolean;
+
+  constructor(message: string, notSent = true) {
+    super(message);
+    this.name = "DirectProcessError";
+    this.notSent = notSent;
+  }
+}
+
 /** The connection dropped after a call was sent: it may or may not have run. */
 export const UNCERTAIN_RESULT =
   "The connection dropped during the call, so its result is uncertain. Check at the service before repeating it.";
@@ -90,7 +105,8 @@ export function wasNotSent(error: unknown): boolean {
   return (
     (code !== null && NOT_SENT_CODES.has(code)) ||
     error instanceof DirectAuthError ||
-    error instanceof DirectTargetError
+    error instanceof DirectTargetError ||
+    (error instanceof DirectProcessError && error.notSent)
   );
 }
 
@@ -116,6 +132,9 @@ export function classifyDirectError(
     return needsConnect(label);
   }
   if (error instanceof DirectTargetError) {
+    return { state: "unavailable", failure: "transport", reason: scrubText(error.message, scrub) };
+  }
+  if (error instanceof DirectProcessError) {
     return { state: "unavailable", failure: "transport", reason: scrubText(error.message, scrub) };
   }
   if (error instanceof DirectIncompatibleError) {

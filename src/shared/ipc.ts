@@ -862,6 +862,11 @@ export type DirectReference =
       auth: DirectAuth;
       /** The header that carries a key (key auth only); absent means Authorization: Bearer. */
       header?: string;
+      /**
+       * Set when the address carries a credential in its path: `url` is then masked and the full
+       * address stays in the vault. The value is a one-way fingerprint, to recognise it again.
+       */
+      secretAddress?: string;
     }
   | {
       kind: "direct";
@@ -1116,6 +1121,23 @@ export interface DirectAddSnapshot {
   preview: ConnectionPreview | null;
   /** The connection this flow replaces the access of, if any. */
   reconnectOf: string | null;
+  /** The local command as Bastion will run it, for the confirm-command step; null for addresses. */
+  command: DirectCommandView | null;
+}
+
+/** A local command as the person confirms it before Bastion runs it. Never holds secret values. */
+export interface DirectCommandView {
+  /** The canonical full command line shown to the person (no secret values). */
+  commandLine: string;
+  /** The executable, e.g. "npx". */
+  command: string;
+  args: string[];
+  runner: "npx" | "uvx" | "bunx" | "pipx" | null;
+  package: { name: string; version: string | null } | null;
+  /** false: the UI warns that the version is not pinned and suggests editing the command. */
+  pinned: boolean;
+  /** Variables the command needs; their values only go through the secure field. */
+  envNames: string[];
 }
 
 export interface DirectSecretInput {

@@ -23,18 +23,27 @@ import {
   scopedTools,
   toConnectionTool,
 } from "./codex-origin";
+import { commandLine } from "./command-spec";
 import type { ConnectionInput, ConnectionStore } from "./connection-store";
-import type { DirectClientPool } from "./direct-client";
+import type { DirectClientPool, DirectPoolTarget } from "./direct-client";
 import {
   classifyDirectError,
   classifyDirectResult,
+  DirectAuthError,
   scrubText,
   UNCERTAIN_RESULT,
   wasNotSent,
 } from "./direct-errors";
-import { DirectAddFlow, type DirectFlowDeps, hostLabel, toTarget } from "./direct-flow";
+import {
+  commandLabel,
+  DirectAddFlow,
+  type DirectFlowDeps,
+  hostLabel,
+  toStdioTarget,
+  toTarget,
+} from "./direct-flow";
 import type { probeServer } from "./direct-probe";
-import type { DirectSecretStore } from "./direct-secrets";
+import { addressSecretId, type DirectSecretStore } from "./direct-secrets";
 import type { FetchFn } from "./direct-url";
 import { redactError, redactText } from "./redact";
 
@@ -167,31 +176,73 @@ export class ConnectionsService {
   }
 
   /** Starts the add flow again for a direct connection, to replace its access. */
-  reconnect(connectionId: string): Promise<DirectAddSnapshot> {
+  async reconnect(connectionId: string): Promise<DirectAddSnapshot> {
     const connection = this.#store.get(connectionId);
-    if (!connection) return Promise.reject(new Error(`Unknown connection: ${connectionId}`));
-    if (connection.reference.kind !== "direct") {
-      return Promise.reject(
-        new Error("Only a connection configured in Bastion connects again here."),
+    if (!connection) throw new Error(`Unknown connection: ${connectionId}`);
+    const reference = connection.reference;
+    if (reference.kind !== "direct") {
+      throw new Error("Only a connection configured in Bastion connects again here.");
+    }
+    if (reference.transport === "stdio") {
+      // The same command, with its variable names, so the person enters their values again.
+      const names = reference.envNames.map((name) => `${name}=`);
+      return this.direct.start(
+        [...names, commandLine(reference.command, reference.args)].join(" "),
+        connection.id,
       );
     }
-    return this.direct.start(directAddress(connection.reference), connection.id);
+    if (reference.secretAddress) {
+      const saved = await this.#direct?.secrets.get(addressSecretId(connection.id));
+      if (saved?.kind !== "url") {
+        throw new Error(
+          "Bastion no longer has this server's full address on this computer. Remove it and add it again with its address.",
+        );
+      }
+      return this.direct.start(saved.url, connection.id);
+    }
+    return this.direct.start(directAddress(reference), connection.id);
   }
 
-  /** Forgets a connection; a direct one also loses its saved access and its open client. */
+  /**
+   * Forgets a connection; a direct one also loses its saved access and its running client or
+   * process. The access goes first, so it is gone even if the record cannot be removed.
+   */
   async remove(connectionId: string): Promise<ConnectionRemoveResult> {
-    const removed = await this.#store.remove(connectionId);
-    if (!removed) throw new Error(`Unknown connection: ${connectionId}`);
+    const connection = this.#store.get(connectionId);
+    if (!connection) throw new Error(`Unknown connection: ${connectionId}`);
     let revokeHint: string | null = null;
-    if (removed.reference.kind === "direct" && this.#direct) {
-      await this.#direct.secrets.delete(connectionId);
+    const reference = connection.reference;
+    if (reference.kind === "direct" && this.#direct) {
       await this.#direct.pool.close(connectionId);
-      if (removed.reference.transport !== "stdio" && removed.reference.auth !== "open") {
-        revokeHint = REMOVE_REVOKE_HINT;
-      }
+      await this.#direct.secrets.delete(connectionId);
+      await this.#direct.secrets.delete(addressSecretId(connectionId));
+      const hadAccess =
+        reference.transport === "stdio"
+          ? reference.envNames.length > 0
+          : reference.auth !== "open" || Boolean(reference.secretAddress);
+      if (hadAccess) revokeHint = REMOVE_REVOKE_HINT;
     }
-    this.#emit();
+    try {
+      const removed = await this.#store.remove(connectionId);
+      if (!removed) throw new Error(`Unknown connection: ${connectionId}`);
+    } finally {
+      this.#emit();
+    }
     return { revokeHint };
+  }
+
+  /**
+   * What the pool reaches for a saved direct connection: its command, or its address (a secret
+   * address comes from the vault; without it the person has to connect again).
+   */
+  async #directTarget(id: string, reference: DirectReference): Promise<DirectPoolTarget> {
+    if (reference.transport === "stdio") return toStdioTarget(reference);
+    if (!reference.secretAddress) return toTarget(reference);
+    const saved = await this.#direct?.secrets.get(addressSecretId(id));
+    if (saved?.kind !== "url") {
+      throw new DirectAuthError("Bastion no longer has this server's full address.");
+    }
+    return toTarget({ ...reference, url: saved.url });
   }
 
   /** Cancels the add flow and closes every direct client (app quit). */
@@ -320,7 +371,7 @@ export class ConnectionsService {
     let tools = connection.tools;
     const label = directLabel(reference);
     try {
-      if (reference.transport === "stdio" || !this.#direct) {
+      if (!this.#direct) {
         outcome = {
           state: "unavailable",
           failure: "incompatible",
@@ -328,7 +379,8 @@ export class ConnectionsService {
         };
       } else {
         const pool = this.#direct.pool;
-        const target = toTarget(reference);
+        // A local command is started here, on its first test or use, not when Bastion starts.
+        const target = await this.#directTarget(connection.id, reference);
         const listed = await pool.listTools(connection.id, target);
         // As for Codex: a retest keeps only the tools saved at confirm time.
         const saved = new Set(connection.tools.map((tool) => tool.name));
@@ -520,12 +572,13 @@ export class ConnectionsService {
     args: Record<string, unknown>,
   ): Promise<DynamicToolResult> {
     const label = directLabel(reference);
-    if (reference.transport === "stdio" || !this.#direct) {
+    if (!this.#direct) {
       return textResult(false, `Bastion cannot run ${connection.name} in this build.`);
     }
     let result: McpCallResult;
     try {
-      result = await this.#direct.pool.callTool(connection.id, toTarget(reference), toolName, args);
+      const target = await this.#directTarget(connection.id, reference);
+      result = await this.#direct.pool.callTool(connection.id, target, toolName, args);
     } catch (error) {
       const outcome = classifyDirectError(error, label);
       if (outcome.failure === "invalid-arguments") {
@@ -560,7 +613,7 @@ export class ConnectionsService {
 }
 
 function directLabel(reference: DirectReference): string {
-  return reference.transport === "stdio" ? reference.command : hostLabel(reference.url);
+  return reference.transport === "stdio" ? commandLabel(reference) : hostLabel(reference.url);
 }
 
 function rejectedArguments(message: string): string {

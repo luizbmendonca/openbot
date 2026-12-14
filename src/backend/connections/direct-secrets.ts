@@ -21,7 +21,14 @@ export type DirectSecret =
       /** The authorization server's metadata, so a renewal needs no new discovery. */
       metadata?: Record<string, unknown>;
     }
-  | { kind: "env"; values: Record<string, string> };
+  | { kind: "env"; values: Record<string, string> }
+  /** An address whose path carries a credential; kept under addressSecretId(id). */
+  | { kind: "url"; url: string };
+
+/** The vault entry that holds a connection's secret address (see DirectReference.secretAddress). */
+export function addressSecretId(id: string): string {
+  return `${id}#address`;
+}
 
 interface StoredEntry {
   vaultKind: VaultKind;
@@ -153,5 +160,6 @@ function isDirectSecret(value: unknown): value is DirectSecret {
     return typeof value.header === "string" && typeof value.value === "string";
   if (value.kind === "oauth") return isRecord(value.tokens) && isRecord(value.client);
   if (value.kind === "env") return isRecord(value.values);
+  if (value.kind === "url") return typeof value.url === "string";
   return false;
 }

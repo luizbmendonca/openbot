@@ -1,11 +1,20 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { DirectAuth, DirectHttpTransport } from "../../shared/ipc";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import type { DirectAuth, DirectHttpTransport, DirectReference } from "../../shared/ipc";
 import { getRecord, isRecord } from "../protocol";
 import type { McpCallResult, OriginTool } from "./codex-origin";
-import { DirectAuthError, DirectIncompatibleError, httpStatus } from "./direct-errors";
+import { commandSearchPath } from "./command-spec";
+import {
+  DirectAuthError,
+  DirectIncompatibleError,
+  DirectProcessError,
+  httpStatus,
+  scrubText,
+} from "./direct-errors";
 import { accessToken, expiresSoon, type OAuthSecret, refreshOAuthSecret } from "./direct-oauth";
 import type { DirectSecret } from "./direct-secrets";
 import { type FetchFn, guardedFetch } from "./direct-url";
@@ -22,10 +31,23 @@ export interface DirectHttpTarget {
   local: boolean;
 }
 
+/** A local command the pool runs (stdio), lazily: only when a list or call needs it. */
+export interface DirectStdioTarget {
+  transport: "stdio";
+  command: string;
+  args: string[];
+  /** Names of the environment values it gets from the env secret. */
+  envNames: string[];
+  /** The name the command goes by in reasons (its package, or the program). */
+  label: string;
+}
+
+export type DirectPoolTarget = DirectHttpTarget | DirectStdioTarget;
+
 export interface DirectToolList {
   tools: OriginTool[];
   /** The transport that answered (an SSE fallback when Streamable HTTP is not offered). */
-  transport: DirectHttpTransport;
+  transport: DirectReference["transport"];
   /** The server's own title or name, when it gives one. */
   serverName: string | null;
 }
@@ -40,6 +62,8 @@ export interface DirectClientPoolOptions {
   /** Keeps a renewed sign-in (a rotated refresh token) for a saved connection. */
   saveSecret?: (id: string, secret: DirectSecret) => Promise<void>;
   now?: () => number;
+  /** The PATH a local command is looked up in (see commandSearchPath). */
+  searchPath?: () => string;
 }
 
 /** The access one client sends; a renewed sign-in replaces it in place. */
@@ -53,10 +77,12 @@ interface PooledClient {
   client: Client;
   /** Set once the transport closed: the next request reconnects first. */
   closed: boolean;
-  target: DirectHttpTarget;
+  target: DirectPoolTarget;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** How much of a command's stderr is kept, to explain why it stopped. */
+const STDERR_TAIL = 2_000;
 const MAX_TOOL_PAGES = 20;
 
 /**
@@ -80,7 +106,7 @@ export class DirectClientPool {
    */
   async listTools(
     id: string,
-    target: DirectHttpTarget,
+    target: DirectPoolTarget,
     options: { secret?: DirectSecret | null; detect?: boolean } = {},
   ): Promise<DirectToolList> {
     const pooled = await this.#client(id, target, options.secret, options.detect === true);
@@ -104,7 +130,7 @@ export class DirectClientPool {
 
   async callTool(
     id: string,
-    target: DirectHttpTarget,
+    target: DirectPoolTarget,
     tool: string,
     args: Record<string, unknown>,
   ): Promise<McpCallResult> {
@@ -142,7 +168,7 @@ export class DirectClientPool {
 
   async #client(
     id: string,
-    target: DirectHttpTarget,
+    target: DirectPoolTarget,
     secret: DirectSecret | null | undefined,
     detect: boolean,
   ): Promise<PooledClient> {
@@ -165,11 +191,12 @@ export class DirectClientPool {
 
   async #connect(
     id: string,
-    target: DirectHttpTarget,
+    target: DirectPoolTarget,
     explicit: DirectSecret | null | undefined,
     detect: boolean,
   ): Promise<PooledClient> {
     const secret = explicit !== undefined ? explicit : await this.#options.secretFor(id);
+    if (target.transport === "stdio") return this.#spawn(target, secret);
     if (target.auth === "key" && secret?.kind !== "key") {
       throw new DirectAuthError("No access key is saved for this server.");
     }
@@ -219,6 +246,57 @@ export class DirectClientPool {
       }
       throw error;
     }
+  }
+
+  /**
+   * Runs a local command and connects to it over stdio. Only the command's declared environment
+   * values (from the vault) and a safe base environment reach it, with a PATH that includes the
+   * usual install folders. A command that cannot start or stops before answering becomes a
+   * DirectProcessError with a redacted tail of its stderr.
+   */
+  async #spawn(target: DirectStdioTarget, secret: DirectSecret | null): Promise<PooledClient> {
+    const values = secret?.kind === "env" ? secret.values : {};
+    const missing = target.envNames.filter((name) => !values[name]);
+    if (missing.length) {
+      throw new DirectAuthError(`No value is saved for ${missing.join(", ")}.`);
+    }
+    const env: Record<string, string> = {
+      PATH: (this.#options.searchPath ?? commandSearchPath)(),
+    };
+    for (const name of target.envNames) env[name] = values[name] as string;
+    const scrub = target.envNames.map((name) => values[name] as string);
+    const transport = new StdioClientTransport({
+      command: target.command,
+      args: target.args,
+      env,
+      stderr: "pipe",
+    });
+    let tail = "";
+    // Read stderr all along, so a chatty command never blocks on a full pipe.
+    transport.stderr?.on("data", (chunk: Buffer | string) => {
+      tail = (tail + chunk.toString()).slice(-STDERR_TAIL);
+    });
+    const client = new Client(
+      { name: "Bastion", version: this.#options.version ?? "0.0.0" },
+      { capabilities: {} },
+    );
+    const pooled: PooledClient = { client, closed: false, target };
+    client.onclose = () => {
+      pooled.closed = true;
+    };
+    try {
+      await client.connect(transport, { timeout: this.#timeout });
+    } catch (error) {
+      await client.close().catch(() => undefined);
+      // Let the last stderr chunks arrive before explaining.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      throw processError(error, target, scrubText(tail, scrub), scrub);
+    }
+    if (!client.getServerCapabilities()?.tools) {
+      await client.close().catch(() => undefined);
+      throw new DirectIncompatibleError("The command's server does not offer MCP tools.");
+    }
+    return pooled;
   }
 
   /**
@@ -290,9 +368,48 @@ export class DirectClientPool {
   }
 }
 
-function sameTarget(a: DirectHttpTarget, b: DirectHttpTarget): boolean {
+function sameTarget(a: DirectPoolTarget, b: DirectPoolTarget): boolean {
+  if (a.transport === "stdio" || b.transport === "stdio") {
+    return (
+      a.transport === "stdio" &&
+      b.transport === "stdio" &&
+      a.command === b.command &&
+      a.args.join("\u0000") === b.args.join("\u0000") &&
+      a.envNames.join("\u0000") === b.envNames.join("\u0000")
+    );
+  }
   return (
     a.url === b.url && a.transport === b.transport && a.auth === b.auth && a.header === b.header
+  );
+}
+
+/** Why a local command did not connect, for the person; never quotes a secret value. */
+function processError(
+  error: unknown,
+  target: DirectStdioTarget,
+  tail: string,
+  scrub: readonly string[],
+): Error {
+  const code = isRecord(error) && typeof error.code === "string" ? error.code : null;
+  const output = tail.replace(/\s+/g, " ").trim().slice(-300);
+  const last = output ? ` Its last output: "${output}"` : "";
+  if (code === "ENOENT") {
+    return new DirectProcessError(
+      `Bastion could not find "${target.command}" on this computer. Install it, or enter the program's full path.`,
+    );
+  }
+  if (code === "EACCES") {
+    return new DirectProcessError(`Bastion is not allowed to run "${target.command}".`);
+  }
+  if (error instanceof McpError && error.code === ErrorCode.ConnectionClosed) {
+    return new DirectProcessError(`${target.label} stopped before it answered.${last}`);
+  }
+  if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) {
+    return new DirectProcessError(`${target.label} did not answer in time.${last}`);
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return new DirectProcessError(
+    `${target.label} could not start: ${scrubText(message, scrub).slice(0, 200)}.${last}`,
   );
 }
 

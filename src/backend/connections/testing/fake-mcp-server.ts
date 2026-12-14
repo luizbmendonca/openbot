@@ -65,6 +65,8 @@ export interface FakeMcpOptions {
   key?: string;
   header?: string;
   name?: string;
+  /** The MCP endpoint's path (default /mcp), e.g. one that carries a secret segment. */
+  path?: string;
 }
 
 /** A real MCP server (SDK McpServer) on 127.0.0.1:0 for tests of direct connections. */
@@ -291,7 +293,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       }
       return send(response, 404, "text/plain", "not found");
     }
-    if (url.pathname.replace(/\/$/, "") !== "/mcp")
+    if (url.pathname.replace(/\/$/, "") !== (options.path ?? "/mcp"))
       return send(response, 404, "text/plain", "not found");
     // Stateless Streamable HTTP: a server and transport per request.
     const server = mcp();
@@ -355,7 +357,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
   await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
   const { port } = http.address() as AddressInfo;
   fake.origin = `http://127.0.0.1:${port}`;
-  fake.url = `${fake.origin}/mcp`;
+  fake.url = `${fake.origin}${options.path ?? "/mcp"}`;
   fake.close = async () => {
     for (const transport of sseSessions.values()) await transport.close().catch(() => undefined);
     http.closeAllConnections();
