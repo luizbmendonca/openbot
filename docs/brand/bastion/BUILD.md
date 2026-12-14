@@ -6,12 +6,12 @@ O acervo fica no ChatGPT Sites. Os artefatos já saem do build com os ícones em
 
 | Destino | Arquivo que entra no build |
 | --- | --- |
-| macOS · app, Dock e DMG | [icon.icns](https://bastion-assets.bmn-luiz.chatgpt.site/v1/icon.icns) |
-| Windows · app, atalhos e NSIS | [icon.ico](https://bastion-assets.bmn-luiz.chatgpt.site/v1/icon.ico) |
-| Linux · AppImage e menu de aplicativos | [icon.png](https://bastion-assets.bmn-luiz.chatgpt.site/v1/icon.png) |
-| Janela do app | [O mesmo PNG](https://bastion-assets.bmn-luiz.chatgpt.site/v1/icon.png), incluído localmente pelo Vite. |
+| macOS · app, Dock e DMG | [icon.icns](https://bastion-assets.bmn-luiz.chatgpt.site/v2/icon.icns) |
+| Windows · app, atalhos e NSIS | [icon.ico](https://bastion-assets.bmn-luiz.chatgpt.site/v2/icon.ico) |
+| Linux · AppImage e menu de aplicativos | [icon.png](https://bastion-assets.bmn-luiz.chatgpt.site/v2/icon.png) |
+| Janela do app | [O mesmo PNG](https://bastion-assets.bmn-luiz.chatgpt.site/v2/icon.png), incluído localmente pelo Vite. |
 
-A [branch do piloto](https://github.com/luizbmendonca/openbot/tree/codex/bastion-piloto) usa `scripts/prepare-bastion-assets.ts` antes de empacotar, com o diretório HTTPS `https://bastion-assets.bmn-luiz.chatgpt.site/v1/` como padrão. `BASTION_BRAND_URL` permite informar um espelho com os mesmos arquivos. `BASTION_BRAND_DIR` permite usar uma cópia local. O nome exibido na instalação e no app é **Bastion**.
+A [branch do piloto](https://github.com/luizbmendonca/openbot/tree/codex/bastion-piloto) usa `scripts/prepare-bastion-assets.ts` antes de empacotar, com o diretório HTTPS `https://bastion-assets.bmn-luiz.chatgpt.site/v2/` como padrão. `BASTION_BRAND_URL` permite informar um espelho com os mesmos arquivos. `BASTION_BRAND_DIR` permite usar uma cópia local. O nome exibido na instalação e no app é **Bastion**.
 
 ## Desktop Bastion nesta base
 

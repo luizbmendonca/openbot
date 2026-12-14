@@ -69,7 +69,7 @@ describe("prepareBastionAssets", () => {
       }),
     ).resolves.toBe("prepared");
     expect(String(fetchSpy.mock.calls[0]?.[0])).toMatch(
-      /^https:\/\/bastion-assets\.bmn-luiz\.chatgpt\.site\/v1\/icon\./,
+      /^https:\/\/bastion-assets\.bmn-luiz\.chatgpt\.site\/v2\/icon\./,
     );
     await expect(readFile(join(outputDir, "renderer", "icon.png"), "utf8")).resolves.toBe(
       "fixture png",

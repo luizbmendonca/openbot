@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
  * Bastion brand art is not committed. It is downloaded from the public catalog at build time and
  * accepted only when its SHA-256 matches the pinned value. See docs/brand/bastion/BUILD.md.
  */
-export const DEFAULT_BRAND_URL = "https://bastion-assets.bmn-luiz.chatgpt.site/v1/";
+export const DEFAULT_BRAND_URL = "https://bastion-assets.bmn-luiz.chatgpt.site/v2/";
 export const DEFAULT_AVATAR_PACK_URL =
   "https://bastion-assets.bmn-luiz.chatgpt.site/avatars/v1/pack.json";
 export const AVATAR_PACK_SHA256 =
@@ -22,7 +22,7 @@ export interface BrandAsset {
 
 /** Pinned SHA-256 of the published icon.icns. */
 export const BASTION_ICNS_SHA256 =
-  "3a09d973f7bdc8ff388f479bb1705a32b4ffedb6e148a306d30977a41e3f6512";
+  "eacbe8789807124e2d50d95a86db3e3c856616c756fc372e8a474bc4106857cd";
 
 export const BASTION_ICON_ASSETS: readonly BrandAsset[] = [
   {
