@@ -857,6 +857,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           ? question.question
           : "Claude needs more information.",
       options: Array.isArray(question.options) ? question.options : undefined,
+      ...(question.multiSelect === true ? { multiSelect: true } : {}),
     }));
     const result = await this.#callServerRequest("item/tool/requestUserInput", {
       threadId,

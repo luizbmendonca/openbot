@@ -14,10 +14,12 @@ import {
   parseSetupPrompt,
   parseSetupQuestions,
   promptRequest,
+  questionsRequest,
 } from "./agent-setup-drafter";
 
 const IDENTITY = { name: "Revisor de contratos", purpose: "Revisa contratos de fornecedor" };
 const MODEL = { model: "gpt-5.6-luna", effort: "medium" };
+const questionsRequestText = () => questionsRequest(IDENTITY);
 
 describe("parseSetupQuestions", () => {
   it("reads the first JSON object around fences and text, and clamps it", () => {
@@ -68,6 +70,27 @@ describe("parseSetupQuestions", () => {
     expect(parseSetupQuestions('{"questions":[]}')).toEqual([]);
   });
 
+  it("keeps multiSelect only when it is true and there are options to pick", () => {
+    const questions = parseSetupQuestions(
+      JSON.stringify({
+        questions: [
+          {
+            id: "emails",
+            question: "O que fazer?",
+            options: ["Arquivar", "Responder"],
+            multiSelect: true,
+          },
+          { id: "tone", question: "Qual tom?", options: ["Formal", "Leve"], multiSelect: false },
+          { id: "free", question: "Algo mais?", multiSelect: true },
+          { id: "odd", question: "E isto?", options: ["a", "b"], multiSelect: "yes" },
+        ],
+      }),
+    );
+    expect(questions[0]).toMatchObject({ id: "emails", multiSelect: true });
+    expect(questions.slice(1).map((question) => "multiSelect" in question)).toEqual([false, false]);
+    expect(questionsRequestText()).toContain('"multiSelect": true');
+  });
+
   it("rejects an answer without a questions list", () => {
     expect(() => parseSetupQuestions("I have no questions.")).toThrow();
     expect(() => parseSetupQuestions('{"prompt":"x"}')).toThrow();
@@ -84,6 +107,44 @@ describe("parseSetupPrompt", () => {
   it("rejects an empty or missing prompt", () => {
     expect(() => parseSetupPrompt('{"prompt":"   "}')).toThrow();
     expect(() => parseSetupPrompt("no json")).toThrow();
+  });
+});
+
+describe("templatePrompt", () => {
+  it("writes the same sections as a drafted prompt, sorting answers by their question", () => {
+    const questions = parseSetupQuestions(
+      JSON.stringify({
+        questions: [
+          { id: "avoid", header: "Evitar", question: "O que nunca fazer?" },
+          {
+            id: "check",
+            header: "Conferir",
+            question: "O que sempre conferir?",
+            options: ["Multa", "Prazo"],
+            multiSelect: true,
+          },
+          { id: "tone", header: "Tom", question: "Qual tom?" },
+        ],
+      }),
+    );
+    const prompt = templatePrompt({
+      ...IDENTITY,
+      questions,
+      answers: { avoid: ["Assinar"], check: ["Multa", "Prazo"], tone: [] },
+    });
+    expect(prompt.split("\n").filter((line) => line.startsWith("## "))).toEqual([
+      "## Role",
+      "## How to work",
+      "## Always",
+      "## Avoid",
+      "## Answer format",
+    ]);
+    expect(prompt).toContain("You are Revisor de contratos.");
+    expect(prompt).toContain("## Always\n- O que sempre conferir? Multa, Prazo");
+    expect(prompt).toContain("## Avoid\n- O que nunca fazer? Assinar");
+    expect(prompt).not.toContain("Qual tom?");
+    // With no answers, the Always and Avoid sections are left out.
+    expect(templatePrompt(IDENTITY)).not.toMatch(/## (Always|Avoid)/);
   });
 });
 
@@ -140,6 +201,16 @@ describe("drafting with fallbacks", () => {
     const text = promptRequest({ ...IDENTITY, questions, answers: { a: ["Fornecedor"], b: [] } });
     expect(text).toContain("Quais contratos? Fornecedor");
     expect(text).toContain("Qual tom? (skipped)");
+    // Several answers to one question are joined.
+    expect(
+      promptRequest({ ...IDENTITY, questions, answers: { a: ["Fornecedor", "Cliente"] } }),
+    ).toContain("Quais contratos? Fornecedor, Cliente");
+    // The draft is written for the model: second person, short sections, the person's language.
+    expect(text).toContain("second person");
+    expect(text).toContain("Role, How to work, Always, Avoid, Answer format");
+    expect(text).toContain("Leave out any section");
+    expect(text).toContain("headings included, in the language the person used");
+    expect(text).toContain("under 300 words");
     const drafted = await draftSetupPrompt(
       async () => '{"prompt":"Você revisa contratos."}',
       MODEL,

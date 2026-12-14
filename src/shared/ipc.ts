@@ -595,6 +595,8 @@ export interface AgentPromptQuestion {
   question: string;
   isSecret: boolean;
   options: Array<{ label: string; description: string }> | null;
+  /** True when several options can apply at once; the person may also add their own answer. */
+  multiSelect?: boolean;
 }
 
 export interface RespondToPromptInput {

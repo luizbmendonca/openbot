@@ -15,9 +15,10 @@
  * Set OPENBOT_E2E_KEEP=1 to keep the temp profile.
  *
  * Steps: + → Create new agent → model → name and purpose; the app closes and reopens and the
- * creation resumes at the same step with the real name; Help me write it → two questions
- * answered, the third skipped → the proposal, one sentence changed, saved → a contract is
- * reviewed without the penalty clause → Context → Edit, "Sempre aponte a cláusula de multa." →
+ * creation resumes at the same step with the real name; Help me write it → two options picked on
+ * the multi-select question, one more answered, the third skipped → the sectioned proposal, one
+ * line changed, saved → a contract is reviewed without the penalty clause → Settings previews the
+ * prompt → Edit in Context → Edit, "Sempre aponte a cláusula de multa." →
  * "Instructions updated" → the next contract review points the penalty clause out. A legacy
  * agent (description, no conversation) gets no guided flow and shows its description in Context.
  */
@@ -40,8 +41,8 @@ const LEGACY_NAME = "Assistente de compras";
 const LEGACY_DESCRIPTION =
   "Você acompanha os pedidos de compra da empresa. Confira fornecedor, prazo de entrega e valor antes de aprovar qualquer pedido.";
 /** The sentence of the proposal the owner rewrites, and what replaces it. */
-const ORIGINAL_SENTENCE = "Responda em tópicos curtos.";
-const CHANGED_SENTENCE = "Responda em português, em no máximo cinco tópicos.";
+const ORIGINAL_SENTENCE = "- Responda em tópicos curtos.";
+const CHANGED_SENTENCE = "- Responda em português, em no máximo cinco tópicos.";
 const PENALTY_RULE = "Sempre aponte a cláusula de multa.";
 const CONTRACT_1 =
   "Contrato de fornecimento de embalagens: vigência de 12 meses, R$ 8.000 por mês, reajuste anual pelo IPCA, multa de 10% por rescisão antecipada.";
@@ -82,7 +83,7 @@ const save = () => fs.writeFileSync(statePath, JSON.stringify(state));
 const log = (entry) => fs.appendFileSync(statePath + ".log", JSON.stringify(entry) + "\\n");
 const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 const QUESTIONS = { questions: [
-  { id: "q1", header: "Para quem", question: "Para quem você revisa esses contratos?", options: ["Compras", "Jurídico", "Diretoria"] },
+  { id: "q1", header: "Para quem", question: "Para quem você revisa esses contratos?", options: ["Compras", "Jurídico", "Diretoria"], multiSelect: true },
   { id: "q2", header: "Tom", question: "Que tom as revisões devem ter?", options: ["Direto e objetivo", "Detalhado"] },
   { id: "q3", header: "Valores", question: "Algum valor acima do qual eu devo pedir aprovação?", options: ["R$ 10.000", "R$ 50.000"] }
 ] };
@@ -95,13 +96,19 @@ function draftPrompt(request) {
   const who = answers[QUESTIONS.questions[0].question];
   const tone = answers[QUESTIONS.questions[1].question];
   return [
-    "Você é o Revisor de contratos. Revise contratos de fornecedor antes da assinatura.",
-    who ? "Você trabalha para a equipe de " + who + "." : "",
-    "Em cada contrato, confira prazo, valor, reajuste e responsabilidades de cada parte.",
-    tone ? "Tom: " + tone.toLowerCase() + "." : "",
-    "Não invente cláusulas que não estão no texto.",
-    "Responda em tópicos curtos."
-  ].filter(Boolean).join("\\n");
+    "## Função",
+    "Você é o Revisor de contratos. Você revisa contratos de fornecedor antes da assinatura" + (who ? ", para " + who + "." : "."),
+    "",
+    "## Como trabalhar",
+    "- Em cada contrato, confira prazo, valor, reajuste e responsabilidades de cada parte.",
+    tone ? "- Use um tom " + tone.toLowerCase() + "." : null,
+    "",
+    "## Evite",
+    "- Não invente cláusulas que não estão no texto.",
+    "",
+    "## Formato da resposta",
+    "- Responda em tópicos curtos."
+  ].filter((line) => line !== null).join("\\n");
 }
 function review(instructions) {
   if (!/Revisor de contratos/.test(instructions)) return "Recebi o texto. (sem instruções de revisão)";
@@ -290,6 +297,29 @@ async function openContext(page: Page) {
   return context;
 }
 
+/** Settings' Instructions preview, then its "Edit in Context" button, onto the Context tab. */
+async function openContextFromSettings(page: Page) {
+  await page.getByRole("button", { name: "View agent settings" }).click();
+  const settings = page.getByRole("complementary", { name: "Agent settings" });
+  const instructions = settings.getByRole("region", { name: "Instructions" });
+  await instructions.waitFor();
+  const preview = (
+    await instructions.getByTestId("settings-instructions-preview").innerText()
+  ).trim();
+  assert(preview.startsWith("## Função"), `Settings previews the prompt (got ${preview})`);
+  await instructions.getByRole("button", { name: "Edit in Context" }).click();
+  const panel = page.getByTestId("subagents-panel");
+  await panel.waitFor();
+  const selected = panel.getByRole("tab", { name: "Context" });
+  assert(
+    (await selected.getAttribute("aria-selected")) === "true",
+    "Edit in Context opens Context",
+  );
+  const context = panel.getByRole("region", { name: "Context" });
+  await context.waitFor();
+  return context;
+}
+
 async function closePanel(page: Page): Promise<void> {
   const close = page.getByRole("button", { name: "Close subagents" });
   if (await close.count()) await close.click();
@@ -422,11 +452,18 @@ async function main(): Promise<void> {
     await shot(page, "08-criacao-retomada-apos-reiniciar.png");
     results.push("2 restart mid-creation → resumes at the writing step with the real name: passed");
 
-    // 3. Help me write it → two questions answered, the third skipped.
+    // 3. Help me write it → two questions answered (two options picked on the first), the third
+    // skipped.
     await resumed.getByRole("button", { name: "Help me write it" }).click();
     const card = resumed.getByRole("region", { name: "Agent question" });
     await card.getByText("Para quem você revisa esses contratos?").waitFor();
-    await card.getByRole("textbox", { name: "Para quem" }).fill("Compras e jurídico");
+    const forWhom = card.getByRole("group", { name: "Para quem" });
+    await forWhom.getByRole("button", { name: "Compras" }).click();
+    await forWhom.getByRole("button", { name: "Jurídico" }).click();
+    assert(
+      (await forWhom.locator('button[aria-pressed="true"]').count()) === 2,
+      "two options picked on the multi-select question",
+    );
     await card.getByRole("button", { name: "Direto e objetivo" }).click();
     await card.getByRole("button", { name: "Skip Valores" }).click();
     await card.locator('button[aria-label="Skip Valores"][aria-pressed="true"]').waitFor();
@@ -439,7 +476,15 @@ async function main(): Promise<void> {
     await editor.waitFor();
     const proposed = await editor.inputValue();
     assert(proposed.includes("Revisor de contratos"), "proposal names the agent");
-    assert(proposed.includes("Compras e jurídico"), "proposal uses the first answer");
+    assert(proposed.includes("Compras, Jurídico"), "proposal uses both picked answers");
+    for (const heading of [
+      "## Função",
+      "## Como trabalhar",
+      "## Evite",
+      "## Formato da resposta",
+    ]) {
+      assert(proposed.includes(heading), `proposal has the section ${heading}`);
+    }
     assert(proposed.includes("direto e objetivo"), "proposal uses the second answer");
     assert(!/multa/i.test(proposed), "proposal does not mention the penalty clause");
     assert(proposed.includes(ORIGINAL_SENTENCE), "proposal has the sentence the owner rewrites");
@@ -447,7 +492,9 @@ async function main(): Promise<void> {
     await shot(page, "03-proposta-de-prompt.png");
     await proposal.getByRole("button", { name: "Save" }).click();
     await page.getByRole("article", { name: "Create agent" }).waitFor({ state: "detached" });
-    results.push("3 Help me write it → 2 answers + 1 skip → proposal edited and saved: passed");
+    results.push(
+      "3 Help me write it → 2 options picked + 1 answer + 1 skip → sectioned proposal edited and saved: passed",
+    );
 
     // 5. A contract is reviewed following the prompt: no penalty clause.
     const replies = page.locator("article.message-entry-bot");
@@ -462,8 +509,8 @@ async function main(): Promise<void> {
     await shot(page, "04-primeira-revisao-sem-multa.png");
     results.push(`4 first contract → "${firstText}": passed`);
 
-    // 6. Context → Edit, append the penalty rule, save.
-    const contextTab = await openContext(page);
+    // 6. Settings shows the start of the prompt; Edit in Context → Edit, append the rule, save.
+    const contextTab = await openContextFromSettings(page);
     const saved = (await contextTab.locator(".context-tab-prompt").innerText()).trim();
     assert(
       saved.includes(CHANGED_SENTENCE),

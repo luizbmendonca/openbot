@@ -29,8 +29,13 @@ export function roleFromPurpose(purpose: string): string {
   return `${line.slice(0, AGENT_ROLE_MAX_LENGTH - 1).trimEnd()}…`;
 }
 
+/** The sections of an initial prompt, in order; a section with nothing to say is left out. */
+export const PROMPT_SECTIONS = ["Role", "How to work", "Always", "Avoid", "Answer format"] as const;
+type PromptSection = (typeof PROMPT_SECTIONS)[number];
+
 /**
- * The deterministic starting prompt built from what the person said while creating the agent.
+ * The deterministic starting prompt built from what the person said while creating the agent,
+ * written for the agent's model: second person, in the same short sections as a drafted prompt.
  * It is only a proposal: nothing becomes the agent's prompt until the person saves it.
  */
 export function templatePrompt(input: {
@@ -39,27 +44,40 @@ export function templatePrompt(input: {
   questions?: AgentPromptQuestion[];
   answers?: Record<string, string[]>;
 }): string {
-  const name = input.name.trim();
-  const purpose = sentence(input.purpose);
-  const answered = (input.questions ?? []).flatMap((question) => {
+  const sections: Record<PromptSection, string[]> = {
+    Role: [`You are ${input.name.trim()}. Your purpose: ${sentence(input.purpose)}`],
+    "How to work": [
+      "- Stay focused on this purpose. If a request falls outside it, say so briefly and help if you reasonably can.",
+      "- When something important is unclear, ask one short question instead of guessing.",
+    ],
+    Always: [],
+    Avoid: [],
+    "Answer format": [
+      "- Be direct and concise: lead with the answer, then the details that matter.",
+      "- Say plainly what you did, what you could not do, and what you need from me.",
+    ],
+  };
+  for (const question of input.questions ?? []) {
     const answer = (input.answers?.[question.id] ?? [])
       .map((value) => value.trim())
       .filter(Boolean)
       .join(", ");
-    return answer ? [`- ${question.question.trim()} ${answer}`] : [];
-  });
-  return [
-    `You are ${name}.`,
-    "",
-    `Your purpose: ${purpose}`,
-    ...(answered.length > 0 ? ["", "What I told you when I created you:", ...answered] : []),
-    "",
-    "How you work:",
-    "- Stay focused on this purpose. If a request falls outside it, say so briefly and help if you reasonably can.",
-    "- When something important is unclear, ask one short question instead of guessing.",
-    "- Be direct and concise: lead with the answer, then the details that matter.",
-    "- Say plainly what you did, what you could not do, and what you need from me.",
-  ].join("\n");
+    if (!answer) continue;
+    sections[sectionFor(question)].push(`- ${question.question.trim()} ${answer}`);
+  }
+  return PROMPT_SECTIONS.filter((section) => sections[section].length > 0)
+    .map((section) => [`## ${section}`, ...sections[section]].join("\n"))
+    .join("\n\n");
+}
+
+/** Where an answer goes in the template, guessed from the words of its question. */
+function sectionFor(question: AgentPromptQuestion): PromptSection {
+  const text = `${question.header} ${question.question}`.toLowerCase();
+  const mentions = (words: string) => new RegExp(`(?<!\\p{L})(${words})(?!\\p{L})`, "u").test(text);
+  if (mentions("avoid|never|don't|do not|evitar|evite|nunca|não")) return "Avoid";
+  if (mentions("always|check|point out|sempre|verificar|conferir|apontar")) return "Always";
+  if (mentions("format|formato|length|tamanho")) return "Answer format";
+  return "How to work";
 }
 
 function sentence(value: string): string {

@@ -1173,6 +1173,101 @@ describe("OpenBot connected desktop shell", () => {
     expect(window.openbot.agent.draftSetup).toHaveBeenCalledTimes(1);
   });
 
+  it("lets a multi-select question take several options and an answer of its own", async () => {
+    const questions: AgentPromptQuestion[] = [
+      {
+        id: "checks",
+        header: "Always check",
+        question: "What should it always check?",
+        isSecret: false,
+        multiSelect: true,
+        options: [
+          { label: "Penalty clause", description: "" },
+          { label: "Deadlines", description: "" },
+          { label: "Renewal terms", description: "" },
+        ],
+      },
+      SETUP_QUESTIONS[1] as AgentPromptQuestion,
+    ];
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "questions",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          questions,
+          // Resumed: one option was already picked, plus a typed answer.
+          answers: { checks: ["Deadlines", "Signatures"] },
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      { prompt: "Drafted." },
+    );
+    render(() => <App />);
+    const group = await screen.findByRole("group", { name: "Always check" });
+    expect(screen.getByText("Pick all that apply, or add your own.")).toBeInTheDocument();
+    const penalty = within(group).getByRole("button", { name: "Penalty clause" });
+    const deadlines = within(group).getByRole("button", { name: "Deadlines" });
+    expect(penalty).toHaveAttribute("aria-pressed", "false");
+    expect(deadlines).toHaveAttribute("aria-pressed", "true");
+    const own = screen.getByRole("textbox", { name: "Your own answer: Always check" });
+    expect(own).toHaveValue("Signatures");
+
+    await fireEvent.click(penalty);
+    expect(penalty).toHaveAttribute("aria-pressed", "true");
+    // Picking twice unpicks; a single-choice question still takes one answer.
+    await fireEvent.click(within(group).getByRole("button", { name: "Renewal terms" }));
+    await fireEvent.click(within(group).getByRole("button", { name: "Renewal terms" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Tone" }), {
+      target: { value: "Formal" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenCalledWith({
+        botId: "bot-new",
+        stage: "questions",
+        answers: { checks: ["Penalty clause", "Deadlines", "Signatures"], tone: ["Formal"] },
+      }),
+    );
+    expect(await screen.findByRole("textbox", { name: "Proposed prompt" })).toHaveValue("Drafted.");
+  });
+
+  it("asks to answer or skip a multi-select question left empty", async () => {
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "questions",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          questions: [{ ...(SETUP_QUESTIONS[0] as AgentPromptQuestion), multiSelect: true }],
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      { prompt: "Drafted." },
+    );
+    render(() => <App />);
+    await screen.findByRole("group", { name: "Which contracts" });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByText("Answer this question or skip it.")).toBeInTheDocument();
+    expect(window.openbot.agent.draftSetup).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole("button", { name: "Skip Which contracts" }));
+    expect(screen.queryByRole("group", { name: "Which contracts" })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenCalledWith({
+        botId: "bot-new",
+        stage: "questions",
+        answers: { scope: [] },
+      }),
+    );
+  });
+
   it("goes straight to the template with a quiet note when drafting fails", async () => {
     useGuidedCreationBackend(
       {
@@ -2943,6 +3038,51 @@ describe("OpenBot connected desktop shell", () => {
     const line = await screen.findByRole("note");
     expect(line).toHaveTextContent("Instructions updated");
     expect(line).toHaveClass("conversation-notice");
+  });
+
+  it("previews the instructions in Settings and opens them in Context", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([
+      {
+        ...(BOTS[0] as BotSummary),
+        description:
+          "## Role\nYou are Chief.\n\n## Always\n- Point out the penalty clause.\n- Check dates.",
+      },
+      ...BOTS.slice(1),
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(screen.getByRole("button", { name: "View agent settings" }));
+    const settings = screen.getByRole("complementary", { name: "Agent settings" });
+    const section = within(settings).getByRole("region", { name: "Instructions" });
+    // The first three lines of the prompt, blank lines left out.
+    expect(within(section).getByTestId("settings-instructions-preview").textContent).toBe(
+      "## Role\nYou are Chief.\n## Always",
+    );
+
+    await fireEvent.click(within(section).getByRole("button", { name: "Edit in Context" }));
+    expect(screen.queryByRole("complementary", { name: "Agent settings" })).not.toBeInTheDocument();
+    const panel = screen.getByRole("complementary", { name: "Subagents" });
+    expect(within(panel).getByRole("tab", { name: "Context" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(within(panel).getByRole("button", { name: "Edit" })).toBeInTheDocument();
+  });
+
+  it("says when an agent has no instructions yet in Settings", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([
+      { ...(BOTS[0] as BotSummary), description: "" },
+      ...BOTS.slice(1),
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(screen.getByRole("button", { name: "View agent settings" }));
+    const section = within(screen.getByRole("complementary", { name: "Agent settings" })).getByRole(
+      "region",
+      { name: "Instructions" },
+    );
+    expect(within(section).getByText("No instructions yet.")).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Edit in Context" })).toBeInTheDocument();
   });
 
   it("rejects a prompt save failure without leaving the editor", async () => {

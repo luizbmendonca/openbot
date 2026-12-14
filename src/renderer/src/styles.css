@@ -4215,6 +4215,12 @@ textarea {
   border-radius: 9px;
 }
 
+.choice-options-multi {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+
 .choice-option {
   display: flex;
   width: 100%;
@@ -5932,6 +5938,74 @@ textarea {
   gap: 6px;
   color: rgba(255, 255, 255, 0.55);
   font-size: 11px;
+}
+
+.prompt-question .choice-option-multi {
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: center;
+}
+
+.prompt-question .choice-option-multi small {
+  grid-column: 2;
+}
+
+.choice-check {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 4px;
+  color: var(--openbot-white);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.choice-option-selected .choice-check {
+  border-color: rgba(255, 255, 255, 0.6);
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.prompt-question-multi {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.agent-settings-instructions {
+  margin: 0 0 20px;
+}
+
+.agent-settings-instructions-preview {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0 0 10px;
+  padding: 0 2px;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  line-height: 17px;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.agent-settings-instructions-empty {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.agent-settings-instructions-button {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 6px 10px;
+  color: var(--openbot-white);
+  font-size: 12px;
+}
+
+.agent-settings-instructions-button:hover {
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .prompt-question-hint {

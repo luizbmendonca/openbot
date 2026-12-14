@@ -63,8 +63,9 @@ export function questionsRequest(identity: SetupIdentity): string {
     `Ask at most ${MAX_SETUP_QUESTIONS} short questions whose answers would most improve this agent's instructions: for example who it works for, the tone, what it must always check or point out, what to avoid, or the format of its answers.`,
     "Do not ask what the name and purpose already make clear. Ask fewer questions, or none, when nothing important is missing.",
     "Each question can offer up to 4 short example answers the person can pick from; they can also type their own.",
+    'Set "multiSelect": true when several answers can apply at once (for example what to do with emails, what to always check, or what to avoid), so the person can pick more than one; leave it false when only one answer makes sense (for example the tone).',
     "Never ask for passwords, keys, tokens or other secrets.",
-    'Answer with exactly this JSON shape: {"questions":[{"id":"q1","header":"Two or three words","question":"The question?","options":["Example answer","Another one"]}]}',
+    'Answer with exactly this JSON shape: {"questions":[{"id":"q1","header":"Two or three words","question":"The question?","options":["Example answer","Another one"],"multiSelect":false}]}',
   ].join("\n");
 }
 
@@ -87,10 +88,13 @@ export function promptRequest(
     `What it is for: ${input.purpose}`,
     ...(answered.length ? ["", "The person's answers:", ...answered] : []),
     "",
-    'Write this agent\'s initial instructions, addressed to the agent ("You are …"). Cover its purpose, how it should work, what it must always do and what it should avoid, using the answers. Skip what was skipped.',
-    "Keep it concise and practical: plain text or light Markdown, under 300 words. Do not invent facts, names, rules or policies the person did not give.",
-    `Write the instructions in the language the person used for the name and purpose. At most ${AGENT_INSTRUCTIONS_MAX_LENGTH} characters.`,
-    'Answer with exactly this JSON shape: {"prompt":"The instructions."}',
+    'Write this agent\'s initial instructions. The agent\'s model reads them before every message, so write them for the model to follow: address the agent directly in the second person ("You are …", "You …").',
+    "Use these short sections, in this order, each under a light Markdown heading (## Heading) translated into the person's language: Role, How to work, Always, Avoid, Answer format.",
+    "Role is one or two sentences on who the agent is, who it works for and its purpose. Write the other sections as short bullet points (- …).",
+    "Use the answers; skip what was skipped. Leave out any section that nothing the person said supports; never fill one with generic advice.",
+    "Keep it concise and practical, under 300 words. Do not invent facts, names, rules or policies the person did not give.",
+    `Write everything, headings included, in the language the person used for the name and purpose. At most ${AGENT_INSTRUCTIONS_MAX_LENGTH} characters.`,
+    'Answer with exactly this JSON shape, line breaks escaped as \\n: {"prompt":"## Role\\nYou are …"}',
   ].join("\n");
 }
 
@@ -150,6 +154,7 @@ export function parseSetupQuestions(text: string): AgentPromptQuestion[] {
       question,
       isSecret: false,
       options: options.length ? options : null,
+      ...(raw.multiSelect === true && options.length > 1 ? { multiSelect: true } : {}),
     });
   }
   return questions;

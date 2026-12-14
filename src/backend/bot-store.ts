@@ -472,6 +472,7 @@ function isSetupQuestion(value: unknown): boolean {
     typeof value.header === "string" &&
     typeof value.question === "string" &&
     typeof value.isSecret === "boolean" &&
+    (value.multiSelect === undefined || typeof value.multiSelect === "boolean") &&
     (value.options === null || Array.isArray(value.options))
   );
 }

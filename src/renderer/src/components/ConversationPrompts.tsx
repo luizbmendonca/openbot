@@ -77,6 +77,7 @@ export function ChoiceCard(props: {
 /**
  * The question card. With `allowSkip`, each question can be skipped: a skipped question is sent
  * with no answer. `initialAnswers` fills the card again, for example when a step is resumed.
+ * A `multiSelect` question lets the person pick several options and add an answer of their own.
  */
 export function PromptCard(props: {
   questions: AgentPromptQuestion[];
@@ -85,9 +86,31 @@ export function PromptCard(props: {
   initialAnswers?: Record<string, string[]>;
   submitLabel?: string;
 }) {
+  const optionLabels = (question: AgentPromptQuestion) =>
+    (question.options ?? []).map((option) => option.label);
+  const initial = (question: AgentPromptQuestion) =>
+    (props.initialAnswers?.[question.id] ?? []).filter((value) => value.trim());
+  /** The typed answer of each question; for a single choice, also the option picked. */
   const [answers, setAnswers] = createSignal<Record<string, string>>(
     Object.fromEntries(
-      Object.entries(props.initialAnswers ?? {}).map(([id, values]) => [id, values.join(", ")]),
+      props.questions.map((question) => {
+        const values = initial(question);
+        const typed = question.multiSelect
+          ? values.filter((value) => !optionLabels(question).includes(value))
+          : values;
+        return [question.id, typed.join(", ")];
+      }),
+    ),
+  );
+  /** The options picked on each multiSelect question. */
+  const [picked, setPicked] = createSignal<Record<string, ReadonlySet<string>>>(
+    Object.fromEntries(
+      props.questions
+        .filter((question) => question.multiSelect)
+        .map((question) => [
+          question.id,
+          new Set(initial(question).filter((value) => optionLabels(question).includes(value))),
+        ]),
     ),
   );
   const [skipped, setSkipped] = createSignal<ReadonlySet<string>>(
@@ -105,6 +128,7 @@ export function PromptCard(props: {
   const [missing, setMissing] = createSignal<ReadonlySet<string>>(new Set());
   const isSkipped = (id: string) => skipped().has(id);
   const isMissing = (id: string) => missing().has(id);
+  const isPicked = (id: string, label: string) => picked()[id]?.has(label) ?? false;
   const clearMissing = (id: string) =>
     setMissing((current) => {
       if (!current.has(id)) return current;
@@ -121,19 +145,35 @@ export function PromptCard(props: {
       return next;
     });
   };
+  const togglePick = (id: string, label: string) => {
+    clearMissing(id);
+    setPicked((current) => {
+      const next = new Set(current[id] ?? []);
+      if (next.has(label)) next.delete(label);
+      else next.add(label);
+      return { ...current, [id]: next };
+    });
+  };
+  /** The answer values of one question, in option order, then the typed answer. */
+  const valuesOf = (question: AgentPromptQuestion): string[] => {
+    const typed = answers()[question.id]?.trim() ?? "";
+    if (!question.multiSelect) return typed ? [typed] : [];
+    const chosen = optionLabels(question).filter((label) => isPicked(question.id, label));
+    return typed && !chosen.includes(typed) ? [...chosen, typed] : chosen;
+  };
   const submit = async () => {
     if (submitting()) return;
+    const unanswered = props.questions
+      .filter((question) => !isSkipped(question.id) && valuesOf(question).length === 0)
+      .map((question) => question.id);
+    setMissing(new Set(unanswered));
+    if (unanswered.length) return;
     const result = Object.fromEntries(
       props.questions.map((question) => [
         question.id,
-        isSkipped(question.id) ? [] : [answers()[question.id]?.trim() ?? ""],
+        isSkipped(question.id) ? [] : valuesOf(question),
       ]),
     );
-    const unanswered = Object.entries(result)
-      .filter(([, value]) => value.length > 0 && !value[0])
-      .map(([id]) => id);
-    setMissing(new Set(unanswered));
-    if (unanswered.length) return;
     setSubmitting(true);
     try {
       await props.onSubmit(result);
@@ -164,38 +204,73 @@ export function PromptCard(props: {
                 </button>
               </Show>
             </div>
+            <Show when={question.multiSelect && !isSkipped(question.id)}>
+              <p class="prompt-question-multi">Pick all that apply, or add your own.</p>
+            </Show>
             <Show when={question.options?.length && !isSkipped(question.id)}>
-              <div class="choice-options">
-                <For each={question.options ?? []}>
-                  {(option) => (
-                    <button
-                      type="button"
-                      class="choice-option"
-                      classList={{
-                        "choice-option-selected": answers()[question.id] === option.label,
-                      }}
-                      disabled={submitting()}
-                      onClick={() => {
-                        clearMissing(question.id);
-                        setAnswers((current) => ({ ...current, [question.id]: option.label }));
-                      }}
-                    >
-                      <span>{option.label}</span>
-                      <Show when={option.description}>
-                        <small>{option.description}</small>
-                      </Show>
-                    </button>
-                  )}
-                </For>
-              </div>
+              <Show
+                when={question.multiSelect}
+                fallback={
+                  <div class="choice-options">
+                    <For each={question.options ?? []}>
+                      {(option) => (
+                        <button
+                          type="button"
+                          class="choice-option"
+                          classList={{
+                            "choice-option-selected": answers()[question.id] === option.label,
+                          }}
+                          disabled={submitting()}
+                          onClick={() => {
+                            clearMissing(question.id);
+                            setAnswers((current) => ({ ...current, [question.id]: option.label }));
+                          }}
+                        >
+                          <span>{option.label}</span>
+                          <Show when={option.description}>
+                            <small>{option.description}</small>
+                          </Show>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                }
+              >
+                <fieldset class="choice-options choice-options-multi" aria-label={question.header}>
+                  <For each={question.options ?? []}>
+                    {(option) => (
+                      <button
+                        type="button"
+                        class="choice-option choice-option-multi"
+                        classList={{
+                          "choice-option-selected": isPicked(question.id, option.label),
+                        }}
+                        aria-pressed={isPicked(question.id, option.label)}
+                        disabled={submitting()}
+                        onClick={() => togglePick(question.id, option.label)}
+                      >
+                        <span class="choice-check" aria-hidden="true">
+                          {isPicked(question.id, option.label) ? "✓" : ""}
+                        </span>
+                        <span>{option.label}</span>
+                        <Show when={option.description}>
+                          <small>{option.description}</small>
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                </fieldset>
+              </Show>
             </Show>
             <Show when={!isSkipped(question.id)}>
               <input
                 class="choice-input"
                 type={question.isSecret ? "password" : "text"}
                 value={answers()[question.id] ?? ""}
-                placeholder="Type your answer"
-                aria-label={question.header}
+                placeholder={question.multiSelect ? "Add your own answer" : "Type your answer"}
+                aria-label={
+                  question.multiSelect ? `Your own answer: ${question.header}` : question.header
+                }
                 aria-invalid={isMissing(question.id) || undefined}
                 aria-describedby={
                   isMissing(question.id) ? `prompt-hint-${hintKey}-${question.id}` : undefined

@@ -869,6 +869,22 @@ export function Conversation(props: ConversationProps) {
     setActiveRightPanel("subagents");
   }
 
+  /** Settings' "Edit in Context": the agent panel, on its Context tab. */
+  function openContextTab() {
+    setAgentPanelTab("context");
+    setActiveRightPanel("subagents");
+  }
+
+  /** The first lines of the agent's prompt, for the Instructions preview in Settings. */
+  const instructionsPreview = createMemo(() =>
+    (props.bot?.description ?? "")
+      .split("\n")
+      .map((line) => line.trimEnd())
+      .filter((line) => line.trim())
+      .slice(0, 3)
+      .join("\n"),
+  );
+
   function showBrowserTab(tabId: string) {
     props.onActivateBrowserTab(tabId);
     setActiveRightPanel("browser");
@@ -1762,6 +1778,39 @@ export function Conversation(props: ConversationProps) {
                 onBlur={() => saveBotPatch({ role: settingsTitle().trim() })}
               />
             </label>
+            <section
+              class="agent-settings-instructions"
+              aria-labelledby="agent-instructions-heading"
+            >
+              <div class="agent-settings-section-heading">
+                <strong id="agent-instructions-heading">Instructions</strong>
+                <span>Sent to the agent with every message</span>
+              </div>
+              <Show
+                when={instructionsPreview()}
+                fallback={
+                  <p class="agent-settings-instructions-preview agent-settings-instructions-empty">
+                    No instructions yet.
+                  </p>
+                }
+              >
+                {(preview) => (
+                  <p
+                    class="agent-settings-instructions-preview"
+                    data-testid="settings-instructions-preview"
+                  >
+                    {preview()}
+                  </p>
+                )}
+              </Show>
+              <button
+                type="button"
+                class="agent-settings-instructions-button"
+                onClick={openContextTab}
+              >
+                Edit in Context
+              </button>
+            </section>
             <section class="agent-settings-model" aria-labelledby="agent-model-heading">
               <div class="agent-settings-section-heading">
                 <strong id="agent-model-heading">Runtime</strong>
