@@ -46,8 +46,10 @@ interface ClientEvents {
  * "agent": a person's agent with the OpenBot servers and Claude Code's own tools.
  * "research-child": a delegated research child: the agent's tools and settings plus the
  * `openbot_research` server, without the `openbot` server and without sub-agents (depth 1).
+ * "workflow-step": a workflow step session: like a research child (no `openbot` server, no
+ * sub-agents, no question to the person) and without the `openbot_research` server.
  */
-export type ClaudeToolProfile = "agent" | "research-child";
+export type ClaudeToolProfile = "agent" | "research-child" | "workflow-step";
 
 /** Claude Code's sub-agent tools: a research child does not delegate. */
 export const RESEARCH_CHILD_DISALLOWED_TOOLS = ["Task", "Agent"] as const;
@@ -329,13 +331,16 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
 
   #startThread(threadId: string, config: ThreadConfig, resume: boolean): ThreadRuntime {
     const input = new AsyncMessageQueue();
-    const child = config.toolProfile === "research-child";
+    const step = config.toolProfile === "workflow-step";
+    const child = step || config.toolProfile === "research-child";
     const canUseTool: CanUseTool = async (toolName, toolInput, options) => {
       if (child && (isResearchChildRefusedTool(toolName) || toolName === "AskUserQuestion")) {
         // Defense in depth: depth 1, and the child does not talk to the person.
         return {
           behavior: "deny",
-          message: "A research session cannot delegate, message agents or ask the person.",
+          message: step
+            ? "A workflow step session cannot delegate, message agents or ask the person."
+            : "A research session cannot delegate, message agents or ask the person.",
         };
       }
       if (toolName !== "AskUserQuestion") {
@@ -346,7 +351,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const mcpServers = child
       ? {
           ...this.#createOpenBotServers(threadId, false, false),
-          ...this.#createResearchChildServers(threadId),
+          ...(step ? {} : this.#createResearchChildServers(threadId)),
         }
       : this.#createOpenBotServers(threadId, config.research);
     const claudeQuery = this.#createQuery({
@@ -365,7 +370,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         settingSources: ["user", "project", "local"] as const,
         permissionMode: "bypassPermissions" as const,
         allowDangerouslySkipPermissions: true,
-        // A research child has the agent's tools except sub-agents.
+        // A research child or a workflow step has the agent's tools except sub-agents.
         ...(child ? { disallowedTools: [...RESEARCH_CHILD_DISALLOWED_TOOLS] } : {}),
         includePartialMessages: true,
         additionalDirectories: config.additionalDirectories,
@@ -961,7 +966,9 @@ function readThreadConfig(
   const cwd = requiredString(params, "cwd");
   const requestedProfile = getString(params, "toolProfile");
   const toolProfile: ClaudeToolProfile =
-    requestedProfile === "research-child" || requestedProfile === "agent"
+    requestedProfile === "research-child" ||
+    requestedProfile === "workflow-step" ||
+    requestedProfile === "agent"
       ? requestedProfile
       : rememberedProfile;
   return {

@@ -689,6 +689,39 @@ describe("ClaudeAgentClient tool profiles", () => {
     await client.stop();
   });
 
+  it("gives a workflow step the agent's tools without the openbot and research servers, sub-agents or questions", async () => {
+    const harness = await createProfileHarness();
+    const { client, options } = harness;
+    await client.request("thread/start", {
+      cwd: harness.root,
+      model: "claude-sonnet-5",
+      developerInstructions: "Summarize.",
+      ephemeral: true,
+      toolProfile: "workflow-step",
+    });
+
+    const started = options[0];
+    expect(Object.keys(started.mcpServers as object)).toEqual([
+      "openbot_browser",
+      "bastion_connections",
+    ]);
+    expect(started.settingSources).toEqual(["user", "project", "local"]);
+    expect(started.permissionMode).toBe("bypassPermissions");
+    expect(started.disallowedTools).toEqual(["Task", "Agent"]);
+    const canUseTool = started.canUseTool as NonNullable<Options["canUseTool"]>;
+    const context = { signal: new AbortController().signal } as never;
+    for (const refused of ["Task", "mcp__openbot__send_message", "AskUserQuestion"]) {
+      await expect(canUseTool(refused, {}, context)).resolves.toMatchObject({
+        behavior: "deny",
+        message: expect.stringContaining("workflow step session"),
+      });
+    }
+    await expect(canUseTool("Bash", { command: "ls" }, context)).resolves.toMatchObject({
+      behavior: "allow",
+    });
+    await client.stop();
+  });
+
   it("keeps a thread's tool profile when it is resumed", async () => {
     const harness = await createProfileHarness();
     const { client, options } = harness;

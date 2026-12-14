@@ -319,6 +319,7 @@ function hasRunFields(value: Record<string, unknown>): boolean {
     typeof value.model === "string" &&
     nullableString(value.childThreadId) &&
     nullableString(value.childTurnId) &&
+    optionalString(value.originTurnId) &&
     Array.isArray(value.findings) &&
     value.findings.every(isStoredFinding) &&
     Array.isArray(value.contradictions) &&
@@ -393,8 +394,9 @@ export class ResearchConversationStore {
   /** Writes per run, chained so an older snapshot never lands after a newer one. */
   readonly #writes = new Map<string, Promise<void>>();
 
-  constructor(userDataPath: string, options: { debounceMs?: number } = {}) {
-    this.#root = join(userDataPath, "research");
+  /** `root`: another folder to keep chats in (workflow step sessions), one folder per id. */
+  constructor(userDataPath: string, options: { debounceMs?: number; root?: string } = {}) {
+    this.#root = options.root ?? join(userDataPath, "research");
     this.#debounceMs = options.debounceMs ?? CHILD_CONVERSATION_DEBOUNCE_MS;
   }
 

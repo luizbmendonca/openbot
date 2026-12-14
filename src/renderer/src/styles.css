@@ -5882,6 +5882,142 @@ textarea {
   line-height: 1.45;
 }
 
+/* A workflow run: one line for the input, one for the step. */
+.workflow-runs-title {
+  margin: 0 0 8px;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.workflow-run {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.workflow-run-header,
+.workflow-run-line-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.workflow-run-header h2,
+.workflow-run-line h3,
+.workflow-run-result h3 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.workflow-run-header small {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.workflow-run-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workflow-run-line,
+.workflow-run-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--openbot-line);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.workflow-run-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 6px 14px;
+  margin: 0;
+}
+
+.workflow-run-fact dt {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.workflow-run-fact dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.workflow-run-reason,
+.workflow-run-who {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.workflow-run-attempts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  list-style: none;
+}
+
+.workflow-run-attempts li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.workflow-run-result p {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.workflow-run-state-completed,
+.workflow-line-state-completed {
+  color: #8dc29c;
+}
+
+.workflow-run-state-queued,
+.workflow-run-state-running,
+.workflow-run-state-waiting,
+.workflow-line-state-queued,
+.workflow-line-state-starting,
+.workflow-line-state-running,
+.workflow-line-state-waiting,
+.workflow-line-state-interrupted {
+  color: #e7c27a;
+}
+
+.workflow-run-state-failed,
+.workflow-run-state-needs-review,
+.workflow-line-state-failed,
+.workflow-line-state-needs-review,
+.subagent-status-failed {
+  color: #ff8278;
+}
+
+/* "Open source reply": the reply a run started from, marked for a moment. */
+.message-revealed {
+  outline: 1px solid var(--openbot-line);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+
 .child-session-pages h3,
 .research-sections h3 {
   margin: 0 0 6px;

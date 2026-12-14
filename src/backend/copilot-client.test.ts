@@ -257,6 +257,33 @@ describe("CopilotAgentClient", () => {
     expect(sdk.sessions[0]?.disconnected).toBe(true);
   });
 
+  it("starts a workflow step without sub-agents or questions, with only the tools it is given", async () => {
+    const { client, sdk } = await createHarness();
+    await client.request("model/list", {});
+    const { thread } = await client.request<{ thread: { id: string } }>("thread/start", {
+      cwd: "/work/agent",
+      model: "copilot:gpt-5.4",
+      developerInstructions: "",
+      ephemeral: true,
+      toolProfile: "workflow-step",
+      dynamicTools: [
+        {
+          type: "namespace",
+          name: "openbot_browser",
+          tools: [{ name: "open", description: "Open", inputSchema: { type: "object" } }],
+        },
+      ],
+    });
+    const config = sdk.created[0] as SessionConfig;
+    expect(config).toMatchObject({
+      sessionId: thread.id,
+      excludedTools: [...COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS],
+      includedBuiltinAgents: [],
+      customAgents: [],
+    });
+    expect(config.tools?.map((tool) => tool.name)).toEqual(["openbot_browser__open"]);
+  });
+
   it("keeps an agent's session and its sub-agents", async () => {
     const { client, sdk, session, threadId } = await startedThread();
     const config = sdk.created[0] as SessionConfig;

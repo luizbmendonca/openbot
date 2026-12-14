@@ -154,7 +154,8 @@ interface ClientEvents {
   diagnostic: [message: string];
 }
 
-export type AcpToolProfile = "agent" | "research-child";
+/** "workflow-step": a workflow step session; like a research child, it never asks the person. */
+export type AcpToolProfile = "agent" | "research-child" | "workflow-step";
 
 interface ThreadConfig {
   cwd: string;
@@ -1652,6 +1653,11 @@ export function mcpToolResult(result: unknown): McpBridgeToolResult {
   return failed ? { content, isError: true } : { content };
 }
 
+function readToolProfile(params: unknown): AcpToolProfile {
+  const requested = getString(params, "toolProfile");
+  return requested === "research-child" || requested === "workflow-step" ? requested : "agent";
+}
+
 function readThreadConfig(params: unknown): ThreadConfig {
   const roots =
     isRecord(params) && Array.isArray(params.runtimeWorkspaceRoots)
@@ -1660,7 +1666,7 @@ function readThreadConfig(params: unknown): ThreadConfig {
   const cwd = requiredString(params, "cwd");
   return {
     cwd,
-    toolProfile: getString(params, "toolProfile") === "research-child" ? "research-child" : "agent",
+    toolProfile: readToolProfile(params),
     ephemeral: isRecord(params) && params.ephemeral === true,
     model: getString(params, "model") ?? undefined,
     developerInstructions: getString(params, "developerInstructions") ?? "",

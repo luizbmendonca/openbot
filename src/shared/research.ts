@@ -63,6 +63,8 @@ export interface ResearchRun {
   model: string;
   childThreadId: string | null;
   childTurnId: string | null;
+  /** The turn of the asking agent in which it delegated this research, when known. */
+  originTurnId?: string;
   status: ResearchStatus;
   pages: ResearchPage[];
   findings: ResearchFinding[];

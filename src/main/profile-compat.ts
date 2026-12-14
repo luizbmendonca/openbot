@@ -19,7 +19,7 @@ export const BROWSER_STATE_FILE = "openbot-browser-state-v1.json";
 export const PROFILE_MANIFEST_FILE = "profile.json";
 export const BACKUPS_FOLDER = "backups";
 /** userData folders that belong to the profile (besides the PROFILE_STORES files). */
-export const PROFILE_FOLDERS = ["research", "attachment-drafts"] as const;
+export const PROFILE_FOLDERS = ["research", "workflows", "attachment-drafts"] as const;
 /** Snapshots taken before a new version first opens the profile; older ones are removed. */
 export const SNAPSHOTS_TO_KEEP = 3;
 /** The research folder joins a snapshot only while it stays below this size. */

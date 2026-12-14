@@ -75,11 +75,14 @@ function renderPanel(
     initial?: WorkflowBoard | null;
     emailAccount?: string | null;
     startFromRoutineId?: string;
+    startFromRunId?: string;
     routines?: Routine[];
     bots?: typeof BOTS;
   } = {},
 ) {
   const onClose = vi.fn();
+  const onOpenSourceReply = vi.fn();
+  const onOpenStepSession = vi.fn();
   let setBoard: (board: WorkflowBoard) => void = () => undefined;
   render(() => {
     const [value, setValue] = createSignal<WorkflowBoard | null>(options.initial ?? null);
@@ -92,11 +95,19 @@ function renderPanel(
         onBoardChange={setValue}
         emailAccount={options.emailAccount ?? null}
         startFromRoutineId={options.startFromRoutineId}
+        startFromRunId={options.startFromRunId}
+        onOpenSourceReply={onOpenSourceReply}
+        onOpenStepSession={onOpenStepSession}
         onClose={onClose}
       />
     );
   });
-  return { onClose, setBoard: (next: WorkflowBoard) => setBoard(next) };
+  return {
+    onClose,
+    onOpenSourceReply,
+    onOpenStepSession,
+    setBoard: (next: WorkflowBoard) => setBoard(next),
+  };
 }
 
 beforeEach(() => {
@@ -460,6 +471,339 @@ describe("WorkflowsPanel", () => {
     setBoard({ workflows: [], runs: [] });
     expect(await screen.findByText(/was removed elsewhere, so the editor closed/)).toBeVisible();
     expect(screen.queryByRole("form")).not.toBeInTheDocument();
+  });
+});
+
+function run(patch: Partial<WorkflowRun> = {}): WorkflowRun {
+  return {
+    id: "run-1",
+    workflowId: "w1",
+    workflowName: "After the survey",
+    version: { ...DEFINITION, number: 1, activatedAt: STAMP },
+    sourceKey: "routine.routine-1.occurrence-1",
+    input: {
+      routineId: "routine-1",
+      routineName: "Daily survey",
+      occurrenceId: "occurrence-1",
+      trigger: "manual",
+      botId: "chief",
+      state: "completed",
+      openedAt: "2026-12-14T12:00:00.000Z",
+      endedAt: "2026-12-14T12:01:00.000Z",
+      turnId: "turn-1",
+      replyMessageId: "reply-1",
+      text: "The survey.",
+    },
+    step: {
+      botId: "writer",
+      state: "queued",
+      attempt: 0,
+      sessionId: null,
+      threadId: null,
+      queuedAt: "2026-12-14T12:01:00.000Z",
+    },
+    sessions: [],
+    result: null,
+    emailKey: null,
+    createdAt: "2026-12-14T12:00:00.000Z",
+    ...patch,
+  };
+}
+
+function stepSession(attempt: number, status: "running" | "completed" | "failed" | "interrupted") {
+  return {
+    id: `run-1-step-${attempt}`,
+    runId: "run-1",
+    workflowId: "w1",
+    botId: "writer",
+    attempt,
+    title: "After the survey",
+    status,
+    createdAt: STAMP,
+  };
+}
+
+async function openRun(name = "After the survey"): Promise<HTMLElement> {
+  await fireEvent.click(await screen.findByRole("button", { name: `Runs of ${name}` }));
+  await fireEvent.click(await screen.findByRole("button", { name: /^Open the run of / }));
+  return screen.findByRole("region", { name: `Run of ${name}` });
+}
+
+describe("WorkflowsPanel runs", () => {
+  it("lists a workflow's runs, newest first, with their state, and goes back", async () => {
+    stored = [workflow(), workflow({ id: "w2", name: "Other" })];
+    runs = [
+      run({ id: "run-2", createdAt: "2026-12-14T13:00:00.000Z" }),
+      run({
+        id: "run-1",
+        input: { ...run().input, state: "needs-review", reason: "Delegated a research." },
+        step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
+      }),
+      run({ id: "run-other", workflowId: "w2", workflowName: "Other" }),
+    ];
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Runs of After the survey" }));
+
+    const list = screen.getByRole("region", { name: "Runs" });
+    expect(within(list).getByRole("heading", { name: "Runs of After the survey" })).toBeVisible();
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((row) => row.getAttribute("data-run-id"))).toEqual(["run-2", "run-1"]);
+    expect(screen.getByTestId("workflow-run-state-run-2")).toHaveTextContent("Queued");
+    expect(screen.getByTestId("workflow-run-state-run-1")).toHaveTextContent("Needs review");
+    expect(rows[1]).toHaveTextContent("Delegated a research.");
+    expect(screen.queryByRole("button", { name: "New workflow" })).not.toBeInTheDocument();
+
+    await fireEvent.click(within(list).getByRole("button", { name: "Back to workflows" }));
+    expect(await screen.findByRole("button", { name: "New workflow" })).toBeVisible();
+  });
+
+  it("says a workflow has no runs yet", async () => {
+    stored = [workflow()];
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Runs of After the survey" }));
+    expect(screen.getByText(/No runs yet\. A run opens when the routine gets/)).toBeVisible();
+  });
+
+  it("shows one line for the input and one for the step, with the queue, and opens the source reply", async () => {
+    stored = [workflow()];
+    const queued = run();
+    const ahead = run({
+      id: "run-0",
+      createdAt: "2026-12-14T11:00:00.000Z",
+      step: { ...run().step, queuedAt: "2026-12-14T11:30:00.000Z" },
+    });
+    runs = [queued, ahead];
+    const { onOpenSourceReply } = renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Runs of After the survey" }));
+    await fireEvent.click(
+      within(
+        screen
+          .getByRole("region", { name: "Runs" })
+          .querySelector('[data-run-id="run-1"]') as HTMLElement,
+      ).getByRole("button", { name: /^Open the run of / }),
+    );
+
+    const view = await screen.findByRole("region", { name: "Run of After the survey" });
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent("Queued");
+    expect(view).toHaveTextContent("Version 1");
+    const input = within(view).getByTestId("workflow-run-input");
+    expect(input).toHaveTextContent("Input · routine “Daily survey”");
+    expect(input).toHaveTextContent("Reply received");
+    expect(input).toHaveTextContent("Chief");
+    expect(input).toHaveTextContent("manual");
+    expect(input).toHaveTextContent(new Date("2026-12-14T12:00:00.000Z").toLocaleString());
+    expect(input).toHaveTextContent(new Date("2026-12-14T12:01:00.000Z").toLocaleString());
+    const step = within(view).getByTestId("workflow-run-step");
+    expect(step).toHaveTextContent("Step · ask Writer");
+    expect(step).toHaveTextContent("Queued");
+    // Another step of the same agent was queued before this one.
+    expect(within(step).getByTestId("workflow-run-queue")).toHaveTextContent("2nd in line");
+    expect(within(step).queryByRole("button", { name: "Open step session" })).toBeNull();
+    expect(within(step).queryByRole("button", { name: "Retry step" })).toBeNull();
+
+    await fireEvent.click(within(input).getByRole("button", { name: "Open source reply" }));
+    expect(onOpenSourceReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "run-1",
+        input: expect.objectContaining({ replyMessageId: "reply-1" }),
+      }),
+    );
+
+    await fireEvent.click(within(view).getByRole("button", { name: "Back to runs" }));
+    expect(await screen.findByRole("region", { name: "Runs" })).toBeVisible();
+  });
+
+  it("shows why the step did not run and who needs to act when the routine failed", async () => {
+    stored = [workflow()];
+    runs = [
+      run({
+        input: {
+          ...run().input,
+          state: "failed",
+          reason: "The routine's turn was interrupted.",
+          whoActs: "You: trigger the routine again. Its next reply starts a new run.",
+          text: undefined,
+          replyMessageId: undefined,
+        },
+        step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
+      }),
+    ];
+    renderPanel();
+    const view = await openRun();
+
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent("Failed");
+    const input = within(view).getByTestId("workflow-run-input");
+    expect(input).toHaveTextContent("The routine's turn was interrupted.");
+    expect(input).toHaveTextContent("Who needs to act: You: trigger the routine again.");
+    const step = within(view).getByTestId("workflow-run-step");
+    expect(step).toHaveTextContent("Not started");
+    expect(within(step).queryByRole("button", { name: "Retry step" })).toBeNull();
+    expect(within(step).queryByRole("button", { name: "Open step session" })).toBeNull();
+  });
+
+  it("shows Needs review when the routine's agent delegated a research", async () => {
+    stored = [workflow()];
+    runs = [
+      run({
+        input: {
+          ...run().input,
+          state: "needs-review",
+          reason: "The routine's agent delegated a research in this turn.",
+          whoActs: "You: read the research result in the agent's conversation.",
+          text: undefined,
+        },
+        step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
+      }),
+    ];
+    renderPanel();
+    const view = await openRun();
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent("Needs review");
+    expect(within(view).getByTestId("workflow-run-input")).toHaveTextContent(
+      "delegated a research in this turn",
+    );
+    expect(screen.getByTestId("workflow-run-step")).toHaveTextContent("Not started");
+  });
+
+  it("opens the step session and retries only a failed or interrupted step", async () => {
+    stored = [workflow()];
+    const interrupted = run({
+      step: {
+        botId: "writer",
+        state: "interrupted",
+        attempt: 2,
+        sessionId: "run-1-step-2",
+        threadId: null,
+        queuedAt: "2026-12-14T12:01:00.000Z",
+        startedAt: "2026-12-14T12:02:00.000Z",
+        endedAt: "2026-12-14T12:03:00.000Z",
+        reason: "The app restarted while this step was working.",
+        whoActs: "You: retry the step. The routine does not run again.",
+      },
+      sessions: [stepSession(1, "failed"), stepSession(2, "interrupted")],
+    });
+    runs = [interrupted];
+    vi.mocked(window.openbot.workflows.retryStep).mockImplementation(async () => {
+      runs = [
+        run({
+          step: {
+            botId: "writer",
+            state: "running",
+            attempt: 3,
+            sessionId: "run-1-step-3",
+            threadId: "t",
+            startedAt: "2026-12-14T12:05:00.000Z",
+          },
+          sessions: [
+            stepSession(1, "failed"),
+            stepSession(2, "interrupted"),
+            stepSession(3, "running"),
+          ],
+        }),
+      ];
+      return runs[0];
+    });
+    const { onOpenStepSession } = renderPanel();
+    const view = await openRun();
+
+    const step = within(view).getByTestId("workflow-run-step");
+    expect(step).toHaveTextContent("Interrupted");
+    expect(step).toHaveTextContent("The app restarted while this step was working.");
+    expect(step).toHaveTextContent("Who needs to act: You: retry the step.");
+    expect(step).toHaveTextContent(new Date("2026-12-14T12:02:00.000Z").toLocaleString());
+    expect(step).toHaveTextContent(new Date("2026-12-14T12:03:00.000Z").toLocaleString());
+
+    await fireEvent.click(within(step).getByRole("button", { name: "Open step session" }));
+    expect(onOpenStepSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "run-1" }),
+      "run-1-step-2",
+    );
+    await fireEvent.click(within(step).getByRole("button", { name: "Open attempt 1" }));
+    expect(onOpenStepSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "run-1" }),
+      "run-1-step-1",
+    );
+
+    await fireEvent.click(within(step).getByRole("button", { name: "Retry step" }));
+    await waitFor(() => expect(window.openbot.workflows.retryStep).toHaveBeenCalledWith("run-1"));
+    // The run view follows the board: the step runs again as attempt 3, and cannot be retried.
+    await waitFor(() =>
+      expect(screen.getByTestId("workflow-run-step")).toHaveTextContent("Running"),
+    );
+    expect(screen.getByTestId("workflow-run-state")).toHaveTextContent("Running");
+    expect(screen.queryByRole("button", { name: "Retry step" })).not.toBeInTheDocument();
+  });
+
+  it("shows the result of a completed run and why a retry was refused", async () => {
+    stored = [workflow()];
+    runs = [
+      run({
+        step: {
+          botId: "writer",
+          state: "failed",
+          attempt: 1,
+          sessionId: "run-1-step-1",
+          threadId: null,
+          reason: "The step's turn failed.",
+        },
+        sessions: [stepSession(1, "failed")],
+      }),
+    ];
+    vi.mocked(window.openbot.workflows.retryStep).mockRejectedValue(
+      new Error("This step cannot be retried."),
+    );
+    const { setBoard } = renderPanel();
+    const view = await openRun();
+    await fireEvent.click(within(view).getByRole("button", { name: "Retry step" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This step cannot be retried.");
+
+    setBoard({
+      workflows: stored,
+      runs: [
+        run({
+          step: {
+            botId: "writer",
+            state: "completed",
+            attempt: 1,
+            sessionId: "run-1-step-1",
+            threadId: null,
+          },
+          sessions: [stepSession(1, "completed")],
+          result: { text: "Three lines.", at: STAMP, sessionId: "run-1-step-1" },
+        }),
+      ],
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("workflow-run-state")).toHaveTextContent("Completed"),
+    );
+    expect(screen.getByRole("region", { name: "Result" })).toHaveTextContent("Three lines.");
+  });
+
+  it("cannot open the conversation or the session of a deleted agent", async () => {
+    stored = [workflow()];
+    runs = [
+      run({
+        step: {
+          botId: "writer",
+          state: "completed",
+          attempt: 1,
+          sessionId: "run-1-step-1",
+          threadId: null,
+        },
+        sessions: [stepSession(1, "completed")],
+      }),
+    ];
+    renderPanel({ bots: [] });
+    const view = await openRun();
+    expect(within(view).getByRole("button", { name: "Open source reply" })).toBeDisabled();
+    expect(within(view).getByRole("button", { name: "Open step session" })).toBeDisabled();
+    expect(view).toHaveTextContent("Step · ask Deleted agent");
+  });
+
+  it("opens directly on a run linked from elsewhere", async () => {
+    stored = [workflow()];
+    runs = [run()];
+    renderPanel({ startFromRunId: "run-1" });
+    expect(await screen.findByRole("region", { name: "Run of After the survey" })).toBeVisible();
   });
 });
 

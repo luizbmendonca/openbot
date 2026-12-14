@@ -26,7 +26,7 @@ import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
 import { AGENT_PROVIDER_IDS, providerOfModel } from "../../shared/providers";
 import type { ResearchBoard } from "../../shared/research";
 import type { RoutineBoard } from "../../shared/routines";
-import type { WorkflowBoard } from "../../shared/workflows";
+import type { WorkflowBoard, WorkflowRun } from "../../shared/workflows";
 import type { AgentWritingMode } from "./components/AgentSetupFlow";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
@@ -49,6 +49,8 @@ import {
   toBotMessages,
 } from "./data";
 import { createResearchConversationStore } from "./research-conversations";
+import { revealMessage } from "./reveal-message";
+import { createWorkflowSessionStore } from "./workflow-sessions";
 
 const FALLBACK_STATUS: AgentStatus = {
   phase: "starting",
@@ -159,6 +161,12 @@ export function App() {
   /** The routine "Use in workflow" was clicked on: the Workflows editor opens prefilled with it. */
   const [workflowRoutineId, setWorkflowRoutineId] = createSignal<string | null>(null);
   const researchConversations = createResearchConversationStore();
+  const workflowSessions = createWorkflowSessionStore();
+  const [stepSessionRequest, setStepSessionRequest] = createSignal<{
+    botId: string;
+    sessionId: string;
+    nonce: number;
+  } | null>(null);
   const [researchBoard, setResearchBoard] = createSignal<ResearchBoard | null>(null);
   const [emailOpen, setEmailOpen] = createSignal(false);
   const [emailBoard, setEmailBoard] = createSignal<EmailBoard | null>(null);
@@ -414,6 +422,10 @@ export function App() {
       case "workflows-changed":
         setWorkflowBoard(event.board);
         return;
+      case "workflow-session-changed":
+      case "workflow-session-delta":
+        workflowSessions.handleEvent(event);
+        return;
       case "error":
         if (event.botId) appendUiError(event.botId, event.message, "Error");
     }
@@ -533,6 +545,28 @@ export function App() {
     setAgentPickerOpen(false);
     clearReplyIndicators(botId);
     setActiveBotId(botId);
+  }
+
+  function closeWorkflows() {
+    setWorkflowsOpen(false);
+    setWorkflowRoutineId(null);
+  }
+
+  /** A run's "Open source reply": the routine agent's conversation, at that reply when shown. */
+  function openWorkflowSourceReply(run: WorkflowRun) {
+    if (!botList().some((bot) => bot.id === run.input.botId)) return;
+    closeWorkflows();
+    selectBot(run.input.botId);
+    if (run.input.replyMessageId) revealMessage(run.input.replyMessageId);
+  }
+
+  /** A run's "Open step session": the step agent's Subagents tab, on that session. */
+  function openWorkflowStepSession(run: WorkflowRun, sessionId: string) {
+    const botId = run.sessions.find((session) => session.id === sessionId)?.botId;
+    if (!botId || !botList().some((bot) => bot.id === botId)) return;
+    closeWorkflows();
+    selectBot(botId);
+    setStepSessionRequest({ botId, sessionId, nonce: Date.now() });
   }
 
   function markReplyCompleted(botId: string) {
@@ -982,6 +1016,9 @@ export function App() {
             researchBoard={researchBoard()}
             researchConversations={researchConversations}
             onResearchBoardChange={setResearchBoard}
+            workflowBoard={workflowBoard()}
+            workflowSessions={workflowSessions}
+            stepSessionRequest={stepSessionRequest()}
             routineBoard={routineBoard()}
             onRoutineBoardChange={applyRoutineBoard}
             renderRoutineEmailStatus={(occurrence) => (
@@ -1068,10 +1105,9 @@ export function App() {
               onBoardChange={setWorkflowBoard}
               emailAccount={emailBoard()?.connector?.account ?? null}
               startFromRoutineId={workflowRoutineId()}
-              onClose={() => {
-                setWorkflowsOpen(false);
-                setWorkflowRoutineId(null);
-              }}
+              onOpenSourceReply={openWorkflowSourceReply}
+              onOpenStepSession={openWorkflowStepSession}
+              onClose={closeWorkflows}
             />
           </Show>
           <Show when={emailOpen()}>

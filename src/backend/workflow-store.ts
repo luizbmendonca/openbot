@@ -22,10 +22,18 @@ export interface WorkflowStoreState {
   workflows: Workflow[];
   /** In creation order: newest last. */
   runs: WorkflowRun[];
+  /**
+   * When the newest run dropped from the history was created. An occurrence created up to then
+   * opens no run: its run may be one of those dropped.
+   */
+  prunedThrough?: string;
 }
 
 /** Why a step that was working when the app closed shows as interrupted. */
 export const STEP_RESTART_REASON = "The app restarted while this step was working.";
+
+/** Who acts on a step that did not complete. */
+export const STEP_RETRY_WHO = "You: retry the step. The routine does not run again.";
 
 const INPUT_STATES: readonly InputState[] = ["waiting", "completed", "failed", "needs-review"];
 const STEP_STATES: readonly StepState[] = [
@@ -83,6 +91,7 @@ export class WorkflowStore {
       if (run.step.state !== "starting" && run.step.state !== "running") continue;
       run.step.state = "interrupted";
       run.step.reason = STEP_RESTART_REASON;
+      run.step.whoActs = STEP_RETRY_WHO;
       run.step.endedAt = stamp;
       run.step.threadId = null;
       for (const session of run.sessions) {
@@ -148,7 +157,8 @@ function isStoredState(value: unknown): value is WorkflowStoreState {
     Array.isArray(value.workflows) &&
     value.workflows.every(isStoredWorkflow) &&
     Array.isArray(value.runs) &&
-    value.runs.every(isStoredRun)
+    value.runs.every(isStoredRun) &&
+    optionalString(value.prunedThrough)
   );
 }
 
@@ -201,6 +211,7 @@ function isStoredWorkflow(value: unknown): value is Workflow {
       (isRecord(value.review) &&
         REVIEW_REASONS.includes(value.review.reason as WorkflowReviewReason) &&
         typeof value.review.at === "string")) &&
+    optionalString(value.resumedAt) &&
     typeof value.createdAt === "string" &&
     typeof value.updatedAt === "string"
   );
@@ -252,6 +263,7 @@ function isStoredRun(value: unknown): value is WorkflowRun {
     optionalString(step.startedAt) &&
     optionalString(step.endedAt) &&
     optionalString(step.reason) &&
+    optionalString(step.whoActs) &&
     Array.isArray(value.sessions) &&
     value.sessions.every(isStoredSession) &&
     (result === null ||

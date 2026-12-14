@@ -565,6 +565,33 @@ describe("AcpAgentClient", () => {
     ).rejects.toThrow("Unknown Gemini thread");
   });
 
+  it("runs a workflow step without ask_user and closes its session after one turn", async () => {
+    const h = await harness();
+    let tools: string[] = [];
+    h.agent.onPrompt = async (context) => {
+      tools = ((await context.listTools()) as { tools: Array<{ name: string }> }).tools.map(
+        (tool) => tool.name,
+      );
+      await context.update(textChunk("Summary."));
+      return "end_turn";
+    };
+    const threadId = await startThread(h, {
+      toolProfile: "workflow-step",
+      ephemeral: true,
+      dynamicTools: [
+        {
+          type: "namespace",
+          name: "openbot_browser",
+          tools: [{ name: "open", inputSchema: { type: "object", properties: {} } }],
+        },
+      ],
+    });
+    await h.client.request("turn/start", turnStart(threadId, "Summarize this", "turn-1"));
+    await waitFor(() => h.agent.requests.some((request) => request.method === "session/close"));
+    expect(tools).toEqual(["openbot_browser__open"]);
+    expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "completed" } });
+  });
+
   it("recovers turns after a restart from session/load, by the ids Bastion sent them with", async () => {
     const agent = new FakeAcpAgent();
     const first = await harness({ agent });

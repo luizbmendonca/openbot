@@ -841,6 +841,151 @@ describe("OpenBot connected desktop shell", () => {
     expect(within(editor).getByLabelText("Name")).toHaveValue("After Daily survey");
   });
 
+  it("opens a workflow run's source reply and its step session beside the agent, live", async () => {
+    const stamp = "2026-12-14T12:00:00.000Z";
+    const definition = {
+      input: { kind: "routine-result" as const, routineId: "routine-1" },
+      step: { kind: "ask-agent" as const, botId: "chief", request: "Summarize" },
+      emailResult: false,
+    };
+    const version = { ...definition, number: 1, activatedAt: stamp };
+    const stepSession = {
+      id: "run-1-step-1",
+      runId: "run-1",
+      workflowId: "w1",
+      botId: "chief",
+      attempt: 1,
+      title: "After the survey",
+      status: "running" as const,
+      createdAt: stamp,
+    };
+    const workflowBoard = {
+      workflows: [
+        {
+          id: "w1",
+          name: "After the survey",
+          revision: 2,
+          draft: null,
+          active: version,
+          paused: false,
+          review: null,
+          createdAt: stamp,
+          updatedAt: stamp,
+        },
+      ],
+      runs: [
+        {
+          id: "run-1",
+          workflowId: "w1",
+          workflowName: "After the survey",
+          version,
+          sourceKey: "routine.routine-1.occurrence-1",
+          input: {
+            routineId: "routine-1",
+            routineName: "Daily survey",
+            occurrenceId: "occurrence-1",
+            trigger: "manual",
+            botId: "chief",
+            state: "completed" as const,
+            openedAt: stamp,
+            endedAt: stamp,
+            replyMessageId: "reply-1",
+            text: "The survey.",
+          },
+          step: {
+            botId: "chief",
+            state: "running" as const,
+            attempt: 1,
+            sessionId: stepSession.id,
+            threadId: "step-thread",
+            startedAt: stamp,
+          },
+          sessions: [stepSession],
+          result: null,
+          emailKey: null,
+          createdAt: stamp,
+        },
+      ],
+    };
+    const session = vi.fn().mockResolvedValue({
+      botId: "chief",
+      threadId: "step-thread",
+      activeTurnId: "turn-1",
+      revision: 1,
+      messages: [
+        {
+          id: "run-1-step-1:request",
+          author: "user",
+          text: "Summarize STEP-PROMPT",
+          createdAt: stamp,
+          status: "completed",
+        },
+      ],
+    });
+    Object.assign(window.openbot, {
+      workflows: { board: vi.fn().mockResolvedValue(workflowBoard), session },
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    const openRun = async () => {
+      await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+      await fireEvent.click(screen.getByRole("menuitem", { name: "Workflows" }));
+      const panel = await screen.findByRole("dialog", { name: "Workflows" });
+      await fireEvent.click(
+        await within(panel).findByRole("button", { name: "Runs of After the survey" }),
+      );
+      await fireEvent.click(within(panel).getByRole("button", { name: /^Open the run of / }));
+      return within(panel).findByRole("region", { name: "Run of After the survey" });
+    };
+
+    // The step session opens in the step agent's Subagents tab, and the Workflows panel closes.
+    const view = await openRun();
+    await fireEvent.click(within(view).getByRole("button", { name: "Open step session" }));
+    expect(screen.queryByRole("dialog", { name: "Workflows" })).not.toBeInTheDocument();
+    const pane = await screen.findByTestId("workflow-session-pane");
+    expect(session).toHaveBeenCalledWith("run-1-step-1");
+    expect(await within(pane).findByText("Summarize STEP-PROMPT")).toBeInTheDocument();
+
+    // Its text streams in from the step's own events.
+    emitAgentEvent?.({
+      type: "workflow-session-delta",
+      sessionId: "run-1-step-1",
+      messageId: "step-message",
+      delta: "STEP-LIVE-TEXT",
+      createdAt: stamp,
+      revision: 2,
+    });
+    expect(await within(pane).findByText("STEP-LIVE-TEXT")).toBeInTheDocument();
+    emitAgentEvent?.({
+      type: "workflow-session-changed",
+      sessionId: "run-1-step-1",
+      snapshot: {
+        botId: "chief",
+        threadId: "step-thread",
+        activeTurnId: null,
+        revision: 3,
+        messages: [
+          {
+            id: "step-message",
+            author: "assistant",
+            text: "STEP-FINAL-TEXT",
+            createdAt: stamp,
+            status: "completed",
+            itemType: "agentMessage",
+          },
+        ],
+      },
+    });
+    expect(await within(pane).findByText("STEP-FINAL-TEXT")).toBeInTheDocument();
+
+    // The source reply opens the routine agent's conversation.
+    const again = await openRun();
+    await fireEvent.click(within(again).getByRole("button", { name: "Open source reply" }));
+    expect(screen.queryByRole("dialog", { name: "Workflows" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Chief" })).toBeInTheDocument();
+  });
+
   it("opens Connections from the account menu next to Providers", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });

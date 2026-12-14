@@ -314,6 +314,8 @@ export class ResearchBridge {
         reason: typeof args.reason === "string" ? args.reason : "",
         provider: providerOfModel(executor.model),
         model: executor.model,
+        // A workflow observing this turn must know it delegated: its reply is not the result.
+        ...(params.turnId ? { originTurnId: params.turnId } : {}),
       });
       const routeLabel =
         route === "agent"

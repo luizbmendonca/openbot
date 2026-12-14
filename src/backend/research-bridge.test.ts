@@ -465,6 +465,24 @@ describe("ResearchBridge child registry", () => {
 });
 
 describe("ResearchBridge and the guided creation", () => {
+  it("records the asking agent's turn on the run it delegates", async () => {
+    const { client } = fakeClient();
+    const bridge = await setup(client);
+    const outcome = await bridge.handleParentTool("chief", {
+      threadId: "parent",
+      turnId: "parent-turn-7",
+      callId: "call",
+      namespace: "openbot",
+      tool: "research",
+      arguments: { question: "Price?", urls: [PAGE], route: "ephemeral", reason: "r" },
+    } as DynamicToolCallParams);
+    expect(outcome).toMatchObject({ success: true });
+    expect(service.board().runs[0]).toMatchObject({
+      botId: "chief",
+      originTurnId: "parent-turn-7",
+    });
+  });
+
   it("refuses the agent route to an agent still being created", async () => {
     const { client, requests } = fakeClient();
     const newcomer = {

@@ -38,7 +38,7 @@ import {
  * Complete profile backups (format 2) and their restore.
  *
  * A backup is a ZIP with `manifest.json`, `userData/` (the profile's JSON stores, profile.json,
- * research/ and attachment-drafts/) and `workspace/` (~/OpenBot/Bots and ~/OpenBot/Shared). The
+ * research/, workflows/ and attachment-drafts/) and `workspace/` (~/OpenBot/Bots and ~/OpenBot/Shared). The
  * Gmail app password is removed. Restoring never deletes the profile in use: it is moved aside to
  * `<userData>.before-restore-<time>` and `~/OpenBot.before-restore-<time>`.
  */

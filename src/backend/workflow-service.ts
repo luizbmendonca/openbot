@@ -1,19 +1,45 @@
 import { randomUUID } from "node:crypto";
 import {
   activationBlock,
+  canRetryStep,
   definitionOf,
+  isRunFinished,
+  observingSince,
   reviewReason,
+  routineSourceKey,
   sameDefinition,
+  stepQueueOrder,
+  stepSessionId,
   WORKFLOW_NAME_MAX,
   WORKFLOW_REQUEST_MAX,
+  WORKFLOW_REVIEW_REASONS,
   type Workflow,
   type WorkflowBoard,
   type WorkflowDefinition,
   type WorkflowRun,
   type WorkflowSaveInput,
+  type WorkflowStepSession,
+  workflowEmailKey,
+  workflowStepPrompt,
 } from "../shared/workflows";
 import { isRecord } from "./protocol";
-import type { WorkflowStore, WorkflowStoreState } from "./workflow-store";
+import { STEP_RETRY_WHO, type WorkflowStore, type WorkflowStoreState } from "./workflow-store";
+
+/** How a step session ended. */
+export type WorkflowStepOutcome =
+  | { status: "completed"; text: string }
+  | { status: "failed" | "interrupted"; reason: string };
+
+/** Runs step sessions: one ephemeral session of the step agent per attempt. */
+export interface WorkflowStepRunner {
+  /**
+   * Starts the session of one attempt and resolves once its turn started. The service calls it
+   * once per attempt, after it persisted the attempt; a rejection fails the step.
+   */
+  start(input: { session: WorkflowStepSession; prompt: string }): Promise<{ threadId: string }>;
+  /** Tells how a started session ended, once. */
+  onEnded(listener: (sessionId: string, outcome: WorkflowStepOutcome) => void): void;
+}
 
 /** What the workflow service needs to know about the things a workflow names. */
 export interface WorkflowPorts {
@@ -21,7 +47,40 @@ export interface WorkflowPorts {
   routineExists: (routineId: string) => boolean;
   /** Whether an agent with this id exists now. */
   botExists: (botId: string) => boolean;
+  /** Runs the steps. Without it a step stays queued. */
+  steps?: WorkflowStepRunner;
 }
+
+/** One occurrence of a routine, as the workflows that observe the routine see it. */
+export interface WorkflowRunSource {
+  routineId: string;
+  routineName: string;
+  occurrenceId: string;
+  trigger: string;
+  /** The routine's agent. */
+  botId: string;
+  /** When the occurrence was created; one created before a workflow observed opens no run. */
+  createdAt: string;
+}
+
+/** How the routine's turn for an occurrence ended, for the runs waiting on it. */
+export type WorkflowInputOutcome =
+  | { state: "completed"; text: string; replyMessageId: string; turnId: string | null }
+  | {
+      state: "failed" | "needs-review";
+      reason: string;
+      whoActs: string;
+      turnId?: string | null;
+    };
+
+/** Finished runs kept; older ones are dropped. A run still open is always kept. */
+export const MAX_FINISHED_RUNS = 200;
+
+export const STEP_AGENT_DELETED = "The agent this step asks was deleted before the step started.";
+export const WORKFLOW_REMOVED = "The workflow was removed before this step started.";
+export const STEP_NO_REPLY = "The agent finished the step without a reply.";
+const REVIEW_WHO =
+  "You: fix the workflow and activate it. The routine's next reply starts a new run.";
 
 export interface WorkflowServiceOptions {
   clock?: () => number;
@@ -40,12 +99,55 @@ export class WorkflowService {
   readonly #ports: WorkflowPorts;
   readonly #clock: () => number;
   readonly #listeners = new Set<(board: WorkflowBoard) => void>();
+  readonly #completedListeners = new Set<(run: WorkflowRun) => void | Promise<void>>();
+  readonly #tasks = new Set<Promise<unknown>>();
   #started = false;
 
   constructor(store: WorkflowStore, ports: WorkflowPorts, options: WorkflowServiceOptions = {}) {
     this.#store = store;
     this.#ports = ports;
     this.#clock = options.clock ?? Date.now;
+    ports.steps?.onEnded((sessionId, outcome) => {
+      this.#track(this.#endStep(sessionId, outcome));
+    });
+  }
+
+  /**
+   * Called once for each run whose step completed, with its `result` set (and `emailKey` when its
+   * version sends the result by e-mail). A listener that missed one finds it in completedRuns().
+   */
+  onRunCompleted(listener: (run: WorkflowRun) => void | Promise<void>): () => void {
+    this.#completedListeners.add(listener);
+    return () => this.#completedListeners.delete(listener);
+  }
+
+  /** The runs that have a result, oldest first. */
+  completedRuns(): WorkflowRun[] {
+    return structuredClone(this.#store.state.runs.filter((run) => run.result !== null));
+  }
+
+  /** The runs whose routine has not replied yet, oldest first. */
+  waitingRuns(): WorkflowRun[] {
+    return structuredClone(this.#store.state.runs.filter((run) => run.input.state === "waiting"));
+  }
+
+  getRun(runId: string): WorkflowRun | null {
+    const run = this.#store.state.runs.find((candidate) => candidate.id === runId);
+    return run ? structuredClone(run) : null;
+  }
+
+  /** One step session and the run it belongs to, or null. */
+  session(sessionId: string): { session: WorkflowStepSession; run: WorkflowRun } | null {
+    for (const run of this.#store.state.runs) {
+      const session = run.sessions.find((candidate) => candidate.id === sessionId);
+      if (session) return structuredClone({ session, run });
+    }
+    return null;
+  }
+
+  /** Settles everything started so far (tests and shutdown). */
+  async idle(): Promise<void> {
+    while (this.#tasks.size) await Promise.allSettled([...this.#tasks]);
   }
 
   onChanged(listener: (board: WorkflowBoard) => void): () => void {
@@ -60,6 +162,23 @@ export class WorkflowService {
   async start(): Promise<void> {
     this.#started = true;
     await this.ownersChanged();
+    // Steps queued when the app closed run now. One that was working then shows as interrupted
+    // (see WorkflowStore.load) and waits for the person.
+    this.#pump();
+  }
+
+  /**
+   * On quit: starts no further step and waits for the state being written. A step working now
+   * is not waited for: its session ends with the provider, and it shows as interrupted next time.
+   */
+  async stop(): Promise<void> {
+    this.#started = false;
+    await this.#store
+      .update(
+        () => undefined,
+        () => false,
+      )
+      .catch(() => undefined);
   }
 
   /** Workflows and runs, newest first. */
@@ -170,6 +289,8 @@ export class WorkflowService {
       if (!found.active) throw new Error("Activate this workflow before pausing it.");
       if (found.paused !== paused) {
         found.paused = paused;
+        // What the routine did while paused is not caught up.
+        if (!paused) found.resumedAt = stamp;
         this.#touch(found, stamp);
       }
       return structuredClone(found);
@@ -178,22 +299,154 @@ export class WorkflowService {
     return workflow;
   }
 
-  /** Removes the workflow. Its past runs stay, with the name they ran under. */
+  /**
+   * Removes the workflow. Its runs stay, with the name they ran under: one whose step has not
+   * started ends here with the reason, and a step already working finishes.
+   */
   async remove(id: string): Promise<WorkflowBoard> {
     requireId(id, "workflow id");
+    const stamp = this.#stamp();
     await this.#store.update((state) => {
       const index = state.workflows.findIndex((candidate) => candidate.id === id);
       if (index < 0) throw new Error("Unknown workflow.");
       state.workflows.splice(index, 1);
+      for (const run of state.runs) {
+        if (run.workflowId === id) failUnstarted(run, WORKFLOW_REMOVED, undefined, stamp);
+      }
+      prune(state);
     });
     this.#changed();
     return this.board();
   }
 
-  /** Runs a failed or interrupted step again. Steps do not run yet in this build. */
+  /**
+   * Opens one run per workflow that observes the routine of this occurrence: active, not paused,
+   * not asking for review, and observing since before the occurrence was created. A workflow
+   * that already has a run for the occurrence gets no other, however often and in whatever order
+   * this is called. Returns the runs opened by this call.
+   */
+  async openRuns(source: WorkflowRunSource): Promise<WorkflowRun[]> {
+    const sourceKey = routineSourceKey(source.routineId, source.occurrenceId);
+    const created = Date.parse(source.createdAt);
+    const eligible = (state: WorkflowStoreState) =>
+      state.workflows.filter((workflow) => {
+        if (workflow.active?.input.routineId !== source.routineId) return false;
+        const since = observingSince(workflow);
+        if (since === null || !(created >= Date.parse(since))) return false;
+        if (state.prunedThrough && !(created > Date.parse(state.prunedThrough))) return false;
+        return !state.runs.some(
+          (run) => run.workflowId === workflow.id && run.sourceKey === sourceKey,
+        );
+      });
+    // The common case (no workflow observes this routine) writes nothing.
+    if (!eligible(this.#store.state).length) return [];
+    const stamp = this.#stamp();
+    const opened = await this.#store.update(
+      (state) => {
+        const runs: WorkflowRun[] = [];
+        for (const workflow of eligible(state)) {
+          if (!workflow.active) continue;
+          const id = randomUUID();
+          const run: WorkflowRun = {
+            id,
+            workflowId: workflow.id,
+            workflowName: workflow.name,
+            version: structuredClone(workflow.active),
+            sourceKey,
+            input: {
+              routineId: source.routineId,
+              routineName: source.routineName,
+              occurrenceId: source.occurrenceId,
+              trigger: source.trigger,
+              botId: source.botId,
+              state: "waiting",
+              openedAt: stamp,
+            },
+            step: {
+              botId: workflow.active.step.botId,
+              state: "pending",
+              attempt: 0,
+              sessionId: null,
+              threadId: null,
+            },
+            sessions: [],
+            result: null,
+            emailKey: workflow.active.emailResult ? workflowEmailKey(workflow.id, id) : null,
+            createdAt: stamp,
+          };
+          state.runs.push(run);
+          runs.push(structuredClone(run));
+        }
+        return runs;
+      },
+      (runs) => runs.length > 0,
+    );
+    if (opened.length) this.#changed();
+    return opened;
+  }
+
+  /**
+   * Records how the routine's turn ended on every run still waiting for this occurrence. A run
+   * already settled keeps what it has. A reply queues the step; anything else ends the run with
+   * the reason and who has to act, and the step never starts.
+   */
+  async settleInput(sourceKey: string, outcome: WorkflowInputOutcome): Promise<void> {
+    const waiting = (run: WorkflowRun) =>
+      run.sourceKey === sourceKey && run.input.state === "waiting";
+    if (!this.#store.state.runs.some(waiting)) return;
+    const stamp = this.#stamp();
+    const settled = await this.#store.update(
+      (state) => {
+        let any = false;
+        for (const run of state.runs) {
+          if (!waiting(run)) continue;
+          any = true;
+          run.input.state = outcome.state;
+          run.input.endedAt = stamp;
+          if (outcome.turnId) run.input.turnId = outcome.turnId;
+          if (outcome.state === "completed") {
+            run.input.text = outcome.text;
+            run.input.replyMessageId = outcome.replyMessageId;
+            run.step.state = "queued";
+            run.step.queuedAt = stamp;
+          } else {
+            run.input.reason = outcome.reason;
+            run.input.whoActs = outcome.whoActs;
+          }
+        }
+        if (any) prune(state);
+        return any;
+      },
+      (any) => any,
+    );
+    if (!settled) return;
+    this.#changed();
+    this.#pump();
+  }
+
+  /**
+   * Runs a failed or interrupted step again: a new attempt in a new session, with the same input
+   * and the version the run started on. The routine is not triggered.
+   */
   async retryStep(runId: string): Promise<WorkflowRun> {
     requireId(runId, "run id");
-    throw new Error("This step cannot be retried.");
+    const stamp = this.#stamp();
+    const run = await this.#store.update((state) => {
+      const found = state.runs.find((candidate) => candidate.id === runId);
+      if (!found) throw new Error("Unknown run.");
+      if (!canRetryStep(found)) throw new Error("This step cannot be retried.");
+      found.step.state = "queued";
+      found.step.queuedAt = stamp;
+      found.step.threadId = null;
+      delete found.step.startedAt;
+      delete found.step.endedAt;
+      delete found.step.reason;
+      delete found.step.whoActs;
+      return structuredClone(found);
+    });
+    this.#changed();
+    this.#pump();
+    return run;
   }
 
   /**
@@ -206,7 +459,17 @@ export class WorkflowService {
     if (!this.#started) return;
     const differs = (workflow: Workflow) =>
       (this.#reviewOf(workflow) ?? null) !== (workflow.review?.reason ?? null);
-    if (!this.#store.state.workflows.some(differs)) return;
+    const inReview = (state: Readonly<WorkflowStoreState>) =>
+      new Map(
+        state.workflows.flatMap((workflow) =>
+          workflow.review ? [[workflow.id, workflow.review.reason] as const] : [],
+        ),
+      );
+    const stranded = (state: Readonly<WorkflowStoreState>) => {
+      const reviews = inReview(state);
+      return state.runs.some((run) => reviews.has(run.workflowId) && isUnstarted(run));
+    };
+    if (!this.#store.state.workflows.some(differs) && !stranded(this.#store.state)) return;
     const stamp = this.#stamp();
     const changed = await this.#store.update(
       (state) => {
@@ -217,11 +480,179 @@ export class WorkflowService {
           this.#applyReview(workflow, stamp);
           any = true;
         }
+        // A run whose step has not started cannot go on with a workflow that asks for review.
+        const reviews = inReview(state);
+        for (const run of state.runs) {
+          const reason = reviews.get(run.workflowId);
+          if (!reason) continue;
+          if (failUnstarted(run, WORKFLOW_REVIEW_REASONS[reason], REVIEW_WHO, stamp)) any = true;
+        }
+        if (any) prune(state);
         return any;
       },
       (any) => any,
     );
     if (changed) this.#changed();
+  }
+
+  /** Starts the next queued step of every agent that has no step working. */
+  #pump(): void {
+    if (!this.#started || !this.#ports.steps) return;
+    this.#track(this.#startQueued());
+  }
+
+  async #startQueued(): Promise<void> {
+    const steps = this.#ports.steps;
+    if (!steps) return;
+    const queued = (run: WorkflowRun) => run.step.state === "queued";
+    if (!this.#store.state.runs.some(queued)) return;
+    const stamp = this.#stamp();
+    // The attempt and its session are persisted before the session is asked for: whatever
+    // happens next, this attempt is never started twice.
+    const claim = await this.#store.update(
+      (state) => {
+        const busy = new Set(
+          state.runs
+            .filter((run) => run.step.state === "starting" || run.step.state === "running")
+            .map((run) => run.step.botId),
+        );
+        const starting: Array<{ run: WorkflowRun; session: WorkflowStepSession }> = [];
+        let changed = false;
+        const waiting = state.runs
+          .filter(queued)
+          .sort(
+            (left, right) =>
+              stepQueueOrder(left).localeCompare(stepQueueOrder(right)) ||
+              left.id.localeCompare(right.id),
+          );
+        for (const run of waiting) {
+          if (busy.has(run.step.botId)) continue;
+          changed = true;
+          if (!this.#ports.botExists(run.step.botId)) {
+            run.step.state = "failed";
+            run.step.reason = STEP_AGENT_DELETED;
+            run.step.whoActs = REVIEW_WHO;
+            run.step.endedAt = stamp;
+            continue;
+          }
+          busy.add(run.step.botId);
+          const attempt = run.step.attempt + 1;
+          const session: WorkflowStepSession = {
+            id: stepSessionId(run.id, attempt),
+            runId: run.id,
+            workflowId: run.workflowId,
+            botId: run.step.botId,
+            attempt,
+            title: run.workflowName,
+            status: "running",
+            createdAt: stamp,
+          };
+          run.step.state = "starting";
+          run.step.attempt = attempt;
+          run.step.sessionId = session.id;
+          run.step.threadId = null;
+          run.step.startedAt = stamp;
+          delete run.step.endedAt;
+          delete run.step.reason;
+          delete run.step.whoActs;
+          run.sessions.push(session);
+          starting.push(structuredClone({ run, session }));
+        }
+        if (changed) prune(state);
+        return { starting, changed };
+      },
+      (result) => result.changed,
+    );
+    if (!claim.changed) return;
+    this.#changed();
+    for (const { run, session } of claim.starting) {
+      this.#track(this.#launch(steps, run, session));
+    }
+  }
+
+  async #launch(
+    steps: WorkflowStepRunner,
+    run: WorkflowRun,
+    session: WorkflowStepSession,
+  ): Promise<void> {
+    let threadId: string;
+    try {
+      ({ threadId } = await steps.start({ session, prompt: workflowStepPrompt(run) }));
+    } catch (error) {
+      await this.#endStep(session.id, {
+        status: "failed",
+        reason: `The step session could not start: ${errorText(error)}`,
+      });
+      return;
+    }
+    // The session may have ended already: then the step is no longer starting.
+    const running = await this.#store.update(
+      (state) => {
+        const found = state.runs.find((candidate) => candidate.id === run.id);
+        if (found?.step.sessionId !== session.id || found.step.state !== "starting") return false;
+        found.step.state = "running";
+        found.step.threadId = threadId;
+        return true;
+      },
+      (changed) => changed,
+    );
+    if (running) this.#changed();
+  }
+
+  /** Records how a step session ended, once; a second end for the same session changes nothing. */
+  async #endStep(sessionId: string, outcome: WorkflowStepOutcome): Promise<void> {
+    const working = (run: WorkflowRun) =>
+      run.step.sessionId === sessionId &&
+      (run.step.state === "starting" || run.step.state === "running");
+    if (!this.#store.state.runs.some(working)) return;
+    const stamp = this.#stamp();
+    const result: WorkflowStepOutcome =
+      outcome.status === "completed" && !outcome.text.trim()
+        ? { status: "failed", reason: STEP_NO_REPLY }
+        : outcome;
+    const ended = await this.#store.update(
+      (state) => {
+        const run = state.runs.find(working);
+        if (!run) return null;
+        run.step.state = result.status;
+        run.step.endedAt = stamp;
+        const session = run.sessions.find((candidate) => candidate.id === sessionId);
+        if (session) {
+          session.status = result.status;
+          session.finishedAt = stamp;
+        }
+        if (result.status === "completed") {
+          // The result and the step's end are one write: a completed step always has its result.
+          run.result = { text: result.text, at: stamp, sessionId };
+        } else {
+          run.step.reason = result.reason;
+          run.step.whoActs = STEP_RETRY_WHO;
+        }
+        const copy = structuredClone(run);
+        prune(state);
+        return copy;
+      },
+      (run) => run !== null,
+    );
+    if (!ended) return;
+    this.#changed();
+    if (ended.result) {
+      for (const listener of this.#completedListeners) {
+        try {
+          const pending = listener(structuredClone(ended));
+          if (pending) this.#track(Promise.resolve(pending));
+        } catch (error) {
+          console.error("Workflow result listener failed:", error);
+        }
+      }
+    }
+    this.#pump();
+  }
+
+  #track(task: Promise<unknown>): void {
+    const tracked = task.catch((error) => console.error("Workflow run update failed:", error));
+    this.#tasks.add(tracked);
+    void tracked.finally(() => this.#tasks.delete(tracked));
   }
 
   /** The active version decides first: it is what runs. */
@@ -235,8 +666,11 @@ export class WorkflowService {
   #applyReview(workflow: Workflow, stamp: string): void {
     if (!this.#started) return;
     const reason = this.#reviewOf(workflow);
-    if (!reason) workflow.review = null;
-    else if (workflow.review?.reason !== reason) workflow.review = { reason, at: stamp };
+    if (!reason) {
+      // What the routine did while the workflow asked for review is not caught up.
+      if (workflow.review) workflow.resumedAt = stamp;
+      workflow.review = null;
+    } else if (workflow.review?.reason !== reason) workflow.review = { reason, at: stamp };
   }
 
   #touch(workflow: Workflow, stamp: string): void {
@@ -254,6 +688,52 @@ export class WorkflowService {
     const board = this.board();
     for (const listener of this.#listeners) listener(board);
   }
+}
+
+/** True while the run's step has not started: the routine has not replied, or the step is queued. */
+function isUnstarted(run: WorkflowRun): boolean {
+  if (run.input.state === "waiting") return true;
+  return run.input.state === "completed" && run.step.state === "queued";
+}
+
+/** Ends a run whose step has not started, with the reason. False when the step did start. */
+function failUnstarted(
+  run: WorkflowRun,
+  reason: string,
+  whoActs: string | undefined,
+  stamp: string,
+): boolean {
+  if (!isUnstarted(run)) return false;
+  if (run.input.state === "waiting") {
+    run.input.state = "failed";
+    run.input.reason = reason;
+    if (whoActs) run.input.whoActs = whoActs;
+    run.input.endedAt = stamp;
+    return true;
+  }
+  run.step.state = "failed";
+  run.step.reason = reason;
+  if (whoActs) run.step.whoActs = whoActs;
+  run.step.endedAt = stamp;
+  return true;
+}
+
+/** Keeps every open run and the newest MAX_FINISHED_RUNS finished ones. */
+function prune(state: WorkflowStoreState): void {
+  let finished = state.runs.filter(isRunFinished).length;
+  if (finished <= MAX_FINISHED_RUNS) return;
+  state.runs = state.runs.filter((run) => {
+    if (finished <= MAX_FINISHED_RUNS || !isRunFinished(run)) return true;
+    finished -= 1;
+    if (!state.prunedThrough || run.createdAt > state.prunedThrough) {
+      state.prunedThrough = run.createdAt;
+    }
+    return false;
+  });
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function requireWorkflow(state: WorkflowStoreState, id: string): Workflow {
