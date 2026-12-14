@@ -51,7 +51,7 @@ export interface BotProfile {
   accent: BotAccent;
   avatarShape: BotAvatarShape;
   avatarColor: BotAvatarColor;
-  /** Runs delegated research for other agents ("aceita pesquisas"). */
+  /** Runs delegated research for other agents ("Accepts research from other agents"). */
   acceptsResearch: boolean;
   time: string;
   preview: string;

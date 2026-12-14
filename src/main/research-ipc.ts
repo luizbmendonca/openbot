@@ -41,16 +41,22 @@ export function registerResearchHandlers(deps: ResearchIpcDependencies): void {
     const id = requireId(runId, "runId");
     const target = requireResearchUrl(url);
     const run = service.get(id);
-    if (!run) throw new Error("Pesquisa não encontrada.");
+    if (!run) throw new Error("Research not found.");
     const capturePath = run.pages.find((page) => page.url === target)?.capturePath;
-    if (!capturePath) throw new Error("Esta página não tem captura.");
+    if (!capturePath) throw new Error("This page has no capture.");
     if (!isInside(deps.researchRoot, capturePath) || !capturePath.endsWith(".png")) {
-      throw new Error("Captura fora da pasta de pesquisas.");
+      throw new Error("Capture outside the research folder.");
     }
     const error = await deps.openPath(capturePath);
     if (error) throw new Error(error);
   });
-  handle(IPC_CHANNELS.researchOpenPage, (url) => deps.openExternal(requireResearchUrl(url)));
+  handle(IPC_CHANNELS.researchOpenPage, (url) => {
+    const target = requireResearchUrl(url);
+    // Only a page some research run holds: the renderer cannot open arbitrary URLs through this.
+    const known = service.board().runs.some((run) => run.pages.some((page) => page.url === target));
+    if (!known) throw new Error("This page is not part of any research.");
+    return deps.openExternal(target);
+  });
 }
 
 function requireId(value: unknown, field: string): string {

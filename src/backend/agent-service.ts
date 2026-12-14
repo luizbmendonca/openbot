@@ -656,6 +656,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       bots: () => this.#store.list(),
       cwd: this.#store.sharedRoot,
       declaredServers: (cwd) => this.#connections.bridge.declaredServers(cwd),
+      enabledServersOnThread: (threadId) =>
+        this.#connections.bridge.enabledServersOnThread(threadId),
     });
     this.#loadedThreads.clear();
   }
@@ -1504,8 +1506,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#connectionSetup.handleNotification(notification);
       return;
     }
-    if (this.#research?.isChildThread(threadId)) {
-      this.#research.handleNotification(notification);
+    if (
+      this.#research?.isChildThread(threadId) ||
+      (threadId && this.#research?.startingChild && !this.#threadToBot.has(threadId))
+    ) {
+      // A research child's event, possibly before its thread/start answer named it.
+      this.#research?.handleNotification(notification);
       return;
     }
     const botId = threadId ? this.#threadToBot.get(threadId) : undefined;
@@ -2111,7 +2117,7 @@ function developerInstructions(bot: BotSummary, sharedRoot: string): string {
 function capResearchText(text: string): string {
   const limit = 99_000;
   if (text.length <= limit) return text;
-  return `${text.slice(0, limit)}\n[…resultado truncado]\n</research_result>`;
+  return `${text.slice(0, limit)}\n[…result truncated]\n</research_result>`;
 }
 
 function isNonActionableCodexWarning(message: string): boolean {

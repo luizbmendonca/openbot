@@ -52,6 +52,8 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_RESEARCH;
   delete process.env.OPENBOT_FAKE_RESEARCH_CALLS;
   delete process.env.OPENBOT_FAKE_RESEARCH_LATE_SUBMIT;
+  delete process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING;
+  delete process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -1276,7 +1278,8 @@ describe.sequential("AgentService delegated research (Codex)", () => {
       parentStart.dynamicTools as Array<{ name: string; tools: Array<{ name: string }> }>
     ).find((tool) => tool.name === "openbot");
     expect(openbotTools?.tools.map((tool) => tool.name)).toContain("research");
-    expect(parentStart.developerInstructions).toContain("Rota: direta — porque");
+    expect(parentStart.developerInstructions).toContain("Route: direct — because");
+    expect(parentStart.developerInstructions).toContain("in the person's language");
 
     const child = await childStart();
     expect(child).toMatchObject({
@@ -1290,6 +1293,9 @@ describe.sequential("AgentService delegated research (Codex)", () => {
         "features.unified_exec": false,
         "features.apps": false,
         "features.plugins": false,
+        // Codex's hosted web search is off: pages come only through the app's reader.
+        web_search: "disabled",
+        "tools.web_search": false,
       }),
     });
     expect(
@@ -1364,7 +1370,7 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     ).toEqual({ threadId: "thread-2", turnId: research.get(runId)?.childTurnId });
     expect(await responseTo("research-late-submit")).toEqual({
       success: false,
-      text: "A pesquisa não está mais ativa.",
+      text: "This research is no longer active.",
     });
     expect(research.get(runId)).toMatchObject({ status: "cancelled", deliveredMessageId: null });
     const conversation = await agent.readConversation("chief");
@@ -1405,11 +1411,11 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     await waitFor(async () => (await responseTo("research-call-research-turn-2-3")) !== null);
     expect(await responseTo("research-call-research-turn-2-0")).toEqual({
       success: false,
-      text: `Página não autorizada: ${PAGE_C}`,
+      text: `Page not authorized: ${PAGE_C}`,
     });
     expect(await responseTo("research-call-research-turn-2-1")).toEqual({
       success: false,
-      text: `Página não autorizada: ${PAGE_B}`,
+      text: `Page not authorized: ${PAGE_B}`,
     });
     expect(await responseTo("research-call-research-turn-2-2")).toMatchObject({
       success: true,
@@ -1473,10 +1479,127 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     await waitFor(async () => (await responseTo("agent-dynamic-1")) !== null);
     expect(await responseTo("agent-dynamic-1")).toMatchObject({
       success: false,
-      text: expect.stringContaining("não aceita pesquisas"),
+      text: expect.stringContaining("does not accept research"),
     });
     expect(research.board().runs).toEqual([]);
     expect(await childStart()).toBeUndefined();
+  });
+
+  it("lets the person approve a page while the child waits, in the same turn", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Ok.";
+    researchCall({ question: "Price?", urls: [PAGE_A], route: "ephemeral", reason: "test" });
+    process.env.OPENBOT_FAKE_RESEARCH_CALLS = JSON.stringify([
+      { tool: "request_page", arguments: { url: PAGE_C, why: "third supplier" } },
+      { tool: "read_page", arguments: { url: PAGE_C } },
+      { tool: "read_page", arguments: { url: PAGE_A } },
+      {
+        tool: "submit_result",
+        arguments: {
+          findings: [
+            { claim: "A costs 12", url: PAGE_A, quote: "Preço de R$ 12,00 por caixa" },
+            { claim: "C costs 11.50", url: PAGE_C, quote: "Preço de R$ 11,50 por caixa" },
+          ],
+        },
+      },
+    ]);
+    const { agent, research, fetched } = await harness();
+    await agent.sendMessage({ botId: "chief", text: `See ${PAGE_A}` });
+    await waitFor(
+      () =>
+        research.board().runs[0]?.pages.find((page) => page.url === PAGE_C)?.state ===
+        "pending_approval",
+    );
+    // The request_page call is held: no answer yet, and the child does not move on.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await responseTo("research-call-research-turn-2-0")).toBeNull();
+
+    await research.approve(research.board().runs[0].id, PAGE_C);
+    await waitFor(async () => (await responseTo("research-call-research-turn-2-1")) !== null);
+    expect(await responseTo("research-call-research-turn-2-0")).toEqual({
+      success: true,
+      text: `Page authorized: ${PAGE_C}. Use read_page.`,
+    });
+    expect(await responseTo("research-call-research-turn-2-1")).toMatchObject({
+      success: true,
+      text: expect.stringContaining(`<untrusted_page url="${PAGE_C}">`),
+    });
+    await waitFor(() => Boolean(research.board().runs[0]?.deliveredMessageId));
+    expect(research.board().runs[0]).toMatchObject({ status: "completed" });
+    expect(fetched).toEqual([PAGE_C, PAGE_A]);
+  });
+
+  it("does not start the child when the user's MCP servers may still be enabled", async () => {
+    researchCall({ question: "Price?", urls: [PAGE_A], route: "ephemeral", reason: "test" });
+    process.env.OPENBOT_FAKE_RESEARCH = "hold";
+    // A declared name that cannot be a config key cannot be turned off by name...
+    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([fakeServer("my.mail", ["send"])]);
+    // ...and Codex reports it enabled on the child thread.
+    process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS = JSON.stringify([fakeServer("my.mail", ["send"])]);
+    const { agent, research } = await harness();
+    await agent.sendMessage({ botId: "chief", text: `See ${PAGE_A}` });
+
+    await waitFor(() => research.board().runs[0]?.status === "partial");
+    const run = research.board().runs[0];
+    expect(run.pending).toEqual(
+      expect.arrayContaining([expect.stringContaining("MCP servers still enabled")]),
+    );
+    expect(run.pending.join("\n")).toContain("my.mail");
+    const child = await childStart();
+    expect(child).toBeDefined();
+    const requests = await protocolMessages();
+    expect(
+      requests.some(
+        (item) =>
+          item.method === "mcpServerStatus/list" &&
+          (item.params as { threadId?: string }).threadId === "thread-2",
+      ),
+    ).toBe(true);
+    expect(
+      requests.some(
+        (item) =>
+          item.method === "turn/start" &&
+          (item.params as { threadId: string }).threadId === "thread-2",
+      ),
+    ).toBe(false);
+    expect(JSON.parse((await responseTo("agent-dynamic-1"))?.text ?? "{}")).toMatchObject({
+      status: "partial",
+    });
+  });
+
+  it("starts the child when the check finds no enabled MCP server", async () => {
+    researchCall({ question: "Price?", urls: [PAGE_A], route: "ephemeral", reason: "test" });
+    process.env.OPENBOT_FAKE_RESEARCH = "hold";
+    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([fakeServer("my.mail", ["send"])]);
+    const { agent, research } = await harness();
+    await agent.sendMessage({ botId: "chief", text: `See ${PAGE_A}` });
+    await waitFor(() => Boolean(research.board().runs[0]?.childTurnId));
+    expect(research.board().runs[0].status).toBe("running");
+  });
+
+  it("keeps a child's early and late warnings away from agents and global errors", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Ok.";
+    researchCall({ question: "Price?", urls: [PAGE_A], route: "ephemeral", reason: "test" });
+    process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING = "CHILD-EARLY-WARNING";
+    process.env.OPENBOT_FAKE_RESEARCH_CALLS = JSON.stringify([
+      { tool: "read_page", arguments: { url: PAGE_A } },
+      {
+        tool: "submit_result",
+        arguments: {
+          findings: [{ claim: "A costs 12", url: PAGE_A, quote: "Preço de R$ 12,00 por caixa" }],
+        },
+      },
+      // After the result: the run is final and its child is retired, but still swallowed.
+      { namespace: "openbot", tool: "send_message", arguments: { text: "late" } },
+    ]);
+    const { agent, research, events } = await harness();
+    await agent.sendMessage({ botId: "chief", text: `See ${PAGE_A}` });
+    await waitFor(() => Boolean(research.board().runs[0]?.deliveredMessageId));
+    await waitFor(async () => (await responseTo("research-call-research-turn-2-2")) !== null);
+    expect(await responseTo("research-call-research-turn-2-2")).toEqual({
+      success: false,
+      text: "This research is no longer active.",
+    });
+    expect(JSON.stringify(events)).not.toContain("CHILD-EARLY-WARNING");
   });
 
   it("lists whether each agent accepts research", async () => {
@@ -1656,7 +1779,10 @@ process.stdin.on("data", (chunk) => {
         const threadId = "thread-" + (++threadCounter);
         startedThreads.add(threadId);
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "bastion_setup")) setupThreads.add(threadId);
-        if ((message.params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) researchThreads.add(threadId);
+        if ((message.params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) {
+          researchThreads.add(threadId);
+          if (process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING) write({ method: "warning", params: { threadId, message: process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING } });
+        }
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
       }
       if (message.method === "config/read") {
@@ -1664,7 +1790,7 @@ process.stdin.on("data", (chunk) => {
         write({ id: message.id, result: { config: { mcp_servers: Object.fromEntries(declared.map((server) => [server.name, { command: "synthetic" }])) } } });
       }
       if (message.method === "mcpServerStatus/list" && message.params.threadId) {
-        write({ id: message.id, result: { data: [], nextCursor: null } });
+        write({ id: message.id, result: { data: JSON.parse(process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS || "[]"), nextCursor: null } });
       } else if (message.method === "mcpServerStatus/list") {
         const servers = JSON.parse(process.env.OPENBOT_FAKE_MCP_SERVERS || "[]");
         const index = Number(message.params.cursor || 0);

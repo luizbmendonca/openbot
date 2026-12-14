@@ -2030,7 +2030,7 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.click(screen.getByRole("button", { name: "View agent settings" }));
     const settings = screen.getByRole("complementary", { name: "Agent settings" });
     const toggle = within(settings).getByRole("switch", {
-      name: "Aceita pesquisas de outros agentes",
+      name: "Accepts research from other agents",
     });
     expect(toggle).toHaveAttribute("aria-checked", "false");
     await fireEvent.click(toggle);
@@ -2103,17 +2103,17 @@ describe("OpenBot connected desktop shell", () => {
 
     const card = await screen.findByTestId("research-result-card");
     expect(within(card).getByText("A custa 10")).toBeInTheDocument();
-    expect(within(card).queryByText("não sustentado")).not.toBeInTheDocument();
+    expect(within(card).queryByText("not supported")).not.toBeInTheDocument();
     expect(screen.queryByText(/texto entregue/)).not.toBeInTheDocument();
 
     emitAgentEvent?.({
       type: "research-changed",
       board: { runs: [run], revocations: { chief: [page] } },
     });
-    expect(await within(card).findByText("não sustentado")).toBeInTheDocument();
+    expect(await within(card).findByText("not supported")).toBeInTheDocument();
 
-    await fireEvent.click(within(card).getByRole("button", { name: "Abrir pesquisa" }));
-    const panel = await screen.findByRole("dialog", { name: "Pesquisas" });
+    await fireEvent.click(within(card).getByRole("button", { name: "Open research" }));
+    const panel = await screen.findByRole("dialog", { name: "Research" });
     expect(within(panel).getByText("Compare os fornecedores SYNTH")).toBeInTheDocument();
 
     emitAgentEvent?.({
@@ -2124,13 +2124,13 @@ describe("OpenBot connected desktop shell", () => {
       },
     });
     expect(await within(panel).findByText("Segunda pesquisa")).toBeInTheDocument();
-    expect(within(panel).getByText("em andamento")).toBeInTheDocument();
-    await fireEvent.click(within(panel).getByRole("button", { name: "Fechar" }));
-    expect(screen.queryByRole("dialog", { name: "Pesquisas" })).not.toBeInTheDocument();
+    expect(within(panel).getByText("running")).toBeInTheDocument();
+    await fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Research" })).not.toBeInTheDocument();
 
     await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Pesquisas" }));
-    expect(await screen.findByRole("dialog", { name: "Pesquisas" })).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Research" }));
+    expect(await screen.findByRole("dialog", { name: "Research" })).toBeInTheDocument();
   });
 
   it("confirms and persistently deletes a bot from its context menu", async () => {

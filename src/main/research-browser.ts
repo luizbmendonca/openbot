@@ -51,7 +51,7 @@ export function createResearchReader(options: ResearchReaderOptions): ResearchRe
               code: `(document.body ? document.body.innerText : "").slice(0, ${RESEARCH_READER_MAX_TEXT})`,
             },
           ]);
-          if (typeof text !== "string") throw new Error("O texto da página não está disponível.");
+          if (typeof text !== "string") throw new Error("The page text is not available.");
           const title = window.webContents.getTitle().trim();
           return title && title !== url ? { text, title } : { text };
         }),
@@ -77,7 +77,7 @@ async function withIsolatedPage<T>(
   timeoutMs: number,
   task: (window: BrowserWindow) => Promise<T>,
 ): Promise<T> {
-  if (!SAFE_RUN_ID.test(runId)) throw new Error("Pesquisa inválida.");
+  if (!SAFE_RUN_ID.test(runId)) throw new Error("Invalid research.");
   const target = exactHttpUrl(url);
   // No "persist:" prefix: the partition lives in memory only.
   const isolated = session.fromPartition(`research-${runId}`, { cache: false });
@@ -147,10 +147,7 @@ async function withIsolatedPage<T>(
 
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(
-      () => reject(new Error("A página demorou demais para carregar.")),
-      timeoutMs,
-    );
+    timer = setTimeout(() => reject(new Error("The page took too long to load.")), timeoutMs);
   });
   try {
     return await Promise.race([
@@ -158,11 +155,11 @@ async function withIsolatedPage<T>(
         try {
           await window.loadURL(target);
         } catch (error) {
-          throw new Error(`Não foi possível abrir a página: ${describe(error)}`);
+          throw new Error(`Could not open the page: ${describe(error)}`);
         }
         if (contents.getURL() !== target)
-          throw new Error("A página tentou ir para outro endereço.");
-        if (status >= 400) throw new Error(`A página respondeu HTTP ${status}.`);
+          throw new Error("The page tried to go to another address.");
+        if (status >= 400) throw new Error(`The page answered HTTP ${status}.`);
         return task(window);
       })(),
       timeout,
@@ -195,7 +192,7 @@ async function captureHidden(window: BrowserWindow): Promise<Electron.NativeImag
   window.showInactive();
   await new Promise((resolve) => setTimeout(resolve, 150));
   const image = await window.webContents.capturePage();
-  if (image.isEmpty()) throw new Error("A captura da página ficou vazia.");
+  if (image.isEmpty()) throw new Error("The page capture came out empty.");
   return image;
 }
 
@@ -204,10 +201,10 @@ function exactHttpUrl(raw: string): string {
   try {
     url = new URL(raw);
   } catch {
-    throw new Error("Endereço inválido.");
+    throw new Error("Invalid address.");
   }
   if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) {
-    throw new Error("Só páginas HTTP(S) podem ser lidas.");
+    throw new Error("Only HTTP(S) pages can be read.");
   }
   url.hash = "";
   return url.href;

@@ -189,7 +189,7 @@ export interface BotSummary {
   updatedAt: string | null;
   avatarShape: BotAvatarShape;
   avatarColor: BotAvatarColor;
-  /** The agent opted in to run delegated research for other agents ("aceita pesquisas"). */
+  /** The agent opted in to run delegated research for other agents ("Accepts research from other agents"). */
   acceptsResearch: boolean;
 }
 

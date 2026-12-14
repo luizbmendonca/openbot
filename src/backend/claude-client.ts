@@ -63,6 +63,11 @@ export const RESEARCH_CHILD_DISALLOWED_TOOLS = [
   "Agent",
 ] as const;
 
+/** The research child's only pre-approved tools: its own MCP server's tools, by exact name. */
+export const RESEARCH_CHILD_ALLOWED_TOOLS = RESEARCH_CHILD_DYNAMIC_TOOLS.tools.map(
+  (spec) => `mcp__${OPENBOT_RESEARCH_NAMESPACE}__${spec.name}`,
+);
+
 interface ThreadConfig {
   cwd: string;
   toolProfile: ClaudeToolProfile;
@@ -267,10 +272,16 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
               disallowedTools: [...RESEARCH_CHILD_DISALLOWED_TOOLS],
               settingSources: [],
               strictMcpConfig: true,
+              // Only the research tools are pre-approved; anything else is denied without a
+              // prompt, and canUseTool still applies to whatever reaches it.
+              permissionMode: "dontAsk" as const,
+              allowedTools: [...RESEARCH_CHILD_ALLOWED_TOOLS],
             }
-          : { settingSources: ["user", "project", "local"] as const }),
-        permissionMode: "bypassPermissions",
-        allowDangerouslySkipPermissions: true,
+          : {
+              settingSources: ["user", "project", "local"] as const,
+              permissionMode: "bypassPermissions" as const,
+              allowDangerouslySkipPermissions: true,
+            }),
         includePartialMessages: true,
         additionalDirectories: config.additionalDirectories,
         canUseTool,

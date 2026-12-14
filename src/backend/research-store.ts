@@ -17,7 +17,7 @@ export interface ResearchState {
   revocations: Record<string, string[]>;
 }
 
-export const RESTART_PENDING = "O app reiniciou durante a pesquisa; peça de novo.";
+export const RESTART_PENDING = "The app restarted during the research; ask again.";
 
 const STATUSES: readonly ResearchStatus[] = [
   "awaiting_approval",

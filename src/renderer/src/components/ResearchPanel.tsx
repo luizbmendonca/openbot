@@ -18,17 +18,17 @@ interface ResearchPanelProps {
   board: ResearchBoard | null;
   /** The agent shown first: the focused run's agent, else the active agent. */
   botId?: string;
-  /** A run to bring into view and open, e.g. from "Abrir pesquisa" in the conversation. */
+  /** A run to bring into view and open, e.g. from "Open research" in the conversation. */
   focusRunId?: string | null;
   onBoardChange: (board: ResearchBoard) => void;
   onClose: () => void;
 }
 
 const PAGE_STATE_LABELS: Record<ResearchPageState, string> = {
-  authorized: "autorizada",
-  pending_approval: "aguardando aprovação",
-  denied: "negada",
-  revoked: "revogada",
+  authorized: "authorized",
+  pending_approval: "awaiting approval",
+  denied: "denied",
+  revoked: "revoked",
 };
 
 export function ResearchPanel(props: ResearchPanelProps) {
@@ -44,7 +44,7 @@ export function ResearchPanel(props: ResearchPanelProps) {
   const [busy, setBusy] = createSignal(false);
 
   const agentName = (id: string) =>
-    props.bots.find((bot) => bot.id === id)?.name ?? "Agente removido";
+    props.bots.find((bot) => bot.id === id)?.name ?? "Removed agent";
   const runs = () =>
     (props.board?.runs ?? [])
       .filter((run) => run.botId === botId())
@@ -55,7 +55,7 @@ export function ResearchPanel(props: ResearchPanelProps) {
     window.openbot.research
       .board()
       .then(props.onBoardChange)
-      .catch((cause) => setError(errorMessage(cause, "Não foi possível carregar as pesquisas.")));
+      .catch((cause) => setError(errorMessage(cause, "Could not load the research runs.")));
   });
 
   // The focused run may arrive with the first board load.
@@ -101,17 +101,18 @@ export function ResearchPanel(props: ResearchPanelProps) {
       >
         <header class="initial-setup-header">
           <p class="initial-setup-eyebrow">Bastion</p>
-          <h1 id="research-title">Pesquisas</h1>
+          <h1 id="research-title">Research</h1>
           <p class="initial-setup-intro">
-            Cada pesquisa roda numa sessão filha que lê só as páginas autorizadas. A conversa do
-            agente recebe só o resultado: achados com fonte, contradições e pendências.
+            Each research runs in a child session that reads only authorized pages. The agent's
+            conversation receives only the result: sourced findings, contradictions and pending
+            items.
           </p>
         </header>
 
         <label class="research-agent">
-          <span>Agente</span>
+          <span>Agent</span>
           <select
-            aria-label="Agente"
+            aria-label="Agent"
             value={botId()}
             onChange={(event) => setBotId(event.currentTarget.value)}
           >
@@ -119,10 +120,10 @@ export function ResearchPanel(props: ResearchPanelProps) {
           </select>
         </label>
 
-        <section class="connections-list" aria-label="Pesquisas do agente">
+        <section class="connections-list" aria-label="Agent research">
           <Show
             when={runs().length}
-            fallback={<p class="connections-empty">Nenhuma pesquisa deste agente.</p>}
+            fallback={<p class="connections-empty">No research for this agent.</p>}
           >
             <ul>
               <For each={runs()}>
@@ -146,27 +147,24 @@ export function ResearchPanel(props: ResearchPanelProps) {
                         <button
                           type="button"
                           class="mac-permission-action"
-                          aria-label={`Cancelar pesquisa ${run.question}`}
+                          aria-label={`Cancel research ${run.question}`}
                           disabled={busy()}
                           onClick={() =>
                             void act(
                               () => window.openbot.research.cancel(run.id),
-                              "Não foi possível cancelar a pesquisa.",
+                              "Could not cancel the research.",
                             )
                           }
                         >
-                          Cancelar
+                          Cancel
                         </button>
                       </Show>
                     </span>
 
                     <div class="research-run-detail">
-                      <section aria-label="Páginas" class="research-pages">
-                        <h3>Páginas</h3>
-                        <Show
-                          when={run.pages.length}
-                          fallback={<p class="research-none">Nenhuma.</p>}
-                        >
+                      <section aria-label="Pages" class="research-pages">
+                        <h3>Pages</h3>
+                        <Show when={run.pages.length} fallback={<p class="research-none">None.</p>}>
                           <ul>
                             <For each={run.pages}>
                               {(page) => (
@@ -174,7 +172,7 @@ export function ResearchPanel(props: ResearchPanelProps) {
                                   <span class="connection-copy">
                                     <span class="research-source-url">{page.url}</span>
                                     <Show when={page.why}>
-                                      {(why) => <small>Motivo: {why()}</small>}
+                                      {(why) => <small>Reason: {why()}</small>}
                                     </Show>
                                     <Show when={page.error}>
                                       {(message) => (
@@ -196,61 +194,61 @@ export function ResearchPanel(props: ResearchPanelProps) {
                                       <button
                                         type="button"
                                         class="mac-permission-action"
-                                        aria-label={`Aprovar ${page.url}`}
+                                        aria-label={`Approve ${page.url}`}
                                         disabled={busy()}
                                         onClick={() =>
                                           void act(
                                             () => window.openbot.research.approve(run.id, page.url),
-                                            "Não foi possível aprovar a página.",
+                                            "Could not approve the page.",
                                           )
                                         }
                                       >
-                                        Aprovar
+                                        Approve
                                       </button>
                                       <button
                                         type="button"
                                         class="mac-permission-action"
-                                        aria-label={`Negar ${page.url}`}
+                                        aria-label={`Deny ${page.url}`}
                                         disabled={busy()}
                                         onClick={() =>
                                           void act(
                                             () => window.openbot.research.deny(run.id, page.url),
-                                            "Não foi possível negar a página.",
+                                            "Could not deny the page.",
                                           )
                                         }
                                       >
-                                        Negar
+                                        Deny
                                       </button>
                                     </Show>
                                     <Show when={page.state === "authorized" && !isRevoked(page)}>
                                       <button
                                         type="button"
                                         class="mac-permission-action"
-                                        aria-label={`Revogar ${page.url}`}
+                                        aria-label={`Revoke ${page.url}`}
                                         disabled={busy()}
                                         onClick={() =>
                                           void act(
                                             () =>
                                               window.openbot.research.revoke(run.botId, page.url),
-                                            "Não foi possível revogar a página.",
+                                            "Could not revoke the page.",
                                           )
                                         }
                                       >
-                                        Revogar
+                                        Revoke
                                       </button>
                                     </Show>
                                     <Show when={page.capturePath}>
                                       <button
                                         type="button"
                                         class="mac-permission-action"
-                                        aria-label={`Abrir captura de ${page.url}`}
+                                        aria-label={`Open capture of ${page.url}`}
                                         onClick={() =>
                                           void window.openbot.research
                                             .openCapture(run.id, page.url)
                                             .catch(() => {})
                                         }
                                       >
-                                        Abrir captura
+                                        Open capture
                                       </button>
                                     </Show>
                                   </span>
@@ -298,7 +296,7 @@ export function ResearchPanel(props: ResearchPanelProps) {
 
         <div class="initial-setup-actions">
           <button type="button" class="initial-setup-secondary" onClick={() => props.onClose()}>
-            Fechar
+            Close
           </button>
         </div>
       </section>
@@ -309,27 +307,27 @@ export function ResearchPanel(props: ResearchPanelProps) {
 /** The child session's own record: what it read and said, kept out of the main conversation. */
 function ChildSession(props: { run: ResearchRun; open: boolean; onToggle: () => void }) {
   return (
-    <section class="research-child" aria-label="Sessão filha">
+    <section class="research-child" aria-label="Child session">
       <button
         type="button"
         class="mac-permission-action"
         aria-expanded={props.open}
-        aria-label={`Sessão filha de ${props.run.question}`}
+        aria-label={`Child session of ${props.run.question}`}
         onClick={() => props.onToggle()}
       >
-        {props.open ? "Ocultar sessão filha" : "Ver sessão filha"}
+        {props.open ? "Hide child session" : "Show child session"}
       </button>
       <Show when={props.open}>
         <Show
           when={props.run.transcript.length}
-          fallback={<p class="research-none">A sessão filha ainda não registrou nada.</p>}
+          fallback={<p class="research-none">The child session has not recorded anything yet.</p>}
         >
           <ol class="research-transcript" data-testid="research-transcript">
             <For each={props.run.transcript}>
               {(entry) => (
                 <li class={`research-transcript-${entry.kind}`}>
                   <small>
-                    {entry.kind === "tool" ? "Ferramenta" : "Agente"} ·{" "}
+                    {entry.kind === "tool" ? "Tool" : "Agent"} ·{" "}
                     {new Date(entry.at).toLocaleTimeString()}
                   </small>
                   <p>{entry.text}</p>

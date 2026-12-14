@@ -491,7 +491,7 @@ function MessageBody(props: {
             board={props.researchBoard}
             fallback={props.message.body}
             agentName={(botId) =>
-              props.bots.find((bot) => bot.id === botId)?.name ?? "Agente removido"
+              props.bots.find((bot) => bot.id === botId)?.name ?? "Removed agent"
             }
             onOpenResearch={(id) => props.onOpenResearch?.(id)}
           />
@@ -2454,15 +2454,15 @@ export function Conversation(props: ConversationProps) {
             </div>
             <div class="agent-settings-notifications">
               <div>
-                <strong>Aceita pesquisas de outros agentes</strong>
-                <span>Outros agentes podem pedir pesquisas que este agente executa</span>
+                <strong>Accepts research from other agents</strong>
+                <span>Other agents can ask this agent to run research for them</span>
               </div>
               <button
                 type="button"
                 role="switch"
                 class="settings-switch"
                 classList={{ "settings-switch-on": settingsAcceptsResearch() }}
-                aria-label="Aceita pesquisas de outros agentes"
+                aria-label="Accepts research from other agents"
                 aria-checked={settingsAcceptsResearch()}
                 onClick={async () => {
                   const previous = settingsAcceptsResearch();

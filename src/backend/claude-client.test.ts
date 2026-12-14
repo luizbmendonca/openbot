@@ -13,7 +13,11 @@ import type {
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { ClaudeAgentClient, RESEARCH_CHILD_DISALLOWED_TOOLS } from "./claude-client";
+import {
+  ClaudeAgentClient,
+  RESEARCH_CHILD_ALLOWED_TOOLS,
+  RESEARCH_CHILD_DISALLOWED_TOOLS,
+} from "./claude-client";
 import { OPENBOT_RESEARCH_TOOL, RESEARCH_CHILD_DYNAMIC_TOOLS } from "./research-bridge";
 
 let root: string | null = null;
@@ -314,6 +318,16 @@ describe("ClaudeAgentClient tool profiles", () => {
     expect(started.disallowedTools).toEqual([...RESEARCH_CHILD_DISALLOWED_TOOLS]);
     expect(started.settingSources).toEqual([]);
     expect(started.strictMcpConfig).toBe(true);
+    // dontAsk denies anything not pre-approved; only the research tools are.
+    expect(started.permissionMode).toBe("dontAsk");
+    expect(started.allowDangerouslySkipPermissions).toBeUndefined();
+    expect(started.allowedTools).toEqual([
+      "mcp__openbot_research__read_page",
+      "mcp__openbot_research__capture_page",
+      "mcp__openbot_research__request_page",
+      "mcp__openbot_research__submit_result",
+    ]);
+    expect(RESEARCH_CHILD_ALLOWED_TOOLS).toEqual(started.allowedTools);
 
     const mcp = await connect(started, "openbot_research");
     const listed = (await mcp.listTools()).tools;

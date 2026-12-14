@@ -6,6 +6,7 @@ import {
   type ResearchRun,
   resultSections,
   type SupportedFinding,
+  UNSUPPORTED_LABEL,
 } from "../../../shared/research";
 
 /** Revoked URLs for the agent that asked for the run. */
@@ -27,11 +28,11 @@ export function ResearchStatusBadge(props: { run: ResearchRun }) {
 export function ResearchRoute(props: { run: ResearchRun; agentName?: (botId: string) => string }) {
   return (
     <small class="research-route" data-testid="research-route">
-      Rota: {RESEARCH_ROUTE_LABELS[props.run.route]}
+      Route: {RESEARCH_ROUTE_LABELS[props.run.route]}
       {props.run.route === "agent" && props.agentName
         ? ` (${props.agentName(props.run.executorBotId)})`
         : ""}{" "}
-      — porque {props.run.reason}
+      — because {props.run.reason}
     </small>
   );
 }
@@ -47,30 +48,30 @@ function FindingSource(props: {
     <>
       <Show when={!props.finding.supported}>
         <span class="research-unsupported" data-testid="research-unsupported">
-          não sustentado
+          {UNSUPPORTED_LABEL}
         </span>
       </Show>
       <blockquote class="research-quote">“{props.finding.quote}”</blockquote>
       <span class="research-source">
         <span class="research-source-url" title={page()?.title ?? props.finding.url}>
-          Fonte: {props.finding.url}
+          Source: {props.finding.url}
         </span>
         <button
           type="button"
           class="mac-permission-action"
-          aria-label={`Abrir página ${props.finding.url}`}
+          aria-label={`Open page ${props.finding.url}`}
           onClick={() => props.onOpenPage(props.finding.url)}
         >
-          Abrir página
+          Open page
         </button>
         <Show when={page()?.capturePath}>
           <button
             type="button"
             class="mac-permission-action"
-            aria-label={`Abrir captura de ${props.finding.url}`}
+            aria-label={`Open capture of ${props.finding.url}`}
             onClick={() => props.onOpenCapture(props.run.id, props.finding.url)}
           >
-            Abrir captura
+            Open capture
           </button>
         </Show>
       </span>
@@ -78,7 +79,7 @@ function FindingSource(props: {
   );
 }
 
-/** Summary, Achados, Contradições and Pendências as they stand now (revocations included). */
+/** Summary, Findings, Contradictions and Pending as they stand now (revocations included). */
 export function ResearchSections(props: {
   run: ResearchRun;
   revoked: readonly string[];
@@ -91,9 +92,9 @@ export function ResearchSections(props: {
       <Show when={sections().summary}>
         <p class="research-summary">{sections().summary}</p>
       </Show>
-      <section aria-label="Achados" data-testid="research-findings">
-        <h3>Achados</h3>
-        <Show when={sections().findings.length} fallback={<p class="research-none">Nenhum.</p>}>
+      <section aria-label="Findings" data-testid="research-findings">
+        <h3>Findings</h3>
+        <Show when={sections().findings.length} fallback={<p class="research-none">None.</p>}>
           <ul>
             <For each={sections().findings}>
               {(finding) => (
@@ -115,12 +116,9 @@ export function ResearchSections(props: {
           </ul>
         </Show>
       </section>
-      <section aria-label="Contradições" data-testid="research-contradictions">
-        <h3>Contradições</h3>
-        <Show
-          when={sections().contradictions.length}
-          fallback={<p class="research-none">Nenhuma.</p>}
-        >
+      <section aria-label="Contradictions" data-testid="research-contradictions">
+        <h3>Contradictions</h3>
+        <Show when={sections().contradictions.length} fallback={<p class="research-none">None.</p>}>
           <ul>
             <For each={sections().contradictions}>
               {(contradiction) => (
@@ -150,9 +148,9 @@ export function ResearchSections(props: {
           </ul>
         </Show>
       </section>
-      <section aria-label="Pendências" data-testid="research-pending">
-        <h3>Pendências</h3>
-        <Show when={sections().pending.length} fallback={<p class="research-none">Nenhuma.</p>}>
+      <section aria-label="Pending" data-testid="research-pending">
+        <h3>Pending</h3>
+        <Show when={sections().pending.length} fallback={<p class="research-none">None.</p>}>
           <ul>
             <For each={sections().pending}>{(item) => <li>{item}</li>}</For>
           </ul>
@@ -185,12 +183,12 @@ export function ResearchResultCard(props: {
       {(current) => (
         <article
           class="research-card"
-          aria-label="Resultado de pesquisa"
+          aria-label="Research result"
           data-testid="research-result-card"
           data-run-id={current().id}
         >
           <header class="research-card-header">
-            <strong>Pesquisa</strong>
+            <strong>Research</strong>
             <ResearchStatusBadge run={current()} />
           </header>
           <p class="research-question">{current().question}</p>
@@ -207,7 +205,7 @@ export function ResearchResultCard(props: {
               class="mac-permission-action"
               onClick={() => props.onOpenResearch(current().id)}
             >
-              Abrir pesquisa
+              Open research
             </button>
           </div>
         </article>

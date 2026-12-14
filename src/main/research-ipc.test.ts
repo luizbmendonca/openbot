@@ -35,7 +35,7 @@ function run(capturePath?: string): ResearchRun {
 function setup(capturePath?: string) {
   const handlers = new Map<string, (...arguments_: unknown[]) => unknown>();
   const service = {
-    board: vi.fn(() => ({ runs: [], revocations: {} })),
+    board: vi.fn(() => ({ runs: [run(capturePath)], revocations: {} })),
     get: vi.fn((id: string) => (id === "run-1" ? run(capturePath) : null)),
     approve: vi.fn(async () => run()),
     deny: vi.fn(async () => run()),
@@ -107,10 +107,13 @@ describe("research IPC handlers", () => {
     expect(service.revoke).toHaveBeenCalledTimes(1);
   });
 
-  it("opens only http(s) pages externally", async () => {
+  it("opens externally only http(s) pages held by a stored research run", async () => {
     const { call, openExternal } = setup();
-    await call(IPC_CHANNELS.researchOpenPage, PAGE);
+    await call(IPC_CHANNELS.researchOpenPage, `${PAGE}#top`);
     expect(openExternal).toHaveBeenCalledWith(PAGE);
+    await expect(
+      call(IPC_CHANNELS.researchOpenPage, "https://elsewhere.example/phish"),
+    ).rejects.toThrow("not part of any research");
     for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "smb://host/share", ""]) {
       await expect(call(IPC_CHANNELS.researchOpenPage, bad)).rejects.toThrow();
     }
@@ -125,7 +128,7 @@ describe("research IPC handlers", () => {
 
     const outside = setup(join("/data", "other", "abc.png"));
     await expect(outside.call(IPC_CHANNELS.researchOpenCapture, "run-1", PAGE)).rejects.toThrow(
-      "fora",
+      "outside",
     );
     const traversal = setup(join(ROOT, "..", "secret.png"));
     await expect(traversal.call(IPC_CHANNELS.researchOpenCapture, "run-1", PAGE)).rejects.toThrow();
@@ -133,10 +136,10 @@ describe("research IPC handlers", () => {
     await expect(notPng.call(IPC_CHANNELS.researchOpenCapture, "run-1", PAGE)).rejects.toThrow();
     const none = setup();
     await expect(none.call(IPC_CHANNELS.researchOpenCapture, "run-1", PAGE)).rejects.toThrow(
-      "captura",
+      "no capture",
     );
     await expect(none.call(IPC_CHANNELS.researchOpenCapture, "nope", PAGE)).rejects.toThrow(
-      "encontrada",
+      "not found",
     );
     for (const item of [outside, traversal, notPng, none]) {
       expect(item.openPath).not.toHaveBeenCalled();

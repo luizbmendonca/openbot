@@ -585,7 +585,7 @@ export function Sidebar(props: SidebarProps) {
               }}
             >
               <ResearchIcon />
-              <span>Pesquisas</span>
+              <span>Research</span>
             </button>
             <div class="account-menu-separator" />
             <button
