@@ -91,6 +91,18 @@ beforeEach(() => {
         reject: vi.fn(async () => occurrence({ state: "cancelled" })),
         reconcile: vi.fn(async () => occurrence({ state: "delivered" })),
         configureWebhook: vi.fn(async () => ROUTINE),
+        runMissed: vi.fn(async () => {
+          const ran = occurrence({
+            trigger: "schedule",
+            identity: "interval.UTC.2026-12-14 14:00",
+          });
+          current = board([ROUTINE], [ran]);
+          return ran;
+        }),
+        dismissMissed: vi.fn(async () => {
+          current = board([ROUTINE]);
+          return ROUTINE;
+        }),
       },
     },
   });
@@ -127,7 +139,7 @@ describe("RoutinesPanel", () => {
           name: "Supplier summary",
           botId: "sales",
           text: "Summarize ROUTINE-SYNTH-27",
-          schedule: { kind: "daily", time: "09:00", zone: "America/Sao_Paulo", missed: "latest" },
+          schedule: { kind: "daily", time: "09:00", zone: "America/Sao_Paulo", missed: "ask" },
           requiresApproval: false,
           emailResult: false,
         },
@@ -171,7 +183,7 @@ describe("RoutinesPanel", () => {
       zone: "UTC",
       window: { start: "08:00", end: "18:00" },
       days: [1, 5],
-      missed: "latest" as const,
+      missed: "ask" as const,
     };
     vi.mocked(window.openbot.routines.save).mockImplementationOnce(async () => {
       const saved = { ...ROUTINE, name: "Inbox", schedule };
@@ -190,6 +202,46 @@ describe("RoutinesPanel", () => {
     expect(
       await within(routines).findByText(/Every 30 min, 08:00–18:00 on Mon, Fri \(UTC\)/),
     ).toBeInTheDocument();
+  });
+
+  it("asks whether to run the latest missed run, and runs or dismisses it", async () => {
+    const missed = {
+      count: 12,
+      from: Date.parse("2026-12-14T08:30:00Z"),
+      to: Date.parse("2026-12-14T14:00:00Z"),
+      identity: "interval.UTC.2026-12-14 14:00",
+    };
+    current = board([{ ...ROUTINE, missed }]);
+    renderPanel();
+    const banner = await screen.findByRole("region", { name: "Missed runs" });
+    expect(banner).toHaveTextContent(
+      `Supplier summary: 12 runs were missed between ${new Date(missed.from).toLocaleString()} and ${new Date(missed.to).toLocaleString()} while Bastion was closed. Run the latest now?`,
+    );
+    await fireEvent.click(
+      within(banner).getByRole("button", { name: "Run the missed run of Supplier summary now" }),
+    );
+    expect(window.openbot.routines.runMissed).toHaveBeenCalledWith(ROUTINE.id, missed.identity);
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Missed runs" })).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByText(/^Schedule · version 1/)).toBeInTheDocument();
+  });
+
+  it("dismisses missed runs", async () => {
+    current = board([
+      { ...ROUTINE, missed: { count: 1, from: 0, to: 0, identity: "daily.UTC.2026-12-14 09:00" } },
+    ]);
+    renderPanel();
+    const banner = await screen.findByRole("region", { name: "Missed runs" });
+    expect(banner).toHaveTextContent("1 run was missed at");
+    await fireEvent.click(
+      within(banner).getByRole("button", { name: "Dismiss the missed runs of Supplier summary" }),
+    );
+    expect(window.openbot.routines.dismissMissed).toHaveBeenCalledWith(ROUTINE.id);
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Missed runs" })).not.toBeInTheDocument(),
+    );
+    expect(window.openbot.routines.runMissed).not.toHaveBeenCalled();
   });
 
   it("shows an error from the backend", async () => {

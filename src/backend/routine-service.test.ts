@@ -651,6 +651,142 @@ describe("RoutineService interval and weekdays", () => {
   });
 });
 
+describe("RoutineService missed runs with ask", () => {
+  const identities = () =>
+    service
+      .board()
+      .occurrences.map((item) => item.identity)
+      .reverse();
+
+  async function reopenAt(instant: string): Promise<void> {
+    await service.stop();
+    now = Date.parse(instant);
+    service = await open();
+  }
+
+  const EVERY_30 = {
+    kind: "interval" as const,
+    everyMinutes: 30,
+    zone: "UTC",
+    missed: "ask" as const,
+  };
+
+  /** Creates a 30-minute routine at 08:10, closes the app at 08:20 and reopens it at 14:05. */
+  async function missedWhileClosed(draft: Partial<RoutineDraft> = {}) {
+    await reopenAt("2026-12-14T08:10:00Z");
+    const routine = await service.save(null, 0, { ...DRAFT, schedule: EVERY_30, ...draft });
+    now = Date.parse("2026-12-14T08:20:00Z");
+    await service.tick();
+    await reopenAt("2026-12-14T14:05:00Z");
+    return routine;
+  }
+
+  it("asks instead of running the slots that came due while the app was closed", async () => {
+    const routine = await missedWhileClosed();
+    expect(identities()).toEqual([]);
+    expect(mailbox.enqueues).toBe(0);
+    // 08:30 … 14:00: twelve slots.
+    expect(service.board().routines[0].missed).toEqual({
+      count: 12,
+      from: Date.parse("2026-12-14T08:30:00Z"),
+      to: Date.parse("2026-12-14T14:00:00Z"),
+      identity: "interval.UTC.2026-12-14 14:00",
+    });
+
+    // The prompt survives another restart without growing.
+    await reopenAt("2026-12-14T14:06:00Z");
+    expect(service.board().routines[0].missed?.count).toBe(12);
+
+    const occurrence = await service.runMissed(routine.id, "interval.UTC.2026-12-14 14:00");
+    expect(occurrence).toMatchObject({
+      identity: "interval.UTC.2026-12-14 14:00",
+      trigger: "schedule",
+      state: "delivered",
+    });
+    expect(service.board().routines[0].missed).toBeUndefined();
+    const again = await service.runMissed(routine.id, "interval.UTC.2026-12-14 14:00");
+    expect(again.id).toBe(occurrence.id);
+    expect(mailbox.enqueues).toBe(1);
+    expect(mailbox.messages.has(routineIdempotencyKey(routine.id, occurrence.id))).toBe(true);
+    await reopenAt("2026-12-14T14:07:00Z");
+    expect(service.board().routines[0].missed).toBeUndefined();
+    expect(identities()).toEqual(["interval.UTC.2026-12-14 14:00"]);
+  });
+
+  it("runs two concurrent requests for the missed run once", async () => {
+    const routine = await missedWhileClosed();
+    const identity = service.board().routines[0].missed?.identity ?? "";
+    const [first, second] = await Promise.all([
+      service.runMissed(routine.id, identity),
+      service.runMissed(routine.id, identity),
+    ]);
+    expect(second.id).toBe(first.id);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("dismisses the prompt without running anything, across a restart", async () => {
+    const routine = await missedWhileClosed();
+    await service.dismissMissed(routine.id);
+    await service.dismissMissed(routine.id);
+    await reopenAt("2026-12-14T14:06:00Z");
+    expect(service.board().routines[0].missed).toBeUndefined();
+    await expect(service.runMissed(routine.id, "interval.UTC.2026-12-14 14:00")).rejects.toThrow(
+      "no missed run",
+    );
+    expect(mailbox.enqueues).toBe(0);
+  });
+
+  it("holds the missed run for approval like any scheduled run", async () => {
+    const routine = await missedWhileClosed({ requiresApproval: true });
+    const occurrence = await service.runMissed(routine.id, "interval.UTC.2026-12-14 14:00");
+    expect(occurrence.state).toBe("awaiting-approval");
+    expect(mailbox.enqueues).toBe(0);
+    expect((await service.approve(occurrence.id, occurrence.sha256)).state).toBe("delivered");
+  });
+
+  it("counts only the last three days and keeps running slots after opening", async () => {
+    await reopenAt("2026-12-01T08:10:00Z");
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { kind: "daily", time: "09:00", zone: "UTC", missed: "ask" },
+    });
+    await reopenAt("2026-12-14T08:59:30Z");
+    expect(service.board().routines[0].missed).toMatchObject({
+      count: 3,
+      from: Date.parse("2026-12-11T09:00:00Z"),
+      identity: "daily.UTC.2026-12-13 09:00",
+    });
+    // The 09:00 slot after opening runs on its own, even with a late tick.
+    now = Date.parse("2026-12-14T09:03:00Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.UTC.2026-12-14 09:00"]);
+    expect(service.board().routines[0].missed?.identity).toBe("daily.UTC.2026-12-13 09:00");
+    await service.runMissed(routine.id, "daily.UTC.2026-12-13 09:00");
+    expect(identities()).toEqual(["daily.UTC.2026-12-14 09:00", "daily.UTC.2026-12-13 09:00"]);
+    expect(mailbox.enqueues).toBe(2);
+  });
+
+  it("clears the prompt when the agent is deleted and refuses a stale identity", async () => {
+    const routine = await missedWhileClosed();
+    await expect(service.runMissed(routine.id, "interval.UTC.2026-12-14 13:30")).rejects.toThrow(
+      "no missed run",
+    );
+    mailbox.bots.delete("chief");
+    await service.handleBotsChanged([{ id: "sales" }]);
+    expect(service.board().routines[0].missed).toBeUndefined();
+    expect(mailbox.enqueues).toBe(0);
+  });
+
+  it("makes ask the policy of a schedule saved without one", async () => {
+    const { missed: _missed, ...withoutPolicy } = EVERY_30;
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      schedule: withoutPolicy as RoutineDraft["schedule"],
+    });
+    expect(routine.schedule?.missed).toBe("ask");
+  });
+});
+
 describe("RoutineService before start", () => {
   it("refuses to deliver and keeps the webhook closed until start", async () => {
     await service.stop();

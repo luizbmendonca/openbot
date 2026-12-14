@@ -64,6 +64,7 @@ const TRIGGER_LABELS: Record<Occurrence["trigger"], string> = {
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const MISSED_LABELS: Record<MissedRunPolicy, string> = {
+  ask: "ask",
   latest: "run the latest",
   skip: "skip",
 };
@@ -109,7 +110,7 @@ function emptyForm(botId: string): Form {
     windowEnd: "18:00",
     days: [],
     zone: localZone(),
-    missed: "latest",
+    missed: "ask",
     requiresApproval: false,
     emailResult: false,
   };
@@ -131,7 +132,7 @@ function formFor(routine: Routine): Form {
     windowEnd: (schedule?.kind === "interval" && schedule.window?.end) || "18:00",
     days: schedule?.days ?? [],
     zone: schedule?.zone ?? localZone(),
-    missed: routine.schedule?.missed ?? "latest",
+    missed: routine.schedule?.missed ?? "ask",
     requiresApproval: routine.requiresApproval,
     emailResult: routine.emailResult,
   };
@@ -167,6 +168,18 @@ function scheduleOf(form: Form): RoutineSchedule | null {
   return null;
 }
 
+/** The missed-runs prompt of a routine, for example "Inbox: 12 runs were missed between …". */
+export function describeMissed(routine: Routine): string {
+  const missed = routine.missed;
+  if (!missed) return "";
+  const at = (stamp: number) => new Date(stamp).toLocaleString();
+  return missed.count === 1
+    ? `${routine.name}: 1 run was missed at ${at(missed.to)} while Bastion was closed. Run it now?`
+    : `${routine.name}: ${missed.count} runs were missed between ${at(missed.from)} and ${at(
+        missed.to,
+      )} while Bastion was closed. Run the latest now?`;
+}
+
 export function RoutinesPanel(props: RoutinesPanelProps) {
   const [form, setForm] = createSignal<Form | null>(null);
   const [error, setError] = createSignal("");
@@ -174,6 +187,7 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
   const [webhookKey, setWebhookKey] = createSignal("");
 
   const routines = () => props.board?.routines ?? [];
+  const missedRoutines = () => routines().filter((routine) => routine.missed);
   // The newest runs; the full history stays in routines.json.
   const occurrences = () => (props.board?.occurrences ?? []).slice(0, 50);
   const agentName = (botId: string) =>
@@ -276,6 +290,50 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
             hand, on a schedule, or from a signed webhook. Routines run only while Bastion is open.
           </p>
         </header>
+
+        <Show when={!form() && missedRoutines().length}>
+          <section class="routine-missed" aria-label="Missed runs">
+            <For each={missedRoutines()}>
+              {(routine) => (
+                <div class="routine-missed-row" role="status">
+                  <p>{describeMissed(routine)}</p>
+                  <span class="routine-row-actions">
+                    <button
+                      type="button"
+                      class="mac-permission-action"
+                      aria-label={`Run the missed run of ${routine.name} now`}
+                      disabled={busy() || routine.ownerDeleted === true}
+                      onClick={() => {
+                        const identity = routine.missed?.identity;
+                        if (!identity) return;
+                        void act(
+                          () => window.openbot.routines.runMissed(routine.id, identity),
+                          "Bastion could not run the missed run.",
+                        );
+                      }}
+                    >
+                      Run now
+                    </button>
+                    <button
+                      type="button"
+                      class="mac-permission-action"
+                      aria-label={`Dismiss the missed runs of ${routine.name}`}
+                      disabled={busy()}
+                      onClick={() =>
+                        void act(
+                          () => window.openbot.routines.dismissMissed(routine.id),
+                          "Bastion could not dismiss the missed runs.",
+                        )
+                      }
+                    >
+                      Dismiss
+                    </button>
+                  </span>
+                </div>
+              )}
+            </For>
+          </section>
+        </Show>
 
         <Show
           when={form()}
@@ -485,6 +543,7 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                         update({ missed: event.currentTarget.value as MissedRunPolicy })
                       }
                     >
+                      <option value="ask">Ask me when Bastion opens</option>
                       <option value="latest">Run only the latest missed run</option>
                       <option value="skip">Skip missed runs</option>
                     </select>

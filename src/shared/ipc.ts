@@ -56,6 +56,8 @@ export const IPC_CHANNELS = {
   routinesReject: "routines:reject",
   routinesReconcile: "routines:reconcile",
   routinesConfigureWebhook: "routines:configure-webhook",
+  routinesRunMissed: "routines:run-missed",
+  routinesDismissMissed: "routines:dismiss-missed",
   emailBoard: "email:board",
   emailConnect: "email:connect",
   emailDisconnect: "email:disconnect",
@@ -771,6 +773,13 @@ export interface RoutinesDesktopApi {
   reconcile: (occurrenceId: string) => Promise<Occurrence>;
   /** A null key turns the webhook off for this routine. */
   configureWebhook: (routineId: string, publicKeyPem: string | null) => Promise<Routine>;
+  /**
+   * Runs the most recent missed slot shown on the routine (its missed.identity) once; the same
+   * identity again returns the same occurrence.
+   */
+  runMissed: (routineId: string, identity: string) => Promise<Occurrence>;
+  /** Leaves the missed slots unrun and clears the prompt. */
+  dismissMissed: (routineId: string) => Promise<Routine>;
 }
 
 export interface OpenBotDesktopApi {

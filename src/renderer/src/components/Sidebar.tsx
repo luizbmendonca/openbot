@@ -30,6 +30,8 @@ interface SidebarProps {
   onOpenPermissions: () => void;
   onOpenConnections: () => void;
   onOpenRoutines: () => void;
+  /** Routines waiting for the person (missed runs to run or dismiss); 0 shows no badge. */
+  routinesAttention?: number;
   onOpenEmail?: () => void;
   onCollapse: () => void;
 }
@@ -574,6 +576,13 @@ export function Sidebar(props: SidebarProps) {
             >
               <RoutinesIcon />
               <span>Routines</span>
+              <Show when={props.routinesAttention}>
+                {(count) => (
+                  <span class="account-menu-badge" title="Missed runs to review">
+                    {count()}
+                  </span>
+                )}
+              </Show>
             </button>
             <Show when={props.onOpenEmail}>
               {(onOpenEmail) => (

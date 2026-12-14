@@ -639,6 +639,12 @@ function registerRoutineHandlers(routines: RoutineService): void {
       return routines.configureWebhook(requireString(routineId, "routineId"), publicKeyPem);
     },
   );
+  handleTrusted(IPC_CHANNELS.routinesRunMissed, (routineId: unknown, identity: unknown) =>
+    routines.runMissed(requireString(routineId, "routineId"), requireString(identity, "identity")),
+  );
+  handleTrusted(IPC_CHANNELS.routinesDismissMissed, (routineId: unknown) =>
+    routines.dismissMissed(requireString(routineId, "routineId")),
+  );
 }
 
 function registerEmailHandlers(publication: PublicationService): void {

@@ -1,5 +1,20 @@
-/** What a routine does when nobody was there to run it at the scheduled minute. */
-export type MissedRunPolicy = "skip" | "latest";
+/**
+ * What a routine does with the slots that came due while Bastion was closed: ask the person
+ * whether to run the latest one (the default), run only the latest on its own, or skip them.
+ * Slots that came due while Bastion was open always run.
+ */
+export type MissedRunPolicy = "ask" | "skip" | "latest";
+
+/** Slots of an "ask" routine that came due while Bastion was closed, waiting for a choice. */
+export interface MissedRuns {
+  /** Distinct slots missed, within the last three days. */
+  count: number;
+  /** Epoch milliseconds of the first and the last missed slot. */
+  from: number;
+  to: number;
+  /** The identity of the most recent missed slot: what "Run now" materializes. */
+  identity: string;
+}
 
 /** Days of the week as Date.getDay(): 0 = Sunday … 6 = Saturday. Absent or empty: every day. */
 export type Weekdays = number[];
@@ -55,6 +70,8 @@ export interface Routine extends RoutineDraft {
   checkedAt: number;
   /** SPKI PEM Ed25519 public key that signs webhook events; null when the webhook is off. */
   webhookKey: string | null;
+  /** Missed slots waiting for the person to run the latest or dismiss them. */
+  missed?: MissedRuns;
   /** Set when the owner agent was deleted: no trigger runs until another agent is chosen. */
   ownerDeleted?: boolean;
   createdAt: string;

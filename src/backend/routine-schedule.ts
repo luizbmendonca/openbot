@@ -138,7 +138,7 @@ export function dueSlots(schedule: RoutineSchedule, from: number, now: number): 
   return result;
 }
 
-const POLICIES = ["skip", "latest"] as const;
+const POLICIES = ["ask", "skip", "latest"] as const;
 
 function cleanDays(value: unknown): number[] | undefined {
   if (value === undefined || value === null) return undefined;
@@ -172,7 +172,8 @@ function cleanZone(value: unknown): string {
 export function normalizeSchedule(input: unknown): RoutineSchedule {
   if (!input || typeof input !== "object") throw new Error("Invalid schedule.");
   const value = input as Record<string, unknown>;
-  const missed = value.missed;
+  // New routines ask about missed runs unless told otherwise.
+  const missed = value.missed ?? "ask";
   if (!POLICIES.includes(missed as (typeof POLICIES)[number])) {
     throw new Error("Invalid missed-run policy.");
   }

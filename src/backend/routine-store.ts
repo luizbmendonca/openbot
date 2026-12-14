@@ -36,7 +36,7 @@ const OCCURRENCE_STATES: readonly OccurrenceState[] = [
   "failed",
   "cancelled",
 ];
-const MISSED_POLICIES: readonly MissedRunPolicy[] = ["skip", "latest"];
+const MISSED_POLICIES: readonly MissedRunPolicy[] = ["ask", "skip", "latest"];
 const TRIGGERS: readonly OccurrenceTrigger[] = ["manual", "schedule", "webhook"];
 
 function emptyState(): RoutineState {
@@ -184,6 +184,16 @@ function isSchedule(value: unknown): value is RoutineSchedule {
   );
 }
 
+function isMissedRuns(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.count === "number" &&
+    typeof value.from === "number" &&
+    typeof value.to === "number" &&
+    typeof value.identity === "string"
+  );
+}
+
 function isStoredRoutine(value: unknown): value is Routine {
   return (
     isRecord(value) &&
@@ -198,6 +208,7 @@ function isStoredRoutine(value: unknown): value is Routine {
     typeof value.checkedAt === "number" &&
     (value.webhookKey === null || typeof value.webhookKey === "string") &&
     (value.ownerDeleted === undefined || typeof value.ownerDeleted === "boolean") &&
+    (value.missed === undefined || isMissedRuns(value.missed)) &&
     typeof value.createdAt === "string" &&
     typeof value.updatedAt === "string"
   );

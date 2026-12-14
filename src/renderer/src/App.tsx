@@ -190,6 +190,11 @@ export function App() {
       .then(() => window.openbot.email.board())
       .then(setEmailBoard)
       .catch(() => undefined);
+    // Loaded at once so missed routine runs show on the Routines menu entry.
+    void Promise.resolve()
+      .then(() => window.openbot.routines.board())
+      .then((board) => setRoutineBoard((current) => current ?? board))
+      .catch(() => undefined);
     void window.openbot.update
       .getStatus()
       .then(setUpdateStatus)
@@ -718,6 +723,9 @@ export function App() {
               onOpenPermissions={() => setPermissionsOpen(true)}
               onOpenConnections={() => setConnectionsOpen(true)}
               onOpenRoutines={() => setRoutinesOpen(true)}
+              routinesAttention={
+                routineBoard()?.routines.filter((routine) => routine.missed).length ?? 0
+              }
               onOpenEmail={() => setEmailOpen(true)}
               onCollapse={() => setSidebarCollapsed(true)}
             />
