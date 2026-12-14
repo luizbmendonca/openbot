@@ -5258,6 +5258,45 @@ textarea {
   gap: 6px;
 }
 
+/* New routine sits above the routine list and its occurrences. */
+.routine-new {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+/* Delete asks inline, on its own line under the routine. */
+.routine-delete-confirm {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.routine-delete-confirm p {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.routine-delete-action {
+  color: #ff8a80;
+}
+
+.routine-notice {
+  margin-top: 12px;
+}
+
+.routine-show-more {
+  margin-top: 8px;
+}
+
 .routine-heading,
 .routine-webhook h2 {
   margin: 0 0 8px;
@@ -5302,6 +5341,129 @@ textarea {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+}
+
+.routine-missed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.routine-missed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--openbot-line);
+  border-radius: 12px;
+  padding: 10px 14px;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.routine-missed-row p {
+  margin: 0;
+}
+
+.routine-missed-row p.routine-missed-hint {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.missed-runs-notice {
+  position: absolute;
+  z-index: 30;
+  top: 56px;
+  left: 50%;
+  display: flex;
+  max-width: min(560px, calc(100% - 32px));
+  align-items: center;
+  gap: 10px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(201, 161, 74, 0.45);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 8px 8px 8px 14px;
+  color: var(--text-primary);
+  font-size: 13px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.missed-runs-notice p {
+  margin: 0;
+}
+
+.missed-runs-notice-dismiss {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 4px 8px;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.missed-runs-notice-dismiss:hover {
+  background: var(--openbot-hover);
+  color: var(--text-primary);
+}
+
+.account-menu-badge {
+  margin-left: auto;
+  border-radius: 999px;
+  padding: 0 7px;
+  background: #c9a14a;
+  color: #101010;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.routine-days {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: 4px 12px;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.routine-times {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.routine-times legend {
+  margin-bottom: 4px;
+  padding: 0;
+}
+
+.routine-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.routine-wide {
+  grid-column: 1 / -1;
+}
+
+.routine-days legend {
+  margin-bottom: 4px;
+  padding: 0;
 }
 
 .routine-webhook {
@@ -6055,4 +6217,58 @@ textarea {
   padding: 7px 9px;
   color: var(--text-secondary, rgba(255, 255, 255, 0.7));
   font-size: 11px;
+}
+
+.agent-panel-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-panel-tab-badge {
+  display: inline-grid;
+  min-width: 16px;
+  height: 16px;
+  place-items: center;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  padding: 0 4px;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+.agent-panel-tab-badge-attention {
+  background: #ffb35c;
+  color: #050505;
+}
+
+.agent-routines-intro {
+  margin: 0;
+}
+
+/* The routine list, form and occurrences fit the narrow agent panel. */
+.agent-routines .connection-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 10px 11px;
+}
+
+.agent-routines .connection-row > .routine-row-actions {
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+}
+
+.agent-routines .routine-missed-row {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.agent-routines .routine-schedule {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.agent-routines .connections-list {
+  margin-top: 16px;
 }

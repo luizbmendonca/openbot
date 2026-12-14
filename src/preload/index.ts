@@ -148,6 +148,9 @@ const openbotApi: OpenBotDesktopApi = {
     reconcile: (occurrenceId) => ipcRenderer.invoke(IPC_CHANNELS.routinesReconcile, occurrenceId),
     configureWebhook: (routineId, publicKeyPem) =>
       ipcRenderer.invoke(IPC_CHANNELS.routinesConfigureWebhook, routineId, publicKeyPem),
+    runMissed: (routineId, identity) =>
+      ipcRenderer.invoke(IPC_CHANNELS.routinesRunMissed, routineId, identity),
+    dismissMissed: (routineId) => ipcRenderer.invoke(IPC_CHANNELS.routinesDismissMissed, routineId),
   },
   research: {
     board: (botId) => ipcRenderer.invoke(IPC_CHANNELS.researchBoard, botId ?? null),

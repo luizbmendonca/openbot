@@ -1,4 +1,13 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import type { EmailSend } from "../../../shared/email";
 import type {
   AgentEvent,
@@ -20,6 +29,7 @@ import type {
 } from "../../../shared/ipc";
 import { DEFAULT_AVATAR_SHAPE } from "../../../shared/ipc";
 import type { ResearchBoard } from "../../../shared/research";
+import type { Occurrence, RoutineBoard } from "../../../shared/routines";
 import { AVATAR_SHAPE_NAMES } from "../avatar-art";
 import type { BotMessage, BotProfile } from "../data";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "../data";
@@ -34,6 +44,7 @@ import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
 import { ContextTab } from "./ContextTab";
 import { PromptCard } from "./ConversationPrompts";
 import { fileBadge, formatFileSize, MessageList, PlusIcon } from "./MessageList";
+import { RoutinesManager } from "./RoutinesPanel";
 
 export { canSendByEmail } from "./MessageList";
 
@@ -68,6 +79,11 @@ interface ConversationProps {
   /** Live child chats of the research runs (the app keeps them current from agent events). */
   researchConversations?: ResearchConversationStore;
   onResearchBoardChange?: (board: ResearchBoard) => void;
+  /** Live routine board; the agent panel's Routines tab shows this agent's part of it. */
+  routineBoard?: RoutineBoard | null;
+  onRoutineBoardChange?: (board: RoutineBoard) => void;
+  /** The e-mail send status of a routine occurrence whose result is sent by e-mail. */
+  renderRoutineEmailStatus?: (occurrence: Occurrence) => JSX.Element;
   onSendMessage: (
     body: string,
     attachmentDraftIds: string[],
@@ -107,7 +123,8 @@ interface MediaPreview {
 }
 
 type RightPanelMode = "none" | "browser" | "settings" | "subagents";
-type AgentPanelTabId = "subagents" | "context";
+type AgentPanelTabId = "subagents" | "context" | "routines";
+const AGENT_PANEL_TABS: readonly AgentPanelTabId[] = ["subagents", "context", "routines"];
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [], replyToMessageId: null };
 const SETTINGS_PANEL_STORAGE_KEY = "openbot:settings-panel-width";
@@ -359,6 +376,13 @@ export function Conversation(props: ConversationProps) {
         (run) => run.botId === props.bot?.id && run.status === "running",
       ).length,
   );
+  /** This agent's routines, for the Routines tab badge and the Settings summary. */
+  const agentRoutines = createMemo(() =>
+    (props.routineBoard?.routines ?? []).filter(
+      (routine) => routine.botId === props.bot?.id && !routine.ownerDeleted,
+    ),
+  );
+  const agentMissedRoutines = () => agentRoutines().filter((routine) => routine.missed).length;
   const selectedSubagentRun = () => {
     const botId = props.bot?.id;
     return botId ? (selectedSubagentRuns()[botId] ?? null) : null;
@@ -882,6 +906,12 @@ export function Conversation(props: ConversationProps) {
   /** Settings' "Edit in Context": the agent panel, on its Context tab. */
   function openContextTab() {
     setAgentPanelTab("context");
+    setActiveRightPanel("subagents");
+  }
+
+  /** Settings' "Manage routines": the agent panel, on its Routines tab. */
+  function openRoutinesTab() {
+    setAgentPanelTab("routines");
     setActiveRightPanel("subagents");
   }
 
@@ -1608,7 +1638,9 @@ export function Conversation(props: ConversationProps) {
         {(bot) => (
           <AgentPanel
             activeTab={agentPanelTab()}
-            onSelectTab={(id) => setAgentPanelTab(id === "context" ? "context" : "subagents")}
+            onSelectTab={(id) =>
+              setAgentPanelTab(AGENT_PANEL_TABS.find((tab) => tab === id) ?? "subagents")
+            }
             onClose={() => setActiveRightPanel("none")}
             resizer={
               <PanelResizer
@@ -1668,6 +1700,36 @@ export function Conversation(props: ConversationProps) {
                       updatedAt={bot().instructionsUpdatedAt}
                       settingUp={Boolean(bot().setup)}
                       onSave={(description) => props.onUpdateBot(bot().id, { description })}
+                    />
+                  </div>
+                ),
+              },
+              {
+                id: "routines",
+                label: "Routines",
+                badge: () => agentRoutines().length,
+                attention: () => agentMissedRoutines() > 0,
+                badgeDetail: () =>
+                  agentMissedRoutines() > 0
+                    ? `${agentMissedRoutines()} with missed runs`
+                    : undefined,
+                title: () => routinesTabTitle(agentRoutines().length, agentMissedRoutines()),
+                content: () => (
+                  <div class="agent-panel-scroll agent-routines">
+                    <p class="context-tab-hint agent-routines-intro">
+                      Fixed requests this agent receives by hand, on a schedule, or from a signed
+                      webhook. Routines run only while Bastion is open.
+                    </p>
+                    <RoutinesManager
+                      botId={bot().id}
+                      bots={props.bots.map((agent) => ({
+                        id: agent.id,
+                        name: agent.name,
+                        ...(agent.setup ? { settingUp: true } : {}),
+                      }))}
+                      board={props.routineBoard ?? null}
+                      onBoardChange={(board) => props.onRoutineBoardChange?.(board)}
+                      renderEmailStatus={props.renderRoutineEmailStatus}
                     />
                   </div>
                 ),
@@ -1824,6 +1886,25 @@ export function Conversation(props: ConversationProps) {
                 Edit in Context
               </button>
             </section>
+            <section class="agent-settings-instructions" aria-labelledby="agent-routines-heading">
+              <div class="agent-settings-section-heading">
+                <strong id="agent-routines-heading">Routines</strong>
+                <span>Requests this agent receives on its own</span>
+              </div>
+              <p
+                class="agent-settings-instructions-preview"
+                classList={{ "agent-settings-instructions-empty": agentRoutines().length === 0 }}
+              >
+                {routinesTabTitle(agentRoutines().length, agentMissedRoutines())}
+              </p>
+              <button
+                type="button"
+                class="agent-settings-instructions-button"
+                onClick={openRoutinesTab}
+              >
+                Manage routines
+              </button>
+            </section>
             <section class="agent-settings-model" aria-labelledby="agent-model-heading">
               <div class="agent-settings-section-heading">
                 <strong id="agent-model-heading">Runtime</strong>
@@ -1939,4 +2020,11 @@ function SubagentsIcon() {
 function reasoningLabel(effort: AgentReasoningEffort): string {
   if (effort === "xhigh") return "Extra high";
   return `${effort.slice(0, 1).toUpperCase()}${effort.slice(1)}`;
+}
+
+/** "No routines yet", "2 routines", "2 routines · 1 with missed runs". */
+function routinesTabTitle(count: number, missed: number): string {
+  if (count === 0) return "No routines yet";
+  const routines = `${count} routine${count === 1 ? "" : "s"}`;
+  return missed > 0 ? `${routines} · ${missed} with missed runs` : routines;
 }

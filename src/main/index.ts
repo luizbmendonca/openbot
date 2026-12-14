@@ -471,6 +471,10 @@ if (!hasSingleInstanceLock) {
       });
       const routines = routineService;
       routines.onChanged((board) => forwardAgentEvent({ type: "routines-changed", board }));
+      // Missed runs show at once; nothing runs until start(), after the agents settle.
+      await routines
+        .prepare()
+        .catch((error) => console.error("Unable to read missed routine runs:", error));
       // Delegated research: attached before initialize() so threads receive openbot.research.
       const researchRoot = join(app.getPath("userData"), "research");
       const researchStore = new ResearchStore(app.getPath("userData"));
@@ -706,6 +710,12 @@ function registerRoutineHandlers(routines: RoutineService): void {
       }
       return routines.configureWebhook(requireString(routineId, "routineId"), publicKeyPem);
     },
+  );
+  handleTrusted(IPC_CHANNELS.routinesRunMissed, (routineId: unknown, identity: unknown) =>
+    routines.runMissed(requireString(routineId, "routineId"), requireString(identity, "identity")),
+  );
+  handleTrusted(IPC_CHANNELS.routinesDismissMissed, (routineId: unknown) =>
+    routines.dismissMissed(requireString(routineId, "routineId")),
   );
 }
 
