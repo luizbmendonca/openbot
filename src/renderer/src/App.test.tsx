@@ -1930,7 +1930,7 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.click(within(picker).getByRole("tab", { name: /^GitHub Copilot:/ }));
     expect(within(picker).getByText("1.0.112 (Copilot CLI) · @octocat")).toBeInTheDocument();
     expect(within(picker).getByRole("note")).toHaveTextContent(
-      "Switching to GitHub Copilot starts a new conversation without this agent's history.",
+      "Switching to GitHub Copilot keeps this conversation; GitHub Copilot receives what it has not seen.",
     );
     expect(within(picker).getByRole("option", { name: "Auto, default" })).toBeEnabled();
     expect(within(picker).getByRole("option", { name: "GPT-4.1, included" })).toBeEnabled();
@@ -3256,9 +3256,25 @@ describe("OpenBot connected desktop shell", () => {
     );
   });
 
-  it("replaces the open conversation live when the agent switches provider", async () => {
+  it("keeps the conversation on screen, with a note, when the agent switches provider", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
+    const history = [
+      {
+        id: "copilot-question",
+        author: "user" as const,
+        text: "Write the long essay",
+        createdAt: "2026-12-14T10:00:00.000Z",
+        status: "completed" as const,
+      },
+      {
+        id: "copilot-essay",
+        author: "assistant" as const,
+        text: "The essay, as Copilot wrote it",
+        createdAt: "2026-12-14T10:00:01.000Z",
+        status: "completed" as const,
+      },
+    ];
     emitAgentEvent?.({
       type: "conversation",
       snapshot: {
@@ -3266,31 +3282,16 @@ describe("OpenBot connected desktop shell", () => {
         threadId: "copilot-thread",
         activeTurnId: null,
         revision: 5,
-        messages: [
-          {
-            id: "copilot-question",
-            author: "user",
-            text: "Write the long essay",
-            createdAt: "2026-12-14T10:00:00.000Z",
-            status: "completed",
-          },
-          {
-            id: "copilot-essay",
-            author: "assistant",
-            text: "A partial essay that was cut off",
-            createdAt: "2026-12-14T10:00:01.000Z",
-            status: "interrupted",
-          },
-        ],
+        messages: history,
       },
     });
-    await screen.findByText("A partial essay that was cut off");
+    await screen.findByText("The essay, as Copilot wrote it");
 
     const note = {
       id: "conversation-break-2026-12-14T10:05:00.000Z",
       author: "system" as const,
       source: "system" as const,
-      text: "Switched to Luna. New conversation; earlier history stays with GitHub Copilot.",
+      text: "Switched to Luna. The conversation continues; Codex receives what it has not seen. 3 earlier messages were left out.",
       createdAt: "2026-12-14T10:05:00.000Z",
       status: "completed" as const,
       itemType: "notice",
@@ -3302,13 +3303,11 @@ describe("OpenBot connected desktop shell", () => {
         threadId: null,
         activeTurnId: null,
         revision: 6,
-        messages: [note],
+        messages: [...history, note],
       },
     });
     await screen.findByText(note.text);
-    await waitFor(() =>
-      expect(screen.queryByText("A partial essay that was cut off")).not.toBeInTheDocument(),
-    );
+    expect(screen.getByText("The essay, as Copilot wrote it")).toBeInTheDocument();
 
     emitAgentEvent?.({
       type: "conversation",
@@ -3318,6 +3317,7 @@ describe("OpenBot connected desktop shell", () => {
         activeTurnId: null,
         revision: 9,
         messages: [
+          ...history,
           note,
           {
             id: "delivery-luna",
@@ -3342,7 +3342,7 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.getByText(note.text).closest(".message-entry")).toHaveClass(
       "message-entry-notice",
     );
-    expect(screen.queryByText("Write the long essay")).not.toBeInTheDocument();
+    expect(screen.getByText("Write the long essay")).toBeInTheDocument();
   });
 
   it("replies to a message through the composer and keeps the reference in the queued input", async () => {

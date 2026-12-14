@@ -432,7 +432,7 @@ describe("BotStore", () => {
     expect(store.find("resumable")?.setup).toMatchObject({ stage: "review", proposal: "Draft" });
   });
 
-  it("starts a new thread when the model changes provider", async () => {
+  it("keeps each provider's session and resumes it when the agent switches back", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);
     const store = new BotStore(join(root, "user-data"), join(root, "home"));
@@ -455,8 +455,81 @@ describe("BotStore", () => {
     const copilotGpt = await store.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
     expect(copilotGpt.threadId).toBe("copilot-session");
 
+    // Back on Codex: its own session, and every provider's is kept, also after a restart.
     const codex = await store.updateBot({ botId: "chief", model: "gpt-5.6-sol" });
-    expect(codex.threadId).toBeNull();
+    expect(codex.threadId).toBe("codex-thread");
+    expect(codex.providerThreads).toEqual({
+      codex: "codex-thread",
+      claude: "claude-thread",
+      copilot: "copilot-session",
+    });
+    // What a provider has seen moves only when a transcript reaches it, never on a switch.
+    expect(codex).not.toHaveProperty("providerSeenUntil");
+    await store.setProviderSeenUntil("chief", "claude", "2026-12-14T10:00:00.000Z");
+    await store.flush();
+    const reopened = new BotStore(join(root, "user-data"), join(root, "home"));
+    await reopened.initialize();
+    expect(reopened.find("chief")).toMatchObject({
+      threadId: "codex-thread",
+      providerThreads: codex.providerThreads,
+      providerSeenUntil: { claude: "2026-12-14T10:00:00.000Z" },
+    });
+
+    // A session that cannot resume is forgotten with what its provider saw.
+    const back = await reopened.updateBot({ botId: "chief", model: "claude-opus-5" });
+    expect(back.threadId).toBe("claude-thread");
+    const cleared = await reopened.clearThreadId("chief");
+    expect(cleared.threadId).toBeNull();
+    expect(cleared.providerThreads).not.toHaveProperty("claude");
+    expect(cleared.providerSeenUntil).not.toHaveProperty("claude");
+  });
+
+  it("keeps the session and records nothing on a model change within the provider", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const store = new BotStore(join(root, "user-data"), join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.setThreadId("chief", "codex-thread");
+    const sol = await store.updateBot({ botId: "chief", model: "gpt-5.6-sol" });
+    expect(sol.threadId).toBe("codex-thread");
+    expect(sol.providerThreads).toEqual({ codex: "codex-thread" });
+    expect(sol).not.toHaveProperty("providerSeenUntil");
+  });
+
+  it("reads per-provider sessions of older and malformed state without refusing it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    for (const id of ["legacy", "mixed", "garbage"]) await store.getOrCreate(id);
+    await store.flush();
+    const statePath = join(userData, "bots.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    for (const bot of state.bots) {
+      if (bot.id === "legacy") bot.threadId = "codex-legacy";
+      if (bot.id === "mixed") {
+        bot.threadId = "codex-now";
+        bot.providerThreads = { claude: "claude-old", copilot: 7, future: "x", codex: "" };
+        bot.providerSeenUntil = { claude: "2026-12-14T10:00:00.000Z", codex: "not a time" };
+      }
+      if (bot.id === "garbage") {
+        bot.providerThreads = "nope";
+        bot.providerSeenUntil = ["nope"];
+      }
+    }
+    await writeFile(statePath, JSON.stringify(state));
+
+    const reopened = new BotStore(userData, join(root, "home"));
+    await reopened.initialize();
+    expect(reopened.find("legacy")?.providerThreads).toEqual({ codex: "codex-legacy" });
+    expect(reopened.find("mixed")).toMatchObject({
+      providerThreads: { codex: "codex-now", claude: "claude-old" },
+      providerSeenUntil: { claude: "2026-12-14T10:00:00.000Z" },
+    });
+    expect(reopened.find("garbage")).not.toHaveProperty("providerThreads");
+    expect(reopened.find("garbage")).not.toHaveProperty("providerSeenUntil");
   });
 
   it("keeps stored Copilot agents across restarts", async () => {
@@ -541,7 +614,7 @@ describe("BotStore", () => {
     );
   });
 
-  it("keeps a valid stored conversation break and drops a malformed one instead of refusing the state", async () => {
+  it("keeps valid stored conversation breaks, reads the legacy single one, and drops malformed ones", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);
     const userData = join(root, "user-data");
@@ -562,25 +635,42 @@ describe("BotStore", () => {
       "no-ids": { ...valid, carriedDeliveryIds: "delivery-1" },
       "not-a-record": "2026-12-14T10:00:00.000Z",
     };
-    for (const id of ["valid", ...Object.keys(malformed)]) await store.getOrCreate(id);
-    await store.setConversationBreak("valid", valid as never);
+    for (const id of ["valid", "legacy", "listed", ...Object.keys(malformed)]) {
+      await store.getOrCreate(id);
+    }
+    const second = { ...valid, at: "2026-12-14T11:00:00.000Z", omittedCount: 3 };
+    await store.addConversationBreak("valid", valid as never);
+    await store.addConversationBreak("valid", second as never);
+    // Two switches within a millisecond still get two notes.
+    await store.addConversationBreak("valid", second as never);
     await store.flush();
     const statePath = join(userData, "bots.json");
     const state = JSON.parse(await readFile(statePath, "utf8"));
     for (const bot of state.bots) {
       if (bot.id in malformed) bot.conversationBreak = malformed[bot.id];
+      if (bot.id === "legacy") bot.conversationBreak = valid;
+      if (bot.id === "listed") {
+        bot.conversationBreaks = [valid, { ...valid, omittedCount: -1 }, "bad"];
+      }
     }
     await writeFile(statePath, JSON.stringify(state));
 
     const reopened = new BotStore(userData, join(root, "home"));
     await reopened.initialize();
-    const breaks = new Map(reopened.list().map((bot) => [bot.id, bot.conversationBreak]));
-    expect(breaks.get("valid")).toEqual(valid);
+    const breaks = new Map(reopened.list().map((bot) => [bot.id, bot.conversationBreaks]));
+    expect(breaks.get("valid")).toEqual([
+      valid,
+      second,
+      { ...second, at: "2026-12-14T11:00:00.001Z" },
+    ]);
+    expect(breaks.get("legacy")).toEqual([valid]);
+    expect(breaks.get("listed")).toEqual([valid]);
     for (const id of Object.keys(malformed)) expect(breaks.get(id)).toBeUndefined();
-    expect(reopened.list()).toHaveLength(Object.keys(malformed).length + 1);
+    expect(reopened.list().every((bot) => !("conversationBreak" in bot))).toBe(true);
+    expect(reopened.list()).toHaveLength(Object.keys(malformed).length + 3);
   });
 
-  it("drops the instruction update lines with the conversation on a provider switch", async () => {
+  it("keeps the instruction update lines with the conversation on a provider switch", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);
     const store = new BotStore(join(root, "user-data"), join(root, "home"));
@@ -596,7 +686,7 @@ describe("BotStore", () => {
 
     const claude = await store.updateBot({ botId: "chief", model: "claude-sonnet-5" });
     expect(claude.threadId).toBeNull();
-    expect(claude.instructionUpdates).toBeUndefined();
+    expect(claude.instructionUpdates).toEqual(edited.instructionUpdates);
     expect(claude.instructionsUpdatedAt).toBe(edited.instructionsUpdatedAt);
   });
 

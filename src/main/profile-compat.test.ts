@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { BOT_STATE_VERSION } from "../backend/bot-store";
 import { BROWSER_STATE_VERSION } from "../backend/browser-state";
 import { CONNECTION_STATE_VERSION } from "../backend/connections/connection-store";
+import { CONVERSATION_LOG_STATE_VERSION } from "../backend/conversation-log-store";
 import { MAILBOX_STATE_VERSION } from "../backend/mailbox-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { RESEARCH_STATE_VERSION } from "../backend/research-store";
@@ -55,6 +56,7 @@ describe("PROFILE_STORES", () => {
     expect(supported).toEqual({
       "bots.json": BOT_STATE_VERSION,
       "mailbox.json": MAILBOX_STATE_VERSION,
+      "conversation-log.json": CONVERSATION_LOG_STATE_VERSION,
       "routines.json": ROUTINE_STATE_VERSION,
       "research.json": RESEARCH_STATE_VERSION,
       "connections.json": CONNECTION_STATE_VERSION,

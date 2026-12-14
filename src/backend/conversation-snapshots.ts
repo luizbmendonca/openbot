@@ -122,7 +122,7 @@ export function keepStoppedReplies(
   return stored;
 }
 
-/** The id prefix of the note where a provider change started a new conversation. */
+/** The id prefix of the note where the agent switched provider; it shows at its time. */
 export const CONVERSATION_BREAK_ID_PREFIX = "conversation-break-";
 
 export function isConversationBreakNote(message: ConversationMessage): boolean {
@@ -131,11 +131,6 @@ export function isConversationBreakNote(message: ConversationMessage): boolean {
 
 export function sortConversationMessages(messages: ConversationMessage[]): void {
   messages.sort((left, right) => {
-    // A conversation starts at its break note: what it shows from before the change (deliveries
-    // still waiting then) belongs to the new conversation and comes after the note.
-    const breakDifference =
-      Number(isConversationBreakNote(right)) - Number(isConversationBreakNote(left));
-    if (breakDifference !== 0) return breakDifference;
     if (left.turnId && left.turnId === right.turnId) {
       const rankDifference = turnMessageRank(left) - turnMessageRank(right);
       if (rankDifference !== 0) return rankDifference;

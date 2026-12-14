@@ -3903,6 +3903,10 @@ describe.sequential("AgentService fallback model", () => {
       candidate.sessions.flatMap((session) => session.sent),
     );
     expect(copilotSends.filter((sent) => sent.prompt.includes("Long task"))).toHaveLength(1);
+    // The resent message is the message itself, never also a line of the transcript before it.
+    const [resent] = await longTaskStarts();
+    const resentText = JSON.stringify(resent?.params);
+    expect(resentText.split("Long task")).toHaveLength(2);
   });
 
   it("offers the switch when the provider fails a reply, and asks for a fallback when none is chosen", async () => {
@@ -4081,7 +4085,7 @@ describe.sequential("AgentService fallback model", () => {
     expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
   });
 
-  it("replaces the open conversation with the fallback's new one, live and after a reload", async () => {
+  it("keeps the conversation through the fallback switch, live and after a reload", async () => {
     const { service, claude } = await failCopilotReply();
     await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
     const before = await service.readConversation("chief");
@@ -4094,18 +4098,20 @@ describe.sequential("AgentService fallback model", () => {
       );
 
     await service.switchToFallback("chief");
-    // The renderer ignores older revisions: the new conversation must come after the old one.
+    // The renderer ignores older revisions: the rebuilt conversation must come after the old one.
     const switched = conversationEvents().at(-1);
     expect(switched?.revision).toBeGreaterThan(before.revision);
     expect(switched?.threadId).toBeNull();
-    // The message the agent sent Scout still waits for Scout, so it stays, after the note.
+    // The conversation stays, with a note where the switch happened.
+    const note = expect.stringMatching(
+      /^Switched to .+\. The conversation continues; Claude receives what it has not seen\.$/,
+    );
     expect(switched?.messages.map((message) => message.text)).toEqual([
-      expect.stringMatching(
-        /^Switched to .+\. New conversation; earlier history stays with GitHub Copilot\.$/,
-      ),
+      "Long task",
       "Please check the numbers",
+      note,
     ]);
-    expect(switched?.messages[0]).toMatchObject({ author: "system", itemType: "notice" });
+    expect(switched?.messages[2]).toMatchObject({ author: "system", itemType: "notice" });
 
     const receipt = await service.sendMessage({
       botId: "chief",
@@ -4136,11 +4142,17 @@ describe.sequential("AgentService fallback model", () => {
       snapshot?.messages.map((message) => message.text) ?? [];
     expect(live?.threadId).toBe(claude.threadId);
     expect(texts(live)).toEqual([
-      expect.stringMatching(/^Switched to /),
+      "Long task",
       "Please check the numbers",
+      note,
       "Reply with exactly: LUNA AFTER SWITCH OK",
       "LUNA AFTER SWITCH OK",
     ]);
+    // Claude got what the agent said on Copilot, but not the message the failure cut off.
+    const sent = claudeTurnTexts(claude)[0] ?? "";
+    expect(sent).toContain("Chief (GitHub Copilot): Please check the numbers");
+    expect(sent).not.toContain("Long task");
+    expect(sent.endsWith("Reply with exactly: LUNA AFTER SWITCH OK")).toBe(true);
 
     // After a reload the thread is read again: the same conversation, the note included.
     claude.readTurns = [
@@ -4163,19 +4175,20 @@ describe.sequential("AgentService fallback model", () => {
     expect(reloaded.revision).toBeGreaterThan(live?.revision ?? 0);
   });
 
-  it("starts the same new conversation on a manual provider change, with no note for an empty agent", async () => {
+  it("keeps the conversation on a manual provider change, with no note for an empty agent", async () => {
     const { service } = await failCopilotReply();
     await service.updateBot({ botId: "chief", model: "claude-opus-5" });
     const changed = await service.readConversation("chief");
     expect(changed.messages.map((message) => message.text)).toEqual([
-      expect.stringMatching(/earlier history stays with GitHub Copilot\.$/),
+      "Long task",
       "Please check the numbers",
+      expect.stringMatching(/The conversation continues; Claude receives what it has not seen\.$/),
     ]);
 
     const fresh = await service.createBot();
     await service.updateBot({ botId: fresh.id, model: "claude-opus-5" });
     expect(
-      service.listBots().find((bot) => bot.id === fresh.id)?.conversationBreak,
+      service.listBots().find((bot) => bot.id === fresh.id)?.conversationBreaks,
     ).toBeUndefined();
     expect((await service.readConversation(fresh.id)).messages).toEqual([]);
   });
@@ -4194,7 +4207,7 @@ describe.sequential("AgentService fallback model", () => {
     return { service, copilot, claude };
   }
 
-  it("carries deliveries queued, starting or running at a provider change, after its note", async () => {
+  it("carries deliveries queued, starting or running at a provider change to the new provider", async () => {
     const { service, copilot, claude } = await twoProviders();
     const status = (botId: string, id: string) =>
       service.listQueue(botId).deliveries.find((delivery) => delivery.id === id)?.status;
@@ -4226,23 +4239,26 @@ describe.sequential("AgentService fallback model", () => {
     await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
 
     const breakOf = (botId: string) =>
-      service.listBots().find((bot) => bot.id === botId)?.conversationBreak;
+      service
+        .listBots()
+        .find((bot) => bot.id === botId)
+        ?.conversationBreaks?.at(-1);
     expect(breakOf("sales")?.carriedDeliveryIds).toEqual([running]);
     expect(breakOf("chief")?.carriedDeliveryIds).toEqual([starting, queued]);
-    // They were sent before the change, yet the new conversation starts at its note.
+    // They were sent before the change, so they show before its note.
     expect(texts(await service.readConversation("sales"))).toEqual([
-      expect.stringMatching(/^Switched to .+ earlier history stays with GitHub Copilot\.$/),
       "Running one",
+      expect.stringMatching(/^Switched to .+ Claude receives what it has not seen\.$/),
     ]);
     expect(texts(await service.readConversation("chief"))).toEqual([
-      expect.stringMatching(/^Switched to .+ earlier history stays with Claude\.$/),
       "Starting one",
       "Queued one",
+      expect.stringMatching(/^Switched to .+ GitHub Copilot receives what it has not seen\.$/),
     ]);
     releaseStart();
   });
 
-  it("keeps the new conversation when a read of the old thread finishes after the change", async () => {
+  it("keeps the conversation when a read of the old thread finishes after the change", async () => {
     const { service, claude } = await twoProviders();
     await service.updateBot({ botId: "chief", model: "claude-opus-5" });
     const deliveryId = (await service.sendMessage({ botId: "chief", text: "Old question" }))
@@ -4290,27 +4306,39 @@ describe.sequential("AgentService fallback model", () => {
     releaseRead();
     const read = await reading;
 
-    const note = expect.stringMatching(/^Switched to .+ earlier history stays with Claude\.$/);
+    const note = expect.stringMatching(
+      /^Switched to .+ GitHub Copilot receives what it has not seen\.$/,
+    );
     expect(read.threadId).toBeNull();
-    expect(read.messages.map((message) => message.text)).toEqual([note]);
+    expect(read.messages.map((message) => message.text)).toEqual([
+      "Old question",
+      "Old answer",
+      note,
+    ]);
     const later = await service.readConversation("chief");
     expect(later.threadId).toBeNull();
-    expect(later.messages.map((message) => message.text)).toEqual([note]);
+    expect(later.messages.map((message) => message.text)).toEqual([
+      "Old question",
+      "Old answer",
+      note,
+    ]);
   });
 
-  it("names where the history stays when the agent switches back before anything new was said", async () => {
+  it("notes each switch, also when the agent switches back before anything new was said", async () => {
     const { service } = await failCopilotReply();
     await service.updateBot({ botId: "chief", model: "claude-opus-5" });
     await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
     const bot = service.listBots().find((candidate) => candidate.id === "chief");
-    expect(bot?.conversationBreak).toMatchObject({
-      fromModel: "copilot:gpt-5.4",
-      toModel: "copilot:gpt-5.4",
-    });
+    expect(bot?.conversationBreaks).toMatchObject([
+      { fromModel: "copilot:gpt-5.4", toModel: "claude-opus-5" },
+      { fromModel: "claude-opus-5", toModel: "copilot:gpt-5.4" },
+    ]);
     const back = await service.readConversation("chief");
     expect(back.messages.map((message) => message.text)).toEqual([
-      expect.stringMatching(/^Switched to .+ earlier history stays with GitHub Copilot\.$/),
+      "Long task",
       "Please check the numbers",
+      expect.stringMatching(/^Switched to .+ Claude receives what it has not seen\.$/),
+      expect.stringMatching(/^Switched to .+ GitHub Copilot receives what it has not seen\.$/),
     ]);
   });
 
@@ -4371,6 +4399,390 @@ describe.sequential("AgentService fallback model", () => {
     expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
     await expect(service.switchToFallback("chief")).rejects.toThrow("change its model instead");
     expect(service.listBots().find((bot) => bot.id === "chief")?.model).toBe("gpt-5.6-luna");
+  });
+});
+
+describe.sequential("AgentService history across providers", () => {
+  /** "chief" and "scout" on Codex, which answers every turn "Codex answer", with Claude beside. */
+  async function codexAndClaude(
+    claude = fakeClaudeRuntime(),
+    existing?: { store: BotStore; mailbox: MailboxStore },
+  ) {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Codex answer";
+    const { store, mailbox } = existing ?? stores();
+    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: { claude: claude.runtime },
+    });
+    service = agents;
+    await agents.initialize();
+    await store.getOrCreate("chief", "Chief");
+    await store.getOrCreate("scout", "Scout");
+    return { agents, store, mailbox, claude };
+  }
+
+  async function settled(agents: AgentService, botId: string, deliveryId: string | undefined) {
+    await waitFor(
+      () =>
+        agents.listQueue(botId).deliveries.find((delivery) => delivery.id === deliveryId)
+          ?.status === "completed",
+    );
+  }
+
+  /** Answers the latest Claude turn: optionally a tool step, then the reply. */
+  async function answerOnClaude(
+    agents: AgentService,
+    claude: ReturnType<typeof fakeClaudeRuntime>,
+    deliveryId: string | undefined,
+    reply: string,
+    tool?: Record<string, unknown>,
+  ) {
+    const turnId = `claude-turn-${claude.turns.length}`;
+    if (tool) {
+      claude.client?.emit("notification", {
+        method: "item/completed",
+        params: { threadId: claude.threadId, turnId, item: tool },
+      });
+    }
+    claude.client?.emit("notification", {
+      method: "item/completed",
+      params: {
+        threadId: claude.threadId,
+        turnId,
+        item: { id: `${turnId}-reply`, type: "agentMessage", text: reply },
+      },
+    });
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: turnId, status: "completed" } },
+    });
+    await settled(agents, "chief", deliveryId);
+  }
+
+  async function codexTurnTexts(): Promise<string[]> {
+    return (await protocolMessages())
+      .filter((message) => message.method === "turn/start")
+      .map((message) => turnText(message.params));
+  }
+
+  const texts = (snapshot: ConversationSnapshot) =>
+    snapshot.messages.map((message) => message.text);
+  const chiefOf = (agents: AgentService) =>
+    agents.listBots().find((candidate) => candidate.id === "chief");
+
+  it("keeps the conversation from Codex to Claude and back, each provider with its own session", async () => {
+    const { agents, mailbox, claude } = await codexAndClaude();
+    const notes = join(root, "notes.txt");
+    await writeFile(notes, "ATTACHMENT BODY NEVER SENT");
+    const [draft] = await agents.prepareAttachments([notes]);
+    const first = await agents.sendMessage({
+      botId: "chief",
+      text: "The purchase ceiling is R$ 35 thousand",
+      attachmentDraftIds: [draft?.id as string],
+    });
+    await settled(agents, "chief", first.deliveries[0]?.id);
+    await agents.setQueuePaused("chief", true);
+    const fromScout = await mailbox.enqueue({
+      sender: { kind: "bot", botId: "scout" },
+      recipientBotIds: ["chief"],
+      text: "Numbers from Scout",
+    });
+    await agents.setQueuePaused("chief", false);
+    await settled(agents, "chief", fromScout.deliveries[0]?.id);
+    const codexThread = chiefOf(agents)?.threadId;
+    expect(codexThread).toEqual(expect.any(String));
+
+    // Switching to Claude keeps the conversation on screen, with a note at the switch.
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    expect(chiefOf(agents)).toMatchObject({
+      threadId: null,
+      providerThreads: { codex: codexThread },
+    });
+    expect(chiefOf(agents)).not.toHaveProperty("providerSeenUntil");
+    const switched = await agents.readConversation("chief");
+    expect(texts(switched)).toEqual(
+      expect.arrayContaining(["The purchase ceiling is R$ 35 thousand", "Numbers from Scout"]),
+    );
+    expect(texts(switched).filter((text) => text === "Codex answer").length).toBeGreaterThan(0);
+    expect(texts(switched).at(-1)).toMatch(
+      /^Switched to .+\. The conversation continues; Claude receives what it has not seen\.$/,
+    );
+
+    // Claude's first message carries the literal transcript, hidden from the conversation.
+    const asked = await agents.sendMessage({ botId: "chief", text: "What is the ceiling?" });
+    await waitFor(() => claude.turns.length === 1);
+    const firstClaude = claudeTurnTexts(claude)[0] ?? "";
+    expect(firstClaude).toContain("This conversation was moved to you from another model.");
+    expect(firstClaude).toMatch(
+      /\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\] Person: The purchase ceiling is R\$ 35 thousand \[attachments: notes\.txt\]/,
+    );
+    expect(firstClaude).toContain("Chief (Codex): Codex answer");
+    expect(firstClaude).toContain("Scout (agent): Numbers from Scout");
+    expect(firstClaude).toContain("do not guess: say you do not have that source");
+    expect(firstClaude).not.toContain("ATTACHMENT BODY NEVER SENT");
+    expect(firstClaude).not.toContain("The beginning was cut");
+    expect(firstClaude.endsWith("</transcript>\n\nWhat is the ceiling?")).toBe(true);
+    const shown = await agents.readConversation("chief");
+    expect(shown.messages.find((message) => message.id === asked.deliveries[0]?.id)?.text).toBe(
+      "What is the ceiling?",
+    );
+    await answerOnClaude(agents, claude, asked.deliveries[0]?.id, "The ceiling is R$ 35 thousand", {
+      id: "tool-1",
+      type: "toolCall",
+      name: "Bash",
+      input: { command: "cat TOOL OUTPUT NEVER SENT" },
+    });
+    expect(chiefOf(agents)?.providerSeenUntil?.claude).toEqual(expect.any(String));
+
+    // The next message on Claude goes alone.
+    const supplier = await agents.sendMessage({
+      botId: "chief",
+      text: "The chosen supplier is Acme",
+    });
+    await waitFor(() => claude.turns.length === 2);
+    expect(claudeTurnTexts(claude)[1]).toBe("The chosen supplier is Acme");
+    await answerOnClaude(agents, claude, supplier.deliveries[0]?.id, "Noted: Acme");
+
+    // Back on Codex: its own session resumes, and it gets only what was said on Claude.
+    const codexTurnsBefore = (await codexTurnTexts()).length;
+    await agents.updateBot({ botId: "chief", model: "gpt-5.6-luna" });
+    expect(chiefOf(agents)).toMatchObject({
+      threadId: codexThread,
+      providerThreads: { codex: codexThread, claude: claude.threadId },
+    });
+    const back = await agents.sendMessage({
+      botId: "chief",
+      text: "What are the ceiling and the supplier?",
+    });
+    await settled(agents, "chief", back.deliveries[0]?.id);
+    const messages = await protocolMessages();
+    expect(
+      messages.some(
+        (message) =>
+          message.method === "thread/resume" &&
+          (message.params as { threadId?: string }).threadId === codexThread,
+      ),
+    ).toBe(true);
+    const backStart = messages.filter((message) => message.method === "turn/start").at(-1);
+    expect((backStart?.params as { threadId?: string } | undefined)?.threadId).toBe(codexThread);
+    const codexText = (await codexTurnTexts())[codexTurnsBefore] ?? "";
+    expect(codexText).toContain("Person: What is the ceiling?");
+    expect(codexText).toContain("Chief (Claude): The ceiling is R$ 35 thousand");
+    expect(codexText).toContain("Person: The chosen supplier is Acme");
+    expect(codexText).toContain("Chief (Claude): Noted: Acme");
+    expect(codexText).not.toContain("The purchase ceiling is R$ 35 thousand");
+    expect(codexText).not.toContain("TOOL OUTPUT NEVER SENT");
+    expect(codexText.endsWith("What are the ceiling and the supplier?")).toBe(true);
+
+    // The whole conversation stays on screen, with a note at each switch.
+    const all = texts(await agents.readConversation("chief"));
+    for (const text of [
+      "The purchase ceiling is R$ 35 thousand",
+      "What is the ceiling?",
+      "The ceiling is R$ 35 thousand",
+      "The chosen supplier is Acme",
+      "Noted: Acme",
+      "What are the ceiling and the supplier?",
+    ]) {
+      expect(all).toContain(text);
+    }
+    expect(all.filter((text) => text.startsWith("Switched to "))).toHaveLength(2);
+    expect(all.indexOf("The ceiling is R$ 35 thousand")).toBeLessThan(
+      all.indexOf("The chosen supplier is Acme"),
+    );
+  });
+
+  it("lets the person reply to a message the earlier provider answered", async () => {
+    const { agents, claude } = await codexAndClaude();
+    const first = await agents.sendMessage({ botId: "chief", text: "Budget is R$ 35 thousand" });
+    await settled(agents, "chief", first.deliveries[0]?.id);
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const shown = await agents.readConversation("chief");
+    const answer = shown.messages.find((message) => message.text === "Codex answer");
+    expect(answer).toBeDefined();
+    await agents.sendMessage({
+      botId: "chief",
+      text: "Confirm this",
+      replyToMessageId: answer?.id ?? null,
+    });
+    await waitFor(() => claude.turns.length === 1);
+    expect(claudeTurnTexts(claude)[0]).toContain(
+      "--- referenced message ---\nCodex answer\n--- user reply ---\nConfirm this",
+    );
+  });
+
+  it("caps the transcript at the newest messages and says how many were left out", async () => {
+    const { agents, claude, store } = await codexAndClaude();
+    for (let index = 0; index < 7; index += 1) {
+      const receipt = await agents.sendMessage({
+        botId: "chief",
+        text: `Long message ${index} ${"x".repeat(10_000)}`,
+      });
+      await settled(agents, "chief", receipt.deliveries[0]?.id);
+    }
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const omitted = chiefOf(agents)?.conversationBreaks?.at(-1)?.omittedCount ?? 0;
+    expect(omitted).toBeGreaterThan(0);
+    const note = texts(await agents.readConversation("chief")).at(-1);
+    expect(note).toMatch(new RegExp(` ${omitted} earlier messages were left out\\.$`));
+
+    // The count the note shows is corrected to what the transcript really left out when it goes.
+    await store.setLatestBreakOmitted("chief", omitted + 3);
+    await agents.sendMessage({ botId: "chief", text: "Go on" });
+    await waitFor(() => claude.turns.length === 1);
+    const sent = claudeTurnTexts(claude)[0] ?? "";
+    expect(sent).toContain(`The beginning was cut: ${omitted} earlier messages are not included.`);
+    await waitFor(() => chiefOf(agents)?.conversationBreaks?.at(-1)?.omittedCount === omitted);
+    expect(
+      texts(await agents.readConversation("chief")).find((text) => text.startsWith("Switched to ")),
+    ).toMatch(new RegExp(` ${omitted} earlier messages were left out\\.$`));
+    expect(sent).toContain("do not guess");
+    const transcript = sent.slice(sent.indexOf("<transcript>"), sent.indexOf("</transcript>"));
+    expect(transcript.length).toBeLessThanOrEqual(60_000 + "<transcript>\n".length);
+    // The newest messages win; the oldest are the ones cut.
+    expect(sent).toContain("Long message 6");
+    expect(sent).not.toContain("Long message 0");
+  });
+
+  it("keeps the conversation, the sessions and an unsent transcript after a restart", async () => {
+    const claude = fakeClaudeRuntime();
+    const first = await codexAndClaude(claude);
+    const receipt = await first.agents.sendMessage({
+      botId: "chief",
+      text: "The purchase ceiling is R$ 35 thousand",
+    });
+    await settled(first.agents, "chief", receipt.deliveries[0]?.id);
+    const codexThread = chiefOf(first.agents)?.threadId;
+    await first.agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await first.agents.stop();
+
+    // A new Bastion on the same profile.
+    const { store, mailbox } = stores();
+    const { agents } = await codexAndClaude(claude, { store, mailbox });
+    expect(chiefOf(agents)).toMatchObject({
+      model: "claude-opus-5",
+      threadId: null,
+      providerThreads: { codex: codexThread },
+    });
+    const shown = texts(await agents.readConversation("chief"));
+    expect(shown).toEqual([
+      "The purchase ceiling is R$ 35 thousand",
+      "Codex answer",
+      expect.stringMatching(/^Switched to .+ Claude receives what it has not seen\.$/),
+    ]);
+    await agents.sendMessage({ botId: "chief", text: "What is the ceiling?" });
+    await waitFor(() => claude.turns.length === 1);
+    const sent = claudeTurnTexts(claude)[0] ?? "";
+    expect(sent).toContain("Person: The purchase ceiling is R$ 35 thousand");
+    expect(sent).toContain("Chief (Codex): Codex answer");
+  });
+
+  it("starts a new session with the whole transcript when a restored one cannot resume", async () => {
+    const { agents, claude } = await codexAndClaude();
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const onClaude = await agents.sendMessage({ botId: "chief", text: "Said on Claude" });
+    await waitFor(() => claude.turns.length === 1);
+    await answerOnClaude(agents, claude, onClaude.deliveries[0]?.id, "Claude answer");
+    await agents.updateBot({ botId: "chief", model: "gpt-5.6-luna" });
+    const onCodex = await agents.sendMessage({ botId: "chief", text: "Said on Codex" });
+    await settled(agents, "chief", onCodex.deliveries[0]?.id);
+
+    claude.resumeError = new Error("session not found");
+    claude.threadId = "claude-thread-2";
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await agents.sendMessage({ botId: "chief", text: "Again on Claude" });
+    await waitFor(() => claude.turns.length === 2);
+    expect(chiefOf(agents)?.threadId).toBe("claude-thread-2");
+    const sent = claudeTurnTexts(claude)[1] ?? "";
+    expect(sent).toContain("Person: Said on Claude");
+    expect(sent).toContain("Chief (Claude): Claude answer");
+    expect(sent).toContain("Person: Said on Codex");
+  });
+
+  it("keeps the restored session when its resume fails for another reason", async () => {
+    const { agents, claude } = await codexAndClaude();
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const onClaude = await agents.sendMessage({ botId: "chief", text: "Said on Claude" });
+    await waitFor(() => claude.turns.length === 1);
+    await answerOnClaude(agents, claude, onClaude.deliveries[0]?.id, "Claude answer");
+    await agents.updateBot({ botId: "chief", model: "gpt-5.6-luna" });
+
+    claude.resumeError = new Error("model not found: no such file or directory");
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const failed = await agents.sendMessage({ botId: "chief", text: "Again on Claude" });
+    await waitFor(
+      () =>
+        agents.listQueue("chief").deliveries.find((item) => item.id === failed.deliveries[0]?.id)
+          ?.status === "failed",
+    );
+    expect(claude.turns).toHaveLength(1);
+    expect(chiefOf(agents)).toMatchObject({
+      threadId: "claude-thread",
+      providerThreads: { claude: "claude-thread" },
+    });
+    expect(chiefOf(agents)).not.toHaveProperty("providerFreshSessions");
+  });
+
+  it("sends the whole transcript to a replaced session also after a restart", async () => {
+    const claude = fakeClaudeRuntime();
+    const first = await codexAndClaude(claude);
+    await first.agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const onClaude = await first.agents.sendMessage({ botId: "chief", text: "Said on Claude" });
+    await waitFor(() => claude.turns.length === 1);
+    await answerOnClaude(first.agents, claude, onClaude.deliveries[0]?.id, "Claude answer");
+    // The session was found lost, and Bastion stopped before the new one got a message.
+    await first.store.clearThreadId("chief");
+    expect(chiefOf(first.agents)?.providerFreshSessions).toEqual(["claude"]);
+    await first.agents.stop();
+
+    const { store, mailbox } = stores();
+    const { agents } = await codexAndClaude(claude, { store, mailbox });
+    expect(chiefOf(agents)?.providerFreshSessions).toEqual(["claude"]);
+    await agents.sendMessage({ botId: "chief", text: "Again on Claude" });
+    await waitFor(() => claude.turns.length === 2);
+    const sent = claudeTurnTexts(claude)[1] ?? "";
+    expect(sent).toContain("Person: Said on Claude");
+    expect(sent).toContain("Chief (Claude): Claude answer");
+    await waitFor(() => chiefOf(agents)?.providerFreshSessions === undefined);
+  });
+
+  it("still sends the transcript to a provider the agent left before its first message", async () => {
+    const { agents, claude } = await codexAndClaude();
+    const first = await agents.sendMessage({ botId: "chief", text: "Said on Codex" });
+    await settled(agents, "chief", first.deliveries[0]?.id);
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await agents.updateBot({ botId: "chief", model: "gpt-5.6-luna" });
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await agents.sendMessage({ botId: "chief", text: "Now on Claude" });
+    await waitFor(() => claude.turns.length === 1);
+    expect(claudeTurnTexts(claude)[0]).toContain("Person: Said on Codex");
+  });
+
+  it("keeps the session and sends no transcript on a model change within the provider", async () => {
+    const { agents } = await codexAndClaude();
+    const first = await agents.sendMessage({ botId: "chief", text: "First on Luna" });
+    await settled(agents, "chief", first.deliveries[0]?.id);
+    const thread = chiefOf(agents)?.threadId;
+    await agents.updateBot({ botId: "chief", model: "gpt-5.6-sol" });
+    expect(chiefOf(agents)).toMatchObject({ threadId: thread });
+    expect(chiefOf(agents)?.conversationBreaks).toBeUndefined();
+    const second = await agents.sendMessage({ botId: "chief", text: "Then on Sol" });
+    await settled(agents, "chief", second.deliveries[0]?.id);
+    expect((await codexTurnTexts()).at(-1)).toBe("Then on Sol");
+  });
+
+  it("forgets every provider's session and the log when the agent is deleted", async () => {
+    const { agents, claude } = await codexAndClaude();
+    const first = await agents.sendMessage({ botId: "chief", text: "Hello" });
+    await settled(agents, "chief", first.deliveries[0]?.id);
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const onClaude = await agents.sendMessage({ botId: "chief", text: "On Claude" });
+    await waitFor(() => claude.turns.length === 1);
+    await answerOnClaude(agents, claude, onClaude.deliveries[0]?.id, "Claude answer");
+    await agents.deleteBot("chief");
+    const log = JSON.parse(
+      await readFile(join(root, "user-data", "conversation-log.json"), "utf8"),
+    );
+    expect(log.bots.chief).toBeUndefined();
   });
 });
 
@@ -4655,6 +5067,10 @@ function fakeClaudeRuntime() {
     readGate: null as Promise<void> | null,
     /** The thread/read requests received. */
     reads: 0,
+    /** Every request received, with its params. */
+    requests: [] as Array<{ method: string; params: unknown }>,
+    /** When set, thread/resume fails with it. */
+    resumeError: null as Error | null,
     runtime: null as unknown as NonNullable<AgentServiceOptions["providers"]>["claude"],
   };
   state.runtime = {
@@ -4669,14 +5085,17 @@ function fakeClaudeRuntime() {
         async stop() {
           client.running = false;
         },
-        async request(method: string) {
+        async request(method: string, params?: unknown) {
+          state.requests.push({ method, params });
           switch (method) {
             case "account/read":
               return { account: { type: "claude", email: "scout@example.com" } };
             case "model/list":
               return { data: [] };
-            case "thread/start":
             case "thread/resume":
+              if (state.resumeError) throw state.resumeError;
+              return { thread: { id: state.threadId } };
+            case "thread/start":
               return { thread: { id: state.threadId } };
             case "thread/read": {
               const thread = { id: state.threadId, turns: state.readTurns };
@@ -4706,6 +5125,22 @@ function fakeClaudeRuntime() {
     },
   };
   return state;
+}
+
+/** The text of each turn the fake Claude runtime was asked to start, in order. */
+function claudeTurnTexts(claude: ReturnType<typeof fakeClaudeRuntime>): string[] {
+  return claude.requests
+    .filter((request) => request.method === "turn/start")
+    .map((request) => turnText(request.params));
+}
+
+/** The text input of a turn/start request. */
+function turnText(params: unknown): string {
+  const input = (params as { input?: Array<{ type: string; text?: string }> } | undefined)?.input;
+  return (input ?? [])
+    .filter((item) => item.type === "text")
+    .map((item) => item.text ?? "")
+    .join("\n");
 }
 
 interface AgentClientLike {

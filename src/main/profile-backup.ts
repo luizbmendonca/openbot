@@ -82,6 +82,7 @@ export const DEFAULT_BACKUP_LIMITS: BackupLimits = {
 
 export const BACKUP_INCLUDES = [
   "Agents, their settings and conversation snapshots (bots.json)",
+  "Conversation history kept across model changes (conversation-log.json)",
   "Inbox, queues and attachment drafts",
   "Routines, research and connectors",
   "Email sends and the connected Gmail address's history (without its app password)",
