@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "ready_for_development"
-updated_at: "2026-12-13T20:00:00Z"
+updated_at: "2026-12-14T08:50:00Z"
 ---
 
 # Product Progression — Aprender procedimentos com o uso
@@ -50,5 +50,5 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
   deixar algo usável, e um benchmark não pode ser fase nem pré-requisito. Por isso a fase 04 entrega
   o uso em outro provedor e a decisão de ativar, e a comparação (SK07) vira a evidência dessa
   decisão. A regra do owner continua a mesma: só ativa com ganho demonstrado.
-- Depende da evolução `operador-individual`: memória da etapa 2, adaptadores da etapa 3 e o cenário
-  I03 da etapa 5.
+- Depende da evolução `operador-individual` (provedores da fase 01 e pacote da fase 05) e da
+  memória própria do Bastion ([issue #27](https://github.com/luizbmendonca/openbot/issues/27)). A fase 04 depende também da evolução `modelos-locais`.

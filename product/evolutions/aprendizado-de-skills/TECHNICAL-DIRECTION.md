@@ -2,7 +2,7 @@
 schema_version: "technical-direction/1"
 product_id: "bastion"
 execution_policy: "advisory_non_blocking"
-updated_at: "2026-12-13T20:00:00Z"
+updated_at: "2026-12-14T08:50:00Z"
 ---
 
 # Technical Direction — Aprender procedimentos com o uso
@@ -25,7 +25,7 @@ Este documento é só uma recomendação. Nada aqui bloqueia o desenvolvimento.
 - **Necessidade:** um pedido pode misturar fato, método e exceção.
 - **Invariante:** só a pessoa concede autoridade para mudar a forma de trabalho (Product Change).
 - **Direção recomendada:** classificar cada trecho e guardar a referência à mensagem de origem. O
-  fato vai para a memória do projeto da Parte 1. A exceção fica presa à tarefa. O procedimento vira
+  fato vai para a memória de decisões com fonte (issue #27). A exceção fica presa à tarefa. O procedimento vira
   rascunho de skill.
 - **Fica com o Development:** o classificador e o modelo usado para ele.
 
@@ -70,8 +70,9 @@ Este documento é só uma recomendação. Nada aqui bloqueia o desenvolvimento.
 
 ## Interação com a base e com outras evoluções
 
-- Usa a memória de decisões e a troca de provedores da evolução `operador-individual`.
-- O ciclo de instalar, atualizar e reverter reutiliza o cenário I03 da etapa 5 da Parte 1.
+- Usa a memória de decisões da [issue #27](https://github.com/luizbmendonca/openbot/issues/27) e os provedores da evolução `operador-individual`.
+- O ciclo de instalar, atualizar e reverter reutiliza o pacote da fase 05 do `operador-individual`.
+- A fase 04 usa os modelos locais da evolução `modelos-locais`.
 - As versões de skill são a base da publicação em equipe da evolução `colaboracao-multipessoa`.
 
 ## Implicações para a Progression

@@ -17,7 +17,7 @@ Envia em português o teto de R$ 35 mil, o procedimento de revisão de compras e
 
 ## Base acumulada
 
-O Bastion com a memória de decisões da Parte 1 (cenários M01 a M03 recuperando decisões corrigidas com fonte).
+O Bastion com a memória de decisões com fonte da [issue #27](https://github.com/luizbmendonca/openbot/issues/27) (os antigos cenários M01 a M03 recuperando decisões corrigidas com fonte).
 
 ## Fora desta fase
 

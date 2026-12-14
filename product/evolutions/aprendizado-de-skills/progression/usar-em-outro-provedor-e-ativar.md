@@ -17,7 +17,7 @@ Retoma no Codex uma compra iniciada no Claude, confere a versão e os fatos recu
 
 ## Base acumulada
 
-As fases 01 a 03 e os adaptadores da etapa 3 da Parte 1.
+As fases 01 a 03, os provedores da fase 01 do `operador-individual` e a evolução `modelos-locais`.
 
 ## Fora desta fase
 

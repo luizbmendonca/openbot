@@ -17,7 +17,7 @@ Com a versão 1, registra a cotação e emite um recibo sintético. Corrige o te
 
 ## Base acumulada
 
-As fases 01 e 02 e o ciclo de instalar e reverter do cenário I03 da Parte 1.
+As fases 01 e 02 e o ciclo de instalar, atualizar e reverter do pacote (fase 05 do `operador-individual`).
 
 ## Fora desta fase
 

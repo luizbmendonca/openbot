@@ -2,7 +2,7 @@
 schema_version: "product-change/1"
 product_id: "bastion"
 evolution_id: "aprendizado-de-skills"
-updated_at: "2026-12-13T20:00:00Z"
+updated_at: "2026-12-14T08:50:00Z"
 ---
 
 # Product Change — Aprender procedimentos com o uso
@@ -11,7 +11,7 @@ updated_at: "2026-12-13T20:00:00Z"
 > procedimento, propõe uma skill que ela pode conferir e a aplica na próxima tarefa, mesmo depois de
 > compactar a conversa. O primeiro resultado é um rascunho revisável. Uma skill aprendida só passa a
 > ser usada automaticamente quando a pessoa a ativa, e ativar depende de mostrar que ela ajuda em
-> casos novos. Recomendação: manter como proposta até a memória individual da Parte 1 estar validada.
+> casos novos. Recomendação: manter como proposta até a memória própria do Bastion ([issue #27](https://github.com/luizbmendonca/openbot/issues/27)) estar validada.
 
 Migrado do [plano da Etapa 2A](https://github.com/luizbmendonca/openbot/blob/9118cbf9c/docs/evolucoes/aprendizado-de-skills/PLANO-APRENDIZADO-DE-SKILLS.md)
 de 11/12/2026. A única mudança de forma está em
@@ -24,13 +24,19 @@ virou critério de ativação e deixou de ser uma fase.
 - `[EVIDENCED]` Na v0.1.11, o adaptador do Claude já lê configurações de usuário e de projeto, mas
   não existe uma biblioteca que aprenda procedimentos entre sessões e os entregue a vários
   provedores ([adaptador](https://github.com/luizbmendonca/openbot/blob/e9cae2ac7c83936a6e7d22c820e9d7ec0726d880/src/backend/claude-client.ts#L199-L220)).
-- A memória de decisões da Parte 1 continua sendo o lugar dos fatos. Uma skill guarda o método, e
-  consulta a decisão vigente a cada uso.
+- Os fatos ficam numa memória de decisões com fonte, e não na skill. Uma skill guarda o método, e
+  consulta a decisão vigente a cada uso. `[EVIDENCED]` Essa memória saiu da Parte 1 em 13/12/2026:
+  lá a memória da conversa é a do provedor, e a memória própria do Bastion virou a [issue #27](https://github.com/luizbmendonca/openbot/issues/27).
 
-**Dependência declarada:** a evolução `operador-individual` (Parte 1). Esta mudança começa depois
-que a etapa 2 recupera decisões corrigidas com suas fontes (cenários M01 a M03). A troca de modelo
-entra conforme os adaptadores da etapa 3 passam no piloto. O ciclo de instalar, atualizar e
-reverter continua ligado ao cenário I03 da etapa 5.
+**Dependências declaradas:**
+
+- `operador-individual` (Parte 1): os provedores da fase 01 e o pacote com atualização da fase 05,
+  que dá o ciclo de instalar, atualizar e reverter.
+- A memória própria do Bastion ([issue #27](https://github.com/luizbmendonca/openbot/issues/27)). `[ASSUMED]` Esta mudança começa depois que essa memória
+  recupera decisões corrigidas com suas fontes (os antigos cenários M01 a M03). A alternativa,
+  guardar os fatos só no histórico do provedor, perde a fonte e a decisão substituída, e fica para o
+  owner decidir se for preciso começar antes.
+- `modelos-locais`: só a fase 04, que usa um modelo local.
 
 ## Mandato da mudança
 
