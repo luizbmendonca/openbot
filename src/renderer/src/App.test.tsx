@@ -1103,6 +1103,47 @@ describe("OpenBot connected desktop shell", () => {
     expect(window.openbot.agent.sendMessage).not.toHaveBeenCalled();
   });
 
+  it("lets the person pick the new agent's character on the identity card", async () => {
+    useGuidedCreationBackend();
+    render(() => <App />);
+    await createAgentFromPicker();
+
+    const faces = screen.getByRole("group", { name: "Pick a face" });
+    const characters = within(faces).getAllByRole("button");
+    expect(characters).toHaveLength(13);
+    expect(within(faces).getByRole("button", { name: "Nimbo character" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(characters.filter((item) => item.getAttribute("aria-pressed") === "true")).toHaveLength(
+      1,
+    );
+
+    await fireEvent.click(within(faces).getByRole("button", { name: "Medusa character" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
+        botId: "bot-new",
+        avatarShape: "meduse",
+      }),
+    );
+    expect(within(faces).getByRole("button", { name: "Medusa character" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(faces).getByRole("button", { name: "Nimbo character" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    // Only the character changes: the color and the identity fields are left alone.
+    expect(
+      vi
+        .mocked(window.openbot.agent.updateBot)
+        .mock.calls.some(([input]) => input.avatarColor !== undefined),
+    ).toBe(false);
+    expect(window.openbot.agent.saveSetupStep).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "New agent name" })).toBeInTheDocument();
+  });
+
   it("asks the agent's questions, drafts the prompt and saves it only on Save", async () => {
     useGuidedCreationBackend(NEW_AGENT, {
       questions: SETUP_QUESTIONS,

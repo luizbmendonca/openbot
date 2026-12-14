@@ -12,8 +12,12 @@ import {
   type AgentSetupDraft,
   type AgentSetupDraftPhase,
   type AgentStatus,
+  type BotAvatarShape,
 } from "../../../shared/ipc";
+import { AVATAR_SHAPE_NAMES } from "../avatar-art";
+import { AVATAR_SHAPES, type BotProfile } from "../data";
 import { errorMessage } from "../errors";
+import { AgentAvatar } from "./AgentAvatar";
 import { PromptCard, PromptProposalCard } from "./ConversationPrompts";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
@@ -30,7 +34,13 @@ export function AgentSetupFlow(props: {
   model: AgentModelId;
   agentStatus: AgentStatus;
   modelOptions: AgentModelOption[];
+  /** The agent being created, for its avatar's color and accent. */
+  bot?: Pick<BotProfile, "avatarShape" | "avatarColor" | "accent">;
+  /** The character shown as selected; it follows the agent's saved avatar. */
+  avatarShape: BotAvatarShape;
   onSelectModel: (model: AgentModelId) => void;
+  /** Saves the chosen character at once, like the avatar editor in Settings. */
+  onSelectAvatarShape: (shape: BotAvatarShape) => void;
   onSaveIdentity: (name: string, purpose: string) => Promise<void>;
   onChooseWritingMode: (mode: AgentWritingMode) => Promise<void>;
   /** Asks the agent's model for the questions or the prompt; the result arrives in `setup`. */
@@ -164,6 +174,9 @@ export function AgentSetupFlow(props: {
         fallback={
           <IdentityStep
             busy={busy()}
+            bot={props.bot}
+            avatarShape={props.avatarShape}
+            onSelectAvatarShape={props.onSelectAvatarShape}
             onSubmit={(name, purpose) => run(() => props.onSaveIdentity(name, purpose))}
           />
         }
@@ -274,6 +287,9 @@ export function AgentSetupFlow(props: {
 
 function IdentityStep(props: {
   busy: boolean;
+  bot?: Pick<BotProfile, "avatarShape" | "avatarColor" | "accent">;
+  avatarShape: BotAvatarShape;
+  onSelectAvatarShape: (shape: BotAvatarShape) => void;
   onSubmit: (name: string, purpose: string) => Promise<boolean>;
 }) {
   const [name, setName] = createSignal("");
@@ -334,6 +350,29 @@ function IdentityStep(props: {
             )}
           </For>
         </div>
+        <fieldset class="agent-identity-faces" aria-label="Pick a face">
+          <legend>Pick a face</legend>
+          <div class="agent-identity-face-row">
+            <For each={AVATAR_SHAPES}>
+              {(shape) => (
+                <button
+                  type="button"
+                  class="avatar-shape-choice"
+                  classList={{ "avatar-choice-selected": props.avatarShape === shape }}
+                  aria-label={`${AVATAR_SHAPE_NAMES[shape]} character`}
+                  title={AVATAR_SHAPE_NAMES[shape]}
+                  aria-pressed={props.avatarShape === shape}
+                  disabled={props.busy}
+                  onClick={() => {
+                    if (props.avatarShape !== shape) props.onSelectAvatarShape(shape);
+                  }}
+                >
+                  <AgentAvatar shape={shape} bot={props.bot} />
+                </button>
+              )}
+            </For>
+          </div>
+        </fieldset>
         <button
           type="button"
           class="prompt-submit"

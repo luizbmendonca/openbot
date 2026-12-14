@@ -6005,6 +6005,41 @@ textarea {
   margin-top: 8px;
 }
 
+.agent-identity-faces {
+  min-width: 0;
+  margin: 10px 0 0;
+  border: 0;
+  padding: 0;
+}
+
+.agent-identity-faces legend {
+  margin-bottom: 6px;
+  padding: 0;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 12px;
+}
+
+.agent-identity-face-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.agent-identity-face-row .avatar-shape-choice {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+}
+
+.agent-identity-face-row .avatar-shape-choice:disabled {
+  opacity: 0.5;
+}
+
+.agent-identity-face-row .avatar-shape-choice .bot-avatar {
+  width: 26px;
+  height: 26px;
+}
+
 .prompt-proposal-card {
   width: 100%;
   margin: 0;
