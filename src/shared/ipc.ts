@@ -288,6 +288,11 @@ export interface BotSummary {
    * said after it goes to it as a transcript with its next message.
    */
   providerSeenUntil?: Partial<Record<AgentProviderId, string>>;
+  /**
+   * Providers whose session was lost and replaced by a new one that has not had a message yet: its
+   * first transcript carries the whole conversation, what was said on that provider included.
+   */
+  providerFreshSessions?: AgentProviderId[];
 }
 
 export interface ConversationBreak {

@@ -9,6 +9,8 @@ import { isRecord } from "./protocol";
 export const CONVERSATION_LOG_STATE_VERSION = 1;
 /** How many messages each agent's log keeps; the oldest go first. */
 export const CONVERSATION_LOG_MAX_ENTRIES = 2_000;
+/** How many characters of text each agent's log keeps in all; the oldest messages go first. */
+export const CONVERSATION_LOG_MAX_CHARS = 4_000_000;
 /** How many message ids each agent's log remembers it must not keep. */
 const EXCLUDED_IDS_MAX = 200;
 
@@ -38,6 +40,11 @@ interface BotLog {
   entries: ConversationLogEntry[];
   /** Messages that must not be logged again, such as a cut-off message sent again elsewhere. */
   excludedIds: string[];
+  /**
+   * The newest creation time of a message the caps dropped. A message created then or earlier
+   * that is not in the log is one of those: it is never logged again.
+   */
+  trimmedUntil?: string;
 }
 
 interface StoredState {
@@ -70,13 +77,16 @@ export class ConversationLogStore {
 
   /**
    * Adds the messages not logged yet, and updates the text of those already logged. A logged
-   * message keeps its provider and logged time. Returns whether anything changed; the change is
-   * saved in the background (see flush).
+   * message keeps its provider and logged time, and only a message from the same provider may
+   * change its text: another provider's message under the same id is a different one. A message
+   * the caps dropped is not added again. Returns whether anything changed; only a change is saved,
+   * in the background (see flush).
    */
   upsert(botId: string, inputs: ConversationLogInput[], loggedAt: string): boolean {
     if (!inputs.length) return false;
     const log = this.#state.bots[botId] ?? { entries: [], excludedIds: [] };
     const excluded = new Set(log.excludedIds);
+    const trimmedUntil = log.trimmedUntil ? Date.parse(log.trimmedUntil) : Number.NaN;
     const indexes = new Map(log.entries.map((entry, index) => [entry.id, index]));
     let changed = false;
     for (const input of inputs) {
@@ -84,6 +94,7 @@ export class ConversationLogStore {
       const index = indexes.get(input.id);
       const existing = index === undefined ? undefined : log.entries[index];
       if (existing) {
+        if (existing.provider !== input.provider) continue;
         const names = input.attachmentNames ?? [];
         if (
           existing.text !== input.text ||
@@ -96,6 +107,7 @@ export class ConversationLogStore {
         }
         continue;
       }
+      if (Date.parse(input.createdAt) <= trimmedUntil) continue;
       const entry: ConversationLogEntry = { ...structuredClone(input), loggedAt };
       if (!entry.attachmentNames?.length) delete entry.attachmentNames;
       indexes.set(entry.id, log.entries.length);
@@ -103,10 +115,7 @@ export class ConversationLogStore {
       changed = true;
     }
     if (!changed) return false;
-    if (log.entries.length > CONVERSATION_LOG_MAX_ENTRIES) {
-      log.entries.sort(byCreatedAt);
-      log.entries = log.entries.slice(-CONVERSATION_LOG_MAX_ENTRIES);
-    }
+    trimToCaps(log);
     this.#state.bots[botId] = log;
     this.#persistInBackground();
     return true;
@@ -154,10 +163,15 @@ export class ConversationLogStore {
         const excludedIds = Array.isArray(value.excludedIds)
           ? value.excludedIds.filter((id): id is string => typeof id === "string")
           : [];
-        bots[botId] = {
-          entries: entries.slice(-CONVERSATION_LOG_MAX_ENTRIES),
-          excludedIds: excludedIds.slice(-EXCLUDED_IDS_MAX),
-        };
+        const log: BotLog = { entries, excludedIds: excludedIds.slice(-EXCLUDED_IDS_MAX) };
+        if (
+          typeof value.trimmedUntil === "string" &&
+          !Number.isNaN(Date.parse(value.trimmedUntil))
+        ) {
+          log.trimmedUntil = value.trimmedUntil;
+        }
+        trimToCaps(log);
+        bots[botId] = log;
       }
       return { version: CONVERSATION_LOG_STATE_VERSION, bots };
     } catch (error) {
@@ -183,6 +197,31 @@ export class ConversationLogStore {
       });
     await this.#writeQueue;
   }
+}
+
+/**
+ * Drops the oldest messages beyond the caps on count and on characters (the newest one always
+ * stays), and remembers until when it dropped so they are never logged again.
+ */
+function trimToCaps(log: BotLog): void {
+  let chars = log.entries.reduce((total, entry) => total + entry.text.length, 0);
+  if (log.entries.length <= CONVERSATION_LOG_MAX_ENTRIES && chars <= CONVERSATION_LOG_MAX_CHARS) {
+    return;
+  }
+  log.entries.sort(byCreatedAt);
+  let drop = 0;
+  while (
+    drop < log.entries.length - 1 &&
+    (log.entries.length - drop > CONVERSATION_LOG_MAX_ENTRIES || chars > CONVERSATION_LOG_MAX_CHARS)
+  ) {
+    chars -= (log.entries[drop] as ConversationLogEntry).text.length;
+    drop += 1;
+  }
+  let until = log.trimmedUntil ? Date.parse(log.trimmedUntil) : Number.NEGATIVE_INFINITY;
+  for (const entry of log.entries.slice(0, drop))
+    until = Math.max(until, Date.parse(entry.createdAt));
+  if (Number.isFinite(until)) log.trimmedUntil = new Date(until).toISOString();
+  log.entries = log.entries.slice(drop);
 }
 
 export function byCreatedAt(left: { createdAt: string }, right: { createdAt: string }): number {

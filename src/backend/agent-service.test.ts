@@ -4611,7 +4611,7 @@ describe.sequential("AgentService history across providers", () => {
   });
 
   it("caps the transcript at the newest messages and says how many were left out", async () => {
-    const { agents, claude } = await codexAndClaude();
+    const { agents, claude, store } = await codexAndClaude();
     for (let index = 0; index < 7; index += 1) {
       const receipt = await agents.sendMessage({
         botId: "chief",
@@ -4625,10 +4625,16 @@ describe.sequential("AgentService history across providers", () => {
     const note = texts(await agents.readConversation("chief")).at(-1);
     expect(note).toMatch(new RegExp(` ${omitted} earlier messages were left out\\.$`));
 
+    // The count the note shows is corrected to what the transcript really left out when it goes.
+    await store.setLatestBreakOmitted("chief", omitted + 3);
     await agents.sendMessage({ botId: "chief", text: "Go on" });
     await waitFor(() => claude.turns.length === 1);
     const sent = claudeTurnTexts(claude)[0] ?? "";
     expect(sent).toContain(`The beginning was cut: ${omitted} earlier messages are not included.`);
+    await waitFor(() => chiefOf(agents)?.conversationBreaks?.at(-1)?.omittedCount === omitted);
+    expect(
+      texts(await agents.readConversation("chief")).find((text) => text.startsWith("Switched to ")),
+    ).toMatch(new RegExp(` ${omitted} earlier messages were left out\\.$`));
     expect(sent).toContain("do not guess");
     const transcript = sent.slice(sent.indexOf("<transcript>"), sent.indexOf("</transcript>"));
     expect(transcript.length).toBeLessThanOrEqual(60_000 + "<transcript>\n".length);
@@ -4690,6 +4696,53 @@ describe.sequential("AgentService history across providers", () => {
     expect(sent).toContain("Person: Said on Claude");
     expect(sent).toContain("Chief (Claude): Claude answer");
     expect(sent).toContain("Person: Said on Codex");
+  });
+
+  it("keeps the restored session when its resume fails for another reason", async () => {
+    const { agents, claude } = await codexAndClaude();
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const onClaude = await agents.sendMessage({ botId: "chief", text: "Said on Claude" });
+    await waitFor(() => claude.turns.length === 1);
+    await answerOnClaude(agents, claude, onClaude.deliveries[0]?.id, "Claude answer");
+    await agents.updateBot({ botId: "chief", model: "gpt-5.6-luna" });
+
+    claude.resumeError = new Error("model not found: no such file or directory");
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const failed = await agents.sendMessage({ botId: "chief", text: "Again on Claude" });
+    await waitFor(
+      () =>
+        agents.listQueue("chief").deliveries.find((item) => item.id === failed.deliveries[0]?.id)
+          ?.status === "failed",
+    );
+    expect(claude.turns).toHaveLength(1);
+    expect(chiefOf(agents)).toMatchObject({
+      threadId: "claude-thread",
+      providerThreads: { claude: "claude-thread" },
+    });
+    expect(chiefOf(agents)).not.toHaveProperty("providerFreshSessions");
+  });
+
+  it("sends the whole transcript to a replaced session also after a restart", async () => {
+    const claude = fakeClaudeRuntime();
+    const first = await codexAndClaude(claude);
+    await first.agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const onClaude = await first.agents.sendMessage({ botId: "chief", text: "Said on Claude" });
+    await waitFor(() => claude.turns.length === 1);
+    await answerOnClaude(first.agents, claude, onClaude.deliveries[0]?.id, "Claude answer");
+    // The session was found lost, and Bastion stopped before the new one got a message.
+    await first.store.clearThreadId("chief");
+    expect(chiefOf(first.agents)?.providerFreshSessions).toEqual(["claude"]);
+    await first.agents.stop();
+
+    const { store, mailbox } = stores();
+    const { agents } = await codexAndClaude(claude, { store, mailbox });
+    expect(chiefOf(agents)?.providerFreshSessions).toEqual(["claude"]);
+    await agents.sendMessage({ botId: "chief", text: "Again on Claude" });
+    await waitFor(() => claude.turns.length === 2);
+    const sent = claudeTurnTexts(claude)[1] ?? "";
+    expect(sent).toContain("Person: Said on Claude");
+    expect(sent).toContain("Chief (Claude): Claude answer");
+    await waitFor(() => chiefOf(agents)?.providerFreshSessions === undefined);
   });
 
   it("still sends the transcript to a provider the agent left before its first message", async () => {

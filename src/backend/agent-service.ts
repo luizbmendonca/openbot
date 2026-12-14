@@ -511,8 +511,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #loadedThreads = new Set<string>();
   /** Sessions a switch back to their provider restored; one that cannot resume is replaced. */
   readonly #restoredThreads = new Set<string>();
-  /** "botId:provider" of sessions that replaced a lost one: their first transcript is whole. */
-  readonly #freshSessions = new Set<string>();
   readonly #pendingPrompts = new Map<RequestId, PendingPrompt>();
   readonly #itemTurns = new Map<string, string>();
   readonly #turnAssociations = new Map<string, Promise<void>>();
@@ -2435,7 +2433,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           // nothing, the whole transcript goes with its first message.
           this.#restoredThreads.delete(bot.threadId);
           this.#threadToBot.delete(bot.threadId);
-          this.#freshSessions.add(`${bot.id}:${providerForBot(bot)}`);
+          // clearThreadId marks the provider's session fresh, also across a restart.
           const cleared = await this.#store.clearThreadId(bot.id);
           return this.#ensureThread(cleared, client);
         }
@@ -2857,7 +2855,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           .map((item) => item.id),
       );
       waitingIds.add(delivery.id);
-      const transcript = this.#transcriptFor(this.#store.find(bot.id) ?? bot, waitingIds);
+      const transcriptBot = this.#store.find(bot.id) ?? bot;
+      const transcript = this.#transcriptFor(transcriptBot, waitingIds);
       if (transcript.text) text = `${transcript.text}${text}`;
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {
@@ -2901,12 +2900,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         },
       );
       await this.#mailbox.markRunning(delivery.id, response.turn.id);
-      this.#freshSessions.delete(`${bot.id}:${providerForBot(bot)}`);
+      await this.#store.clearFreshSession(bot.id, providerForBot(bot));
+      // The switch note says how many messages the transcript really left out, now that it went.
+      const omittedChanged =
+        transcript.text !== null &&
+        this.#isFirstTranscriptSinceSwitch(transcriptBot) &&
+        (await this.#store.setLatestBreakOmitted(bot.id, transcript.omitted));
       if (transcript.text) {
         await this.#store.setProviderSeenUntil(bot.id, providerForBot(bot), transcriptAt);
       }
       // A conversation read during the awaits may have replaced the snapshot taken above.
       const current = this.#ensureSnapshot(bot.id, threadId);
+      if (omittedChanged) this.#syncMailboxMessages(current);
       // The runtime may have died while the turn was recorded: its exit already ended the turn on
       // screen, and its delivery awaits recovery. A dead turn must not own the conversation again,
       // or the recovered reply would never replace its stopped one.
@@ -3243,11 +3248,23 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return buildTranscript(this.#conversationLog.entries(bot.id), {
       provider,
       seenUntil: bot.providerSeenUntil?.[provider],
-      includeOwn: this.#freshSessions.has(`${bot.id}:${provider}`),
+      includeOwn: bot.providerFreshSessions?.includes(provider) === true,
       excludedIds,
       agentName: bot.name,
       nameOf: (botId) => this.#store.find(botId)?.name,
     });
+  }
+
+  /**
+   * Whether the transcript about to go to the agent's provider is the first since the latest
+   * switch to it: that switch's note counts what this transcript leaves out.
+   */
+  #isFirstTranscriptSinceSwitch(bot: BotSummary): boolean {
+    const provider = providerForBot(bot);
+    const last = bot.conversationBreaks?.at(-1);
+    if (!last || providerOfModel(last.toModel) !== provider) return false;
+    const seen = bot.providerSeenUntil?.[provider];
+    return !seen || Date.parse(seen) < Date.parse(last.at);
   }
 
   /** Logs what was said on an agent's current provider, before it switches to another. */
@@ -4276,17 +4293,27 @@ function providerFailureStatus(
 }
 
 /**
- * The Copilot runtime or Antigravity CLI has no session by that id (it was reinstalled, its state
- * was lost, or the session belongs to another project folder).
+ * A provider's answer that the session (thread, conversation) asked for no longer exists: the
+ * Copilot and ACP wordings, Codex's missing thread or rollout, and a thread, session or
+ * conversation named as not found. Any other failure, such as a model or a file that is not found,
+ * keeps the stored session.
  */
-/** A provider's answer that the session asked for no longer exists. */
 function isMissingSession(error: unknown): boolean {
+  if (isMissingCopilotSession(error)) return true;
   const message = error instanceof Error ? error.message : String(error);
-  return /not found|no such|does not exist|unknown (thread|session)|no (thread|session)/i.test(
-    message,
+  return (
+    /\bno rollout found\b/i.test(message) ||
+    /\b(?:thread|session|conversation)(?: id)?(?: [`'"]?[\w:.-]+[`'"]?)?:? (?:was )?(?:not found|does not exist|no longer exists)\b/i.test(
+      message,
+    ) ||
+    /\b(?:unknown|no such) (?:thread|session|conversation)\b/i.test(message)
   );
 }
 
+/**
+ * The Copilot runtime or Antigravity CLI has no session by that id (it was reinstalled, its state
+ * was lost, or the session belongs to another project folder).
+ */
 function isMissingCopilotSession(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /session not found|No previous sessions found|Invalid session identifier/i.test(message);

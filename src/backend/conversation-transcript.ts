@@ -123,6 +123,8 @@ export interface Transcript {
   text: string | null;
   /** Messages that did not fit under the cap. */
   omitted: number;
+  /** The newest message alone was over the cap: only its end is in the transcript. */
+  cut: boolean;
 }
 
 export interface TranscriptOptions {
@@ -156,18 +158,23 @@ export function buildTranscript(
   const unseen = candidates
     .filter((entry) => options.includeOwn || entry.provider !== options.provider)
     .sort(byCreatedAt);
-  // Only another provider's messages make a transcript.
-  if (!unseen.some((entry) => entry.provider !== options.provider)) {
-    return { text: null, omitted: 0 };
+  // Only another provider's messages make a transcript, or the provider's own when its session
+  // was replaced: the new one has seen nothing.
+  if (!unseen.length) {
+    return { text: null, omitted: 0, cut: false };
   }
   const maxChars = options.maxChars ?? TRANSCRIPT_MAX_CHARS;
   const lines: string[] = [];
   let used = 0;
+  let cut = false;
   for (let index = unseen.length - 1; index >= 0; index -= 1) {
     const entry = unseen[index] as ConversationLogEntry;
     const line = transcriptLine(entry, options);
     if (used + line.length + 1 > maxChars) {
-      if (!lines.length) lines.unshift(`…${line.slice(line.length - (maxChars - 1))}`);
+      if (!lines.length) {
+        lines.unshift(`…${line.slice(line.length - (maxChars - 1))}`);
+        cut = true;
+      }
       break;
     }
     lines.unshift(line);
@@ -175,9 +182,12 @@ export function buildTranscript(
   }
   const omitted = unseen.length - lines.length;
   const header = [
-    `[${APP_NAME}] This conversation was moved to you from another model. Below is the literal transcript of the part you have not seen, oldest first: who said it and when. Tool results and attachment contents are not included, only attachment names.`,
+    `[${APP_NAME}] ${options.includeOwn ? "Your earlier session of this conversation was lost, so it continues in a new one." : "This conversation was moved to you from another model."} Below is the literal transcript of the part you have not seen, oldest first: who said it and when. Tool results and attachment contents are not included, only attachment names.`,
     omitted > 0
       ? `The beginning was cut: ${omitted} earlier ${omitted === 1 ? "message is" : "messages are"} not included.`
+      : null,
+    cut
+      ? "The newest message was too long: only its end is included, and its beginning is cut."
       : null,
     "If the person refers to something that is not in this transcript or in your own history, do not guess: say you do not have that source and ask them to point to the message with Reply.",
   ]
@@ -186,6 +196,7 @@ export function buildTranscript(
   return {
     text: `${header}\n<transcript>\n${lines.join("\n")}\n</transcript>\n\n`,
     omitted,
+    cut,
   };
 }
 

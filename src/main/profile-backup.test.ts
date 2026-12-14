@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BOT_STATE_VERSION } from "../backend/bot-store";
+import { CONVERSATION_LOG_STATE_VERSION } from "../backend/conversation-log-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { ROUTINE_STATE_VERSION } from "../backend/routine-store";
 import {
@@ -74,6 +75,10 @@ async function seedProfile(paths: Layout, label = "original"): Promise<void> {
   await writeJson(join(paths.userData, "routines.json"), {
     version: ROUTINE_STATE_VERSION,
     routines: [{ id: "daily", name: `Daily ${label}` }],
+  });
+  await writeJson(join(paths.userData, "conversation-log.json"), {
+    version: CONVERSATION_LOG_STATE_VERSION,
+    bots: {},
   });
   await writeJson(join(paths.userData, "publication.json"), {
     version: PUBLICATION_STATE_VERSION,
@@ -154,16 +159,18 @@ describe("profile backup", () => {
         "bots.json": BOT_STATE_VERSION,
         "routines.json": ROUTINE_STATE_VERSION,
         "publication.json": PUBLICATION_STATE_VERSION,
+        "conversation-log.json": CONVERSATION_LOG_STATE_VERSION,
       },
       secretsRemoved: ["publication.json: Gmail app password"],
     });
-    expect(manifest.includes.length).toBeGreaterThan(0);
+    expect(manifest.includes.join(" ")).toContain("conversation-log.json");
     expect(manifest.excludes.join(" ")).toMatch(/Gmail app password/);
     expect(names).toEqual(
       expect.arrayContaining([
         "userData/bots.json",
         "userData/routines.json",
         "userData/publication.json",
+        "userData/conversation-log.json",
         "userData/profile.json",
         "userData/research/run-1/report.json",
         "userData/attachment-drafts",

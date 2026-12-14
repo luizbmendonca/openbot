@@ -1,10 +1,11 @@
 // @vitest-environment node
 
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  CONVERSATION_LOG_MAX_CHARS,
   CONVERSATION_LOG_MAX_ENTRIES,
   type ConversationLogEntry,
   ConversationLogStore,
@@ -65,7 +66,17 @@ describe("buildTranscript", () => {
     expect(buildTranscript([entry({ id: "own", provider: "claude" })], options)).toEqual({
       text: null,
       omitted: 0,
+      cut: false,
     });
+  });
+
+  it("carries the provider's own messages to a session that replaced a lost one", () => {
+    const transcript = buildTranscript([entry({ id: "own", provider: "claude" })], {
+      ...options,
+      includeOwn: true,
+    });
+    expect(transcript.text).toContain("Your earlier session of this conversation was lost");
+    expect(transcript.text).toContain("Text of own");
   });
 
   it("keeps the end of the newest message when even it does not fit", () => {
@@ -77,6 +88,18 @@ describe("buildTranscript", () => {
     expect(transcript.text).toContain("The beginning was cut: 1 earlier message is not included.");
     expect(transcript.text).toContain("y END\n</transcript>");
     expect(transcript.text).not.toContain("Text of old");
+    expect(transcript.cut).toBe(true);
+    expect(transcript.text).toContain("The newest message was too long: only its end is included");
+  });
+
+  it("says the newest message was cut even when it is the only one", () => {
+    const transcript = buildTranscript([entry({ id: "huge", text: `start ${"y".repeat(500)}` })], {
+      ...options,
+      maxChars: 100,
+    });
+    expect(transcript).toMatchObject({ omitted: 0, cut: true });
+    expect(transcript.text).toContain("its beginning is cut");
+    expect(transcript.text).not.toContain("The beginning was cut:");
   });
 });
 
@@ -93,7 +116,7 @@ describe("ConversationLogStore", () => {
     const { log, root } = await store();
     const at = "2026-12-14T15:30:00.000Z";
     log.upsert("chief", [{ ...entry({ id: "a" }) }], at);
-    log.upsert("chief", [{ ...entry({ id: "a", provider: "claude", text: "Edited" }) }], at);
+    log.upsert("chief", [{ ...entry({ id: "a", text: "Edited" }) }], at);
     expect(log.entries("chief")).toMatchObject([{ id: "a", provider: "codex", text: "Edited" }]);
     log.exclude("chief", "a");
     log.upsert("chief", [entry({ id: "a" })], at);
@@ -112,6 +135,78 @@ describe("ConversationLogStore", () => {
     const entries = reopened.entries("chief");
     expect(entries).toHaveLength(CONVERSATION_LOG_MAX_ENTRIES);
     expect(entries[0]?.id).toBe("m5");
+  });
+
+  it("never lets another provider's message overwrite one logged under the same id", async () => {
+    const { log } = await store();
+    const at = "2026-12-14T15:30:00.000Z";
+    log.upsert("chief", [entry({ id: "item-1", text: "Said on Codex" })], at);
+    expect(
+      log.upsert(
+        "chief",
+        [
+          entry({
+            id: "item-1",
+            provider: "claude",
+            text: "Said on Claude",
+            attachmentNames: ["x"],
+          }),
+        ],
+        at,
+      ),
+    ).toBe(false);
+    expect(log.entries("chief")).toEqual([
+      expect.objectContaining({ id: "item-1", provider: "codex", text: "Said on Codex" }),
+    ]);
+    expect(log.entries("chief")[0]).not.toHaveProperty("attachmentNames");
+  });
+
+  it("never logs again what the caps dropped, and writes nothing when nothing changed", async () => {
+    const { log, root } = await store();
+    const many = Array.from({ length: CONVERSATION_LOG_MAX_ENTRIES + 3 }, (_, index) =>
+      entry({
+        id: `m${index}`,
+        createdAt: new Date(Date.UTC(2026, 11, 14, 0, 0, index)).toISOString(),
+      }),
+    );
+    expect(log.upsert("chief", many, "2026-12-14T15:30:00.000Z")).toBe(true);
+    await log.flush();
+    const path = join(root, "conversation-log.json");
+    const written = (await stat(path)).mtimeMs;
+    // The whole snapshot comes again, the dropped messages included: nothing changes.
+    expect(log.upsert("chief", many, "2026-12-14T18:00:00.000Z")).toBe(false);
+    await log.flush();
+    expect((await stat(path)).mtimeMs).toBe(written);
+    const entries = log.entries("chief");
+    expect(entries).toHaveLength(CONVERSATION_LOG_MAX_ENTRIES);
+    expect(entries.map((item) => item.id)).not.toContain("m0");
+    expect(entries.every((item) => item.loggedAt === "2026-12-14T15:30:00.000Z")).toBe(true);
+
+    // Also after a restart, and a newer message is still logged.
+    const reopened = new ConversationLogStore(root);
+    await reopened.initialize();
+    expect(reopened.upsert("chief", many.slice(0, 3), "2026-12-14T19:00:00.000Z")).toBe(false);
+    const newer = entry({ id: "new", createdAt: "2026-12-15T00:00:00.000Z" });
+    expect(reopened.upsert("chief", [newer], "2026-12-15T00:00:01.000Z")).toBe(true);
+    expect(reopened.entries("chief").at(-1)?.id).toBe("new");
+    expect(reopened.entries("chief").map((item) => item.id)).not.toContain("m0");
+  });
+
+  it("keeps the log under its total size, dropping the oldest text first", async () => {
+    const { log } = await store();
+    const big = "z".repeat(CONVERSATION_LOG_MAX_CHARS / 2);
+    log.upsert(
+      "chief",
+      ["old", "middle", "new"].map((id, index) =>
+        entry({
+          id,
+          text: big,
+          createdAt: new Date(Date.UTC(2026, 11, 14, index)).toISOString(),
+        }),
+      ),
+      "2026-12-14T15:30:00.000Z",
+    );
+    expect(log.entries("chief").map((item) => item.id)).toEqual(["middle", "new"]);
   });
 
   it("drops unreadable entries and refuses a newer version", async () => {

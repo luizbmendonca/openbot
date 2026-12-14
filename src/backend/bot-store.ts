@@ -338,8 +338,38 @@ export class BotStore {
       delete seen[provider];
       bot.providerSeenUntil = seen;
     }
+    // Its new session has seen nothing, not even what was said on it before: kept across restarts.
+    if (!bot.providerFreshSessions?.includes(provider)) {
+      bot.providerFreshSessions = [...(bot.providerFreshSessions ?? []), provider];
+    }
     await this.#persist();
     return { ...bot };
+  }
+
+  /** The provider's new session got its first message: from now on it has its own history. */
+  async clearFreshSession(id: string, provider: AgentProviderId): Promise<void> {
+    const bot = this.#requireBot(id);
+    if (!bot.providerFreshSessions?.includes(provider)) return;
+    const rest = bot.providerFreshSessions.filter((candidate) => candidate !== provider);
+    if (rest.length) bot.providerFreshSessions = rest;
+    else delete bot.providerFreshSessions;
+    await this.#persist();
+  }
+
+  /**
+   * Corrects how many messages the latest provider change's transcript left out, once it is sent.
+   * Returns whether the count changed.
+   */
+  async setLatestBreakOmitted(id: string, omittedCount: number): Promise<boolean> {
+    const bot = this.#requireBot(id);
+    const last = bot.conversationBreaks?.at(-1);
+    if (!last || (last.omittedCount ?? 0) === omittedCount) return false;
+    const updated = { ...last };
+    if (omittedCount > 0) updated.omittedCount = omittedCount;
+    else delete updated.omittedCount;
+    bot.conversationBreaks = [...(bot.conversationBreaks ?? []).slice(0, -1), updated];
+    await this.#persist();
+    return true;
   }
 
   /** Records that a provider has seen this agent's conversation up to `at`. */
@@ -534,6 +564,12 @@ function migrateStoredBot(bot: StoredBot): StoredBot {
   const seen = providerRecord(bot.providerSeenUntil, (value) => !Number.isNaN(Date.parse(value)));
   if (Object.keys(seen).length) migrated.providerSeenUntil = seen;
   else delete migrated.providerSeenUntil;
+  const storedFresh: unknown = bot.providerFreshSessions;
+  const fresh = Array.isArray(storedFresh)
+    ? AGENT_PROVIDER_IDS.filter((provider) => storedFresh.includes(provider))
+    : [];
+  if (fresh.length) migrated.providerFreshSessions = fresh;
+  else delete migrated.providerFreshSessions;
   // Fields added after version 1 are optional: a malformed value is dropped, never fatal.
   const updatedAt: unknown = bot.instructionsUpdatedAt;
   if (updatedAt !== undefined && updatedAt !== null && typeof updatedAt !== "string") {
