@@ -10,14 +10,14 @@ enche a conversa principal.
 
 ## O que uma pesquisa é
 
-- `[ASSUMED]` A pessoa pede a pesquisa em linguagem natural, na conversa do agente, e indica as
-  páginas que podem ser lidas. A sessão filha lê só essas páginas. Se o agente achar que precisa de
-  outra página, ele pede, e a página só entra depois que a pessoa aprova. O piloto usava um painel
-  com a lista de páginas autorizadas; a conversa passa a ser o ponto de entrada e o painel vira a
-  vista das pesquisas.
-- `[ASSUMED]` A sessão filha é uma conversa própria do mesmo provedor do agente, separada da
-  conversa principal. A pessoa pode abri-la e ver o que ela fez, como abre uma frente de trabalho
-  de um coordenador.
+- `[DECIDED]` A pessoa pede a pesquisa em linguagem natural, na conversa do agente. A sessão filha
+  pode ler qualquer página, inclusive as que ela mesma encontrar, sem pedir aprovação página por
+  página. O owner decidiu assim em 14/12/2026, depois de ver a primeira versão, que só lia páginas
+  liberadas uma a uma.
+- `[DECIDED]` A sessão filha é uma conversa própria do mesmo provedor do agente, separada da
+  conversa principal, com as mesmas ferramentas que o agente executor tem. Ela não é trancada num
+  conjunto mínimo de ferramentas. A única restrição é de profundidade: uma sessão filha não abre
+  outra sessão filha nem delega para outro agente. Decisão do owner em 14/12/2026.
 - O resultado volta para a conversa principal como uma única mensagem de resultado, com seções de
   achados com fonte, contradições e pendências.
 
@@ -28,6 +28,10 @@ enche a conversa principal.
   existente da pessoa que aceita pesquisas.
 - A sessão filha navega em janela própria do navegador do app. Páginas e capturas ficam com ela, e
   a pessoa pode abri-las a partir do resultado.
+- `[DECIDED]` Na tela do agente, uma barra lateral lista as sessões filhas que ele abriu, com o
+  estado de cada uma, no mesmo estilo de uma lista de frentes de trabalho de um coordenador. Clicar
+  numa sessão abre, na lateral, o chat dela com os mesmos detalhes do chat principal (mensagens,
+  ferramentas usadas, páginas). Decisão do owner em 14/12/2026.
 - Cada achado mostra a página de onde veio e o trecho que o sustenta. Uma comparação só aparece como
   completa quando cada conclusão tem fonte. Sem fonte, ela aparece como parcial e o que falta vai
   para as pendências.
@@ -45,7 +49,8 @@ enche a conversa principal.
 ## Como o owner exercita
 
 Pede a um agente de teste a comparação de três páginas de fornecedores fictícios. Confere a rota
-que o agente disse ter escolhido, abre a sessão filha e confere a fonte de cada conclusão no
+que o agente disse ter escolhido, vê a sessão filha na barra lateral do agente com o estado, abre o
+chat dela na lateral e confere a fonte de cada conclusão no
 resultado. Revoga uma página e pede de novo: o achado daquela página some ou vira pendência.
 Cancela uma pesquisa no meio e confere que nada chega depois. Reinicia o app e confere que as
 pesquisas e as fontes continuam lá.
@@ -59,7 +64,7 @@ nem de modelos locais (fase 06).
 
 ## Fora desta fase
 
-- Busca aberta na web, sem páginas indicadas ou aprovadas pela pessoa.
+- Mais de um nível de delegação: uma sessão filha não abre outra.
 - Pesquisa disparada por uma rotina. Pode vir depois, já que a rotina entrega um pedido na conversa
   do agente.
 - Enviar o resultado por e-mail ou outro conector (fase 04).

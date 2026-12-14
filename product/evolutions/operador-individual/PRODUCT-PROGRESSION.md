@@ -30,6 +30,9 @@ updated_at: "2026-12-14T05:00:00Z"
 > Em 14/12/2026 o desenvolvimento da fase 03 começou, e a linha passou a `in_development`. No
 > mesmo dia a fase 03 foi implementada, testada no app real e validada de forma independente. A
 > linha continua `in_development` porque as fases 01 e 04 ainda estão em desenvolvimento.
+> Depois de ver a primeira versão, o owner pediu a sessão filha com as ferramentas do agente,
+> leitura de qualquer página e uma barra lateral com as sessões filhas do agente. A fase 03 voltou
+> a `in_development`.
 
 ## Base da mudança
 
@@ -43,7 +46,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | --- | --- | --- | --- |
 | 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | ready_for_development |
 | 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | delivered |
-| 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | delivered |
+| 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | in_development |
 | 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O resultado de uma rotina ou conversa chega ao Gmail da pessoa, com aprovação, recibo e sem envio duplicado. | ready_for_development |
 | 05 | [Autorizações, prazos e recibos](progression/autorizacoes-prazos-e-recibos.md) | A pessoa autoriza com prazo, define a guarda de uma informação e vê o recibo. O app confere na hora da ação. | planned |
 | 06 | [Modelos locais na mesma conversa](progression/modelos-locais-na-mesma-conversa.md) | A pessoa conversa com Ollama ou LM Studio sem internet e troca de provedor sem perder a conversa. | planned |
