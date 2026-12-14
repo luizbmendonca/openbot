@@ -32,7 +32,7 @@ import {
   UNCERTAIN_RESULT,
   wasNotSent,
 } from "./direct-errors";
-import { DirectAddFlow, hostLabel, toTarget } from "./direct-flow";
+import { DirectAddFlow, type DirectFlowDeps, hostLabel, toTarget } from "./direct-flow";
 import type { probeServer } from "./direct-probe";
 import type { DirectSecretStore } from "./direct-secrets";
 import type { FetchFn } from "./direct-url";
@@ -92,6 +92,10 @@ export interface DirectConnectionsDeps {
   /** The underlying fetch for the add flow's probe. */
   fetch?: FetchFn;
   probe?: typeof probeServer;
+  /** Opens a sign-in page in the default browser. */
+  openExternal?: DirectFlowDeps["openExternal"];
+  login?: DirectFlowDeps["login"];
+  loginOptions?: DirectFlowDeps["loginOptions"];
   onFlowChanged: (flow: DirectAddSnapshot | null) => void;
 }
 
@@ -140,6 +144,9 @@ export class ConnectionsService {
           store,
           fetch: direct.fetch,
           probe: direct.probe,
+          openExternal: direct.openExternal,
+          login: direct.login,
+          loginOptions: direct.loginOptions,
           onChanged: direct.onFlowChanged,
           onSaved: (connection) => {
             this.#emit();

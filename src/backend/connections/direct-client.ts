@@ -6,6 +6,7 @@ import type { DirectAuth, DirectHttpTransport } from "../../shared/ipc";
 import { getRecord, isRecord } from "../protocol";
 import type { McpCallResult, OriginTool } from "./codex-origin";
 import { DirectAuthError, DirectIncompatibleError, httpStatus } from "./direct-errors";
+import { accessToken, expiresSoon, type OAuthSecret, refreshOAuthSecret } from "./direct-oauth";
 import type { DirectSecret } from "./direct-secrets";
 import { type FetchFn, guardedFetch } from "./direct-url";
 import { redactText } from "./redact";
@@ -36,6 +37,16 @@ export interface DirectClientPoolOptions {
   fetch?: FetchFn;
   requestTimeoutMs?: number;
   version?: string;
+  /** Keeps a renewed sign-in (a rotated refresh token) for a saved connection. */
+  saveSecret?: (id: string, secret: DirectSecret) => Promise<void>;
+  now?: () => number;
+}
+
+/** The access one client sends; a renewed sign-in replaces it in place. */
+interface Access {
+  secret: DirectSecret | null;
+  /** Whether a renewal is kept in the vault (a saved connection, not an add flow). */
+  persist: boolean;
 }
 
 interface PooledClient {
@@ -56,6 +67,8 @@ const MAX_TOOL_PAGES = 20;
 export class DirectClientPool {
   readonly #options: DirectClientPoolOptions;
   readonly #clients = new Map<string, Promise<PooledClient>>();
+  /** One sign-in renewal at a time per connection: concurrent requests wait for it. */
+  readonly #refreshes = new Map<string, Promise<OAuthSecret>>();
 
   constructor(options: DirectClientPoolOptions) {
     this.#options = options;
@@ -160,7 +173,13 @@ export class DirectClientPool {
     if (target.auth === "key" && secret?.kind !== "key") {
       throw new DirectAuthError("No access key is saved for this server.");
     }
-    const fetchFn = this.#authorizedFetch(target, secret);
+    if (target.auth === "oauth" && secret?.kind !== "oauth") {
+      throw new DirectAuthError("No sign-in is saved for this server.");
+    }
+    const fetchFn = this.#authorizedFetch(id, target, {
+      secret,
+      persist: explicit === undefined,
+    });
     const attempt = async (transportKind: DirectHttpTransport): Promise<PooledClient> => {
       const url = new URL(target.url);
       const transport: Transport =
@@ -203,16 +222,71 @@ export class DirectClientPool {
   }
 
   /**
-   * fetch for one target: guarded redirects, and the key header on every request to the server.
-   * The SDK transports get no auth provider, so a 401/403 surfaces as an error (needs-connect).
+   * fetch for one target: guarded redirects, and the key or sign-in token on every request to the
+   * server. A sign-in is renewed shortly before it expires, and once on a 401 before the request
+   * is retried once. The SDK transports get no auth provider, so a 401/403 that remains surfaces
+   * as an error (needs-connect).
    */
-  #authorizedFetch(target: DirectHttpTarget, secret: DirectSecret | null): FetchFn {
+  #authorizedFetch(id: string, target: DirectHttpTarget, access: Access): FetchFn {
     const guarded = guardedFetch({ allowLocal: target.local, fetch: this.#options.fetch });
-    return (input, init) => {
+    const send = (
+      input: string | URL,
+      init: RequestInit | undefined,
+      secret: DirectSecret | null,
+    ) => {
       const headers = new Headers(init?.headers);
       if (target.auth === "key" && secret?.kind === "key") headers.set(secret.header, secret.value);
+      if (target.auth === "oauth" && secret?.kind === "oauth") {
+        headers.set("Authorization", `Bearer ${accessToken(secret)}`);
+      }
       return guarded(input, { ...init, headers });
     };
+    return async (input, init) => {
+      if (target.auth !== "oauth") return send(input, init, access.secret);
+      const secret = await this.#fresh(id, target, access, null);
+      const response = await send(input, init, secret);
+      if (response.status !== 401) return response;
+      await response.body?.cancel().catch(() => undefined);
+      return send(input, init, await this.#fresh(id, target, access, accessToken(secret)));
+    };
+  }
+
+  /**
+   * The sign-in to send: renewed when it is about to expire, or when `stale` (the token a server
+   * just refused) is still the current one. Concurrent requests share a single renewal.
+   */
+  async #fresh(
+    id: string,
+    target: DirectHttpTarget,
+    access: Access,
+    stale: string | null,
+  ): Promise<OAuthSecret> {
+    const pending = this.#refreshes.get(id);
+    if (pending) return pending;
+    const secret = access.secret;
+    if (secret?.kind !== "oauth") throw new DirectAuthError("No sign-in is saved for this server.");
+    const now = this.#options.now ?? Date.now;
+    const due = stale !== null ? accessToken(secret) === stale : expiresSoon(secret, now());
+    if (!due) return secret;
+    const refreshing = (async () => {
+      const next = await refreshOAuthSecret(secret, {
+        fetch: this.#options.fetch,
+        local: target.local,
+        now,
+      });
+      access.secret = next;
+      if (access.persist) {
+        // A renewal that cannot be kept still serves this session; the next start reconnects.
+        await this.#options.saveSecret?.(id, next).catch(() => undefined);
+      }
+      return next;
+    })();
+    this.#refreshes.set(id, refreshing);
+    try {
+      return await refreshing;
+    } finally {
+      if (this.#refreshes.get(id) === refreshing) this.#refreshes.delete(id);
+    }
   }
 }
 

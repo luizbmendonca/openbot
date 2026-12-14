@@ -18,6 +18,8 @@ export type DirectSecret =
       expiresAt: number | null;
       authorizationServer: string;
       resource: string;
+      /** The authorization server's metadata, so a renewal needs no new discovery. */
+      metadata?: Record<string, unknown>;
     }
   | { kind: "env"; values: Record<string, string> };
 

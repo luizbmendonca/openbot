@@ -55,6 +55,7 @@ export const IPC_CHANNELS = {
   connectionsCloseSetup: "connections:close-setup",
   connectionsDirectStart: "connections:direct-start",
   connectionsDirectSubmitSecret: "connections:direct-submit-secret",
+  connectionsDirectLogin: "connections:direct-login",
   connectionsDirectConfirm: "connections:direct-confirm",
   connectionsDirectCancel: "connections:direct-cancel",
   connectionsReconnect: "connections:reconnect",
@@ -1072,6 +1073,8 @@ export interface ConnectionsDesktopApi {
   startDirect: (target: string) => Promise<DirectAddSnapshot>;
   /** Sends a key from the secure field; it goes to the vault on save and never comes back. */
   submitDirectSecret: (flowId: string, input: DirectSecretInput) => Promise<DirectAddSnapshot>;
+  /** Signs in through the browser; the tokens go to the vault on save and never come back. */
+  loginDirect: (flowId: string) => Promise<DirectAddSnapshot>;
   /** Confirms the current step: an open server, or the preview (which saves and tests it). */
   confirmDirect: (flowId: string) => Promise<DirectConfirmResult>;
   /** Cancels the flow; nothing it gathered is saved. */

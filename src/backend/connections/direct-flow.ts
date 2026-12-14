@@ -14,6 +14,14 @@ import { toConnectionTool } from "./codex-origin";
 import type { ConnectionStore } from "./connection-store";
 import type { DirectClientPool, DirectHttpTarget, DirectToolList } from "./direct-client";
 import { classifyDirectError, scrubText } from "./direct-errors";
+import {
+  type BrowserLoginOptions,
+  DirectLoginError,
+  DirectNoRegistrationError,
+  loginWithBrowser,
+  type OAuthSecret,
+  oauthScrubValues,
+} from "./direct-oauth";
 import { type ProbeResult, probeServer } from "./direct-probe";
 import type { DirectSecret, DirectSecretStore } from "./direct-secrets";
 import {
@@ -33,6 +41,11 @@ export interface DirectFlowDeps {
   /** The underlying fetch for the probe (Electron's net.fetch in the app). */
   fetch?: FetchFn;
   probe?: typeof probeServer;
+  /** Opens the sign-in page in the default browser (shell.openExternal in the app). */
+  openExternal?: (url: string) => Promise<void>;
+  /** The browser sign-in (tests may replace its timeout through loginOptions). */
+  login?: (url: string, options: BrowserLoginOptions) => Promise<OAuthSecret>;
+  loginOptions?: Pick<BrowserLoginOptions, "timeoutMs" | "onListening" | "version">;
   onChanged: (flow: DirectAddSnapshot | null) => void;
   /** A connection was saved: emit the list, then run its test read. */
   onSaved: (connection: McpConnection) => void;
@@ -91,6 +104,9 @@ export const NO_REGISTRATION_EXPLANATION =
   "This server signs in through the browser but does not let Bastion register itself. Either the service needs an app you create on its site (a later version of Bastion supports that), or it only accepts clients its vendor approved. Nothing was saved. If the service gives you an access key, you can use it instead.";
 export const COMMAND_NOT_YET =
   "Bastion cannot run a local command as a connection yet. Enter an https:// address.";
+export const LOGIN_NOT_AVAILABLE = "This build of Bastion cannot open the browser to sign in.";
+export const LOGIN_NOT_ACCEPTED =
+  "The server did not accept the sign-in. Sign in again, or use an access key if the service gives you one.";
 export const KEY_REFUSED =
   "The server did not accept this key. Check it (and its header, if the service names one) and try again.";
 
@@ -211,6 +227,60 @@ export class DirectAddFlow {
     return this.#list(flow);
   }
 
+  /**
+   * Signs in through the browser: a fresh client registration, the sign-in page in the default
+   * browser and a one-shot callback on this computer. The tokens stay in memory until save.
+   */
+  async login(flowId: string): Promise<DirectAddSnapshot> {
+    const flow = this.#require(flowId);
+    if (!flow.http || flow.stage !== "needs-login") {
+      throw new Error("This step does not sign in.");
+    }
+    flow.error = null;
+    const refusal = this.#deps.secrets.refusal();
+    if (refusal) {
+      flow.error = refusal;
+      return this.#emit(flow);
+    }
+    const openExternal = this.#deps.openExternal;
+    if (!openExternal) {
+      flow.error = LOGIN_NOT_AVAILABLE;
+      return this.#emit(flow);
+    }
+    const http = flow.http;
+    flow.stage = "waiting-browser";
+    this.#emit(flow);
+    let secret: OAuthSecret;
+    try {
+      secret = await (this.#deps.login ?? loginWithBrowser)(http.url, {
+        ...this.#deps.loginOptions,
+        fetch: this.#deps.fetch,
+        local: http.local,
+        openExternal,
+        signal: flow.abort.signal,
+      });
+    } catch (error) {
+      if (this.#flow !== flow) return this.#snapshot(flow);
+      if (error instanceof DirectNoRegistrationError) {
+        flow.stage = "explained";
+        flow.explanation = NO_REGISTRATION_EXPLANATION;
+        return this.#emit(flow);
+      }
+      flow.stage = "needs-login";
+      flow.error =
+        error instanceof DirectLoginError || error instanceof DirectTargetError
+          ? error.message
+          : (classifyDirectError(error, hostLabel(http.url)).reason ??
+            "The sign-in did not complete. Try again.");
+      return this.#emit(flow);
+    }
+    if (this.#flow !== flow) return this.#snapshot(flow);
+    flow.pending = secret;
+    flow.scrub = oauthScrubValues(secret);
+    flow.http = { ...http, auth: "oauth", header: undefined };
+    return this.#list(flow);
+  }
+
   /** Confirms an open server (lists its tools) or the preview (saves the connection). */
   async confirm(flowId: string): Promise<DirectConfirmResult> {
     const flow = this.#require(flowId);
@@ -290,7 +360,13 @@ export class DirectAddFlow {
       if (this.#flow !== flow) return this.#snapshot(flow);
       await this.#deps.pool.close(tempId(flow));
       const outcome = classifyDirectError(error, hostLabel(http.url), flow.scrub);
-      if (http.auth === "key") {
+      if (http.auth === "oauth") {
+        // Back to the sign-in step: the person can sign in again or use a key.
+        flow.stage = "needs-login";
+        flow.error = outcome.state === "needs-connect" ? LOGIN_NOT_ACCEPTED : outcome.reason;
+        flow.pending = null;
+        flow.scrub = [];
+      } else if (http.auth === "key") {
         // Stay on the key step: the person can fix the key or try again.
         flow.stage = previous === "listing" ? "needs-key" : previous;
         flow.error = outcome.state === "needs-connect" ? KEY_REFUSED : outcome.reason;

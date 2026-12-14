@@ -1,0 +1,468 @@
+import { randomBytes } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import {
+  auth,
+  type OAuthClientProvider,
+  type OAuthDiscoveryState,
+  refreshAuthorization,
+} from "@modelcontextprotocol/sdk/client/auth.js";
+import { OAuthError, ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import type {
+  AuthorizationServerMetadata,
+  OAuthClientInformationMixed,
+  OAuthClientMetadata,
+  OAuthTokens,
+} from "@modelcontextprotocol/sdk/shared/auth.js";
+import { checkResourceAllowed } from "@modelcontextprotocol/sdk/shared/auth-utils.js";
+import { isRecord } from "../protocol";
+import { DirectAuthError } from "./direct-errors";
+import type { DirectSecret } from "./direct-secrets";
+import {
+  DirectTargetError,
+  type FetchFn,
+  guardedFetch,
+  isAllowedDiscoveredUrl,
+} from "./direct-url";
+
+/** A direct connection's browser sign-in, as the vault keeps it. */
+export type OAuthSecret = Extract<DirectSecret, { kind: "oauth" }>;
+
+/** A browser sign-in that did not complete; the message is for the person. */
+export class DirectLoginError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DirectLoginError";
+  }
+}
+
+/** The authorization server has no registration endpoint: Bastion cannot register itself. */
+export class DirectNoRegistrationError extends Error {
+  constructor() {
+    super("The authorization server does not let Bastion register itself.");
+    this.name = "DirectNoRegistrationError";
+  }
+}
+
+export const LOGIN_TIMEOUT =
+  "The browser sign-in took too long, so Bastion stopped waiting. Try again.";
+export const LOGIN_REFUSED = "The sign-in was refused or cancelled in the browser. Try again.";
+export const LOGIN_STATE_MISMATCH =
+  "The browser returned an answer that does not belong to this sign-in, so Bastion ignored it. Try again.";
+export const LOGIN_ISSUER_MISMATCH =
+  "The answer came from a different sign-in server than the one this server named, so Bastion ignored it. Try again.";
+
+const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60_000;
+/** A token this close to expiring is renewed before the request. */
+const REFRESH_MARGIN_MS = 60_000;
+
+const CALLBACK_PAGE = (message: string) =>
+  `<!doctype html><meta charset="utf-8"><title>Bastion</title><p style="font-family:system-ui;margin:3rem">${message}</p>`;
+
+interface CallbackAnswer {
+  code: string | null;
+  state: string | null;
+  iss: string | null;
+  error: string | null;
+}
+
+/**
+ * The browser's way back: http://127.0.0.1:<random port>/callback, answered once, then closed.
+ * Closes on its own after the timeout or when the signal aborts.
+ */
+export class LoopbackCallback {
+  readonly #server: Server;
+  readonly #port: number;
+  readonly #result: Promise<CallbackAnswer>;
+  #closed = false;
+
+  private constructor(server: Server, port: number, result: Promise<CallbackAnswer>) {
+    this.#server = server;
+    this.#port = port;
+    this.#result = result;
+  }
+
+  static async open(signal: AbortSignal, timeoutMs: number): Promise<LoopbackCallback> {
+    signal.throwIfAborted();
+    let settle: { resolve: (answer: CallbackAnswer) => void; reject: (error: unknown) => void };
+    const result = new Promise<CallbackAnswer>((resolve, reject) => {
+      settle = { resolve, reject };
+    });
+    // Nobody may be waiting yet when it fails (a cancel during discovery).
+    result.catch(() => undefined);
+    let callback: LoopbackCallback | null = null;
+    let answered = false;
+    const server = createServer((request, response) => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (url.pathname !== "/callback") {
+        response.writeHead(404, { "content-type": "text/plain" });
+        response.end("Not found.");
+        return;
+      }
+      if (request.method !== "GET" || answered) {
+        response.writeHead(request.method !== "GET" ? 405 : 410, { "content-type": "text/plain" });
+        response.end("This sign-in is over.");
+        return;
+      }
+      answered = true;
+      const answer: CallbackAnswer = {
+        code: url.searchParams.get("code"),
+        state: url.searchParams.get("state"),
+        iss: url.searchParams.get("iss"),
+        error: url.searchParams.get("error"),
+      };
+      response.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        connection: "close",
+      });
+      response.end(
+        CALLBACK_PAGE(
+          answer.code
+            ? "You can close this window and return to Bastion."
+            : "The sign-in did not complete. Return to Bastion to try again.",
+        ),
+        () => void callback?.close(),
+      );
+      settle.resolve(answer);
+    });
+    const port = await new Promise<number>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        const address = server.address();
+        if (!address || typeof address === "string") {
+          reject(new Error("The sign-in callback did not bind to a TCP port."));
+          return;
+        }
+        resolve(address.port);
+      });
+    });
+    callback = new LoopbackCallback(server, port, result);
+    const opened = callback;
+    const timer = setTimeout(() => {
+      settle.reject(new DirectLoginError(LOGIN_TIMEOUT));
+      void opened.close();
+    }, timeoutMs);
+    timer.unref?.();
+    const onAbort = () => {
+      settle.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      void opened.close();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    void result
+      .finally(() => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+      })
+      .catch(() => undefined);
+    return callback;
+  }
+
+  get port(): number {
+    return this.#port;
+  }
+
+  get redirectUrl(): string {
+    return `http://127.0.0.1:${this.#port}/callback`;
+  }
+
+  /** The browser's answer; rejects on timeout or abort. */
+  wait(): Promise<CallbackAnswer> {
+    return this.#result;
+  }
+
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    await new Promise<void>((resolve) => {
+      this.#server.close(() => resolve());
+      this.#server.closeAllConnections();
+    });
+  }
+}
+
+/** Keeps one sign-in's client, verifier and tokens in memory; nothing reaches disk from here. */
+class MemoryOAuthProvider implements OAuthClientProvider {
+  readonly #redirectUrl: string;
+  readonly #metadata: OAuthClientMetadata;
+  readonly #onRedirect: (url: URL) => Promise<void>;
+  readonly expectedState = randomBytes(32).toString("base64url");
+  client: OAuthClientInformationMixed | undefined;
+  savedTokens: OAuthTokens | undefined;
+  discovery: OAuthDiscoveryState | undefined;
+  #verifier = "";
+
+  constructor(
+    redirectUrl: string,
+    metadata: OAuthClientMetadata,
+    onRedirect: (url: URL) => Promise<void>,
+  ) {
+    this.#redirectUrl = redirectUrl;
+    this.#metadata = metadata;
+    this.#onRedirect = onRedirect;
+  }
+
+  get redirectUrl(): string {
+    return this.#redirectUrl;
+  }
+
+  get clientMetadata(): OAuthClientMetadata {
+    return this.#metadata;
+  }
+
+  state(): string {
+    return this.expectedState;
+  }
+
+  clientInformation(): OAuthClientInformationMixed | undefined {
+    return this.client;
+  }
+
+  saveClientInformation(client: OAuthClientInformationMixed): void {
+    this.client = client;
+  }
+
+  tokens(): OAuthTokens | undefined {
+    return this.savedTokens;
+  }
+
+  saveTokens(tokens: OAuthTokens): void {
+    this.savedTokens = tokens;
+  }
+
+  redirectToAuthorization(url: URL): Promise<void> {
+    return this.#onRedirect(url);
+  }
+
+  saveCodeVerifier(verifier: string): void {
+    this.#verifier = verifier;
+  }
+
+  codeVerifier(): string {
+    return this.#verifier;
+  }
+
+  saveDiscoveryState(state: OAuthDiscoveryState): void {
+    this.discovery = state;
+  }
+
+  discoveryState(): OAuthDiscoveryState | undefined {
+    return this.discovery;
+  }
+
+  /** The `resource` parameter is always sent: the server's own, or its address. */
+  async validateResourceURL(serverUrl: string | URL, resource?: string): Promise<URL> {
+    if (!resource) return new URL(serverUrl);
+    if (!checkResourceAllowed({ requestedResource: serverUrl, configuredResource: resource })) {
+      throw new DirectLoginError("The server named a resource that is not its own address.");
+    }
+    return new URL(resource);
+  }
+}
+
+export interface BrowserLoginOptions {
+  /** The underlying fetch (Electron's net.fetch in the app). */
+  fetch?: FetchFn;
+  /** Whether the person's address is on this computer: discovered URLs may then be local too. */
+  local: boolean;
+  openExternal: (url: string) => Promise<void>;
+  signal: AbortSignal;
+  timeoutMs?: number;
+  version?: string;
+  now?: () => number;
+  /** Called once the callback listens, with its address (tests). */
+  onListening?: (redirectUrl: string) => void;
+}
+
+/**
+ * fetch for sign-in traffic: each URL Bastion did not get from the person must be https and not a
+ * private address (unless the person's address was local), and redirects stay on the same origin.
+ */
+export function discoveredFetch(options: {
+  local: boolean;
+  fetch?: FetchFn;
+  signal?: AbortSignal;
+}): FetchFn {
+  const guarded = guardedFetch({ allowLocal: options.local, fetch: options.fetch });
+  return (input, init) => {
+    const url = new URL(String(input instanceof URL ? input.href : input));
+    if (!isAllowedDiscoveredUrl(url, options.local)) {
+      throw new DirectTargetError(
+        "The server's sign-in uses an address Bastion does not trust (it must be https).",
+      );
+    }
+    const signal = options.signal
+      ? init?.signal
+        ? AbortSignal.any([options.signal, init.signal])
+        : options.signal
+      : init?.signal;
+    return guarded(url, { ...init, ...(signal ? { signal } : {}) });
+  };
+}
+
+/**
+ * Signs in to a server through the person's browser: OAuth 2.1 with PKCE, the `resource`
+ * parameter, a fresh Dynamic Client Registration and a one-shot loopback callback. Checks `state`,
+ * and `iss` when the authorization server sends or promises it. Everything stays in memory: the
+ * caller decides whether to save the returned secret.
+ */
+export async function loginWithBrowser(
+  serverUrl: string,
+  options: BrowserLoginOptions,
+): Promise<OAuthSecret> {
+  const now = options.now ?? Date.now;
+  const fetchFn = discoveredFetch({
+    local: options.local,
+    fetch: options.fetch,
+    signal: options.signal,
+  });
+  const callback = await LoopbackCallback.open(
+    options.signal,
+    options.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS,
+  );
+  try {
+    options.onListening?.(callback.redirectUrl);
+    const provider = new MemoryOAuthProvider(
+      callback.redirectUrl,
+      {
+        client_name: "Bastion",
+        ...(options.version ? { software_version: options.version } : {}),
+        redirect_uris: [callback.redirectUrl],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+      },
+      async (url) => {
+        if (!isAllowedDiscoveredUrl(url, options.local)) {
+          throw new DirectTargetError(
+            "The server's sign-in page is not on an https address, so Bastion did not open it.",
+          );
+        }
+        options.signal.throwIfAborted();
+        await options.openExternal(url.href);
+      },
+    );
+    let first: Awaited<ReturnType<typeof auth>>;
+    try {
+      first = await auth(provider, { serverUrl, fetchFn });
+    } catch (error) {
+      throw loginFailure(error, provider);
+    }
+    if (first !== "REDIRECT") throw new DirectLoginError("The server did not start a sign-in.");
+    const answer = await callback.wait();
+    await callback.close();
+    if (answer.state !== provider.expectedState) throw new DirectLoginError(LOGIN_STATE_MISMATCH);
+    const metadata = provider.discovery?.authorizationServerMetadata;
+    const issuer = typeof metadata?.issuer === "string" ? metadata.issuer : null;
+    const issPromised =
+      (metadata as Record<string, unknown> | undefined)
+        ?.authorization_response_iss_parameter_supported === true;
+    if ((answer.iss !== null || issPromised) && (!issuer || answer.iss !== issuer)) {
+      throw new DirectLoginError(LOGIN_ISSUER_MISMATCH);
+    }
+    if (answer.error || !answer.code) throw new DirectLoginError(LOGIN_REFUSED);
+    try {
+      await auth(provider, { serverUrl, authorizationCode: answer.code, fetchFn });
+    } catch (error) {
+      throw loginFailure(error, provider);
+    }
+    const tokens = provider.savedTokens;
+    const client = provider.client;
+    const discovery = provider.discovery;
+    if (!tokens?.access_token || !client || !discovery) {
+      throw new DirectLoginError("The server did not return a sign-in token.");
+    }
+    const resource = await provider.validateResourceURL(
+      serverUrl,
+      discovery.resourceMetadata?.resource,
+    );
+    return {
+      kind: "oauth",
+      client: { ...client },
+      tokens: { ...tokens },
+      expiresAt: expiresAt(tokens, now),
+      authorizationServer: discovery.authorizationServerUrl,
+      resource: resource.href,
+      ...(metadata ? { metadata: { ...metadata } } : {}),
+    };
+  } finally {
+    await callback.close();
+  }
+}
+
+function loginFailure(error: unknown, provider: MemoryOAuthProvider): unknown {
+  if (isRecord(error) && error.name === "AbortError") return error;
+  if (
+    error instanceof DirectLoginError ||
+    error instanceof DirectTargetError ||
+    error instanceof DirectNoRegistrationError
+  ) {
+    return error;
+  }
+  const metadata = provider.discovery?.authorizationServerMetadata;
+  if (!provider.client && metadata && typeof metadata.registration_endpoint !== "string") {
+    return new DirectNoRegistrationError();
+  }
+  if (error instanceof OAuthError && !(error instanceof ServerError)) {
+    return new DirectLoginError("The server did not complete the sign-in. Try again.");
+  }
+  return error;
+}
+
+function expiresAt(tokens: OAuthTokens, now: () => number): number | null {
+  return typeof tokens.expires_in === "number" && tokens.expires_in > 0
+    ? now() + tokens.expires_in * 1000
+    : null;
+}
+
+/** The access token a sign-in sends; empty when none is held. */
+export function accessToken(secret: OAuthSecret): string {
+  return typeof secret.tokens.access_token === "string" ? secret.tokens.access_token : "";
+}
+
+/** Whether a sign-in's token expires within the margin (unknown expiry: never). */
+export function expiresSoon(secret: OAuthSecret, now: number): boolean {
+  return secret.expiresAt !== null && secret.expiresAt - REFRESH_MARGIN_MS <= now;
+}
+
+/**
+ * Renews a sign-in with its refresh token and keeps a rotated refresh token. A refusal by the
+ * authorization server (invalid_grant and the like) is DirectAuthError: the person connects again.
+ * A network failure stays what it is (the server is unavailable, the sign-in may still be good).
+ */
+export async function refreshOAuthSecret(
+  secret: OAuthSecret,
+  options: { fetch?: FetchFn; local: boolean; now?: () => number },
+): Promise<OAuthSecret> {
+  const refreshToken = secret.tokens.refresh_token;
+  if (typeof refreshToken !== "string" || !refreshToken) {
+    throw new DirectAuthError("The sign-in expired and cannot be renewed. Connect again.");
+  }
+  let tokens: OAuthTokens;
+  try {
+    tokens = await refreshAuthorization(secret.authorizationServer, {
+      metadata: secret.metadata as AuthorizationServerMetadata | undefined,
+      clientInformation: secret.client as unknown as OAuthClientInformationMixed,
+      refreshToken,
+      resource: new URL(secret.resource),
+      fetchFn: discoveredFetch({ local: options.local, fetch: options.fetch }),
+    });
+  } catch (error) {
+    if (error instanceof OAuthError && !(error instanceof ServerError)) {
+      throw new DirectAuthError("The service refused to renew the sign-in. Connect again.");
+    }
+    throw error;
+  }
+  return {
+    ...secret,
+    tokens: { ...tokens },
+    expiresAt: expiresAt(tokens, options.now ?? Date.now),
+  };
+}
+
+/** Values of a sign-in that must never appear in a reason. */
+export function oauthScrubValues(secret: OAuthSecret): string[] {
+  return [secret.tokens.access_token, secret.tokens.refresh_token, secret.client.client_secret]
+    .filter((value): value is string => typeof value === "string" && value.length > 0)
+    .map(String);
+}

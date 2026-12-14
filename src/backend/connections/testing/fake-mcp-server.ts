@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -27,7 +28,36 @@ export interface FakeMcpServer {
   receivedKeys: string[];
   /** Makes list_items answer with isError. */
   failReads: boolean;
+  /** Sign-in (oauth mode): what the authorization server saw and how it answers. */
+  oauth: FakeOAuthState;
   close: () => Promise<void>;
+}
+
+export interface FakeOAuthState {
+  /** Clients registered through /register. */
+  registrations: number;
+  /** Query of each /authorize request. */
+  authorizeRequests: URLSearchParams[];
+  /** Successful refresh_token grants. */
+  refreshes: number;
+  /** Access tokens the MCP endpoint accepts. */
+  accessTokens: Set<string>;
+  /** Refresh tokens the token endpoint accepts (each used one is rotated out). */
+  refreshTokens: Set<string>;
+  /** expires_in of issued tokens, in seconds. */
+  expiresIn: number;
+  /** Advertise authorization_response_iss_parameter_supported and send iss on the callback. */
+  issSupported: boolean;
+  /** Replaces the callback's state (undefined keeps the real one). */
+  callbackState?: string;
+  /** Replaces the callback's iss (undefined keeps the issuer, null leaves it out). */
+  callbackIss?: string | null;
+  /** Makes /authorize answer with error=access_denied. */
+  deny: boolean;
+  /** Makes every refresh fail with invalid_grant (the person revoked Bastion at the service). */
+  revoked: boolean;
+  /** Makes the MCP endpoint refuse every access token issued so far. */
+  expireAccessTokens: () => void;
 }
 
 export interface FakeMcpOptions {
@@ -49,7 +79,136 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     calls: [],
     receivedKeys: [],
     failReads: false,
+    oauth: {
+      registrations: 0,
+      authorizeRequests: [],
+      refreshes: 0,
+      accessTokens: new Set(),
+      refreshTokens: new Set(),
+      expiresIn: 3600,
+      issSupported: true,
+      deny: false,
+      revoked: false,
+      expireAccessTokens: () => fake.oauth.accessTokens.clear(),
+    },
     close: async () => undefined,
+  };
+  const clients = new Map<string, string[]>();
+  const codes = new Map<
+    string,
+    { clientId: string; redirectUri: string; challenge: string; resource: string | null }
+  >();
+  let issued = 0;
+  const issue = () => {
+    issued += 1;
+    const access = `at-SYNTH-${issued}-${randomBytes(6).toString("hex")}`;
+    const refresh = `rt-SYNTH-${issued}-${randomBytes(6).toString("hex")}`;
+    fake.oauth.accessTokens.add(access);
+    fake.oauth.refreshTokens.add(refresh);
+    return {
+      access_token: access,
+      token_type: "Bearer",
+      expires_in: fake.oauth.expiresIn,
+      refresh_token: refresh,
+    };
+  };
+
+  const authorizationServer = async (
+    url: URL,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<boolean> => {
+    if (url.pathname === "/register" && request.method === "POST") {
+      const body = (await readJson(request)) as { redirect_uris?: string[] };
+      fake.oauth.registrations += 1;
+      const clientId = `client-SYNTH-${fake.oauth.registrations}`;
+      clients.set(clientId, body?.redirect_uris ?? []);
+      send(
+        response,
+        201,
+        "application/json",
+        JSON.stringify({
+          ...body,
+          client_id: clientId,
+          client_id_issued_at: Math.floor(Date.now() / 1000),
+        }),
+      );
+      return true;
+    }
+    if (url.pathname === "/authorize" && request.method === "GET") {
+      const query = url.searchParams;
+      fake.oauth.authorizeRequests.push(query);
+      const redirectUri = query.get("redirect_uri") ?? "";
+      const clientId = query.get("client_id") ?? "";
+      if (
+        !clients.get(clientId)?.includes(redirectUri) ||
+        query.get("code_challenge_method") !== "S256"
+      ) {
+        send(response, 400, "text/plain", "bad authorization request");
+        return true;
+      }
+      const back = new URL(redirectUri);
+      if (fake.oauth.deny) back.searchParams.set("error", "access_denied");
+      else {
+        const code = `code-${randomBytes(8).toString("hex")}`;
+        codes.set(code, {
+          clientId,
+          redirectUri,
+          challenge: query.get("code_challenge") ?? "",
+          resource: query.get("resource"),
+        });
+        back.searchParams.set("code", code);
+      }
+      const state = fake.oauth.callbackState ?? query.get("state");
+      if (state !== null) back.searchParams.set("state", state);
+      const iss =
+        fake.oauth.callbackIss === undefined
+          ? fake.oauth.issSupported
+            ? fake.origin
+            : null
+          : fake.oauth.callbackIss;
+      if (iss !== null) back.searchParams.set("iss", iss);
+      response.writeHead(302, { location: back.href });
+      response.end();
+      return true;
+    }
+    if (url.pathname === "/token" && request.method === "POST") {
+      const form = new URLSearchParams(await readText(request));
+      const fail = (error: string) =>
+        send(response, 400, "application/json", JSON.stringify({ error }));
+      if (form.get("grant_type") === "authorization_code") {
+        const entry = codes.get(form.get("code") ?? "");
+        codes.delete(form.get("code") ?? "");
+        const verifier = form.get("code_verifier") ?? "";
+        const challenge = createHash("sha256").update(verifier).digest("base64url");
+        if (
+          !entry ||
+          entry.clientId !== form.get("client_id") ||
+          entry.redirectUri !== form.get("redirect_uri") ||
+          entry.challenge !== challenge
+        ) {
+          fail("invalid_grant");
+          return true;
+        }
+        send(response, 200, "application/json", JSON.stringify(issue()));
+        return true;
+      }
+      if (form.get("grant_type") === "refresh_token") {
+        const refresh = form.get("refresh_token") ?? "";
+        if (fake.oauth.revoked || !fake.oauth.refreshTokens.has(refresh)) {
+          fail("invalid_grant");
+          return true;
+        }
+        // Rotation: the used refresh token stops working.
+        fake.oauth.refreshTokens.delete(refresh);
+        fake.oauth.refreshes += 1;
+        send(response, 200, "application/json", JSON.stringify(issue()));
+        return true;
+      }
+      fail("unsupported_grant_type");
+      return true;
+    }
+    return false;
   };
 
   const mcp = () => {
@@ -95,7 +254,11 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     if (fake.mode === "html") {
       return send(response, 200, "text/html", "<!doctype html><title>Hi</title><p>Welcome</p>");
     }
-    if (fake.mode === "oauth" || fake.mode === "no-registration") {
+    if (fake.mode === "oauth" && (await authorizationServer(url, request, response))) return;
+    const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
+    const signedIn =
+      bearer === fake.key || (fake.mode === "oauth" && fake.oauth.accessTokens.has(bearer));
+    if ((fake.mode === "oauth" || fake.mode === "no-registration") && !signedIn) {
       response.setHeader(
         "www-authenticate",
         `Bearer resource_metadata="${fake.origin}/.well-known/oauth-protected-resource/mcp"`,
@@ -170,7 +333,12 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
           authorization_endpoint: `${fake.origin}/authorize`,
           token_endpoint: `${fake.origin}/token`,
           ...(fake.mode === "oauth" ? { registration_endpoint: `${fake.origin}/register` } : {}),
+          ...(fake.oauth.issSupported
+            ? { authorization_response_iss_parameter_supported: true }
+            : {}),
           response_types_supported: ["code"],
+          grant_types_supported: ["authorization_code", "refresh_token"],
+          token_endpoint_auth_methods_supported: ["none"],
           code_challenge_methods_supported: ["S256"],
         }),
       );
@@ -201,9 +369,29 @@ function send(response: ServerResponse, status: number, type: string, body: stri
   response.end(body);
 }
 
-async function readJson(request: IncomingMessage): Promise<unknown> {
+async function readText(request: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk as Buffer);
-  const text = Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readJson(request: IncomingMessage): Promise<unknown> {
+  const text = await readText(request);
   return text ? JSON.parse(text) : undefined;
+}
+
+/**
+ * An openExternal for tests: "the browser" follows the authorization page's redirect to the
+ * loopback callback, as a person who approves the sign-in would.
+ */
+export function approvingBrowser(opened: string[] = []): (url: string) => Promise<void> {
+  return async (url) => {
+    opened.push(url);
+    const page = await fetch(url, { redirect: "manual" });
+    await page.body?.cancel().catch(() => undefined);
+    const location = page.headers.get("location");
+    if (!location) return;
+    const back = await fetch(location);
+    await back.text();
+  };
 }

@@ -336,6 +336,9 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.connectionsDirectSubmitSecret, (flowId: unknown, input: unknown) =>
     service.submitDirectSecret(requireString(flowId, "flowId"), parseDirectSecretInput(input)),
   );
+  handleTrusted(IPC_CHANNELS.connectionsDirectLogin, (flowId: unknown) =>
+    service.loginDirectConnection(requireString(flowId, "flowId")),
+  );
   handleTrusted(IPC_CHANNELS.connectionsDirectConfirm, (flowId: unknown) =>
     service.confirmDirectConnection(requireString(flowId, "flowId")),
   );

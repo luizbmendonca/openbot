@@ -11,7 +11,7 @@ export interface DirectConnectionsOptions {
   vault: SecretVault;
   /** basic/none vaults only for local end-to-end runs (see vaultAllowsSecrets). */
   allowBasicSecret: boolean;
-  /** Opens a sign-in page in the default browser (browser sign-in, a later step). */
+  /** Opens a sign-in page in the default browser (browser sign-in). */
   openExternal?: (url: string) => Promise<void>;
   /** The fetch for direct servers; the app passes Electron's net.fetch so proxies apply. */
   fetch?: FetchFn;
@@ -31,6 +31,17 @@ export function directConnectionsDeps(
     secretFor: (id) => secrets.get(id),
     fetch: options.fetch,
     version: options.version,
+    // A renewed sign-in replaces the saved one, unless the connection was removed meanwhile.
+    saveSecret: async (id, secret) => {
+      if (await secrets.get(id)) await secrets.put(id, secret);
+    },
   });
-  return { pool, secrets, fetch: options.fetch, onFlowChanged };
+  return {
+    pool,
+    secrets,
+    fetch: options.fetch,
+    openExternal: options.openExternal,
+    loginOptions: options.version ? { version: options.version } : undefined,
+    onFlowChanged,
+  };
 }

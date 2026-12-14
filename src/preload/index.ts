@@ -121,6 +121,7 @@ const openbotApi: OpenBotDesktopApi = {
     startDirect: (target) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectStart, target),
     submitDirectSecret: (flowId, input) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectSubmitSecret, flowId, input),
+    loginDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectLogin, flowId),
     confirmDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectConfirm, flowId),
     cancelDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectCancel, flowId),
     reconnect: (connectionId) =>

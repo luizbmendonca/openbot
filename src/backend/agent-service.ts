@@ -658,6 +658,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#connections.direct.submitSecret(flowId, input);
   }
 
+  loginDirectConnection(flowId: string): Promise<DirectAddSnapshot> {
+    return this.#connections.direct.login(flowId);
+  }
+
   confirmDirectConnection(flowId: string): Promise<DirectConfirmResult> {
     return this.#connections.direct.confirm(flowId);
   }
