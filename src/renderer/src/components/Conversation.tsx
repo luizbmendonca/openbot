@@ -478,6 +478,16 @@ export function Conversation(props: ConversationProps) {
     }
   }
 
+  /** Saves the character picked during guided creation; the selection reverts if saving fails. */
+  async function selectSetupAvatarShape(shape: BotAvatarShape): Promise<void> {
+    const previousShape = avatarShape();
+    setAvatarShape(shape);
+    setComposerError(null);
+    if (await saveBotPatch({ avatarShape: shape })) return;
+    setAvatarShape(previousShape);
+    setComposerError("Could not change the face. Try again.");
+  }
+
   async function selectModel(
     model: AgentModelId,
     persist = true,
@@ -1193,7 +1203,10 @@ export function Conversation(props: ConversationProps) {
                     model={settingsModel()}
                     agentStatus={props.agentStatus}
                     modelOptions={props.modelOptions}
+                    bot={props.bot}
+                    avatarShape={avatarShape()}
                     onSelectModel={(model) => void selectModel(model, true, true)}
+                    onSelectAvatarShape={(shape) => void selectSetupAvatarShape(shape)}
                     onSaveIdentity={(name, purpose) =>
                       props.onSaveSetupIdentity(botId, name, purpose)
                     }
