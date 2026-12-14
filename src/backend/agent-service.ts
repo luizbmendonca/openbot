@@ -75,13 +75,11 @@ import {
   ResearchBridge,
   researchDeliveryPrompt,
 } from "./research-bridge";
+import type { ResearchConversations } from "./research-conversations";
 import type { ResearchPorts, ResearchService } from "./research-service";
 
 /** What AgentService provides to the research service; the app's reader provides the rest. */
-export type AgentResearchPorts = Pick<
-  ResearchPorts,
-  "userTexts" | "startChild" | "interruptChild" | "deliver"
->;
+export type AgentResearchPorts = Pick<ResearchPorts, "startChild" | "interruptChild" | "deliver">;
 
 interface AgentServiceEvents {
   event: [event: AgentEvent];
@@ -634,7 +632,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    */
   researchPorts(): AgentResearchPorts {
     return {
-      userTexts: (botId) => this.#mailbox.userTexts(botId),
       startChild: (run) => this.#requireResearch().startChild(run),
       interruptChild: (run) => this.#requireResearch().interruptChild(run),
       deliver: (input) => this.#deliverResearchResult(input),
@@ -646,7 +643,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * child threads are routed to the bridge. Call before initialize() so new and resumed threads
    * receive the tool.
    */
-  attachResearch(service: ResearchService): void {
+  attachResearch(
+    service: ResearchService,
+    conversations: ResearchConversations | null = null,
+  ): void {
     this.#research = new ResearchBridge({
       service,
       clientFor: async (provider) => {
@@ -654,10 +654,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         return this.#requireReadyClient(provider);
       },
       bots: () => this.#store.list(),
-      cwd: this.#store.sharedRoot,
-      declaredServers: (cwd) => this.#connections.bridge.declaredServers(cwd),
-      enabledServersOnThread: (threadId) =>
-        this.#connections.bridge.enabledServersOnThread(threadId),
+      // A child works like its executor: same thread setup, without the research route rules.
+      childThreadParams: (executor) => ({
+        ...this.#threadParams(executor),
+        developerInstructions: developerInstructions(executor, this.#store.sharedRoot),
+      }),
+      browser: this.#browser,
+      connections: this.#connections,
+      conversations,
     });
     this.#loadedThreads.clear();
   }
@@ -909,6 +913,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }, delayMs);
   }
 
+  /** An agent's thread setup, shared by its own thread and its research children. */
+  #threadParams(bot: BotSummary) {
+    return {
+      model: bot.model,
+      effort: bot.reasoningEffort,
+      cwd: bot.workspacePath,
+      runtimeWorkspaceRoots: [bot.workspacePath, this.#store.sharedRoot],
+      approvalPolicy: "never",
+      sandbox: "danger-full-access",
+      developerInstructions: this.#developerInstructions(bot),
+    };
+  }
+
   async #ensureThread(bot: BotSummary, client: AgentClient): Promise<string> {
     if (bot.threadId) {
       this.#threadToBot.set(bot.threadId, bot.id);
@@ -919,13 +936,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
 
     const response = await client.request<ThreadResponse>("thread/start", {
-      model: bot.model,
-      effort: bot.reasoningEffort,
-      cwd: bot.workspacePath,
-      runtimeWorkspaceRoots: [bot.workspacePath, this.#store.sharedRoot],
-      approvalPolicy: "never",
-      sandbox: "danger-full-access",
-      developerInstructions: this.#developerInstructions(bot),
+      ...this.#threadParams(bot),
       ephemeral: false,
       serviceName: "openbot",
       dynamicTools: [
@@ -946,13 +957,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (!bot.threadId) return;
     const params = {
       threadId: bot.threadId,
-      model: bot.model,
-      effort: bot.reasoningEffort,
-      cwd: bot.workspacePath,
-      runtimeWorkspaceRoots: [bot.workspacePath, this.#store.sharedRoot],
-      approvalPolicy: "never",
-      sandbox: "danger-full-access",
-      developerInstructions: this.#developerInstructions(bot),
+      ...this.#threadParams(bot),
       dynamicTools: [
         ...BROWSER_DYNAMIC_TOOLS,
         this.#openbotTools(),

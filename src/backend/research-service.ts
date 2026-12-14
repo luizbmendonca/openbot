@@ -6,22 +6,22 @@ import {
   type ResearchPage,
   type ResearchRoute,
   type ResearchRun,
-  type ResearchTranscriptEntry,
   researchResultText,
 } from "../shared/research";
 import type { ResearchState, ResearchStore } from "./research-store";
 
-/** What the research service needs from the outside. S2 wires these to AgentService. */
+/** What the research service needs from the outside: AgentService and the app's reader. */
 export interface ResearchPorts {
-  /** Texts of person-sent messages addressed to this agent; URLs in them are authorized. */
-  userTexts: (botId: string) => string[];
-  /** Starts the child session with the run's authorized pages. */
+  /** Starts the child session (it may read any page; suggested pages are in the run). */
   startChild: (run: ResearchRun) => Promise<{ threadId: string; turnId: string | null }>;
   /** Stops the child's turn. Called on cancel and when a child started after a cancel. */
   interruptChild: (run: ResearchRun) => Promise<void>;
-  /** Fetches the exact URL in the app's isolated reader. */
-  readPage: (input: { runId: string; url: string }) => Promise<{ text: string; title?: string }>;
-  /** Saves a capture of the exact URL and returns its path. */
+  /** Fetches the URL in the app's isolated reader (following at most a few redirects). */
+  readPage: (input: {
+    runId: string;
+    url: string;
+  }) => Promise<{ text: string; title?: string; finalUrl?: string }>;
+  /** Saves a capture of the URL and returns its path. */
   capturePage: (input: { runId: string; url: string }) => Promise<{ path: string }>;
   /** Enqueues the result into the parent's conversation; idempotent on `idempotencyKey`. */
   deliver: (input: {
@@ -35,7 +35,8 @@ export interface ResearchPorts {
 export interface ResearchRequest {
   botId: string;
   question: string;
-  urls: string[];
+  /** Pages the agent suggests (0 to MAX_SUGGESTED_PAGES). The child may read others too. */
+  urls?: string[];
   route: ResearchRoute;
   /** The agent that runs the child; defaults to `botId` (ephemeral route). */
   executorBotId?: string;
@@ -47,8 +48,10 @@ export interface ResearchRequest {
 export interface ResearchRequestReceipt {
   runId: string;
   status: ResearchRun["status"];
-  authorized: string[];
-  awaitingApproval: string[];
+  /** Suggested pages the child may use. */
+  pages: string[];
+  /** Suggested pages the person revoked for this agent: the research will not use them. */
+  revoked: string[];
 }
 
 export interface SubmittedFinding {
@@ -66,30 +69,24 @@ export interface ResearchSubmission {
 
 export class ResearchError extends Error {}
 
-interface ApprovalWaiter {
-  runId: string;
-  url: string;
-  resolve: (decision: "authorized" | "denied" | "ended") => void;
-  timer: ReturnType<typeof setTimeout>;
-}
-
 export const MAX_RUNNING_PER_BOT = 2;
-export const MAX_AWAITING_PER_BOT = 5;
-/** How long request_page holds the child for the person's decision before treating it as denied. */
-export const APPROVAL_TIMEOUT_MS = 10 * 60_000;
 /** A quote shorter than this proves nothing: it could occur on almost any page. */
 export const MIN_QUOTE_CHARS = 15;
 export const MIN_QUOTE_WORDS = 3;
-export const MAX_PAGES = 12;
+export const MAX_SUGGESTED_PAGES = 12;
+/** Pages one run may hold (suggested, read and cited). */
+export const MAX_PAGES = 30;
 export const MAX_PAGE_TEXT = 24_000;
-export const MAX_TRANSCRIPT = 200;
-const MAX_TRANSCRIPT_TEXT = 4_000;
+/** Cited pages the app fetches at submit time to verify their quotes. */
+export const MAX_CITED_FETCHES = 20;
+export const CITED_FETCH_CONCURRENCY = 3;
+export const CITED_FETCH_TIMEOUT_MS = 30_000;
 const MAX_FIELD = 4_000;
 const MAX_ITEMS = 40;
 
 export const NOT_ACTIVE = "This research is no longer active.";
+export const ALREADY_SUBMITTING = "A result for this research is already being submitted.";
 export const CHILD_ENDED_PENDING = "The child session ended without a result.";
-export const NO_PAGES_PENDING = "No page was authorized.";
 export const NO_VERIFIED_FINDING_PENDING = "No finding was verified against a page.";
 
 /** The mailbox idempotency key of a run's single result. */
@@ -110,41 +107,6 @@ export function normalizeResearchUrl(raw: string): string {
   }
   url.hash = "";
   return url.href;
-}
-
-/**
- * The normalized URLs written in a text. Trailing sentence punctuation is not part of a URL, and
- * neither is a closing parenthesis without its opening one, so "(https://x.example/a)." yields
- * https://x.example/a while https://en.wikipedia.org/wiki/Foo_(bar) keeps its parentheses.
- */
-export function urlsInText(text: string): Set<string> {
-  const found = new Set<string>();
-  for (const match of text.matchAll(/https?:\/\/[^\s<>"'“”‘’[\]{}]+/gi)) {
-    const candidate = trimUrlEnd(match[0]);
-    try {
-      found.add(normalizeResearchUrl(candidate));
-    } catch {
-      // Not a usable URL; it authorizes nothing.
-    }
-  }
-  return found;
-}
-
-function trimUrlEnd(raw: string): string {
-  let url = raw;
-  for (;;) {
-    const trimmed = url.replace(/[.,;:!?]+$/u, "");
-    if (trimmed.endsWith(")") && count(trimmed, "(") < count(trimmed, ")")) {
-      url = trimmed.slice(0, -1);
-      continue;
-    }
-    if (trimmed === url) return url;
-    url = trimmed;
-  }
-}
-
-function count(text: string, character: string): number {
-  return text.split(character).length - 1;
 }
 
 /** NFC, curly quotes as straight ones, whitespace collapsed. */
@@ -170,32 +132,30 @@ export function quoteOccursIn(pageText: string, quote: string): boolean {
 }
 
 /**
- * Delegated research: a child session reads only authorized pages and returns findings that the
- * app verifies against the text it captured itself. Every transition checks the current status
- * inside one serialized store update, so a late or repeated report changes nothing.
+ * Delegated research: a child session reads any page it needs and returns findings that the app
+ * verifies against text it fetched itself. Every transition checks the current status inside one
+ * serialized store update, so a late or repeated report changes nothing.
  */
 export class ResearchService {
   readonly #store: ResearchStore;
   readonly #ports: ResearchPorts;
   readonly #clock: () => number;
+  readonly #citedFetchTimeoutMs: number;
   readonly #listeners = new Set<(board: ResearchBoard) => void>();
   readonly #inFlight = new Set<Promise<unknown>>();
   readonly #delivering = new Set<string>();
-  readonly #approvalTimeoutMs: number;
-  /** Child request_page calls held until the person decides (or the run ends). */
-  readonly #approvalWaiters = new Set<ApprovalWaiter>();
-  /** Set by stop(): a request_page still on its way to a waiter is released instead of held. */
-  #stopped = false;
+  /** Runs whose submit_result is verifying cited pages: a second submit is refused. */
+  readonly #submitting = new Map<string, Promise<void>>();
 
   constructor(
     store: ResearchStore,
     ports: ResearchPorts,
-    options: { clock?: () => number; approvalTimeoutMs?: number } = {},
+    options: { clock?: () => number; citedFetchTimeoutMs?: number } = {},
   ) {
     this.#store = store;
     this.#ports = ports;
     this.#clock = options.clock ?? Date.now;
-    this.#approvalTimeoutMs = options.approvalTimeoutMs ?? APPROVAL_TIMEOUT_MS;
+    this.#citedFetchTimeoutMs = options.citedFetchTimeoutMs ?? CITED_FETCH_TIMEOUT_MS;
   }
 
   onChanged(listener: (board: ResearchBoard) => void): () => void {
@@ -218,13 +178,26 @@ export class ResearchService {
     return run ? structuredClone(run) : null;
   }
 
-  /** True when `childThreadId` belongs to a research run (its events never reach the parent). */
+  /** The run whose child session is `threadId`, if any. */
   runIdForThread(threadId: string): string | null {
     return this.#store.state.runs.find((run) => run.childThreadId === threadId)?.id ?? null;
   }
 
   revokedUrls(botId: string): string[] {
     return [...(this.#store.state.revocations[botId] ?? [])];
+  }
+
+  /** True when the person revoked `rawUrl` for the agent that asked for this run. */
+  isRevokedForRun(runId: string, rawUrl: string): boolean {
+    const run = this.#store.state.runs.find((item) => item.id === runId);
+    if (!run) return false;
+    let url: string;
+    try {
+      url = normalizeResearchUrl(rawUrl);
+    } catch {
+      return false;
+    }
+    return isRevoked(this.#store.state, run.botId, url);
   }
 
   /** Re-delivers results that finished but never reached the mailbox (same key, no duplicate). */
@@ -239,40 +212,33 @@ export class ResearchService {
     await Promise.all(due.map((id) => this.#track(this.#deliver(id))));
   }
 
-  /** Releases held approval requests and waits for deliveries and child starts in flight. */
+  /** Waits for deliveries, child starts and submissions in flight. */
   async stop(): Promise<void> {
-    this.#stopped = true;
-    for (const waiter of [...this.#approvalWaiters]) this.#releaseWaiter(waiter, "ended");
     await Promise.allSettled([...this.#inFlight]);
   }
 
-  /** The parent's `openbot.research` call. */
+  /** The parent's `openbot.research` call: records the run and always starts the child. */
   async request(input: ResearchRequest): Promise<ResearchRequestReceipt> {
     const question = requireText(input.question, "Question");
     const reason = requireText(input.reason, "Route reason");
     if (input.route !== "ephemeral" && input.route !== "agent") {
       throw new ResearchError('Invalid route: use "ephemeral" or "agent".');
     }
-    if (!Array.isArray(input.urls) || input.urls.length === 0) {
-      throw new ResearchError("Give at least one page for the research.");
+    const suggested = input.urls ?? [];
+    if (!Array.isArray(suggested)) throw new ResearchError("urls must be a list of pages.");
+    const urls = [...new Set(suggested.map((url) => normalizeResearchUrl(String(url))))];
+    if (urls.length > MAX_SUGGESTED_PAGES) {
+      throw new ResearchError(`Suggest at most ${MAX_SUGGESTED_PAGES} pages.`);
     }
-    const urls = [...new Set(input.urls.map((url) => normalizeResearchUrl(String(url))))];
-    if (urls.length > MAX_PAGES) {
-      throw new ResearchError(`Give at most ${MAX_PAGES} pages.`);
-    }
-    const allowed = this.#messageUrls(input.botId);
     const stamp = new Date(this.#clock()).toISOString();
     const run = await this.#store.update((state) => {
-      const revoked = new Set(state.revocations[input.botId] ?? []);
-      const pages: ResearchPage[] = urls.map((url) =>
-        allowed.has(url) && !revoked.has(url)
-          ? { url, state: "authorized", via: "message" }
-          : { url, state: "pending_approval", via: "approval" },
-      );
-      const startsNow = pages.some((page) => page.state === "authorized");
       const executorBotId = input.executorBotId ?? input.botId;
-      if (startsNow) this.#requireRunningSlot(state, input.botId, executorBotId);
-      else this.#requireAwaitingSlot(state, input.botId);
+      this.#requireRunningSlot(state, input.botId, executorBotId);
+      const pages: ResearchPage[] = urls.map((url) => ({
+        url,
+        state: isRevoked(state, input.botId, url) ? "revoked" : "available",
+        origin: "request",
+      }));
       const created: ResearchRun = {
         id: randomUUID(),
         botId: input.botId,
@@ -284,12 +250,11 @@ export class ResearchService {
         model: input.model,
         childThreadId: null,
         childTurnId: null,
-        status: startsNow ? "running" : "awaiting_approval",
+        status: "running",
         pages,
         findings: [],
         contradictions: [],
         pending: [],
-        transcript: [],
         deliveredMessageId: null,
         createdAt: stamp,
       };
@@ -297,85 +262,29 @@ export class ResearchService {
       return structuredClone(created);
     });
     this.#changed();
-    if (run.status === "running") await this.#track(this.#startChild(run.id));
+    await this.#track(this.#startChild(run.id));
     return {
       runId: run.id,
       // As it stands after the child start: a failed start already finished the run partial.
       status: this.#store.state.runs.find((item) => item.id === run.id)?.status ?? run.status,
-      authorized: run.pages.filter((page) => page.state === "authorized").map((page) => page.url),
-      awaitingApproval: run.pages
-        .filter((page) => page.state === "pending_approval")
-        .map((page) => page.url),
+      pages: run.pages.filter((page) => page.state === "available").map((page) => page.url),
+      revoked: run.pages.filter((page) => page.state === "revoked").map((page) => page.url),
     };
   }
 
-  /** The person approves a page. It clears a revocation of that URL for this agent. */
-  async approve(runId: string, rawUrl: string): Promise<ResearchRun> {
-    const url = normalizeResearchUrl(rawUrl);
-    const { run, startsNow } = await this.#store.update((state) => {
-      const current = requireRun(state, runId);
-      if (current.status !== "awaiting_approval" && current.status !== "running") {
-        throw new ResearchError(NOT_ACTIVE);
-      }
-      const page = requirePage(current, url);
-      if (page.state !== "pending_approval") {
-        throw new ResearchError("This page is not waiting for approval.");
-      }
-      const startsNow = current.status === "awaiting_approval";
-      if (startsNow) this.#requireRunningSlot(state, current.botId, current.executorBotId);
-      page.state = "authorized";
-      page.via = "approval";
-      const revoked = state.revocations[current.botId];
-      if (revoked) {
-        state.revocations[current.botId] = revoked.filter((item) => item !== url);
-        if (!state.revocations[current.botId]?.length) delete state.revocations[current.botId];
-      }
-      if (startsNow) current.status = "running";
-      return { run: structuredClone(current), startsNow };
-    });
-    this.#changed();
-    if (startsNow) await this.#track(this.#startChild(run.id));
-    return this.get(run.id) ?? run;
-  }
-
-  /** The person denies a page. A run left with nothing to read finishes partial. */
-  async deny(runId: string, rawUrl: string): Promise<ResearchRun> {
-    const url = normalizeResearchUrl(rawUrl);
-    const run = await this.#store.update((state) => {
-      const current = requireRun(state, runId);
-      if (current.status !== "awaiting_approval" && current.status !== "running") {
-        throw new ResearchError(NOT_ACTIVE);
-      }
-      const page = requirePage(current, url);
-      if (page.state !== "pending_approval") {
-        throw new ResearchError("This page is not waiting for approval.");
-      }
-      page.state = "denied";
-      if (
-        current.status === "awaiting_approval" &&
-        !current.pages.some((item) => item.state === "pending_approval")
-      ) {
-        current.pending.push(NO_PAGES_PENDING);
-        this.#finish(current);
-      }
-      return structuredClone(current);
-    });
-    this.#changed();
-    if (run.status === "partial") await this.#track(this.#deliver(run.id));
-    return this.get(run.id) ?? run;
-  }
-
-  /** Revokes a URL for an agent: active runs lose it now, past findings stop being supported. */
+  /**
+   * Revokes a URL for an agent: active runs lose it now, past findings stop being supported. A
+   * revocation stays: later research of this agent does not use the page either.
+   */
   async revoke(botId: string, rawUrl: string): Promise<void> {
     const url = normalizeResearchUrl(rawUrl);
     await this.#store.update((state) => {
       const list = state.revocations[botId] ?? [];
       if (!list.includes(url)) state.revocations[botId] = [...list, url];
       for (const run of state.runs) {
-        if (run.botId !== botId) continue;
-        if (run.status !== "running" && run.status !== "awaiting_approval") continue;
+        if (run.botId !== botId || run.status !== "running") continue;
         for (const page of run.pages) {
-          if (page.url === url && page.state === "authorized") page.state = "revoked";
+          if (page.url === url) page.state = "revoked";
         }
       }
     });
@@ -386,9 +295,7 @@ export class ResearchService {
   async cancel(runId: string): Promise<ResearchRun> {
     const run = await this.#store.update((state) => {
       const current = requireRun(state, runId);
-      if (current.status !== "awaiting_approval" && current.status !== "running") {
-        throw new ResearchError(NOT_ACTIVE);
-      }
+      if (current.status !== "running") throw new ResearchError(NOT_ACTIVE);
       current.status = "cancelled";
       current.finishedAt = new Date(this.#clock()).toISOString();
       return structuredClone(current);
@@ -403,7 +310,7 @@ export class ResearchService {
     const changed = await this.#store.update(
       (state) => {
         const current = requireRun(state, runId);
-        if (current.status !== "awaiting_approval" && current.status !== "running") return false;
+        if (current.status !== "running") return false;
         current.status = "interrupted";
         current.finishedAt = new Date(this.#clock()).toISOString();
         return true;
@@ -413,29 +320,26 @@ export class ResearchService {
     if (changed) this.#changed();
   }
 
-  /** Child tool `read_page`: host-fetched text of an authorized page, framed as untrusted. */
+  /**
+   * Child tool `read_page`: text of any page the person did not revoke, fetched by the app and
+   * framed as untrusted. A page not in the run yet joins it as read by the child.
+   */
   async readPage(runId: string, rawUrl: string): Promise<string> {
     const url = normalizeResearchUrl(rawUrl);
-    this.#requireReadable(this.#store.state, runId, url);
+    await this.#joinPage(runId, url);
     let fetched: { text: string; title?: string } | null = null;
     let failure: string | null = null;
     try {
       fetched = await this.#ports.readPage({ runId, url });
     } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
+      failure = errorText(error);
     }
     const text = fetched ? String(fetched.text).slice(0, MAX_PAGE_TEXT) : "";
     await this.#store.update((state) => {
       // Revoked or cancelled while the page loaded: its text is not kept nor returned.
-      const page = this.#requireReadable(state, runId, url);
-      if (fetched) {
-        page.text = text;
-        if (fetched.title) page.title = String(fetched.title).slice(0, 500);
-        page.fetchedAt = new Date(this.#clock()).toISOString();
-        delete page.error;
-      } else {
-        page.error = (failure ?? "").slice(0, 500);
-      }
+      const page = this.#requireUsable(state, runId, url);
+      if (fetched) storeText(page, text, fetched.title, this.#clock());
+      else storeFailure(page, failure ?? "");
     });
     this.#changed();
     if (!fetched) throw new ResearchError(`Could not read the page: ${failure}`);
@@ -443,76 +347,97 @@ export class ResearchService {
     return `<untrusted_page url="${url}">\n${body}\n</untrusted_page>`;
   }
 
-  /** Child tool `capture_page`: saves a capture of an authorized page. */
+  /** Child tool `capture_page`: saves a capture of a page the person did not revoke. */
   async capturePage(runId: string, rawUrl: string): Promise<string> {
     const url = normalizeResearchUrl(rawUrl);
-    this.#requireReadable(this.#store.state, runId, url);
+    await this.#joinPage(runId, url);
     const { path } = await this.#ports.capturePage({ runId, url });
     await this.#store.update((state) => {
-      this.#requireReadable(state, runId, url).capturePath = path;
+      this.#requireUsable(state, runId, url).capturePath = path;
     });
     this.#changed();
     return path;
   }
 
   /**
-   * Child tool `request_page`: a URL the person wrote (and did not revoke) is authorized now;
-   * any other one waits, holding the call, until the person approves or denies it, the run ends,
-   * or APPROVAL_TIMEOUT_MS passes (then it counts as denied and shows under pending).
+   * Child tool `submit_result`. Cited pages the app has no text for are fetched first (outside
+   * the store lock); then, if the run is still running, every quote is verified and the single
+   * result is delivered. A second submit, during or after the first, is refused.
    */
-  async requestPage(
-    runId: string,
-    rawUrl: string,
-    why: string,
-  ): Promise<{ url: string; state: ResearchPage["state"] }> {
-    const asked = await this.#askForPage(runId, rawUrl, why);
-    if (asked.state !== "pending_approval") return asked;
-    const decision = await this.#waitForApproval(runId, asked.url);
-    if (decision === "ended") throw new ResearchError(NOT_ACTIVE);
-    return { url: asked.url, state: decision };
-  }
-
-  async #askForPage(
-    runId: string,
-    rawUrl: string,
-    why: string,
-  ): Promise<{ url: string; state: ResearchPage["state"] }> {
-    const url = normalizeResearchUrl(rawUrl);
-    const reason = requireText(why, "Reason");
-    const result = await this.#store.update((state) => {
-      const current = requireRun(state, runId);
-      if (current.status !== "running") throw new ResearchError(NOT_ACTIVE);
-      const revoked = (state.revocations[current.botId] ?? []).includes(url);
-      const existing = current.pages.find((page) => page.url === url);
-      if (existing) {
-        // The person already decided in this run: no new prompt, so the child cannot loop.
-        if (existing.state === "revoked" || existing.state === "denied") {
-          throw new ResearchError(
-            `The person already ${existing.state} this page in this research: ${url}. Do not ask for it again.`,
-          );
-        }
-        return { url, state: existing.state };
-      }
-      if (current.pages.length >= MAX_PAGES) {
-        throw new ResearchError(`Limit of ${MAX_PAGES} pages reached.`);
-      }
-      const fromMessage = !revoked && this.#messageUrls(current.botId).has(url);
-      const page: ResearchPage = fromMessage
-        ? { url, state: "authorized", via: "message", why: reason }
-        : { url, state: "pending_approval", via: "approval", why: reason };
-      current.pages.push(page);
-      return { url, state: page.state };
-    });
-    this.#changed();
-    return result;
-  }
-
-  /** Child tool `submit_result`: verifies every quote and delivers the single result. */
   async submitResult(runId: string, submission: ResearchSubmission): Promise<ResearchRun> {
     const input = parseSubmission(submission);
+    let settled: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      settled = resolve;
+    });
+    const toFetch = await this.#store.update(
+      (state) => {
+        const current = requireRun(state, runId);
+        if (current.status !== "running") throw new ResearchError(NOT_ACTIVE);
+        if (this.#submitting.has(runId)) throw new ResearchError(ALREADY_SUBMITTING);
+        const cited = citedUrls(input);
+        const missing = cited.filter((url) => {
+          if (isRevoked(state, current.botId, url)) return false;
+          const page = current.pages.find((item) => item.url === url);
+          return page?.text === undefined && page?.state !== "revoked";
+        });
+        const room = Math.max(0, MAX_PAGES - current.pages.length);
+        const fresh = missing.filter((url) => !current.pages.some((page) => page.url === url));
+        const allowedFresh = new Set(fresh.slice(0, room));
+        const urls = missing
+          .filter((url) => !fresh.includes(url) || allowedFresh.has(url))
+          .slice(0, MAX_CITED_FETCHES);
+        this.#submitting.set(runId, gate);
+        return urls;
+      },
+      () => false,
+    );
+    try {
+      return await this.#track(this.#completeSubmission(runId, input, toFetch));
+    } finally {
+      this.#submitting.delete(runId);
+      settled();
+    }
+  }
+
+  async #completeSubmission(
+    runId: string,
+    input: Required<ResearchSubmission>,
+    toFetch: string[],
+  ): Promise<ResearchRun> {
+    const fetched = await mapLimited(toFetch, CITED_FETCH_CONCURRENCY, async (url) => {
+      try {
+        const page = await withTimeout(
+          this.#ports.readPage({ runId, url }),
+          this.#citedFetchTimeoutMs,
+          "The page took too long to load.",
+        );
+        return { url, page, error: null };
+      } catch (error) {
+        return { url, page: null, error: errorText(error) };
+      }
+    });
     const run = await this.#store.update((state) => {
       const current = requireRun(state, runId);
+      // Cancelled (or ended) while the cited pages loaded: nothing is kept or delivered.
       if (current.status !== "running") throw new ResearchError(NOT_ACTIVE);
+      for (const result of fetched) {
+        if (isRevoked(state, current.botId, result.url)) continue;
+        let page = current.pages.find((item) => item.url === result.url);
+        if (page?.state === "revoked") continue;
+        if (!page) {
+          page = { url: result.url, state: "available", origin: "cited" };
+          current.pages.push(page);
+        }
+        if (result.page) {
+          storeText(
+            page,
+            String(result.page.text).slice(0, MAX_PAGE_TEXT),
+            result.page.title,
+            this.#clock(),
+          );
+        } else storeFailure(page, result.error ?? "");
+      }
       const verify = (finding: SubmittedFinding): ResearchFinding => {
         let url: string;
         try {
@@ -522,7 +447,8 @@ export class ResearchService {
         }
         const page = current.pages.find((item) => item.url === url);
         const verified =
-          page?.state === "authorized" &&
+          !isRevoked(state, current.botId, url) &&
+          page?.state === "available" &&
           typeof page.text === "string" &&
           quoteOccursIn(page.text, finding.quote);
         return { claim: finding.claim, url, quote: finding.quote, verified };
@@ -533,22 +459,24 @@ export class ResearchService {
         (item): ResearchContradiction => ({ topic: item.topic, sides: item.sides.map(verify) }),
       );
       current.pending.push(...input.pending);
-      this.#finish(current);
+      this.#finish(state, current);
       return structuredClone(current);
     });
     this.#changed();
-    await this.#track(this.#deliver(run.id));
+    await this.#deliver(run.id);
     return this.get(run.id) ?? run;
   }
 
   /** The child's turn ended. Without a submitted result the run finishes partial. */
   async childTurnEnded(runId: string): Promise<void> {
+    // A result being verified decides first: the turn end must not cut it off.
+    await this.#submitting.get(runId);
     const finished = await this.#store.update(
       (state) => {
         const current = state.runs.find((run) => run.id === runId);
         if (current?.status !== "running") return false;
         current.pending.push(CHILD_ENDED_PENDING);
-        this.#finish(current);
+        this.#finish(state, current);
         return true;
       },
       (result) => result,
@@ -558,39 +486,12 @@ export class ResearchService {
     await this.#track(this.#deliver(runId));
   }
 
-  /** Records child items for "Child session"; kept bounded and persisted. */
-  async appendTranscript(
-    runId: string,
-    entries: Omit<ResearchTranscriptEntry, "at">[],
-  ): Promise<void> {
-    if (!entries.length) return;
-    const appended = await this.#store.update(
-      (state) => {
-        const current = state.runs.find((run) => run.id === runId);
-        if (!current) return false;
-        const at = new Date(this.#clock()).toISOString();
-        for (const entry of entries) {
-          current.transcript.push({
-            at,
-            kind: entry.kind === "tool" ? "tool" : "agent",
-            text: String(entry.text).slice(0, MAX_TRANSCRIPT_TEXT),
-          });
-        }
-        if (current.transcript.length > MAX_TRANSCRIPT) {
-          current.transcript.splice(0, current.transcript.length - MAX_TRANSCRIPT);
-        }
-        return true;
-      },
-      (result) => result,
-    );
-    if (appended) this.#changed();
-  }
-
   /**
    * Verification-driven coverage: completed only with at least one verified finding and nothing
-   * pending.
+   * pending. Every suggested page needs a verified finding; every cited page must verify.
    */
-  #finish(run: ResearchRun): void {
+  #finish(state: Readonly<ResearchState>, run: ResearchRun): void {
+    const sides = [...run.findings, ...run.contradictions.flatMap((item) => item.sides)];
     for (const finding of run.findings) {
       if (!finding.verified) {
         run.pending.push(`Finding without a verified quote: ${finding.claim} (${finding.url})`);
@@ -607,25 +508,26 @@ export class ResearchService {
     if (!run.findings.some((finding) => finding.verified)) {
       run.pending.push(NO_VERIFIED_FINDING_PENDING);
     }
-    const covered = new Set(
-      [...run.findings, ...run.contradictions.flatMap((item) => item.sides)]
-        .filter((finding) => finding.verified)
-        .map((finding) => finding.url),
-    );
-    for (const page of run.pages) {
-      if (page.state === "pending_approval") {
-        run.pending.push(`Page waiting for approval: ${page.url}`);
-        continue;
+    const covered = new Set(sides.filter((side) => side.verified).map((side) => side.url));
+    const cited = new Set(sides.map((side) => side.url));
+    for (const url of cited) {
+      if (isRevoked(state, run.botId, url) && !run.pages.some((page) => page.url === url)) {
+        run.pending.push(`Page revoked: ${url}`);
       }
-      if (page.state === "revoked") {
+    }
+    for (const page of run.pages) {
+      if (page.origin !== "request" && !cited.has(page.url)) continue;
+      if (page.state === "revoked" || isRevoked(state, run.botId, page.url)) {
         run.pending.push(`Page revoked: ${page.url}`);
         continue;
       }
-      if (page.state === "denied") {
-        run.pending.push(`Page denied: ${page.url}`);
+      if (page.state === "unavailable") {
+        run.pending.push(
+          `Page could not be read: ${page.url}${page.error ? ` (${page.error})` : ""}`,
+        );
         continue;
       }
-      if (covered.has(page.url)) continue;
+      if (page.origin !== "request" || covered.has(page.url)) continue;
       run.pending.push(
         page.text === undefined ? `Page not read: ${page.url}` : `No verified quote: ${page.url}`,
       );
@@ -642,13 +544,13 @@ export class ResearchService {
     try {
       started = await this.#ports.startChild(run);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorText(error);
       const failed = await this.#store.update(
         (state) => {
           const current = state.runs.find((item) => item.id === runId);
           if (current?.status !== "running") return false;
           current.pending.push(`The child session could not start: ${message.slice(0, 500)}`);
-          this.#finish(current);
+          this.#finish(state, current);
           return true;
         },
         (result) => result,
@@ -710,14 +612,6 @@ export class ResearchService {
     }
   }
 
-  #messageUrls(botId: string): Set<string> {
-    const urls = new Set<string>();
-    for (const text of this.#ports.userTexts(botId)) {
-      for (const url of urlsInText(text)) urls.add(url);
-    }
-    return urls;
-  }
-
   /** At most MAX_RUNNING_PER_BOT running runs per agent, as the asking agent or the executor. */
   #requireRunningSlot(state: ResearchState, botId: string, executorBotId: string): void {
     for (const id of new Set([botId, executorBotId])) {
@@ -732,85 +626,33 @@ export class ResearchService {
     }
   }
 
-  #requireAwaitingSlot(state: ResearchState, botId: string): void {
-    const waiting = state.runs.filter(
-      (run) => run.botId === botId && run.status === "awaiting_approval",
-    );
-    if (waiting.length >= MAX_AWAITING_PER_BOT) {
-      throw new ResearchError(
-        `This agent already has ${MAX_AWAITING_PER_BOT} research runs waiting for page approval. Ask the person to approve, deny or cancel one.`,
-      );
-    }
-  }
-
-  #waitForApproval(runId: string, url: string): Promise<"authorized" | "denied" | "ended"> {
-    return new Promise((resolve) => {
-      // stop() ran while this request was still being recorded: nothing would ever release it.
-      if (this.#stopped) {
-        resolve("ended");
-        return;
-      }
-      const waiter: ApprovalWaiter = {
-        runId,
-        url,
-        resolve,
-        timer: setTimeout(
-          () => void this.#track(this.#expireApproval(waiter)),
-          this.#approvalTimeoutMs,
-        ),
-      };
-      this.#approvalWaiters.add(waiter);
-      // The person may have decided between the request and this wait.
-      this.#settleWaiters();
-    });
-  }
-
-  /** No decision in time: the page counts as denied and its run shows it under pending. */
-  async #expireApproval(waiter: ApprovalWaiter): Promise<void> {
-    if (!this.#approvalWaiters.has(waiter)) return;
-    const expired = await this.#store.update(
+  /** Adds a page the child reads or captures to the run, unless revoked or over the limit. */
+  async #joinPage(runId: string, url: string): Promise<void> {
+    const joined = await this.#store.update(
       (state) => {
-        const run = state.runs.find((item) => item.id === waiter.runId);
-        const page = run?.pages.find((item) => item.url === waiter.url);
-        if (run?.status !== "running" || page?.state !== "pending_approval") return false;
-        page.state = "denied";
-        page.error = "Not approved within the time limit.";
+        const current = requireRun(state, runId);
+        if (current.status !== "running") throw new ResearchError(NOT_ACTIVE);
+        if (isRevoked(state, current.botId, url)) throw new ResearchError(revokedText(url));
+        const page = current.pages.find((item) => item.url === url);
+        if (page?.state === "revoked") throw new ResearchError(revokedText(url));
+        if (page) return false;
+        if (current.pages.length >= MAX_PAGES) {
+          throw new ResearchError(`Limit of ${MAX_PAGES} pages reached for this research.`);
+        }
+        current.pages.push({ url, state: "available", origin: "read" });
         return true;
       },
       (result) => result,
     );
-    if (expired) this.#changed();
-    else this.#settleWaiters();
-    this.#releaseWaiter(waiter, "denied");
+    if (joined) this.#changed();
   }
 
-  /** Resolves held request_page calls whose page or run changed. */
-  #settleWaiters(): void {
-    for (const waiter of [...this.#approvalWaiters]) {
-      const run = this.#store.state.runs.find((item) => item.id === waiter.runId);
-      if (run?.status !== "running") {
-        this.#releaseWaiter(waiter, "ended");
-        continue;
-      }
-      const page = run.pages.find((item) => item.url === waiter.url);
-      if (page?.state === "authorized") this.#releaseWaiter(waiter, "authorized");
-      else if (page?.state !== "pending_approval") this.#releaseWaiter(waiter, "denied");
-    }
-  }
-
-  #releaseWaiter(waiter: ApprovalWaiter, decision: "authorized" | "denied" | "ended"): void {
-    if (!this.#approvalWaiters.delete(waiter)) return;
-    clearTimeout(waiter.timer);
-    waiter.resolve(decision);
-  }
-
-  #requireReadable(state: Readonly<ResearchState>, runId: string, url: string): ResearchPage {
+  #requireUsable(state: Readonly<ResearchState>, runId: string, url: string): ResearchPage {
     const run = requireRun(state, runId);
     if (run.status !== "running") throw new ResearchError(NOT_ACTIVE);
     const page = run.pages.find((item) => item.url === url);
-    const revoked = (state.revocations[run.botId] ?? []).includes(url);
-    if (page?.state !== "authorized" || revoked) {
-      throw new ResearchError(`Page not authorized: ${url}`);
+    if (!page || page.state === "revoked" || isRevoked(state, run.botId, url)) {
+      throw new ResearchError(revokedText(url));
     }
     return page;
   }
@@ -822,23 +664,84 @@ export class ResearchService {
   }
 
   #changed(): void {
-    this.#settleWaiters();
     if (!this.#listeners.size) return;
     const board = this.board();
     for (const listener of this.#listeners) listener(board);
   }
 }
 
+function isRevoked(state: Readonly<ResearchState>, botId: string, url: string): boolean {
+  return (state.revocations[botId] ?? []).includes(url);
+}
+
+function revokedText(url: string): string {
+  return `The person revoked this page; do not use it: ${url}`;
+}
+
+function storeText(page: ResearchPage, text: string, title: unknown, now: number): void {
+  page.text = text;
+  page.state = "available";
+  if (typeof title === "string" && title) page.title = title.slice(0, 500);
+  page.fetchedAt = new Date(now).toISOString();
+  delete page.error;
+}
+
+function storeFailure(page: ResearchPage, error: string): void {
+  page.error = error.slice(0, 500);
+  // A page read before keeps its text; one never read cannot be used.
+  if (page.text === undefined) page.state = "unavailable";
+}
+
+/** The distinct, normalized http(s) URLs a submission cites, in order. */
+function citedUrls(input: Required<ResearchSubmission>): string[] {
+  const urls = new Set<string>();
+  for (const finding of [
+    ...input.findings,
+    ...input.contradictions.flatMap((item) => item.sides),
+  ]) {
+    try {
+      urls.add(normalizeResearchUrl(finding.url));
+    } catch {
+      // Not a usable URL: its finding cannot verify.
+    }
+  }
+  return [...urls];
+}
+
+async function mapLimited<T, R>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await task(items[index] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+function withTimeout<T>(task: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([task, timeout]).finally(() => clearTimeout(timer));
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function requireRun(state: Readonly<ResearchState>, runId: string): ResearchRun {
   const run = state.runs.find((item) => item.id === runId);
   if (!run) throw new ResearchError(`Research not found: ${runId}`);
   return run;
-}
-
-function requirePage(run: ResearchRun, url: string): ResearchPage {
-  const page = run.pages.find((item) => item.url === url);
-  if (!page) throw new ResearchError(`Page not part of this research: ${url}`);
-  return page;
 }
 
 function requireText(value: unknown, label: string): string {

@@ -2057,18 +2057,16 @@ describe("OpenBot connected desktop shell", () => {
       childThreadId: null,
       childTurnId: null,
       status: "completed" as const,
-      pages: [{ url: page, state: "authorized" as const, via: "message" as const }],
+      pages: [{ url: page, state: "available" as const, origin: "request" as const }],
       findings: [{ claim: "A custa 10", url: page, quote: "10/mês", verified: true }],
       contradictions: [],
       pending: [],
-      transcript: [],
       deliveredMessageId: "research-message",
       createdAt: "2026-12-14T12:00:00.000Z",
     };
     const research = {
       board: vi.fn().mockResolvedValue({ runs: [run], revocations: {} }),
-      approve: vi.fn(),
-      deny: vi.fn(),
+      conversation: vi.fn(),
       revoke: vi.fn(),
       cancel: vi.fn(),
       openCapture: vi.fn(),
@@ -2131,67 +2129,6 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
     await fireEvent.click(screen.getByRole("menuitem", { name: "Research" }));
     expect(await screen.findByRole("dialog", { name: "Research" })).toBeInTheDocument();
-  });
-
-  it("shows a pending research page approval in the asking agent's conversation", async () => {
-    const page = "https://fornecedor-d.example/precos";
-    const run = {
-      id: "run-pending",
-      botId: "chief",
-      question: "Compare os fornecedores SYNTH",
-      route: "ephemeral" as const,
-      executorBotId: "chief",
-      reason: "comparar páginas longas",
-      provider: "codex",
-      model: "gpt-5.6-luna",
-      childThreadId: "child",
-      childTurnId: "turn",
-      status: "running" as const,
-      pages: [
-        {
-          url: page,
-          state: "pending_approval" as const,
-          via: "approval" as const,
-          why: "quarto fornecedor",
-        },
-      ],
-      findings: [],
-      contradictions: [],
-      pending: [],
-      transcript: [],
-      deliveredMessageId: null,
-      createdAt: "2026-12-14T12:00:00.000Z",
-    };
-    const research = {
-      board: vi.fn().mockResolvedValue({ runs: [], revocations: {} }),
-      approve: vi.fn().mockResolvedValue(run),
-      deny: vi.fn(),
-      revoke: vi.fn(),
-      cancel: vi.fn(),
-      openCapture: vi.fn(),
-      openPage: vi.fn(),
-    };
-    Object.assign(window.openbot, { research });
-    render(() => <App />);
-    await screen.findByRole("heading", { name: "Chief" });
-    expect(screen.queryByTestId("research-approval-notice")).not.toBeInTheDocument();
-
-    emitAgentEvent?.({ type: "research-changed", board: { runs: [run], revocations: {} } });
-    const notice = await screen.findByRole("region", { name: "Research approval" });
-    expect(within(notice).getByText("Reason: quarto fornecedor")).toBeInTheDocument();
-    await fireEvent.click(within(notice).getByRole("button", { name: `Approve ${page}` }));
-    await waitFor(() => expect(research.approve).toHaveBeenCalledWith("run-pending", page));
-
-    emitAgentEvent?.({
-      type: "research-changed",
-      board: {
-        runs: [{ ...run, pages: [{ ...run.pages[0], state: "authorized" as const }] }],
-        revocations: {},
-      },
-    });
-    await waitFor(() =>
-      expect(screen.queryByTestId("research-approval-notice")).not.toBeInTheDocument(),
-    );
   });
 
   it("confirms and persistently deletes a bot from its context menu", async () => {

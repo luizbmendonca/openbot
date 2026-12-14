@@ -20,8 +20,9 @@ import { AgentService } from "../backend/agent-service";
 import { BotStore } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
 import { MailboxStore } from "../backend/mailbox-store";
+import { ResearchConversations } from "../backend/research-conversations";
 import { ResearchService } from "../backend/research-service";
-import { ResearchStore } from "../backend/research-store";
+import { ResearchConversationStore, ResearchStore } from "../backend/research-store";
 import { RoutineService } from "../backend/routine-service";
 import { RoutineStore } from "../backend/routine-store";
 import { APP_NAME } from "../shared/branding";
@@ -95,6 +96,7 @@ let agentService: AgentService | null = null;
 let mailboxStore: MailboxStore | null = null;
 let routineService: RoutineService | null = null;
 let researchService: ResearchService | null = null;
+let researchConversations: ResearchConversations | null = null;
 let updateService: UpdateService | null = null;
 let isQuitting = false;
 let shutdownStarted = false;
@@ -443,8 +445,14 @@ if (!hasSingleInstanceLock) {
         ...createResearchReader({ researchRoot }),
       });
       const research = researchService;
-      service.attachResearch(research);
+      researchConversations = new ResearchConversations(
+        new ResearchConversationStore(app.getPath("userData")),
+        research,
+      );
+      const conversations = researchConversations;
+      service.attachResearch(research, conversations);
       research.onChanged((board) => forwardAgentEvent({ type: "research-changed", board }));
+      conversations.onEvent(forwardAgentEvent);
       const { autoUpdater } = electronUpdater;
       updateService = new UpdateService(autoUpdater, {
         currentVersion: app.getVersion(),
@@ -471,6 +479,7 @@ if (!hasSingleInstanceLock) {
       registerResearchHandlers({
         handle: handleTrusted,
         service: research,
+        conversation: (runId) => conversations.read(runId),
         researchRoot,
         openPath: (path) => shell.openPath(path),
         openExternal: (url) => shell.openExternal(url),
@@ -587,6 +596,7 @@ async function prepareForShutdown(): Promise<void> {
   await (browserHost?.destroy() ?? Promise.resolve());
   await (routineService?.stop() ?? Promise.resolve());
   await (researchService?.stop() ?? Promise.resolve());
+  await (researchConversations?.flush() ?? Promise.resolve());
   await (agentService?.stop() ?? Promise.resolve());
 }
 

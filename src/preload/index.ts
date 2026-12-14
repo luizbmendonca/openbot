@@ -148,8 +148,7 @@ const openbotApi: OpenBotDesktopApi = {
   },
   research: {
     board: (botId) => ipcRenderer.invoke(IPC_CHANNELS.researchBoard, botId ?? null),
-    approve: (runId, url) => ipcRenderer.invoke(IPC_CHANNELS.researchApprove, runId, url),
-    deny: (runId, url) => ipcRenderer.invoke(IPC_CHANNELS.researchDeny, runId, url),
+    conversation: (runId) => ipcRenderer.invoke(IPC_CHANNELS.researchConversation, runId),
     revoke: (botId, url) => ipcRenderer.invoke(IPC_CHANNELS.researchRevoke, botId, url),
     cancel: (runId) => ipcRenderer.invoke(IPC_CHANNELS.researchCancel, runId),
     openCapture: (runId, url) => ipcRenderer.invoke(IPC_CHANNELS.researchOpenCapture, runId, url),

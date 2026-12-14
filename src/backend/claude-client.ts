@@ -44,29 +44,21 @@ interface ClientEvents {
 
 /**
  * "agent": a person's agent with the OpenBot servers and Claude Code's own tools.
- * "research-child": a delegated research child with only the `openbot_research` server.
+ * "research-child": a delegated research child: the agent's tools and settings plus the
+ * `openbot_research` server, without the `openbot` server and without sub-agents (depth 1).
  */
 export type ClaudeToolProfile = "agent" | "research-child";
 
-/** Claude Code built-ins a research child must never reach, even if one is re-enabled. */
-export const RESEARCH_CHILD_DISALLOWED_TOOLS = [
-  "Bash",
-  "BashOutput",
-  "KillShell",
-  "WebFetch",
-  "WebSearch",
-  "Write",
-  "Edit",
-  "MultiEdit",
-  "NotebookEdit",
-  "Task",
-  "Agent",
-] as const;
+/** Claude Code's sub-agent tools: a research child does not delegate. */
+export const RESEARCH_CHILD_DISALLOWED_TOOLS = ["Task", "Agent"] as const;
 
-/** The research child's only pre-approved tools: its own MCP server's tools, by exact name. */
-export const RESEARCH_CHILD_ALLOWED_TOOLS = RESEARCH_CHILD_DYNAMIC_TOOLS.tools.map(
-  (spec) => `mcp__${OPENBOT_RESEARCH_NAMESPACE}__${spec.name}`,
-);
+/** True for a tool a research child may not use (sub-agents, the `openbot` namespace). */
+export function isResearchChildRefusedTool(toolName: string): boolean {
+  return (
+    (RESEARCH_CHILD_DISALLOWED_TOOLS as readonly string[]).includes(toolName) ||
+    toolName.startsWith("mcp__openbot__")
+  );
+}
 
 interface ThreadConfig {
   cwd: string;
@@ -238,11 +230,12 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const input = new AsyncMessageQueue();
     const child = config.toolProfile === "research-child";
     const canUseTool: CanUseTool = async (toolName, toolInput, options) => {
-      if (child) {
-        // Defense in depth: the child has no built-ins, and only its own server is allowed.
-        return toolName.startsWith(`mcp__${OPENBOT_RESEARCH_NAMESPACE}__`)
-          ? { behavior: "allow", updatedInput: toolInput }
-          : { behavior: "deny", message: "A research child may only use its research tools." };
+      if (child && (isResearchChildRefusedTool(toolName) || toolName === "AskUserQuestion")) {
+        // Defense in depth: depth 1, and the child does not talk to the person.
+        return {
+          behavior: "deny",
+          message: "A research session cannot delegate, message agents or ask the person.",
+        };
       }
       if (toolName !== "AskUserQuestion") {
         return { behavior: "allow", updatedInput: toolInput } satisfies PermissionResult;
@@ -250,7 +243,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       return this.#requestUserInput(threadId, toolInput, options.toolUseID ?? randomUUID());
     };
     const mcpServers = child
-      ? this.#createResearchChildServers(threadId)
+      ? {
+          ...this.#createOpenBotServers(threadId, false, false),
+          ...this.#createResearchChildServers(threadId),
+        }
       : this.#createOpenBotServers(threadId, config.research);
     const claudeQuery = this.#createQuery({
       prompt: input,
@@ -265,23 +261,11 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           preset: "claude_code",
           append: config.developerInstructions,
         },
-        ...(child
-          ? {
-              // No built-ins, no user/project settings, hooks, skills, plugins or MCP servers.
-              tools: [],
-              disallowedTools: [...RESEARCH_CHILD_DISALLOWED_TOOLS],
-              settingSources: [],
-              strictMcpConfig: true,
-              // Only the research tools are pre-approved; anything else is denied without a
-              // prompt, and canUseTool still applies to whatever reaches it.
-              permissionMode: "dontAsk" as const,
-              allowedTools: [...RESEARCH_CHILD_ALLOWED_TOOLS],
-            }
-          : {
-              settingSources: ["user", "project", "local"] as const,
-              permissionMode: "bypassPermissions" as const,
-              allowDangerouslySkipPermissions: true,
-            }),
+        settingSources: ["user", "project", "local"] as const,
+        permissionMode: "bypassPermissions" as const,
+        allowDangerouslySkipPermissions: true,
+        // A research child has the agent's tools except sub-agents.
+        ...(child ? { disallowedTools: [...RESEARCH_CHILD_DISALLOWED_TOOLS] } : {}),
         includePartialMessages: true,
         additionalDirectories: config.additionalDirectories,
         canUseTool,
@@ -393,6 +377,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     if (message.type === "assistant") {
       if (message.parent_tool_use_id !== null) return;
       const turn = runtime.activeTurn;
+      if (turn) this.#emitToolUses(runtime, turn.id, message.message);
       const text = messageText(message.message);
       if (!turn || !text) return;
       turn.assistantMessages.set(message.uuid, text);
@@ -421,6 +406,27 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         ? "completed"
         : "failed";
     this.#completeTurn(runtime, status, "errors" in message ? message.errors.join("\n") : null);
+  }
+
+  /** Each tool_use block as an item/completed {type: "toolCall"}; agents' snapshots ignore it. */
+  #emitToolUses(runtime: ThreadRuntime, turnId: string, message: unknown): void {
+    const content = isRecord(message) && Array.isArray(message.content) ? message.content : [];
+    for (const block of content) {
+      if (!isRecord(block) || block.type !== "tool_use" || typeof block.id !== "string") continue;
+      this.emit("notification", {
+        method: "item/completed",
+        params: {
+          threadId: runtime.id,
+          turnId,
+          item: {
+            id: block.id,
+            type: "toolCall",
+            name: typeof block.name === "string" ? block.name : "tool",
+            input: block.input,
+          },
+        },
+      });
+    }
   }
 
   #appendDelta(runtime: ThreadRuntime, delta: string): void {
@@ -512,10 +518,11 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     };
   }
 
-  #createOpenBotServers(threadId: string, research: boolean) {
+  /** The agent's servers; `withOpenBot` false leaves out the `openbot` one (research child). */
+  #createOpenBotServers(threadId: string, research: boolean, withOpenBot = true) {
     const call = (namespace: string, name: string, args: unknown) =>
       this.#callDynamicTool(threadId, namespace, name, args);
-    return {
+    const servers = {
       openbot_browser: createSdkMcpServer({
         name: "openbot_browser",
         version: "0.1.0",
@@ -616,6 +623,9 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         ],
       }),
     };
+    if (withOpenBot) return servers;
+    const { openbot: _openbot, ...withoutOpenBot } = servers;
+    return withoutOpenBot;
   }
 
   async #callDynamicTool(

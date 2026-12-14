@@ -57,8 +57,7 @@ export const IPC_CHANNELS = {
   routinesReconcile: "routines:reconcile",
   routinesConfigureWebhook: "routines:configure-webhook",
   researchBoard: "research:board",
-  researchApprove: "research:approve",
-  researchDeny: "research:deny",
+  researchConversation: "research:conversation",
   researchRevoke: "research:revoke",
   researchCancel: "research:cancel",
   researchOpenCapture: "research:open-capture",
@@ -524,7 +523,18 @@ export type AgentEvent =
   | { type: "connection-setup"; session: ConnectionSetupSnapshot }
   | { type: "error"; botId?: string; code: string; message: string }
   | { type: "routines-changed"; board: RoutineBoard }
-  | { type: "research-changed"; board: ResearchBoard };
+  | { type: "research-changed"; board: ResearchBoard }
+  /** A research child chat changed (throttled); `snapshot` is the whole chat. */
+  | { type: "research-conversation-changed"; runId: string; snapshot: ConversationSnapshot }
+  /** Streamed text of a research child message, between two snapshots. */
+  | {
+      type: "research-conversation-delta";
+      runId: string;
+      messageId: string;
+      delta: string;
+      createdAt: string;
+      revision: number;
+    };
 
 /** Where a connection's MCP server is configured and authenticated. Only Codex in phase 01. */
 export type ConnectionOrigin = "codex";
@@ -785,9 +795,11 @@ export interface RoutinesDesktopApi {
 export interface ResearchDesktopApi {
   /** Every run (newest first) and revocation; only one agent's when botId is given. */
   board: (botId?: string) => Promise<ResearchBoard>;
-  /** Approves a page awaiting approval; a run waiting for it starts. */
-  approve: (runId: string, url: string) => Promise<ResearchRun>;
-  deny: (runId: string, url: string) => Promise<ResearchRun>;
+  /**
+   * The research's child chat (same message shapes as an agent conversation; tool steps have
+   * itemType "tool", the final result itemType "research-result").
+   */
+  conversation: (runId: string) => Promise<ConversationSnapshot>;
   /** Revokes a URL for an agent: running research loses it, past findings become unsupported. */
   revoke: (botId: string, url: string) => Promise<void>;
   cancel: (runId: string) => Promise<ResearchRun>;

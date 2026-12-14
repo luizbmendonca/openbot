@@ -25,9 +25,8 @@ interface ResearchPanelProps {
 }
 
 const PAGE_STATE_LABELS: Record<ResearchPageState, string> = {
-  authorized: "authorized",
-  pending_approval: "awaiting approval",
-  denied: "denied",
+  available: "available",
+  unavailable: "unavailable",
   revoked: "revoked",
 };
 
@@ -171,9 +170,6 @@ export function ResearchPanel(props: ResearchPanelProps) {
                                 <li class="research-page" data-testid="research-page">
                                   <span class="connection-copy">
                                     <span class="research-source-url">{page.url}</span>
-                                    <Show when={page.why}>
-                                      {(why) => <small>Reason: {why()}</small>}
-                                    </Show>
                                     <Show when={page.error}>
                                       {(message) => (
                                         <small class="connection-reason">{message()}</small>
@@ -184,43 +180,7 @@ export function ResearchPanel(props: ResearchPanelProps) {
                                     {PAGE_STATE_LABELS[pageState(page)]}
                                   </span>
                                   <span class="routine-row-actions">
-                                    <Show
-                                      when={
-                                        page.state === "pending_approval" &&
-                                        !isRevoked(page) &&
-                                        !FINAL_RESEARCH_STATUSES.includes(run.status)
-                                      }
-                                    >
-                                      <button
-                                        type="button"
-                                        class="mac-permission-action"
-                                        aria-label={`Approve ${page.url}`}
-                                        disabled={busy()}
-                                        onClick={() =>
-                                          void act(
-                                            () => window.openbot.research.approve(run.id, page.url),
-                                            "Could not approve the page.",
-                                          )
-                                        }
-                                      >
-                                        Approve
-                                      </button>
-                                      <button
-                                        type="button"
-                                        class="mac-permission-action"
-                                        aria-label={`Deny ${page.url}`}
-                                        disabled={busy()}
-                                        onClick={() =>
-                                          void act(
-                                            () => window.openbot.research.deny(run.id, page.url),
-                                            "Could not deny the page.",
-                                          )
-                                        }
-                                      >
-                                        Deny
-                                      </button>
-                                    </Show>
-                                    <Show when={page.state === "authorized" && !isRevoked(page)}>
+                                    <Show when={page.state === "available" && !isRevoked(page)}>
                                       <button
                                         type="button"
                                         class="mac-permission-action"
@@ -319,11 +279,11 @@ function ChildSession(props: { run: ResearchRun; open: boolean; onToggle: () => 
       </button>
       <Show when={props.open}>
         <Show
-          when={props.run.transcript.length}
+          when={props.run.legacyTranscript?.length}
           fallback={<p class="research-none">The child session has not recorded anything yet.</p>}
         >
           <ol class="research-transcript" data-testid="research-transcript">
-            <For each={props.run.transcript}>
+            <For each={props.run.legacyTranscript ?? []}>
               {(entry) => (
                 <li class={`research-transcript-${entry.kind}`}>
                   <small>

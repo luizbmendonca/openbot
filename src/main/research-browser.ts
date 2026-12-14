@@ -7,6 +7,8 @@ import { APP_NAME } from "../shared/branding";
 /** Page text kept per read; the research service keeps the same bound. */
 export const RESEARCH_READER_MAX_TEXT = 24_000;
 export const RESEARCH_READER_TIMEOUT_MS = 30_000;
+/** Server redirects the reader follows (http/https only) before it gives up. */
+export const RESEARCH_READER_MAX_REDIRECTS = 3;
 
 const PAGE_POLICY = "default-src 'none'; img-src 'none'; style-src 'unsafe-inline'; sandbox";
 const SAFE_RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -18,14 +20,19 @@ export interface ResearchReaderOptions {
 }
 
 export interface ResearchReader {
-  readPage: (input: { runId: string; url: string }) => Promise<{ text: string; title?: string }>;
+  /** `finalUrl` is the address the text came from after redirects. */
+  readPage: (input: {
+    runId: string;
+    url: string;
+  }) => Promise<{ text: string; title?: string; finalUrl: string }>;
   capturePage: (input: { runId: string; url: string }) => Promise<{ path: string }>;
 }
 
 /**
- * The research child's own window: an isolated, non-persistent session per run that only lets the
- * GET main-frame request to the exact authorized URL through. Subresources, redirects, navigations,
- * popups, downloads, permissions, cookies and page scripts are blocked.
+ * The app's reader: an isolated, non-persistent session per run that only lets GET main-frame
+ * requests to the asked URL through, plus at most RESEARCH_READER_MAX_REDIRECTS http(s) server
+ * redirects. Subresources, page navigations, popups, downloads, permissions, cookies and page
+ * scripts are blocked.
  */
 export function createResearchReader(options: ResearchReaderOptions): ResearchReader {
   const timeoutMs = options.timeoutMs ?? RESEARCH_READER_TIMEOUT_MS;
@@ -46,7 +53,7 @@ export function createResearchReader(options: ResearchReaderOptions): ResearchRe
   return {
     readPage: ({ runId, url }) =>
       serialized(runId, () =>
-        withIsolatedPage(runId, url, timeoutMs, async (window) => {
+        withIsolatedPage(runId, url, timeoutMs, async (window, finalUrl) => {
           const text: unknown = await window.webContents.executeJavaScriptInIsolatedWorld(1001, [
             {
               code: `(document.body ? document.body.innerText : "").slice(0, ${RESEARCH_READER_MAX_TEXT})`,
@@ -54,7 +61,9 @@ export function createResearchReader(options: ResearchReaderOptions): ResearchRe
           ]);
           if (typeof text !== "string") throw new Error("The page text is not available.");
           const title = window.webContents.getTitle().trim();
-          return title && title !== url ? { text, title } : { text };
+          return title && title !== url && title !== finalUrl
+            ? { text, title, finalUrl }
+            : { text, finalUrl };
         }),
       ),
     capturePage: ({ runId, url }) =>
@@ -76,7 +85,7 @@ async function withIsolatedPage<T>(
   runId: string,
   url: string,
   timeoutMs: number,
-  task: (window: BrowserWindow) => Promise<T>,
+  task: (window: BrowserWindow, finalUrl: string) => Promise<T>,
 ): Promise<T> {
   if (!SAFE_RUN_ID.test(runId)) throw new Error("Invalid research.");
   const target = exactHttpUrl(url);
@@ -84,11 +93,35 @@ async function withIsolatedPage<T>(
   const isolated = session.fromPartition(`research-${runId}`, { cache: false });
   isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   isolated.setPermissionCheckHandler(() => false);
+  // The asked URL and the redirect targets accepted so far, in order.
+  const allowed = [target];
+  let redirectError: string | null = null;
+  const acceptRedirect = (raw: string): boolean => {
+    let next: string;
+    try {
+      next = exactHttpUrl(raw);
+    } catch {
+      redirectError = "The page redirected to an address that is not HTTP(S).";
+      return false;
+    }
+    if (allowed.includes(next)) return true;
+    if (allowed.length > RESEARCH_READER_MAX_REDIRECTS) {
+      redirectError = "The page redirected too many times.";
+      return false;
+    }
+    allowed.push(next);
+    return true;
+  };
   isolated.webRequest.onBeforeRequest((details, callback) => {
     callback({
       cancel:
-        details.url !== target || details.method !== "GET" || details.resourceType !== "mainFrame",
+        !allowed.includes(stripHash(details.url)) ||
+        details.method !== "GET" ||
+        details.resourceType !== "mainFrame",
     });
+  });
+  isolated.webRequest.onBeforeRedirect((details) => {
+    if (details.resourceType === "mainFrame") acceptRedirect(details.redirectURL);
   });
   isolated.webRequest.onBeforeSendHeaders((details, callback) => {
     const requestHeaders = { ...details.requestHeaders };
@@ -133,7 +166,9 @@ async function withIsolatedPage<T>(
   contents.setAudioMuted(true);
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-navigate", (event) => event.preventDefault());
-  contents.on("will-redirect", (event) => event.preventDefault());
+  contents.on("will-redirect", (event) => {
+    if (!event.isMainFrame || !acceptRedirect(event.url)) event.preventDefault();
+  });
   contents.on("will-frame-navigate", (event) => {
     if (!event.isMainFrame) event.preventDefault();
   });
@@ -156,12 +191,14 @@ async function withIsolatedPage<T>(
         try {
           await window.loadURL(target);
         } catch (error) {
-          throw new Error(`Could not open the page: ${describe(error)}`);
+          throw new Error(redirectError ?? `Could not open the page: ${describe(error)}`);
         }
-        if (contents.getURL() !== target)
-          throw new Error("The page tried to go to another address.");
+        const finalUrl = stripHash(contents.getURL());
+        if (!allowed.includes(finalUrl)) {
+          throw new Error(redirectError ?? "The page tried to go to another address.");
+        }
         if (status >= 400) throw new Error(`The page answered HTTP ${status}.`);
-        return task(window);
+        return task(window, finalUrl);
       })(),
       timeout,
     ]);
@@ -170,6 +207,7 @@ async function withIsolatedPage<T>(
     if (!window.isDestroyed()) window.destroy();
     isolated.removeListener("will-download", stopDownload);
     isolated.webRequest.onBeforeRequest(null);
+    isolated.webRequest.onBeforeRedirect(null);
     isolated.webRequest.onBeforeSendHeaders(null);
     isolated.webRequest.onHeadersReceived(null);
     await isolated.clearStorageData().catch(() => undefined);
@@ -209,6 +247,16 @@ function exactHttpUrl(raw: string): string {
   }
   url.hash = "";
   return url.href;
+}
+
+function stripHash(raw: string): string {
+  try {
+    const url = new URL(raw);
+    url.hash = "";
+    return url.href;
+  } catch {
+    return raw;
+  }
 }
 
 function describe(error: unknown): string {

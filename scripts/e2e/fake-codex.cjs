@@ -4,8 +4,8 @@
 // - the parent agent: a person's message with supplier URLs makes it call openbot.research;
 // - the research child: it reads the authorized pages, captures one and submits a result,
 //   or (control file "hold") reads one page and waits until it is interrupted, then submits late,
-//   or (control file "request") reads page A, asks the person for a fourth page (D) with
-//   request_page, reads it once approved and submits a result that cites it.
+//   or (control file "request") reads page A, then a fourth page (D) nobody suggested, and
+//   submits a result that cites it.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
 // OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
 const fs = require("node:fs");
@@ -85,10 +85,8 @@ const CHILD_SCRIPT = [
   { tool: "capture_page", arguments: { url: PAGE.a } },
   { tool: "submit_result", arguments: RESULT },
 ];
-const REQUEST_WHY = "Delta is a fourth supplier of the same CX-40 box worth comparing";
 const REQUEST_SCRIPT = [
   { tool: "read_page", arguments: { url: PAGE.a } },
-  { tool: "request_page", arguments: { url: PAGE.d, why: REQUEST_WHY } },
   { tool: "read_page", arguments: { url: PAGE.d } },
   {
     tool: "submit_result",

@@ -9,6 +9,7 @@ import { AgentService } from "./agent-service";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
 import { MailboxStore } from "./mailbox-store";
+import { ResearchConversations } from "./research-conversations";
 import { ResearchService } from "./research-service";
 import { ResearchStore } from "./research-store";
 
@@ -1209,11 +1210,12 @@ describe.sequential("AgentService delegated research (Codex)", () => {
       },
       capturePage: async ({ runId }) => ({ path: join(root, `${runId}.png`) }),
     });
-    agent.attachResearch(research);
+    const chats = new ResearchConversations(null, research, { throttleMs: 1 });
+    agent.attachResearch(research, chats);
     const events: AgentEvent[] = [];
     agent.on("event", (event) => events.push(event));
     await agent.initialize();
-    return { agent, research, store, mailbox, fetched, events };
+    return { agent, research, chats, store, mailbox, fetched, events };
   }
 
   function researchCall(args: Record<string, unknown>): void {
@@ -1244,7 +1246,7 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     )?.params as Record<string, unknown> | undefined;
   }
 
-  it("runs the child on its own restricted thread and delivers exactly one result", async () => {
+  it("runs the child on its own thread with the executor's tools and delivers one result", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Ok.";
     researchCall({
       question: "Quanto custa a caixa?",
@@ -1264,7 +1266,7 @@ describe.sequential("AgentService delegated research (Codex)", () => {
         },
       },
     ]);
-    const { agent, research, store, mailbox, fetched, events } = await harness();
+    const { agent, research, chats, store, mailbox, fetched, events } = await harness();
     await agent.sendMessage({ botId: "chief", text: `Pesquise o preço em ${PAGE_A}` });
 
     await waitFor(() => Boolean(research.board().runs[0]?.deliveredMessageId));
@@ -1282,25 +1284,29 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     expect(parentStart.developerInstructions).toContain("in the person's language");
 
     const child = await childStart();
+    const chief = store.list().find((bot) => bot.id === "chief");
+    // The child works like the agent: same workspace, sandbox and approvals, no sub-agents.
     expect(child).toMatchObject({
       model: "gpt-5.6-luna",
-      sandbox: "read-only",
+      cwd: chief?.workspacePath,
+      runtimeWorkspaceRoots: [chief?.workspacePath, store.sharedRoot],
+      sandbox: "danger-full-access",
       approvalPolicy: "never",
       ephemeral: true,
-      environments: [],
-      config: expect.objectContaining({
-        "features.shell_tool": false,
-        "features.unified_exec": false,
-        "features.apps": false,
-        "features.plugins": false,
-        // Codex's hosted web search is off: pages come only through the app's reader.
-        web_search: "disabled",
-        "tools.web_search": false,
-      }),
+      config: { "features.multi_agent": false },
     });
+    expect(child).not.toHaveProperty("environments");
+    expect(child?.developerInstructions).toContain("<agent_profile>");
+    expect(child?.developerInstructions).not.toContain("Route: direct — because");
     expect(
       ((child?.dynamicTools ?? []) as Array<{ name: string }>).map((tool) => tool.name),
-    ).toEqual(["openbot_research"]);
+    ).toEqual(["openbot_browser", "bastion_connections", "openbot_research"]);
+    const childTurn = (await protocolMessages()).find(
+      (item) =>
+        item.method === "turn/start" &&
+        (item.params as { threadId: string }).threadId === "thread-2",
+    )?.params;
+    expect(childTurn).toMatchObject({ sandboxPolicy: { type: "dangerFullAccess" } });
     expect(run.childThreadId).toBe("thread-2");
 
     // The parent's reply reaches the fake App Server after the run is recorded: wait for it.
@@ -1311,7 +1317,8 @@ describe.sequential("AgentService delegated research (Codex)", () => {
       runId: run.id,
       status: "running",
       route: "ephemeral",
-      authorized: [PAGE_A],
+      pages: [PAGE_A],
+      revoked: [],
     });
 
     // The result reaches the parent as a turn, once.
@@ -1345,11 +1352,14 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     ).toBe(false);
     expect(store.list().map((bot) => bot.id)).toEqual(["chief"]);
 
-    const transcript = research.get(run.id)?.transcript ?? [];
-    expect(transcript).toEqual(
+    // The child's own chat keeps what it said and did, and ends with the result.
+    const chat = await chats.read(run.id);
+    expect(chat.threadId).toBe(run.childThreadId);
+    expect(chat.messages.map((message) => [message.itemType, message.text])).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ kind: "agent", text: expect.stringContaining("CHILD-ONLY") }),
-        expect.objectContaining({ kind: "tool", text: expect.stringContaining("read_page") }),
+        ["agentMessage", expect.stringContaining("CHILD-ONLY")],
+        ["tool", `openbot_research.read_page ${PAGE_A}`],
+        ["research-result", expect.stringContaining("Custa R$ 12,00")],
       ]),
     );
   });
@@ -1391,7 +1401,7 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     expect(research.board().runs[0]).toMatchObject({ deliveredMessageId: null });
   });
 
-  it("refuses unauthorized and revoked pages without fetching them", async () => {
+  it("reads pages nobody suggested, refuses revoked ones and the openbot namespace", async () => {
     researchCall({
       question: "Compare os preços",
       urls: [PAGE_A, PAGE_B],
@@ -1401,30 +1411,43 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     process.env.OPENBOT_FAKE_RESEARCH = "hold";
     process.env.OPENBOT_FAKE_RESEARCH_CALLS = JSON.stringify([
       { tool: "read_page", arguments: { url: PAGE_C } },
-      { tool: "read_page", arguments: { url: PAGE_B }, delayMs: 400 },
+      { tool: "read_page", arguments: { url: PAGE_B } },
       { tool: "read_page", arguments: { url: PAGE_A } },
       { namespace: "openbot", tool: "send_message", arguments: { text: "oi" } },
+      { namespace: "openbot_browser", tool: "open", arguments: { url: PAGE_B } },
+      { namespace: "openbot_browser", tool: "list_tabs", arguments: {} },
     ]);
     const { agent, research, fetched } = await harness();
-    await agent.sendMessage({ botId: "chief", text: `Compare ${PAGE_A} e ${PAGE_B}` });
-    await waitFor(() => research.board().runs[0]?.status === "running");
     await research.revoke("chief", PAGE_B);
+    await agent.sendMessage({ botId: "chief", text: "Compare os fornecedores" });
 
-    await waitFor(async () => (await responseTo("research-call-research-turn-2-3")) !== null);
-    expect(await responseTo("research-call-research-turn-2-0")).toEqual({
-      success: false,
-      text: `Page not authorized: ${PAGE_C}`,
+    await waitFor(async () => (await responseTo("research-call-research-turn-2-5")) !== null);
+    expect(await responseTo("research-call-research-turn-2-0")).toMatchObject({
+      success: true,
+      text: expect.stringContaining(`<untrusted_page url="${PAGE_C}">`),
     });
     expect(await responseTo("research-call-research-turn-2-1")).toEqual({
       success: false,
-      text: `Page not authorized: ${PAGE_B}`,
+      text: `The person revoked this page; do not use it: ${PAGE_B}`,
     });
-    expect(await responseTo("research-call-research-turn-2-2")).toMatchObject({
-      success: true,
-      text: expect.stringContaining(`<untrusted_page url="${PAGE_A}">`),
+    expect(await responseTo("research-call-research-turn-2-2")).toMatchObject({ success: true });
+    expect(await responseTo("research-call-research-turn-2-3")).toMatchObject({
+      success: false,
+      text: expect.stringContaining("not available in a research session"),
     });
-    expect(await responseTo("research-call-research-turn-2-3")).toMatchObject({ success: false });
-    expect(fetched).toEqual([PAGE_A]);
+    expect(await responseTo("research-call-research-turn-2-4")).toEqual({
+      success: false,
+      text: `The person revoked this page; do not use it: ${PAGE_B}`,
+    });
+    // The browser call reached the app's browser (the test fake answers every call).
+    expect(await responseTo("research-call-research-turn-2-5")).toMatchObject({ success: true });
+    expect(fetched).toEqual([PAGE_C, PAGE_A]);
+    const run = research.board().runs[0];
+    expect(run.pages.map((page) => [page.url, page.origin, page.state])).toEqual([
+      [PAGE_A, "request", "available"],
+      [PAGE_B, "request", "revoked"],
+      [PAGE_C, "read", "available"],
+    ]);
   });
 
   it("runs the agent route with the executor's model without touching its conversation", async () => {
@@ -1448,7 +1471,13 @@ describe.sequential("AgentService delegated research (Codex)", () => {
 
     await waitFor(async () => (await childStart()) !== undefined);
     const child = await childStart();
-    expect(child).toMatchObject({ model: "gpt-5.6-sol", effort: "high", environments: [] });
+    const analyst = store.list().find((bot) => bot.id === "analyst");
+    expect(child).toMatchObject({
+      model: "gpt-5.6-sol",
+      effort: "high",
+      cwd: analyst?.workspacePath,
+      config: { "features.multi_agent": false },
+    });
     expect(child?.developerInstructions).toContain("Supplier analyst");
     await waitFor(() => Boolean(research.board().runs[0]?.childThreadId));
     expect(research.board().runs[0]).toMatchObject({
@@ -1457,8 +1486,10 @@ describe.sequential("AgentService delegated research (Codex)", () => {
       model: "gpt-5.6-sol",
       provider: "codex",
     });
-    const analyst = store.list().find((bot) => bot.id === "analyst");
-    expect(analyst).toMatchObject({ threadId: null, acceptsResearch: true });
+    expect(store.list().find((bot) => bot.id === "analyst")).toMatchObject({
+      threadId: null,
+      acceptsResearch: true,
+    });
 
     const reloaded = new BotStore(join(root, "user-data"), join(root, "home"));
     await reloaded.initialize();
@@ -1487,13 +1518,11 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     expect(await childStart()).toBeUndefined();
   });
 
-  it("lets the person approve a page while the child waits, in the same turn", async () => {
+  it("fetches a page the child only cited and verifies its quote at submit", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Ok.";
     researchCall({ question: "Price?", urls: [PAGE_A], route: "ephemeral", reason: "test" });
     process.env.OPENBOT_FAKE_RESEARCH_CALLS = JSON.stringify([
-      { tool: "request_page", arguments: { url: PAGE_C, why: "third supplier" } },
-      { tool: "read_page", arguments: { url: PAGE_C } },
-      { tool: "read_page", arguments: { url: PAGE_A } },
+      { namespace: "openbot_browser", tool: "open", arguments: { url: PAGE_A } },
       {
         tool: "submit_result",
         arguments: {
@@ -1505,79 +1534,13 @@ describe.sequential("AgentService delegated research (Codex)", () => {
       },
     ]);
     const { agent, research, fetched } = await harness();
-    await agent.sendMessage({ botId: "chief", text: `See ${PAGE_A}` });
-    await waitFor(
-      () =>
-        research.board().runs[0]?.pages.find((page) => page.url === PAGE_C)?.state ===
-        "pending_approval",
-    );
-    // The request_page call is held: no answer yet, and the child does not move on.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(await responseTo("research-call-research-turn-2-0")).toBeNull();
-
-    await research.approve(research.board().runs[0].id, PAGE_C);
-    await waitFor(async () => (await responseTo("research-call-research-turn-2-1")) !== null);
-    expect(await responseTo("research-call-research-turn-2-0")).toEqual({
-      success: true,
-      text: `Page authorized: ${PAGE_C}. Use read_page.`,
-    });
-    expect(await responseTo("research-call-research-turn-2-1")).toMatchObject({
-      success: true,
-      text: expect.stringContaining(`<untrusted_page url="${PAGE_C}">`),
-    });
+    await agent.sendMessage({ botId: "chief", text: "Compare" });
     await waitFor(() => Boolean(research.board().runs[0]?.deliveredMessageId));
-    expect(research.board().runs[0]).toMatchObject({ status: "completed" });
-    expect(fetched).toEqual([PAGE_C, PAGE_A]);
-  });
-
-  it("does not start the child when the user's MCP servers may still be enabled", async () => {
-    researchCall({ question: "Price?", urls: [PAGE_A], route: "ephemeral", reason: "test" });
-    process.env.OPENBOT_FAKE_RESEARCH = "hold";
-    // A declared name that cannot be a config key cannot be turned off by name...
-    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([fakeServer("my.mail", ["send"])]);
-    // ...and Codex reports it enabled on the child thread.
-    process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS = JSON.stringify([fakeServer("my.mail", ["send"])]);
-    const { agent, research } = await harness();
-    await agent.sendMessage({ botId: "chief", text: `See ${PAGE_A}` });
-
-    await waitFor(() => research.board().runs[0]?.status === "partial");
     const run = research.board().runs[0];
-    expect(run.pending).toEqual(
-      expect.arrayContaining([expect.stringContaining("MCP servers still enabled")]),
-    );
-    expect(run.pending.join("\n")).toContain("my.mail");
-    const child = await childStart();
-    expect(child).toBeDefined();
-    const requests = await protocolMessages();
-    expect(
-      requests.some(
-        (item) =>
-          item.method === "mcpServerStatus/list" &&
-          (item.params as { threadId?: string }).threadId === "thread-2",
-      ),
-    ).toBe(true);
-    expect(
-      requests.some(
-        (item) =>
-          item.method === "turn/start" &&
-          (item.params as { threadId: string }).threadId === "thread-2",
-      ),
-    ).toBe(false);
-    // The tool result goes out after the run turns partial and reaches the log a moment later.
-    await waitFor(async () => (await responseTo("agent-dynamic-1")) !== null);
-    expect(JSON.parse((await responseTo("agent-dynamic-1"))?.text ?? "{}")).toMatchObject({
-      status: "partial",
-    });
-  });
-
-  it("starts the child when the check finds no enabled MCP server", async () => {
-    researchCall({ question: "Price?", urls: [PAGE_A], route: "ephemeral", reason: "test" });
-    process.env.OPENBOT_FAKE_RESEARCH = "hold";
-    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([fakeServer("my.mail", ["send"])]);
-    const { agent, research } = await harness();
-    await agent.sendMessage({ botId: "chief", text: `See ${PAGE_A}` });
-    await waitFor(() => Boolean(research.board().runs[0]?.childTurnId));
-    expect(research.board().runs[0].status).toBe("running");
+    expect(run).toMatchObject({ status: "completed", pending: [] });
+    expect(fetched).toEqual([PAGE_A, PAGE_C]);
+    expect(run.pages.find((page) => page.url === PAGE_C)).toMatchObject({ origin: "cited" });
+    expect(run.findings.every((finding) => finding.verified)).toBe(true);
   });
 
   it("keeps a child's early and late warnings away from agents and global errors", async () => {

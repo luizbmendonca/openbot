@@ -1,16 +1,15 @@
 import { isAbsolute, relative, resolve } from "node:path";
 import { normalizeResearchUrl, type ResearchService } from "../backend/research-service";
-import { IPC_CHANNELS } from "../shared/ipc";
+import { type ConversationSnapshot, IPC_CHANNELS } from "../shared/ipc";
 
 type Handler = (...arguments_: unknown[]) => unknown;
 
 export interface ResearchIpcDependencies {
   /** Registers a renderer-trusted handler (handleTrusted in the app). */
   handle: (channel: string, handler: Handler) => void;
-  service: Pick<
-    ResearchService,
-    "board" | "get" | "approve" | "deny" | "revoke" | "cancel" | "capturePage"
-  >;
+  service: Pick<ResearchService, "board" | "get" | "revoke" | "cancel">;
+  /** A run's child chat (ResearchConversations.read). */
+  conversation: (runId: string) => Promise<ConversationSnapshot>;
   /** userData/research: the only folder captures may be opened from. */
   researchRoot: string;
   /** shell.openPath: resolves to an error message, empty on success. */
@@ -27,11 +26,8 @@ export function registerResearchHandlers(deps: ResearchIpcDependencies): void {
   handle(IPC_CHANNELS.researchBoard, (botId) =>
     service.board(botId === undefined || botId === null ? undefined : requireId(botId, "botId")),
   );
-  handle(IPC_CHANNELS.researchApprove, (runId, url) =>
-    service.approve(requireId(runId, "runId"), requireResearchUrl(url)),
-  );
-  handle(IPC_CHANNELS.researchDeny, (runId, url) =>
-    service.deny(requireId(runId, "runId"), requireResearchUrl(url)),
+  handle(IPC_CHANNELS.researchConversation, (runId) =>
+    deps.conversation(requireId(runId, "runId")),
   );
   handle(IPC_CHANNELS.researchRevoke, (botId, url) =>
     service.revoke(requireId(botId, "botId"), requireResearchUrl(url)),

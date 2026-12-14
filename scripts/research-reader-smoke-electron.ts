@@ -30,6 +30,22 @@ const server = createServer((request, response) => {
     response.end();
     return;
   }
+  if (path === "/redirect-target") {
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    response.end("<title>Destino</title><p>Página depois do redirecionamento.</p>");
+    return;
+  }
+  const hop = /^\/hop-(\d+)$/.exec(path);
+  if (hop) {
+    response.writeHead(302, { location: `/hop-${Number(hop[1]) + 1}` });
+    response.end();
+    return;
+  }
+  if (path === "/to-file") {
+    response.writeHead(302, { location: "file:///etc/passwd" });
+    response.end();
+    return;
+  }
   if (path === "/missing") {
     response.writeHead(404, { "content-type": "text/html" });
     response.end("<p>not here</p>");
@@ -99,8 +115,20 @@ async function main(): Promise<void> {
     check(second.text.includes("R$ 120"), "page can be read again");
     check(cookiesSeen.length === 0, "no cookie is sent back after Set-Cookie");
 
-    const redirect = await rejects(reader.readPage({ runId, url: `${origin}/redirect` }));
-    check(redirect.length > 0, `redirect is refused (${redirect})`);
+    const redirected = await reader.readPage({ runId, url: `${origin}/redirect` });
+    check(
+      redirected.text.includes("Página depois do redirecionamento.") &&
+        redirected.finalUrl === `${origin}/redirect-target`,
+      "an http(s) redirect is followed and the final address is returned",
+    );
+    check(page.finalUrl === `${origin}/supplier-a`, "a page without redirect keeps its address");
+    const loop = await rejects(reader.readPage({ runId, url: `${origin}/hop-1` }));
+    check(
+      requests.filter((line) => line.startsWith("GET /hop-")).length === 4,
+      `at most three redirects are followed (${loop})`,
+    );
+    const toFile = await rejects(reader.readPage({ runId, url: `${origin}/to-file` }));
+    check(toFile.length > 0, `a redirect to a non-HTTP address is refused (${toFile})`);
     const missing = await rejects(reader.readPage({ runId, url: `${origin}/missing` }));
     check(missing.includes("404"), "HTTP errors are reported");
     const scheme = await rejects(reader.readPage({ runId, url: "file:///etc/passwd" }));
@@ -113,11 +141,11 @@ async function main(): Promise<void> {
       "/script.js",
       "/pixel.png",
       "/frame",
-      "/redirect-target",
+      "/hop-5",
       "/favicon.ico",
     ];
     const leaked = requests.filter((line) => forbidden.some((path) => line.endsWith(` ${path}`)));
-    check(leaked.length === 0, `no subresource or redirect target was requested (${leaked})`);
+    check(leaked.length === 0, `no subresource or extra redirect was requested (${leaked})`);
     check(
       requests.every((line) => line.startsWith("GET ")),
       `only GET requests reached the server: ${requests.join(", ")}`,

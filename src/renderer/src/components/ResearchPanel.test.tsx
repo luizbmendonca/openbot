@@ -30,12 +30,12 @@ function makeRun(patch: Partial<ResearchRun> = {}): ResearchRun {
     pages: [
       {
         url: PAGE_A,
-        state: "authorized",
-        via: "message",
+        state: "available",
+        origin: "request",
         title: "Fornecedor A",
         capturePath: "/tmp/capture-a.png",
       },
-      { url: PAGE_B, state: "authorized", via: "message" },
+      { url: PAGE_B, state: "available", origin: "request" },
     ],
     findings: [
       { claim: "A custa 10 por mês", url: PAGE_A, quote: "Plano básico: 10/mês", verified: true },
@@ -52,7 +52,7 @@ function makeRun(patch: Partial<ResearchRun> = {}): ResearchRun {
     ],
     pending: ["Preço do fornecedor C sem fonte"],
     summary: "A é o mais barato.",
-    transcript: [
+    legacyTranscript: [
       { at: "2026-12-14T12:00:00.000Z", kind: "tool", text: "read_page fornecedor-a" },
       { at: "2026-12-14T12:00:05.000Z", kind: "agent", text: "Comparando os dois planos." },
     ],
@@ -76,8 +76,7 @@ beforeEach(() => {
     value: {
       research: {
         board: vi.fn(async () => current),
-        approve: vi.fn(async () => makeRun()),
-        deny: vi.fn(async () => makeRun()),
+        conversation: vi.fn(),
         revoke: vi.fn(async () => undefined),
         cancel: vi.fn(async () => makeRun({ status: "cancelled" })),
         openCapture: vi.fn(async () => undefined),
@@ -235,29 +234,6 @@ describe("ResearchPanel", () => {
       target: { value: "analyst" },
     });
     expect(await screen.findByText("Pergunta de outro agente")).toBeInTheDocument();
-  });
-
-  it("approves and denies a page waiting for approval", async () => {
-    const run = makeRun({
-      status: "awaiting_approval",
-      pages: [
-        { url: PAGE_A, state: "authorized", via: "message" },
-        { url: PAGE_C, state: "pending_approval", via: "approval", why: "tabela de preços" },
-      ],
-    });
-    current = makeBoard([run]);
-    renderPanel(current);
-
-    expect(screen.getByTestId("research-status")).toHaveTextContent("awaiting approval");
-    expect(screen.getByText("Reason: tabela de preços")).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole("button", { name: `Approve ${PAGE_C}` }));
-    await waitFor(() =>
-      expect(window.openbot.research.approve).toHaveBeenCalledWith("run-1", PAGE_C),
-    );
-    await waitFor(() => expect(window.openbot.research.board).toHaveBeenCalledTimes(2));
-    await fireEvent.click(screen.getByRole("button", { name: `Deny ${PAGE_C}` }));
-    await waitFor(() => expect(window.openbot.research.deny).toHaveBeenCalledWith("run-1", PAGE_C));
-    expect(screen.queryByRole("button", { name: `Approve ${PAGE_A}` })).not.toBeInTheDocument();
   });
 
   it("cancels a running research and hides cancel once it is final", async () => {

@@ -1,26 +1,27 @@
-/** Delegated research: one child session reads authorized pages and returns sourced findings. */
+/** Delegated research: one child session reads pages and returns sourced findings. */
 
-export type ResearchStatus =
-  | "awaiting_approval"
-  | "running"
-  | "completed"
-  | "partial"
-  | "cancelled"
-  | "interrupted";
+export type ResearchStatus = "running" | "completed" | "partial" | "cancelled" | "interrupted";
 
 /** How the agent chose to run the research. The direct route answers in text and has no run. */
 export type ResearchRoute = "ephemeral" | "agent";
 
-export type ResearchPageState = "authorized" | "pending_approval" | "denied" | "revoked";
+/**
+ * "available": the research may use the page. "revoked": the person revoked it for this agent.
+ * "unavailable": the app's reader could not fetch it (see `error`).
+ */
+export type ResearchPageState = "available" | "revoked" | "unavailable";
+
+/**
+ * Why the page is part of the run: suggested in the request, read by the child with read_page, or
+ * only cited in the result (then the app fetched it to verify the quotes).
+ */
+export type ResearchPageOrigin = "request" | "read" | "cited";
 
 export interface ResearchPage {
   /** Normalized URL (http/https, no credentials, no fragment). */
   url: string;
   state: ResearchPageState;
-  /** Where the authorization came from: a person's message or an approval in the app. */
-  via: "message" | "approval";
-  /** Why the child asked for this page, when it asked for it. */
-  why?: string;
+  origin: ResearchPageOrigin;
   /** Text captured by the app's own reader; the only text quotes are verified against. */
   text?: string;
   title?: string;
@@ -33,7 +34,7 @@ export interface ResearchFinding {
   claim: string;
   url: string;
   quote: string;
-  /** True only when the quote occurs in the host-captured text of an authorized page. */
+  /** True only when the quote occurs in the host-captured text of a page that is not revoked. */
   verified: boolean;
 }
 
@@ -42,6 +43,7 @@ export interface ResearchContradiction {
   sides: ResearchFinding[];
 }
 
+/** The child transcript kept by version 1 runs, before child chats were saved as conversations. */
 export interface ResearchTranscriptEntry {
   at: string;
   kind: "agent" | "tool";
@@ -67,7 +69,8 @@ export interface ResearchRun {
   contradictions: ResearchContradiction[];
   pending: string[];
   summary?: string;
-  transcript: ResearchTranscriptEntry[];
+  /** Only on runs migrated from version 1; newer runs keep their child chat as a conversation. */
+  legacyTranscript?: ResearchTranscriptEntry[];
   deliveredMessageId: string | null;
   createdAt: string;
   finishedAt?: string;
@@ -80,7 +83,6 @@ export interface ResearchBoard {
 }
 
 export const RESEARCH_STATUS_LABELS: Record<ResearchStatus, string> = {
-  awaiting_approval: "awaiting approval",
   running: "running",
   completed: "completed",
   partial: "partial",
