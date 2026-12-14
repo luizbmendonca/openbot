@@ -144,5 +144,5 @@ endereço ou comando é a [fase 02A](../progression/qualquer-endereco-ou-comando
 com app próprio, como o Google, são a [fase 02B](../progression/servicos-com-app-proprio-e-catalogo.md).
 Ainda em 14/12/2026 o owner decidiu publicar o metadata document e a página de retorno do Bastion em
 `bastion.oddworks.space`, e pediu para liberar também um MCP interno ou caseiro dele. Isso virou a
-fase [MCP interno ou caseiro](../progression/mcp-interno-ou-caseiro.md). O Product Lead propõe
+fase [MCP interno ou caseiro](../progression/mcp-interno-ou-caseiro.md). O owner escolheu
 colocá-la entre a 02A e a 02B, com o login com um cliente informado pela pessoa.

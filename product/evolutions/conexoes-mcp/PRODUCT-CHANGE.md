@@ -2,7 +2,7 @@
 schema_version: "product-change/1"
 product_id: "bastion"
 evolution_id: "conexoes-mcp"
-updated_at: "2026-12-14T14:35:00Z"
+updated_at: "2026-12-14T14:45:00Z"
 ---
 
 # Product Change — Conexões MCP de um operador
@@ -292,10 +292,10 @@ não quiser ser perguntado a cada vez. A pessoa continua criando o próprio app,
 a entrada na lista de espera da Figma. Os servidores da comunidade saem desta evolução e vão para a
 [issue #51](https://github.com/luizbmendonca/openbot/issues/51). No mesmo recado, ele pediu para liberar também um MCP dele, interno ou caseiro, com OAuth e
 com as outras formas importantes. Isso virou a fase
-[MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md). `[INFERRED]` O owner não disse onde
-ela entra na ordem. O Product Lead propõe logo depois da 02A e antes da 02B, e passa para ela o
-login com um cliente informado, que estava na 02B aprovada. A consequência é que o passo a passo do
-Google, o pedido original, vem uma fase depois. O owner pode inverter.
+[MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md). `[DECIDED]` Perguntado
+sobre a ordem, o owner escolheu em 14/12/2026 colocá-la logo depois da 02A e antes da 02B. Com
+isso, o login com um cliente informado, que estava na 02B, passa para ela, e o passo a passo do
+Google, o pedido original, vem uma fase depois e reaproveita esse login.
 
 Em 13–14/12/2026, depois de usar a fase 01, o owner pediu: trazer todos os MCPs de uma origem de
 uma vez (entrou na fase 01 antes do merge), um lugar central para ver tudo o que os agentes podem

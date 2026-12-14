@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "ready_for_development"
-updated_at: "2026-12-14T14:35:00Z"
+updated_at: "2026-12-14T14:45:00Z"
 ---
 
 # Product Progression — Conexões MCP de um operador
@@ -89,9 +89,9 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
   de acesso e plugins, ela deixava de ser pequena e testável. O conteúdo da antiga fase 02 está
   todo coberto por 02A, 02B e 02C. O brief da 02C mantém o arquivo da antiga fase 02.
 - Ajuste de 14/12/2026 (respostas do owner): entrou a fase 02A2, MCP interno ou caseiro, logo
-  depois da 02A. `[INFERRED]` A posição antes da 02B é proposta do Product Lead, porque o login com
-  um cliente informado é a base do passo a passo da 02B. O owner pode inverter. O login com cliente
-  informado para servidores fora do catálogo saiu da 02B e foi para a 02A2, também como proposta. A consequência é que o passo a passo do Google vem uma fase depois. Os servidores da
+  depois da 02A. `[DECIDED]` O owner escolheu em 14/12/2026 a posição antes da 02B, porque o
+  login com um cliente informado é a base do passo a passo da 02B. Com isso, esse login saiu da 02B
+  e foi para a 02A2, e o passo a passo do Google vem uma fase depois. Os servidores da
   comunidade saíram do catálogo e foram para a [issue #51](https://github.com/luizbmendonca/openbot/issues/51). O brief da 02A não mudou.
 - `[DECIDED]` Com conexão direta, um agente passa a poder escrever em serviços como Slack e Stripe.
   O owner confirmou em 14/12/2026 que o controle por agente e a confirmação de escrita vêm logo
