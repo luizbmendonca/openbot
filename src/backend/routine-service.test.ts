@@ -5,7 +5,7 @@ import { connect, createServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Occurrence, RoutineDraft, RoutineSchedule } from "../shared/routines";
+import type { Occurrence, RoutineBoard, RoutineDraft, RoutineSchedule } from "../shared/routines";
 import { randomMinutes } from "./routine-schedule";
 import {
   type RoutinePort,
@@ -820,6 +820,34 @@ describe("RoutineService missed runs with ask", () => {
     await reopenAt("2026-12-14T14:05:00Z");
     return routine;
   }
+
+  it("tells listeners about missed runs that start() records", async () => {
+    await reopenAt("2026-12-14T08:10:00Z");
+    await service.save(null, 0, { ...DRAFT, schedule: EVERY_30 });
+    now = Date.parse("2026-12-14T08:20:00Z");
+    await service.tick();
+    await service.stop();
+    now = Date.parse("2026-12-14T14:05:00Z");
+    service = await open({ start: false });
+    const boards: RoutineBoard[] = [];
+    service.onChanged((board) => boards.push(board));
+    const before = service.board();
+    expect(before.routines[0].missed).toBeUndefined();
+    await service.start();
+    const last = boards.at(-1);
+    expect(last?.routines[0].missed?.count).toBe(12);
+    expect(last?.revision).toBeGreaterThan(before.revision);
+    expect(service.board().revision).toBe(last?.revision);
+  });
+
+  it("tells listeners once routines started even when nothing changed", async () => {
+    await service.stop();
+    service = await open({ start: false });
+    const listener = vi.fn();
+    service.onChanged(listener);
+    await service.start();
+    expect(listener).toHaveBeenCalledOnce();
+  });
 
   it("asks instead of running the slots that came due while the app was closed", async () => {
     const routine = await missedWhileClosed();

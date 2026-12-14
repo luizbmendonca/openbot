@@ -5097,6 +5097,44 @@ textarea {
   margin: 0;
 }
 
+.missed-runs-notice {
+  position: absolute;
+  z-index: 30;
+  top: 56px;
+  left: 50%;
+  display: flex;
+  max-width: min(560px, calc(100% - 32px));
+  align-items: center;
+  gap: 10px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(201, 161, 74, 0.45);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 8px 8px 8px 14px;
+  color: var(--text-primary);
+  font-size: 13px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.missed-runs-notice p {
+  margin: 0;
+}
+
+.missed-runs-notice-dismiss {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 4px 8px;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.missed-runs-notice-dismiss:hover {
+  background: var(--openbot-hover);
+  color: var(--text-primary);
+}
+
 .account-menu-badge {
   margin-left: auto;
   border-radius: 999px;

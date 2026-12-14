@@ -46,7 +46,7 @@ function occurrence(patch: Partial<Occurrence>): Occurrence {
 }
 
 function board(routines: Routine[], occurrences: Occurrence[] = []): RoutineBoard {
-  return { routines, occurrences, webhook: { origin: null, error: null } };
+  return { routines, occurrences, webhook: { origin: null, error: null }, revision: 0 };
 }
 
 let current: RoutineBoard = board([]);
@@ -326,6 +326,22 @@ describe("RoutinesPanel", () => {
       expect(screen.queryByRole("region", { name: "Missed runs" })).not.toBeInTheDocument(),
     );
     expect(await screen.findByText(/^Schedule · version 1/)).toBeInTheDocument();
+  });
+
+  it("shows missed runs when the board changes while the panel is open", async () => {
+    current = board([ROUTINE]);
+    const [value, setValue] = createSignal<RoutineBoard | null>(board([ROUTINE]));
+    render(() => (
+      <RoutinesPanel bots={BOTS} board={value()} onBoardChange={setValue} onClose={vi.fn()} />
+    ));
+    expect(await screen.findByText("Supplier summary")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Missed runs" })).not.toBeInTheDocument();
+
+    const missed = { count: 2, from: 0, to: 0, identity: "daily.UTC.2026-12-14 09:00" };
+    setValue({ ...board([{ ...ROUTINE, missed }]), revision: 1 });
+    expect(await screen.findByRole("region", { name: "Missed runs" })).toHaveTextContent(
+      /Supplier summary: 2 runs were missed/,
+    );
   });
 
   it("dismisses missed runs", async () => {

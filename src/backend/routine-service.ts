@@ -123,6 +123,8 @@ export class RoutineService {
   readonly #sleepGapMs: number;
   readonly #webhook: RoutineWebhookServer;
   #webhookError: string | null = null;
+  /** Counts the changes told to listeners; a board carries it so a stale copy can be ignored. */
+  #revision = 0;
   #webhookSync: Promise<void> = Promise.resolve();
   #timer: ReturnType<typeof setInterval> | null = null;
   #started = false;
@@ -151,6 +153,7 @@ export class RoutineService {
       routines: [...state.routines].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       occurrences: [...state.occurrences].reverse(),
       webhook: { origin: this.#webhook.origin, error: this.#webhookError },
+      revision: this.#revision,
     });
   }
 
@@ -246,6 +249,9 @@ export class RoutineService {
     }, this.#tickMs);
     this.#timer.unref?.();
     await Promise.all([this.tick(), this.#syncWebhook()]);
+    // Listeners always hear once that the routines started, so a board read before start() (for
+    // example without the missed runs its first tick recorded) is replaced.
+    if (!this.#stopped) this.#changed();
   }
 
   /** Stops the schedule and the webhook, then waits for deliveries in flight. */
@@ -845,6 +851,7 @@ export class RoutineService {
   }
 
   #changed(): void {
+    this.#revision += 1;
     if (!this.#listeners.size) return;
     const board = this.board();
     for (const listener of this.#listeners) listener(board);

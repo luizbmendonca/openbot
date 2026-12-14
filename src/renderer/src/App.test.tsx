@@ -378,6 +378,125 @@ describe("OpenBot connected desktop shell", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows missed routine runs reported after the Routines panel opened", async () => {
+    const routine = {
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "Supplier summary",
+      botId: "chief",
+      text: "Summarize",
+      schedule: {
+        kind: "interval" as const,
+        everyMinutes: 30,
+        zone: "UTC",
+        missed: "ask" as const,
+      },
+      requiresApproval: false,
+      emailResult: false,
+      endsAt: null,
+      version: 1,
+      checkedAt: 0,
+      webhookKey: null,
+      createdAt: "2026-12-14T12:00:00.000Z",
+      updatedAt: "2026-12-14T12:00:00.000Z",
+    };
+    const empty = {
+      routines: [routine],
+      occurrences: [],
+      webhook: { origin: null, error: null },
+      revision: 0,
+    };
+    // The panel's own read is answered only after the service pushed the missed runs.
+    let answer: (board: typeof empty) => void = () => undefined;
+    const board = vi
+      .fn()
+      .mockResolvedValueOnce(empty)
+      .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      .mockResolvedValue(empty);
+    Object.assign(window.openbot, { routines: { board } });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Routines/ }));
+    await screen.findByRole("dialog", { name: "Routines" });
+    expect(screen.queryByRole("region", { name: "Missed runs" })).not.toBeInTheDocument();
+
+    const missed = { count: 2, from: 0, to: 0, identity: "interval.UTC.2026-12-14 14:00" };
+    emitAgentEvent?.({
+      type: "routines-changed",
+      board: { ...empty, routines: [{ ...routine, missed }], revision: 1 },
+    });
+    expect(await screen.findByRole("region", { name: "Missed runs" })).toBeInTheDocument();
+    // The older read does not hide them again.
+    answer(empty);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByRole("region", { name: "Missed runs" })).toBeInTheDocument();
+  });
+
+  it("shows a notice in the main window for missed routine runs", async () => {
+    const routine = {
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "Supplier summary",
+      botId: "chief",
+      text: "Summarize",
+      schedule: {
+        kind: "interval" as const,
+        everyMinutes: 30,
+        zone: "UTC",
+        missed: "ask" as const,
+      },
+      requiresApproval: false,
+      emailResult: false,
+      endsAt: null,
+      version: 1,
+      checkedAt: 0,
+      webhookKey: null,
+      createdAt: "2026-12-14T12:00:00.000Z",
+      updatedAt: "2026-12-14T12:00:00.000Z",
+    };
+    const empty = {
+      routines: [routine],
+      occurrences: [],
+      webhook: { origin: null, error: null },
+      revision: 0,
+    };
+    Object.assign(window.openbot, { routines: { board: vi.fn().mockResolvedValue(empty) } });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    expect(screen.queryByRole("status", { name: "Missed routine runs" })).not.toBeInTheDocument();
+
+    const missed = { count: 2, from: 0, to: 0, identity: "interval.UTC.2026-12-14 14:00" };
+    const withMissed = { ...empty, routines: [{ ...routine, missed }], revision: 1 };
+    emitAgentEvent?.({ type: "routines-changed", board: withMissed });
+    const notice = await screen.findByRole("status", { name: "Missed routine runs" });
+    expect(notice).toHaveTextContent("2 routine runs were missed while Bastion was closed.");
+
+    await fireEvent.click(within(notice).getByRole("button", { name: "Review" }));
+    expect(await screen.findByRole("dialog", { name: "Routines" })).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Missed routine runs" })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    await fireEvent.click(
+      within(await screen.findByRole("status", { name: "Missed routine runs" })).getByRole(
+        "button",
+        { name: "Dismiss the missed runs notice" },
+      ),
+    );
+    expect(screen.queryByRole("status", { name: "Missed routine runs" })).not.toBeInTheDocument();
+
+    // Runs missed later show it again.
+    emitAgentEvent?.({
+      type: "routines-changed",
+      board: {
+        ...withMissed,
+        routines: [{ ...routine, missed: { ...missed, count: 3 } }],
+        revision: 2,
+      },
+    });
+    expect(await screen.findByRole("status", { name: "Missed routine runs" })).toHaveTextContent(
+      "3 routine runs were missed",
+    );
+  });
+
   it("opens Connections from the account menu next to providers and permissions", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });

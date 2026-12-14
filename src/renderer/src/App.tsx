@@ -31,6 +31,7 @@ import { EmailConnectorPanel } from "./components/EmailConnectorPanel";
 import { EmailSendDialog } from "./components/EmailSendDialog";
 import { EmailSendStatus } from "./components/EmailSendStatus";
 import { InitialSetup } from "./components/InitialSetup";
+import { MissedRunsNotice } from "./components/MissedRunsNotice";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
 import { RoutinesPanel } from "./components/RoutinesPanel";
 import { Sidebar, type SidebarAgentState } from "./components/Sidebar";
@@ -143,6 +144,12 @@ export function App() {
   const [connectionSetup, setConnectionSetup] = createSignal<ConnectionSetupSnapshot | null>(null);
   const [routinesOpen, setRoutinesOpen] = createSignal(false);
   const [routineBoard, setRoutineBoard] = createSignal<RoutineBoard | null>(null);
+  /**
+   * Shows a routine board unless a newer one is already shown: a board the window fetched can
+   * arrive after a change the service pushed, and must not hide what that change showed.
+   */
+  const applyRoutineBoard = (board: RoutineBoard) =>
+    setRoutineBoard((current) => (current && board.revision < current.revision ? current : board));
   const [emailOpen, setEmailOpen] = createSignal(false);
   const [emailBoard, setEmailBoard] = createSignal<EmailBoard | null>(null);
   const [emailDialog, setEmailDialog] = createSignal<{ botId: string; messageId: string } | null>(
@@ -193,7 +200,7 @@ export function App() {
     // Loaded at once so missed routine runs show on the Routines menu entry.
     void Promise.resolve()
       .then(() => window.openbot.routines.board())
-      .then((board) => setRoutineBoard((current) => current ?? board))
+      .then(applyRoutineBoard)
       .catch(() => undefined);
     void window.openbot.update
       .getStatus()
@@ -303,7 +310,7 @@ export function App() {
         setConnectionSetup(event.session.open ? event.session : null);
         return;
       case "routines-changed":
-        setRoutineBoard(event.board);
+        applyRoutineBoard(event.board);
         return;
       case "email-changed":
         setEmailBoard(event.board);
@@ -780,6 +787,9 @@ export function App() {
               if (botId) setEmailDialog({ botId, messageId });
             }}
           />
+          <Show when={!routinesOpen()}>
+            <MissedRunsNotice board={routineBoard()} onReview={() => setRoutinesOpen(true)} />
+          </Show>
           <Show when={connectionsOpen()}>
             <ConnectionsPanel
               agentStatus={agentStatus()}
@@ -794,7 +804,7 @@ export function App() {
             <RoutinesPanel
               bots={botList().map((bot) => ({ id: bot.id, name: bot.name }))}
               board={routineBoard()}
-              onBoardChange={setRoutineBoard}
+              onBoardChange={applyRoutineBoard}
               renderEmailStatus={(occurrence) => (
                 <Show when={routineEmailSends()[occurrence.id]}>
                   {(send) => <EmailSendStatus send={send()} compact />}

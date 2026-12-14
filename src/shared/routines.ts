@@ -148,6 +148,11 @@ export interface RoutineBoard {
   /** Newest first. */
   occurrences: Occurrence[];
   webhook: { origin: string | null; error: string | null };
+  /**
+   * Grows with each change pushed to the window; a board with a lower revision is older than one
+   * already shown. Restarts at 0 with the app.
+   */
+  revision: number;
 }
 
 export const FINAL_OCCURRENCE_STATES: readonly OccurrenceState[] = [
