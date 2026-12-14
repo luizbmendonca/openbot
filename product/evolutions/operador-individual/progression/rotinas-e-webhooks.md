@@ -8,10 +8,10 @@ disparo produz uma única entrega.
 
 ## O que uma rotina faz
 
-- `[ASSUMED]` Uma rotina é um pedido fixo para um agente. A cada disparo, o Bastion entrega esse
+- `[DECIDED]` Uma rotina é um pedido fixo para um agente. A cada disparo, o Bastion entrega esse
   pedido uma única vez na conversa do agente, e o trabalho do agente e a resposta dele ficam nessa
-  conversa. A entrega é a mensagem do disparo na fila do agente. O owner confirma esta leitura no
-  início do Development; se escolher outra, este texto muda antes do código.
+  conversa. A entrega é a mensagem do disparo na fila do agente. O owner escolheu esta leitura em
+  14/12/2026, entre ela, o formato do piloto e os dois juntos.
 - O dono da rotina é o agente que recebe o pedido. O destino é a conversa desse agente.
 - No piloto, a rotina publicava um conteúdo fixo numa caixa local, sem agente. A agenda, o webhook,
   a identidade da ocorrência e a reconciliação do piloto continuam como referência.
