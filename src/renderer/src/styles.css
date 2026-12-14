@@ -6384,3 +6384,225 @@ textarea {
 .agent-routines .connections-list {
   margin-top: 16px;
 }
+
+/* Direct connections: "Configured directly in Bastion" group and the add dialog. */
+.connections-group-title {
+  margin: 18px 0 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.connections-list .connections-group-title:first-child {
+  margin-top: 0;
+}
+
+.connection-state-needs-connect {
+  color: #e7c27a;
+}
+
+.direct-connection-address code,
+.direct-add-target,
+.direct-add-command-line code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+}
+
+.direct-connection-actions,
+.direct-remove-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.direct-remove-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  border: 1px solid rgba(255, 130, 120, 0.35);
+  border-radius: 9px;
+  padding: 8px 10px;
+}
+
+.direct-remove-actions {
+  justify-content: flex-start;
+}
+
+.direct-remove-button {
+  color: #ff8278;
+}
+
+.direct-reconnect-needed {
+  color: #e7c27a;
+}
+
+.direct-add {
+  margin-top: 22px;
+  border: 1px solid var(--openbot-line);
+  border-radius: 12px;
+  padding: 14px;
+  background: #101010;
+}
+
+.direct-add h2 {
+  margin: 0 0 8px;
+  color: var(--text-primary);
+  font-size: 15px;
+}
+
+.direct-add-target {
+  margin: 0 0 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.direct-add-enter,
+.direct-add-key,
+.direct-add-env {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.direct-add-env {
+  margin: 10px 0 0;
+  border: 1px solid var(--openbot-line);
+  border-radius: 9px;
+  padding: 10px;
+}
+
+.direct-add-env legend {
+  padding: 0 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.direct-add label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.direct-add input,
+.direct-add textarea {
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: #0a0a0a;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+
+.direct-add textarea {
+  min-height: 44px;
+  resize: vertical;
+}
+
+.direct-add-waiting {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 6px 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.direct-add-spinner {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  border-top-color: var(--text-primary);
+  border-radius: 50%;
+  animation: account-update-spin 800ms linear infinite;
+}
+
+.direct-add-explanation {
+  margin: 0 0 6px;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.direct-add-command-line {
+  margin: 8px 0;
+  border-radius: 9px;
+  padding: 9px 11px;
+  background: #0a0a0a;
+  color: var(--text-primary);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.direct-add-command dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.direct-add-command dt {
+  color: var(--text-muted);
+}
+
+.direct-add-command dd {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.direct-add-unpinned {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.direct-add-tools {
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.direct-add-tool {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 6px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.direct-add-tool + .direct-add-tool {
+  border-top: 1px solid var(--openbot-line);
+}
+
+.direct-add-tool strong {
+  color: var(--text-primary);
+}
+
+.direct-add-tool small {
+  flex-basis: 100%;
+  color: var(--text-muted);
+}
+
+.direct-add-tool-writes strong,
+.direct-add-tool-badge {
+  color: #e0b25c;
+}
+
+.direct-add-tool-badge {
+  border-radius: 999px;
+  padding: 1px 7px;
+  background: rgba(224, 178, 92, 0.12);
+  font-size: 11px;
+}

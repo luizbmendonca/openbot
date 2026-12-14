@@ -82,6 +82,8 @@ function renderPanel(status: AgentStatus = READY, initial: McpConnection[] = [])
         setup={setup()}
         onConnectionsChange={setConnections}
         onSetupChange={setSetupSignal}
+        directFlow={null}
+        onDirectFlowChange={() => undefined}
         onClose={onClose}
       />
     );
@@ -395,6 +397,8 @@ describe("ConnectionsPanel", () => {
           setup={setup()}
           onConnectionsChange={setConnections}
           onSetupChange={setSetupSignal}
+          directFlow={null}
+          onDirectFlowChange={() => undefined}
           onClose={onClose}
         />
       );
