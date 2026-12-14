@@ -27,6 +27,11 @@ sem mudança de escopo.
 **Dependência declarada:** a evolução `operador-individual`, pelo contrato comum de provedores da
 fase 01 e pelo pacote da fase 05.
 
+`[INFERRED]` A evolução [`historico-entre-provedores`](../historico-entre-provedores/PRODUCT-CHANGE.md),
+decidida depois, leva a transcrição e a sessão por provedor para Codex, Claude e Copilot. Quando
+esta evolução começar, ela pode reaproveitar isso nas trocas com modelos locais. Não é dependência
+declarada.
+
 ## Mandato da mudança
 
 - `[DECIDED]` Vem depois da primeira versão empacotada do operador individual.
