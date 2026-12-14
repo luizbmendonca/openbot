@@ -2,6 +2,7 @@
 
 ## Resultado
 
+É o mesmo padrão de um coordenador que abre uma frente de trabalho separada e recebe só o resultado.
 A pessoa pede uma pesquisa e o agente a executa numa sessão filha. A conversa principal recebe os
 achados, a fonte de cada um, as contradições e o que ficou sem resposta.
 
@@ -22,7 +23,7 @@ revoga uma página e pede de novo. Cancela uma pesquisa no meio e confere que na
 
 ## Base acumulada
 
-As fases 01 e 02.
+As fases 01 e 02. Não depende de recibos nem de modelos locais.
 
 ## Fora desta fase
 

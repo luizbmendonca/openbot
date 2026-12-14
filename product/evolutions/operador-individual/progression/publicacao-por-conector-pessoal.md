@@ -2,6 +2,7 @@
 
 ## Resultado
 
+Em uma frase: o agente manda o resultado de um trabalho para o e-mail da pessoa, uma única vez.
 A pessoa envia um resultado por e-mail a partir de uma conversa ou de uma rotina, com aprovação, e
 consegue conferir o recibo depois.
 
@@ -20,7 +21,7 @@ Aprova um envio para uma caixa de teste, derruba a rede depois do aceite e reini
 
 ## Base acumulada
 
-As fases 02 e 04.
+A fase 02 (rotinas).
 
 ## Fora desta fase
 

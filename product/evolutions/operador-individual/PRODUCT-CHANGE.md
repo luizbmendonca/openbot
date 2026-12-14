@@ -2,7 +2,7 @@
 schema_version: "product-change/1"
 product_id: "bastion"
 evolution_id: "operador-individual"
-updated_at: "2026-12-14T01:15:00Z"
+updated_at: "2026-12-14T01:20:00Z"
 ---
 
 # Product Change — Um operador que continua o trabalho
@@ -12,7 +12,7 @@ updated_at: "2026-12-14T01:15:00Z"
 > um agente pesquisar e recebe os achados com fonte, e agenda trabalho que roda uma única vez por
 > disparo. A memória da conversa é a do provedor. A memória própria do Bastion saiu desta evolução
 > e virou a [issue #27](https://github.com/luizbmendonca/openbot/issues/27).
-> Recomendação: começar pela fase 01 depois do merge da PR #25.
+> O owner ordenou as fases em 13/12/2026: mais provedores primeiro, depois o agendador.
 
 Migrado do [plano da Parte 1](https://github.com/luizbmendonca/openbot/blob/73bc2ab344c65a122cb817b56f87f5d5faad17b2/docs/evolucoes/operador-individual/PLANO-DE-EVOLUCAO.md) de
 10/12/2026 e redefinido pelo owner em 13/12/2026 (ver [Decisão do owner](#decisão-do-owner)). Este
@@ -28,7 +28,7 @@ pacote substitui a [PR #8](https://github.com/luizbmendonca/openbot/pull/8) como
   com fontes nem rotinas.
 - Agentes, conversas, workspace e o consentimento inicial continuam como na base.
 
-**Dependência:** nenhuma evolução irmã. As fases 05 e 06 convivem com as conexões da evolução
+**Dependência:** nenhuma evolução irmã. As fases 02 e 04 convivem com as conexões da evolução
 `conexoes-mcp`, sem depender delas.
 
 ## Mandato da mudança
@@ -51,8 +51,8 @@ de 73 campos no roteiro inédito e 38 de 42 em 200 turnos, sem custo extra. As d
 perderam em qualidade ou custaram cerca de 9 vezes a entrada.
 Fonte: [comparativo G04](https://github.com/luizbmendonca/openbot/blob/73bc2ab344c65a122cb817b56f87f5d5faad17b2/docs/evolucoes/operador-individual/G04-ESTRATEGIAS.md).
 
-**Primeiro marco.** A pessoa conversa com um modelo local já instalado, sem internet, e volta ao
-Codex na mesma conversa.
+**Primeiro marco.** A pessoa escolhe o GitHub Copilot como provedor de um agente e conversa com
+ele como já faz com Codex e Claude.
 
 ## Experiência que muda
 
@@ -122,3 +122,7 @@ provedores, e pacote com atualização.
 Em 13/12/2026, depois de ler a análise das PRs #5 e #8, o owner decidiu: separar em partes o que
 já está pronto e mesclar na `main`, deixar a memória OpenBot e o Siesta para uma evolução
 seguinte, e manter todo o histórico de testes do Codex nos branches atuais.
+
+No mesmo dia, ordenou as fases: mais provedores primeiro (o GitHub Copilot é fundamental), depois
+o agendador de rotinas, que é a fase mais importante, depois a pesquisa delegada. Autorizações com
+prazo e recibo e os modelos locais ficam para o fim.

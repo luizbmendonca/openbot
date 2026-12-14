@@ -2,6 +2,7 @@
 
 ## Resultado
 
+É o agendador do Bastion, e a fase que o owner considera a mais importante desta evolução.
 A pessoa dispara o mesmo trabalho à mão, por agenda com fuso ou por um evento autenticado. Cada
 disparo produz uma única entrega.
 
@@ -20,12 +21,14 @@ uma única entrega. Reenvia o mesmo evento duas vezes e confere o mesmo.
 
 ## Base acumulada
 
-As fases 01 e 02.
+A fase 01.
 
 ## Fora desta fase
 
 - Executor com o notebook desligado.
-- Envio por conector (fase 05).
+- Autorização com prazo e uso único (fase 05). Aqui a aprovação é simples: a pessoa aprova ou não
+  aquela versão.
+- Envio por conector (fase 04).
 
 ## Direção e decisões aplicáveis
 

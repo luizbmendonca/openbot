@@ -23,12 +23,11 @@ Volta ao Codex e continua a conversa.
 
 ## Base acumulada
 
-OpenBot v0.1.11 e o que estiver na `main`.
+As fases 01 a 05.
 
 ## Fora desta fase
 
 - Memória própria na troca de provedor ([issue #27](https://github.com/luizbmendonca/openbot/issues/27)).
-- Gemini, Grok e Copilot (fase 06).
 
 ## Direção e decisões aplicáveis
 

@@ -1,16 +1,16 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "shaping"
-updated_at: "2026-12-14T01:15:00Z"
+status: "ready_for_development"
+updated_at: "2026-12-14T01:20:00Z"
 ---
 
 # Product Progression — Um operador que continua o trabalho
 
-> **Próximo alvo proposto:** [Modelos locais na mesma conversa](progression/modelos-locais-na-mesma-conversa.md)
+> **Próximo alvo:** [Mais provedores](progression/mais-provedores.md)
 >
-> O mapa está em `shaping` e todas as fases estão `planned`. O owner escolhe ou ajusta o alvo. A
-> recomendação é começar depois do merge da PR #25, que mexe na mesma região do código.
+> Em 13/12/2026 o owner ordenou as fases e escolheu começar por mais provedores. A linha e a fase
+> 01 ficam `ready_for_development`. Uma tarefa de Development executa uma fase por vez.
 
 ## Base da mudança
 
@@ -22,12 +22,12 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Modelos locais na mesma conversa](progression/modelos-locais-na-mesma-conversa.md) | A pessoa conversa com Ollama ou LM Studio sem internet e troca de provedor sem perder a conversa. | planned |
-| 02 | [Autorizações, prazos e recibos](progression/autorizacoes-prazos-e-recibos.md) | A pessoa autoriza com prazo, define a guarda de uma informação e vê o recibo. O app confere na hora da ação. | planned |
-| 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente pesquisa numa sessão filha e a conversa recebe achados, fontes e lacunas. | planned |
-| 04 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | planned |
-| 05 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | A pessoa envia um resultado por e-mail com aprovação, e um envio incerto é reconciliado. | planned |
-| 06 | [Mais provedores](progression/mais-provedores.md) | Gemini, Grok e GitHub Copilot entram pelo mesmo contrato, com modelo de reserva e consumo visível. | planned |
+| 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | ready_for_development |
+| 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | planned |
+| 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | planned |
+| 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O agente manda o resultado para o e-mail da pessoa, com aprovação e sem envio duplicado. | planned |
+| 05 | [Autorizações, prazos e recibos](progression/autorizacoes-prazos-e-recibos.md) | A pessoa autoriza com prazo, define a guarda de uma informação e vê o recibo. O app confere na hora da ação. | planned |
+| 06 | [Modelos locais na mesma conversa](progression/modelos-locais-na-mesma-conversa.md) | A pessoa conversa com Ollama ou LM Studio sem internet e troca de provedor sem perder a conversa. | planned |
 | 07 | [Pacote e atualização](progression/pacote-e-atualizacao.md) | A pessoa instala o Bastion por um pacote próprio e atualiza sem perder o perfil. | planned |
 
 ## Cobertura da mudança
@@ -35,15 +35,15 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | Resultado da mudança | Status | Fase(s) |
 | --- | --- | --- |
 | Memória da conversa é a do provedor, sem seletor | DECIDED | todas |
-| Modelos locais e troca de provedor na mesma conversa | DECIDED | [01](progression/modelos-locais-na-mesma-conversa.md) |
-| Agente diz que falta a fonte depois de uma troca | EVIDENCED | [01](progression/modelos-locais-na-mesma-conversa.md) |
-| Autorização com prazo e uso único, conferida na ação | DECIDED | [02](progression/autorizacoes-prazos-e-recibos.md), [05](progression/publicacao-por-conector-pessoal.md) |
-| Prazo de guarda por fonte, com recibo | DECIDED | [02](progression/autorizacoes-prazos-e-recibos.md) |
-| Pedido de prazo interpretado pelo modelo e validado pelo app | ASSUMED | [02](progression/autorizacoes-prazos-e-recibos.md) |
+| GitHub Copilot, Gemini, Grok, modelo de reserva e consumo | DECIDED | [01](progression/mais-provedores.md) |
+| Rotinas por agenda e evento, uma entrega por disparo | DECIDED | [02](progression/rotinas-e-webhooks.md) |
 | Pesquisa em sessão filha com fontes | DECIDED | [03](progression/pesquisa-delegada-com-fontes.md) |
-| Rotinas por agenda e evento, uma entrega por disparo | DECIDED | [04](progression/rotinas-e-webhooks.md) |
-| Publicação com recibo e reconciliação | DECIDED | [05](progression/publicacao-por-conector-pessoal.md) |
-| Gemini, Grok, Copilot, modelo de reserva e consumo | DECIDED | [06](progression/mais-provedores.md) |
+| Publicação com aprovação e reconciliação | DECIDED | [04](progression/publicacao-por-conector-pessoal.md) |
+| Autorização com prazo e uso único, conferida na ação | DECIDED | [05](progression/autorizacoes-prazos-e-recibos.md) |
+| Prazo de guarda por fonte, com recibo | DECIDED | [05](progression/autorizacoes-prazos-e-recibos.md) |
+| Pedido de prazo interpretado pelo modelo e validado pelo app | ASSUMED | [05](progression/autorizacoes-prazos-e-recibos.md) |
+| Modelos locais e troca de provedor na mesma conversa | DECIDED | [06](progression/modelos-locais-na-mesma-conversa.md) |
+| Agente diz que falta a fonte depois de uma troca | EVIDENCED | [06](progression/modelos-locais-na-mesma-conversa.md) |
 | Pacote e atualização próprios | OPEN | [07](progression/pacote-e-atualizacao.md) |
 | Memória própria, seletor de estratégia e Siesta | EXCLUDED | fora — [issue #27](https://github.com/luizbmendonca/openbot/issues/27) |
 | Conexões MCP | EXCLUDED | fora — evolução `conexoes-mcp` |
@@ -51,8 +51,10 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 
 ## Ordem e interações
 
-- A fase 01 vem primeiro porque as outras precisam funcionar em qualquer provedor.
-- A fase 02 vem antes de 03, 04 e 05 porque elas usam autorização e recibo.
-- As fases 04 e 05 são as mais fáceis de trazer do piloto, porque não dependem da memória OpenBot.
-  O owner pode adiantá-las sem quebrar a ordem das demais.
+- A ordem é a prioridade do owner: provedores, agendador, pesquisa delegada, e o resto depois.
+- A fase 01 é quase toda construção nova. O piloto não tem versão autenticada desses provedores.
+- A fase 02 é a mais importante para o owner e a mais fácil de trazer do piloto, porque não depende
+  da memória OpenBot.
+- A fase 04 só faz sentido depois da 02, porque o envio mais comum é o resultado de uma rotina.
+- A fase 05 chega depois e passa a valer para as rotinas e publicações já entregues.
 - Cada fase é uma PR própria contra a `main`.

@@ -22,7 +22,7 @@ de novo.
 
 ## Base acumulada
 
-A fase 01.
+As fases 01 a 04. Passa a valer também para rotinas e publicações já entregues.
 
 ## Fora desta fase
 

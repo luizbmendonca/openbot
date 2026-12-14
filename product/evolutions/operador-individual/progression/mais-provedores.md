@@ -2,8 +2,8 @@
 
 ## Resultado
 
-Gemini, Grok e GitHub Copilot entram como provedores pelo mesmo contrato da fase 01. A pessoa
-escolhe um modelo de reserva e vê o consumo quando o provedor informa.
+GitHub Copilot, Gemini e Grok entram como provedores de um agente, ao lado de Codex e Claude. A
+pessoa escolhe um modelo de reserva e vê o consumo quando o provedor informa.
 
 ## Comportamentos incluídos
 
@@ -19,13 +19,14 @@ depois de confirmar.
 
 ## Base acumulada
 
-A fase 01.
+OpenBot v0.1.11 e o que estiver na `main`.
 
 ## Fora desta fase
 
 - Preço em reais quando a assinatura não informa.
+- Ollama e LM Studio (fase 06).
 
 ## Direção e decisões aplicáveis
 
-[PRODUCT-CHANGE.md](../PRODUCT-CHANGE.md) · Cenários I01 a I03 do piloto. Um provedor por PR. O
+[PRODUCT-CHANGE.md](../PRODUCT-CHANGE.md) · Cenários I01 a I03 do piloto. Um provedor por PR, começando pelo GitHub Copilot, que o owner considera fundamental. O
 piloto não tem variação autenticada desses três, então a referência de código é parcial.
