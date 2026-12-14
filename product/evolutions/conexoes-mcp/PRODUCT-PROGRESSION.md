@@ -1,7 +1,7 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "in_development"
+status: "ready_for_deploy"
 updated_at: "2026-12-13T20:30:00Z"
 ---
 
@@ -10,7 +10,7 @@ updated_at: "2026-12-13T20:30:00Z"
 > **Próximo alvo:** [Assistente de configuração e primeira ligação com o Codex](progression/assistente-e-primeira-ligacao-codex.md)
 >
 > Em 13/12/2026 o owner disse que a Parte 2 está pronta para desenvolvimento e pediu para começar
-> já, em paralelo à Parte 1. A linha e a primeira fase ficaram `ready_for_development`; em 13/12/2026 o Development começou a fase 01 (linha e fase `in_development`). Em 13/12/2026 a fase 01 foi entregue: testes automatizados, validação independente e o exercício MCP04 na máquina do owner (Codex 0.171 logado, Google Drive real, agentes Codex e Claude) passaram. Linha `ready_for_deploy`, fase 01 `delivered`. Ainda em 13/12/2026, antes do merge, o owner incluiu na fase 01 "trazer todos os MCPs do Codex de uma vez"; linha e fase voltaram para `in_development`. Uma tarefa de
+> já, em paralelo à Parte 1. A linha e a primeira fase ficaram `ready_for_development`; em 13/12/2026 o Development começou a fase 01 (linha e fase `in_development`). Em 13/12/2026 a fase 01 foi entregue: testes automatizados, validação independente e o exercício MCP04 na máquina do owner (Codex 0.171 logado, Google Drive real, agentes Codex e Claude) passaram. Linha `ready_for_deploy`, fase 01 `delivered`. Ainda em 13/12/2026, antes do merge, o owner incluiu na fase 01 "trazer todos os MCPs do Codex de uma vez"; linha e fase voltaram para `in_development`. Em 14/12/2026 o "trazer todos" passou no Mac do owner (15 conexões, 14 disponíveis); apps de finanças e controle da conta vêm desmarcados e os servidores internos do Codex não são oferecidos. Linha `ready_for_deploy`, fase 01 `delivered`. Uma tarefa de
 > Development executa uma fase por vez. As outras evoluções têm lifecycle e alvo próprios.
 
 ## Base da mudança
@@ -23,7 +23,7 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Assistente de configuração e primeira ligação com o Codex](progression/assistente-e-primeira-ligacao-codex.md) | A pessoa pede numa conversa um MCP que já está no Codex, confirma a prévia, e qualquer agente lê um documento sintético por ele, sem novo login e sem nada copiado. Também traz todos os MCPs do Codex de uma vez, numa prévia única. | in_development |
+| 01 | [Assistente de configuração e primeira ligação com o Codex](progression/assistente-e-primeira-ligacao-codex.md) | A pessoa pede numa conversa um MCP que já está no Codex, confirma a prévia, e qualquer agente lê um documento sintético por ele, sem novo login e sem nada copiado. Também traz todos os MCPs do Codex de uma vez, numa prévia única. | delivered |
 | 02 | [Qualquer origem, inclusive ferramenta corporativa](progression/qualquer-origem-e-ferramenta-corporativa.md) | O mesmo assistente liga um MCP de outro programa ou de uma ferramenta corporativa que renova as permissões sozinha, ou conecta um servidor direto quando ligar não é possível. | planned |
 | 03 | [Conexões que se mantêm](progression/conexoes-que-se-mantem.md) | As conexões sobrevivem ao reinício, mostram quando a origem precisa de novo login, ferramentas de mesmo nome mostram a origem, e a pessoa remove uma ligação sem mexer na origem. | planned |
 
