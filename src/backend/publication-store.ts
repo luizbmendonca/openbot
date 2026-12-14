@@ -19,8 +19,11 @@ export interface StoredConnector {
   verifiedAt: string;
 }
 
+/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
+export const PUBLICATION_STATE_VERSION = 1;
+
 export interface PublicationState {
-  version: 1;
+  version: typeof PUBLICATION_STATE_VERSION;
   connector: StoredConnector | null;
   sends: EmailSend[];
 }
@@ -134,7 +137,7 @@ const isNullableString = (value: unknown): value is string | null =>
 function isStoredState(value: unknown): value is PublicationState {
   return (
     isRecord(value) &&
-    value.version === 1 &&
+    value.version === PUBLICATION_STATE_VERSION &&
     (value.connector === null || isConnector(value.connector)) &&
     Array.isArray(value.sends) &&
     value.sends.every(isSend)

@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -56,6 +56,26 @@ describe("setup store", () => {
     await expect(readSetupState(path)).resolves.toEqual({
       completed: false,
       preferredProvider: null,
+    });
+  });
+
+  it("refuses to overwrite a setup file from a newer version", async () => {
+    const root = await temporaryRoot();
+    const path = join(root, "openbot-setup-v2.json");
+    const newer = '{"version":3,"preferredProvider":"claude","futureField":true}\n';
+    await writeFile(path, newer);
+    await expect(writeSetupState(path, "codex")).rejects.toThrow(/newer Bastion version/);
+    await expect(readFile(path, "utf8")).resolves.toBe(newer);
+  });
+
+  it("replaces a corrupt setup file as before", async () => {
+    const root = await temporaryRoot();
+    const path = join(root, "openbot-setup-v2.json");
+    await writeFile(path, "{not json");
+    await writeSetupState(path, "codex");
+    await expect(readSetupState(path)).resolves.toEqual({
+      completed: true,
+      preferredProvider: "codex",
     });
   });
 });

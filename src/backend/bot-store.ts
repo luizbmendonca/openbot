@@ -33,14 +33,22 @@ import { isRecord } from "./protocol";
 
 type StoredBot = BotSummary;
 
+/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
+export const BOT_STATE_VERSION = 1;
+
 interface StoredState {
-  version: 1;
+  version: typeof BOT_STATE_VERSION;
   examplesInitialized: boolean;
   bots: StoredBot[];
 }
 
 export const DEFAULT_AGENT_MODEL: AgentModelId = "gpt-5.6-luna";
 export const DEFAULT_REASONING_EFFORT: AgentReasoningEffort = "medium";
+
+/** ~/OpenBot: the agents' workspaces (Bots), shared files (Shared) and browser Downloads. */
+export function workspaceRootFor(homePath: string): string {
+  return join(homePath, "OpenBot");
+}
 
 export class BotStore {
   readonly #userDataPath: string;
@@ -52,7 +60,7 @@ export class BotStore {
   #writeQueue: Promise<void> = Promise.resolve();
 
   constructor(userDataPath: string, homePath: string) {
-    const openbotRoot = join(homePath, "OpenBot");
+    const openbotRoot = workspaceRootFor(homePath);
     this.#userDataPath = userDataPath;
     this.#statePath = join(userDataPath, "bots.json");
     this.#botsRoot = join(openbotRoot, "Bots");
@@ -326,7 +334,7 @@ export class BotStore {
       const parsed: unknown = JSON.parse(await readFile(this.#statePath, "utf8"));
       if (
         !isRecord(parsed) ||
-        parsed.version !== 1 ||
+        parsed.version !== BOT_STATE_VERSION ||
         typeof parsed.examplesInitialized !== "boolean" ||
         !Array.isArray(parsed.bots) ||
         !parsed.bots.every(isStoredBot)

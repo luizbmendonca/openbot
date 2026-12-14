@@ -191,9 +191,12 @@ describe("OpenBot connected desktop shell", () => {
     Object.defineProperty(window, "openbot", {
       configurable: true,
       value: {
-        getAppInfo: vi
-          .fn()
-          .mockResolvedValue({ name: "OpenBot", version: "0.1.0", platform: "darwin" }),
+        getAppInfo: vi.fn().mockResolvedValue({
+          name: "OpenBot",
+          version: "0.1.0",
+          platform: "darwin",
+          origin: null,
+        }),
         getSetupState: vi.fn().mockResolvedValue({ completed: true, preferredProvider: "codex" }),
         saveSetup: vi.fn().mockImplementation(async ({ preferredProvider }) => ({
           completed: true,
@@ -352,29 +355,36 @@ describe("OpenBot connected desktop shell", () => {
         update: {
           getStatus: vi.fn().mockResolvedValue({
             phase: "idle",
+            mode: "install",
             currentVersion: "0.1.0",
             availableVersion: null,
             progress: null,
             checkedAt: null,
             message: null,
+            downloadUrl: null,
           }),
           check: vi.fn().mockResolvedValue({
             phase: "up-to-date",
+            mode: "install",
             currentVersion: "0.1.0",
             availableVersion: null,
             progress: null,
             checkedAt: "2026-08-12T22:00:00.000Z",
             message: null,
+            downloadUrl: null,
           }),
           download: vi.fn().mockResolvedValue({
             phase: "downloading",
+            mode: "install",
             currentVersion: "0.1.0",
             availableVersion: "0.2.0",
             progress: 0,
             checkedAt: "2026-08-12T22:00:00.000Z",
             message: null,
+            downloadUrl: null,
           }),
           install: vi.fn().mockResolvedValue(undefined),
+          openDownload: vi.fn().mockResolvedValue(undefined),
           onEvent: vi.fn((listener) => {
             emitUpdateStatus = listener;
             return () => undefined;
@@ -397,6 +407,7 @@ describe("OpenBot connected desktop shell", () => {
         maintenance: {
           exportData: vi.fn().mockResolvedValue({ saved: true }),
           exportDiagnostics: vi.fn().mockResolvedValue({ saved: true }),
+          restoreData: vi.fn().mockResolvedValue({ started: false }),
         },
       },
     });
@@ -831,6 +842,7 @@ describe("OpenBot connected desktop shell", () => {
       name: "OpenBot",
       version: "0.1.0",
       platform: "win32",
+      origin: null,
     });
     render(() => <App />);
 
@@ -874,6 +886,27 @@ describe("OpenBot connected desktop shell", () => {
     await waitFor(() => expect(window.openbot.openExternal).toHaveBeenCalledWith("agent-setup"));
   });
 
+  it("backs up and restores data from the account menu", async () => {
+    render(() => <App />);
+    const accountButton = await screen.findByRole("button", { name: "Open account menu" });
+
+    fireEvent.click(accountButton);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Back up data…" }));
+    await waitFor(() => expect(window.openbot.maintenance.exportData).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("menu", { name: "Account menu" })).not.toBeInTheDocument();
+
+    fireEvent.click(accountButton);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Restore from backup…" }));
+    await waitFor(() => expect(window.openbot.maintenance.restoreData).toHaveBeenCalledTimes(1));
+
+    vi.mocked(window.openbot.maintenance.exportData).mockRejectedValueOnce(
+      new Error("Your Bastion data is 5.0 GB, more than a backup can hold (3.5 GB)."),
+    );
+    fireEvent.click(accountButton);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Back up data…" }));
+    expect(await screen.findByText(/more than a backup can hold/)).toBeInTheDocument();
+  });
+
   it("shows a compact account menu with weekly usage and contact actions", async () => {
     render(() => <App />);
     const accountButton = await screen.findByRole("button", { name: "Open account menu" });
@@ -887,7 +920,6 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.queryByText(/Developer preview/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Lifetime/i)).not.toBeInTheDocument();
 
-    expect(screen.queryByRole("menuitem", { name: "Export data" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Export diagnostics" })).not.toBeInTheDocument();
 
     await screen.findByRole("menuitem", { name: "Send feedback" });
@@ -902,11 +934,13 @@ describe("OpenBot connected desktop shell", () => {
   it("shows an available update, downloads it, and exposes restart to install", async () => {
     vi.mocked(window.openbot.update.getStatus).mockResolvedValueOnce({
       phase: "available",
+      mode: "install",
       currentVersion: "0.1.0",
       availableVersion: "0.2.0",
       progress: null,
       checkedAt: "2026-08-12T22:00:00.000Z",
       message: null,
+      downloadUrl: null,
     });
     render(() => <App />);
 
@@ -914,17 +948,85 @@ describe("OpenBot connected desktop shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Download update/ }));
     await waitFor(() => expect(window.openbot.update.download).toHaveBeenCalledOnce());
+    expect(
+      await screen.findByRole("menuitem", { name: /Downloading Bastion 0\.2\.0…/ }),
+    ).toBeDisabled();
 
     emitUpdateStatus?.({
       phase: "ready",
+      mode: "install",
       currentVersion: "0.1.0",
       availableVersion: "0.2.0",
       progress: 100,
       checkedAt: "2026-08-12T22:00:00.000Z",
       message: null,
+      downloadUrl: null,
     });
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Restart to update/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Restart to update to 0\.2\.0/ }));
     await waitFor(() => expect(window.openbot.update.install).toHaveBeenCalledOnce());
+  });
+
+  it("on macOS only announces a new version and opens its download page", async () => {
+    vi.mocked(window.openbot.update.getStatus).mockResolvedValueOnce({
+      phase: "available",
+      mode: "notify",
+      currentVersion: "0.1.0",
+      availableVersion: "0.2.0",
+      progress: null,
+      checkedAt: "2026-08-12T22:00:00.000Z",
+      message: null,
+      downloadUrl: "https://github.com/luizbmendonca/openbot/releases/tag/v0.2.0",
+    });
+    render(() => <App />);
+
+    expect(await screen.findByText("Update")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+    const row = await screen.findByRole("menuitem", { name: /Bastion 0\.2\.0 is available/ });
+    expect(row).toHaveTextContent("Download");
+    fireEvent.click(row);
+    await waitFor(() => expect(window.openbot.update.openDownload).toHaveBeenCalledOnce());
+    expect(window.openbot.update.download).not.toHaveBeenCalled();
+    expect(window.openbot.update.install).not.toHaveBeenCalled();
+  });
+
+  it("says a failed check left the data unchanged", async () => {
+    vi.mocked(window.openbot.update.getStatus).mockResolvedValueOnce({
+      phase: "error",
+      mode: "notify",
+      currentVersion: "0.1.0",
+      availableVersion: null,
+      progress: null,
+      checkedAt: "2026-08-12T22:00:00.000Z",
+      message: "Couldn’t check for updates. Your data is unchanged.",
+      downloadUrl: null,
+    });
+    render(() => <App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open account menu" }));
+    expect(
+      await screen.findByText("Couldn’t check for updates. Your data is unchanged."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows where the build came from, or that it is a development build", async () => {
+    vi.mocked(window.openbot.getAppInfo).mockResolvedValueOnce({
+      name: "Bastion",
+      version: "0.2.0",
+      platform: "darwin",
+      origin: { owner: "luizbmendonca", repo: "openbot", channel: "stable" },
+    });
+    const { unmount } = render(() => <App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open account menu" }));
+    expect(await screen.findByTestId("app-build")).toHaveTextContent(
+      "Bastion 0.2.0 · luizbmendonca/openbot",
+    );
+    unmount();
+
+    render(() => <App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open account menu" }));
+    expect(await screen.findByTestId("app-build")).toHaveTextContent(
+      "Bastion 0.1.0 · Development build",
+    );
   });
 
   it("renders loaded history without replaying entrance animations", async () => {

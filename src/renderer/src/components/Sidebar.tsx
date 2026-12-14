@@ -35,6 +35,10 @@ interface SidebarProps {
   /** Routines waiting for the person (missed runs to run or dismiss); 0 shows no badge. */
   routinesAttention?: number;
   onOpenEmail?: () => void;
+  /** Saves a complete backup; resolves once saved or cancelled. */
+  onBackupData?: () => Promise<void>;
+  /** Picks a backup to restore; the app restarts once the person confirms. */
+  onRestoreData?: () => Promise<void>;
   onCollapse: () => void;
 }
 
@@ -216,6 +220,24 @@ function UpdateIcon(props: { active: boolean }) {
   );
 }
 
+function BackupIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
+      <path d="M10 3.4v8.2M6.8 8.5 10 11.8l3.2-3.3" />
+      <path d="M4.4 12.5v3.1h11.2v-3.1" />
+    </svg>
+  );
+}
+
+function RestoreIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
+      <path d="M10 11.8V3.6M6.8 6.7 10 3.4l3.2 3.3" />
+      <path d="M4.4 12.5v3.1h11.2v-3.1" />
+    </svg>
+  );
+}
+
 function PermissionsIcon() {
   return (
     <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
@@ -326,15 +348,18 @@ export function Sidebar(props: SidebarProps) {
     ["checking", "downloading", "installing"].includes(props.updateStatus.phase),
   );
   const updateLabel = createMemo(() => {
-    switch (props.updateStatus.phase) {
+    const status = props.updateStatus;
+    const version = status.availableVersion;
+    switch (status.phase) {
       case "checking":
         return "Checking for updates…";
       case "available":
+        if (status.mode === "notify" && version) return `${APP_NAME} ${version} is available`;
         return "Download update";
       case "downloading":
-        return "Downloading update…";
+        return version ? `Downloading ${APP_NAME} ${version}…` : "Downloading update…";
       case "ready":
-        return "Restart to update";
+        return version ? `Restart to update to ${version}` : "Restart to update";
       case "installing":
         return "Restarting…";
       case "up-to-date":
@@ -350,9 +375,17 @@ export function Sidebar(props: SidebarProps) {
     if (status.phase === "downloading" && status.progress !== null) {
       return `${Math.round(status.progress)}%`;
     }
+    if (status.phase === "available" && status.mode === "notify") return "Download";
+    if (status.phase === "ready") return "";
     if (status.availableVersion) return `v${status.availableVersion}`;
     if (status.phase === "up-to-date") return "Up to date";
     return status.currentVersion ? `v${status.currentVersion}` : "";
+  });
+  const buildLabel = createMemo(() => {
+    const info = props.appInfo;
+    if (!info) return null;
+    const origin = info.origin ? `${info.origin.owner}/${info.origin.repo}` : "Development build";
+    return `${APP_NAME} ${info.version} · ${origin}`;
   });
   const popoverError = createMemo(
     () =>
@@ -451,6 +484,15 @@ export function Sidebar(props: SidebarProps) {
       .catch((error) =>
         setAccountError(error instanceof Error ? error.message : "Could not open the link."),
       );
+  }
+
+  function runDataAction(action: () => Promise<void>, fallback: string) {
+    setAccountError(null);
+    setAccountMenuOpen(false);
+    void action().catch((error) => {
+      setAccountMenuOpen(true);
+      setAccountError(error instanceof Error ? error.message : fallback);
+    });
   }
 
   function runUpdateAction() {
@@ -670,6 +712,33 @@ export function Sidebar(props: SidebarProps) {
                 </button>
               )}
             </Show>
+            <Show when={props.onBackupData && props.onRestoreData}>
+              <div class="account-menu-separator" />
+              <button
+                type="button"
+                role="menuitem"
+                class="account-menu-row"
+                onClick={() =>
+                  props.onBackupData &&
+                  runDataAction(props.onBackupData, "Could not back up your data.")
+                }
+              >
+                <BackupIcon />
+                <span>Back up data…</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="account-menu-row"
+                onClick={() =>
+                  props.onRestoreData &&
+                  runDataAction(props.onRestoreData, "Could not restore the backup.")
+                }
+              >
+                <RestoreIcon />
+                <span>Restore from backup…</span>
+              </button>
+            </Show>
             <div class="account-menu-separator" />
             <button
               type="button"
@@ -691,6 +760,13 @@ export function Sidebar(props: SidebarProps) {
             </button>
             <Show when={popoverError()}>
               {(message) => <p class="account-popover-error">{message()}</p>}
+            </Show>
+            <Show when={buildLabel()}>
+              {(label) => (
+                <p class="account-popover-build" data-testid="app-build">
+                  {label()}
+                </p>
+              )}
             </Show>
           </div>
         </Show>

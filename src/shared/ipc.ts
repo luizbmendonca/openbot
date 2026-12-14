@@ -15,9 +15,11 @@ export const IPC_CHANNELS = {
   updateCheck: "update:check",
   updateDownload: "update:download",
   updateInstall: "update:install",
+  updateOpenDownload: "update:open-download",
   updateEvent: "update:event",
   maintenanceExportData: "maintenance:export-data",
   maintenanceExportDiagnostics: "maintenance:export-diagnostics",
+  maintenanceRestoreData: "maintenance:restore-data",
   agentGetStatus: "agent:get-status",
   agentGetUsage: "agent:get-usage",
   agentListModels: "agent:list-models",
@@ -86,11 +88,26 @@ export const IPC_CHANNELS = {
 
 export type DesktopPlatform = "darwin" | "win32" | "linux";
 
+/** Where an installed build came from and updates from; null for a development build. */
+export interface AppOrigin {
+  owner: string;
+  repo: string;
+  channel: "stable";
+}
+
 export interface AppInfo {
   name: string;
   version: string;
   platform: DesktopPlatform;
+  origin: AppOrigin | null;
 }
+
+/**
+ * "install": the app downloads and installs updates itself (Windows).
+ * "notify": the app only says a version is available and links to its download (macOS, ad-hoc
+ * signed, cannot replace itself).
+ */
+export type UpdateMode = "install" | "notify";
 
 export type UpdatePhase =
   | "idle"
@@ -105,15 +122,23 @@ export type UpdatePhase =
 
 export interface UpdateStatus {
   phase: UpdatePhase;
+  mode: UpdateMode;
   currentVersion: string;
   availableVersion: string | null;
   progress: number | null;
   checkedAt: string | null;
   message: string | null;
+  /** Notify mode: the release page of availableVersion, opened by `openDownload`. */
+  downloadUrl: string | null;
 }
 
 export interface ExportResult {
   saved: boolean;
+}
+
+/** started: the backup was checked and confirmed; the app is restarting to restore it. */
+export interface RestoreResult {
+  started: boolean;
 }
 
 export type AgentPhase = "idle" | "starting" | "ready" | "restarting" | "blocked" | "stopped";
@@ -914,12 +939,17 @@ export interface UpdateDesktopApi {
   check: () => Promise<UpdateStatus>;
   download: () => Promise<UpdateStatus>;
   install: () => Promise<void>;
+  /** Notify mode: opens the available version's release page in the default browser. */
+  openDownload: () => Promise<void>;
   onEvent: (listener: (status: UpdateStatus) => void) => () => void;
 }
 
 export interface MaintenanceDesktopApi {
+  /** Saves a complete profile backup (ZIP) chosen in a save dialog. */
   exportData: () => Promise<ExportResult>;
   exportDiagnostics: () => Promise<ExportResult>;
+  /** Picks a backup, checks it and, once confirmed, restarts the app to restore it. */
+  restoreData: () => Promise<RestoreResult>;
 }
 
 /** One connection the user can save from a preview. Never contains secret values. */

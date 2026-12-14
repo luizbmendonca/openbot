@@ -2,7 +2,7 @@
 schema_version: "technical-direction/1"
 product_id: "bastion"
 execution_policy: "advisory_non_blocking"
-updated_at: "2026-12-14T01:45:00Z"
+updated_at: "2026-12-14T14:35:00Z"
 ---
 
 # Technical Direction — Conexões MCP de um operador
@@ -11,7 +11,9 @@ updated_at: "2026-12-14T01:45:00Z"
 > ferramentas fixas, encontra a origem e propõe uma **referência**. O Bastion guarda só essa
 > referência: qual origem, qual servidor e como chamá-lo. A chamada passa pela origem (Codex App
 > Server) ou vai ao endereço ou comando que a origem gerencia. Assim, login e renovação de chaves
-> ficam na origem. As escolhas concretas ficam com o Development.
+> ficam na origem. Na **conexão direta**, o próprio Bastion fala MCP com o servidor, descobre o que
+> ele exige, conduz o login e guarda a credencial no armazenamento seguro do sistema. As duas formas
+> chegam aos agentes pelo mesmo canal. As escolhas concretas ficam com o Development.
 
 ## Leitura e autoridade
 
@@ -64,16 +66,99 @@ recomendação. Nenhuma recomendação, estudo ou incerteza aqui bloqueia o dese
 
 ### Conexão direta
 
-- **Necessidade:** conectar um servidor direto no Bastion, como caminho normal de cadastro ou
+- **Necessidade:** conectar qualquer servidor direto no Bastion, como caminho normal de cadastro ou
   quando nenhuma origem permite ligar.
-- **Invariante:** valores secretos de outros programas não são importados.
-- **Direção recomendada:** `stdio` ou Streamable HTTP. Para HTTP, o OAuth 2.1 do servidor, com
-  registro de cliente por Client ID Metadata Documents e Dynamic Client Registration só como
-  fallback. Credenciais no armazenamento seguro do sistema. Versão e capacidades por requisição,
-  com fallback para servidores que ainda usam `initialize`.
-- **Fica com o Development:** o fluxo de OAuth e o armazenamento seguro de cada plataforma.
+- **Invariantes:** valores secretos de outros programas não são importados. Um valor secreto que a
+  pessoa informa não passa pela conversa nem chega ao modelo. Cada credencial só é enviada ao
+  servidor para o qual foi emitida.
+- **Direção recomendada — um cliente MCP no host:** `stdio` e Streamable HTTP, com a forma antiga
+  (SSE) como reserva para servidores que ainda a usam. Versão e capacidades por requisição, com
+  fallback para servidores que ainda usam `initialize`. A biblioteca oficial
+  `@modelcontextprotocol/sdk` cobre os transportes e o fluxo de autorização do cliente.
+- **Direção recomendada — descobrir o tipo antes de perguntar:** dado um endereço, uma sonda chama o
+  servidor sem credencial. Resposta normal: servidor aberto. `401`: ler o *Protected Resource
+  Metadata* e os metadados do servidor de autorização. Se ele aceita registro automático, é login
+  direto. Se não, o serviço exige um cliente informado pela pessoa. Sem metadados de autorização,
+  oferecer chave de acesso num cabeçalho. A sonda só segue endereços HTTPS públicos, salvo quando a
+  própria pessoa digitou um endereço local.
+- **Direção recomendada — login:** o OAuth 2.1 do servidor com PKCE, parâmetro `resource`,
+  conferência do emissor e retorno num endereço local do próprio app. Ordem de registro do cliente:
+  **cliente informado pela pessoa** (Client ID e secret), depois Client ID Metadata Document, e
+  Dynamic Client Registration só como fallback. O cliente informado é obrigatório para Google,
+  Slack e HubSpot, que não têm registro automático. O Microsoft 365 parece seguir o mesmo caminho
+  (fonte secundária, a conferir). A sonda nem sempre distingue "exige app próprio" de "só aceita
+  clientes aprovados"; nesse caso a mensagem diz as duas possibilidades. Renovação automática e serializada
+  por conexão; alguns serviços trocam o token de renovação a cada uso. Falha na renovação vira
+  "precisa conectar".
+- **Direção recomendada — MCP interno ou caseiro:** a forma que a pessoa informa vale mais do que
+  a sonda. Guardar por conexão uma lista de cabeçalhos com nome e valor, e não um só. No login com
+  cliente informado, o secret é opcional (cliente público) e a URL de retorno usa uma porta fixa,
+  porque os provedores conferem essa URL letra por letra. Aceitar o endereço dos metadados do
+  provedor de login informado à mão e escopos fixados pela pessoa. Quando há cabeçalhos e login,
+  mandar os cabeçalhos, menos o `Authorization`, também nas chamadas de login para o mesmo endereço
+  do servidor. Não fazer login nem mandar valor secreto por endereço sem criptografia fora da
+  própria máquina. Certificados: usar os que o sistema já confia e nunca desligar a verificação.
+  Acesso de máquina, cabeçalho gerado por comando e certificado desconhecido ficam fora por
+  enquanto. Se entrarem: a extensão oficial de acesso de máquina recomenda a chave privada em vez
+  do secret; o comando que gera cabeçalhos roda ao conectar, com tempo limite, e de novo uma vez
+  quando o servidor responde `401` ou `403`; e a confiança num certificado desconhecido vale só
+  para aquela conexão.
+- **Direção recomendada — valores secretos:** um campo do próprio app, fora da conversa, que grava
+  direto no armazenamento seguro do sistema (o cofre que já guarda a credencial do Gmail). Onde o
+  sistema não tem cofre real, recusar.
+- **Direção recomendada — comando local:** mostrar comando, pacote, versão e variáveis pedidas
+  antes de rodar. Fixar a versão. Passar valores secretos como variáveis de ambiente vindas do
+  cofre. Encerrar o processo junto com a conexão.
+- **Por quê:** os tipos mudam só na forma de obter a credencial. Um cliente e uma sonda cobrem
+  todos, e os agentes não mudam, porque já chamam as conexões por um canal único que o host
+  despacha.
+- **Fica com o Development:** a forma do retorno local, o desenho do campo seguro, como a sonda e o
+  cliente se dividem, o armazenamento seguro de cada plataforma, e como a pessoa informa e edita a
+  forma de conexão de um MCP interno.
+- **Decisão do owner:** o Bastion usa `bastion.oddworks.space` para a ficha pública do cliente
+  (Client ID Metadata Document) e para uma página de retorno, a partir da fase 02B. São dois
+  arquivos estáticos. A recomendação é hospedá-los no GitHub Pages, num repositório público
+  pequeno. Antes disso, servidores que só aceitam esse registro e serviços que não aceitam retorno
+  local aparecem com a limitação explicada.
 - **Falha:** se a autorização falhar, a conexão fica em "precisa conectar", e a pessoa pode
-  cancelar.
+  cancelar. Servidor que só aceita clientes aprovados pelo fornecedor: explicar e não salvar.
+
+### Catálogo de serviços
+
+- **Necessidade:** a pessoa escolhe um serviço conhecido e sabe, antes de começar, o que ele vai
+  exigir.
+- **Invariante:** o catálogo é atalho. Um servidor fora dele conecta pelo mesmo caminho da conexão
+  direta.
+- **Direção recomendada:** um arquivo de dados que acompanha o app, sem código por serviço. Cada
+  entrada guarda nome, grupo (trabalho ou pessoal), quem mantém o servidor, endereço ou comando
+  com versão fixada, tipo de conexão, o guia do app próprio (link
+  do painel, passos, URL de retorno, escopos), endereço só de leitura quando existe, o que vem
+  desmarcado por risco, exigências que a pessoa não resolve sozinha (admin, plano, conta de
+  trabalho), prazo de validade do login, e fonte com data da última conferência.
+- **Direção recomendada — manutenção:** curadoria manual a partir do
+  [estudo do catálogo](studies/catalogo-de-servicos.md). Uma rotina de conferência roda a sonda em
+  cada endereço e aponta quando o tipo de login mudou ou o servidor saiu do ar. O registro oficial
+  de MCPs pode alimentar a busca de servidores fora do catálogo, sempre tratados como não
+  conferidos.
+- **Fora por decisão do owner:** nesta evolução o catálogo só traz servidores mantidos pelo próprio
+  serviço. Os da comunidade ficam para a [issue #51](https://github.com/luizbmendonca/openbot/issues/51).
+- **Fica com o Development:** o formato do arquivo, onde a rotina de conferência roda e como o
+  catálogo é atualizado entre versões do app.
+- **Falha:** uma entrada desatualizada cai no caminho da sonda, que é a fonte da verdade na hora de
+  conectar.
+
+### Plugins e outros programas como origem
+
+- **Necessidade:** aproveitar os MCPs que a pessoa já tem em plugins e em outros programas.
+- **Invariante:** o Bastion não instala nem executa o plugin, não altera a configuração do outro
+  programa e não copia valores secretos de lá.
+- **Direção recomendada:** um leitor por formato conhecido de lista de servidores (plugins do Codex
+  e do Claude Code, configuração do Claude Desktop e de editores). Para cada servidor encontrado:
+  se a origem já o mantém logado e permite a chamada, ligar pela origem. Se a entrada não tem
+  segredo, referenciar a definição. Se tem segredo ou ainda não tem login, oferecer a conexão
+  direta com o endereço e o tipo de login que a entrada declara.
+- **Fica com o Development:** quais formatos ler primeiro e como detectar que um plugin mudou.
+- **Falha:** formato desconhecido cai no assistente, que procura a documentação do programa.
 
 ### Lista de conexões e origem
 
@@ -115,3 +200,8 @@ seguintes reutilizam os três.
 
 - [Cenários de teste MCP01–MCP06](studies/cenarios-de-teste.md). **Leia quando:** for entregar
   qualquer fase, para escolher os cenários que demonstram o resultado.
+- [Como cadastrar um MCP direto](studies/conexao-direta.md). **Leia quando:** for entregar a fase 02A, a 02A2 ou a 02B, para o fluxo de login, o caso Google e as opções descartadas.
+- [Catálogo de serviços e o que cada um exige](studies/catalogo-de-servicos.md). **Leia quando:**
+  for entregar a fase 02B ou acrescentar um serviço ao catálogo.
+- [O que um MCP interno ou caseiro precisa para conectar](studies/mcp-interno-ou-caseiro.md).
+  **Leia quando:** for entregar a fase 02A2.

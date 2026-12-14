@@ -50,8 +50,11 @@ interface StoredDelivery {
   createdAt: string;
 }
 
+/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
+export const MAILBOX_STATE_VERSION = 1;
+
 interface StoredState {
-  version: 1;
+  version: typeof MAILBOX_STATE_VERSION;
   messages: StoredMessage[];
   deliveries: StoredDelivery[];
   drafts: StoredDraft[];
@@ -940,7 +943,7 @@ function normalizeBytes(value: Uint8Array): Uint8Array {
 function isStoredState(value: unknown): value is StoredState {
   return (
     isRecord(value) &&
-    value.version === 1 &&
+    value.version === MAILBOX_STATE_VERSION &&
     Array.isArray(value.messages) &&
     value.messages.every(isStoredMessage) &&
     Array.isArray(value.deliveries) &&

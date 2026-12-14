@@ -1,0 +1,141 @@
+# Your Bastion profile
+
+Everything Bastion keeps lives on your computer. This page lists where, what a backup holds, and how
+to restore one.
+
+## Where your data is
+
+### App data (userData)
+
+- macOS: `~/Library/Application Support/OpenBot`
+- Windows: `%APPDATA%\OpenBot`
+
+The folder keeps its pre-Bastion name so updates never move or orphan your data. A development build
+uses `OpenBot Dev` instead.
+
+| Item | What it holds |
+| --- | --- |
+| `bots.json` | Agents: name, role, instructions, model, avatar, workspace path, the provider thread id and a snapshot of each conversation. |
+| `mailbox.json` | Inbox and queues: messages between you and agents, deliveries and their state, attachment indexes. |
+| `routines.json` | Routines: schedules, webhooks, missed runs. |
+| `research.json` | Delegated research runs and their state. |
+| `research/` | Each research run's captures and its own copy of the research chat. |
+| `connections.json` | Connectors (MCP servers) the agents may use. Holds no secret values. |
+| `publication.json` | The connected Gmail address, its app password encrypted by the OS keychain, and every email send. |
+| `openbot-setup-v2.json` | First-launch setup: the preferred provider. |
+| `openbot-browser-state-v1.json` | Embedded browser tabs. |
+| `attachment-drafts/` | Files attached to a message you have not sent yet. |
+| `profile.json` | Which Bastion version last wrote this profile, each file's version and, after a restore, where it came from. |
+| `research.v1.bak.json` | A copy of `research.json` in its first format, written once when Bastion migrated it. Kept, never read. |
+| `restore-pending.json` | A restore you confirmed that runs (or resumes, or rolls back) at the next launch. Present only until it finishes. |
+| `restore-staging-<time>/` | The checked backup waiting for that restore. Removed when the restore finishes or is abandoned. |
+| `restore-failed-<time>.json` | The record of a restore that was rolled back or could not run. Your data is as before it; safe to delete. |
+| `backups/before-<version>-<time>/` | Automatic copies taken before a new version first opens the profile. |
+| `copilot-runtime/` | The GitHub Copilot runtime Bastion downloads. Rebuilt when missing. |
+| Everything else | Chromium's own files: browser cookies, sign-ins, cache, local storage. |
+
+### Agent files
+
+- `~/OpenBot/Bots/<agent>` (Windows: `%USERPROFILE%\OpenBot\Bots`): each agent's workspace.
+- `~/OpenBot/Shared`: files shared between agents, including message transfers.
+- `~/OpenBot/Downloads`: embedded browser downloads.
+
+### Elsewhere
+
+- **Keychain item "Bastion Safe Storage"** (macOS): the key that encrypts the Gmail app password.
+  Windows uses DPAPI for your user account.
+- **Provider CLI homes**: `~/.codex` (Codex) and `~/.claude` (Claude) hold your provider sign-ins and
+  the full history of every conversation. Bastion reads them but does not own them.
+
+## Back up
+
+Open the account menu (your name at the bottom of the sidebar) and choose **Back up data…**. Bastion
+saves one ZIP file with:
+
+- `manifest.json`: format version 2, Bastion version, date, platform, each file's version, and a
+  SHA-256 checksum for every file.
+- `userData/`: every file in the table above except `backups/`, `copilot-runtime/` and Chromium's
+  files.
+- `workspace/`: `~/OpenBot/Bots` and `~/OpenBot/Shared`.
+
+A backup never includes:
+
+- **the Gmail app password.** It is encrypted for this computer's keychain and should not travel in
+  a file. After a restore, Gmail shows as not connected: connect it again with the app password.
+  Emails waiting to send wait for that connection.
+- **provider history and sign-ins** (`~/.codex`, `~/.claude`). See [Restoring on another
+  computer](#restoring-on-another-computer).
+- browser cookies and sign-ins, `~/OpenBot/Downloads`, the automatic copies in `backups/`,
+  `node_modules` and `.git` folders, links (symlinks), and single files over 1 GB. The last four are
+  listed in the manifest under `skipped`. A `.git` folder holds a repository's history, which you
+  can clone again from its remote; the files checked out next to it are backed up.
+
+A backup larger than 3.5 GB, or with more than 65,534 files and folders, is refused before anything
+is written. Move large files or repositories out of `~/OpenBot/Bots` and `~/OpenBot/Shared` and try
+again.
+
+## Restore
+
+### In the app
+
+Choose **Restore from backup…** in the account menu and pick a backup ZIP. Bastion checks it first:
+every path must belong to the profile, every checksum must match, and every file must be readable by
+this version. A backup from a newer Bastion, a damaged file, or an export from an earlier Bastion
+(format 1, `openbot-data.json`) is refused and nothing changes.
+
+Bastion then tells you where your current data will go and restarts. Before anything opens, it moves:
+
+- the profile files in the table above to `<userData>.before-restore-<time>` next to the app data
+  folder, for example `~/Library/Application Support/OpenBot.before-restore-20261215T093000000Z`;
+- `~/OpenBot/Bots` and `~/OpenBot/Shared` to `~/OpenBot.before-restore-<time>`;
+
+and puts the backup's files in their place. Nothing is deleted. Chromium's files, `backups/` and
+`~/OpenBot/Downloads` stay where they are. If the restart is interrupted, the next launch finishes
+the restore; if a move fails, Bastion puts your data back and says the backup was not restored. If
+putting it back is interrupted too, the next launch finishes putting it back, never the restore.
+
+When you no longer need the `before-restore` folders, delete them yourself.
+
+### By hand
+
+Quit Bastion, then:
+
+1. Move the current profile files (the table above) out of the app data folder, and
+   `~/OpenBot/Bots` and `~/OpenBot/Shared` out of `~/OpenBot`.
+2. Unzip the backup. Copy the contents of `userData/` into the app data folder and the contents of
+   `workspace/` into `~/OpenBot`.
+3. Open Bastion and connect Gmail again.
+
+The same works with a `backups/before-<version>-<time>/` folder or a `before-restore` folder: copy its
+files back into the app data folder while Bastion is closed.
+
+### Restoring on another computer
+
+A backup restores agents, routines, inbox, research, email history and workspaces. Each agent keeps
+its provider thread id, but the full conversation history stays in `~/.codex` or `~/.claude` on the
+computer that made it. On the same computer, conversations continue where they were. On another
+computer, Bastion can only show the snapshot saved in `bots.json`, and the provider does not know
+the thread; copy the provider's own folder yourself if you need its history there. Agent workspace
+paths assume the same home folder.
+
+## Automatic copies before a new version
+
+The first time a new Bastion version opens your profile, it copies the profile files (and
+`research/` while under 50 MB) into `backups/before-<version>-<time>/`. It keeps the three newest
+copies. If the new version misbehaves, install the previous version and copy one of these folders
+back as described in [By hand](#by-hand).
+
+## "Bastion can't open this profile"
+
+Bastion refuses to open a profile that a newer version wrote, instead of resetting or overwriting
+it. The message names the version that wrote it and what this version can't read. Nothing was
+changed. Either:
+
+- install that version of Bastion or a newer one from
+  [GitHub Releases](https://github.com/luizbmendonca/openbot/releases); or
+- quit, move the profile aside, and restore an older backup or a `backups/before-*` copy by hand.
+
+This check covers Bastion's own files, which stay untouched. Chromium's files in the same folder
+(browser cookies, local storage) are opened by Electron before Bastion checks anything, so after
+going back to an older version the embedded browser may have lost its website sign-ins. Sign in to
+those websites again.
