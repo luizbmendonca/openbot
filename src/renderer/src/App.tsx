@@ -29,6 +29,7 @@ import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
 import { EmailConnectorPanel } from "./components/EmailConnectorPanel";
 import { EmailSendDialog } from "./components/EmailSendDialog";
+import { EmailSendStatus } from "./components/EmailSendStatus";
 import { InitialSetup } from "./components/InitialSetup";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
 import { RoutinesPanel } from "./components/RoutinesPanel";
@@ -159,6 +160,14 @@ export function App() {
     const sends: Record<string, EmailSend> = {};
     for (const send of emailBoard()?.sends ?? []) {
       if (send.botId === botId && send.replyMessageId) sends[send.replyMessageId] ??= send;
+    }
+    return sends;
+  });
+  /** Routine sends by occurrence id, for the email chip of each occurrence. */
+  const routineEmailSends = createMemo(() => {
+    const sends: Record<string, EmailSend> = {};
+    for (const send of emailBoard()?.sends ?? []) {
+      if (send.source.kind === "routine") sends[send.source.occurrenceId] ??= send;
     }
     return sends;
   });
@@ -778,6 +787,11 @@ export function App() {
               bots={botList().map((bot) => ({ id: bot.id, name: bot.name }))}
               board={routineBoard()}
               onBoardChange={setRoutineBoard}
+              renderEmailStatus={(occurrence) => (
+                <Show when={routineEmailSends()[occurrence.id]}>
+                  {(send) => <EmailSendStatus send={send()} compact />}
+                </Show>
+              )}
               onClose={() => setRoutinesOpen(false)}
             />
           </Show>

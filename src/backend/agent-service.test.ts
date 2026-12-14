@@ -783,10 +783,17 @@ describe.sequential("AgentService routine messages", () => {
         idempotencyKey: "routine.r.email",
         terminal: "completed",
         text: "ROUTINE_RESULT_TEXT",
+        replyMessageId: `message-${delivery?.turnId}`,
       },
     ]);
 
     const turnId = delivery?.turnId ?? "";
+    expect(await service.turnReply("chief", turnId)).toEqual({
+      messageId: `message-${turnId}`,
+      text: "ROUTINE_RESULT_TEXT",
+    });
+    expect(await service.turnReply("chief", "missing-turn")).toBeNull();
+    expect(await service.turnReply("nobody", turnId)).toBeNull();
     expect(await service.assistantReply("chief", `message-${turnId}`)).toEqual({
       text: "ROUTINE_RESULT_TEXT",
       turnId,
@@ -821,9 +828,11 @@ describe.sequential("AgentService routine messages", () => {
         idempotencyKey: null,
         terminal: "failed",
         text: null,
+        replyMessageId: null,
       },
     ]);
     expect(await service.assistantReply("chief", `message-${delivery?.turnId ?? ""}`)).toBeNull();
+    expect(await service.turnReply("chief", delivery?.turnId ?? "")).toBeNull();
   });
 
   it("reports interrupted and cancelled deliveries, and a listener failure changes nothing", async () => {
@@ -893,6 +902,7 @@ describe.sequential("AgentService routine messages", () => {
         idempotencyKey: "routine.r.lost",
         terminal: "interrupted",
         text: null,
+        replyMessageId: null,
       },
     ]);
   });

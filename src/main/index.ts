@@ -24,6 +24,7 @@ import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-tra
 import { MailboxStore } from "../backend/mailbox-store";
 import { PublicationService } from "../backend/publication-service";
 import { PublicationStore } from "../backend/publication-store";
+import { RoutineEmailBridge } from "../backend/routine-email";
 import { RoutineService } from "../backend/routine-service";
 import { RoutineStore } from "../backend/routine-store";
 import { safeStorageVault } from "../backend/secret-vault";
@@ -420,10 +421,14 @@ if (!hasSingleInstanceLock) {
       const mailbox = mailboxStore;
       const routineStore = new RoutineStore(app.getPath("userData"));
       await routineStore.load();
+      const botExists = (botId: string) => service.listBots().some((bot) => bot.id === botId);
+      // Created below, once the publication service exists; nothing is delivered before start().
+      let routineEmail: RoutineEmailBridge | null = null;
       routineService = new RoutineService(routineStore, {
-        botExists: (botId) => service.listBots().some((bot) => bot.id === botId),
+        botExists,
         enqueue: (input) => service.enqueueRoutineMessage(input),
         findDelivered: (key) => mailbox.findByIdempotencyKey(key),
+        onDelivered: (occurrence) => routineEmail?.handleDelivered(occurrence),
       });
       const routines = routineService;
       routines.onChanged((board) => forwardAgentEvent({ type: "routines-changed", board }));
@@ -440,6 +445,16 @@ if (!hasSingleInstanceLock) {
       });
       const publication = publicationService;
       publication.onChanged((board) => forwardAgentEvent({ type: "email-changed", board }));
+      // A routine with emailResult sends the agent's final reply for that trigger, once.
+      const bridge = new RoutineEmailBridge({
+        publication,
+        routines,
+        mailbox,
+        agents: { botExists, turnReply: (botId, turnId) => service.turnReply(botId, turnId) },
+      });
+      routineEmail = bridge;
+      service.setTurnResultListener((result) => bridge.handleTurnResult(result));
+      routines.onChanged(() => bridge.ownersChanged());
       const { autoUpdater } = electronUpdater;
       updateService = new UpdateService(autoUpdater, {
         currentVersion: app.getVersion(),
@@ -452,6 +467,7 @@ if (!hasSingleInstanceLock) {
       service.on("event", forwardAgentEvent);
       service.on("event", (event) => {
         if (event.type !== "bots-changed") return;
+        bridge.ownersChanged();
         routines.handleBotsChanged(event.bots).catch((error) => {
           console.error("Unable to apply agent changes to routines:", error);
         });
@@ -477,6 +493,7 @@ if (!hasSingleInstanceLock) {
           routines.start().catch((error) => console.error("Unable to start routines:", error));
           publication
             .start()
+            .then(() => bridge.sweep())
             .catch((error) => console.error("Unable to start email sends:", error));
         });
 

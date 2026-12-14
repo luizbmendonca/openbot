@@ -88,6 +88,8 @@ export interface TurnResult {
   idempotencyKey: string | null;
   terminal: "completed" | "failed" | "interrupted" | "cancelled";
   text: string | null;
+  /** The conversation message holding `text`; null whenever `text` is null. */
+  replyMessageId: string | null;
 }
 
 export type TurnResultListener = (result: TurnResult) => void | Promise<void>;
@@ -295,6 +297,22 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const delivery = this.#mailbox.findDeliveryByTurn(message.turnId);
     if (delivery && delivery.delivery.status !== "completed") return null;
     return { text: message.text, turnId: message.turnId };
+  }
+
+  /**
+   * The final reply of a finished turn, as assistantReply accepts it: what a send waiting for that
+   * turn's result reads after a restart, when the turn result was not observed. Otherwise null.
+   */
+  async turnReply(
+    botId: string,
+    turnId: string,
+  ): Promise<{ messageId: string; text: string } | null> {
+    if (!this.#store.list().some((bot) => bot.id === botId)) return null;
+    const snapshot = await this.readConversation(botId);
+    const message = finalAssistantReply(snapshot.messages, turnId);
+    if (!message) return null;
+    const reply = await this.assistantReply(botId, message.id);
+    return reply ? { messageId: message.id, text: reply.text } : null;
   }
 
   getStatus(): AgentStatus {
@@ -1366,7 +1384,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       let terminal: "completed" | "failed" | "interrupted" = "interrupted";
       let reason = "Bastion restarted before this delivery reached a confirmed terminal state.";
       let turnId = delivery.turnId;
-      let text: string | null = null;
+      let reply: ConversationMessage | null = null;
       try {
         const bot = this.#store
           .list()
@@ -1394,7 +1412,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             const recovered = snapshotFromThread(bot.id, response.thread, (deliveryId) =>
               this.#mailbox.getDelivery(deliveryId),
             );
-            text = finalAssistantReply(recovered.messages, turn.id)?.text ?? null;
+            reply = finalAssistantReply(recovered.messages, turn.id) ?? null;
           } else if (turn?.status === "failed") {
             terminal = "failed";
             reason = "The recovered Codex turn failed.";
@@ -1409,7 +1427,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         terminal === "completed" ? null : reason,
       );
       this.#emitQueue(delivery.recipientBotId);
-      if (ended) await this.#reportTurnResult(context, terminal, text, turnId);
+      if (ended) await this.#reportTurnResult(context, terminal, reply, turnId);
     }
   }
 
@@ -1428,7 +1446,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async #reportTurnResult(
     context: DeliveryContext,
     terminal: TurnResult["terminal"],
-    text: string | null,
+    reply: ConversationMessage | null,
     turnId: string | null = context.delivery.turnId,
   ): Promise<void> {
     const listener = this.#turnResultListener;
@@ -1441,7 +1459,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         mailboxMessageId: delivery.messageId,
         idempotencyKey: this.#mailbox.idempotencyKeyFor(delivery.messageId),
         terminal,
-        text: terminal === "completed" ? text : null,
+        text: terminal === "completed" && reply ? reply.text : null,
+        replyMessageId: terminal === "completed" && reply ? reply.id : null,
       });
     } catch (error) {
       console.error("Turn result listener failed:", error);
@@ -1651,7 +1670,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         await this.#relayAgentResult(botId, turnId, delivery, latestAssistant.text);
       }
       if (ended) {
-        await this.#reportTurnResult(delivery, terminal, latestAssistant?.text ?? null, turnId);
+        await this.#reportTurnResult(delivery, terminal, latestAssistant ?? null, turnId);
       }
     }
     if (latestAssistant) {

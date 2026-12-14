@@ -6,6 +6,7 @@ import type {
   EmailSend,
   EmailSendSource,
   EmailSendTrigger,
+  EmailWaitingFor,
 } from "../shared/email";
 import {
   type SentMailboxFactory,
@@ -337,11 +338,20 @@ export class PublicationService {
     return await this.#resumeWaiting(current.id);
   }
 
-  /** Cancels a send that is still waiting (failed turn, deleted routine or agent). */
-  async cancel(key: string, reason: string): Promise<EmailSend | null> {
+  /**
+   * Cancels a send that is still waiting (failed turn, deleted routine or agent). With waitingFor,
+   * only a send still waiting for that.
+   */
+  async cancel(
+    key: string,
+    reason: string,
+    waitingFor?: EmailWaitingFor,
+  ): Promise<EmailSend | null> {
     const result = await this.#store.update((state) => {
       const send = state.sends.find((item) => item.key === key);
-      if (send?.state !== "waiting") return send ? structuredClone(send) : null;
+      if (send?.state !== "waiting" || (waitingFor && send.waitingFor !== waitingFor)) {
+        return send ? structuredClone(send) : null;
+      }
       send.state = "cancelled";
       send.waitingFor = null;
       send.detail = reason;
