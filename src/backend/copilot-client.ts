@@ -953,8 +953,11 @@ const NO_ACCESS_WORDING = new RegExp(
   ].join("|"),
   "i",
 );
-/** A 403 the runtime attributes to Copilot by name (a host such as githubcopilot.com is not). */
-const COPILOT_403 = /\b403\b[^\n]*\bcopilot\b|\bcopilot\b[^\n]*\b403\b/i;
+/**
+ * "Copilot" as a word, not part of a host or name such as githubcopilot.com or copilot-proxy: a
+ * proxy's 403 that merely names it says nothing about the entitlement.
+ */
+const COPILOT_WORD = /(?<![\w.-])copilot(?![\w.-])/i;
 
 /**
  * Why the Copilot service refused the account, or null. Only Copilot's own refusal counts: a
@@ -971,8 +974,10 @@ export function copilotNoAccessReason(error: unknown): CopilotNoAccessReason | n
   const text = `${message}\n${detail}`;
   if (POLICY_WORDING.test(text)) return "policy";
   if (TOKEN_WORDING.test(text)) return "token";
-  if (NO_ACCESS_WORDING.test(text) || COPILOT_403.test(text)) return "entitlement";
-  if (status === 403 && /\bcopilot\b/i.test(text)) return "entitlement";
+  // Only Copilot's known refusal wording, or the `list models: 403` shape, counts: a line that
+  // merely holds "403" and "copilot" may come from a proxy such as copilot-proxy.corp.
+  if (NO_ACCESS_WORDING.test(text)) return "entitlement";
+  if (status === 403 && COPILOT_WORD.test(detail)) return "entitlement";
   return null;
 }
 

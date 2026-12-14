@@ -101,7 +101,12 @@ const STALE_TEMP_MS = 60 * 60 * 1000;
 export const COPILOT_RUNTIME_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 const INCOMPATIBLE_FILE = "incompatible-cli.json";
 
-export type FetchLike = (url: string, init: { signal: AbortSignal }) => Promise<Response>;
+export type FetchLike = (
+  url: string,
+  init: { signal: AbortSignal; redirect: "manual" },
+) => Promise<Response>;
+/** Redirects the runtime download follows itself, each only to another HTTPS URL. */
+const MAX_REDIRECTS = 5;
 export type RuntimeReporter = (message: string) => void;
 
 export function copilotRuntimePlatform(
@@ -438,15 +443,12 @@ async function downloadVerified(
     throw new Error("The Copilot runtime must be downloaded over HTTPS.");
   }
   const [algorithm, expected] = splitIntegrity(pinned.integrity);
-  const response = await fetchImpl(pinned.url, { signal });
+  const response = await fetchHttpsOnly(fetchImpl, pinned.url, signal);
   const refuse = async (message: string): Promise<never> => {
     // Release the connection instead of leaving the unread body open.
     await response.body?.cancel().catch(() => undefined);
     throw new Error(message);
   };
-  if (response.url && new URL(response.url).protocol !== "https:") {
-    await refuse("The Copilot runtime download left HTTPS.");
-  }
   if (!response.ok || !response.body) await refuse(`HTTP ${response.status}`);
   const total = Number(response.headers.get("content-length")) || 0;
   if (total > MAX_DOWNLOAD_BYTES) await refuse("download is larger than expected");
@@ -476,6 +478,34 @@ async function downloadVerified(
     await file.close();
   }
   if (hash.digest("base64") !== expected) throw new CopilotRuntimeIntegrityError();
+}
+
+/**
+ * Fetches with redirects handled here, not by the fetch implementation: Electron's net.fetch does
+ * not report a reliable final `response.url`, so each hop is checked before it is followed. Only
+ * HTTPS locations are followed, at most MAX_REDIRECTS times.
+ */
+async function fetchHttpsOnly(
+  fetchImpl: FetchLike,
+  url: string,
+  signal: AbortSignal,
+): Promise<Response> {
+  let current = url;
+  for (let hops = 0; ; hops += 1) {
+    const response = await fetchImpl(current, { signal, redirect: "manual" });
+    // A standard fetch reports a manual redirect as opaque (status 0, no location): refused below.
+    // `response.type` is not checked: net.fetch does not report it correctly.
+    const isRedirect = response.status === 0 || (response.status >= 300 && response.status < 400);
+    if (!isRedirect) return response;
+    await response.body?.cancel().catch(() => undefined);
+    const location = response.headers.get("location");
+    if (!location) throw new Error("The Copilot runtime download redirected without a location.");
+    const next = new URL(location, current);
+    if (next.protocol !== "https:") throw new Error("The Copilot runtime download left HTTPS.");
+    if (hops >= MAX_REDIRECTS)
+      throw new Error("The Copilot runtime download redirected too often.");
+    current = next.href;
+  }
 }
 
 function splitIntegrity(integrity: string): ["sha512", string] {
@@ -708,6 +738,11 @@ export interface CopilotRuntimeResolverOptions {
    * defaults to a file in the installer's root.
    */
   incompatibleFile?: string;
+  /**
+   * The bundled SDK version the handshake was made with; a CLI incompatible with one SDK is tried
+   * again after Bastion updates its SDK. Defaults to the pinned SDK version.
+   */
+  sdkVersion?: string;
 }
 
 /**
@@ -719,6 +754,7 @@ export class CopilotRuntimeResolver {
   readonly #resolveInstalled: (lookup?: CopilotCliLookup) => Promise<CopilotCliInfo>;
   readonly #explicitPath: () => string | undefined;
   readonly #incompatibleFile: string;
+  readonly #sdkVersion: string;
   /**
    * Installed CLIs that failed the protocol handshake; skipped, even after a relaunch, until the
    * CLI is updated or moved. An unchanged one is not even started to read its version.
@@ -731,6 +767,7 @@ export class CopilotRuntimeResolver {
     this.#explicitPath = options.explicitPath ?? (() => process.env.OPENBOT_COPILOT_PATH?.trim());
     this.#incompatibleFile =
       options.incompatibleFile ?? join(options.installer.rootDirectory, INCOMPATIBLE_FILE);
+    this.#sdkVersion = options.sdkVersion ?? COPILOT_RUNTIME_VERSION;
   }
 
   #incompatibleClis(): Promise<IncompatibleCli[]> {
@@ -746,7 +783,10 @@ export class CopilotRuntimeResolver {
   async #isIncompatible(cli: CopilotCliInfo): Promise<boolean> {
     const clis = await this.#incompatibleClis();
     const path = await resolvedPath(cli.executable);
-    return clis.some((entry) => entry.path === path && entry.version === cli.version);
+    return clis.some(
+      (entry) =>
+        entry.path === path && entry.version === cli.version && entry.sdk === this.#sdkVersion,
+    );
   }
 
   /** The version of a remembered incompatible CLI whose file has not changed since. */
@@ -758,6 +798,7 @@ export class CopilotRuntimeResolver {
     const entry = clis.find(
       (candidate) =>
         candidate.path === path &&
+        candidate.sdk === this.#sdkVersion &&
         candidate.size === info.size &&
         candidate.mtimeMs === info.mtimeMs,
     );
@@ -775,10 +816,14 @@ export class CopilotRuntimeResolver {
     const entry: IncompatibleCli = {
       path,
       version: cli.version,
+      sdk: this.#sdkVersion,
       ...(info ? { size: info.size, mtimeMs: info.mtimeMs } : {}),
     };
     const index = clis.findIndex(
-      (candidate) => candidate.path === path && candidate.version === cli.version,
+      (candidate) =>
+        candidate.path === path &&
+        candidate.version === cli.version &&
+        candidate.sdk === this.#sdkVersion,
     );
     if (index !== -1) {
       if (clis[index]?.size === entry.size && clis[index]?.mtimeMs === entry.mtimeMs) return;
@@ -860,11 +905,14 @@ export class CopilotRuntimeResolver {
 /**
  * An installed CLI that failed the protocol handshake, by resolved path (the login-shell lookup
  * and the fallback locations may name it through different links) and version (an updated CLI is
- * tried again). Its size and modification time let a relaunch skip starting it at all.
+ * tried again) and the SDK version it failed with (a CLI is tried again once Bastion's SDK
+ * changes; entries from before this was recorded are tried again once). Its size and modification
+ * time let a relaunch skip starting it at all.
  */
 interface IncompatibleCli {
   path: string;
   version: string;
+  sdk?: string;
   size?: number;
   mtimeMs?: number;
 }
@@ -882,6 +930,7 @@ function readIncompatibleCli(value: unknown): IncompatibleCli[] {
     {
       path: value.path,
       version: value.version,
+      ...(typeof value.sdk === "string" ? { sdk: value.sdk } : {}),
       ...(typeof value.size === "number" ? { size: value.size } : {}),
       ...(typeof value.mtimeMs === "number" ? { mtimeMs: value.mtimeMs } : {}),
     },

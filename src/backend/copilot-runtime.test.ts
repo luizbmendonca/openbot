@@ -130,6 +130,77 @@ describe("CopilotRuntimeInstaller", () => {
   });
 
   it.each([
+    ["the injected fetch", false],
+    ["the default fetch", true],
+  ])("follows an HTTPS redirect itself with %s", async (_label, useDefault) => {
+    const archive = runtimeArchive();
+    const mirror = "https://mirror.example.com/runtime.tgz";
+    const seen: Array<{ url: string; redirect: string }> = [];
+    const fetch = vi.fn<FetchLike>(async (url, init) => {
+      seen.push({ url, redirect: init.redirect });
+      if (url !== mirror) {
+        return new Response(null, { status: 302, headers: { location: mirror } });
+      }
+      return new Response(new Uint8Array(archive));
+    });
+    if (useDefault) vi.stubGlobal("fetch", fetch);
+    try {
+      const installer = installerFor(archive, useDefault ? undefined : fetch);
+      await expect(installer.ensure()).resolves.toMatchObject({ source: "managed" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(seen).toEqual([
+      { url: COPILOT_RUNTIME_PACKAGES["linux-x64"].url, redirect: "manual" },
+      { url: mirror, redirect: "manual" },
+    ]);
+  });
+
+  it.each([
+    ["the injected fetch", false],
+    ["the default fetch", true],
+  ])("refuses a redirect to plain HTTP with %s", async (_label, useDefault) => {
+    const archive = runtimeArchive();
+    const fetch = vi.fn<FetchLike>(
+      async () =>
+        new Response(null, {
+          status: 301,
+          headers: { location: "http://mirror.example.com/runtime.tgz" },
+        }),
+    );
+    if (useDefault) vi.stubGlobal("fetch", fetch);
+    try {
+      const installer = installerFor(archive, useDefault ? undefined : fetch);
+      await expect(installer.ensure()).rejects.toMatchObject({
+        message: expect.stringContaining("left HTTPS"),
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]?.[1].redirect).toBe("manual");
+    await expect(readdir(join(root, "runtime"))).resolves.toEqual([]);
+  });
+
+  it("refuses an opaque redirect and endless redirects", async () => {
+    const archive = runtimeArchive();
+    const opaque = installerFor(
+      archive,
+      vi.fn<FetchLike>(async () => Response.error()),
+    );
+    await expect(opaque.ensure()).rejects.toMatchObject({
+      message: expect.stringContaining("without a location"),
+    });
+    const loop = vi.fn<FetchLike>(
+      async (url) => new Response(null, { status: 302, headers: { location: `${url}x` } }),
+    );
+    await expect(installerFor(archive, loop).ensure()).rejects.toMatchObject({
+      message: expect.stringContaining("too often"),
+    });
+    expect(loop).toHaveBeenCalledTimes(6);
+  });
+
+  it.each([
     ["a parent path", "package/../escaped.txt", "0"],
     ["an absolute path", "/tmp/escaped.txt", "0"],
     ["a symlink", "package/prebuilds/linux-x64/link", "2"],
@@ -306,6 +377,19 @@ describe("CopilotRuntimeResolver", () => {
       version: "1.0.126",
     }));
     await expect(updated.resolve()).resolves.toMatchObject({ source: "installed" });
+    // After Bastion updates its SDK, the same CLI is tried again.
+    const upgraded = new CopilotRuntimeResolver({
+      installer: installerFor(archive, fetch),
+      resolveInstalled: async () => ({ executable: "/usr/local/bin/copilot", version: "1.0.125" }),
+      explicitPath: () => undefined,
+      sdkVersion: "9.9.9",
+    });
+    await expect(upgraded.resolve()).resolves.toMatchObject({ source: "installed" });
+    expect(
+      JSON.parse(await readFile(join(root, "runtime", "incompatible-cli.json"), "utf8")),
+    ).toEqual({
+      clis: [{ path: "/usr/local/bin/copilot", version: "1.0.125", sdk: COPILOT_RUNTIME_VERSION }],
+    });
     expect(calls()).toBe(1);
   });
 
@@ -460,7 +544,7 @@ function escapeRegExp(value: string): string {
 
 function installerFor(
   expectedArchive: Buffer,
-  fetch: FetchLike,
+  fetch: FetchLike | undefined,
   now?: () => number,
 ): CopilotRuntimeInstaller {
   const integrity = `sha512-${createHash("sha512").update(expectedArchive).digest("base64")}`;

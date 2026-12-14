@@ -1,5 +1,8 @@
 // @vitest-environment node
 
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CopilotClient, RuntimeConnection, type SessionConfig } from "@github/copilot-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -19,6 +22,8 @@ import {
   type FakeCopilotSession as FakeSession,
 } from "./testing/copilot-sdk-fake";
 
+/** The protocol version the bundled SDK speaks; the fake runtime below reports it. */
+const SDK_PROTOCOL_VERSION = 3;
 const CLI = { executable: "/usr/local/bin/copilot", version: "1.0.112" };
 const clients: CopilotAgentClient[] = [];
 
@@ -78,6 +83,9 @@ describe("CopilotAgentClient", () => {
       "403 Forbidden",
       "Request failed with status code 403",
       "Request to https://api.githubcopilot.com failed: 403 Forbidden",
+      "copilot-proxy.corp.example: 403 Forbidden",
+      "403 Forbidden from copilot-proxy",
+      "Copilot request failed with status code 403",
     ]) {
       expect(isCopilotNoAccess(rpcError(-32603, message)), message).toBe(false);
     }
@@ -88,7 +96,6 @@ describe("CopilotAgentClient", () => {
       "list models: 403 Forbidden",
       "You are not licensed to use Copilot.",
       "Copilot Pro trials have been temporarily paused.",
-      "Copilot request failed with status code 403",
     ]) {
       expect(copilotNoAccessReason(rpcError(-32603, message)), message).toBe("entitlement");
     }
@@ -115,6 +122,13 @@ describe("CopilotAgentClient", () => {
         }),
       ),
     ).toBe(true);
+    expect(
+      isCopilotNoAccess(
+        Object.assign(new Error("Request failed"), {
+          data: { status: 403, message: "Forbidden by copilot-proxy" },
+        }),
+      ),
+    ).toBe(false);
   });
 
   it("points an account blocked by an organization policy to its admin", async () => {
@@ -474,14 +488,49 @@ describe("CopilotAgentClient", () => {
     expect(session().sent).toHaveLength(1);
   });
 
-  it("can watch the SDK's spawned runtime process, which the SDK keeps private", () => {
+  it("can watch the SDK's spawned runtime process, which the SDK keeps private", async () => {
     // defaultCopilotClientFactory reads this field to notice a crash at once; an SDK bump that
-    // renames it must fail here rather than silently fall back to the slow ping.
+    // renames it or stores something else there must fail here rather than silently fall back to
+    // the slow ping.
+    const directory = await mkdtemp(join(tmpdir(), "openbot-copilot-guard-"));
+    const runtime = join(directory, "fake-runtime.js");
+    // A minimal stdio runtime: answers every JSON-RPC request with the SDK's protocol version.
+    await writeFile(
+      runtime,
+      `let buffer = Buffer.alloc(0);
+process.stdin.on("data", (chunk) => {
+  buffer = Buffer.concat([buffer, chunk]);
+  for (;;) {
+    const end = buffer.indexOf("\\r\\n\\r\\n");
+    if (end === -1) return;
+    const length = Number(/Content-Length: (\\d+)/i.exec(buffer.subarray(0, end).toString())[1]);
+    if (buffer.length < end + 4 + length) return;
+    const message = JSON.parse(buffer.subarray(end + 4, end + 4 + length).toString());
+    buffer = buffer.subarray(end + 4 + length);
+    if (message.id === undefined) continue;
+    const body = JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: ${SDK_PROTOCOL_VERSION} } });
+    process.stdout.write("Content-Length: " + Buffer.byteLength(body) + "\\r\\n\\r\\n" + body);
+  }
+});
+`,
+    );
     const client = new CopilotClient({
-      connection: RuntimeConnection.forStdio({ path: "/nonexistent/copilot" }),
+      connection: RuntimeConnection.forStdio({ path: runtime }),
       useLoggedInUser: true,
+      workingDirectory: directory,
     });
-    expect(Object.hasOwn(client, "cliProcess")).toBe(true);
+    try {
+      await client.start();
+      const child = (client as unknown as { cliProcess?: unknown }).cliProcess as
+        | { pid?: unknown; on?: unknown }
+        | null
+        | undefined;
+      expect(typeof child?.pid).toBe("number");
+      expect(typeof child?.on).toBe("function");
+    } finally {
+      await client.forceStop();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("ignores the exit of a runtime it stopped itself", async () => {

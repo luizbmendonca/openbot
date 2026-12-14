@@ -402,6 +402,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (input.model && previous && providerOfModel(input.model) !== providerForBot(previous)) {
       this.#providerRuntimes[providerOfModel(input.model)].allowRetry?.();
       await this.ensureProvider(providerOfModel(input.model));
+    } else if (
+      input.model &&
+      previous &&
+      providerOfModel(input.model) === "copilot" &&
+      !this.#clients.has("copilot") &&
+      this.#status.providers?.find((candidate) => candidate.id === "copilot")?.state === "error"
+    ) {
+      // Choosing a Copilot model again in a Copilot conversation is an explicit retry of a failed
+      // runtime install, even within its cooldown. The conversation keeps its model either way.
+      this.#providerRuntimes.copilot.allowRetry?.();
+      await this.ensureProvider("copilot").catch(() => undefined);
     }
     const profileChanged =
       input.name !== undefined ||

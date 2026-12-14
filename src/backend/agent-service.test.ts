@@ -10,6 +10,7 @@ import type { AgentEvent, ConnectionSetupSnapshot } from "../shared/ipc";
 import { AgentService, type AgentServiceOptions } from "./agent-service";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
+import { CodexCliError } from "./cli";
 import { CopilotAgentClient } from "./copilot-client";
 import { MailboxStore } from "./mailbox-store";
 import { copilotEvent, FakeCopilotSdk } from "./testing/copilot-sdk-fake";
@@ -1792,6 +1793,47 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     expect(status.message).toBe(
       "Sign in to GitHub Copilot: install the Copilot CLI (npm i -g @github/copilot, brew install copilot-cli or winget install GitHub.Copilot) and run `copilot login`, or sign in with `gh auth login`; then choose Copilot again. Bastion keeps using its own compatible runtime.",
     );
+  });
+
+  it("retries a failed Copilot runtime when a Copilot conversation chooses a Copilot model again", async () => {
+    const copilot = fakeCopilot();
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("Missing Copilot runtime.");
+    let failing = true;
+    const resolveCli = vi.fn(async () => {
+      if (failing) {
+        throw new CodexCliError(
+          "Could not download the Copilot runtime (fetch failed). Check your internet connection, then choose Copilot again to retry.",
+          "invalid",
+        );
+      }
+      return { executable: join(root, "copilot"), version: "1.0.112" };
+    });
+    const allowRetry = vi.fn();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: { ...copilot.options.providers, copilot: { ...runtime, resolveCli, allowRetry } },
+    });
+    await service.initialize().catch(() => undefined);
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "copilot:auto" });
+    expect(
+      service.getStatus().providers?.find((provider) => provider.id === "copilot")?.state,
+    ).toBe("error");
+    const attempts = resolveCli.mock.calls.length;
+    allowRetry.mockClear();
+
+    failing = false;
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    expect(allowRetry).toHaveBeenCalledTimes(1);
+    expect(resolveCli.mock.calls.length).toBe(attempts + 1);
+    expect(
+      service.getStatus().providers?.find((provider) => provider.id === "copilot")?.state,
+    ).toBe("available");
+
+    // A ready Copilot is not restarted by a model change.
+    await service.updateBot({ botId: "chief", model: "copilot:auto" });
+    expect(allowRetry).toHaveBeenCalledTimes(1);
   });
 
   it("never starts a provider runtime while stopping", async () => {
