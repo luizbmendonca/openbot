@@ -414,6 +414,177 @@ textarea {
   background: rgba(255, 255, 255, 0.06);
 }
 
+.providers-section {
+  margin-top: 22px;
+}
+
+.providers-section h2 {
+  margin: 0 2px 10px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 590;
+  line-height: 18px;
+}
+
+.provider-card-list {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--openbot-line-strong);
+  border-radius: 12px;
+  list-style: none;
+}
+
+.provider-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 12px 12px 14px;
+  background: #101010;
+}
+
+.provider-card + .provider-card {
+  border-top: 1px solid var(--openbot-line);
+}
+
+.provider-card-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 14px;
+}
+
+.provider-card-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.provider-card-name {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 590;
+  line-height: 18px;
+}
+
+.provider-card-copy small {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.provider-card-copy .provider-card-beta-note,
+.provider-card-copy .provider-card-capabilities {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.provider-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.provider-card-action {
+  min-height: 28px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.065);
+  padding: 4px 10px;
+  color: rgba(255, 255, 255, 0.83);
+  font-size: 11px;
+  font-weight: 590;
+}
+
+.provider-card-action:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.provider-card-action:disabled {
+  cursor: default;
+  opacity: 0.62;
+}
+
+.provider-card-connect {
+  background: #ececea;
+  color: #171717;
+}
+
+.provider-card-connect:hover:not(:disabled) {
+  background: #fff;
+}
+
+.provider-default-marker {
+  border-radius: 999px;
+  padding: 3px 9px;
+  background: rgba(141, 194, 156, 0.12);
+  color: #8dc29c;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.provider-connect-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  border-top: 1px solid var(--openbot-line);
+  padding: 12px 0 0 20px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  list-style: decimal;
+}
+
+.provider-connect-step::marker {
+  color: var(--text-muted);
+}
+
+/* A list item, not flex, so the step keeps its number. */
+.provider-connect-step-title,
+.provider-connect-step-note {
+  display: block;
+}
+
+.provider-connect-step > * + * {
+  margin-top: 5px;
+}
+
+.provider-connect-step-title {
+  color: var(--text-primary);
+  font-weight: 560;
+}
+
+.provider-connect-step-note {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.provider-command {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--openbot-line);
+  border-radius: 8px;
+  background: #0a0a0a;
+  padding: 5px 5px 5px 10px;
+}
+
+.provider-command code {
+  overflow-x: auto;
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .connections-list,
 .connections-chat {
   margin-top: 22px;

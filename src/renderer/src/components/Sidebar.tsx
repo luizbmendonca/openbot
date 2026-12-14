@@ -29,7 +29,7 @@ interface SidebarProps {
   onRefreshUsage: () => Promise<AccountUsage>;
   onUpdateAction: () => Promise<void>;
   onOpenExternal: (destination: ExternalDestination) => Promise<void>;
-  onOpenPermissions: () => void;
+  onOpenProviders: () => void;
   onOpenConnections: () => void;
   onOpenRoutines: () => void;
   /** Routines waiting for the person (missed runs to run or dismiss); 0 shows no badge. */
@@ -659,11 +659,11 @@ export function Sidebar(props: SidebarProps) {
               class="account-menu-row"
               onClick={() => {
                 setAccountMenuOpen(false);
-                props.onOpenPermissions();
+                props.onOpenProviders();
               }}
             >
               <PermissionsIcon />
-              <span>Providers &amp; permissions</span>
+              <span>Providers</span>
             </button>
             <button
               type="button"

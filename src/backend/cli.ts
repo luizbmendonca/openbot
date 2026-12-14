@@ -4,6 +4,7 @@ import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, extname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
+import { providerInstallCommand } from "../shared/providers";
 
 const execFileAsync = promisify(execFile);
 const MINIMUM_CODEX_VERSION = [0, 144, 1] as const;
@@ -119,7 +120,7 @@ export async function resolveCodexCli(): Promise<CodexCliInfo> {
   }
 
   throw new CodexCliError(
-    "Codex CLI was not found. Install Codex, run `codex login`, then restart Bastion.",
+    `Codex CLI was not found. Install it with \`${providerInstallCommand("codex", process.platform)}\`, run \`codex login\`, then restart Bastion.`,
     "missing",
   );
 }
@@ -148,7 +149,7 @@ export async function resolveClaudeCli(): Promise<ClaudeCliInfo> {
   }
 
   throw new CodexCliError(
-    "Claude CLI was not found. Install Claude Code, run `claude auth login`, then restart Bastion.",
+    `Claude CLI was not found. Install Claude Code with \`${providerInstallCommand("claude", process.platform)}\`, run \`claude auth login\`, then restart Bastion.`,
     "missing",
   );
 }
@@ -211,21 +212,18 @@ export async function resolveCopilotCli(lookup: CopilotCliLookup = {}): Promise<
 
   if (shellOnly) {
     throw new CodexCliError(
-      "Bastion cannot start the npm script install of GitHub Copilot CLI. Install it with `winget install GitHub.Copilot`, run `copilot login`, then restart Bastion.",
+      `Bastion cannot start the npm script install of GitHub Copilot CLI. Install it with \`${providerInstallCommand("copilot", "win32")}\`, run \`copilot login\`, then restart Bastion.`,
       "missing",
     );
   }
   throw new CodexCliError(
-    "GitHub Copilot CLI was not found. Install it, run `copilot login`, then restart Bastion.",
+    `GitHub Copilot CLI was not found. Install it with \`${providerInstallCommand("copilot", process.platform)}\`, run \`copilot login\`, then restart Bastion.`,
     "missing",
   );
 }
 
-/** How to install Antigravity CLI (https://antigravity.google/docs/getting-started?tab=cli). */
-export const ANTIGRAVITY_INSTALL_COMMAND =
-  process.platform === "win32"
-    ? "irm https://antigravity.google/cli/install.ps1 | iex"
-    : "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+/** How to install Antigravity CLI on this platform. */
+export const ANTIGRAVITY_INSTALL_COMMAND = providerInstallCommand("gemini", process.platform);
 
 /**
  * Finds the user's installed Antigravity CLI (`agy`), which serves Gemini over ACP (`agy acp`).
@@ -271,14 +269,8 @@ export async function resolveAntigravityCli(): Promise<AcpCliInfo> {
   );
 }
 
-/**
- * How to install Grok Build, xAI's Grok CLI (https://docs.x.ai/build/overview). It installs
- * `grok` in ~/.grok/bin and adds it to PATH; `npm install -g @xai-official/grok` does the same.
- */
-export const GROK_INSTALL_COMMAND =
-  process.platform === "win32"
-    ? "irm https://x.ai/cli/unified/install.ps1 | iex"
-    : "curl -fsSL https://x.ai/cli/unified/install.sh | bash";
+/** How to install Grok Build, xAI's Grok CLI, on this platform. It puts `grok` in ~/.grok/bin. */
+export const GROK_INSTALL_COMMAND = providerInstallCommand("grok", process.platform);
 
 /**
  * Finds the user's installed Grok Build CLI (`grok`), which serves Grok over ACP

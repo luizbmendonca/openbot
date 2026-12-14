@@ -116,7 +116,8 @@ export function BetaBadge() {
   );
 }
 
-function providerStatusLabel(state: AgentProviderState): string {
+/** A provider state in a few words. */
+export function providerStatusLabel(state: AgentProviderState): string {
   if (state === "available") return "Available";
   if (state === "sign-in-required") return "Sign in required";
   if (state === "not-installed") return "Not installed";
