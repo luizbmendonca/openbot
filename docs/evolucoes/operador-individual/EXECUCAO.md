@@ -6,6 +6,18 @@ Implementação na branch publicada `codex/implementacao-operador-individual`, c
 
 A revisão de 13 de dezembro da PR 8 permite escolher entre Nativo, OpenBot e Siesta no chat. Nativo é o padrão de uma conversa nova. Ele usa a continuidade oferecida pelo provedor e envia zero bytes de memória adicional do OpenBot. OpenBot seleciona trechos pertinentes. Siesta usa o motor 0.1.2 da LangWatch, com um livro por conversa e um `wake` em cada turno. O ensaio comparativo chama o Codex App Server autenticado neste Mac e usa a camada de memória e apresentação do OpenBot. Os ensaios de interface abrem o aplicativo Electron. [Direção técnica](TECHNICAL-DIRECTION.md) · [Revisão de origem do Siesta](https://github.com/langwatch/siesta/tree/881bc46028bdc095b1451c3a7705e23a7506611e) · [Protocolo de qualidade e custo](G04-PROTOCOLO-ESTRATEGIAS.md)
 
+### Escolha da estratégia no piloto
+
+| Estratégia | Quando a medição favoreceu seu uso | Limite observado |
+| --- | --- | --- |
+| **Nativo** | Para continuar uma conversa com o mesmo provedor, é o padrão. Nas duas repetições do roteiro reservado, acertou 73/73 campos com aproximadamente um nono da entrada consumida pelo Siesta. Nas duas conversas de 200 turnos, acertou 38/42. | Ao mudar entre modelos locais sem acesso à fonte, pediu a informação novamente. |
+| **OpenBot** | Nas duas direções de troca entre Ollama e LM Studio, recuperou a decisão vigente, a pendência e a fonte. Nas conversas de 200 turnos com Codex, economizou 59% e 63% de entrada principal em relação ao Nativo, com 35/42 e 36/42 campos corretos. | No roteiro reservado, acertou 18/73 e 19/73 e usou 44% a 45% mais entrada que o Nativo. Em uma resposta do LM Studio, a ressalva sobre a fonte contradisse a própria referência. |
+| **Siesta** | Na repetição de Arco de Mel após a correção de retenção, acertou 37/40 campos e concluiu as duas tarefas. Nativo acertou 30/40 e concluiu uma. O livro permite reabrir uma nota anterior ao primeiro resumo e chegar à fala original. | Em Arco, a entrada principal custou 6,66 vezes a do Nativo, em tokens. Na reserva independente, o mesmo acerto do Nativo custou de 9,03 a 9,54 vezes a entrada. Nos ensaios locais, nenhuma das duas respostas de retomada recuperou todos os campos. |
+
+Os valores de tokens incluem a parcela em cache. A assinatura usada não informou um preço marginal em reais. A repetição de Arco com o código corrigido tem registro próprio. Resultados do roteiro reservado e das conversas naturais mantêm o candidato de coleta e a verificação posterior por replay. [Medições e cobertura](G04-ESTRATEGIAS.md) · [Recibos de Arco após a correção](G04-REGRESSAO-ARCO.json) · [Recuperação de fonte no primeiro bloco](G04-PRIMEIRO-NAP.json)
+
+### Verificações de implementação
+
 | Verificação | Resultado observado |
 | --- | --- |
 | Motor e integração | No runtime `027f6815a`, os 33 testes originais do Siesta e 374 testes padrão do OpenBot passaram. Oito testes condicionais ficaram fora da suíte padrão. Passaram também os dois typechecks, o teste do navegador e a compilação do Electron. |
