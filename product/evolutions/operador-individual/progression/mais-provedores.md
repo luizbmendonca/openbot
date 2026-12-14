@@ -1,0 +1,31 @@
+# Mais provedores
+
+## Resultado
+
+Gemini, Grok e GitHub Copilot entram como provedores pelo mesmo contrato da fase 01. A pessoa
+escolhe um modelo de reserva e vê o consumo quando o provedor informa.
+
+## Comportamentos incluídos
+
+- Cada provedor mostra o que suporta e qual conta o autorizou.
+- Em falha do provedor, uma ação já enviada é reconciliada antes de qualquer repetição.
+- Uma tarefa marcada como local só vai a um provedor remoto por escolha da pessoa.
+- O consumo distingue medidas informadas de indisponíveis.
+
+## Como o owner exercita
+
+Conecta um dos três provedores, conversa, derruba o provedor e confere a troca para a reserva só
+depois de confirmar.
+
+## Base acumulada
+
+A fase 01.
+
+## Fora desta fase
+
+- Preço em reais quando a assinatura não informa.
+
+## Direção e decisões aplicáveis
+
+[PRODUCT-CHANGE.md](../PRODUCT-CHANGE.md) · Cenários I01 a I03 do piloto. Um provedor por PR. O
+piloto não tem variação autenticada desses três, então a referência de código é parcial.
