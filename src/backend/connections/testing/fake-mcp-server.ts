@@ -58,6 +58,12 @@ export interface FakeOAuthState {
   revoked: boolean;
   /** Makes the MCP endpoint refuse every access token issued so far. */
   expireAccessTokens: () => void;
+  /** Advertise code_challenge_methods_supported with S256 (false leaves it out). */
+  pkce: boolean;
+  /** Makes /register answer 400 with this OAuth error (e.g. invalid_redirect_uri). */
+  registrationError?: string;
+  /** Makes /token answer 500 with this plain body. */
+  tokenFailureBody?: string;
 }
 
 export interface FakeMcpOptions {
@@ -67,6 +73,15 @@ export interface FakeMcpOptions {
   name?: string;
   /** The MCP endpoint's path (default /mcp), e.g. one that carries a secret segment. */
   path?: string;
+  /**
+   * Serves Protected Resource Metadata only at this path (named in WWW-Authenticate), not at the
+   * well-known ones: a sign-in must follow the challenge to find it.
+   */
+  prmPath?: string;
+  /** The scope the 401 challenge names. */
+  challengeScope?: string;
+  /** scopes_supported of the Protected Resource Metadata. */
+  scopesSupported?: string[];
 }
 
 /** A real MCP server (SDK McpServer) on 127.0.0.1:0 for tests of direct connections. */
@@ -92,6 +107,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       deny: false,
       revoked: false,
       expireAccessTokens: () => fake.oauth.accessTokens.clear(),
+      pkce: true,
     },
     close: async () => undefined,
   };
@@ -122,6 +138,18 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
   ): Promise<boolean> => {
     if (url.pathname === "/register" && request.method === "POST") {
       const body = (await readJson(request)) as { redirect_uris?: string[] };
+      if (fake.oauth.registrationError) {
+        send(
+          response,
+          400,
+          "application/json",
+          JSON.stringify({
+            error: fake.oauth.registrationError,
+            error_description: "registration-body-SYNTH",
+          }),
+        );
+        return true;
+      }
       fake.oauth.registrations += 1;
       const clientId = `client-SYNTH-${fake.oauth.registrations}`;
       clients.set(clientId, body?.redirect_uris ?? []);
@@ -175,6 +203,10 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       return true;
     }
     if (url.pathname === "/token" && request.method === "POST") {
+      if (fake.oauth.tokenFailureBody !== undefined) {
+        send(response, 500, "text/plain", fake.oauth.tokenFailureBody);
+        return true;
+      }
       const form = new URLSearchParams(await readText(request));
       const fail = (error: string) =>
         send(response, 400, "application/json", JSON.stringify({ error }));
@@ -251,7 +283,9 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
 
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? "/", fake.origin);
-    if (url.pathname.startsWith("/.well-known/")) return wellKnown(url.pathname, response);
+    if (url.pathname.startsWith("/.well-known/") || url.pathname === options.prmPath) {
+      return wellKnown(url.pathname, response);
+    }
     if (fake.mode === "500") return send(response, 500, "text/plain", "boom");
     if (fake.mode === "html") {
       return send(response, 200, "text/html", "<!doctype html><title>Hi</title><p>Welcome</p>");
@@ -261,9 +295,10 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     const signedIn =
       bearer === fake.key || (fake.mode === "oauth" && fake.oauth.accessTokens.has(bearer));
     if ((fake.mode === "oauth" || fake.mode === "no-registration") && !signedIn) {
+      const scope = options.challengeScope ? `, scope="${options.challengeScope}"` : "";
       response.setHeader(
         "www-authenticate",
-        `Bearer resource_metadata="${fake.origin}/.well-known/oauth-protected-resource/mcp"`,
+        `Bearer resource_metadata="${fake.origin}${options.prmPath ?? "/.well-known/oauth-protected-resource/mcp"}"${scope}`,
       );
       return send(response, 401, "application/json", '{"error":"invalid_token"}');
     }
@@ -317,12 +352,20 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     if (fake.mode !== "oauth" && fake.mode !== "no-registration") {
       return send(response, 404, "text/plain", "not found");
     }
-    if (path.startsWith("/.well-known/oauth-protected-resource")) {
+    if (
+      options.prmPath
+        ? path === options.prmPath
+        : path.startsWith("/.well-known/oauth-protected-resource")
+    ) {
       return send(
         response,
         200,
         "application/json",
-        JSON.stringify({ resource: fake.url, authorization_servers: [fake.origin] }),
+        JSON.stringify({
+          resource: fake.url,
+          authorization_servers: [fake.origin],
+          ...(options.scopesSupported ? { scopes_supported: options.scopesSupported } : {}),
+        }),
       );
     }
     if (path === "/.well-known/oauth-authorization-server") {
@@ -341,7 +384,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
           response_types_supported: ["code"],
           grant_types_supported: ["authorization_code", "refresh_token"],
           token_endpoint_auth_methods_supported: ["none"],
-          code_challenge_methods_supported: ["S256"],
+          ...(fake.oauth.pkce ? { code_challenge_methods_supported: ["S256"] } : {}),
         }),
       );
     }

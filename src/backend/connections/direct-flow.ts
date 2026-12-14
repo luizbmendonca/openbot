@@ -13,7 +13,12 @@ import type {
   McpConnection,
 } from "../../shared/ipc";
 import { toConnectionTool } from "./codex-origin";
-import { type CommandSpec, CommandSpecError, parseCommand } from "./command-spec";
+import {
+  type CommandSpec,
+  CommandSpecError,
+  INLINE_SECRET_MESSAGE,
+  parseCommand,
+} from "./command-spec";
 import type { ConnectionStore } from "./connection-store";
 import type {
   DirectClientPool,
@@ -27,11 +32,12 @@ import {
   type BrowserLoginOptions,
   DirectLoginError,
   DirectNoRegistrationError,
+  DirectRegistrationRefusedError,
   loginWithBrowser,
   type OAuthSecret,
   oauthScrubValues,
 } from "./direct-oauth";
-import { type ProbeResult, probeServer } from "./direct-probe";
+import { type OAuthDiscovery, type ProbeResult, probeServer } from "./direct-probe";
 import { addressSecretId, type DirectSecret, type DirectSecretStore } from "./direct-secrets";
 import {
   addressFingerprint,
@@ -71,6 +77,8 @@ interface HttpPlan {
   transport: DirectHttpTransport;
   auth: DirectAuth;
   header?: string;
+  /** What the server's challenge said about its sign-in; the login starts from it. */
+  oauth?: OAuthDiscovery;
 }
 
 interface FlowState {
@@ -94,6 +102,8 @@ interface FlowState {
   listed: DirectToolList | null;
   preview: ConnectionPreview | null;
   abort: AbortController;
+  /** The browser sign-in in progress; a new sign-in or a key aborts it. */
+  login: { abort: AbortController; done: Promise<unknown> } | null;
   /** Set by cancel: a save in progress then undoes what it wrote. */
   cancelled: boolean;
   /** The save in progress; cancel waits for it, so nothing is saved once cancel returns. */
@@ -124,6 +134,8 @@ export const LOGIN_EXPLANATION =
   "This server signs in through the browser. You can also use an access key if the service gives you one.";
 export const NO_REGISTRATION_EXPLANATION =
   "This server signs in through the browser but does not let Bastion register itself. Either the service needs an app you create on its site (a later version of Bastion supports that), or it only accepts clients its vendor approved. Nothing was saved. If the service gives you an access key, you can use it instead.";
+export const REGISTRATION_REFUSED_EXPLANATION =
+  "This server signs in through the browser but refused to register Bastion. Either the service needs an app you create on its site (a later version of Bastion supports that), or it only accepts clients its vendor approved. Nothing was saved. If the service gives you an access key, you can use it instead.";
 export const COMMAND_EXPLANATION =
   "Bastion will run this command on this computer, with your permissions, when it lists the tools and whenever an agent uses them. Run only commands you trust.";
 export const SECRET_ADDRESS_REFUSED =
@@ -172,6 +184,7 @@ export class DirectAddFlow {
       listed: null,
       preview: null,
       abort: new AbortController(),
+      login: null,
       cancelled: false,
       saving: null,
     };
@@ -248,7 +261,7 @@ export class DirectAddFlow {
     if (
       !flow.http ||
       !flow.canUseKey ||
-      !["needs-key", "needs-login", "explained"].includes(flow.stage)
+      !["needs-key", "needs-login", "waiting-browser", "explained"].includes(flow.stage)
     ) {
       throw new Error("This step does not take a key.");
     }
@@ -257,6 +270,12 @@ export class DirectAddFlow {
     if (refusal) {
       flow.error = refusal;
       return this.#emit(flow);
+    }
+    // A key instead of the browser sign-in still open: that sign-in stops first.
+    if (flow.stage === "waiting-browser") {
+      await this.#stopLogin(flow);
+      if (this.#flow !== flow) return this.#snapshot(flow);
+      flow.stage = "needs-login";
     }
     const raw = typeof input?.value === "string" ? input.value.trim() : "";
     if (!raw) {
@@ -337,8 +356,14 @@ export class DirectAddFlow {
    */
   async login(flowId: string): Promise<DirectAddSnapshot> {
     const flow = this.#require(flowId);
-    if (!flow.http || flow.stage !== "needs-login") {
+    if (!flow.http || (flow.stage !== "needs-login" && flow.stage !== "waiting-browser")) {
       throw new Error("This step does not sign in.");
+    }
+    // Signing in again while the browser is open: the earlier attempt stops and its port closes.
+    if (flow.stage === "waiting-browser") {
+      await this.#stopLogin(flow);
+      if (this.#flow !== flow) return this.#snapshot(flow);
+      flow.stage = "needs-login";
     }
     flow.error = null;
     const refusal = this.#deps.secrets.refusal();
@@ -352,22 +377,43 @@ export class DirectAddFlow {
       return this.#emit(flow);
     }
     const http = flow.http;
+    const abort = new AbortController();
+    let finished: () => void = () => undefined;
+    const attempt = {
+      abort,
+      done: new Promise<void>((resolve) => {
+        finished = resolve;
+      }),
+    };
+    flow.login = attempt;
     flow.stage = "waiting-browser";
     this.#emit(flow);
     let secret: OAuthSecret;
     try {
       secret = await (this.#deps.login ?? loginWithBrowser)(http.url, {
         ...this.#deps.loginOptions,
+        ...(http.oauth?.resourceMetadataUrl
+          ? { resourceMetadataUrl: http.oauth.resourceMetadataUrl }
+          : {}),
+        ...(http.oauth?.scope ? { scope: http.oauth.scope } : {}),
         fetch: this.#deps.fetch,
         local: http.local,
         openExternal,
-        signal: flow.abort.signal,
+        signal: AbortSignal.any([flow.abort.signal, abort.signal]),
       });
     } catch (error) {
-      if (this.#flow !== flow) return this.#snapshot(flow);
-      if (error instanceof DirectNoRegistrationError) {
+      // Replaced by a new sign-in or a key, or the flow ended: that caller owns the flow now.
+      if (this.#flow !== flow || flow.login !== attempt) return this.#snapshot(flow);
+      flow.login = null;
+      if (
+        error instanceof DirectNoRegistrationError ||
+        error instanceof DirectRegistrationRefusedError
+      ) {
         flow.stage = "explained";
-        flow.explanation = NO_REGISTRATION_EXPLANATION;
+        flow.explanation =
+          error instanceof DirectNoRegistrationError
+            ? NO_REGISTRATION_EXPLANATION
+            : REGISTRATION_REFUSED_EXPLANATION;
         return this.#emit(flow);
       }
       flow.stage = "needs-login";
@@ -379,12 +425,24 @@ export class DirectAddFlow {
         flow.addressScrub,
       );
       return this.#emit(flow);
+    } finally {
+      finished();
     }
-    if (this.#flow !== flow) return this.#snapshot(flow);
+    if (this.#flow !== flow || flow.login !== attempt) return this.#snapshot(flow);
+    flow.login = null;
     flow.pending = secret;
     flow.scrub = oauthScrubValues(secret);
     flow.http = { ...http, auth: "oauth", header: undefined };
     return this.#list(flow);
+  }
+
+  /** Stops the browser sign-in in progress (its callback port closes) and waits for it to end. */
+  async #stopLogin(flow: FlowState): Promise<void> {
+    const login = flow.login;
+    if (!login) return;
+    flow.login = null;
+    login.abort.abort();
+    await login.done;
   }
 
   /** Confirms an open server (lists its tools) or the preview (saves the connection). */
@@ -446,7 +504,15 @@ export class DirectAddFlow {
         flow.explanation = KEY_EXPLANATION;
         return;
       case "oauth":
-        flow.http = plan("oauth");
+        flow.http = {
+          ...plan("oauth"),
+          oauth: {
+            ...(result.resourceMetadataUrl
+              ? { resourceMetadataUrl: result.resourceMetadataUrl }
+              : {}),
+            ...(result.scope ? { scope: result.scope } : {}),
+          },
+        };
         flow.stage = "needs-login";
         flow.canUseKey = true;
         flow.explanation = LOGIN_EXPLANATION;
@@ -481,6 +547,12 @@ export class DirectAddFlow {
       listed = await this.#deps.pool.listTools(tempId(flow), target, {
         secret: flow.pending,
         detect: true,
+        // A sign-in renewed while listing is the one to save; its values stay scrubbed too.
+        onRenewed: (renewed) => {
+          if (this.#flow !== flow || flow.pending?.kind !== "oauth") return;
+          flow.pending = renewed;
+          flow.scrub = [...new Set([...flow.scrub, ...oauthScrubValues(renewed)])];
+        },
       });
     } catch (error) {
       if (this.#flow !== flow) return this.#snapshot(flow);
@@ -725,6 +797,32 @@ export class DirectAddFlow {
       command: flow.command ? commandView(flow.command) : null,
     };
   }
+}
+
+/**
+ * Whether a typed address or command carries a credential: something redactText would mask, a
+ * user name or password, a credential-looking query parameter, a secret path segment, or an inline
+ * secret value in a command. Such a target must come only from the person's own field, never
+ * through the assistant.
+ */
+export function targetCarriesSecret(text: string): boolean {
+  let target: ReturnType<typeof normalizeTarget>;
+  try {
+    target = normalizeTarget(text);
+  } catch (error) {
+    return (
+      error instanceof DirectTargetError &&
+      /user name or password|looks like a credential/.test(error.message)
+    );
+  }
+  if (target.kind === "http") return target.secrets.length > 0 || redactText(text) !== text;
+  // A command is checked word by word (redactText would take "NAME= npx" for a value).
+  try {
+    parseCommand(target.text);
+  } catch (error) {
+    return error instanceof CommandSpecError && error.message === INLINE_SECRET_MESSAGE;
+  }
+  return false;
 }
 
 function tempId(flow: FlowState): string {

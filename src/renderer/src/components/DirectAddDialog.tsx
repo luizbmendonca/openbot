@@ -49,6 +49,8 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
   // Names of the env fields that hold a value; the values themselves stay in the DOM fields only.
   const [envFilled, setEnvFilled] = createSignal<ReadonlySet<string>>(new Set());
 
+  // Each request bumps this; a sign-in that ends after a newer request leaves the flow alone.
+  let latest = 0;
   let keyInput: HTMLInputElement | undefined;
   let headerInput: HTMLInputElement | undefined;
   const envInputs = new Map<string, HTMLInputElement>();
@@ -94,6 +96,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
 
   async function cancel(): Promise<void> {
     const flow = props.flow;
+    latest += 1;
     setEditing(null);
     props.onFlowChange(null);
     props.onClose();
@@ -103,6 +106,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
   function submitKey(): Promise<void> {
     const flow = props.flow;
     if (!flow || !keyInput) return Promise.resolve();
+    latest += 1;
     const value = keyInput.value;
     const header = headerInput?.value.trim() ?? "";
     // The key leaves the field at once: it is never kept in state or shown again.
@@ -149,12 +153,23 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
     }, "Bastion could not continue.");
   }
 
-  function login(): Promise<void> {
+  /**
+   * Opens the sign-in in the browser. It does not hold the dialog busy while the browser is open:
+   * the person can open it again, switch to a key or cancel meanwhile.
+   */
+  async function login(): Promise<void> {
     const flow = props.flow;
-    if (!flow) return Promise.resolve();
-    return run(async () => {
-      props.onFlowChange(await window.openbot.connections.loginDirect(flow.flowId));
-    }, "Bastion could not open the sign-in.");
+    if (!flow || busy()) return;
+    const request = ++latest;
+    setError("");
+    try {
+      const next = await window.openbot.connections.loginDirect(flow.flowId);
+      if (request === latest) props.onFlowChange(next);
+    } catch (cause) {
+      if (request === latest) {
+        setError(cause instanceof Error ? cause.message : "Bastion could not open the sign-in.");
+      }
+    }
   }
 
   function setEnvField(name: string, filled: boolean): void {
@@ -371,7 +386,38 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
       </Show>
 
       <Show when={view() === "waiting-browser"}>
-        <Waiting text="Waiting for you to finish signing in in the browser…" cancellable />
+        <Show
+          when={useKey()}
+          fallback={
+            <>
+              <Waiting
+                text="Waiting for you to finish signing in in the browser…"
+                cancellable={false}
+              />
+              <div class="initial-setup-actions">
+                <button
+                  type="button"
+                  class="initial-setup-secondary"
+                  disabled={busy()}
+                  onClick={() => void cancel()}
+                >
+                  Cancel
+                </button>
+                <KeyOffer />
+                <button
+                  type="button"
+                  class="initial-setup-secondary"
+                  disabled={busy()}
+                  onClick={() => void login()}
+                >
+                  Open the sign-in again
+                </button>
+              </div>
+            </>
+          }
+        >
+          <KeyForm />
+        </Show>
       </Show>
 
       <Show when={view() === "confirm-command" ? props.flow?.command : null}>

@@ -311,4 +311,64 @@ describe("DirectAddDialog", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("The key was refused.");
     expect(screen.getByLabelText("Access key")).toBeInTheDocument();
   });
+
+  it("takes a key on the sign-in step and shows the server's refusal", async () => {
+    renderDialog({ ...BASE, stage: "needs-login", canUseKey: true });
+    api().submitDirectSecret.mockResolvedValueOnce({
+      ...BASE,
+      stage: "needs-login",
+      canUseKey: true,
+      error: "The server did not accept this key.",
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "I have an access key" }));
+    await fireEvent.input(screen.getByLabelText("Access key"), { target: { value: SECRET } });
+    await fireEvent.click(screen.getByRole("button", { name: "Use key" }));
+    expect(api().submitDirectSecret).toHaveBeenCalledWith("flow_synthetic", { value: SECRET });
+    expect(await screen.findByRole("alert")).toHaveTextContent("did not accept this key");
+  });
+
+  it("takes a key after the registration explanation, or shows why it cannot", async () => {
+    renderDialog({
+      ...BASE,
+      stage: "explained",
+      canUseKey: true,
+      explanation: "The server refused to register Bastion.",
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "I have an access key" }));
+    await fireEvent.input(screen.getByLabelText("Access key"), { target: { value: SECRET } });
+    await fireEvent.click(screen.getByRole("button", { name: "Use key" }));
+    expect(api().submitDirectSecret).toHaveBeenCalledWith("flow_synthetic", { value: SECRET });
+    expect(await screen.findByText("Listing the server's tools…")).toBeInTheDocument();
+
+    setFlow({
+      ...BASE,
+      stage: "explained",
+      canUseKey: true,
+      secretStorageUnavailable: true,
+      error: "This computer offers no secure storage for the key, so Bastion won't save it.",
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "I have an access key" }));
+    expect(screen.getByLabelText("Access key")).toBeDisabled();
+    expect(
+      screen
+        .getAllByRole("alert")
+        .map((alert) => alert.textContent)
+        .join(" "),
+    ).toMatch(/won't save it/);
+  });
+
+  it("opens the sign-in again or switches to a key while the browser is open", async () => {
+    renderDialog({ ...BASE, stage: "waiting-browser", canUseKey: true });
+    expect(screen.getByText(/Waiting for you to finish signing in/)).toBeInTheDocument();
+    api().loginDirect.mockResolvedValueOnce({ ...BASE, stage: "preview", preview: PREVIEW });
+    await fireEvent.click(screen.getByRole("button", { name: "Open the sign-in again" }));
+    expect(api().loginDirect).toHaveBeenCalledWith("flow_synthetic");
+    await waitFor(() => expect(currentFlow()?.stage).toBe("preview"));
+
+    setFlow({ ...BASE, stage: "waiting-browser", canUseKey: true });
+    await fireEvent.click(screen.getByRole("button", { name: "I have an access key" }));
+    await fireEvent.input(screen.getByLabelText("Access key"), { target: { value: SECRET } });
+    await fireEvent.click(screen.getByRole("button", { name: "Use key" }));
+    expect(api().submitDirectSecret).toHaveBeenCalledWith("flow_synthetic", { value: SECRET });
+  });
 });

@@ -9,12 +9,20 @@ import { DirectTargetError, type FetchFn, isAllowedDiscoveredUrl } from "./direc
 export type ProbeResult =
   | { kind: "open"; transport: DirectHttpTransport }
   /** Sign-in in the browser, with Dynamic Client Registration (phase 02A, S2). */
-  | { kind: "oauth"; authorizationServer: string }
+  | ({ kind: "oauth"; authorizationServer: string } & OAuthDiscovery)
   /** OAuth without a registration endpoint: Bastion cannot register itself. */
   | { kind: "no-registration"; authorizationServer: string }
   /** The server refuses unauthenticated requests and advertises no sign-in: an access key. */
   | { kind: "key" }
   | { kind: "failed"; failure: ConnectionFailure; reason: string };
+
+/** What the server's challenge told about its sign-in, for the login to start from. */
+export interface OAuthDiscovery {
+  /** The Protected Resource Metadata URL the server named (WWW-Authenticate resource_metadata). */
+  resourceMetadataUrl?: string;
+  /** The scope to ask for: the challenge's `scope`, else the metadata's scopes_supported. */
+  scope?: string;
+}
 
 const PROBE_TIMEOUT_MS = 15_000;
 const MAX_READ_BYTES = 64 * 1024;
@@ -128,14 +136,20 @@ async function discoverAuth(
 ): Promise<ProbeResult> {
   const server = new URL(url);
   const candidates: URL[] = [];
-  const advertised = resourceMetadataUrl(response.headers.get("www-authenticate"));
+  const challenge = response.headers.get("www-authenticate");
+  const advertised = challengeParam(challenge, "resource_metadata");
+  let advertisedUrl: URL | null = null;
   if (advertised) {
     try {
-      candidates.push(new URL(advertised, server));
+      advertisedUrl = new URL(advertised, server);
+      candidates.push(advertisedUrl);
     } catch {
       // An unreadable hint is ignored; the well-known paths still apply.
     }
   }
+  const discovery: OAuthDiscovery = {};
+  const challengeScope = challengeParam(challenge, "scope");
+  if (challengeScope) discovery.scope = challengeScope;
   const path = server.pathname.replace(/\/$/, "");
   if (path) candidates.push(new URL(`/.well-known/oauth-protected-resource${path}`, server));
   candidates.push(new URL("/.well-known/oauth-protected-resource", server));
@@ -158,6 +172,13 @@ async function discoverAuth(
     } catch {
       continue;
     }
+    if (advertisedUrl && candidate === advertisedUrl) {
+      discovery.resourceMetadataUrl = advertisedUrl.href;
+    }
+    const supported = Array.isArray(metadata.scopes_supported)
+      ? metadata.scopes_supported.filter((item): item is string => typeof item === "string")
+      : [];
+    if (!discovery.scope && supported.length) discovery.scope = supported.join(" ");
     break;
   }
   if (authorizationServer && !isAllowedDiscoveredUrl(authorizationServer, options.local)) {
@@ -170,7 +191,7 @@ async function discoverAuth(
   const found = await authorizationMetadata(issuer, options, signal);
   if (found.kind === "ok") {
     return typeof found.value.registration_endpoint === "string"
-      ? { kind: "oauth", authorizationServer: issuer.href }
+      ? { kind: "oauth", authorizationServer: issuer.href, ...discovery }
       : { kind: "no-registration", authorizationServer: issuer.href };
   }
   if (!authorizationServer) return { kind: "key" };
@@ -257,11 +278,13 @@ async function readJson(url: URL, options: ProbeOptions, signal: AbortSignal): P
   }
 }
 
-function resourceMetadataUrl(header: string | null): string | null {
+/** A parameter of a WWW-Authenticate challenge (quoted or not); null when absent. */
+function challengeParam(header: string | null, name: string): string | null {
   if (!header) return null;
-  const match =
-    /resource_metadata="([^"]+)"/i.exec(header) ?? /resource_metadata=([^\s,]+)/i.exec(header);
-  return match?.[1] ?? null;
+  const quoted = new RegExp(`(?:^|[\\s,])${name}="([^"]*)"`, "i").exec(header);
+  const bare = new RegExp(`(?:^|[\\s,])${name}=([^\\s,"]+)`, "i").exec(header);
+  const value = (quoted?.[1] ?? bare?.[1] ?? "").trim();
+  return value || null;
 }
 
 /** Whether a 2xx answer to initialize is a JSON-RPC message (plain JSON or one SSE event). */

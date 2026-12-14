@@ -1,6 +1,7 @@
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { SseError } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { OAuthError, ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { isRecord } from "../protocol";
 import {
@@ -18,6 +19,17 @@ export class DirectAuthError extends Error {
   constructor(message = "The server refused the saved access.") {
     super(message);
     this.name = "DirectAuthError";
+  }
+}
+
+/**
+ * A saved connection's access is not in this computer's secure storage (a profile restored from a
+ * backup, which never carries it, or a vault that can no longer decrypt it): connect again.
+ */
+export class DirectMissingSecretError extends DirectAuthError {
+  constructor(message = "The access to this server is not on this computer.") {
+    super(message);
+    this.name = "DirectMissingSecretError";
   }
 }
 
@@ -89,11 +101,21 @@ function isTlsError(error: unknown): boolean {
 
 /** The HTTP status an SDK transport error carries, if any. */
 export function httpStatus(error: unknown): number | null {
-  if (error instanceof StreamableHTTPError || error instanceof SseError) {
-    return typeof error.code === "number" && error.code > 0 ? error.code : null;
+  if (
+    (error instanceof StreamableHTTPError || error instanceof SseError) &&
+    typeof error.code === "number" &&
+    error.code >= 100 &&
+    error.code < 600
+  ) {
+    return error.code;
   }
   if (error instanceof Error) {
-    const match = /\(HTTP (\d{3})\)/.exec(error.message);
+    // "(HTTP 500)" from the transports, "HTTP 500: …" / "HTTP 500 trying to load …" from the SDK's
+    // sign-in helpers, "Non-200 status code (401)" from an SSE stream.
+    const match =
+      /\(HTTP (\d{3})\)/.exec(error.message) ??
+      /(?:^|: )HTTP (\d{3})\b/.exec(error.message) ??
+      (error instanceof SseError ? /status code \((\d{3})\)/i.exec(error.message) : null);
     if (match) return Number(match[1]);
   }
   return null;
@@ -128,6 +150,7 @@ export function classifyDirectError(
   label: string,
   scrub: readonly string[] = [],
 ): ConnectionOutcome {
+  if (error instanceof DirectMissingSecretError) return missingSecret(label);
   if (error instanceof DirectAuthError || error instanceof UnauthorizedError) {
     return needsConnect(label);
   }
@@ -157,6 +180,11 @@ export function classifyDirectError(
   if (status !== null) {
     return incompatible(`${label} answered in a way Bastion does not understand (HTTP ${status}).`);
   }
+  // A sign-in server's failure: its message may quote the server's body, so it is never shown.
+  if (error instanceof ServerError) {
+    return transport(`${label}'s sign-in server failed on its side. Try again later.`);
+  }
+  if (error instanceof OAuthError) return needsConnect(label);
   if (error instanceof StreamableHTTPError && error.code === -1) {
     return incompatible(`${label} did not answer with MCP messages; check the address.`);
   }
@@ -211,6 +239,15 @@ export function classifyDirectResult(result: McpCallResult, label: string): Conn
   const outcome = classifyCallResult(result, label);
   // classifyCallResult speaks of Codex sign-in; a direct server's refusal needs a new connection.
   return outcome.state === "needs-origin-auth" ? needsConnect(label) : outcome;
+}
+
+/** The saved access is not on this computer (after a restore, or a vault that cannot decrypt it). */
+export function missingSecret(label: string): ConnectionOutcome {
+  return {
+    state: "needs-connect",
+    failure: "authorization",
+    reason: `The access to ${label} is not on this computer (for example after restoring a backup, which never carries it). Connect again.`,
+  };
 }
 
 export function needsConnect(label: string): ConnectionOutcome {

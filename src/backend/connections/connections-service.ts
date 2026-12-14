@@ -29,7 +29,8 @@ import type { DirectClientPool, DirectPoolTarget } from "./direct-client";
 import {
   classifyDirectError,
   classifyDirectResult,
-  DirectAuthError,
+  DirectMissingSecretError,
+  missingSecret,
   scrubText,
   UNCERTAIN_RESULT,
   wasNotSent,
@@ -240,7 +241,7 @@ export class ConnectionsService {
     if (!reference.secretAddress) return toTarget(reference);
     const saved = await this.#direct?.secrets.get(addressSecretId(id));
     if (saved?.kind !== "url") {
-      throw new DirectAuthError("Bastion no longer has this server's full address.");
+      throw new DirectMissingSecretError("Bastion no longer has this server's full address.");
     }
     return toTarget({ ...reference, url: saved.url });
   }
@@ -252,8 +253,35 @@ export class ConnectionsService {
     await this.#direct?.pool.closeAll();
   }
 
-  initialize(): Promise<void> {
-    return this.#store.initialize();
+  async initialize(): Promise<void> {
+    await this.#store.initialize();
+    await this.#markMissingAccess();
+  }
+
+  /**
+   * A direct connection whose access is not in this computer's vault (a restored backup never
+   * carries it) shows needs-connect at once, instead of its last state, until connected again.
+   */
+  async #markMissingAccess(): Promise<void> {
+    const secrets = this.#direct?.secrets;
+    if (!secrets) return;
+    for (const connection of this.#store.list()) {
+      const reference = connection.reference;
+      if (reference.kind !== "direct" || connection.state === "needs-connect") continue;
+      const needsSecret =
+        reference.transport === "stdio" ? reference.envNames.length > 0 : reference.auth !== "open";
+      try {
+        const missing =
+          (needsSecret && !(await secrets.get(connection.id))) ||
+          (reference.transport !== "stdio" &&
+            Boolean(reference.secretAddress) &&
+            !(await secrets.get(addressSecretId(connection.id))));
+        if (!missing) continue;
+        await this.#store.setState(connection.id, missingSecret(directLabel(reference)));
+      } catch {
+        // An unreadable vault file is reported when the connection is used.
+      }
+    }
   }
 
   list(): McpConnection[] {

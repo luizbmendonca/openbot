@@ -3,6 +3,8 @@
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SseError } from "@modelcontextprotocol/sdk/client/sse.js";
+import { ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { VaultKind } from "../../shared/email";
 import type { DirectAddSnapshot } from "../../shared/ipc";
@@ -11,16 +13,18 @@ import type { CodexOriginBridge } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
 import { ConnectionsService } from "./connections-service";
 import { DirectClientPool } from "./direct-client";
-import { LOGIN_NOT_AVAILABLE, NO_REGISTRATION_EXPLANATION } from "./direct-flow";
+import { classifyDirectError } from "./direct-errors";
 import {
-  LOGIN_ISSUER_MISMATCH,
-  LOGIN_REFUSED,
-  LOGIN_STATE_MISMATCH,
-  LOGIN_TIMEOUT,
-} from "./direct-oauth";
+  LOGIN_NOT_AVAILABLE,
+  NO_REGISTRATION_EXPLANATION,
+  REGISTRATION_REFUSED_EXPLANATION,
+} from "./direct-flow";
+import { LOGIN_ISSUER_MISMATCH, LOGIN_NO_PKCE, LOGIN_REFUSED, LOGIN_TIMEOUT } from "./direct-oauth";
 import { CONNECTION_SECRETS_FILE, DirectSecretStore } from "./direct-secrets";
+import { saveRenewedSecret } from "./direct-wiring";
 import {
   approvingBrowser,
+  type FakeMcpOptions,
   type FakeMcpServer,
   startFakeMcpServer,
 } from "./testing/fake-mcp-server";
@@ -39,8 +43,11 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function fakeServer(mode: "oauth" | "no-registration"): Promise<FakeMcpServer> {
-  const server = await startFakeMcpServer({ mode });
+async function fakeServer(
+  mode: "oauth" | "no-registration",
+  options: Omit<FakeMcpOptions, "mode"> = {},
+): Promise<FakeMcpServer> {
+  const server = await startFakeMcpServer({ mode, ...options });
   servers.push(server);
   return server;
 }
@@ -66,6 +73,8 @@ async function createService(
     vaultKind?: VaultKind;
     openExternal?: ((url: string) => Promise<void>) | null;
     timeoutMs?: number;
+    /** The pool's fetch (sign-in renewals and MCP requests of saved connections). */
+    poolFetch?: typeof fetch;
   } = {},
 ): Promise<Harness> {
   const flows: Array<DirectAddSnapshot | null> = [];
@@ -82,10 +91,9 @@ async function createService(
     secretFor: (id) => secrets.get(id),
     requestTimeoutMs: 5_000,
     now: () => clock.now,
-    // As direct-wiring: a renewal replaces the saved sign-in only while it is saved.
-    saveSecret: async (id, secret) => {
-      if (await secrets.get(id)) await secrets.put(id, secret);
-    },
+    ...(options.poolFetch ? { fetch: options.poolFetch } : {}),
+    // As direct-wiring: a renewal replaces only the sign-in it renewed.
+    saveSecret: (id, secret, previous) => saveRenewedSecret(secrets, id, secret, previous),
   });
   const service = new ConnectionsService(new ConnectionStore(root), bridge, () => undefined, {
     pool,
@@ -253,17 +261,39 @@ describe("browser sign-in", () => {
     });
   });
 
-  it("rejects an answer with the wrong state or issuer and saves nothing", async () => {
+  it("ignores an answer with the wrong or no state and keeps waiting for the real one", async () => {
+    const server = await fakeServer("oauth");
+    const strays: number[] = [];
+    const harness = await createService({
+      openExternal: async (url) => {
+        const page = await fetch(url, { redirect: "manual" });
+        await page.body?.cancel().catch(() => undefined);
+        const location = new URL(page.headers.get("location") ?? "");
+        const forged = new URL(location);
+        forged.searchParams.set("state", "forged-state");
+        const missing = new URL(location);
+        missing.searchParams.delete("state");
+        for (const stray of [forged, missing]) {
+          const answer = await fetch(stray);
+          await answer.text();
+          strays.push(answer.status);
+        }
+        await (await fetch(location)).text();
+      },
+    });
+    const started = await harness.service.direct.start(server.url);
+    await expect(harness.service.direct.login(started.flowId)).resolves.toMatchObject({
+      stage: "preview",
+      error: null,
+    });
+    expect(strays).toEqual([400, 400]);
+  });
+
+  it("rejects an answer from another issuer or a refusal, and saves nothing", async () => {
     const server = await fakeServer("oauth");
     const harness = await createService();
     const started = await harness.service.direct.start(server.url);
 
-    server.oauth.callbackState = "forged-state";
-    await expect(harness.service.direct.login(started.flowId)).resolves.toMatchObject({
-      stage: "needs-login",
-      error: LOGIN_STATE_MISMATCH,
-    });
-    server.oauth.callbackState = undefined;
     server.oauth.callbackIss = "https://elsewhere.example";
     await expect(harness.service.direct.login(started.flowId)).resolves.toMatchObject({
       stage: "needs-login",
@@ -286,6 +316,188 @@ describe("browser sign-in", () => {
     await expect(harness.service.direct.login(started.flowId)).resolves.toMatchObject({
       stage: "preview",
     });
+  });
+
+  it("follows the challenge's resource_metadata and asks for its scope", async () => {
+    const server = await fakeServer("oauth", {
+      prmPath: "/meta/prm-SYNTH",
+      challengeScope: "items:read items:write",
+      scopesSupported: ["other"],
+    });
+    const harness = await createService();
+    await connect(harness, server);
+    expect(server.oauth.authorizeRequests[0]?.get("scope")).toBe("items:read items:write");
+
+    const fallback = await fakeServer("oauth", {
+      prmPath: "/meta/prm-SYNTH",
+      scopesSupported: ["alpha", "beta"],
+    });
+    await connect(harness, fallback);
+    expect(fallback.oauth.authorizeRequests[0]?.get("scope")).toBe("alpha beta");
+  });
+
+  it("refuses to sign in when the server does not declare S256 PKCE", async () => {
+    const server = await fakeServer("oauth");
+    server.oauth.pkce = false;
+    const harness = await createService();
+    const started = await harness.service.direct.start(server.url);
+    const refused = await harness.service.direct.login(started.flowId);
+    expect(refused).toMatchObject({ stage: "needs-login", error: LOGIN_NO_PKCE, canUseKey: true });
+    expect(server.oauth.registrations).toBe(0);
+    expect(harness.opened).toEqual([]);
+    expect(await files()).toEqual([]);
+  });
+
+  it("explains a refused registration and offers a key instead of trying again", async () => {
+    const server = await fakeServer("oauth");
+    server.oauth.registrationError = "invalid_redirect_uri";
+    const harness = await createService();
+    const started = await harness.service.direct.start(server.url);
+    const explained = await harness.service.direct.login(started.flowId);
+    expect(explained).toMatchObject({
+      stage: "explained",
+      canUseKey: true,
+      explanation: REGISTRATION_REFUSED_EXPLANATION,
+      error: null,
+    });
+    expect(explained.explanation).toMatch(/app you create/);
+    expect(explained.explanation).toMatch(/vendor approved/);
+    expect(JSON.stringify(harness.flows)).not.toContain("registration-body-SYNTH");
+    expect(harness.opened).toEqual([]);
+    const keyed = await harness.service.direct.submitSecret(started.flowId, { value: server.key });
+    expect(keyed).toMatchObject({ stage: "preview" });
+  });
+
+  it("never quotes a failing sign-in server's body, nor takes its 5xx for a refusal", async () => {
+    const server = await fakeServer("oauth");
+    server.oauth.tokenFailureBody = "Unauthorized body-SYNTH-quote";
+    const harness = await createService();
+    const started = await harness.service.direct.start(server.url);
+    const failed = await harness.service.direct.login(started.flowId);
+    expect(failed.stage).toBe("needs-login");
+    expect(failed.error).toMatch(/HTTP 500/);
+    expect(failed.error).not.toMatch(/body-SYNTH|Unauthorized|refused/i);
+  });
+
+  it("signs in again from the waiting step, closing the first attempt, or takes a key", async () => {
+    const server = await fakeServer("oauth");
+    const opened: string[] = [];
+    let approve = false;
+    let firstOpened: () => void = () => undefined;
+    const waiting = new Promise<void>((resolve) => {
+      firstOpened = resolve;
+    });
+    const harness = await createService({
+      openExternal: async (url) => {
+        opened.push(url);
+        if (approve) await approvingBrowser()(url);
+        else firstOpened();
+      },
+    });
+    const started = await harness.service.direct.start(server.url);
+    const first = harness.service.direct.login(started.flowId);
+    await waiting;
+    expect(harness.service.direct.snapshot()).toMatchObject({ stage: "waiting-browser" });
+    approve = true;
+    await expect(harness.service.direct.login(started.flowId)).resolves.toMatchObject({
+      stage: "preview",
+    });
+    await first;
+    expect(harness.service.direct.snapshot()).toMatchObject({ stage: "preview" });
+    const firstRedirect = new URL(opened[0] ?? "").searchParams.get("redirect_uri") ?? "";
+    await expect(fetch(firstRedirect)).rejects.toThrow();
+    await harness.service.direct.cancel(started.flowId);
+
+    // A key while the browser is still open stops that sign-in.
+    approve = false;
+    const again = await harness.service.direct.start(server.url);
+    const pending = harness.service.direct.login(again.flowId);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(harness.service.direct.snapshot()).toMatchObject({ stage: "waiting-browser" });
+    await expect(
+      harness.service.direct.submitSecret(again.flowId, { value: server.key }),
+    ).resolves.toMatchObject({ stage: "preview" });
+    await pending;
+    const saved = await harness.service.direct.confirm(again.flowId);
+    expect(saved.connection?.reference).toMatchObject({ auth: "key" });
+  });
+
+  it("saves the sign-in renewed while listing tools", async () => {
+    const server = await fakeServer("oauth");
+    // Tokens that expire within the renewal margin: each request renews them.
+    server.oauth.expiresIn = 30;
+    const harness = await createService();
+    const id = await connect(harness, server);
+    expect(server.oauth.refreshes).toBeGreaterThan(0);
+    const saved = await harness.secrets.get(id);
+    const refresh = saved?.kind === "oauth" ? String(saved.tokens.refresh_token) : "";
+    expect(server.oauth.refreshTokens.has(refresh)).toBe(true);
+    await harness.service.stopDirect();
+    expect((await call(harness.service, id)).success).toBe(true);
+  });
+
+  it("keeps a reconnect's sign-in when a renewal started before it finishes late", async () => {
+    const server = await fakeServer("oauth");
+    let gate: Promise<void> | null = null;
+    let release: () => void = () => undefined;
+    let renewing: () => void = () => undefined;
+    const renewalStarted = new Promise<void>((resolve) => {
+      renewing = resolve;
+    });
+    const harness = await createService({
+      poolFetch: async (input, init) => {
+        if (String(input instanceof Request ? input.url : input).endsWith("/token") && gate) {
+          renewing();
+          await gate;
+        }
+        return fetch(input, init);
+      },
+    });
+    const id = await connect(harness, server);
+    gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    harness.clock.now += 2 * 3600_000;
+    const late = call(harness.service, id);
+    await renewalStarted;
+    gate = null;
+
+    const again = await harness.service.reconnect(id);
+    await harness.service.direct.login(again.flowId);
+    await harness.service.direct.confirm(again.flowId);
+    const reconnected = await harness.secrets.get(id);
+    release();
+    await late;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await harness.secrets.get(id)).toEqual(reconnected);
+  });
+
+  it("asks to connect again when the access is not on this computer (a restored profile)", async () => {
+    const server = await fakeServer("oauth");
+    const harness = await createService();
+    const id = await connect(harness, server);
+    await harness.secrets.delete(id);
+    await harness.service.stopDirect();
+    const tested = await harness.service.test(id);
+    expect(tested).toMatchObject({ state: "needs-connect", failure: "authorization" });
+    expect(tested.reason).toMatch(/not on this computer/);
+  });
+
+  it("marks a restored direct connection without its access as needs-connect at start", async () => {
+    const server = await fakeServer("oauth");
+    const harness = await createService();
+    const id = await connect(harness, server);
+    expect(harness.service.list()[0]?.state).toBe("available");
+    await harness.service.stopDirect();
+    await harness.secrets.delete(id);
+    const restarted = await createService();
+    expect(restarted.service.list()).toEqual([
+      expect.objectContaining({
+        id,
+        state: "needs-connect",
+        reason: expect.stringMatching(/not on this computer/),
+      }),
+    ]);
   });
 
   it("closes the callback port and saves nothing when cancelled while the browser is open", async () => {
@@ -353,5 +565,41 @@ describe("browser sign-in", () => {
     await expect(noBrowser.service.direct.login(again.flowId)).resolves.toMatchObject({
       error: LOGIN_NOT_AVAILABLE,
     });
+  });
+});
+
+describe("direct error reasons", () => {
+  it("takes a sign-in server's 5xx for a transport failure and never quotes its body", () => {
+    const body = new ServerError(
+      "HTTP 502: Invalid OAuth error response: SyntaxError. Raw body: Unauthorized body-SYNTH",
+    );
+    const parsed = new ServerError("Unauthorized body-SYNTH");
+    for (const error of [
+      body,
+      parsed,
+      new Error("HTTP 503 trying to load well-known OAuth metadata"),
+    ]) {
+      const outcome = classifyDirectError(error, "svc.example");
+      expect(outcome).toMatchObject({ state: "unavailable", failure: "transport" });
+      expect(outcome.reason).not.toMatch(/body-SYNTH|Unauthorized/);
+    }
+  });
+
+  it("takes an SSE stream's 401/403 for a refused access", () => {
+    for (const error of [
+      new SseError(401, "Non-200 status code (401)", undefined as never),
+      new SseError(undefined, "Non-200 status code (403)", undefined as never),
+    ]) {
+      expect(classifyDirectError(error, "svc.example")).toMatchObject({
+        state: "needs-connect",
+        failure: "authorization",
+      });
+    }
+    expect(
+      classifyDirectError(
+        new SseError(500, "Non-200 status code (500)", undefined as never),
+        "svc",
+      ),
+    ).toMatchObject({ state: "unavailable", failure: "transport" });
   });
 });

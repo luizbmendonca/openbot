@@ -2,7 +2,7 @@ import type { DirectAddSnapshot } from "../../shared/ipc";
 import type { SecretVault } from "../secret-vault";
 import type { DirectConnectionsDeps } from "./connections-service";
 import { DirectClientPool } from "./direct-client";
-import { DirectSecretStore } from "./direct-secrets";
+import { type DirectSecret, DirectSecretStore } from "./direct-secrets";
 import type { FetchFn } from "./direct-url";
 
 /** What the app gives AgentService for MCP servers configured directly in Bastion. */
@@ -31,10 +31,7 @@ export function directConnectionsDeps(
     secretFor: (id) => secrets.get(id),
     fetch: options.fetch,
     version: options.version,
-    // A renewed sign-in replaces the saved one, unless the connection was removed meanwhile.
-    saveSecret: async (id, secret) => {
-      if (await secrets.get(id)) await secrets.put(id, secret);
-    },
+    saveSecret: (id, secret, previous) => saveRenewedSecret(secrets, id, secret, previous),
   });
   return {
     pool,
@@ -44,4 +41,25 @@ export function directConnectionsDeps(
     loginOptions: options.version ? { version: options.version } : undefined,
     onFlowChanged,
   };
+}
+
+/**
+ * Keeps a renewed sign-in only while the vault still holds the sign-in that was renewed: never
+ * after a remove, and never over an access a reconnect saved meanwhile.
+ */
+export async function saveRenewedSecret(
+  secrets: DirectSecretStore,
+  id: string,
+  secret: DirectSecret,
+  previous: DirectSecret,
+): Promise<void> {
+  const stored = await secrets.get(id);
+  if (stored?.kind !== "oauth" || previous.kind !== "oauth") return;
+  if (
+    stored.tokens.access_token !== previous.tokens.access_token ||
+    stored.tokens.refresh_token !== previous.tokens.refresh_token
+  ) {
+    return;
+  }
+  await secrets.put(id, secret);
 }

@@ -197,8 +197,13 @@ export function parseCommand(text: string): CommandSpec {
     masked.push(word);
   }
   const display = masked.map((word) => (word.includes(SECRET_MASK) ? word : quoteArg(word)));
-  if (inlineSecret || flagSecret) {
-    throw new CommandSpecError(INLINE_SECRET_MESSAGE, display.join(" "));
+  // A credential split across words (--header "Authorization: Bearer" <key>) shows only together.
+  const spread = words.some((word, position) => {
+    const next = words[position + 1];
+    return /(?:^|\s|:)Bearer$/i.test(word) && next !== undefined && !PLACEHOLDER.test(next);
+  });
+  if (inlineSecret || flagSecret || spread) {
+    throw new CommandSpecError(INLINE_SECRET_MESSAGE, redactText(display.join(" ")));
   }
   const [command, ...args] = words;
   if (!command) {

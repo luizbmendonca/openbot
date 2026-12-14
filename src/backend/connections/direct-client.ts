@@ -11,6 +11,7 @@ import { commandSearchPath } from "./command-spec";
 import {
   DirectAuthError,
   DirectIncompatibleError,
+  DirectMissingSecretError,
   DirectProcessError,
   httpStatus,
   scrubText,
@@ -59,8 +60,12 @@ export interface DirectClientPoolOptions {
   fetch?: FetchFn;
   requestTimeoutMs?: number;
   version?: string;
-  /** Keeps a renewed sign-in (a rotated refresh token) for a saved connection. */
-  saveSecret?: (id: string, secret: DirectSecret) => Promise<void>;
+  /**
+   * Keeps a renewed sign-in (a rotated refresh token) for a saved connection. `previous` is the
+   * sign-in that was renewed: the store replaces only that one, never an access saved meanwhile
+   * (a reconnect).
+   */
+  saveSecret?: (id: string, secret: DirectSecret, previous: DirectSecret) => Promise<void>;
   now?: () => number;
   /** The PATH a local command is looked up in (see commandSearchPath). */
   searchPath?: () => string;
@@ -71,6 +76,8 @@ interface Access {
   secret: DirectSecret | null;
   /** Whether a renewal is kept in the vault (a saved connection, not an add flow). */
   persist: boolean;
+  /** Told of each renewal (an add flow keeps its pending sign-in current). */
+  onRenewed?: (secret: OAuthSecret) => void;
 }
 
 interface PooledClient {
@@ -95,6 +102,8 @@ export class DirectClientPool {
   readonly #clients = new Map<string, Promise<PooledClient>>();
   /** One sign-in renewal at a time per connection: concurrent requests wait for it. */
   readonly #refreshes = new Map<string, Promise<OAuthSecret>>();
+  /** Bumped by close: a renewal started before it neither serves nor saves anything after. */
+  readonly #generations = new Map<string, number>();
 
   constructor(options: DirectClientPoolOptions) {
     this.#options = options;
@@ -107,9 +116,20 @@ export class DirectClientPool {
   async listTools(
     id: string,
     target: DirectPoolTarget,
-    options: { secret?: DirectSecret | null; detect?: boolean } = {},
+    options: {
+      secret?: DirectSecret | null;
+      detect?: boolean;
+      /** Told when the given sign-in is renewed while listing (the add flow keeps it). */
+      onRenewed?: (secret: OAuthSecret) => void;
+    } = {},
   ): Promise<DirectToolList> {
-    const pooled = await this.#client(id, target, options.secret, options.detect === true);
+    const pooled = await this.#client(
+      id,
+      target,
+      options.secret,
+      options.detect === true,
+      options.onRenewed,
+    );
     const tools: OriginTool[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_TOOL_PAGES; page += 1) {
@@ -149,6 +169,9 @@ export class DirectClientPool {
   async close(id: string): Promise<void> {
     const pending = this.#clients.get(id);
     this.#clients.delete(id);
+    // A renewal still running belongs to the closed client: it must not reach the next one.
+    this.#refreshes.delete(id);
+    this.#generations.set(id, this.#generation(id) + 1);
     if (!pending) return;
     try {
       const pooled = await pending;
@@ -162,6 +185,10 @@ export class DirectClientPool {
     await Promise.all([...this.#clients.keys()].map((id) => this.close(id)));
   }
 
+  #generation(id: string): number {
+    return this.#generations.get(id) ?? 0;
+  }
+
   get #timeout(): number {
     return this.#options.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
@@ -171,6 +198,7 @@ export class DirectClientPool {
     target: DirectPoolTarget,
     secret: DirectSecret | null | undefined,
     detect: boolean,
+    onRenewed?: (secret: OAuthSecret) => void,
   ): Promise<PooledClient> {
     const existing = this.#clients.get(id);
     if (existing) {
@@ -181,7 +209,7 @@ export class DirectClientPool {
       }
       await this.close(id);
     }
-    const connecting = this.#connect(id, target, secret, detect);
+    const connecting = this.#connect(id, target, secret, detect, onRenewed);
     this.#clients.set(id, connecting);
     connecting.catch(() => {
       if (this.#clients.get(id) === connecting) this.#clients.delete(id);
@@ -194,8 +222,15 @@ export class DirectClientPool {
     target: DirectPoolTarget,
     explicit: DirectSecret | null | undefined,
     detect: boolean,
+    onRenewed?: (secret: OAuthSecret) => void,
   ): Promise<PooledClient> {
     const secret = explicit !== undefined ? explicit : await this.#options.secretFor(id);
+    // A saved connection without its access here (a restored profile): the person connects again.
+    const needsSecret =
+      target.transport === "stdio" ? target.envNames.length > 0 : target.auth !== "open";
+    if (explicit === undefined && secret === null && needsSecret) {
+      throw new DirectMissingSecretError();
+    }
     if (target.transport === "stdio") return this.#spawn(target, secret);
     if (target.auth === "key" && secret?.kind !== "key") {
       throw new DirectAuthError("No access key is saved for this server.");
@@ -206,6 +241,7 @@ export class DirectClientPool {
     const fetchFn = this.#authorizedFetch(id, target, {
       secret,
       persist: explicit === undefined,
+      ...(onRenewed ? { onRenewed } : {}),
     });
     const attempt = async (transportKind: DirectHttpTransport): Promise<PooledClient> => {
       const url = new URL(target.url);
@@ -346,16 +382,21 @@ export class DirectClientPool {
     const now = this.#options.now ?? Date.now;
     const due = stale !== null ? accessToken(secret) === stale : expiresSoon(secret, now());
     if (!due) return secret;
+    const generation = this.#generation(id);
     const refreshing = (async () => {
       const next = await refreshOAuthSecret(secret, {
         fetch: this.#options.fetch,
         local: target.local,
         now,
       });
+      // Closed meanwhile (removed, or a reconnect saved a new access): the request in flight may
+      // finish with it, but it is neither kept nor reported.
+      if (this.#generation(id) !== generation) return next;
       access.secret = next;
+      access.onRenewed?.(next);
       if (access.persist) {
         // A renewal that cannot be kept still serves this session; the next start reconnects.
-        await this.#options.saveSecret?.(id, next).catch(() => undefined);
+        await this.#options.saveSecret?.(id, next, secret).catch(() => undefined);
       }
       return next;
     })();

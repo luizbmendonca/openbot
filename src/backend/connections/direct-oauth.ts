@@ -43,11 +43,24 @@ export class DirectNoRegistrationError extends Error {
   }
 }
 
+/**
+ * The authorization server refused Bastion's registration (invalid_redirect_uri,
+ * invalid_client_metadata and the like): as without registration, Bastion cannot sign in by itself.
+ */
+export class DirectRegistrationRefusedError extends Error {
+  constructor() {
+    super("The authorization server refused to register Bastion.");
+    this.name = "DirectRegistrationRefusedError";
+  }
+}
+
 export const LOGIN_TIMEOUT =
   "The browser sign-in took too long, so Bastion stopped waiting. Try again.";
 export const LOGIN_REFUSED = "The sign-in was refused or cancelled in the browser. Try again.";
 export const LOGIN_STATE_MISMATCH =
   "The browser returned an answer that does not belong to this sign-in, so Bastion ignored it. Try again.";
+export const LOGIN_NO_PKCE =
+  "This server's sign-in does not declare PKCE (S256), which MCP requires to keep a browser sign-in safe, so Bastion won't sign in to it. If the service gives you an access key, use it instead.";
 export const LOGIN_ISSUER_MISMATCH =
   "The answer came from a different sign-in server than the one this server named, so Bastion ignored it. Try again.";
 
@@ -81,7 +94,15 @@ export class LoopbackCallback {
     this.#result = result;
   }
 
-  static async open(signal: AbortSignal, timeoutMs: number): Promise<LoopbackCallback> {
+  /**
+   * Listens for the browser's answer. An answer without `expectedState` (a stray or forged request)
+   * gets 400 and the callback keeps waiting for the real one.
+   */
+  static async open(
+    signal: AbortSignal,
+    timeoutMs: number,
+    expectedState: string,
+  ): Promise<LoopbackCallback> {
     signal.throwIfAborted();
     let settle: { resolve: (answer: CallbackAnswer) => void; reject: (error: unknown) => void };
     const result = new Promise<CallbackAnswer>((resolve, reject) => {
@@ -101,6 +122,11 @@ export class LoopbackCallback {
       if (request.method !== "GET" || answered) {
         response.writeHead(request.method !== "GET" ? 405 : 410, { "content-type": "text/plain" });
         response.end("This sign-in is over.");
+        return;
+      }
+      if (url.searchParams.get("state") !== expectedState) {
+        response.writeHead(400, { "content-type": "text/plain", "cache-control": "no-store" });
+        response.end("This answer does not belong to Bastion's sign-in.");
         return;
       }
       answered = true;
@@ -186,7 +212,7 @@ class MemoryOAuthProvider implements OAuthClientProvider {
   readonly #redirectUrl: string;
   readonly #metadata: OAuthClientMetadata;
   readonly #onRedirect: (url: URL) => Promise<void>;
-  readonly expectedState = randomBytes(32).toString("base64url");
+  readonly expectedState: string;
   client: OAuthClientInformationMixed | undefined;
   savedTokens: OAuthTokens | undefined;
   discovery: OAuthDiscoveryState | undefined;
@@ -196,7 +222,9 @@ class MemoryOAuthProvider implements OAuthClientProvider {
     redirectUrl: string,
     metadata: OAuthClientMetadata,
     onRedirect: (url: URL) => Promise<void>,
+    expectedState: string,
   ) {
+    this.expectedState = expectedState;
     this.#redirectUrl = redirectUrl;
     this.#metadata = metadata;
     this.#onRedirect = onRedirect;
@@ -242,8 +270,17 @@ class MemoryOAuthProvider implements OAuthClientProvider {
     return this.#verifier;
   }
 
+  /**
+   * Called once discovery is done and before any registration: an authorization server that does
+   * not declare S256 PKCE is refused here, so nothing is registered with it (MCP requires it).
+   */
   saveDiscoveryState(state: OAuthDiscoveryState): void {
     this.discovery = state;
+    const methods = (state.authorizationServerMetadata as Record<string, unknown> | undefined)
+      ?.code_challenge_methods_supported;
+    if (!Array.isArray(methods) || !methods.includes("S256")) {
+      throw new DirectLoginError(LOGIN_NO_PKCE);
+    }
   }
 
   discoveryState(): OAuthDiscoveryState | undefined {
@@ -272,6 +309,10 @@ export interface BrowserLoginOptions {
   now?: () => number;
   /** Called once the callback listens, with its address (tests). */
   onListening?: (redirectUrl: string) => void;
+  /** The Protected Resource Metadata URL the server's challenge named (from the probe). */
+  resourceMetadataUrl?: string;
+  /** The scope to ask for (the challenge's scope, else the metadata's scopes_supported). */
+  scope?: string;
 }
 
 /**
@@ -311,18 +352,39 @@ export async function loginWithBrowser(
   options: BrowserLoginOptions,
 ): Promise<OAuthSecret> {
   const now = options.now ?? Date.now;
-  const fetchFn = discoveredFetch({
+  const discovered = discoveredFetch({
     local: options.local,
     fetch: options.fetch,
     signal: options.signal,
   });
+  // Whether the registration endpoint refused Bastion (a 4xx answer to the registration request).
+  let registrationRefused = false;
+  let provider: MemoryOAuthProvider | null = null;
+  const fetchFn: FetchFn = async (input, init) => {
+    const response = await discovered(input, init);
+    const endpoint = provider?.discovery?.authorizationServerMetadata?.registration_endpoint;
+    const href = String(input instanceof URL ? input.href : input);
+    if (
+      endpoint &&
+      href === endpoint &&
+      (init?.method ?? "GET").toUpperCase() === "POST" &&
+      response.status >= 400 &&
+      response.status < 500 &&
+      response.status !== 429
+    ) {
+      registrationRefused = true;
+    }
+    return response;
+  };
+  const expectedState = randomBytes(32).toString("base64url");
   const callback = await LoopbackCallback.open(
     options.signal,
     options.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS,
+    expectedState,
   );
   try {
     options.onListening?.(callback.redirectUrl);
-    const provider = new MemoryOAuthProvider(
+    const signIn = new MemoryOAuthProvider(
       callback.redirectUrl,
       {
         client_name: "Bastion",
@@ -341,18 +403,26 @@ export async function loginWithBrowser(
         options.signal.throwIfAborted();
         await options.openExternal(url.href);
       },
+      expectedState,
     );
+    provider = signIn;
+    const discovery = {
+      ...(options.resourceMetadataUrl
+        ? { resourceMetadataUrl: new URL(options.resourceMetadataUrl) }
+        : {}),
+      ...(options.scope ? { scope: options.scope } : {}),
+    };
     let first: Awaited<ReturnType<typeof auth>>;
     try {
-      first = await auth(provider, { serverUrl, fetchFn });
+      first = await auth(signIn, { serverUrl, fetchFn, ...discovery });
     } catch (error) {
-      throw loginFailure(error, provider);
+      throw loginFailure(error, signIn, registrationRefused);
     }
     if (first !== "REDIRECT") throw new DirectLoginError("The server did not start a sign-in.");
     const answer = await callback.wait();
     await callback.close();
-    if (answer.state !== provider.expectedState) throw new DirectLoginError(LOGIN_STATE_MISMATCH);
-    const metadata = provider.discovery?.authorizationServerMetadata;
+    if (answer.state !== signIn.expectedState) throw new DirectLoginError(LOGIN_STATE_MISMATCH);
+    const metadata = signIn.discovery?.authorizationServerMetadata;
     const issuer = typeof metadata?.issuer === "string" ? metadata.issuer : null;
     const issPromised =
       (metadata as Record<string, unknown> | undefined)
@@ -362,26 +432,23 @@ export async function loginWithBrowser(
     }
     if (answer.error || !answer.code) throw new DirectLoginError(LOGIN_REFUSED);
     try {
-      await auth(provider, { serverUrl, authorizationCode: answer.code, fetchFn });
+      await auth(signIn, { serverUrl, authorizationCode: answer.code, fetchFn, ...discovery });
     } catch (error) {
-      throw loginFailure(error, provider);
+      throw loginFailure(error, signIn, false);
     }
-    const tokens = provider.savedTokens;
-    const client = provider.client;
-    const discovery = provider.discovery;
-    if (!tokens?.access_token || !client || !discovery) {
+    const tokens = signIn.savedTokens;
+    const client = signIn.client;
+    const found = signIn.discovery;
+    if (!tokens?.access_token || !client || !found) {
       throw new DirectLoginError("The server did not return a sign-in token.");
     }
-    const resource = await provider.validateResourceURL(
-      serverUrl,
-      discovery.resourceMetadata?.resource,
-    );
+    const resource = await signIn.validateResourceURL(serverUrl, found.resourceMetadata?.resource);
     return {
       kind: "oauth",
       client: { ...client },
       tokens: { ...tokens },
       expiresAt: expiresAt(tokens, now),
-      authorizationServer: discovery.authorizationServerUrl,
+      authorizationServer: found.authorizationServerUrl,
       resource: resource.href,
       ...(metadata ? { metadata: { ...metadata } } : {}),
     };
@@ -390,7 +457,11 @@ export async function loginWithBrowser(
   }
 }
 
-function loginFailure(error: unknown, provider: MemoryOAuthProvider): unknown {
+function loginFailure(
+  error: unknown,
+  provider: MemoryOAuthProvider,
+  registrationRefused: boolean,
+): unknown {
   if (isRecord(error) && error.name === "AbortError") return error;
   if (
     error instanceof DirectLoginError ||
@@ -403,6 +474,8 @@ function loginFailure(error: unknown, provider: MemoryOAuthProvider): unknown {
   if (!provider.client && metadata && typeof metadata.registration_endpoint !== "string") {
     return new DirectNoRegistrationError();
   }
+  // Refused at registration: Bastion's own client is not welcome, retrying cannot help.
+  if (!provider.client && registrationRefused) return new DirectRegistrationRefusedError();
   if (error instanceof OAuthError && !(error instanceof ServerError)) {
     return new DirectLoginError("The server did not complete the sign-in. Try again.");
   }

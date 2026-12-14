@@ -243,6 +243,7 @@ describe("parseCommand", () => {
       "docker run -i -e API_KEY=plainSYNTHvalue mcp/server",
       "npx some-mcp sk-SYNTHabcdefghijklmnopqrstu",
       "npx mcp-remote https://mcp.zapier.com/api/mcp/s/sk_live_SYNTH1234567890abcdef/mcp",
+      "npx mcp-remote https://mcp.example.com/mcp --header Authorization: Bearer plainSYNTHvalue",
     ];
     for (const command of secrets) {
       let caught: unknown;
