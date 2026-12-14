@@ -1,0 +1,94 @@
+{
+  "revision": "90836111732f8ca9b4c77945d0ecf82b0701ae76",
+  "date": "2026-12-13T20:52:26.460Z",
+  "cli": "codex-cli 0.171.0-alpha.13.2",
+  "model": "gpt-5.6-luna",
+  "upstreamModelCalls": 0,
+  "upstreamToolCalls": 0,
+  "credentialsCopied": false,
+  "incompleteCheckpoint": {
+    "sameNativeThread": true,
+    "sameTurnId": true,
+    "statusAfterRestart": "interrupted",
+    "recordedMatchingOperatorInputs": 1,
+    "operatorInputResent": false,
+    "recordedProviderAnswers": 0,
+    "credentialLinkAbsent": true,
+    "absolutePathRestored": true,
+    "localProviderRequests": 1
+  },
+  "scriptSha256": {
+    "scripts/pilot/strategy-code-mode-loopback.mjs": "bec552e2e09900f9f92514cd043e5aabf80b6b6614c6158098ca40e6011c2fda",
+    "scripts/pilot/strategy-profile-checkpoint.mjs": "a9d3679aeecbad6d9daca7c2009feab18beba36de78bf2cea416961299b1aa7b",
+    "scripts/pilot/strategy-resume-turn.mjs": "70e970194d1bc304553fd5c1026a7985acb9498b6b92c67a41837c52f57864f4",
+    "scripts/pilot/native-memory-series.mjs": "caf53e3e36d5739845687f9c8fab2eb8af744e77dc628da01a99dde45ff653bc"
+  },
+  "catalogControlsPassed": 9,
+  "emptyTurnContinuation": [
+    {
+      "stopMode": "process-stop",
+      "sameThread": true,
+      "sameTurn": false,
+      "originalTurnStatus": "interrupted",
+      "emptyTurnStatus": "completed",
+      "originalUserMessages": 1,
+      "newUserMessages": 0,
+      "dynamicToolInvocations": 1,
+      "originalToolStatus": "completed",
+      "localProviderRequests": 3,
+      "returnedAnswer": "Fixture received SYNTHETIC_RECEIPT",
+      "inputComparison": {
+        "identicalOrderedPrefix": [
+          "additional_tools/developer",
+          "message/developer",
+          "message/developer",
+          "message/user",
+          "message/user",
+          "custom_tool_call",
+          "custom_tool_call_output"
+        ],
+        "addedItems": [
+          {
+            "type": "message",
+            "role": "user",
+            "marker": "turn_aborted"
+          }
+        ],
+        "changedFieldsOutsideInput": ["client_metadata"]
+      }
+    },
+    {
+      "stopMode": "turn/interrupt",
+      "sameThread": true,
+      "sameTurn": false,
+      "originalTurnStatus": "interrupted",
+      "emptyTurnStatus": "completed",
+      "originalUserMessages": 1,
+      "newUserMessages": 0,
+      "dynamicToolInvocations": 1,
+      "originalToolStatus": "completed",
+      "localProviderRequests": 3,
+      "returnedAnswer": "Fixture received SYNTHETIC_RECEIPT",
+      "inputComparison": {
+        "identicalOrderedPrefix": [
+          "additional_tools/developer",
+          "message/developer",
+          "message/developer",
+          "message/user",
+          "message/user",
+          "custom_tool_call",
+          "custom_tool_call_output"
+        ],
+        "addedItems": [
+          {
+            "type": "message",
+            "role": "user",
+            "marker": "turn_aborted"
+          }
+        ],
+        "changedFieldsOutsideInput": ["client_metadata"]
+      }
+    }
+  ],
+  "emptyTurnContinuationUtc": "2026-12-13T20:54:32.221Z"
+}

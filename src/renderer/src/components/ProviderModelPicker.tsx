@@ -6,7 +6,11 @@ import type {
   AgentProviderStatus,
   AgentStatus,
 } from "../../../shared/ipc";
-import { isClaudeModel } from "../../../shared/ipc";
+import {
+  isChatProvider,
+  PROVIDERS as PROVIDER_NAMES,
+  providerForModel,
+} from "../../../shared/providers";
 
 interface ProviderModelPickerProps {
   value: AgentModelId;
@@ -20,13 +24,19 @@ interface ProviderModelPickerProps {
   onChange: (model: AgentModelId) => void;
 }
 
-const PROVIDERS: AgentProviderId[] = ["claude", "codex"];
-const DEFAULT_MODELS: Record<AgentProviderId, AgentModelId> = {
+const DEFAULT_MODELS: Partial<Record<AgentProviderId, AgentModelId>> = {
   claude: "claude-opus-5",
   codex: "gpt-5.6-luna",
 };
 
 export function ProviderModelPicker(props: ProviderModelPickerProps) {
+  const providers = () => [
+    ...new Set<AgentProviderId>([
+      "claude",
+      "codex",
+      ...props.modelOptions.map((option) => providerForModel(option.id)),
+    ]),
+  ];
   const [open, setOpen] = createSignal(false);
   const [railProvider, setRailProvider] = createSignal<AgentProviderId>(
     providerForModel(props.value),
@@ -79,8 +89,8 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
   }
 
   function moveProvider(delta: number): void {
-    const current = PROVIDERS.indexOf(railProvider());
-    const provider = PROVIDERS[(current + delta + PROVIDERS.length) % PROVIDERS.length];
+    const current = providers().indexOf(railProvider());
+    const provider = providers()[(current + delta + providers().length) % providers().length];
     if (!provider) return;
     setRailProvider(provider);
     providerButtons.get(provider)?.focus();
@@ -164,7 +174,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
             aria-label="Model providers"
             aria-orientation="vertical"
           >
-            <For each={PROVIDERS}>
+            <For each={providers()}>
               {(provider) => {
                 const status = () =>
                   providerAvailability(props.agentStatus, props.modelOptions, provider);
@@ -295,6 +305,7 @@ function providerAvailability(
 }
 
 function providerSummary(provider: AgentProviderId, status: AgentProviderStatus): string {
+  if (isChatProvider(provider)) return status.message ?? providerStatusLabel(status.state);
   if (status.state === "available") {
     return status.version
       ? `${status.version} (${provider === "claude" ? "Claude Code" : "Codex CLI"})`
@@ -312,11 +323,7 @@ function providerStatusLabel(state: AgentProviderStatus["state"]): string {
 }
 
 function providerName(provider: AgentProviderId): string {
-  return provider === "claude" ? "Claude" : "Codex";
-}
-
-function providerForModel(model: AgentModelId): AgentProviderId {
-  return isClaudeModel(model) ? "claude" : "codex";
+  return PROVIDER_NAMES[provider];
 }
 
 function displayModelName(name: string | undefined, fallback: string): string {
@@ -324,6 +331,17 @@ function displayModelName(name: string | undefined, fallback: string): string {
 }
 
 function ProviderMark(props: { provider: AgentProviderId; large?: boolean }) {
+  return (
+    <Show
+      when={!isChatProvider(props.provider)}
+      fallback={<span aria-hidden="true">{PROVIDER_NAMES[props.provider].slice(0, 2)}</span>}
+    >
+      <CliMark {...props} />
+    </Show>
+  );
+}
+
+function CliMark(props: { provider: AgentProviderId; large?: boolean }) {
   return (
     <Show
       when={props.provider === "claude"}

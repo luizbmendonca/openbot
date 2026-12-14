@@ -1,0 +1,61 @@
+{
+  "verificacao": "Manifestos de atualização com SHA-512 e tamanho conferidos contra os arquivos locais. A revisão foi extraída do app.asar de cada plataforma. O executável e o módulo nativo de Copilot foram inspecionados por arquitetura. SHA-256 calculado para cada arquivo.",
+  "pacotes": [
+    {
+      "target": "darwin-arm64",
+      "version": "0.2.1",
+      "revision": "3d82c804137b2ec2922ad08128d51995dd2d5e9f",
+      "installer": "OpenBot-Operador-0.2.1-arm64.dmg",
+      "sha256": "f0b96cc26eb75dad1c83cb893cf94ebc4944e19f167e0fe77cf97eede674e778",
+      "nativeCopilot": [
+        "Mach-O 64-bit executable arm64",
+        "Mach-O 64-bit dynamically linked shared library arm64"
+      ],
+      "updateManifest": "operador-mac.yml",
+      "artifacts": {
+        "OpenBot-Operador-0.2.1-arm64.zip": "6572ee4882c46ab6d53b1ee5621587aade67fb6af98d6f24da5a3dc6bc475dfb",
+        "OpenBot-Operador-0.2.1-arm64.dmg": "f0b96cc26eb75dad1c83cb893cf94ebc4944e19f167e0fe77cf97eede674e778"
+      }
+    },
+    {
+      "target": "darwin-x64",
+      "version": "0.2.1",
+      "revision": "3d82c804137b2ec2922ad08128d51995dd2d5e9f",
+      "installer": "OpenBot-Operador-0.2.1-x64.dmg",
+      "sha256": "eb0e02680ab225ebf8d20f2ba2bbcd56f07b90d12bc31d1792a5bb05340e5fd3",
+      "nativeCopilot": [
+        "Mach-O 64-bit executable x86_64",
+        "Mach-O 64-bit dynamically linked shared library x86_64"
+      ],
+      "updateManifest": "operador-intel-mac.yml",
+      "artifacts": {
+        "OpenBot-Operador-0.2.1-x64.zip": "80cbd2809a940edb4396a1489627cb53d7c670dba95cb485f0e4002f3d250d0b",
+        "OpenBot-Operador-0.2.1-x64.dmg": "eb0e02680ab225ebf8d20f2ba2bbcd56f07b90d12bc31d1792a5bb05340e5fd3"
+      }
+    },
+    {
+      "target": "linux-x64",
+      "version": "0.2.1",
+      "revision": "3d82c804137b2ec2922ad08128d51995dd2d5e9f",
+      "installer": "OpenBot-Operador-0.2.1-x86_64.AppImage",
+      "sha256": "a23f0790d1add0365b4d81776b9f896ba2ecf4180aa77eeca3bb21529e810e29",
+      "nativeCopilot": ["ELF 64-bit LSB pie executable", "ELF 64-bit LSB shared object"],
+      "updateManifest": "operador-linux.yml",
+      "artifacts": {
+        "OpenBot-Operador-0.2.1-x86_64.AppImage": "a23f0790d1add0365b4d81776b9f896ba2ecf4180aa77eeca3bb21529e810e29"
+      }
+    },
+    {
+      "target": "win32-x64",
+      "version": "0.2.1",
+      "revision": "3d82c804137b2ec2922ad08128d51995dd2d5e9f",
+      "installer": "OpenBot-Operador-0.2.1-x64.exe",
+      "sha256": "59de45c00c7761adaaf7dc11b3b0afde87831e36aa2d5978956d49122735d410",
+      "nativeCopilot": ["PE32+ executable (console) x86-64", "PE32+ executable (DLL) (GUI) x86-64"],
+      "updateManifest": "operador.yml",
+      "artifacts": {
+        "OpenBot-Operador-0.2.1-x64.exe": "59de45c00c7761adaaf7dc11b3b0afde87831e36aa2d5978956d49122735d410"
+      }
+    }
+  ]
+}

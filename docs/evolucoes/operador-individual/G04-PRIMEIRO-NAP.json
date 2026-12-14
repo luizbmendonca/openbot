@@ -1,0 +1,39 @@
+{
+  "title": "Abertura de uma nota do primeiro bloco após nap e reabertura",
+  "head": "f4efe8e194ee834ffa18ccc96d930ea57198fbc7",
+  "runtimeBlobs": {
+    "src/backend/task-memory.ts": "11eeafa9c4febbe834df818656683b4eb0aef57d",
+    "src/backend/memory-strategies.ts": "7436edd8150daa8771f6d8bbe15322eec817ebe8",
+    "src/backend/siesta-strategy.ts": "5bfad3521ffb61bd007c51377a9cef5470b0b134",
+    "src/backend/siesta-store.ts": "66257b62b8801a8d94292daf62b77fbb4ba1ee02"
+  },
+  "siesta": "881bc46028bdc095b1451c3a7705e23a7506611e",
+  "modelCalls": 0,
+  "activeStrategy": "siesta",
+  "entriesBeforeFirstNap": 39,
+  "firstAcceptedNap": {
+    "block": "0-1",
+    "promptContainedTarget": true,
+    "saved": true,
+    "summary": "A oficina conferiu o estoque de pigmentos e as etiquetas."
+  },
+  "afterReopen": {
+    "recall": "#0 2026-12-13 [observed] [#placa-00] A placa Manacá precisa do pigmento amora.\n1 match.",
+    "zoom": "# #0-1 [observed] [#placa-00] [#placa-01] A oficina conferiu o estoque de pigmentos e as etiquetas.\nnapped by: openbot-agent · 2026-12-13 · checks: 0 quotes kept, 0 pins kept, 0 inferred\n\n#0 [observed] [#placa-00] A placa Manacá precisa do pigmento amora.\n#1 [observed] [#placa-01] A etiqueta da outra estante tem o número 1.",
+    "sourceId": "placa-00",
+    "opened": "A placa Manacá precisa do pigmento amora."
+  },
+  "outsideScope": {
+    "receiptInOtherChat": "#0 2026-12-13 [observed] [#canhoto-terceiro] O lote reservado é JOANINHA-732.\n1 match.",
+    "recallInTestChat": "No match.",
+    "sourceInTestChat": null,
+    "sourceInOwnerChat": "O lote reservado é JOANINHA-732."
+  },
+  "measured": "Chamadas explícitas do ensaio determinístico aos comandos e à fonte do host. Nenhum modelo escolheu comandos.",
+  "reproducao": {
+    "requisito": "Dependências de desenvolvimento instaladas e vendor/siesta inicializado na revisão registrada.",
+    "diretorio": "Raiz do repositório",
+    "comando": "npm test -- src/backend/memory-strategies.test.ts -t \"opens the first napped source\"",
+    "teste": "src/backend/memory-strategies.test.ts"
+  }
+}

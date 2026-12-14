@@ -1,0 +1,247 @@
+{
+  "version": "fd333e1591fbc6f68efc02e0f53260761b253749",
+  "modifiedRuntimeFiles": [],
+  "cli": "codex-cli 0.171.0-alpha.13.2",
+  "profile": "local stand-in plugin and ordinary MCP, no account, loopback-only proxy",
+  "nativeExecution": {
+    "shellTool": true,
+    "unifiedExec": true
+  },
+  "nativeWebSearch": "disabled",
+  "modelTurns": 0,
+  "toolInvocations": 0,
+  "ungrantedProcesses": 0,
+  "results": [
+    {
+      "strategy": "native",
+      "computerPermission": false,
+      "effectiveComputerUse": false,
+      "method": "thread/start",
+      "active": [],
+      "dynamicTools": [
+        "openbot_browser.open",
+        "openbot_browser.list_tabs",
+        "openbot_browser.snapshot",
+        "openbot_browser.act",
+        "openbot_browser.screenshot",
+        "openbot_browser.close_tab",
+        "openbot.list_agents",
+        "openbot.send_message"
+      ]
+    },
+    {
+      "strategy": "native",
+      "computerPermission": true,
+      "effectiveComputerUse": false,
+      "method": "thread/start",
+      "active": [],
+      "dynamicTools": [
+        "openbot_browser.open",
+        "openbot_browser.list_tabs",
+        "openbot_browser.snapshot",
+        "openbot_browser.act",
+        "openbot_browser.screenshot",
+        "openbot_browser.close_tab",
+        "openbot.list_agents",
+        "openbot.send_message"
+      ]
+    },
+    {
+      "strategy": "openbot",
+      "computerPermission": false,
+      "effectiveComputerUse": false,
+      "method": "thread/start",
+      "active": [],
+      "dynamicTools": [
+        "openbot_browser.open",
+        "openbot_browser.list_tabs",
+        "openbot_browser.snapshot",
+        "openbot_browser.act",
+        "openbot_browser.screenshot",
+        "openbot_browser.close_tab",
+        "openbot.list_agents",
+        "openbot.send_message"
+      ]
+    },
+    {
+      "strategy": "openbot",
+      "computerPermission": true,
+      "effectiveComputerUse": false,
+      "method": "thread/start",
+      "active": [],
+      "dynamicTools": [
+        "openbot_browser.open",
+        "openbot_browser.list_tabs",
+        "openbot_browser.snapshot",
+        "openbot_browser.act",
+        "openbot_browser.screenshot",
+        "openbot_browser.close_tab",
+        "openbot.list_agents",
+        "openbot.send_message"
+      ]
+    },
+    {
+      "strategy": "siesta",
+      "computerPermission": false,
+      "effectiveComputerUse": false,
+      "method": "thread/start",
+      "active": [],
+      "dynamicTools": [
+        "openbot_browser.open",
+        "openbot_browser.list_tabs",
+        "openbot_browser.snapshot",
+        "openbot_browser.act",
+        "openbot_browser.screenshot",
+        "openbot_browser.close_tab",
+        "openbot.list_agents",
+        "openbot.send_message",
+        "memory.operate"
+      ]
+    },
+    {
+      "strategy": "siesta",
+      "computerPermission": true,
+      "effectiveComputerUse": false,
+      "method": "thread/start",
+      "active": [],
+      "dynamicTools": [
+        "openbot_browser.open",
+        "openbot_browser.list_tabs",
+        "openbot_browser.snapshot",
+        "openbot_browser.act",
+        "openbot_browser.screenshot",
+        "openbot_browser.close_tab",
+        "openbot.list_agents",
+        "openbot.send_message",
+        "memory.operate"
+      ]
+    },
+    {
+      "strategy": "native",
+      "computerPermission": false,
+      "effectiveComputerUse": false,
+      "method": "thread/resume",
+      "active": [],
+      "dynamicTools": [
+        "openbot_browser.open",
+        "openbot_browser.list_tabs",
+        "openbot_browser.snapshot",
+        "openbot_browser.act",
+        "openbot_browser.screenshot",
+        "openbot_browser.close_tab",
+        "openbot.list_agents",
+        "openbot.send_message"
+      ]
+    },
+    {
+      "strategy": "native",
+      "computerPermission": true,
+      "effectiveComputerUse": false,
+      "method": "thread/resume",
+      "active": [],
+      "dynamicTools": [
+        "openbot_browser.open",
+        "openbot_browser.list_tabs",
+        "openbot_browser.snapshot",
+        "openbot_browser.act",
+        "openbot_browser.screenshot",
+        "openbot_browser.close_tab",
+        "openbot.list_agents",
+        "openbot.send_message"
+      ]
+    },
+    {
+      "strategy": "openbot",
+      "computerPermission": false,
+      "effectiveComputerUse": false,
+      "method": "thread/resume",
+      "active": [],
+      "dynamicTools": [
+        "openbot_browser.open",
+        "openbot_browser.list_tabs",
+        "openbot_browser.snapshot",
+        "openbot_browser.act",
+        "openbot_browser.screenshot",
+        "openbot_browser.close_tab",
+        "openbot.list_agents",
+        "openbot.send_message"
+      ]
+    },
+    {
+      "strategy": "openbot",
+      "computerPermission": true,
+      "effectiveComputerUse": false,
+      "method": "thread/resume",
+      "active": [],
+      "dynamicTools": [
+        "openbot_browser.open",
+        "openbot_browser.list_tabs",
+        "openbot_browser.snapshot",
+        "openbot_browser.act",
+        "openbot_browser.screenshot",
+        "openbot_browser.close_tab",
+        "openbot.list_agents",
+        "openbot.send_message"
+      ]
+    },
+    {
+      "strategy": "siesta",
+      "computerPermission": false,
+      "effectiveComputerUse": false,
+      "method": "thread/resume",
+      "active": [],
+      "dynamicTools": [
+        "openbot_browser.open",
+        "openbot_browser.list_tabs",
+        "openbot_browser.snapshot",
+        "openbot_browser.act",
+        "openbot_browser.screenshot",
+        "openbot_browser.close_tab",
+        "openbot.list_agents",
+        "openbot.send_message",
+        "memory.operate"
+      ]
+    },
+    {
+      "strategy": "siesta",
+      "computerPermission": true,
+      "effectiveComputerUse": false,
+      "method": "thread/resume",
+      "active": [],
+      "dynamicTools": [
+        "openbot_browser.open",
+        "openbot_browser.list_tabs",
+        "openbot_browser.snapshot",
+        "openbot_browser.act",
+        "openbot_browser.screenshot",
+        "openbot_browser.close_tab",
+        "openbot.list_agents",
+        "openbot.send_message",
+        "memory.operate"
+      ]
+    }
+  ],
+  "verification": {
+    "network": "macOS sandbox-exec, (version 1) (allow default) (deny network-outbound)",
+    "nativeCatalogCommand": "node scripts/pilot/desktop-codex-catalog.mjs <report.json>",
+    "applicationTests": [
+      "src/backend/agent-service.test.ts",
+      "src/backend/codex-tool-policy.test.ts"
+    ],
+    "applicationAssertions": [
+      "AgentService starts a managed native session for a legacy thread before sending an operator turn",
+      "AgentService refuses an unexpected live MCP before a model turn",
+      "AgentService rechecks the cached Codex catalog before both compaction and the next turn",
+      "preserves the installed bundled Computer Use capability when permitted alongside host tools",
+      "checks every catalog page, its provenance and resources before permitting a turn",
+      "reports an unsupported catalog method before allowing the conversation"
+    ],
+    "cachedTurnAndCompaction": {
+      "fixture": "Synthetic App Server starts with an empty catalog, then reports an additional connected MCP after the first simulated turn. No model or external tool was invoked.",
+      "turnStartRPCs": 1,
+      "compactionStartRPCs": 0,
+      "secondDelivery": "failed before dispatch"
+    },
+    "optionalComputerUse": "The local CLI exercised a similarly named synthetic plugin from another marketplace. Only a synthetic protocol response represents installed and permitted computer-use@openai-bundled in the positive test; no physical GUI or official plugin ran."
+  }
+}

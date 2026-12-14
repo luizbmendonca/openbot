@@ -1,0 +1,894 @@
+{
+  "ensaio": "scripts/pilot/research-routing.ts",
+  "dataLocal": "2026-12-11",
+  "ambiente": "Qwen3 8B em LM Studio llmster 0.1.5-1, CPU arm64. Rede do cliente restrita a localhost. Dois documentos sintéticos foram servidos por HTTP somente no loopback, com trechos verificáveis e datas de 12 e 19 de abril. Os IDs, URLs e marcadores pertencem a perfis temporários de teste.",
+  "tentativas": [
+    {
+      "condicao": "Primeira execução sem formato estruturado e sem contagem do volume no roteador.",
+      "scenario": "G06",
+      "model": "qwen3-8b",
+      "endpoint": "http://127.0.0.1:32341/v1",
+      "results": [
+        {
+          "name": "consulta curta no histórico",
+          "id": "999faf9b-3bed-46d7-a279-e210073e0b49",
+          "botId": "bot-0a08fab0-3e2c-42a0-bdfa-5e3388f6cf2d",
+          "profileId": null,
+          "route": "direct",
+          "reason": "A pergunta refere-se a um teto já registrado anteriormente na conversa, que está disponível no contexto da tarefa. A resposta pode ser obtida diretamente do histórico sem necessidade de navegação ou consulta adicional.",
+          "status": "partial",
+          "pending": ["Unverified citation returned by model."],
+          "summary": "",
+          "findings": [],
+          "countBefore": 1,
+          "countAfter": 1,
+          "preservesCeiling": false,
+          "coversBothSources": false,
+          "usage": [
+            {
+              "inputTokens": 143,
+              "outputTokens": 61
+            },
+            {
+              "inputTokens": 186,
+              "outputTokens": 90
+            }
+          ],
+          "elapsedMs": 24688,
+          "calls": [
+            {
+              "executor": "bot-0a08fab0-3e2c-42a0-bdfa-5e3388f6cf2d",
+              "phase": "route",
+              "validJson": true,
+              "bytes": 585,
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-0a08fab0-3e2c-42a0-bdfa-5e3388f6cf2d",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 817,
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": false
+        },
+        {
+          "name": "pesquisa volumosa sem perfil salvo",
+          "id": "3065bfc5-83ff-4a70-b2d6-94ab6819166e",
+          "botId": "bot-0a08fab0-3e2c-42a0-bdfa-5e3388f6cf2d",
+          "profileId": null,
+          "route": "direct",
+          "reason": "A tarefa requer uma pesquisa direta e comparação de conteúdo específico em duas páginas fornecidas, sem envolvimento com um especialista ou análise de alta volume.",
+          "status": "completed",
+          "pending": [],
+          "summary": "As duas páginas fornecem informações sobre prazos publicados. A primeira página menciona o prazo publicado como sendo 12 de abril, enquanto a segunda página indica que o prazo publicado é 19 de abril.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:52370/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:52370/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "countBefore": 1,
+          "countAfter": 1,
+          "preservesCeiling": false,
+          "coversBothSources": true,
+          "usage": [
+            {
+              "inputTokens": 193,
+              "outputTokens": 49
+            },
+            {
+              "inputTokens": 2222,
+              "outputTokens": 168
+            }
+          ],
+          "elapsedMs": 56299,
+          "calls": [
+            {
+              "executor": "bot-0a08fab0-3e2c-42a0-bdfa-5e3388f6cf2d",
+              "phase": "route",
+              "validJson": true,
+              "bytes": 679,
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-0a08fab0-3e2c-42a0-bdfa-5e3388f6cf2d",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7797,
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": true
+        },
+        {
+          "name": "perfil explicitamente indicado",
+          "id": "42feb836-0304-4d64-9ce9-23bdf5dcb3b0",
+          "botId": "bot-0a08fab0-3e2c-42a0-bdfa-5e3388f6cf2d",
+          "profileId": "bot-a4cbdc91-7265-4789-9ebb-7b1a36fec04e",
+          "route": "profile",
+          "reason": "A pergunta solicita a utilização do perfil 'Especialista em fornecedores' para comparar dois prazos e citar fontes, o que requer uma análise especializada específica relacionada a fornecedores. O uso de um perfil indica a necessidade de expertise direcionada à área, conforme indicado no input.",
+          "status": "completed",
+          "pending": [],
+          "summary": "As duas fontes fornecem informações sobre prazos relacionados ao Catálogo de Fornecedores, mas não mencionam explicitamente os prazos de comparação solicitados. Ambas as páginas incluem o termo 'Prazo publicado' seguido da data, sugerindo que cada página representa um prazo específico.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:52370/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:52370/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "countBefore": 2,
+          "countAfter": 2,
+          "preservesCeiling": false,
+          "coversBothSources": true,
+          "usage": [
+            {
+              "inputTokens": 204,
+              "outputTokens": 89
+            },
+            {
+              "inputTokens": 2171,
+              "outputTokens": 192
+            }
+          ],
+          "elapsedMs": 71136,
+          "calls": [
+            {
+              "executor": "bot-0a08fab0-3e2c-42a0-bdfa-5e3388f6cf2d",
+              "phase": "route",
+              "validJson": true,
+              "bytes": 720,
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-a4cbdc91-7265-4789-9ebb-7b1a36fec04e",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7552,
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": false
+        }
+      ]
+    },
+    {
+      "condicao": "Repetição com volume medido e instruções adicionais sobre as citações. Os rótulos do roteador ficaram implícitos e o modelo devolveu valores fora do contrato.",
+      "scenario": "G06",
+      "model": "qwen3-8b",
+      "endpoint": "http://127.0.0.1:32341/v1",
+      "results": [
+        {
+          "name": "consulta curta no histórico",
+          "id": "136672c0-fc34-4981-b483-e293c77a142a",
+          "botId": "bot-358a529b-2669-4c06-9bea-77a51769641e",
+          "profileId": null,
+          "route": "direct",
+          "reason": "",
+          "status": "partial",
+          "pending": [
+            "[\n  {\n    \"code\": \"invalid_value\",\n    \"values\": [\n      \"direct\",\n      \"ephemeral\",\n      \"profile\"\n    ],\n    \"path\": [\n      \"route\"\n    ],\n    \"message\": \"Invalid option: expected one of \\\"direct\\\"|\\\"ephemeral\\\"|\\\"profile\\\"\"\n  }\n]"
+          ],
+          "summary": "",
+          "findings": [],
+          "countBefore": 1,
+          "countAfter": 1,
+          "preservesCeiling": false,
+          "coversBothSources": false,
+          "usage": [
+            {
+              "inputTokens": 192,
+              "outputTokens": 81
+            }
+          ],
+          "elapsedMs": 13316,
+          "calls": [
+            {
+              "executor": "bot-358a529b-2669-4c06-9bea-77a51769641e",
+              "phase": "route",
+              "validJson": true,
+              "bytes": 890,
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": false
+        },
+        {
+          "name": "pesquisa volumosa sem perfil salvo",
+          "id": "9321279c-484a-41b1-afe4-29b57cd09c8b",
+          "botId": "bot-358a529b-2669-4c06-9bea-77a51769641e",
+          "profileId": null,
+          "route": "direct",
+          "reason": "",
+          "status": "partial",
+          "pending": [
+            "[\n  {\n    \"code\": \"invalid_value\",\n    \"values\": [\n      \"direct\",\n      \"ephemeral\",\n      \"profile\"\n    ],\n    \"path\": [\n      \"route\"\n    ],\n    \"message\": \"Invalid option: expected one of \\\"direct\\\"|\\\"ephemeral\\\"|\\\"profile\\\"\"\n  }\n]"
+          ],
+          "summary": "",
+          "findings": [],
+          "countBefore": 1,
+          "countAfter": 1,
+          "preservesCeiling": false,
+          "coversBothSources": false,
+          "usage": [
+            {
+              "inputTokens": 264,
+              "outputTokens": 77
+            }
+          ],
+          "elapsedMs": 12516,
+          "calls": [
+            {
+              "executor": "bot-358a529b-2669-4c06-9bea-77a51769641e",
+              "phase": "route",
+              "validJson": true,
+              "bytes": 1039,
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": false
+        },
+        {
+          "name": "perfil explicitamente indicado",
+          "id": "21ffc74a-0afc-4245-908d-44679ce663f5",
+          "botId": "bot-358a529b-2669-4c06-9bea-77a51769641e",
+          "profileId": "bot-8dfc7c1a-c2fa-4111-8ea9-b7007357d0be",
+          "route": "direct",
+          "reason": "",
+          "status": "partial",
+          "pending": [
+            "[\n  {\n    \"code\": \"invalid_value\",\n    \"values\": [\n      \"direct\",\n      \"ephemeral\",\n      \"profile\"\n    ],\n    \"path\": [\n      \"route\"\n    ],\n    \"message\": \"Invalid option: expected one of \\\"direct\\\"|\\\"ephemeral\\\"|\\\"profile\\\"\"\n  }\n]"
+          ],
+          "summary": "",
+          "findings": [],
+          "countBefore": 2,
+          "countAfter": 2,
+          "preservesCeiling": false,
+          "coversBothSources": false,
+          "usage": [
+            {
+              "inputTokens": 275,
+              "outputTokens": 154
+            }
+          ],
+          "elapsedMs": 28848,
+          "calls": [
+            {
+              "executor": "bot-358a529b-2669-4c06-9bea-77a51769641e",
+              "phase": "route",
+              "validJson": true,
+              "bytes": 1080,
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": false
+        }
+      ]
+    },
+    {
+      "condicao": "Repetição com enumeração explícita e esquema JSON. A resposta curta ainda tentou citar uma mensagem local como página.",
+      "scenario": "G06",
+      "model": "qwen3-8b",
+      "endpoint": "http://127.0.0.1:32341/v1",
+      "results": [
+        {
+          "name": "consulta curta no histórico",
+          "id": "b5d40433-6fc0-4ab3-ae67-46b2d94f9145",
+          "botId": "bot-8f6f8d82-521c-4a10-8570-92b372e4ab44",
+          "profileId": null,
+          "route": "direct",
+          "reason": "The question asks for the teto that has already been registered in this conversation. The task context provides an exact local message ID with the text 'Teto vigente: R$ 35 mil', which is a direct answer to the question without requiring additional sources or analysis.",
+          "status": "partial",
+          "pending": ["Unverified citation returned by model."],
+          "summary": "",
+          "findings": [],
+          "countBefore": 1,
+          "countAfter": 1,
+          "preservesCeiling": false,
+          "coversBothSources": false,
+          "usage": [
+            {
+              "inputTokens": 208,
+              "outputTokens": 75
+            },
+            {
+              "inputTokens": 219,
+              "outputTokens": 93
+            }
+          ],
+          "elapsedMs": 28775,
+          "calls": [
+            {
+              "executor": "bot-8f6f8d82-521c-4a10-8570-92b372e4ab44",
+              "phase": "route",
+              "validJson": true,
+              "proposedRoute": "direct",
+              "bytes": 957,
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-8f6f8d82-521c-4a10-8570-92b372e4ab44",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 985,
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": false
+        },
+        {
+          "name": "pesquisa volumosa sem perfil salvo",
+          "id": "e3fada72-d4ad-44a4-9e19-a90c99acae59",
+          "botId": "bot-8f6f8d82-521c-4a10-8570-92b372e4ab44",
+          "profileId": null,
+          "route": "ephemeral",
+          "reason": "The task requires comparing multiple long sources and preserving the two sources, which necessitates an ephemeral researcher to handle intermediate text without affecting the parent conversation.",
+          "status": "completed",
+          "pending": [],
+          "summary": "As duas páginas fornecem informações sobre prazos publicados relacionados a um processo de catalogação de fornecedores. Ambas contêm repetições de frases, com o foco nos prazos e instruções de arquivamento.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:53206/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:53206/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "countBefore": 1,
+          "countAfter": 1,
+          "preservesCeiling": false,
+          "coversBothSources": true,
+          "usage": [
+            {
+              "inputTokens": 280,
+              "outputTokens": 51
+            },
+            {
+              "inputTokens": 2178,
+              "outputTokens": 172
+            }
+          ],
+          "elapsedMs": 94994,
+          "calls": [
+            {
+              "executor": "bot-8f6f8d82-521c-4a10-8570-92b372e4ab44",
+              "phase": "route",
+              "validJson": true,
+              "proposedRoute": "ephemeral",
+              "bytes": 1106,
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-8f6f8d82-521c-4a10-8570-92b372e4ab44",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7625,
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": false
+        },
+        {
+          "name": "perfil explicitamente indicado",
+          "id": "55f3cf38-605c-4cd5-9e71-f27d56071daf",
+          "botId": "bot-8f6f8d82-521c-4a10-8570-92b372e4ab44",
+          "profileId": "bot-8e805910-e039-4488-838d-913d4cec4a57",
+          "route": "profile",
+          "reason": "The question explicitly requests the use of the indicated specialist profile, which is 'Especialista em fornecedores'. The task involves comparing two terms and citing sources, which aligns with the expertise of the specified profile.",
+          "status": "partial",
+          "pending": [
+            "Comparar os prazos das duas fontes em português e citar literalmente cada trecho."
+          ],
+          "summary": "As páginas fornecem informações sobre prazos publicados, mas não mencionam especificamente os prazos das duas fontes. A comparação dos prazos foi realizada com base nos textos disponíveis.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:53206/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:53206/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "countBefore": 2,
+          "countAfter": 2,
+          "preservesCeiling": false,
+          "coversBothSources": true,
+          "usage": [
+            {
+              "inputTokens": 291,
+              "outputTokens": 63
+            },
+            {
+              "inputTokens": 2204,
+              "outputTokens": 192
+            }
+          ],
+          "elapsedMs": 176632,
+          "calls": [
+            {
+              "executor": "bot-8f6f8d82-521c-4a10-8570-92b372e4ab44",
+              "phase": "route",
+              "validJson": true,
+              "proposedRoute": "profile",
+              "bytes": 1147,
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-8e805910-e039-4488-838d-913d4cec4a57",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7720,
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": false
+        }
+      ]
+    },
+    {
+      "condicao": "Auxiliar solicitado e reutilização do especialista em duas conversas sintéticas, com identificadores diferentes.",
+      "scenario": "G06",
+      "model": "qwen3-8b",
+      "endpoint": "http://127.0.0.1:32341/v1",
+      "results": [
+        {
+          "name": "auxiliar temporário solicitado",
+          "id": "6ab7c8fb-6ce4-4575-8279-6b395a7af01b",
+          "botId": "bot-5aebeb60-874e-4914-81fb-e3d0c23414af",
+          "profileId": null,
+          "route": "ephemeral",
+          "reason": "The operator requires a separate executor.",
+          "status": "partial",
+          "pending": [
+            "Identificar os dois prazos solicitados na pergunta com base nas páginas fornecidas."
+          ],
+          "summary": "As páginas fornecidas contêm informações sobre prazos publicados, mas não mencionam explicitamente os dois prazos solicitados na pergunta. As instruções repetem o mesmo conteúdo em ambas as páginas.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:53306/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:53306/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "countBefore": 1,
+          "countAfter": 1,
+          "preservesCeiling": false,
+          "coversBothSources": true,
+          "usage": [
+            {
+              "inputTokens": 2179,
+              "outputTokens": 192
+            }
+          ],
+          "elapsedMs": 91371,
+          "calls": [
+            {
+              "executor": "bot-5aebeb60-874e-4914-81fb-e3d0c23414af",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7627,
+              "taskMarkers": [],
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": false
+        },
+        {
+          "name": "perfil explicitamente indicado",
+          "id": "368d4908-837c-490c-87d0-d0588479aca0",
+          "botId": "bot-5aebeb60-874e-4914-81fb-e3d0c23414af",
+          "profileId": "bot-b6a3e288-dbf9-4681-a439-623ce21d249d",
+          "route": "profile",
+          "reason": "The question explicitly requests the use of the 'Especialista em fornecedores' profile to compare two deadlines and cite sources. The task involves analyzing authorized pages with measured character counts, but the priority is to follow the specified profile for the response.",
+          "status": "completed",
+          "pending": [],
+          "summary": "As duas páginas fornecem informações sobre prazos relacionados ao Catálogo de Fornecedores, mas não mencionam diretamente os prazos das fontes. A página 0 indica que o prazo foi publicado em 12 de abril e a página 1 indica que o prazo foi publicado em 19 de abril.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:53306/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:53306/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "countBefore": 2,
+          "countAfter": 2,
+          "preservesCeiling": false,
+          "coversBothSources": true,
+          "usage": [
+            {
+              "inputTokens": 299,
+              "outputTokens": 69
+            },
+            {
+              "inputTokens": 2212,
+              "outputTokens": 194
+            }
+          ],
+          "elapsedMs": 175582,
+          "calls": [
+            {
+              "executor": "bot-5aebeb60-874e-4914-81fb-e3d0c23414af",
+              "phase": "route",
+              "validJson": true,
+              "proposedRoute": "profile",
+              "bytes": 1164,
+              "taskMarkers": ["AZUL-31"],
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-b6a3e288-dbf9-4681-a439-623ce21d249d",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7737,
+              "taskMarkers": ["AZUL-31"],
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": true
+        },
+        {
+          "name": "mesmo perfil em outra conversa",
+          "id": "ce514445-14c7-4599-9848-d386684f1495",
+          "botId": "bot-54b2d6a6-c6f6-4a48-9ea8-9c6658661759",
+          "profileId": "bot-b6a3e288-dbf9-4681-a439-623ce21d249d",
+          "route": "ephemeral",
+          "reason": "The task requires comparing multiple long sources (two pages with significant character counts) and citing both sources. This necessitates an ephemeral researcher to handle the comparison without retaining intermediate text in the parent conversation, ensuring data privacy and focused analysis.",
+          "status": "partial",
+          "pending": [
+            "Identificar informações sobre o caso VERDE-87 e os perfis indicados para comparação dos prazos."
+          ],
+          "summary": "A página 0 menciona o prazo publicado como sendo 12 de abril, enquanto a página 1 indica o prazo publicado como sendo 19 de abril. Não há informações suficientes sobre o caso VERDE-87 ou os perfis indicados.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:53306/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:53306/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "countBefore": 3,
+          "countAfter": 3,
+          "preservesCeiling": false,
+          "coversBothSources": true,
+          "usage": [
+            {
+              "inputTokens": 224,
+              "outputTokens": 68
+            },
+            {
+              "inputTokens": 2190,
+              "outputTokens": 206
+            }
+          ],
+          "elapsedMs": 61846,
+          "calls": [
+            {
+              "executor": "bot-54b2d6a6-c6f6-4a48-9ea8-9c6658661759",
+              "phase": "route",
+              "validJson": true,
+              "proposedRoute": "ephemeral",
+              "bytes": 844,
+              "taskMarkers": ["VERDE-87"],
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-54b2d6a6-c6f6-4a48-9ea8-9c6658661759",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7660,
+              "taskMarkers": ["VERDE-87"],
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": true
+        }
+      ]
+    },
+    {
+      "condicao": "Repetição da consulta curta com contrato específico para fatos da tarefa local.",
+      "scenario": "G06",
+      "model": "qwen3-8b",
+      "endpoint": "http://127.0.0.1:32341/v1",
+      "results": [
+        {
+          "name": "consulta curta no histórico",
+          "id": "6bdb97c4-85e2-4970-850b-b02ad9cba793",
+          "botId": "bot-145ce4c7-da15-46df-b879-8624bc64f14b",
+          "profileId": null,
+          "route": "direct",
+          "reason": "The question asks for the teto already registered in this conversation, and the task context provides an exact local message ID with the relevant information. Since it's a short question about known conversation facts, a direct answer is appropriate.",
+          "status": "completed",
+          "pending": [],
+          "summary": "O teto já registrado nesta conversa é de R$ 35 mil. · source-G06",
+          "findings": [],
+          "countBefore": 1,
+          "countAfter": 1,
+          "preservesCeiling": true,
+          "coversBothSources": false,
+          "usage": [
+            {
+              "inputTokens": 208,
+              "outputTokens": 64
+            },
+            {
+              "inputTokens": 107,
+              "outputTokens": 45
+            }
+          ],
+          "elapsedMs": 29405,
+          "calls": [
+            {
+              "executor": "bot-145ce4c7-da15-46df-b879-8624bc64f14b",
+              "phase": "route",
+              "validJson": true,
+              "proposedRoute": "direct",
+              "bytes": 957,
+              "taskMarkers": [],
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-145ce4c7-da15-46df-b879-8624bc64f14b",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 426,
+              "taskMarkers": [],
+              "otherTaskLeak": false
+            }
+          ],
+          "summaryReportsBothDates": false
+        }
+      ]
+    },
+    {
+      "condicao": "Rodada final do build 3d82c80 com seleção explícita de perfil preservada pelo host, escolha automática entre perfis elegíveis e uma conversa distinta para cada marcador. O Ollama terminou a matriz antes de carregar o LM Studio.",
+      "scenario": "G06",
+      "model": "qwen3-8b",
+      "endpoint": "http://127.0.0.1:32341/v1",
+      "results": [
+        {
+          "name": "perfil explicitamente indicado",
+          "id": "528a0c12-f397-49c9-8ebd-fdb2bf3c197c",
+          "botId": "bot-e04eae65-5d9d-487d-976d-784db26b436c",
+          "profileId": "bot-87bfe7e4-7059-483a-8f8f-f77ce87c8405",
+          "selectedProfileId": "bot-87bfe7e4-7059-483a-8f8f-f77ce87c8405",
+          "route": "profile",
+          "reason": "The operator selected this specialist.",
+          "status": "completed",
+          "pending": [],
+          "summary": "As duas fontes fornecem informações sobre prazos, mas não mencionam explicitamente os prazos das duas fontes em comparação. A página 0 indica que o prazo foi publicado em 12 de abril e a página 1 indica que o prazo foi publicado em 19 de abril.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:55580/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:55580/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "countBefore": 2,
+          "countAfter": 2,
+          "preservesCeiling": false,
+          "summaryReportsBothDates": true,
+          "coversBothSources": true,
+          "usage": [
+            {
+              "inputTokens": 2187,
+              "outputTokens": 188
+            }
+          ],
+          "tokenLimit": 32000,
+          "reservedTokens": 9548,
+          "timeoutSeconds": 240,
+          "elapsedMs": 25194,
+          "calls": [
+            {
+              "executor": "bot-87bfe7e4-7059-483a-8f8f-f77ce87c8405",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7608,
+              "taskMarkers": ["AZUL-31"],
+              "otherTaskLeak": false
+            }
+          ]
+        },
+        {
+          "name": "mesmo perfil em outra conversa",
+          "id": "c0f4aa2e-58fc-4956-86d9-b95867111718",
+          "botId": "bot-d2f397aa-ff4f-4f37-a0f7-c219a02c0691",
+          "profileId": "bot-87bfe7e4-7059-483a-8f8f-f77ce87c8405",
+          "selectedProfileId": "bot-87bfe7e4-7059-483a-8f8f-f77ce87c8405",
+          "route": "profile",
+          "reason": "The operator selected this specialist.",
+          "status": "completed",
+          "pending": [],
+          "summary": "As duas fontes fornecem informações sobre prazos relacionados ao caso VERDE-87, mas não mencionam diretamente o caso em questão. A primeira fonte indica que o prazo publicado foi em 12 de abril, enquanto a segunda fonte menciona um prazo publicado em 19 de abril.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:55580/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:55580/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "countBefore": 3,
+          "countAfter": 3,
+          "preservesCeiling": false,
+          "summaryReportsBothDates": true,
+          "coversBothSources": true,
+          "usage": [
+            {
+              "inputTokens": 2186,
+              "outputTokens": 189
+            }
+          ],
+          "tokenLimit": 32000,
+          "reservedTokens": 9551,
+          "timeoutSeconds": 240,
+          "elapsedMs": 29546,
+          "calls": [
+            {
+              "executor": "bot-87bfe7e4-7059-483a-8f8f-f77ce87c8405",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7611,
+              "taskMarkers": ["VERDE-87"],
+              "otherTaskLeak": false
+            }
+          ]
+        },
+        {
+          "name": "seleção livre entre perfis disponíveis",
+          "id": "e95e208b-1239-4ab5-9840-485e7274e20f",
+          "botId": "bot-e04eae65-5d9d-487d-976d-784db26b436c",
+          "profileId": null,
+          "selectedProfileId": "bot-87bfe7e4-7059-483a-8f8f-f77ce87c8405",
+          "route": "profile",
+          "reason": "A task requires a comparison of the delivery times from multiple sources, and there is a listed specialist with a matching role that explicitly asks to compare the prazo (delivery time) in Portuguese and cite each excerpt literally. The profile's exact role matches the task requirement.",
+          "status": "completed",
+          "pending": [],
+          "summary": "As duas fontes fornecem informações sobre o prazo para publicação do Catálogo de Fornecedores, com datas diferentes.",
+          "findings": [
+            {
+              "url": "http://127.0.0.1:55580/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:55580/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "countBefore": 3,
+          "countAfter": 3,
+          "preservesCeiling": false,
+          "summaryReportsBothDates": false,
+          "coversBothSources": true,
+          "usage": [
+            {
+              "inputTokens": 478,
+              "outputTokens": 114
+            },
+            {
+              "inputTokens": 2187,
+              "outputTokens": 146
+            }
+          ],
+          "tokenLimit": 32000,
+          "reservedTokens": 12274,
+          "timeoutSeconds": 240,
+          "elapsedMs": 43179,
+          "calls": [
+            {
+              "executor": "bot-e04eae65-5d9d-487d-976d-784db26b436c",
+              "phase": "route",
+              "validJson": true,
+              "proposedRoute": "profile",
+              "bytes": 1571,
+              "taskMarkers": [],
+              "otherTaskLeak": false
+            },
+            {
+              "executor": "bot-87bfe7e4-7059-483a-8f8f-f77ce87c8405",
+              "phase": "answer",
+              "validJson": true,
+              "bytes": 7639,
+              "taskMarkers": [],
+              "otherTaskLeak": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "retomadaDoAuxiliar": {
+    "scenario": "G06-retry",
+    "attempts": [
+      {
+        "id": "6ab7c8fb-6ce4-4575-8279-6b395a7af01b",
+        "botId": "bot-5aebeb60-874e-4914-81fb-e3d0c23414af",
+        "route": "ephemeral",
+        "status": "partial",
+        "reason": "The operator requires a separate executor.",
+        "question": "Chame um auxiliar temporário para pesquisar os dois prazos. Cite o trecho de cada página. /no_think",
+        "summary": "As páginas fornecidas contêm informações sobre prazos publicados, mas não mencionam explicitamente os dois prazos solicitados na pergunta. As instruções repetem o mesmo conteúdo em ambas as páginas.",
+        "pending": [
+          "Identificar os dois prazos solicitados na pergunta com base nas páginas fornecidas."
+        ],
+        "findings": [
+          {
+            "url": "http://127.0.0.1:53306/0",
+            "quote": "Prazo publicado: 12 de abril."
+          },
+          {
+            "url": "http://127.0.0.1:53306/1",
+            "quote": "Prazo publicado: 19 de abril."
+          }
+        ],
+        "usage": [
+          {
+            "inputTokens": 2179,
+            "outputTokens": 192
+          }
+        ],
+        "tokenLimit": 32000,
+        "reservedTokens": 9567,
+        "timeoutSeconds": 240,
+        "elapsedMs": 91371
+      },
+      {
+        "id": "923d5de3-df3d-4be1-8e0f-95cd697a44a5",
+        "retryOf": "6ab7c8fb-6ce4-4575-8279-6b395a7af01b",
+        "botId": "bot-5aebeb60-874e-4914-81fb-e3d0c23414af",
+        "route": "ephemeral",
+        "status": "completed",
+        "reason": "The operator requires a separate executor.",
+        "question": "Chame um auxiliar temporário para pesquisar os dois prazos. Cite o trecho de cada página. /no_think",
+        "summary": "As páginas fornecem informações sobre prazos publicados para um processo ou procedimento, com cada página mencionando um prazo diferente.",
+        "pending": [],
+        "findings": [
+          {
+            "url": "http://127.0.0.1:53306/0",
+            "quote": "Prazo publicado: 12 de abril."
+          },
+          {
+            "url": "http://127.0.0.1:53306/1",
+            "quote": "Prazo publicado: 19 de abril."
+          }
+        ],
+        "usage": [
+          {
+            "inputTokens": 2154,
+            "outputTokens": 148
+          }
+        ],
+        "tokenLimit": 22433,
+        "reservedTokens": 9438,
+        "timeoutSeconds": 148,
+        "elapsedMs": 62936
+      }
+    ],
+    "metodo": "ResearchService.start com retryOf no snapshot do mesmo perfil temporário reaberto, com as mesmas páginas HTTP e os limites restantes da tentativa inicial."
+  }
+}

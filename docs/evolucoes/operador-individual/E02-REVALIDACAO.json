@@ -1,0 +1,54 @@
+{
+  "cenario": "E02",
+  "revisao": "0f2e57fba132023d40f0834766a2806738652572",
+  "ambiente": "Electron em janela nativa macOS arm64, perfil temporário e página HTTP em loopback",
+  "comando": "node scripts/pilot/workflow-desktop.mjs",
+  "destino": "local:inbox",
+  "intervencao": "A ocorrência de versão 1 abriu a página configurada. A interface salvou a versão 2, exibiu a aba no painel Computer e acionou Take control. A janela bloqueou a tentativa de prosseguir. Uma edição na página alterou o marcador para Operator changed marker. Após Return control, o hash da nova leitura coincidiu com o hash do texto visível depois da edição.",
+  "ocorrencia": "manual:677fd1be-4a75-407c-8930-82d0af716849",
+  "execucao": "59195691-7abe-4968-a5d0-444223aceeac",
+  "versao": 1,
+  "eventos": [
+    {
+      "kind": "opened",
+      "step": 1,
+      "tabId": "c5328807-ab14-4d29-94a1-393b3f1c5bc2",
+      "at": 1797129507691,
+      "revision": 2,
+      "pageHash": "9958ce72e79a58dc2a01bba618f73ddc34d1ecaa7d2a6a0d706067a2677a39ac"
+    },
+    {
+      "kind": "paused",
+      "at": 1797129507744,
+      "step": 1,
+      "tabId": "c5328807-ab14-4d29-94a1-393b3f1c5bc2"
+    },
+    {
+      "kind": "reread",
+      "step": 1,
+      "tabId": "c5328807-ab14-4d29-94a1-393b3f1c5bc2",
+      "at": 1797129507883,
+      "revision": 4,
+      "pageHash": "89e236d3d1b9cad5914383025760e34c54bfad10bc2d35a00d27182e04b5ff90"
+    },
+    {
+      "kind": "clicked",
+      "step": 1,
+      "tabId": "c5328807-ab14-4d29-94a1-393b3f1c5bc2",
+      "at": 1797129508695,
+      "revision": 5,
+      "pageHash": "aca41908ae143d3e8485cc7eaef87b7b27d0ee7124ae214ef952c37e061c3ed2"
+    }
+  ],
+  "efeitosObservados": [
+    {
+      "marker": "Operator changed marker",
+      "trusted": true
+    }
+  ],
+  "reciboReaberto": "792d0d35e027b61974784af10d55c32e7df5416e08912cf9f610aaef260592d4",
+  "proximaExecucao": {
+    "id": "f49c7d76-5e46-47c7-98d4-48bebb4d84aa",
+    "versao": 2
+  }
+}

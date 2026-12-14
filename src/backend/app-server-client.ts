@@ -39,16 +39,18 @@ export class CodexAppServerClient extends EventEmitter<ClientEvents> {
   readonly provider: AgentProvider = "codex";
   readonly #executable: string;
   readonly #requestTimeoutMs: number;
+  readonly #startupArgs: readonly string[];
   #decoder = new JsonLineDecoder();
   readonly #pending = new Map<RequestId, PendingRequest>();
   #process: ChildProcessWithoutNullStreams | null = null;
   #nextId = 1;
   #stopping = false;
 
-  constructor(executable: string, requestTimeoutMs = 30_000) {
+  constructor(executable: string, requestTimeoutMs = 30_000, startupArgs: readonly string[] = []) {
     super();
     this.#executable = executable;
     this.#requestTimeoutMs = requestTimeoutMs;
+    this.#startupArgs = startupArgs;
   }
 
   get running(): boolean {
@@ -60,12 +62,16 @@ export class CodexAppServerClient extends EventEmitter<ClientEvents> {
 
     this.#stopping = false;
     this.#decoder = new JsonLineDecoder();
-    const child = spawn(this.#executable, ["app-server", "--listen", "stdio://"], {
-      stdio: ["pipe", "pipe", "pipe"],
-      env: process.env,
-      shell: process.platform === "win32",
-      windowsHide: true,
-    });
+    const child = spawn(
+      this.#executable,
+      ["app-server", "--listen", "stdio://", ...this.#startupArgs],
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: process.env,
+        shell: process.platform === "win32",
+        windowsHide: true,
+      },
+    );
     this.#process = child;
 
     child.stdout.on("data", (chunk: Buffer) => {

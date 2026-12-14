@@ -2,7 +2,7 @@ import { rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const statePath = join(homedir(), "Library", "Application Support", "OpenBot Dev");
+const statePath = join(homedir(), "Library", "Application Support", "OpenBot Operador Dev");
 
 try {
   await stat(statePath);

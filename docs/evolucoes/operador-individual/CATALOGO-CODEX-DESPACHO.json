@@ -1,0 +1,345 @@
+{
+  "revision": "bef81b78219afc4749e3802eea2aea43ee316fcc",
+  "modifiedRuntimeFiles": [],
+  "cli": "codex-cli 0.171.0-alpha.13.2",
+  "model": "gpt-5.6-luna",
+  "bundledNativeToolModes": {
+    "gpt-5.6-sol": "code_mode_only",
+    "gpt-5.6-terra": "code_mode_only",
+    "gpt-5.6-luna": "code_mode_only"
+  },
+  "provider": "Synthetic streaming Responses API on loopback. Only account/read and account/rateLimits/read are replaced at bootstrap. No login or external inference.",
+  "hostedImageGeneration": false,
+  "unselectedMcpStarts": 0,
+  "rows": [
+    {
+      "strategy": "native",
+      "action": "roster",
+      "phase": "default",
+      "botId": "bot-e24e21da-fe4d-49d5-a36f-c0df5fc51f8d",
+      "httpRequests": 2,
+      "sessionActions": ["thread/start"],
+      "hostCalls": ["openbot.list_agents"],
+      "engineCommands": [],
+      "modelVisible": {
+        "topLevel": ["functions.exec", "functions.wait", "functions.request_user_input"],
+        "nested": [
+          "apply_patch",
+          "exec_command",
+          "list_mcp_resource_templates",
+          "list_mcp_resources",
+          "read_mcp_resource",
+          "view_image",
+          "write_stdin",
+          "openbot__list_agents",
+          "openbot__send_message",
+          "openbot_browser__act",
+          "openbot_browser__close_tab",
+          "openbot_browser__list_tabs",
+          "openbot_browser__open",
+          "openbot_browser__screenshot",
+          "openbot_browser__snapshot"
+        ],
+        "deferred": [],
+        "skills": ["imagegen", "openai-docs", "skill-creator", "skill-installer"]
+      },
+      "imageCapability": {
+        "listingAvailable": true,
+        "listed": [],
+        "binding": "undefined"
+      },
+      "result": {
+        "observed": true,
+        "containsFixtureNote": false,
+        "bookUndefined": false
+      }
+    },
+    {
+      "strategy": "openbot",
+      "action": "roster",
+      "phase": "switch",
+      "botId": "bot-e24e21da-fe4d-49d5-a36f-c0df5fc51f8d",
+      "httpRequests": 2,
+      "sessionActions": [],
+      "hostCalls": ["openbot.list_agents"],
+      "engineCommands": [],
+      "modelVisible": {
+        "topLevel": ["functions.exec", "functions.wait", "functions.request_user_input"],
+        "nested": [
+          "apply_patch",
+          "exec_command",
+          "list_mcp_resource_templates",
+          "list_mcp_resources",
+          "read_mcp_resource",
+          "view_image",
+          "write_stdin",
+          "openbot__list_agents",
+          "openbot__send_message",
+          "openbot_browser__act",
+          "openbot_browser__close_tab",
+          "openbot_browser__list_tabs",
+          "openbot_browser__open",
+          "openbot_browser__screenshot",
+          "openbot_browser__snapshot"
+        ],
+        "deferred": [],
+        "skills": ["imagegen", "openai-docs", "skill-creator", "skill-installer"]
+      },
+      "imageCapability": {
+        "listingAvailable": true,
+        "listed": [],
+        "binding": "undefined"
+      },
+      "result": {
+        "observed": true,
+        "containsFixtureNote": false,
+        "bookUndefined": false
+      }
+    },
+    {
+      "strategy": "siesta",
+      "action": "recall",
+      "phase": "save",
+      "botId": "bot-e24e21da-fe4d-49d5-a36f-c0df5fc51f8d",
+      "httpRequests": 2,
+      "sessionActions": ["thread/start"],
+      "hostCalls": ["memory.operate"],
+      "engineCommands": [
+        {
+          "command": "recall",
+          "containsFixtureNote": true
+        }
+      ],
+      "modelVisible": {
+        "topLevel": ["functions.exec", "functions.wait", "functions.request_user_input"],
+        "nested": [
+          "apply_patch",
+          "exec_command",
+          "list_mcp_resource_templates",
+          "list_mcp_resources",
+          "read_mcp_resource",
+          "view_image",
+          "write_stdin",
+          "memory__operate",
+          "openbot__list_agents",
+          "openbot__send_message",
+          "openbot_browser__act",
+          "openbot_browser__close_tab",
+          "openbot_browser__list_tabs",
+          "openbot_browser__open",
+          "openbot_browser__screenshot",
+          "openbot_browser__snapshot"
+        ],
+        "deferred": [],
+        "skills": ["imagegen", "openai-docs", "skill-creator", "skill-installer"]
+      },
+      "imageCapability": {
+        "listingAvailable": true,
+        "listed": [],
+        "binding": "undefined"
+      },
+      "result": {
+        "observed": true,
+        "containsFixtureNote": true,
+        "bookUndefined": false
+      }
+    },
+    {
+      "strategy": "siesta",
+      "action": "recall",
+      "phase": "resume",
+      "botId": "bot-e24e21da-fe4d-49d5-a36f-c0df5fc51f8d",
+      "httpRequests": 2,
+      "sessionActions": ["thread/resume"],
+      "hostCalls": ["memory.operate"],
+      "engineCommands": [
+        {
+          "command": "recall",
+          "containsFixtureNote": true
+        }
+      ],
+      "modelVisible": {
+        "topLevel": ["functions.exec", "functions.wait", "functions.request_user_input"],
+        "nested": [
+          "apply_patch",
+          "exec_command",
+          "list_mcp_resource_templates",
+          "list_mcp_resources",
+          "read_mcp_resource",
+          "view_image",
+          "write_stdin",
+          "memory__operate",
+          "openbot__list_agents",
+          "openbot__send_message",
+          "openbot_browser__act",
+          "openbot_browser__close_tab",
+          "openbot_browser__list_tabs",
+          "openbot_browser__open",
+          "openbot_browser__screenshot",
+          "openbot_browser__snapshot"
+        ],
+        "deferred": [],
+        "skills": ["imagegen", "openai-docs", "skill-creator", "skill-installer"]
+      },
+      "imageCapability": {
+        "listingAvailable": true,
+        "listed": [],
+        "binding": "undefined"
+      },
+      "result": {
+        "observed": true,
+        "containsFixtureNote": true,
+        "bookUndefined": false
+      }
+    },
+    {
+      "strategy": "native",
+      "action": "absent",
+      "phase": "leave-book",
+      "botId": "bot-e24e21da-fe4d-49d5-a36f-c0df5fc51f8d",
+      "httpRequests": 2,
+      "sessionActions": ["thread/start"],
+      "hostCalls": [],
+      "engineCommands": [],
+      "modelVisible": {
+        "topLevel": ["functions.exec", "functions.wait", "functions.request_user_input"],
+        "nested": [
+          "apply_patch",
+          "exec_command",
+          "list_mcp_resource_templates",
+          "list_mcp_resources",
+          "read_mcp_resource",
+          "view_image",
+          "write_stdin",
+          "openbot__list_agents",
+          "openbot__send_message",
+          "openbot_browser__act",
+          "openbot_browser__close_tab",
+          "openbot_browser__list_tabs",
+          "openbot_browser__open",
+          "openbot_browser__screenshot",
+          "openbot_browser__snapshot"
+        ],
+        "deferred": [],
+        "skills": ["imagegen", "openai-docs", "skill-creator", "skill-installer"]
+      },
+      "imageCapability": {
+        "listingAvailable": true,
+        "listed": [],
+        "binding": "undefined"
+      },
+      "result": {
+        "observed": true,
+        "containsFixtureNote": false,
+        "bookUndefined": true
+      }
+    },
+    {
+      "strategy": "siesta",
+      "action": "recall",
+      "phase": "return-to-book",
+      "botId": "bot-e24e21da-fe4d-49d5-a36f-c0df5fc51f8d",
+      "httpRequests": 2,
+      "sessionActions": ["thread/start"],
+      "hostCalls": ["memory.operate"],
+      "engineCommands": [
+        {
+          "command": "recall",
+          "containsFixtureNote": true
+        }
+      ],
+      "modelVisible": {
+        "topLevel": ["functions.exec", "functions.wait", "functions.request_user_input"],
+        "nested": [
+          "apply_patch",
+          "exec_command",
+          "list_mcp_resource_templates",
+          "list_mcp_resources",
+          "read_mcp_resource",
+          "view_image",
+          "write_stdin",
+          "memory__operate",
+          "openbot__list_agents",
+          "openbot__send_message",
+          "openbot_browser__act",
+          "openbot_browser__close_tab",
+          "openbot_browser__list_tabs",
+          "openbot_browser__open",
+          "openbot_browser__screenshot",
+          "openbot_browser__snapshot"
+        ],
+        "deferred": [],
+        "skills": ["imagegen", "openai-docs", "skill-creator", "skill-installer"]
+      },
+      "imageCapability": {
+        "listingAvailable": true,
+        "listed": [],
+        "binding": "undefined"
+      },
+      "result": {
+        "observed": true,
+        "containsFixtureNote": true,
+        "bookUndefined": false
+      }
+    },
+    {
+      "strategy": "openbot",
+      "action": "absent",
+      "phase": "leave-book-again",
+      "botId": "bot-e24e21da-fe4d-49d5-a36f-c0df5fc51f8d",
+      "httpRequests": 2,
+      "sessionActions": ["thread/start"],
+      "hostCalls": [],
+      "engineCommands": [],
+      "modelVisible": {
+        "topLevel": ["functions.exec", "functions.wait", "functions.request_user_input"],
+        "nested": [
+          "apply_patch",
+          "exec_command",
+          "list_mcp_resource_templates",
+          "list_mcp_resources",
+          "read_mcp_resource",
+          "view_image",
+          "write_stdin",
+          "openbot__list_agents",
+          "openbot__send_message",
+          "openbot_browser__act",
+          "openbot_browser__close_tab",
+          "openbot_browser__list_tabs",
+          "openbot_browser__open",
+          "openbot_browser__screenshot",
+          "openbot_browser__snapshot"
+        ],
+        "deferred": [],
+        "skills": ["imagegen", "openai-docs", "skill-creator", "skill-installer"]
+      },
+      "imageCapability": {
+        "listingAvailable": true,
+        "listed": [],
+        "binding": "undefined"
+      },
+      "result": {
+        "observed": true,
+        "containsFixtureNote": false,
+        "bookUndefined": true
+      }
+    }
+  ],
+  "preCorrection": {
+    "revision": "2c98bdc8e4704df609e1265c88a93c827c8e027d",
+    "modelVisibleTransport": "functions.exec invokes tools.memory__operate",
+    "observedToolResponse": "code-mode host is disabled",
+    "siestaCommandsDispatched": 0,
+    "directFunctionControlDispatched": true
+  },
+  "executionBoundary": "macOS sandbox-exec with outbound networking denied except loopback; separate empty CODEX_HOME; no CLI account authentication. The optional installed-provider benchmark is separate.",
+  "imageCapabilityBefore": {
+    "revision": "ddf0709950d306ab3ed94fad1d50aafe472e1914",
+    "nativeProviderTransport": "OpenAI provider directed to local synthetic WebSocket, with no account or external network. Observed the request only.",
+    "topLevel": ["functions.exec", "functions.wait", "functions.request_user_input"],
+    "imageToolsAdvertised": [],
+    "systemSkillVisible": "imagegen",
+    "cliFeatureDefault": true,
+    "hostedGenerationInvocations": 0
+  }
+}

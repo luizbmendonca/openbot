@@ -23,6 +23,20 @@ describe("BotStore", () => {
     expect(store.list()).toEqual([]);
   });
 
+  it("does not reload an empty snapshot during a live agent creation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const store = new BotStore(root, root);
+    await store.initialize();
+    const create = store.createBot();
+    await store.initialize();
+    const created = await create;
+    expect(store.list().map((b) => b.id)).toEqual([created.id]);
+    const reopened = new BotStore(root, root);
+    await reopened.initialize();
+    expect(reopened.list().map((b) => b.id)).toEqual([created.id]);
+  });
+
   it("creates separate bot workspaces and a shared directory", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);

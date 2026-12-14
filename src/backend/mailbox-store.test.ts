@@ -20,6 +20,21 @@ afterEach(async () => {
 });
 
 describe("MailboxStore", () => {
+  it("keeps drafts selected while the live backend starts", async () => {
+    const file = join(root, "plan.txt");
+    await writeFile(file, "plan");
+    const [draft] = await store.prepareAttachments([file]);
+    await store.initialize();
+    const { deliveries } = await store.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: ["chief"],
+      text: "",
+      draftIds: [draft.id],
+    });
+    const [attachment] = store.getDelivery(deliveries[0].id)?.managedAttachments ?? [];
+    await expect(readFile(attachment.path, "utf8")).resolves.toBe("plan");
+  });
+
   it("copies attachments once and fans out independent FIFO deliveries", async () => {
     const original = join(root, "report.csv");
     await writeFile(original, "account,value\nAcme,42\n");

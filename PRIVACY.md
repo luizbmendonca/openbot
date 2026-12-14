@@ -8,7 +8,7 @@ remote conversation store.
 - `~/OpenBot/Bots` contains one workspace per agent.
 - `~/OpenBot/Shared` contains managed transfers shared between agents.
 - `~/OpenBot/Downloads` contains files downloaded by the embedded browser.
-- `~/Library/Application Support/OpenBot` contains agent metadata, message queues, attachment drafts,
+- `~/Library/Application Support/OpenBot Operador` contains agent metadata, message queues, attachment drafts,
   the shared browser profile, cookies, and application preferences.
 - `~/.codex` is owned by Codex CLI and contains its login and thread data. OpenBot does not copy or
   manage Codex credentials.
@@ -20,7 +20,7 @@ deleted. All agents share the embedded browser profile, including cookies and we
 
 ## Network connections
 
-OpenBot itself does not open a listening HTTP port. Network traffic may still occur when:
+Enabling a workflow webhook opens an HTTP listener on 127.0.0.1 for signed events. The desktop records its port in the local profile. Network traffic also occurs when
 
 - the local Codex App Server connects to OpenAI;
 - the local Claude Agent SDK connects to Anthropic through Claude CLI;
@@ -57,8 +57,8 @@ counts. It contains no conversations, visited URLs, account email, file contents
 ## Delete your data
 
 Quit OpenBot, then remove the OpenBot folders listed above. Removing
-`~/Library/Application Support/OpenBot` also removes the embedded browser's cookies and logins.
-Removing `~/OpenBot` removes agent workspaces, transfers, and downloads. OpenBot does not delete
+`~/Library/Application Support/OpenBot Operador` also removes the embedded browser's cookies and logins.
+Removing `~/OpenBot Operador` removes agent workspaces, transfers, and downloads. OpenBot does not delete
 `~/.codex` or `~/.claude`; use each CLI's own controls if you also want to remove its local data.
 
 Review folders before deleting them and keep a backup of anything you need. Deleted OpenBot data is

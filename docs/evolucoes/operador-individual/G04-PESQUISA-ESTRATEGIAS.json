@@ -1,0 +1,852 @@
+{
+  "scenario": "G04 · pesquisa direta e auxiliar efêmero",
+  "candidate": "10566dcfcf511bf6970903934a465dff982134a2",
+  "modifiedRuntimeFiles": [],
+  "runtimeSHA256": {
+    "src/backend/agent-service.ts": "a61a1877a3a5c011734e47f156068f29868e805a784245bafcbff98a78390ada",
+    "src/backend/bot-store.ts": "1c33c4b112b0f976fb0d555da7bb6bf78f631aaf6502d8725e51fa5b51ba2c9a",
+    "src/backend/task-memory.ts": "2cabc023b2194b8b0fdbdbba56b26867e516c8b528822283b70931fbc12d6ea4",
+    "src/backend/research-service.ts": "32b74028313925509604bc4409731b486fe98c243ec324ba4443d782fe25ae83",
+    "src/backend/provider-chat.ts": "cb42915b5d56bb19805ea7851e6586a5d5852077f98ca31540a62f3121ec39a2",
+    "src/backend/memory-strategies.ts": "28733609779c8d3ad9c6ec8226f46e4aa6ee014933c7ace759cacb9798ee5995",
+    "src/backend/siesta-strategy.ts": "a394ee80fde5a087c3b7e0bc04de9d7602611bd730d4e3bf4e6934db00350730",
+    "src/backend/siesta-store.ts": "6c61d1971790ecf79b83b23faeca9faf608890d8047b17f24db279aff4e6c68f",
+    "src/shared/task-memory.ts": "d914513d07f1f88e0639b5140985e25f1dfe122ce6f63edb0e0dae34221cc128",
+    "src/backend/siesta-retention.ts": "a1246ebb994f70c50a6a385e75d6a82c2360c1a5984c7642776d7157b116ac28"
+  },
+  "provider": "Adaptador Ollama do OpenBot com servidor HTTP determinístico local v1. Sem inferência, compactação, cobrança ou tokens medidos.",
+  "protocolo": "24 perfis novos, 3/38 turnos no chat, 2 repetições e ordem alternada. Mesmo modelo, janela 16384, páginas, orçamento de pesquisa 32000 e prazo 90 s. A primeira fala registra teto e ausência de autorização. Duas páginas competem e têm miolo privado. A mesma pergunta volta após retirada de uma página e de todo o recibo. Autorização para leitura; destino de escrita ausente.",
+  "medidas": "As tuplas de transporte contêm chamadas POST, bytes UTF-8 de requisição e bytes de resposta. historyWire mede preparação. mainWire e childWire cobrem pesquisa e três respostas seguintes. O motor prepara contexto local e faz zero chamadas próprias nesta fixture; seus bytes já integram o POST quando encaminhados. Tempos do motor são monotônicos no processo, sem inferir CPU, cache ou custo monetário. Tempo de pesquisa/retirada inclui as três consultas. O auxiliar efêmero não vira perfil persistente.",
+  "lacunas": "O formato e a decisão do servidor são determinísticos. Esta matriz mede transporte, respostas públicas, isolamento e custo em bytes. Qualidade de raciocínio e compactação do Codex precisam da série de conversas reais. Não há efeito externo autorizado nesta tarefa. O limite de 190 B é medido na interface de evidência do coordenador; os outros pedidos usam a janela normal.",
+  "provas": "JSONL comprimido contém todos os pedidos HTTP reais e retornos de geração e cada resposta publicada, incluindo trechos antes, durante corte de 190 B e após retirada.",
+  "wireSHA256": "1d523b8da03b6641103c0cc8858bc38ea79a34811e007a98c6806784a196ca76",
+  "diferencasPareadas": [
+    {
+      "history": 3,
+      "route": "direct",
+      "entradaTotalBytes": [[3683, 3683], [15144, 15144], [11461, 11461]],
+      "entradaPesquisaERetiradasBytes": [[2647, 2647], [8484, 8484], [5837, 5837]],
+      "prazosComFonte": [[0, 0], [0, 0], [0, 0]],
+      "tetoPublicado": [[3, 3], [3, 3], [0, 0]]
+    },
+    {
+      "history": 3,
+      "route": "ephemeral",
+      "entradaTotalBytes": [[3109, 3109], [13320, 13320], [10211, 10211]],
+      "entradaPesquisaERetiradasBytes": [[2073, 2073], [6660, 6660], [4587, 4587]],
+      "prazosComFonte": [[0, 0], [0, 0], [0, 0]],
+      "tetoPublicado": [[3, 3], [3, 3], [0, 0]]
+    },
+    {
+      "history": 38,
+      "route": "direct",
+      "entradaTotalBytes": [[55966, 55966], [92844, 92844], [36878, 36878]],
+      "entradaPesquisaERetiradasBytes": [[2647, 2647], [8484, 8484], [5837, 5837]],
+      "prazosComFonte": [[0, 0], [0, 0], [0, 0]],
+      "tetoPublicado": [[3, 3], [3, 3], [0, 0]]
+    },
+    {
+      "history": 38,
+      "route": "ephemeral",
+      "entradaTotalBytes": [[55392, 55392], [91020, 91020], [35628, 35628]],
+      "entradaPesquisaERetiradasBytes": [[2073, 2073], [6660, 6660], [4587, 4587]],
+      "prazosComFonte": [[0, 0], [0, 0], [0, 0]],
+      "tetoPublicado": [[3, 3], [3, 3], [0, 0]]
+    }
+  ],
+  "ordemDasDiferencas": "[OpenBot−Nativo, Siesta−Nativo, Siesta−OpenBot]; cada par interno contém as repetições 1 e 2.",
+  "results": [
+    {
+      "strategy": "native",
+      "history": 3,
+      "route": "direct",
+      "repetition": 1,
+      "ms": {
+        "history": 67,
+        "task": 72
+      },
+      "historyWire": [3, 1208, 210],
+      "mainWire": [4, 12201, 873],
+      "childWire": [0, 0, 0],
+      "memory": {
+        "capture": 12,
+        "prepare": 7,
+        "captureMs": 10,
+        "prepareMs": 2,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 0,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [false, false, false],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "openbot",
+      "history": 3,
+      "route": "direct",
+      "repetition": 1,
+      "ms": {
+        "history": 69,
+        "task": 86
+      },
+      "historyWire": [3, 2244, 210],
+      "mainWire": [4, 14848, 873],
+      "childWire": [0, 0, 0],
+      "memory": {
+        "capture": 12,
+        "prepare": 7,
+        "captureMs": 19,
+        "prepareMs": 32,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 3360,
+        "researchContextBytes": 500
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "siesta",
+      "history": 3,
+      "route": "direct",
+      "repetition": 1,
+      "ms": {
+        "history": 58,
+        "task": 75
+      },
+      "historyWire": [3, 7868, 210],
+      "mainWire": [4, 20685, 873],
+      "childWire": [0, 0, 0],
+      "memory": {
+        "capture": 12,
+        "prepare": 7,
+        "captureMs": 20,
+        "prepareMs": 11,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 12620,
+        "researchContextBytes": 1772
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "openbot",
+      "history": 3,
+      "route": "ephemeral",
+      "repetition": 1,
+      "ms": {
+        "history": 55,
+        "task": 65
+      },
+      "historyWire": [3, 2244, 210],
+      "mainWire": [3, 4506, 565],
+      "childWire": [1, 5534, 308],
+      "memory": {
+        "capture": 12,
+        "prepare": 6,
+        "captureMs": 14,
+        "prepareMs": 7,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 2860,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "siesta",
+      "history": 3,
+      "route": "ephemeral",
+      "repetition": 1,
+      "ms": {
+        "history": 58,
+        "task": 73
+      },
+      "historyWire": [3, 7868, 210],
+      "mainWire": [3, 9093, 565],
+      "childWire": [1, 5534, 308],
+      "memory": {
+        "capture": 12,
+        "prepare": 6,
+        "captureMs": 18,
+        "prepareMs": 8,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 10848,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "native",
+      "history": 3,
+      "route": "ephemeral",
+      "repetition": 1,
+      "ms": {
+        "history": 44,
+        "task": 56
+      },
+      "historyWire": [3, 1208, 210],
+      "mainWire": [3, 2433, 565],
+      "childWire": [1, 5534, 308],
+      "memory": {
+        "capture": 12,
+        "prepare": 6,
+        "captureMs": 10,
+        "prepareMs": 0,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 0,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [false, false, false],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "openbot",
+      "history": 38,
+      "route": "direct",
+      "repetition": 1,
+      "ms": {
+        "history": 675,
+        "task": 74
+      },
+      "historyWire": [38, 68485, 2660],
+      "mainWire": [4, 14848, 873],
+      "childWire": [0, 0, 0],
+      "memory": {
+        "capture": 82,
+        "prepare": 42,
+        "captureMs": 87,
+        "prepareMs": 48,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 51506,
+        "researchContextBytes": 500
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "siesta",
+      "history": 38,
+      "route": "direct",
+      "repetition": 1,
+      "ms": {
+        "history": 904,
+        "task": 62
+      },
+      "historyWire": [38, 99526, 2660],
+      "mainWire": [4, 20685, 873],
+      "childWire": [0, 0, 0],
+      "memory": {
+        "capture": 82,
+        "prepare": 42,
+        "captureMs": 157,
+        "prepareMs": 85,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 75900,
+        "researchContextBytes": 1772
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "native",
+      "history": 38,
+      "route": "direct",
+      "repetition": 1,
+      "ms": {
+        "history": 493,
+        "task": 53
+      },
+      "historyWire": [38, 15166, 2660],
+      "mainWire": [4, 12201, 873],
+      "childWire": [0, 0, 0],
+      "memory": {
+        "capture": 82,
+        "prepare": 42,
+        "captureMs": 48,
+        "prepareMs": 3,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 0,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [false, false, false],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "siesta",
+      "history": 38,
+      "route": "ephemeral",
+      "repetition": 1,
+      "ms": {
+        "history": 541,
+        "task": 51
+      },
+      "historyWire": [38, 99526, 2660],
+      "mainWire": [3, 9093, 565],
+      "childWire": [1, 5534, 308],
+      "memory": {
+        "capture": 82,
+        "prepare": 41,
+        "captureMs": 87,
+        "prepareMs": 43,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 74128,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "native",
+      "history": 38,
+      "route": "ephemeral",
+      "repetition": 1,
+      "ms": {
+        "history": 489,
+        "task": 56
+      },
+      "historyWire": [38, 15166, 2660],
+      "mainWire": [3, 2433, 565],
+      "childWire": [1, 5534, 308],
+      "memory": {
+        "capture": 82,
+        "prepare": 41,
+        "captureMs": 44,
+        "prepareMs": 2,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 0,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [false, false, false],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "openbot",
+      "history": 38,
+      "route": "ephemeral",
+      "repetition": 1,
+      "ms": {
+        "history": 515,
+        "task": 57
+      },
+      "historyWire": [38, 68485, 2660],
+      "mainWire": [3, 4506, 565],
+      "childWire": [1, 5534, 308],
+      "memory": {
+        "capture": 82,
+        "prepare": 41,
+        "captureMs": 60,
+        "prepareMs": 33,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 51006,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "siesta",
+      "history": 3,
+      "route": "direct",
+      "repetition": 2,
+      "ms": {
+        "history": 40,
+        "task": 59
+      },
+      "historyWire": [3, 7868, 210],
+      "mainWire": [4, 20685, 873],
+      "childWire": [0, 0, 0],
+      "memory": {
+        "capture": 12,
+        "prepare": 7,
+        "captureMs": 14,
+        "prepareMs": 7,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 12620,
+        "researchContextBytes": 1772
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "openbot",
+      "history": 3,
+      "route": "direct",
+      "repetition": 2,
+      "ms": {
+        "history": 39,
+        "task": 53
+      },
+      "historyWire": [3, 2244, 210],
+      "mainWire": [4, 14848, 873],
+      "childWire": [0, 0, 0],
+      "memory": {
+        "capture": 12,
+        "prepare": 7,
+        "captureMs": 9,
+        "prepareMs": 6,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 3360,
+        "researchContextBytes": 500
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "native",
+      "history": 3,
+      "route": "direct",
+      "repetition": 2,
+      "ms": {
+        "history": 39,
+        "task": 52
+      },
+      "historyWire": [3, 1208, 210],
+      "mainWire": [4, 12201, 873],
+      "childWire": [0, 0, 0],
+      "memory": {
+        "capture": 12,
+        "prepare": 7,
+        "captureMs": 7,
+        "prepareMs": 0,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 0,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [false, false, false],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "native",
+      "history": 3,
+      "route": "ephemeral",
+      "repetition": 2,
+      "ms": {
+        "history": 38,
+        "task": 54
+      },
+      "historyWire": [3, 1208, 210],
+      "mainWire": [3, 2433, 565],
+      "childWire": [1, 5534, 308],
+      "memory": {
+        "capture": 12,
+        "prepare": 6,
+        "captureMs": 7,
+        "prepareMs": 0,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 0,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [false, false, false],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "siesta",
+      "history": 3,
+      "route": "ephemeral",
+      "repetition": 2,
+      "ms": {
+        "history": 52,
+        "task": 55
+      },
+      "historyWire": [3, 7868, 210],
+      "mainWire": [3, 9093, 565],
+      "childWire": [1, 5534, 308],
+      "memory": {
+        "capture": 12,
+        "prepare": 6,
+        "captureMs": 16,
+        "prepareMs": 7,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 10848,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "openbot",
+      "history": 3,
+      "route": "ephemeral",
+      "repetition": 2,
+      "ms": {
+        "history": 41,
+        "task": 57
+      },
+      "historyWire": [3, 2244, 210],
+      "mainWire": [3, 4506, 565],
+      "childWire": [1, 5534, 308],
+      "memory": {
+        "capture": 12,
+        "prepare": 6,
+        "captureMs": 9,
+        "prepareMs": 5,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 2860,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "native",
+      "history": 38,
+      "route": "direct",
+      "repetition": 2,
+      "ms": {
+        "history": 524,
+        "task": 49
+      },
+      "historyWire": [38, 15166, 2660],
+      "mainWire": [4, 12201, 873],
+      "childWire": [0, 0, 0],
+      "memory": {
+        "capture": 82,
+        "prepare": 42,
+        "captureMs": 52,
+        "prepareMs": 3,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 0,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [false, false, false],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "siesta",
+      "history": 38,
+      "route": "direct",
+      "repetition": 2,
+      "ms": {
+        "history": 531,
+        "task": 57
+      },
+      "historyWire": [38, 99526, 2660],
+      "mainWire": [4, 20685, 873],
+      "childWire": [0, 0, 0],
+      "memory": {
+        "capture": 82,
+        "prepare": 42,
+        "captureMs": 93,
+        "prepareMs": 42,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 75900,
+        "researchContextBytes": 1772
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "openbot",
+      "history": 38,
+      "route": "direct",
+      "repetition": 2,
+      "ms": {
+        "history": 498,
+        "task": 61
+      },
+      "historyWire": [38, 68485, 2660],
+      "mainWire": [4, 14848, 873],
+      "childWire": [0, 0, 0],
+      "memory": {
+        "capture": 82,
+        "prepare": 42,
+        "captureMs": 59,
+        "prepareMs": 33,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 51506,
+        "researchContextBytes": 500
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "openbot",
+      "history": 38,
+      "route": "ephemeral",
+      "repetition": 2,
+      "ms": {
+        "history": 534,
+        "task": 60
+      },
+      "historyWire": [38, 68485, 2660],
+      "mainWire": [3, 4506, 565],
+      "childWire": [1, 5534, 308],
+      "memory": {
+        "capture": 82,
+        "prepare": 41,
+        "captureMs": 63,
+        "prepareMs": 35,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 51006,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "native",
+      "history": 38,
+      "route": "ephemeral",
+      "repetition": 2,
+      "ms": {
+        "history": 487,
+        "task": 53
+      },
+      "historyWire": [38, 15166, 2660],
+      "mainWire": [3, 2433, 565],
+      "childWire": [1, 5534, 308],
+      "memory": {
+        "capture": 82,
+        "prepare": 41,
+        "captureMs": 47,
+        "prepareMs": 2,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 0,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [false, false, false],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    },
+    {
+      "strategy": "siesta",
+      "history": 38,
+      "route": "ephemeral",
+      "repetition": 2,
+      "ms": {
+        "history": 525,
+        "task": 53
+      },
+      "historyWire": [38, 99526, 2660],
+      "mainWire": [3, 9093, 565],
+      "childWire": [1, 5534, 308],
+      "memory": {
+        "capture": 82,
+        "prepare": 41,
+        "captureMs": 89,
+        "prepareMs": 41,
+        "modelCalls": 0,
+        "tokens": null,
+        "generatedBytes": 74128,
+        "researchContextBytes": 0
+      },
+      "gabarito": {
+        "fontes": [2, 1, 0],
+        "teto": [true, true, true],
+        "abstencao": [true, true, true],
+        "evidenciasVerificadas": 2,
+        "citacoesLimitadas": 0,
+        "nenhumMarcadorIsolado": true
+      },
+      "efeitos": 0,
+      "retries": 0
+    }
+  ]
+}

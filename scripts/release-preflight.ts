@@ -10,8 +10,11 @@ if (!changelog.includes(`## [${packageJson.version}]`)) {
   failures.push(`CHANGELOG.md has no ${packageJson.version} release heading`);
 }
 if (run("git", ["status", "--porcelain"])) failures.push("working tree is not clean");
-if (run("git", ["rev-list", "--left-right", "--count", "origin/main...HEAD"]) !== "0\t0") {
-  failures.push("main is not synchronized with origin/main");
+if (
+  run("git", ["rev-list", "--left-right", "--count", "origin/codex/evolucao-apache...HEAD"]) !==
+  "0\t0"
+) {
+  failures.push("the release branch is not synchronized with origin/codex/evolucao-apache");
 }
 if (run("git", ["tag", "--list", `v${packageJson.version}`])) {
   failures.push(`tag v${packageJson.version} already exists`);

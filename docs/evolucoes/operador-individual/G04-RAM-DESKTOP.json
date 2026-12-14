@@ -1,0 +1,427 @@
+{
+  "dataLocal": "2026-12-12",
+  "ambiente": {
+    "sistema": "macOS 26.7.3",
+    "cpu": "Apple M4",
+    "arquitetura": "arm64",
+    "electron": "43.4.0"
+  },
+  "protocolo": {
+    "roteiro": "scripts/pilot/desktop-memory-growth.mjs",
+    "aplicacao": "Build electron-vite de produção lançado pelo binário Electron de desenvolvimento, com janela e renderer reais. O pequeno roteiro de observação no processo principal entra na soma das duas revisões. Um provedor Ollama simulado atende no loopback. Nenhum modelo foi carregado.",
+    "estadoInicial": "Por tamanho, perfil legado fechado copiado byte a byte para cada revisão e conferido por SHA-256. Fontes sintéticas de arquivos; memória ligada. A segunda abertura reutiliza a cópia da primeira, com sua primeira tradução já entregue.",
+    "acao": "Do início do processo à seleção da mesma conversa na barra lateral e leitura de todas as mensagens arquivadas pelo IPC. O roteiro envia a tradução pelo IPC do renderer e confirma o texto na conversa visível. A medição continua por 350 ms após a apresentação.",
+    "rss": "Amostras nominais a cada 125 ms usando ps -axo pid=,ppid=,rss=,comm=. Somamos em KiB o processo principal e os descendentes presentes na mesma amostra. Não inclui o servidor de fixture nem o coletor. RSS inclui páginas compartilhadas em cada processo; pode contar a mesma página mais de uma vez e perder máximos entre amostras. Não equivale a memória física exclusiva.",
+    "condicoes": "Uma primeira abertura e uma reabertura por tamanho e revisão, sem limpar o cache de disco do sistema. A primeira abertura do candidato inclui migração do perfil. Ordem das revisões alternada a cada tamanho. São observações pontuais de máquina compartilhada."
+  },
+  "revisoes": [
+    {
+      "papel": "referência",
+      "commit": "ecf6dcca93bc88e83376300735b990acbb0c0edb",
+      "sha256Main": "ea344648bb1b83affa4808dafd42ba091876e22e9c8f7a4379b5cbab171e2ac9"
+    },
+    {
+      "papel": "candidato",
+      "commit": "b53778ad18272e5ae8a568c09616d9a6e4038927",
+      "sha256Main": "86205aa6f042d9daa34ce1ffa6ffe22461d292fa88588b33bb5dd05a7433e489"
+    }
+  ],
+  "medicoes": [
+    {
+      "registros": 0,
+      "revisao": "referência",
+      "fase": "primeira abertura",
+      "perfilLegadoSha256": "900b5533a558dfec29e419416a23ede702a33e521a4801a3e222b740fdd7f2bc",
+      "mensagensDoCorpusNaConversa": 0,
+      "carregouPaginaMs": 2011,
+      "conversaVisivelNaBarraMs": 2466,
+      "historicoRecuperadoMs": 2490,
+      "respostaVisivelMs": 2688,
+      "amostras": 18,
+      "intervaloEfetivoMinMaxMs": [96, 745],
+      "picoRssKiB": 422448,
+      "picoDesdeInicioMs": 2829,
+      "processosNoPico": [
+        {
+          "nome": "Electron",
+          "rssKiB": 175984
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 96816
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 39536
+        },
+        {
+          "nome": "Electron Helper (Renderer)",
+          "rssKiB": 110112
+        }
+      ]
+    },
+    {
+      "registros": 0,
+      "revisao": "referência",
+      "fase": "reabertura",
+      "perfilLegadoSha256": "900b5533a558dfec29e419416a23ede702a33e521a4801a3e222b740fdd7f2bc",
+      "mensagensDoCorpusNaConversa": 0,
+      "carregouPaginaMs": 1489,
+      "conversaVisivelNaBarraMs": 1731,
+      "historicoRecuperadoMs": 1751,
+      "respostaVisivelMs": 2043,
+      "amostras": 14,
+      "intervaloEfetivoMinMaxMs": [99, 282],
+      "picoRssKiB": 458240,
+      "picoDesdeInicioMs": 2216,
+      "processosNoPico": [
+        {
+          "nome": "Electron",
+          "rssKiB": 194752
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 98496
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 45488
+        },
+        {
+          "nome": "Electron Helper (Renderer)",
+          "rssKiB": 119504
+        }
+      ]
+    },
+    {
+      "registros": 0,
+      "revisao": "candidato",
+      "fase": "primeira abertura",
+      "perfilLegadoSha256": "900b5533a558dfec29e419416a23ede702a33e521a4801a3e222b740fdd7f2bc",
+      "mensagensDoCorpusNaConversa": 0,
+      "carregouPaginaMs": 1513,
+      "conversaVisivelNaBarraMs": 1747,
+      "historicoRecuperadoMs": 1756,
+      "respostaVisivelMs": 1895,
+      "amostras": 17,
+      "intervaloEfetivoMinMaxMs": [82, 185],
+      "picoRssKiB": 458144,
+      "picoDesdeInicioMs": 2167,
+      "processosNoPico": [
+        {
+          "nome": "Electron",
+          "rssKiB": 195056
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 97040
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 46096
+        },
+        {
+          "nome": "Electron Helper (Renderer)",
+          "rssKiB": 119952
+        }
+      ]
+    },
+    {
+      "registros": 0,
+      "revisao": "candidato",
+      "fase": "reabertura",
+      "perfilLegadoSha256": "900b5533a558dfec29e419416a23ede702a33e521a4801a3e222b740fdd7f2bc",
+      "mensagensDoCorpusNaConversa": 0,
+      "carregouPaginaMs": 1489,
+      "conversaVisivelNaBarraMs": 1722,
+      "historicoRecuperadoMs": 1730,
+      "respostaVisivelMs": 1873,
+      "amostras": 17,
+      "intervaloEfetivoMinMaxMs": [100, 177],
+      "picoRssKiB": 458976,
+      "picoDesdeInicioMs": 2149,
+      "processosNoPico": [
+        {
+          "nome": "Electron",
+          "rssKiB": 195392
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 98000
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 45472
+        },
+        {
+          "nome": "Electron Helper (Renderer)",
+          "rssKiB": 120112
+        }
+      ]
+    },
+    {
+      "registros": 100,
+      "revisao": "candidato",
+      "fase": "primeira abertura",
+      "perfilLegadoSha256": "a0c012023602048ffa067c47614a58fa891a5aa7b0db9aa997cd7ef4f40c0feb",
+      "mensagensDoCorpusNaConversa": 100,
+      "carregouPaginaMs": 1716,
+      "conversaVisivelNaBarraMs": 1784,
+      "historicoRecuperadoMs": 2040,
+      "respostaVisivelMs": 2297,
+      "amostras": 18,
+      "intervaloEfetivoMinMaxMs": [81, 353],
+      "picoRssKiB": 480672,
+      "picoDesdeInicioMs": 2538,
+      "processosNoPico": [
+        {
+          "nome": "Electron",
+          "rssKiB": 184480
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 95504
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 41936
+        },
+        {
+          "nome": "Electron Helper (Renderer)",
+          "rssKiB": 158752
+        }
+      ]
+    },
+    {
+      "registros": 100,
+      "revisao": "candidato",
+      "fase": "reabertura",
+      "perfilLegadoSha256": "a0c012023602048ffa067c47614a58fa891a5aa7b0db9aa997cd7ef4f40c0feb",
+      "mensagensDoCorpusNaConversa": 100,
+      "carregouPaginaMs": 2207,
+      "conversaVisivelNaBarraMs": 2429,
+      "historicoRecuperadoMs": 2501,
+      "respostaVisivelMs": 2882,
+      "amostras": 12,
+      "intervaloEfetivoMinMaxMs": [87, 786],
+      "picoRssKiB": 424576,
+      "picoDesdeInicioMs": 3187,
+      "processosNoPico": [
+        {
+          "nome": "Electron",
+          "rssKiB": 168736
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 89584
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 37664
+        },
+        {
+          "nome": "Electron Helper (Renderer)",
+          "rssKiB": 128592
+        }
+      ]
+    },
+    {
+      "registros": 100,
+      "revisao": "referência",
+      "fase": "primeira abertura",
+      "perfilLegadoSha256": "a0c012023602048ffa067c47614a58fa891a5aa7b0db9aa997cd7ef4f40c0feb",
+      "mensagensDoCorpusNaConversa": 100,
+      "carregouPaginaMs": 1511,
+      "conversaVisivelNaBarraMs": 1681,
+      "historicoRecuperadoMs": 1766,
+      "respostaVisivelMs": 1998,
+      "amostras": 15,
+      "intervaloEfetivoMinMaxMs": [97, 298],
+      "picoRssKiB": 500384,
+      "picoDesdeInicioMs": 2184,
+      "processosNoPico": [
+        {
+          "nome": "Electron",
+          "rssKiB": 193424
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 102400
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 43040
+        },
+        {
+          "nome": "Electron Helper (Renderer)",
+          "rssKiB": 161520
+        }
+      ]
+    },
+    {
+      "registros": 100,
+      "revisao": "referência",
+      "fase": "reabertura",
+      "perfilLegadoSha256": "a0c012023602048ffa067c47614a58fa891a5aa7b0db9aa997cd7ef4f40c0feb",
+      "mensagensDoCorpusNaConversa": 100,
+      "carregouPaginaMs": 1528,
+      "conversaVisivelNaBarraMs": 1592,
+      "historicoRecuperadoMs": 1767,
+      "respostaVisivelMs": 1938,
+      "amostras": 14,
+      "intervaloEfetivoMinMaxMs": [87, 244],
+      "picoRssKiB": 508864,
+      "picoDesdeInicioMs": 2019,
+      "processosNoPico": [
+        {
+          "nome": "Electron",
+          "rssKiB": 196560
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 105184
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 45520
+        },
+        {
+          "nome": "Electron Helper (Renderer)",
+          "rssKiB": 161600
+        }
+      ]
+    },
+    {
+      "registros": 500,
+      "revisao": "referência",
+      "fase": "primeira abertura",
+      "perfilLegadoSha256": "62eca08fd5f0a3fafef342d79aaa04c71ca8da5da93be9d8a8596a200a42f8e9",
+      "mensagensDoCorpusNaConversa": 500,
+      "carregouPaginaMs": 1253,
+      "conversaVisivelNaBarraMs": 1402,
+      "historicoRecuperadoMs": 1745,
+      "respostaVisivelMs": 2351,
+      "amostras": 19,
+      "intervaloEfetivoMinMaxMs": [83, 421],
+      "picoRssKiB": 560496,
+      "picoDesdeInicioMs": 2597,
+      "processosNoPico": [
+        {
+          "nome": "Electron",
+          "rssKiB": 184128
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 97008
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 43712
+        },
+        {
+          "nome": "Electron Helper (Renderer)",
+          "rssKiB": 235648
+        }
+      ]
+    },
+    {
+      "registros": 500,
+      "revisao": "referência",
+      "fase": "reabertura",
+      "perfilLegadoSha256": "62eca08fd5f0a3fafef342d79aaa04c71ca8da5da93be9d8a8596a200a42f8e9",
+      "mensagensDoCorpusNaConversa": 500,
+      "carregouPaginaMs": 1460,
+      "conversaVisivelNaBarraMs": 2155,
+      "historicoRecuperadoMs": 2211,
+      "respostaVisivelMs": 2510,
+      "amostras": 22,
+      "intervaloEfetivoMinMaxMs": [80, 214],
+      "picoRssKiB": 589264,
+      "picoDesdeInicioMs": 2801,
+      "processosNoPico": [
+        {
+          "nome": "Electron",
+          "rssKiB": 197952
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 102096
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 45504
+        },
+        {
+          "nome": "Electron Helper (Renderer)",
+          "rssKiB": 243712
+        }
+      ]
+    },
+    {
+      "registros": 500,
+      "revisao": "candidato",
+      "fase": "primeira abertura",
+      "perfilLegadoSha256": "62eca08fd5f0a3fafef342d79aaa04c71ca8da5da93be9d8a8596a200a42f8e9",
+      "mensagensDoCorpusNaConversa": 500,
+      "carregouPaginaMs": 1250,
+      "conversaVisivelNaBarraMs": 1400,
+      "historicoRecuperadoMs": 1821,
+      "respostaVisivelMs": 2222,
+      "amostras": 20,
+      "intervaloEfetivoMinMaxMs": [87, 260],
+      "picoRssKiB": 612112,
+      "picoDesdeInicioMs": 2522,
+      "processosNoPico": [
+        {
+          "nome": "Electron",
+          "rssKiB": 207840
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 99120
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 46112
+        },
+        {
+          "nome": "Electron Helper (Renderer)",
+          "rssKiB": 259040
+        }
+      ]
+    },
+    {
+      "registros": 500,
+      "revisao": "candidato",
+      "fase": "reabertura",
+      "perfilLegadoSha256": "62eca08fd5f0a3fafef342d79aaa04c71ca8da5da93be9d8a8596a200a42f8e9",
+      "mensagensDoCorpusNaConversa": 500,
+      "carregouPaginaMs": 1157,
+      "conversaVisivelNaBarraMs": 1645,
+      "historicoRecuperadoMs": 1692,
+      "respostaVisivelMs": 2175,
+      "amostras": 20,
+      "intervaloEfetivoMinMaxMs": [64, 227],
+      "picoRssKiB": 613584,
+      "picoDesdeInicioMs": 2487,
+      "processosNoPico": [
+        {
+          "nome": "Electron",
+          "rssKiB": 196928
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 106464
+        },
+        {
+          "nome": "Electron Helper",
+          "rssKiB": 45488
+        },
+        {
+          "nome": "Electron Helper (Renderer)",
+          "rssKiB": 264704
+        }
+      ]
+    }
+  ]
+}

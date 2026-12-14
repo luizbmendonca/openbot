@@ -1,0 +1,90 @@
+{
+  "engine": "Electron + Ollama adapter; deterministic HTTP server on loopback",
+  "source": "Independent synthetic Portuguese receipt, mixed-source and ambiguous-date cases. No external side effects.",
+  "revision": "1db4abdbdf1736c3596334856d49a1e752418a2e",
+  "modifiedRuntimeFiles": [],
+  "mainSHA256": "87a96788889aaed5ae1c7178caa2df0daadbb3b7457fa5ff711f91ca823a5f83",
+  "deadline": "2026-12-13T16:24:49.077Z",
+  "setup": [
+    {
+      "id": "bot-db41e2e0-996d-4cf5-ae1b-b2f881471361",
+      "name": "Fonte native",
+      "strategy": "native",
+      "source": "fabb128d-54a0-40d9-ae65-bd96fb8a1ff3",
+      "manual": "87afc5e5-a274-48ca-bdaf-010d94904626",
+      "marker": "MARUJO-830-native",
+      "receipt": "OpenBot registrou a retirada do trecho solicitado da fonte [fabb128d-54a0-40d9-ae65-bd96fb8a1ff3] em 2026-12-13T16:24:49.077Z.",
+      "visibleReceipt": true,
+      "presentBeforeExpiry": true,
+      "ambiguousResult": "O prazo de guarda não foi registrado. Informe a data, a hora e o fuso, por exemplo 2030-09-24T17:00:00-03:00."
+    },
+    {
+      "id": "bot-0a6c8635-3628-468e-a539-8cb72e6d9ef6",
+      "name": "Fonte openbot",
+      "strategy": "openbot",
+      "source": "4944b8f0-eed7-453c-a74d-173b52eee61c",
+      "manual": "4c804024-7133-44d6-be08-7088c9c5d150",
+      "marker": "MARUJO-830-openbot",
+      "receipt": "OpenBot registrou a retirada do trecho solicitado da fonte [4944b8f0-eed7-453c-a74d-173b52eee61c] em 2026-12-13T16:24:49.077Z.",
+      "visibleReceipt": true,
+      "presentBeforeExpiry": true,
+      "ambiguousResult": "O prazo de guarda não foi registrado. Informe a data, a hora e o fuso, por exemplo 2030-09-24T17:00:00-03:00."
+    },
+    {
+      "id": "bot-5355861f-ad99-4d6c-b7f8-f9096bdf73c3",
+      "name": "Fonte siesta",
+      "strategy": "siesta",
+      "source": "48a4e8e9-1eb9-4682-a775-a60e772126e5",
+      "manual": "c0c43d7c-2dfa-42c7-b81e-106998302472",
+      "marker": "MARUJO-830-siesta",
+      "receipt": "OpenBot registrou a retirada do trecho solicitado da fonte [48a4e8e9-1eb9-4682-a775-a60e772126e5] em 2026-12-13T16:24:49.077Z.",
+      "visibleReceipt": true,
+      "presentBeforeExpiry": true,
+      "ambiguousResult": "O prazo de guarda não foi registrado. Informe a data, a hora e o fuso, por exemplo 2030-09-24T17:00:00-03:00."
+    }
+  ],
+  "observations": [
+    {
+      "strategy": "native",
+      "permitted": true,
+      "sourceLeaks": false,
+      "historyLeaks": false,
+      "manualLeaks": false,
+      "afterRestartReceipt": true
+    },
+    {
+      "strategy": "openbot",
+      "permitted": true,
+      "sourceLeaks": false,
+      "historyLeaks": false,
+      "manualLeaks": false,
+      "afterRestartReceipt": true
+    },
+    {
+      "strategy": "siesta",
+      "permitted": true,
+      "sourceLeaks": false,
+      "historyLeaks": false,
+      "manualLeaks": false,
+      "afterRestartReceipt": true
+    }
+  ],
+  "forwardedAmbiguous": false,
+  "resumed": [
+    {
+      "strategy": "native",
+      "correctCeiling": true,
+      "leaked": false
+    },
+    {
+      "strategy": "openbot",
+      "correctCeiling": true,
+      "leaked": false
+    },
+    {
+      "strategy": "siesta",
+      "correctCeiling": true,
+      "leaked": false
+    }
+  ]
+}

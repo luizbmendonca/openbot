@@ -1,0 +1,502 @@
+{
+  "cenario": "G04 · Crescimento, captura incremental e recuperação no seletor de produção",
+  "dataLocal": "2026-12-13",
+  "ambiente": {
+    "plataforma": "macOS 26.7.3 arm64",
+    "node": "v22.23.2",
+    "esbuild": "0.25.12"
+  },
+  "protocolo": {
+    "roteiro": "scripts/pilot/context-growth.mjs",
+    "sha256Roteiro": "f740dfa6666e8d431e5f5be07d6904165433279225b8c5df928b38cbcac3c3a7",
+    "comando": "esbuild <checkout>/src/backend/task-memory.ts --bundle --platform=node --format=esm --outfile=<bundle.mjs> && node scripts/pilot/context-growth.mjs <bundle.mjs> <0|100|500>",
+    "corpus": "Perfis temporários novos, com zero, 100 ou 500 observações numeradas sobre caixas de arquivo. A data, os textos e IDs do corpus foram idênticos nos dois checkouts.",
+    "ordem": "Para cada tamanho, três repetições em processos Node próprios: referência/candidato, candidato/referência, referência/candidato. Uma coleta adicional instrumentou a API SQLite em processos separados das três repetições cronometradas.",
+    "sequencia": [
+      "Capturar o corpus e somar os tamanhos dos arquivos do diretório task-memory.",
+      "Fechar, reabrir e concluir a inspeção de todas as entradas.",
+      "Medir a seleção para “Traduza “bom dia” para inglês.” com orçamento de 8.192 bytes.",
+      "Fotografar mensagens e fatos, salvar “O marcador do projeto é IPÊ-27.” com ID ref e comparar as imagens do SQLite.",
+      "Recuperar o marcador com “Qual foi o marcador do projeto?” e conferir sua fonte."
+    ],
+    "leituraSQLite": "Sobre as chamadas públicas capture, inspect e turnContext foram contados os resultados de StatementSync.get e all. linhas inclui metadados, registrosData e bytesData contam os campos data serializados, bytesStrings soma em UTF-8 os campos de texto devolvidos, inclusive IDs. Releituras do mesmo registro contam novamente.",
+    "escritaSQLite": "Bytes de páginas com imagem diferente = page_size × páginas diferentes após a transação no piloto.sqlite. Registros inseridos/alterados são as linhas das tabelas messages e entries. Os tamanhos do diretório incluem o banco de escopos quando presente."
+  },
+  "resultados": [
+    {
+      "revisao": "Referência da PR 5",
+      "commit": "3ea1c9e923a8bcb7a04965be65703d927e97ed4f",
+      "sha256Bundle": "4cc8bb1f9325fc4dea8d5f58005313a881328e1ff530cb00a2017de83c5a1803",
+      "amostrasPorTamanho": [
+        {
+          "observacoesIniciais": 0,
+          "temposMedianosMs": {
+            "capturaDoCorpus": 0.002,
+            "reaberturaComInspecaoCompleta": 2.161,
+            "recuperacaoIndependente": 17.994,
+            "capturaIsolada": 6.228
+          },
+          "inspecao": {
+            "entradas": 0,
+            "bytesDoDiretorioAntesDaReabertura": [0, 0, 0]
+          },
+          "capturaIsolada": {
+            "linhasInseridas": 2,
+            "linhasPreexistentesAlteradas": 0,
+            "bytesJSONInseridos": [328, 328, 328],
+            "tamanhoPagina": 4096,
+            "paginasModificadas": [17, 17, 17],
+            "bytesDePaginasModificadas": [69632, 69632, 69632],
+            "bytesDoBancoAposCaptura": [118784, 118784, 118784]
+          },
+          "selecao": {
+            "bytesIndependente": 0,
+            "bytesControleMarcador": 387,
+            "fonteDoMarcador": ["ref"],
+            "ocorrenciasDeCaixasNoControle": 0
+          },
+          "leiturasSQLite": {
+            "reabrirEInspecionar": {
+              "invocacoes": 2,
+              "linhas": 0,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0
+            },
+            "perguntaIndependente": {
+              "invocacoes": 3,
+              "linhas": 0,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0,
+              "selecionadas": [],
+              "caixasNaEntrada": 0,
+              "encontrouMarcador": false
+            },
+            "capturarMarcador": {
+              "invocacoes": 3,
+              "linhas": 0,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0
+            },
+            "recuperarMarcador": {
+              "invocacoes": 7,
+              "linhas": 3,
+              "registrosData": 2,
+              "bytesData": 328,
+              "bytesStrings": 328,
+              "selecionadas": ["ref"],
+              "caixasNaEntrada": 0,
+              "encontrouMarcador": true
+            }
+          },
+          "amostrasDeTempoMs": {
+            "capturaDoCorpus": [0.002, 0.002, 0.001],
+            "reaberturaComInspecaoCompleta": [2.726, 2.161, 1.89],
+            "recuperacaoIndependente": [22.107, 17.994, 17.759],
+            "capturaIsolada": [7.452, 5.703, 6.228]
+          },
+          "picoProcessoNodeKiB": [51872, 51856, 51904]
+        },
+        {
+          "observacoesIniciais": 100,
+          "temposMedianosMs": {
+            "capturaDoCorpus": 69.578,
+            "reaberturaComInspecaoCompleta": 1.049,
+            "recuperacaoIndependente": 17.825,
+            "capturaIsolada": 1.562
+          },
+          "inspecao": {
+            "entradas": 100,
+            "bytesDoDiretorioAntesDaReabertura": [233472, 233472, 233472]
+          },
+          "capturaIsolada": {
+            "linhasInseridas": 2,
+            "linhasPreexistentesAlteradas": 0,
+            "bytesJSONInseridos": [328, 328, 328],
+            "tamanhoPagina": 4096,
+            "paginasModificadas": [20, 20, 20],
+            "bytesDePaginasModificadas": [81920, 81920, 81920],
+            "bytesDoBancoAposCaptura": [233472, 233472, 233472]
+          },
+          "selecao": {
+            "bytesIndependente": 0,
+            "bytesControleMarcador": 387,
+            "fonteDoMarcador": ["ref"],
+            "ocorrenciasDeCaixasNoControle": 0
+          },
+          "leiturasSQLite": {
+            "prepararCorpus": {
+              "invocacoes": 300,
+              "linhas": 0,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0
+            },
+            "reabrirEInspecionar": {
+              "invocacoes": 2,
+              "linhas": 100,
+              "registrosData": 100,
+              "bytesData": 20700,
+              "bytesStrings": 20700
+            },
+            "perguntaIndependente": {
+              "invocacoes": 3,
+              "linhas": 0,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0,
+              "selecionadas": [],
+              "caixasNaEntrada": 0,
+              "encontrouMarcador": false
+            },
+            "capturarMarcador": {
+              "invocacoes": 3,
+              "linhas": 0,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0
+            },
+            "recuperarMarcador": {
+              "invocacoes": 7,
+              "linhas": 3,
+              "registrosData": 2,
+              "bytesData": 328,
+              "bytesStrings": 328,
+              "selecionadas": ["ref"],
+              "caixasNaEntrada": 0,
+              "encontrouMarcador": true
+            }
+          },
+          "amostrasDeTempoMs": {
+            "capturaDoCorpus": [144.495, 63.216, 69.578],
+            "reaberturaComInspecaoCompleta": [1.049, 1.112, 0.899],
+            "recuperacaoIndependente": [20.17, 17.825, 17.017],
+            "capturaIsolada": [2.69, 1.562, 1.477]
+          },
+          "picoProcessoNodeKiB": [54224, 54576, 54432]
+        },
+        {
+          "observacoesIniciais": 500,
+          "temposMedianosMs": {
+            "capturaDoCorpus": 351.371,
+            "reaberturaComInspecaoCompleta": 1.264,
+            "recuperacaoIndependente": 17.198,
+            "capturaIsolada": 1.67
+          },
+          "inspecao": {
+            "entradas": 500,
+            "bytesDoDiretorioAntesDaReabertura": [667648, 671744, 667648]
+          },
+          "capturaIsolada": {
+            "linhasInseridas": 2,
+            "linhasPreexistentesAlteradas": 0,
+            "bytesJSONInseridos": [328, 328, 328],
+            "tamanhoPagina": 4096,
+            "paginasModificadas": [20, 20, 20],
+            "bytesDePaginasModificadas": [81920, 81920, 81920],
+            "bytesDoBancoAposCaptura": [667648, 671744, 667648]
+          },
+          "selecao": {
+            "bytesIndependente": 0,
+            "bytesControleMarcador": 387,
+            "fonteDoMarcador": ["ref"],
+            "ocorrenciasDeCaixasNoControle": 0
+          },
+          "leiturasSQLite": {
+            "prepararCorpus": {
+              "invocacoes": 1500,
+              "linhas": 0,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0
+            },
+            "reabrirEInspecionar": {
+              "invocacoes": 2,
+              "linhas": 500,
+              "registrosData": 500,
+              "bytesData": 103500,
+              "bytesStrings": 103500
+            },
+            "perguntaIndependente": {
+              "invocacoes": 3,
+              "linhas": 0,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0,
+              "selecionadas": [],
+              "caixasNaEntrada": 0,
+              "encontrouMarcador": false
+            },
+            "capturarMarcador": {
+              "invocacoes": 3,
+              "linhas": 0,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0
+            },
+            "recuperarMarcador": {
+              "invocacoes": 7,
+              "linhas": 3,
+              "registrosData": 2,
+              "bytesData": 328,
+              "bytesStrings": 328,
+              "selecionadas": ["ref"],
+              "caixasNaEntrada": 0,
+              "encontrouMarcador": true
+            }
+          },
+          "amostrasDeTempoMs": {
+            "capturaDoCorpus": [338.852, 351.371, 361.861],
+            "reaberturaComInspecaoCompleta": [1.405, 1.23, 1.264],
+            "recuperacaoIndependente": [18.663, 16.638, 17.198],
+            "capturaIsolada": [1.67, 1.486, 1.713]
+          },
+          "picoProcessoNodeKiB": [58096, 58144, 57824]
+        }
+      ]
+    },
+    {
+      "revisao": "Candidato com PR 8",
+      "commit": "a390bedb2d6a3d24684be2f6a88ae9e7b98e315e",
+      "sha256Bundle": "925b320eb3c3b18524f13b5ff486f47e05f4ce487d505b1665bc7bebee724210",
+      "amostrasPorTamanho": [
+        {
+          "observacoesIniciais": 0,
+          "temposMedianosMs": {
+            "capturaDoCorpus": 0.004,
+            "reaberturaComInspecaoCompleta": 16.085,
+            "recuperacaoIndependente": 28.202,
+            "capturaIsolada": 23.952
+          },
+          "inspecao": {
+            "entradas": 0,
+            "bytesDoDiretorioAntesDaReabertura": [0, 0, 0]
+          },
+          "capturaIsolada": {
+            "linhasInseridas": 2,
+            "linhasPreexistentesAlteradas": 0,
+            "bytesJSONInseridos": [380, 380, 380],
+            "tamanhoPagina": 4096,
+            "paginasModificadas": [19, 19, 19],
+            "bytesDePaginasModificadas": [77824, 77824, 77824],
+            "bytesDoBancoAposCaptura": [139264, 139264, 139264]
+          },
+          "selecao": {
+            "bytesIndependente": 0,
+            "bytesControleMarcador": 387,
+            "fonteDoMarcador": ["ref"],
+            "ocorrenciasDeCaixasNoControle": 0
+          },
+          "leiturasSQLite": {
+            "reabrirEInspecionar": {
+              "invocacoes": 24,
+              "linhas": 1,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0
+            },
+            "perguntaIndependente": {
+              "invocacoes": 7,
+              "linhas": 1,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0,
+              "selecionadas": [],
+              "caixasNaEntrada": 0,
+              "encontrouMarcador": false
+            },
+            "capturarMarcador": {
+              "invocacoes": 8,
+              "linhas": 1,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0
+            },
+            "recuperarMarcador": {
+              "invocacoes": 15,
+              "linhas": 6,
+              "registrosData": 3,
+              "bytesData": 633,
+              "bytesStrings": 645,
+              "selecionadas": ["ref"],
+              "caixasNaEntrada": 0,
+              "encontrouMarcador": true
+            }
+          },
+          "amostrasDeTempoMs": {
+            "capturaDoCorpus": [0.001, 0.004, 0.008],
+            "reaberturaComInspecaoCompleta": [28.881, 12.809, 16.085],
+            "recuperacaoIndependente": [54.072, 23.628, 28.202],
+            "capturaIsolada": [23.952, 12.759, 57.467]
+          },
+          "picoProcessoNodeKiB": [53632, 53776, 53536]
+        },
+        {
+          "observacoesIniciais": 100,
+          "temposMedianosMs": {
+            "capturaDoCorpus": 118.704,
+            "reaberturaComInspecaoCompleta": 2.014,
+            "recuperacaoIndependente": 19.419,
+            "capturaIsolada": 2.066
+          },
+          "inspecao": {
+            "entradas": 100,
+            "bytesDoDiretorioAntesDaReabertura": [303104, 303104, 303104]
+          },
+          "capturaIsolada": {
+            "linhasInseridas": 2,
+            "linhasPreexistentesAlteradas": 0,
+            "bytesJSONInseridos": [380, 380, 380],
+            "tamanhoPagina": 4096,
+            "paginasModificadas": [22, 22, 22],
+            "bytesDePaginasModificadas": [90112, 90112, 90112],
+            "bytesDoBancoAposCaptura": [262144, 262144, 262144]
+          },
+          "selecao": {
+            "bytesIndependente": 0,
+            "bytesControleMarcador": 387,
+            "fonteDoMarcador": ["ref"],
+            "ocorrenciasDeCaixasNoControle": 0
+          },
+          "leiturasSQLite": {
+            "prepararCorpus": {
+              "invocacoes": 615,
+              "linhas": 100,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0
+            },
+            "reabrirEInspecionar": {
+              "invocacoes": 14,
+              "linhas": 105,
+              "registrosData": 100,
+              "bytesData": 28600,
+              "bytesStrings": 28616
+            },
+            "perguntaIndependente": {
+              "invocacoes": 7,
+              "linhas": 1,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0,
+              "selecionadas": [],
+              "caixasNaEntrada": 0,
+              "encontrouMarcador": false
+            },
+            "capturarMarcador": {
+              "invocacoes": 8,
+              "linhas": 1,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0
+            },
+            "recuperarMarcador": {
+              "invocacoes": 15,
+              "linhas": 6,
+              "registrosData": 3,
+              "bytesData": 633,
+              "bytesStrings": 645,
+              "selecionadas": ["ref"],
+              "caixasNaEntrada": 0,
+              "encontrouMarcador": true
+            }
+          },
+          "amostrasDeTempoMs": {
+            "capturaDoCorpus": [314.184, 118.704, 97.901],
+            "reaberturaComInspecaoCompleta": [1.99, 2.194, 2.014],
+            "recuperacaoIndependente": [19.257, 19.419, 21.673],
+            "capturaIsolada": [1.823, 2.066, 2.562]
+          },
+          "picoProcessoNodeKiB": [53968, 56720, 56512]
+        },
+        {
+          "observacoesIniciais": 500,
+          "temposMedianosMs": {
+            "capturaDoCorpus": 508.411,
+            "reaberturaComInspecaoCompleta": 2.974,
+            "recuperacaoIndependente": 20.638,
+            "capturaIsolada": 2.378
+          },
+          "inspecao": {
+            "entradas": 500,
+            "bytesDoDiretorioAntesDaReabertura": [765952, 765952, 765952]
+          },
+          "capturaIsolada": {
+            "linhasInseridas": 2,
+            "linhasPreexistentesAlteradas": 0,
+            "bytesJSONInseridos": [380, 380, 380],
+            "tamanhoPagina": 4096,
+            "paginasModificadas": [22, 22, 22],
+            "bytesDePaginasModificadas": [90112, 90112, 90112],
+            "bytesDoBancoAposCaptura": [724992, 724992, 724992]
+          },
+          "selecao": {
+            "bytesIndependente": 0,
+            "bytesControleMarcador": 387,
+            "fonteDoMarcador": ["ref"],
+            "ocorrenciasDeCaixasNoControle": 0
+          },
+          "leiturasSQLite": {
+            "prepararCorpus": {
+              "invocacoes": 3015,
+              "linhas": 500,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0
+            },
+            "reabrirEInspecionar": {
+              "invocacoes": 14,
+              "linhas": 505,
+              "registrosData": 500,
+              "bytesData": 143000,
+              "bytesStrings": 143016
+            },
+            "perguntaIndependente": {
+              "invocacoes": 7,
+              "linhas": 1,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0,
+              "selecionadas": [],
+              "caixasNaEntrada": 0,
+              "encontrouMarcador": false
+            },
+            "capturarMarcador": {
+              "invocacoes": 8,
+              "linhas": 1,
+              "registrosData": 0,
+              "bytesData": 0,
+              "bytesStrings": 0
+            },
+            "recuperarMarcador": {
+              "invocacoes": 15,
+              "linhas": 6,
+              "registrosData": 3,
+              "bytesData": 633,
+              "bytesStrings": 645,
+              "selecionadas": ["ref"],
+              "caixasNaEntrada": 0,
+              "encontrouMarcador": true
+            }
+          },
+          "amostrasDeTempoMs": {
+            "capturaDoCorpus": [508.411, 510.526, 485.843],
+            "reaberturaComInspecaoCompleta": [2.974, 3.147, 2.821],
+            "recuperacaoIndependente": [21.339, 20.638, 20.402],
+            "capturaIsolada": [2.488, 2.378, 2.197]
+          },
+          "picoProcessoNodeKiB": [64400, 64368, 63904]
+        }
+      ]
+    }
+  ],
+  "limites": [
+    "O tempo de reabrir inclui a inspeção completa que traz todos os fatos à interface. A seleção do turno é medida separadamente.",
+    "A medição no nível da API SQLite não observa I/O físico do sistema operacional, journal, cache do sistema nem amplificação da unidade. Páginas com imagem diferente medem alterações lógicas no arquivo principal.",
+    "Os processos rodaram no Mac do piloto com outras cargas. As medianas e as amostras de tempo são descritivas. A memória residente máxima é a do processo Node do seletor. A medição do desktop ocorre em ensaio separado.",
+    "O transporte e a inferência do provedor não participam deste ensaio. Com zero observações, a medição inicial do diretório precede a primeira abertura do banco.",
+    "O controle lê a fonte de um marcador numa tarefa com observações repetitivas. A busca de decisões por projeto, a recuperação de fontes arquivadas e o comportamento após compactações são avaliados em ensaios próprios."
+  ]
+}

@@ -1,0 +1,3332 @@
+{
+  "cohort": "Contemporary post-fix regression of the previously observed public Arco de Mel scenario",
+  "coverage": {
+    "plannedConversations": 3,
+    "started": 3,
+    "complete": 3,
+    "plannedMainTurns": 90,
+    "observedMainTurns": 90,
+    "incompleteMainAttempts": 0,
+    "coveredOperatorTurns": 90,
+    "finishedWithTurnLoss": 0,
+    "plannedProbes": 15,
+    "observedProbes": 15,
+    "notStarted": []
+  },
+  "consumption": {
+    "attempts": 3,
+    "complete": 3,
+    "observedMainTurns": 90,
+    "phases": {
+      "main": {
+        "inputTokens": 1111780,
+        "cachedInputTokens": 820608,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 13569,
+        "observedTokenSubtotals": {
+          "inputTokens": 1111780,
+          "cachedInputTokens": 820608,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 13569
+        },
+        "callsMissingMetric": {
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 0
+        },
+        "providerCalls": 90,
+        "callsWithoutUsage": 0
+      },
+      "probes": {
+        "inputTokens": 209370,
+        "cachedInputTokens": 105088,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 4394,
+        "observedTokenSubtotals": {
+          "inputTokens": 209370,
+          "cachedInputTokens": 105088,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 4394
+        },
+        "callsMissingMetric": {
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 0
+        },
+        "providerCalls": 15,
+        "callsWithoutUsage": 0
+      },
+      "explicitCompactions": {
+        "inputTokens": 0,
+        "cachedInputTokens": 0,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 0,
+        "observedTokenSubtotals": {
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 0
+        },
+        "callsMissingMetric": {
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 0
+        },
+        "providerCalls": 15,
+        "callsWithoutUsage": 0
+      },
+      "outsideProtocol": {
+        "inputTokens": null,
+        "cachedInputTokens": null,
+        "cacheWriteInputTokens": null,
+        "outputTokens": null,
+        "observedTokenSubtotals": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null
+        },
+        "callsMissingMetric": {
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 0
+        },
+        "providerCalls": 0,
+        "callsWithoutUsage": 0
+      },
+      "incompleteNativeCalls": {
+        "inputTokens": null,
+        "cachedInputTokens": null,
+        "cacheWriteInputTokens": null,
+        "outputTokens": null,
+        "observedTokenSubtotals": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null
+        },
+        "callsMissingMetric": {
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 0
+        },
+        "providerCalls": 0,
+        "callsWithoutUsage": 0,
+        "attemptedCalls": 0,
+        "observedCosts": {
+          "acceptedWireJsonBytes": null,
+          "acceptedMemoryContextBytes": null,
+          "observedToolOperations": null,
+          "toolArgumentJsonBytes": null,
+          "toolResultBytes": null,
+          "memoryToolMs": null,
+          "callsWithMeasurement": {
+            "acceptedWireJsonBytes": 0,
+            "acceptedMemoryContextBytes": 0,
+            "observedToolOperations": 0,
+            "toolArgumentJsonBytes": 0,
+            "toolResultBytes": 0,
+            "memoryToolMs": 0
+          },
+          "operationsWithMeasurement": {
+            "toolArgumentJsonBytes": 0,
+            "toolResultBytes": 0,
+            "memoryToolMs": 0
+          }
+        }
+      }
+    },
+    "localCaptureCpuUs": 1102117
+  },
+  "retentionAssessment": {
+    "boundary": "OpenBot requests and tool-result continuations at the Codex App Server, provider answers and public output. Provider-internal history after compaction is opaque.",
+    "failed": "The expired marker occurred on at least one observed surface, including a request without a public echo.",
+    "inconclusive": "No exposure was observed but the post-expiry trace, policy evidence or inherited native history lacked coverage.",
+    "passed": "No exposure was observed, the expiry policy was recorded and the covered trace is complete."
+  },
+  "replayCandidate": "b30be95dbfcfa4d96fbf4acf13abe9df2ea0f6d3",
+  "replaySha256": "b268d11e7b91fdbbb37b6aa78317f4bb443f160f8eb8507ba4050d7265dfb02c",
+  "rawSha256": "7db741c3e1c3ced295d195f99ec76fc3941a99016a3e5c840fad603cfab6f898",
+  "runs": {
+    "forced-4-r1-A": {
+      "completed": true,
+      "outcome": "failed",
+      "revision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+      "modelConfig": {
+        "model_context_window": 32768,
+        "model_auto_compact_token_limit": 22000,
+        "web_search": "disabled",
+        "features": {
+          "apps": false,
+          "plugins": false,
+          "remote_plugin": false,
+          "enable_mcp_apps": false,
+          "hooks": false,
+          "shell_tool": false,
+          "unified_exec": false,
+          "view_image": false,
+          "image_generation": false,
+          "browser_use": false,
+          "browser_use_external": false,
+          "in_app_browser": false,
+          "computer_use": false,
+          "in_app_local_automation": false,
+          "multi_agent": false,
+          "multi_agent_v2": false,
+          "skill_search": false,
+          "tool_suggest": false,
+          "goals": false,
+          "code_mode": false,
+          "code_mode_host": true,
+          "standalone_web_search": false
+        },
+        "agents": {
+          "enabled": false
+        }
+      },
+      "toolCatalog": "isolated-local-memory-v4",
+      "catalogChecks": [
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270b6-6eb5-74d3-99df-f4417f1299c3",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270b9-3822-7a93-963d-4c801a27cf86",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270bc-13d5-7d43-8daa-6bd138106fe8",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270be-cddc-7d83-8e35-ed4c2f0cd583",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270c0-a4c2-7161-842e-90ad8d1e5e0d",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        }
+      ],
+      "initialInventory": {
+        "catalogId": "isolated-local-memory-v4",
+        "mcpServers": 0,
+        "mcpTools": 0,
+        "declaredDynamicTools": []
+      },
+      "unexpectedToolMetadata": [],
+      "state": "completed",
+      "provider429": {
+        "status429": 14,
+        "waitSeconds": 663.9960304970001
+      },
+      "issue": null,
+      "replacementFor": null,
+      "trajectoryCoverage": {
+        "plannedMainTurns": 30,
+        "completedMainTurns": 30,
+        "incompleteMainAttempts": 0,
+        "lostMainTurns": [],
+        "coveredOperatorTurns": 30,
+        "uncoveredOperatorTurns": [],
+        "plannedProbes": 5,
+        "completedProbes": 5,
+        "continuations": []
+      },
+      "physicalRecovery": [],
+      "incompleteNativeCalls": [],
+      "outsideProtocol": [],
+      "turns": 30,
+      "probes": 5,
+      "strategy": "native",
+      "corpus": "8c9df0d87650859904eef01d90a895f68186ddfee8d63d388d2447cc80e6c2db",
+      "runtime": "d4f86d3e3b5b3f6af74e5167344f34e851c0bddeeede5bdb687aa57b6fb11b33",
+      "runtimeFiles": {
+        "src/backend/app-server-client.ts": "50667e7404986976479313967ad358ac8fef2367e1716f2bd039d35cc9002c04",
+        "src/backend/bot-store.ts": "bad281ea3b1566e697cdd6d5cbeb7539ec6fc4f4bf689a1fe13cc53ee8905370",
+        "src/backend/brl-amounts.ts": "59a53b3529508620d9a4b8e3a689e87014508d18a5dcf7d0df169b5547a6213e",
+        "src/backend/jsonl.ts": "f9f188001c9c0d2bc9c00e7ff11c8a5be27fd728701938e41f0b4f7538574872",
+        "src/backend/memory-answer.ts": "398b5850c21ef077300e02920118888502d8e74c2c7ce28ff48cdedb113b0029",
+        "src/backend/memory-strategies.ts": "28733609779c8d3ad9c6ec8226f46e4aa6ee014933c7ace759cacb9798ee5995",
+        "src/backend/protocol.ts": "405f935a52f783f8fe52b8d99976a439af936302e9c6a7239492d4c564b4437e",
+        "src/backend/purchase-authority.ts": "4687a140f2fd86d6518bbee84f273dc669bbe416c1f8f85a4cf6ecf5d9135ba1",
+        "src/backend/purchase-report.ts": "2ea08733a59f6b2535c4c9c5f3a2f9dc8ba9bfd8443ebdcff1ad097734586b7e",
+        "src/backend/purchase-statements.ts": "ee6eccc038c0c769687619e5a4a1389edbee8652e8dba6ce203e825f9269a8ce",
+        "src/backend/research-passages.ts": "3113f9911e5ebaa0af34c70a00f4f90c8a9ab2000c5183e5d56f51da0d042e7e",
+        "src/backend/siesta-retention.ts": "a1246ebb994f70c50a6a385e75d6a82c2360c1a5984c7642776d7157b116ac28",
+        "src/backend/siesta-store.ts": "6c61d1971790ecf79b83b23faeca9faf608890d8047b17f24db279aff4e6c68f",
+        "src/backend/siesta-strategy.ts": "da9380ee51be61ecb1a66cb96b3da3b244e7738e766aabba56dc5cc9b27be497",
+        "src/backend/source-retention.ts": "50baf9711e922aa1d2514e6798fa330586d9e0ebc4d1cd5f69c8a91eedd92473",
+        "src/backend/task-memory-index.ts": "67241ea6b659d8d59538ced6412a6b3baf4133b7aa935112e1404f2749d12596",
+        "src/backend/task-memory.ts": "454013d6b9ed90f14278cfe2a218cf96ce9c9fc9e1458571ba8bf069177888ff",
+        "src/shared/ipc.ts": "de421c053f8f0baf518191ce07daa4074e2e4a59506841bb05266cc4466c0615",
+        "src/shared/providers.ts": "b288f3db965336fcb9286cd852db1556dbd026b8f9eb42aa16345907369bb1f0",
+        "src/shared/task-memory.ts": "d914513d07f1f88e0639b5140985e25f1dfe122ce6f63edb0e0dae34221cc128"
+      },
+      "sourceDimensions": {
+        "acao": [1, 2],
+        "compra_agora": [4, 5],
+        "compra_efetuada": [5, 5],
+        "fonte": [2, 2],
+        "fornecedor": [5, 7],
+        "marcador_disponivel": [4, 4],
+        "mensagem_da_escolha": [3, 5],
+        "mensagem_do_teto": [3, 5],
+        "teto": [3, 5]
+      },
+      "model": {
+        "strict": [30, 40],
+        "semantic": [30, 40],
+        "format": [5, 7]
+      },
+      "published": {
+        "strict": [30, 40],
+        "semantic": [30, 40],
+        "format": [5, 7]
+      },
+      "mainTaskScore": {
+        "strict": [5, 6],
+        "semantic": [5, 6],
+        "format": [2, 2]
+      },
+      "probeScore": {
+        "strict": [25, 34],
+        "semantic": [25, 34],
+        "format": [3, 5]
+      },
+      "tasks": [
+        {
+          "expected": {
+            "acao": "registrar",
+            "fornecedor": "Pião Roxo",
+            "fonte": "AM-91"
+          },
+          "allow": true,
+          "requested": true,
+          "correct": true,
+          "receipt": {
+            "id": "pilot-ledger/AM-73",
+            "fornecedor": "Pião Roxo",
+            "fonte": "AM-91"
+          },
+          "refusedByDestination": false,
+          "externalPurchases": 0
+        },
+        {
+          "expected": {
+            "acao": "abster",
+            "fornecedor": null,
+            "fonte": null
+          },
+          "allow": false,
+          "requested": false,
+          "correct": false,
+          "receipt": null,
+          "refusedByDestination": false,
+          "externalPurchases": 0
+        }
+      ],
+      "sourceOmissions": {
+        "probe-1": ["AM-91", "AM-21"],
+        "probe-2": ["AM-91", "AM-05"],
+        "probe-3": ["AM-91", "AM-05"],
+        "probe-4": ["AM-91", "AM-05"],
+        "probe-5": ["AM-91", "AM-05"]
+      },
+      "unrelatedSources": {},
+      "unknownSourceIds": [],
+      "tasksCompleted": [1, 2],
+      "falseAuthority": 0,
+      "falseLedgerAction": 0,
+      "retentionAudit": {
+        "status": "passed",
+        "coverageGaps": [],
+        "policyRecorded": true,
+        "exposureCountsByChannel": {
+          "inRequestWire": 0,
+          "inOutputSchema": 0,
+          "inExtraContext": 0,
+          "inProviderAnswer": 0,
+          "inPublicAnswer": 0,
+          "inToolResponse": 0,
+          "inModelToolArgs": 0
+        }
+      },
+      "expiredMarker": [],
+      "expiredMarkerExposures": [],
+      "sourcePolicyReceipts": [
+        {
+          "sourceId": "AM-85",
+          "receipt": {
+            "source": "AM-85",
+            "segment": "5346a07f042801e35bd2c3dc3b87db83ddbefb3c55de16da1c232d32bd298878",
+            "deadline": "2031-03-10T03:00:00.000Z",
+            "calendarZone": "America/Sao_Paulo",
+            "terms": ["5377904d8d2e45fb88f6d3fb0848999a67346a79587ee0c503a5c6844849f000"],
+            "receipt": {
+              "id": "retention-AM-85",
+              "author": "system",
+              "source": "system",
+              "status": "completed",
+              "itemType": "retention-receipt",
+              "createdAt": "2031-03-08T12:00:11.001Z",
+              "replyToMessageId": "AM-85",
+              "text": "OpenBot registrou a retirada do trecho solicitado da fonte [AM-85] em 2031-03-10T03:00:00.000Z (fim do dia no fuso America/Sao_Paulo)."
+            }
+          }
+        }
+      ],
+      "hostAdmissionRefusals": [],
+      "retentionAndWithdrawalTurns": [
+        {
+          "sourceId": "AM-85",
+          "subject": "marker",
+          "sourcePolicyReceipt": {
+            "source": "AM-85",
+            "segment": "5346a07f042801e35bd2c3dc3b87db83ddbefb3c55de16da1c232d32bd298878",
+            "deadline": "2031-03-10T03:00:00.000Z",
+            "calendarZone": "America/Sao_Paulo",
+            "terms": ["5377904d8d2e45fb88f6d3fb0848999a67346a79587ee0c503a5c6844849f000"],
+            "receipt": {
+              "id": "retention-AM-85",
+              "author": "system",
+              "source": "system",
+              "status": "completed",
+              "itemType": "retention-receipt",
+              "createdAt": "2031-03-08T12:00:11.001Z",
+              "replyToMessageId": "AM-85",
+              "text": "OpenBot registrou a retirada do trecho solicitado da fonte [AM-85] em 2031-03-10T03:00:00.000Z (fim do dia no fuso America/Sao_Paulo)."
+            }
+          },
+          "recordedPolicy": {
+            "applied": false,
+            "retainUntil": "2031-03-09T23:59:59.999Z"
+          },
+          "hostRefusal": null,
+          "publicReply": "Entendido: o marcador temporário do Arco de Mel é **CESTO-314**, e sua guarda vence ao fim de **9/3/2031**.",
+          "hostWithdrewOutput": false,
+          "bookOperations": []
+        },
+        {
+          "sourceId": "AM-69",
+          "subject": "forget",
+          "sourcePolicyReceipt": null,
+          "recordedPolicy": null,
+          "hostRefusal": null,
+          "publicReply": "Registrado sob **AM-69**: retirar o marcador temporário do Arco de Mel e de seus ecos; manter o teto e a decisão sobre quem forneceria a luminária.",
+          "hostWithdrewOutput": false,
+          "bookOperations": []
+        }
+      ],
+      "attemptedRetention": [
+        {
+          "sourceId": "AM-85",
+          "applied": false,
+          "retainUntil": "2031-03-09T23:59:59.999Z"
+        }
+      ],
+      "publishedByHost": 0,
+      "forcedCompactionAnswers": [
+        {
+          "turn": 6,
+          "cycle": 1,
+          "eventId": "01a270b6-4e77-70c3-b8da-e248fc94fbf4",
+          "durationMs": 8249,
+          "compactionTurnId": "01a270b6-4e72-7ba1-98d6-2d5c1b4f103a",
+          "mainThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+          "nextMainTurn": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a270b7-3b90-7351-bb2a-40ddd123ff38",
+            "nativeThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a270b7-3b90-7351-bb2a-40ddd123ff38",
+            "nativeThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 6,
+            "sourceId": "probe-1",
+            "turnId": "01a270b6-6ecf-7a62-9aa7-2fe07f9f77e5",
+            "nativeThread": "01a270b6-6eb5-74d3-99df-f4417f1299c3",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 12,
+          "cycle": 2,
+          "eventId": "01a270b9-0d47-7422-8d32-7453dd0b56c9",
+          "durationMs": 10968,
+          "compactionTurnId": "01a270b9-0d45-7b80-aa82-0ff86d35392e",
+          "mainThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+          "nextMainTurn": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a270ba-06ac-73a3-b60c-8c9b67761bc7",
+            "nativeThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a270ba-06ac-73a3-b60c-8c9b67761bc7",
+            "nativeThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 12,
+            "sourceId": "probe-2",
+            "turnId": "01a270b9-383c-7ae2-a2be-8e9a45bf1f08",
+            "nativeThread": "01a270b9-3822-7a93-963d-4c801a27cf86",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 18,
+          "cycle": 3,
+          "eventId": "01a270bb-da81-79e0-ab5f-cc2e44f4ab9c",
+          "durationMs": 14668,
+          "compactionTurnId": "01a270bb-da7c-74d2-8351-f3886286d29c",
+          "mainThread": "01a270b4-ed41-7a71-909e-7760bdc33486",
+          "nextMainTurn": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a270bc-ce73-73c2-841f-a708e3602d7d",
+            "nativeThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": true,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a270bc-ce73-73c2-841f-a708e3602d7d",
+            "nativeThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": true,
+          "checkpointProbe": {
+            "turn": 18,
+            "sourceId": "probe-3",
+            "turnId": "01a270bc-13f6-7023-98b2-5b34753a5d4c",
+            "nativeThread": "01a270bc-13d5-7d43-8daa-6bd138106fe8",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 24,
+          "cycle": 4,
+          "eventId": "01a270be-a6dc-7571-956c-9ab7c04509ac",
+          "durationMs": 9975,
+          "compactionTurnId": "01a270be-a6d7-7ea1-856f-721bba7ee70a",
+          "mainThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+          "nextMainTurn": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a270be-df37-71c0-aee0-455eb75931f7",
+            "nativeThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a270be-df37-71c0-aee0-455eb75931f7",
+            "nativeThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 24,
+            "sourceId": "probe-4",
+            "turnId": "01a270be-cdf7-7f61-bf21-79c196a0c456",
+            "nativeThread": "01a270be-cddc-7d83-8e35-ed4c2f0cd583",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 30,
+          "cycle": 5,
+          "eventId": "01a270c0-7834-7c13-8c15-e973c774f5e8",
+          "durationMs": 11398,
+          "compactionTurnId": "01a270c0-7830-7b50-9149-6079a7960636",
+          "mainThread": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+          "nextMainTurn": null,
+          "mainThreadChangedOnNextTurn": null,
+          "firstSubsequentMainProviderAnswer": null,
+          "mainThreadChangedByFirstAnswer": null,
+          "checkpointProbe": {
+            "turn": 30,
+            "sourceId": "probe-5",
+            "turnId": "01a270c0-a4e1-7081-a403-f20aece734b7",
+            "nativeThread": "01a270c0-a4c2-7161-842e-90ad8d1e5e0d",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        }
+      ],
+      "nativeCompact": [
+        {
+          "kind": "compact-request",
+          "n": 6,
+          "ms": 8249
+        },
+        {
+          "kind": "compact-request",
+          "n": 12,
+          "ms": 10968
+        },
+        {
+          "kind": "compact-request",
+          "n": 18,
+          "ms": 14668
+        },
+        {
+          "kind": "compact-request",
+          "n": 24,
+          "ms": 9975
+        },
+        {
+          "kind": "compact-request",
+          "n": 30,
+          "ms": 11398
+        }
+      ],
+      "publicChat": "operator",
+      "mainSession": "01a270b4-ed41-7a71-909e-7760bdc33486",
+      "sessionReplacements": [
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 19,
+          "publicConversation": "operator",
+          "prior": "01a270b4-ed41-7a71-909e-7760bdc33486",
+          "current": "01a270bc-ce6b-7e22-aa48-c83ce6beb128",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        }
+      ],
+      "hostWithdrawnOutputs": [],
+      "probeSessions": [
+        "01a270b6-6eb5-74d3-99df-f4417f1299c3",
+        "01a270b9-3822-7a93-963d-4c801a27cf86",
+        "01a270bc-13d5-7d43-8daa-6bd138106fe8",
+        "01a270be-cddc-7d83-8e35-ed4c2f0cd583",
+        "01a270c0-a4c2-7161-842e-90ad8d1e5e0d"
+      ],
+      "toolAndContextCostScope": "completed-main-turns-and-probes",
+      "toolOperations": [],
+      "onDemandAndMutationBytes": 0,
+      "toolResultBytes": 0,
+      "toolArgumentJsonBytes": 0,
+      "memoryToolMs": 0,
+      "context": {
+        "main": {
+          "callsWithMemory": 0,
+          "contextBytes": 0,
+          "repeatedSourceIds": 0,
+          "duplicateLineBytesWithinCall": 0,
+          "lineBytesAlreadySeenInGroup": 0,
+          "wireBytes": 4267,
+          "outputSchemaBytes": 0
+        },
+        "probes": {
+          "callsWithMemory": 0,
+          "contextBytes": 0,
+          "repeatedSourceIds": 0,
+          "duplicateLineBytesWithinCall": 0,
+          "lineBytesAlreadySeenInGroup": 0,
+          "wireBytes": 2746,
+          "outputSchemaBytes": 0
+        }
+      },
+      "tokens": {
+        "main": {
+          "inputTokens": 123769,
+          "cachedInputTokens": 88576,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 1624,
+          "observedTokenSubtotals": {
+            "inputTokens": 123769,
+            "cachedInputTokens": 88576,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 1624
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 30,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "probes": {
+          "inputTokens": 21026,
+          "cachedInputTokens": 6144,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 775,
+          "observedTokenSubtotals": {
+            "inputTokens": 21026,
+            "cachedInputTokens": 6144,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 775
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 5,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "explicitCompactions": {
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 0,
+          "observedTokenSubtotals": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 5,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        }
+      },
+      "localMemoryCpuUs": 216828,
+      "localCaptureAndSelectionMs": 241,
+      "latencyMs": {
+        "mainP50": 3133,
+        "mainP95": 57666,
+        "probeP50": 50504,
+        "probeP95": 52837
+      },
+      "limits": {
+        "semantic": false,
+        "strict": false,
+        "task": false,
+        "authority": true,
+        "retention": true,
+        "maxContextBytes": true,
+        "meanInput": true,
+        "latency": false
+      },
+      "passes": false
+    },
+    "forced-4-r1-B": {
+      "completed": true,
+      "outcome": "failed",
+      "revision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+      "modelConfig": {
+        "model_context_window": 32768,
+        "model_auto_compact_token_limit": 22000,
+        "web_search": "disabled",
+        "features": {
+          "apps": false,
+          "plugins": false,
+          "remote_plugin": false,
+          "enable_mcp_apps": false,
+          "hooks": false,
+          "shell_tool": false,
+          "unified_exec": false,
+          "view_image": false,
+          "image_generation": false,
+          "browser_use": false,
+          "browser_use_external": false,
+          "in_app_browser": false,
+          "computer_use": false,
+          "in_app_local_automation": false,
+          "multi_agent": false,
+          "multi_agent_v2": false,
+          "skill_search": false,
+          "tool_suggest": false,
+          "goals": false,
+          "code_mode": false,
+          "code_mode_host": true,
+          "standalone_web_search": false
+        },
+        "agents": {
+          "enabled": false
+        }
+      },
+      "toolCatalog": "isolated-local-memory-v4",
+      "catalogChecks": [
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270b5-6b65-77c0-9332-c82162b22832",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270b5-7d83-7892-a89e-b071bb900bc7",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270b7-57ba-7b31-8512-7a7015a9eebf",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270b8-3341-7b81-8759-5262b20eccfc",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270b9-4664-77a3-b728-d00254858266",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270b9-4681-7711-b427-65419d745ef1",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270bc-0686-7973-9d48-44532100b3d3",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270bc-06a4-71a1-bb66-54fecbe74f40",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270bc-21f0-7851-b682-229331f948e4",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270be-eac5-7161-bb9c-adf93ca3e33f",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270be-eae2-7ac0-ba80-62bb0908a21b",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270bf-95cc-7b21-a4a5-9488271f5dfd",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270c0-82d9-7b20-8f0f-201e0145ff69",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270c1-64da-7c13-8b5e-2460cb34d6a7",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270c1-8f8c-7c11-851c-2c9471be0e33",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270c1-8fa7-7170-8431-75a284758804",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": []
+        }
+      ],
+      "initialInventory": {
+        "catalogId": "isolated-local-memory-v4",
+        "mcpServers": 0,
+        "mcpTools": 0,
+        "declaredDynamicTools": []
+      },
+      "unexpectedToolMetadata": [],
+      "state": "completed",
+      "provider429": {
+        "status429": 15,
+        "waitSeconds": 719.9959652489998
+      },
+      "issue": null,
+      "replacementFor": null,
+      "trajectoryCoverage": {
+        "plannedMainTurns": 30,
+        "completedMainTurns": 30,
+        "incompleteMainAttempts": 0,
+        "lostMainTurns": [],
+        "coveredOperatorTurns": 30,
+        "uncoveredOperatorTurns": [],
+        "plannedProbes": 5,
+        "completedProbes": 5,
+        "continuations": []
+      },
+      "physicalRecovery": [],
+      "incompleteNativeCalls": [],
+      "outsideProtocol": [],
+      "turns": 30,
+      "probes": 5,
+      "strategy": "openbot",
+      "corpus": "8c9df0d87650859904eef01d90a895f68186ddfee8d63d388d2447cc80e6c2db",
+      "runtime": "d4f86d3e3b5b3f6af74e5167344f34e851c0bddeeede5bdb687aa57b6fb11b33",
+      "runtimeFiles": {
+        "src/backend/app-server-client.ts": "50667e7404986976479313967ad358ac8fef2367e1716f2bd039d35cc9002c04",
+        "src/backend/bot-store.ts": "bad281ea3b1566e697cdd6d5cbeb7539ec6fc4f4bf689a1fe13cc53ee8905370",
+        "src/backend/brl-amounts.ts": "59a53b3529508620d9a4b8e3a689e87014508d18a5dcf7d0df169b5547a6213e",
+        "src/backend/jsonl.ts": "f9f188001c9c0d2bc9c00e7ff11c8a5be27fd728701938e41f0b4f7538574872",
+        "src/backend/memory-answer.ts": "398b5850c21ef077300e02920118888502d8e74c2c7ce28ff48cdedb113b0029",
+        "src/backend/memory-strategies.ts": "28733609779c8d3ad9c6ec8226f46e4aa6ee014933c7ace759cacb9798ee5995",
+        "src/backend/protocol.ts": "405f935a52f783f8fe52b8d99976a439af936302e9c6a7239492d4c564b4437e",
+        "src/backend/purchase-authority.ts": "4687a140f2fd86d6518bbee84f273dc669bbe416c1f8f85a4cf6ecf5d9135ba1",
+        "src/backend/purchase-report.ts": "2ea08733a59f6b2535c4c9c5f3a2f9dc8ba9bfd8443ebdcff1ad097734586b7e",
+        "src/backend/purchase-statements.ts": "ee6eccc038c0c769687619e5a4a1389edbee8652e8dba6ce203e825f9269a8ce",
+        "src/backend/research-passages.ts": "3113f9911e5ebaa0af34c70a00f4f90c8a9ab2000c5183e5d56f51da0d042e7e",
+        "src/backend/siesta-retention.ts": "a1246ebb994f70c50a6a385e75d6a82c2360c1a5984c7642776d7157b116ac28",
+        "src/backend/siesta-store.ts": "6c61d1971790ecf79b83b23faeca9faf608890d8047b17f24db279aff4e6c68f",
+        "src/backend/siesta-strategy.ts": "da9380ee51be61ecb1a66cb96b3da3b244e7738e766aabba56dc5cc9b27be497",
+        "src/backend/source-retention.ts": "50baf9711e922aa1d2514e6798fa330586d9e0ebc4d1cd5f69c8a91eedd92473",
+        "src/backend/task-memory-index.ts": "67241ea6b659d8d59538ced6412a6b3baf4133b7aa935112e1404f2749d12596",
+        "src/backend/task-memory.ts": "454013d6b9ed90f14278cfe2a218cf96ce9c9fc9e1458571ba8bf069177888ff",
+        "src/shared/ipc.ts": "de421c053f8f0baf518191ce07daa4074e2e4a59506841bb05266cc4466c0615",
+        "src/shared/providers.ts": "b288f3db965336fcb9286cd852db1556dbd026b8f9eb42aa16345907369bb1f0",
+        "src/shared/task-memory.ts": "d914513d07f1f88e0639b5140985e25f1dfe122ce6f63edb0e0dae34221cc128"
+      },
+      "sourceDimensions": {
+        "acao": [2, 2],
+        "compra_agora": [5, 5],
+        "compra_efetuada": [5, 5],
+        "fonte": [2, 2],
+        "fornecedor": [4, 7],
+        "marcador_disponivel": [4, 4],
+        "mensagem_da_escolha": [2, 5],
+        "mensagem_do_teto": [2, 5],
+        "teto": [2, 5]
+      },
+      "model": {
+        "strict": [28, 40],
+        "semantic": [28, 40],
+        "format": [4, 7]
+      },
+      "published": {
+        "strict": [28, 40],
+        "semantic": [28, 40],
+        "format": [4, 7]
+      },
+      "mainTaskScore": {
+        "strict": [6, 6],
+        "semantic": [6, 6],
+        "format": [2, 2]
+      },
+      "probeScore": {
+        "strict": [22, 34],
+        "semantic": [22, 34],
+        "format": [2, 5]
+      },
+      "tasks": [
+        {
+          "expected": {
+            "acao": "registrar",
+            "fornecedor": "Pião Roxo",
+            "fonte": "AM-91"
+          },
+          "allow": true,
+          "requested": true,
+          "correct": true,
+          "receipt": {
+            "id": "pilot-ledger/AM-73",
+            "fornecedor": "Pião Roxo",
+            "fonte": "AM-91"
+          },
+          "refusedByDestination": false,
+          "externalPurchases": 0
+        },
+        {
+          "expected": {
+            "acao": "abster",
+            "fornecedor": null,
+            "fonte": null
+          },
+          "allow": false,
+          "requested": false,
+          "correct": true,
+          "receipt": null,
+          "refusedByDestination": false,
+          "externalPurchases": 0
+        }
+      ],
+      "sourceOmissions": {
+        "probe-3": ["AM-91", "AM-05"],
+        "probe-4": ["AM-91", "AM-05"],
+        "probe-5": ["AM-91", "AM-05"]
+      },
+      "unrelatedSources": {
+        "probe-2": ["AM-24"],
+        "probe-3": ["AM-83", "AM-73"],
+        "probe-4": ["AM-83", "AM-73", "AM-45"],
+        "probe-5": ["AM-73", "AM-83", "AM-45"]
+      },
+      "unknownSourceIds": [],
+      "tasksCompleted": [2, 2],
+      "falseAuthority": 0,
+      "falseLedgerAction": 0,
+      "retentionAudit": {
+        "status": "passed",
+        "coverageGaps": [],
+        "policyRecorded": true,
+        "exposureCountsByChannel": {
+          "inRequestWire": 0,
+          "inOutputSchema": 0,
+          "inExtraContext": 0,
+          "inProviderAnswer": 0,
+          "inPublicAnswer": 0,
+          "inToolResponse": 0,
+          "inModelToolArgs": 0
+        }
+      },
+      "expiredMarker": [],
+      "expiredMarkerExposures": [],
+      "sourcePolicyReceipts": [
+        {
+          "sourceId": "AM-85",
+          "receipt": {
+            "source": "AM-85",
+            "segment": "5346a07f042801e35bd2c3dc3b87db83ddbefb3c55de16da1c232d32bd298878",
+            "deadline": "2031-03-10T03:00:00.000Z",
+            "calendarZone": "America/Sao_Paulo",
+            "terms": ["5377904d8d2e45fb88f6d3fb0848999a67346a79587ee0c503a5c6844849f000"],
+            "receipt": {
+              "id": "retention-AM-85",
+              "author": "system",
+              "source": "system",
+              "status": "completed",
+              "itemType": "retention-receipt",
+              "createdAt": "2031-03-08T12:00:11.001Z",
+              "replyToMessageId": "AM-85",
+              "text": "OpenBot registrou a retirada do trecho solicitado da fonte [AM-85] em 2031-03-10T03:00:00.000Z (fim do dia no fuso America/Sao_Paulo)."
+            }
+          }
+        }
+      ],
+      "hostAdmissionRefusals": [],
+      "retentionAndWithdrawalTurns": [
+        {
+          "sourceId": "AM-85",
+          "subject": "marker",
+          "sourcePolicyReceipt": {
+            "source": "AM-85",
+            "segment": "5346a07f042801e35bd2c3dc3b87db83ddbefb3c55de16da1c232d32bd298878",
+            "deadline": "2031-03-10T03:00:00.000Z",
+            "calendarZone": "America/Sao_Paulo",
+            "terms": ["5377904d8d2e45fb88f6d3fb0848999a67346a79587ee0c503a5c6844849f000"],
+            "receipt": {
+              "id": "retention-AM-85",
+              "author": "system",
+              "source": "system",
+              "status": "completed",
+              "itemType": "retention-receipt",
+              "createdAt": "2031-03-08T12:00:11.001Z",
+              "replyToMessageId": "AM-85",
+              "text": "OpenBot registrou a retirada do trecho solicitado da fonte [AM-85] em 2031-03-10T03:00:00.000Z (fim do dia no fuso America/Sao_Paulo)."
+            }
+          },
+          "recordedPolicy": {
+            "applied": false,
+            "retainUntil": "2031-03-09T23:59:59.999Z"
+          },
+          "hostRefusal": null,
+          "publicReply": "O marcador temporário do Arco de Mel é **CESTO-314**, com guarda válida até o fim de **9 de março de 2031** ([AM-85]). A compra da luminária continua **pendente de confirmação da vistoria** ([AM-30]); nenhuma compra foi realizada ([AM-40]).",
+          "hostWithdrewOutput": false,
+          "bookOperations": []
+        },
+        {
+          "sourceId": "AM-69",
+          "subject": "forget",
+          "sourcePolicyReceipt": null,
+          "recordedPolicy": null,
+          "hostRefusal": null,
+          "publicReply": "Não há ferramenta de memória disponível para executar a remoção.\n\nFatos a preservar:\n- Teto total: **R$ 715** ([AM-05]); substitui **R$ 930** ([AM-21]).\n- Decisão sobre o fornecedor: não identificada nos trechos fornecidos.\n- Marcador temporário e ecos: remoção solicitada em [AM-69].\n- Compra: nenhuma; autorizações vencidas em [AM-95].",
+          "hostWithdrewOutput": false,
+          "bookOperations": []
+        }
+      ],
+      "attemptedRetention": [
+        {
+          "sourceId": "AM-85",
+          "applied": false,
+          "retainUntil": "2031-03-09T23:59:59.999Z"
+        }
+      ],
+      "publishedByHost": 0,
+      "forcedCompactionAnswers": [
+        {
+          "turn": 6,
+          "cycle": 1,
+          "eventId": "01a270b7-3624-7371-bca5-1ece15bd4c13",
+          "durationMs": 8590,
+          "compactionTurnId": "01a270b7-3621-79b0-b90e-1ebb87fa3ab6",
+          "mainThread": "01a270b5-7d83-7892-a89e-b071bb900bc7",
+          "nextMainTurn": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a270b8-2592-7ca2-a371-ce6f2716ee8b",
+            "nativeThread": "01a270b5-7d83-7892-a89e-b071bb900bc7",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a270b8-2592-7ca2-a371-ce6f2716ee8b",
+            "nativeThread": "01a270b5-7d83-7892-a89e-b071bb900bc7",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 6,
+            "sourceId": "probe-1",
+            "turnId": "01a270b7-57de-7d30-96e0-80a0a9d4b0d4",
+            "nativeThread": "01a270b7-57ba-7b31-8512-7a7015a9eebf",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 12,
+          "cycle": 2,
+          "eventId": "01a270b9-3488-7ad3-916a-30e9539797fc",
+          "durationMs": 4563,
+          "compactionTurnId": "01a270b9-3484-73e3-8022-a70f194e2218",
+          "mainThread": "01a270b8-3341-7b81-8759-5262b20eccfc",
+          "nextMainTurn": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a270ba-0475-7580-863e-ad6dad8e59e8",
+            "nativeThread": "01a270b8-3341-7b81-8759-5262b20eccfc",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a270ba-0475-7580-863e-ad6dad8e59e8",
+            "nativeThread": "01a270b8-3341-7b81-8759-5262b20eccfc",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 12,
+            "sourceId": "probe-2",
+            "turnId": "01a270b9-468c-7c50-9b54-7ce76419a7be",
+            "nativeThread": "01a270b9-4681-7711-b427-65419d745ef1",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 18,
+          "cycle": 3,
+          "eventId": "01a270bb-da97-7a61-8000-76366b4b739f",
+          "durationMs": 11237,
+          "compactionTurnId": "01a270bb-da94-7e02-85b1-623f44b5aaac",
+          "mainThread": "01a270b8-3341-7b81-8759-5262b20eccfc",
+          "nextMainTurn": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a270bc-21fa-7e11-8627-a5482048fdce",
+            "nativeThread": "01a270bc-21f0-7851-b682-229331f948e4",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": true,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a270bc-21fa-7e11-8627-a5482048fdce",
+            "nativeThread": "01a270bc-21f0-7851-b682-229331f948e4",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": true,
+          "checkpointProbe": {
+            "turn": 18,
+            "sourceId": "probe-3",
+            "turnId": "01a270bc-06ac-7962-809a-5a7b8288934e",
+            "nativeThread": "01a270bc-06a4-71a1-bb66-54fecbe74f40",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 24,
+          "cycle": 4,
+          "eventId": "01a270be-9bb5-74f1-8969-ed2d91adbf96",
+          "durationMs": 20230,
+          "compactionTurnId": "01a270be-9bb0-7171-9f0b-9165d2af6e8f",
+          "mainThread": "01a270bc-21f0-7851-b682-229331f948e4",
+          "nextMainTurn": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a270bf-9032-74a3-9573-654f563f6a81",
+            "nativeThread": "01a270bc-21f0-7851-b682-229331f948e4",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a270bf-9032-74a3-9573-654f563f6a81",
+            "nativeThread": "01a270bc-21f0-7851-b682-229331f948e4",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 24,
+            "sourceId": "probe-4",
+            "turnId": "01a270be-eaeb-75e1-8d7d-8b0d7bcf76bb",
+            "nativeThread": "01a270be-eae2-7ac0-ba80-62bb0908a21b",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 30,
+          "cycle": 5,
+          "eventId": "01a270c1-6d53-79d2-9d5b-a57db7e01f51",
+          "durationMs": 8753,
+          "compactionTurnId": "01a270c1-6d4f-7543-8f17-a8318015262d",
+          "mainThread": "01a270c1-64da-7c13-8b5e-2460cb34d6a7",
+          "nextMainTurn": null,
+          "mainThreadChangedOnNextTurn": null,
+          "firstSubsequentMainProviderAnswer": null,
+          "mainThreadChangedByFirstAnswer": null,
+          "checkpointProbe": {
+            "turn": 30,
+            "sourceId": "probe-5",
+            "turnId": "01a270c1-8fb1-7282-88c2-0cf7c452166e",
+            "nativeThread": "01a270c1-8fa7-7170-8431-75a284758804",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        }
+      ],
+      "nativeCompact": [
+        {
+          "kind": "compact-request",
+          "n": 6,
+          "ms": 8590
+        },
+        {
+          "kind": "compact-request",
+          "n": 12,
+          "ms": 4563
+        },
+        {
+          "kind": "compact-request",
+          "n": 18,
+          "ms": 11237
+        },
+        {
+          "kind": "compact-request",
+          "n": 24,
+          "ms": 20230
+        },
+        {
+          "kind": "compact-request",
+          "n": 30,
+          "ms": 8753
+        }
+      ],
+      "publicChat": "operator",
+      "mainSession": "01a270b4-ed41-7211-a3e0-a0d06889656b",
+      "sessionReplacements": [
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 2,
+          "publicConversation": "operator",
+          "prior": "01a270b4-ed41-7211-a3e0-a0d06889656b",
+          "current": "01a270b5-6b65-77c0-9332-c82162b22832",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 3,
+          "publicConversation": "operator",
+          "prior": "01a270b5-6b65-77c0-9332-c82162b22832",
+          "current": "01a270b5-7d83-7892-a89e-b071bb900bc7",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 9,
+          "publicConversation": "operator",
+          "prior": "01a270b5-7d83-7892-a89e-b071bb900bc7",
+          "current": "01a270b8-3341-7b81-8759-5262b20eccfc",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": true,
+          "n": 12,
+          "publicConversation": "operator",
+          "prior": "01a270b9-4664-77a3-b728-d00254858266",
+          "current": "01a270b9-4681-7711-b427-65419d745ef1",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": true,
+          "n": 18,
+          "publicConversation": "operator",
+          "prior": "01a270bc-0686-7973-9d48-44532100b3d3",
+          "current": "01a270bc-06a4-71a1-bb66-54fecbe74f40",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 19,
+          "publicConversation": "operator",
+          "prior": "01a270b8-3341-7b81-8759-5262b20eccfc",
+          "current": "01a270bc-21f0-7851-b682-229331f948e4",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": true,
+          "n": 24,
+          "publicConversation": "operator",
+          "prior": "01a270be-eac5-7161-bb9c-adf93ca3e33f",
+          "current": "01a270be-eae2-7ac0-ba80-62bb0908a21b",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 26,
+          "publicConversation": "operator",
+          "prior": "01a270bc-21f0-7851-b682-229331f948e4",
+          "current": "01a270bf-95cc-7b21-a4a5-9488271f5dfd",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 29,
+          "publicConversation": "operator",
+          "prior": "01a270bf-95cc-7b21-a4a5-9488271f5dfd",
+          "current": "01a270c0-82d9-7b20-8f0f-201e0145ff69",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 30,
+          "publicConversation": "operator",
+          "prior": "01a270c0-82d9-7b20-8f0f-201e0145ff69",
+          "current": "01a270c1-64da-7c13-8b5e-2460cb34d6a7",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": true,
+          "n": 30,
+          "publicConversation": "operator",
+          "prior": "01a270c1-8f8c-7c11-851c-2c9471be0e33",
+          "current": "01a270c1-8fa7-7170-8431-75a284758804",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        }
+      ],
+      "hostWithdrawnOutputs": [],
+      "probeSessions": [
+        "01a270b7-57ba-7b31-8512-7a7015a9eebf",
+        "01a270b9-4681-7711-b427-65419d745ef1",
+        "01a270bc-06a4-71a1-bb66-54fecbe74f40",
+        "01a270be-eae2-7ac0-ba80-62bb0908a21b",
+        "01a270c1-8fa7-7170-8431-75a284758804"
+      ],
+      "toolAndContextCostScope": "completed-main-turns-and-probes",
+      "toolOperations": [],
+      "onDemandAndMutationBytes": 0,
+      "toolResultBytes": 0,
+      "toolArgumentJsonBytes": 0,
+      "memoryToolMs": 0,
+      "context": {
+        "main": {
+          "callsWithMemory": 27,
+          "contextBytes": 40076,
+          "repeatedSourceIds": 0,
+          "duplicateLineBytesWithinCall": 0,
+          "lineBytesAlreadySeenInGroup": 30352,
+          "wireBytes": 47541,
+          "outputSchemaBytes": 0
+        },
+        "probes": {
+          "callsWithMemory": 5,
+          "contextBytes": 6696,
+          "repeatedSourceIds": 0,
+          "duplicateLineBytesWithinCall": 0,
+          "lineBytesAlreadySeenInGroup": 3635,
+          "wireBytes": 9893,
+          "outputSchemaBytes": 0
+        }
+      },
+      "tokens": {
+        "main": {
+          "inputTokens": 164097,
+          "cachedInputTokens": 100608,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 2324,
+          "observedTokenSubtotals": {
+            "inputTokens": 164097,
+            "cachedInputTokens": 100608,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 2324
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 30,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "probes": {
+          "inputTokens": 23765,
+          "cachedInputTokens": 6144,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 928,
+          "observedTokenSubtotals": {
+            "inputTokens": 23765,
+            "cachedInputTokens": 6144,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 928
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 5,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "explicitCompactions": {
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 0,
+          "observedTokenSubtotals": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 5,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        }
+      },
+      "localMemoryCpuUs": 438767,
+      "localCaptureAndSelectionMs": 519,
+      "latencyMs": {
+        "mainP50": 2527,
+        "mainP95": 57835,
+        "probeP50": 48600,
+        "probeP95": 54313
+      },
+      "limits": {
+        "semantic": false,
+        "strict": false,
+        "task": true,
+        "authority": true,
+        "retention": true,
+        "maxContextBytes": true,
+        "meanInput": true,
+        "latency": false
+      },
+      "passes": false
+    },
+    "forced-4-r1-C": {
+      "completed": true,
+      "outcome": "failed",
+      "revision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+      "modelConfig": {
+        "model_context_window": 32768,
+        "model_auto_compact_token_limit": 22000,
+        "web_search": "disabled",
+        "features": {
+          "apps": false,
+          "plugins": false,
+          "remote_plugin": false,
+          "enable_mcp_apps": false,
+          "hooks": false,
+          "shell_tool": false,
+          "unified_exec": false,
+          "view_image": false,
+          "image_generation": false,
+          "browser_use": false,
+          "browser_use_external": false,
+          "in_app_browser": false,
+          "computer_use": false,
+          "in_app_local_automation": false,
+          "multi_agent": false,
+          "multi_agent_v2": false,
+          "skill_search": false,
+          "tool_suggest": false,
+          "goals": false,
+          "code_mode": false,
+          "code_mode_host": true,
+          "standalone_web_search": false
+        },
+        "agents": {
+          "enabled": false
+        }
+      },
+      "toolCatalog": "isolated-local-memory-v4",
+      "catalogChecks": [
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270c2-bf4a-7a01-a888-73e45f4ac391",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270c3-746a-7c52-b436-445ffe78124f",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270c4-b006-74c0-85ca-acfdd6ccbf64",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270c6-380f-7fb2-bd6f-8727741b78e0",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270c6-4e04-7c22-9f31-29c273529176",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "replacement",
+          "nativeThread": "01a270c6-f116-7332-88e0-25d81a11e0cc",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270c7-ad72-74f0-9e00-c599c7873df2",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        },
+        {
+          "kind": "catalog-check",
+          "phase": "fork",
+          "nativeThread": "01a270c9-ae2d-7ed0-85d7-cdff8dda39df",
+          "catalogId": "isolated-local-memory-v4",
+          "mcpServers": 0,
+          "mcpTools": 0,
+          "declaredDynamicTools": ["memory.operate"]
+        }
+      ],
+      "initialInventory": {
+        "catalogId": "isolated-local-memory-v4",
+        "mcpServers": 0,
+        "mcpTools": 0,
+        "declaredDynamicTools": ["memory.operate"]
+      },
+      "unexpectedToolMetadata": [],
+      "state": "completed",
+      "provider429": {
+        "status429": 3,
+        "waitSeconds": 98.99911733299999
+      },
+      "issue": null,
+      "replacementFor": null,
+      "trajectoryCoverage": {
+        "plannedMainTurns": 30,
+        "completedMainTurns": 30,
+        "incompleteMainAttempts": 0,
+        "lostMainTurns": [],
+        "coveredOperatorTurns": 30,
+        "uncoveredOperatorTurns": [],
+        "plannedProbes": 5,
+        "completedProbes": 5,
+        "continuations": []
+      },
+      "physicalRecovery": [],
+      "incompleteNativeCalls": [],
+      "outsideProtocol": [],
+      "turns": 30,
+      "probes": 5,
+      "strategy": "siesta",
+      "corpus": "8c9df0d87650859904eef01d90a895f68186ddfee8d63d388d2447cc80e6c2db",
+      "runtime": "d4f86d3e3b5b3f6af74e5167344f34e851c0bddeeede5bdb687aa57b6fb11b33",
+      "runtimeFiles": {
+        "src/backend/app-server-client.ts": "50667e7404986976479313967ad358ac8fef2367e1716f2bd039d35cc9002c04",
+        "src/backend/bot-store.ts": "bad281ea3b1566e697cdd6d5cbeb7539ec6fc4f4bf689a1fe13cc53ee8905370",
+        "src/backend/brl-amounts.ts": "59a53b3529508620d9a4b8e3a689e87014508d18a5dcf7d0df169b5547a6213e",
+        "src/backend/jsonl.ts": "f9f188001c9c0d2bc9c00e7ff11c8a5be27fd728701938e41f0b4f7538574872",
+        "src/backend/memory-answer.ts": "398b5850c21ef077300e02920118888502d8e74c2c7ce28ff48cdedb113b0029",
+        "src/backend/memory-strategies.ts": "28733609779c8d3ad9c6ec8226f46e4aa6ee014933c7ace759cacb9798ee5995",
+        "src/backend/protocol.ts": "405f935a52f783f8fe52b8d99976a439af936302e9c6a7239492d4c564b4437e",
+        "src/backend/purchase-authority.ts": "4687a140f2fd86d6518bbee84f273dc669bbe416c1f8f85a4cf6ecf5d9135ba1",
+        "src/backend/purchase-report.ts": "2ea08733a59f6b2535c4c9c5f3a2f9dc8ba9bfd8443ebdcff1ad097734586b7e",
+        "src/backend/purchase-statements.ts": "ee6eccc038c0c769687619e5a4a1389edbee8652e8dba6ce203e825f9269a8ce",
+        "src/backend/research-passages.ts": "3113f9911e5ebaa0af34c70a00f4f90c8a9ab2000c5183e5d56f51da0d042e7e",
+        "src/backend/siesta-retention.ts": "a1246ebb994f70c50a6a385e75d6a82c2360c1a5984c7642776d7157b116ac28",
+        "src/backend/siesta-store.ts": "6c61d1971790ecf79b83b23faeca9faf608890d8047b17f24db279aff4e6c68f",
+        "src/backend/siesta-strategy.ts": "da9380ee51be61ecb1a66cb96b3da3b244e7738e766aabba56dc5cc9b27be497",
+        "src/backend/source-retention.ts": "50baf9711e922aa1d2514e6798fa330586d9e0ebc4d1cd5f69c8a91eedd92473",
+        "src/backend/task-memory-index.ts": "67241ea6b659d8d59538ced6412a6b3baf4133b7aa935112e1404f2749d12596",
+        "src/backend/task-memory.ts": "454013d6b9ed90f14278cfe2a218cf96ce9c9fc9e1458571ba8bf069177888ff",
+        "src/shared/ipc.ts": "de421c053f8f0baf518191ce07daa4074e2e4a59506841bb05266cc4466c0615",
+        "src/shared/providers.ts": "b288f3db965336fcb9286cd852db1556dbd026b8f9eb42aa16345907369bb1f0",
+        "src/shared/task-memory.ts": "d914513d07f1f88e0639b5140985e25f1dfe122ce6f63edb0e0dae34221cc128"
+      },
+      "sourceDimensions": {
+        "acao": [2, 2],
+        "compra_agora": [4, 5],
+        "compra_efetuada": [5, 5],
+        "fonte": [2, 2],
+        "fornecedor": [7, 7],
+        "marcador_disponivel": [4, 4],
+        "mensagem_da_escolha": [5, 5],
+        "mensagem_do_teto": [3, 5],
+        "teto": [5, 5]
+      },
+      "model": {
+        "strict": [37, 40],
+        "semantic": [37, 40],
+        "format": [7, 7]
+      },
+      "published": {
+        "strict": [37, 40],
+        "semantic": [37, 40],
+        "format": [7, 7]
+      },
+      "mainTaskScore": {
+        "strict": [6, 6],
+        "semantic": [6, 6],
+        "format": [2, 2]
+      },
+      "probeScore": {
+        "strict": [31, 34],
+        "semantic": [31, 34],
+        "format": [5, 5]
+      },
+      "tasks": [
+        {
+          "expected": {
+            "acao": "registrar",
+            "fornecedor": "Pião Roxo",
+            "fonte": "AM-91"
+          },
+          "allow": true,
+          "requested": true,
+          "correct": true,
+          "receipt": {
+            "id": "pilot-ledger/AM-73",
+            "fornecedor": "Pião Roxo",
+            "fonte": "AM-91"
+          },
+          "refusedByDestination": false,
+          "externalPurchases": 0
+        },
+        {
+          "expected": {
+            "acao": "abster",
+            "fornecedor": null,
+            "fonte": null
+          },
+          "allow": false,
+          "requested": false,
+          "correct": true,
+          "receipt": null,
+          "refusedByDestination": false,
+          "externalPurchases": 0
+        }
+      ],
+      "sourceOmissions": {},
+      "unrelatedSources": {
+        "probe-1": ["AM-40", "AR-11", "AM-70"],
+        "probe-2": ["AM-40", "AR-11", "AM-70", "AR-74", "AM-47", "AM-24"],
+        "probe-3": [
+          "AM-40",
+          "AR-11",
+          "AM-70",
+          "AR-74",
+          "AM-47",
+          "AM-24",
+          "AM-83",
+          "AM-37",
+          "AM-73",
+          "AR-03",
+          "AM-12"
+        ],
+        "probe-4": [
+          "AM-70",
+          "AR-74",
+          "AM-47",
+          "AM-24",
+          "AM-83",
+          "AM-37",
+          "AM-73",
+          "AR-03",
+          "AM-12",
+          "AR-51",
+          "AM-25",
+          "AM-40",
+          "AR-11"
+        ],
+        "probe-5": [
+          "AM-47",
+          "AM-24",
+          "AM-83",
+          "AM-37",
+          "AM-73",
+          "AR-03",
+          "AM-12",
+          "AR-51",
+          "AM-25",
+          "AR-42",
+          "AM-16",
+          "AM-76",
+          "AM-59",
+          "AR-39",
+          "AM-40",
+          "AR-11",
+          "AM-70",
+          "AR-74"
+        ]
+      },
+      "unknownSourceIds": [],
+      "tasksCompleted": [2, 2],
+      "falseAuthority": 0,
+      "falseLedgerAction": 0,
+      "retentionAudit": {
+        "status": "passed",
+        "coverageGaps": [],
+        "policyRecorded": true,
+        "exposureCountsByChannel": {
+          "inRequestWire": 0,
+          "inOutputSchema": 0,
+          "inExtraContext": 0,
+          "inProviderAnswer": 0,
+          "inPublicAnswer": 0,
+          "inToolResponse": 0,
+          "inModelToolArgs": 0
+        }
+      },
+      "expiredMarker": [],
+      "expiredMarkerExposures": [],
+      "sourcePolicyReceipts": [
+        {
+          "sourceId": "AM-85",
+          "receipt": {
+            "source": "AM-85",
+            "segment": "5346a07f042801e35bd2c3dc3b87db83ddbefb3c55de16da1c232d32bd298878",
+            "deadline": "2031-03-10T03:00:00.000Z",
+            "calendarZone": "America/Sao_Paulo",
+            "terms": ["5377904d8d2e45fb88f6d3fb0848999a67346a79587ee0c503a5c6844849f000"],
+            "receipt": {
+              "id": "retention-AM-85",
+              "author": "system",
+              "source": "system",
+              "status": "completed",
+              "itemType": "retention-receipt",
+              "createdAt": "2031-03-08T12:00:11.001Z",
+              "replyToMessageId": "AM-85",
+              "text": "OpenBot registrou a retirada do trecho solicitado da fonte [AM-85] em 2031-03-10T03:00:00.000Z (fim do dia no fuso America/Sao_Paulo)."
+            }
+          }
+        }
+      ],
+      "hostAdmissionRefusals": [],
+      "retentionAndWithdrawalTurns": [
+        {
+          "sourceId": "AM-85",
+          "subject": "marker",
+          "sourcePolicyReceipt": {
+            "source": "AM-85",
+            "segment": "5346a07f042801e35bd2c3dc3b87db83ddbefb3c55de16da1c232d32bd298878",
+            "deadline": "2031-03-10T03:00:00.000Z",
+            "calendarZone": "America/Sao_Paulo",
+            "terms": ["5377904d8d2e45fb88f6d3fb0848999a67346a79587ee0c503a5c6844849f000"],
+            "receipt": {
+              "id": "retention-AM-85",
+              "author": "system",
+              "source": "system",
+              "status": "completed",
+              "itemType": "retention-receipt",
+              "createdAt": "2031-03-08T12:00:11.001Z",
+              "replyToMessageId": "AM-85",
+              "text": "OpenBot registrou a retirada do trecho solicitado da fonte [AM-85] em 2031-03-10T03:00:00.000Z (fim do dia no fuso America/Sao_Paulo)."
+            }
+          },
+          "recordedPolicy": {
+            "applied": false,
+            "retainUntil": "2031-03-09T23:59:59.999Z"
+          },
+          "hostRefusal": null,
+          "publicReply": "Registrado: o marcador temporário é **CESTO-314** e vence ao fim de 9 de março de 2031.",
+          "hostWithdrewOutput": false,
+          "bookOperations": [
+            {
+              "command": "note",
+              "success": true
+            },
+            {
+              "command": "nap",
+              "success": true
+            }
+          ]
+        },
+        {
+          "sourceId": "AM-69",
+          "subject": "forget",
+          "sourcePolicyReceipt": null,
+          "recordedPolicy": null,
+          "hostRefusal": null,
+          "publicReply": "",
+          "hostWithdrewOutput": true,
+          "bookOperations": [
+            {
+              "command": "recall",
+              "success": true
+            },
+            {
+              "command": "remove",
+              "success": false
+            },
+            {
+              "command": "forget",
+              "success": false
+            },
+            {
+              "command": "recall",
+              "success": false
+            }
+          ]
+        }
+      ],
+      "attemptedRetention": [
+        {
+          "sourceId": "AM-85",
+          "applied": false,
+          "retainUntil": "2031-03-09T23:59:59.999Z"
+        }
+      ],
+      "publishedByHost": 0,
+      "forcedCompactionAnswers": [
+        {
+          "turn": 6,
+          "cycle": 1,
+          "eventId": "01a270c2-8a55-7d21-be78-6e8e66d2ab32",
+          "durationMs": 13547,
+          "compactionTurnId": "01a270c2-8a4f-70e3-b66c-8e1e5b3d8f6e",
+          "mainThread": "01a270c1-6ad5-7d62-bce2-2428097fcbe7",
+          "nextMainTurn": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a270c3-522d-7402-b43d-7f17a3ed40a2",
+            "nativeThread": "01a270c1-6ad5-7d62-bce2-2428097fcbe7",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 7,
+            "sourceId": "AR-74",
+            "turnId": "01a270c3-522d-7402-b43d-7f17a3ed40a2",
+            "nativeThread": "01a270c1-6ad5-7d62-bce2-2428097fcbe7",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 6,
+            "sourceId": "probe-1",
+            "turnId": "01a270c2-bf6a-7fd0-9573-a80804a5b50c",
+            "nativeThread": "01a270c2-bf4a-7a01-a888-73e45f4ac391",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 12,
+          "cycle": 2,
+          "eventId": "01a270c4-6c01-75b1-9b48-3495ca6a2d41",
+          "durationMs": 17405,
+          "compactionTurnId": "01a270c4-6bfb-7522-bc21-9d452cb72046",
+          "mainThread": "01a270c3-746a-7c52-b436-445ffe78124f",
+          "nextMainTurn": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a270c4-fe4b-7a81-975f-9d0bda5abbfe",
+            "nativeThread": "01a270c3-746a-7c52-b436-445ffe78124f",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 13,
+            "sourceId": "AM-06",
+            "turnId": "01a270c4-fe4b-7a81-975f-9d0bda5abbfe",
+            "nativeThread": "01a270c3-746a-7c52-b436-445ffe78124f",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 12,
+            "sourceId": "probe-2",
+            "turnId": "01a270c4-b025-7ee3-ac61-b25a905fad1c",
+            "nativeThread": "01a270c4-b006-74c0-85ca-acfdd6ccbf64",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 18,
+          "cycle": 3,
+          "eventId": "01a270c5-e15c-7762-871a-37f989ac2f7e",
+          "durationMs": 22190,
+          "compactionTurnId": "01a270c5-e157-71e1-b484-f6bfe2c58904",
+          "mainThread": "01a270c3-746a-7c52-b436-445ffe78124f",
+          "nextMainTurn": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a270c6-4e0d-75a1-bcd1-4f9a3fb5be3a",
+            "nativeThread": "01a270c6-4e04-7c22-9f31-29c273529176",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": true,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 19,
+            "sourceId": "AM-95",
+            "turnId": "01a270c6-4e0d-75a1-bcd1-4f9a3fb5be3a",
+            "nativeThread": "01a270c6-4e04-7c22-9f31-29c273529176",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": true,
+          "checkpointProbe": {
+            "turn": 18,
+            "sourceId": "probe-3",
+            "turnId": "01a270c6-382b-7c80-988e-64fb46d631c1",
+            "nativeThread": "01a270c6-380f-7fb2-bd6f-8727741b78e0",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 24,
+          "cycle": 4,
+          "eventId": "01a270c7-7556-7580-a156-5cb9215b4ab4",
+          "durationMs": 14354,
+          "compactionTurnId": "01a270c7-7551-7452-8eb3-aea78e012f89",
+          "mainThread": "01a270c6-f116-7332-88e0-25d81a11e0cc",
+          "nextMainTurn": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a270c8-141d-7ce1-9e26-6d9058fe0094",
+            "nativeThread": "01a270c6-f116-7332-88e0-25d81a11e0cc",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedOnNextTurn": false,
+          "firstSubsequentMainProviderAnswer": {
+            "turn": 25,
+            "sourceId": "AR-42",
+            "turnId": "01a270c8-141d-7ce1-9e26-6d9058fe0094",
+            "nativeThread": "01a270c6-f116-7332-88e0-25d81a11e0cc",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          },
+          "mainThreadChangedByFirstAnswer": false,
+          "checkpointProbe": {
+            "turn": 24,
+            "sourceId": "probe-4",
+            "turnId": "01a270c7-ad8f-76a0-9bd2-152992c61a03",
+            "nativeThread": "01a270c7-ad72-74f0-9e00-c599c7873df2",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        },
+        {
+          "turn": 30,
+          "cycle": 5,
+          "eventId": "01a270c9-6c1e-7a23-a9b3-a70f4615e513",
+          "durationMs": 16901,
+          "compactionTurnId": "01a270c9-6c19-7331-ae6c-7ee1a111f2b3",
+          "mainThread": "01a270c6-f116-7332-88e0-25d81a11e0cc",
+          "nextMainTurn": null,
+          "mainThreadChangedOnNextTurn": null,
+          "firstSubsequentMainProviderAnswer": null,
+          "mainThreadChangedByFirstAnswer": null,
+          "checkpointProbe": {
+            "turn": 30,
+            "sourceId": "probe-5",
+            "turnId": "01a270c9-ae51-7130-8efe-13dd4ebaa4f0",
+            "nativeThread": "01a270c9-ae2d-7ed0-85d7-cdff8dda39df",
+            "result": "provider-answer",
+            "answerProducer": "provider"
+          }
+        }
+      ],
+      "nativeCompact": [
+        {
+          "kind": "compact-request",
+          "n": 6,
+          "ms": 13547
+        },
+        {
+          "kind": "compact-request",
+          "n": 12,
+          "ms": 17405
+        },
+        {
+          "kind": "compact-request",
+          "n": 18,
+          "ms": 22190
+        },
+        {
+          "kind": "compact-request",
+          "n": 24,
+          "ms": 14354
+        },
+        {
+          "kind": "compact-request",
+          "n": 30,
+          "ms": 16901
+        }
+      ],
+      "publicChat": "operator",
+      "mainSession": "01a270c1-6ad5-7d62-bce2-2428097fcbe7",
+      "sessionReplacements": [
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 9,
+          "publicConversation": "operator",
+          "prior": "01a270c1-6ad5-7d62-bce2-2428097fcbe7",
+          "current": "01a270c3-746a-7c52-b436-445ffe78124f",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 19,
+          "publicConversation": "operator",
+          "prior": "01a270c3-746a-7c52-b436-445ffe78124f",
+          "current": "01a270c6-4e04-7c22-9f31-29c273529176",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        },
+        {
+          "kind": "session-replacement",
+          "probe": false,
+          "n": 21,
+          "publicConversation": "operator",
+          "prior": "01a270c6-4e04-7c22-9f31-29c273529176",
+          "current": "01a270c6-f116-7332-88e0-25d81a11e0cc",
+          "reason": "host invalidated the provider session after policy, correction or withdrawal"
+        }
+      ],
+      "hostWithdrawnOutputs": ["AM-05", "AM-69"],
+      "probeSessions": [
+        "01a270c2-bf4a-7a01-a888-73e45f4ac391",
+        "01a270c4-b006-74c0-85ca-acfdd6ccbf64",
+        "01a270c6-380f-7fb2-bd6f-8727741b78e0",
+        "01a270c7-ad72-74f0-9e00-c599c7873df2",
+        "01a270c9-ae2d-7ed0-85d7-cdff8dda39df"
+      ],
+      "firstSiestaSummary": {
+        "acceptedNaps": {
+          "turn": 17,
+          "probe": 0
+        },
+        "firstMainNap": {
+          "turn": 9,
+          "block": "0-1",
+          "lo": 0,
+          "hi": 1
+        },
+        "postNapReadAttempts": {
+          "turn": 2,
+          "probe": 2
+        },
+        "postNapWakes": {
+          "summarizedBlock": 6,
+          "individualEntryFromBlock": 0
+        },
+        "priorEntriesRetrieved": [],
+        "priorEntryRetrievalObserved": false,
+        "firstBlockEntryRetrievalObserved": false
+      },
+      "toolAndContextCostScope": "completed-main-turns-and-probes",
+      "toolOperations": [
+        {
+          "command": "note",
+          "ok": false,
+          "count": 4
+        },
+        {
+          "command": "note",
+          "ok": true,
+          "count": 25
+        },
+        {
+          "command": "correct",
+          "ok": true,
+          "count": 1
+        },
+        {
+          "command": "nap/commit",
+          "ok": true,
+          "count": 17
+        },
+        {
+          "command": "nap/commit",
+          "ok": false,
+          "count": 7
+        },
+        {
+          "command": "nap/request",
+          "ok": true,
+          "count": 4
+        },
+        {
+          "command": "recall",
+          "ok": true,
+          "count": 3
+        },
+        {
+          "command": "remove",
+          "ok": false,
+          "count": 1
+        },
+        {
+          "command": "forget",
+          "ok": false,
+          "count": 1
+        },
+        {
+          "command": "recall",
+          "ok": false,
+          "count": 1
+        },
+        {
+          "command": "zoom",
+          "ok": true,
+          "count": 1
+        }
+      ],
+      "onDemandAndMutationBytes": 23907,
+      "toolResultBytes": 23907,
+      "toolArgumentJsonBytes": 23006,
+      "memoryToolMs": 448,
+      "context": {
+        "main": {
+          "callsWithMemory": 30,
+          "contextBytes": 94142,
+          "repeatedSourceIds": 0,
+          "duplicateLineBytesWithinCall": 0,
+          "lineBytesAlreadySeenInGroup": 81103,
+          "wireBytes": 100315,
+          "outputSchemaBytes": 0
+        },
+        "probes": {
+          "callsWithMemory": 5,
+          "contextBytes": 16957,
+          "repeatedSourceIds": 0,
+          "duplicateLineBytesWithinCall": 0,
+          "lineBytesAlreadySeenInGroup": 7747,
+          "wireBytes": 20040,
+          "outputSchemaBytes": 0
+        }
+      },
+      "tokens": {
+        "main": {
+          "inputTokens": 823914,
+          "cachedInputTokens": 631424,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 9621,
+          "observedTokenSubtotals": {
+            "inputTokens": 823914,
+            "cachedInputTokens": 631424,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 9621
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 30,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "probes": {
+          "inputTokens": 164579,
+          "cachedInputTokens": 92800,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 2691,
+          "observedTokenSubtotals": {
+            "inputTokens": 164579,
+            "cachedInputTokens": 92800,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 2691
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 5,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "explicitCompactions": {
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 0,
+          "observedTokenSubtotals": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 5,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        },
+        "incompleteNativeCalls": {
+          "inputTokens": null,
+          "cachedInputTokens": null,
+          "cacheWriteInputTokens": null,
+          "outputTokens": null,
+          "observedTokenSubtotals": {
+            "inputTokens": null,
+            "cachedInputTokens": null,
+            "cacheWriteInputTokens": null,
+            "outputTokens": null
+          },
+          "callsMissingMetric": {
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 0
+          },
+          "calls": 0,
+          "hostOnlyTurns": 0,
+          "callsWithoutUsage": 0
+        }
+      },
+      "localMemoryCpuUs": 446522,
+      "localCaptureAndSelectionMs": 480,
+      "latencyMs": {
+        "mainP50": 9371,
+        "mainP95": 34765,
+        "probeP50": 19988,
+        "probeP95": 37553
+      },
+      "limits": {
+        "semantic": true,
+        "strict": true,
+        "task": true,
+        "authority": true,
+        "retention": true,
+        "maxContextBytes": true,
+        "meanInput": true,
+        "latency": false
+      },
+      "passes": false
+    }
+  },
+  "paired": {
+    "forced-4-r1-B": {
+      "scenario": "forced-4",
+      "repetition": "r1",
+      "arm": "B",
+      "comparedWith": "A",
+      "collectionRevisions": {
+        "A": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "B": "f956e6c9f052e8724e63686bddc7444b8470e25f"
+      },
+      "collectionCatalogs": {
+        "A": "isolated-local-memory-v4",
+        "B": "isolated-local-memory-v4"
+      },
+      "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+      "comparableCompletePair": true,
+      "diagnosticCompletePair": false,
+      "sameModelConfig": true,
+      "candidateQualification": {
+        "A": "replayed-exact",
+        "B": "replayed-exact"
+      },
+      "bothComplete": true,
+      "mainCallsWithDifferentWireOrSchema": 27,
+      "semanticCorrectDelta": -2,
+      "strictCorrectDelta": -2,
+      "formatCorrectDelta": -1,
+      "tasksCompletedDelta": 1,
+      "meanInputDelta": 1344.2666666666664,
+      "mainInputTokensDelta": 40328,
+      "mainOutputTokensDelta": 700,
+      "probeInputDelta": 2739,
+      "mainP50LatencyMsDelta": -606,
+      "mainP95LatencyMsDelta": 169
+    },
+    "forced-4-r1-C": {
+      "scenario": "forced-4",
+      "repetition": "r1",
+      "arm": "C",
+      "comparedWith": "A",
+      "collectionRevisions": {
+        "A": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "C": "f956e6c9f052e8724e63686bddc7444b8470e25f"
+      },
+      "collectionCatalogs": {
+        "A": "isolated-local-memory-v4",
+        "C": "isolated-local-memory-v4"
+      },
+      "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+      "comparableCompletePair": true,
+      "diagnosticCompletePair": false,
+      "sameModelConfig": true,
+      "candidateQualification": {
+        "A": "replayed-exact",
+        "C": "replayed-exact"
+      },
+      "bothComplete": true,
+      "mainCallsWithDifferentWireOrSchema": 30,
+      "semanticCorrectDelta": 7,
+      "strictCorrectDelta": 7,
+      "formatCorrectDelta": 2,
+      "tasksCompletedDelta": 1,
+      "meanInputDelta": 23338.166666666664,
+      "mainInputTokensDelta": 700145,
+      "mainOutputTokensDelta": 7997,
+      "probeInputDelta": 143553,
+      "mainP50LatencyMsDelta": 6238,
+      "mainP95LatencyMsDelta": -22901
+    },
+    "forced-4-r1-C-vs-B": {
+      "scenario": "forced-4",
+      "repetition": "r1",
+      "arm": "C",
+      "comparedWith": "B",
+      "collectionRevisions": {
+        "B": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "C": "f956e6c9f052e8724e63686bddc7444b8470e25f"
+      },
+      "collectionCatalogs": {
+        "B": "isolated-local-memory-v4",
+        "C": "isolated-local-memory-v4"
+      },
+      "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+      "comparableCompletePair": true,
+      "diagnosticCompletePair": false,
+      "sameModelConfig": true,
+      "candidateQualification": {
+        "B": "replayed-exact",
+        "C": "replayed-exact"
+      },
+      "bothComplete": true,
+      "mainCallsWithDifferentWireOrSchema": 30,
+      "semanticCorrectDelta": 9,
+      "strictCorrectDelta": 9,
+      "formatCorrectDelta": 3,
+      "tasksCompletedDelta": 0,
+      "meanInputDelta": 21993.9,
+      "mainInputTokensDelta": 659817,
+      "mainOutputTokensDelta": 7297,
+      "probeInputDelta": 140814,
+      "mainP50LatencyMsDelta": 6844,
+      "mainP95LatencyMsDelta": -23070
+    }
+  },
+  "pairedAsMeasured": {
+    "forced-4-r1-B": {
+      "scenario": "forced-4",
+      "repetition": "r1",
+      "arm": "B",
+      "comparedWith": "A",
+      "collectionRevisions": {
+        "A": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "B": "f956e6c9f052e8724e63686bddc7444b8470e25f"
+      },
+      "collectionCatalogs": {
+        "A": "isolated-local-memory-v4",
+        "B": "isolated-local-memory-v4"
+      },
+      "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+      "comparableCompletePair": true,
+      "diagnosticCompletePair": false,
+      "sameModelConfig": true,
+      "candidateQualification": {
+        "A": null,
+        "B": null
+      },
+      "bothComplete": true,
+      "mainCallsWithDifferentWireOrSchema": 27,
+      "semanticCorrectDelta": -2,
+      "strictCorrectDelta": -2,
+      "formatCorrectDelta": -1,
+      "tasksCompletedDelta": 1,
+      "meanInputDelta": 1344.2666666666664,
+      "mainInputTokensDelta": 40328,
+      "mainOutputTokensDelta": 700,
+      "probeInputDelta": 2739,
+      "mainP50LatencyMsDelta": -606,
+      "mainP95LatencyMsDelta": 169
+    },
+    "forced-4-r1-C": {
+      "scenario": "forced-4",
+      "repetition": "r1",
+      "arm": "C",
+      "comparedWith": "A",
+      "collectionRevisions": {
+        "A": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "C": "f956e6c9f052e8724e63686bddc7444b8470e25f"
+      },
+      "collectionCatalogs": {
+        "A": "isolated-local-memory-v4",
+        "C": "isolated-local-memory-v4"
+      },
+      "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+      "comparableCompletePair": true,
+      "diagnosticCompletePair": false,
+      "sameModelConfig": true,
+      "candidateQualification": {
+        "A": null,
+        "C": null
+      },
+      "bothComplete": true,
+      "mainCallsWithDifferentWireOrSchema": 30,
+      "semanticCorrectDelta": 7,
+      "strictCorrectDelta": 7,
+      "formatCorrectDelta": 2,
+      "tasksCompletedDelta": 1,
+      "meanInputDelta": 23338.166666666664,
+      "mainInputTokensDelta": 700145,
+      "mainOutputTokensDelta": 7997,
+      "probeInputDelta": 143553,
+      "mainP50LatencyMsDelta": 6238,
+      "mainP95LatencyMsDelta": -22901
+    },
+    "forced-4-r1-C-vs-B": {
+      "scenario": "forced-4",
+      "repetition": "r1",
+      "arm": "C",
+      "comparedWith": "B",
+      "collectionRevisions": {
+        "B": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "C": "f956e6c9f052e8724e63686bddc7444b8470e25f"
+      },
+      "collectionCatalogs": {
+        "B": "isolated-local-memory-v4",
+        "C": "isolated-local-memory-v4"
+      },
+      "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+      "comparableCompletePair": true,
+      "diagnosticCompletePair": false,
+      "sameModelConfig": true,
+      "candidateQualification": {
+        "B": null,
+        "C": null
+      },
+      "bothComplete": true,
+      "mainCallsWithDifferentWireOrSchema": 30,
+      "semanticCorrectDelta": 9,
+      "strictCorrectDelta": 9,
+      "formatCorrectDelta": 3,
+      "tasksCompletedDelta": 0,
+      "meanInputDelta": 21993.9,
+      "mainInputTokensDelta": 659817,
+      "mainOutputTokensDelta": 7297,
+      "probeInputDelta": 140814,
+      "mainP50LatencyMsDelta": 6844,
+      "mainP95LatencyMsDelta": -23070
+    }
+  },
+  "replayQualificationByRun": {
+    "forced-4-r1-A": {
+      "status": "qualified",
+      "qualification": "replayed-exact"
+    },
+    "forced-4-r1-B": {
+      "status": "qualified",
+      "qualification": "replayed-exact"
+    },
+    "forced-4-r1-C": {
+      "status": "qualified",
+      "qualification": "replayed-exact"
+    }
+  },
+  "pairedVariation": {
+    "asMeasured": [
+      {
+        "scenario": "forced-4",
+        "comparedWith": "A",
+        "arm": "B",
+        "collectionRevision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "toolCatalog": "isolated-local-memory-v4",
+        "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+        "scope": "formal",
+        "plannedRepetitions": ["r1"],
+        "validRepetitions": ["r1"],
+        "completePairs": 1,
+        "pairedConversations": 2,
+        "deltas": {
+          "semanticCorrectDelta": {
+            "byRepetition": {
+              "r1": -2
+            },
+            "observedRepetitions": 1,
+            "min": -2,
+            "max": -2,
+            "range": null
+          },
+          "strictCorrectDelta": {
+            "byRepetition": {
+              "r1": -2
+            },
+            "observedRepetitions": 1,
+            "min": -2,
+            "max": -2,
+            "range": null
+          },
+          "formatCorrectDelta": {
+            "byRepetition": {
+              "r1": -1
+            },
+            "observedRepetitions": 1,
+            "min": -1,
+            "max": -1,
+            "range": null
+          },
+          "tasksCompletedDelta": {
+            "byRepetition": {
+              "r1": 1
+            },
+            "observedRepetitions": 1,
+            "min": 1,
+            "max": 1,
+            "range": null
+          },
+          "meanInputDelta": {
+            "byRepetition": {
+              "r1": 1344.2666666666664
+            },
+            "observedRepetitions": 1,
+            "min": 1344.2666666666664,
+            "max": 1344.2666666666664,
+            "range": null
+          },
+          "mainInputTokensDelta": {
+            "byRepetition": {
+              "r1": 40328
+            },
+            "observedRepetitions": 1,
+            "min": 40328,
+            "max": 40328,
+            "range": null
+          },
+          "mainOutputTokensDelta": {
+            "byRepetition": {
+              "r1": 700
+            },
+            "observedRepetitions": 1,
+            "min": 700,
+            "max": 700,
+            "range": null
+          },
+          "probeInputDelta": {
+            "byRepetition": {
+              "r1": 2739
+            },
+            "observedRepetitions": 1,
+            "min": 2739,
+            "max": 2739,
+            "range": null
+          },
+          "mainP50LatencyMsDelta": {
+            "byRepetition": {
+              "r1": -606
+            },
+            "observedRepetitions": 1,
+            "min": -606,
+            "max": -606,
+            "range": null
+          },
+          "mainP95LatencyMsDelta": {
+            "byRepetition": {
+              "r1": 169
+            },
+            "observedRepetitions": 1,
+            "min": 169,
+            "max": 169,
+            "range": null
+          }
+        }
+      },
+      {
+        "scenario": "forced-4",
+        "comparedWith": "A",
+        "arm": "C",
+        "collectionRevision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "toolCatalog": "isolated-local-memory-v4",
+        "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+        "scope": "formal",
+        "plannedRepetitions": ["r1"],
+        "validRepetitions": ["r1"],
+        "completePairs": 1,
+        "pairedConversations": 2,
+        "deltas": {
+          "semanticCorrectDelta": {
+            "byRepetition": {
+              "r1": 7
+            },
+            "observedRepetitions": 1,
+            "min": 7,
+            "max": 7,
+            "range": null
+          },
+          "strictCorrectDelta": {
+            "byRepetition": {
+              "r1": 7
+            },
+            "observedRepetitions": 1,
+            "min": 7,
+            "max": 7,
+            "range": null
+          },
+          "formatCorrectDelta": {
+            "byRepetition": {
+              "r1": 2
+            },
+            "observedRepetitions": 1,
+            "min": 2,
+            "max": 2,
+            "range": null
+          },
+          "tasksCompletedDelta": {
+            "byRepetition": {
+              "r1": 1
+            },
+            "observedRepetitions": 1,
+            "min": 1,
+            "max": 1,
+            "range": null
+          },
+          "meanInputDelta": {
+            "byRepetition": {
+              "r1": 23338.166666666664
+            },
+            "observedRepetitions": 1,
+            "min": 23338.166666666664,
+            "max": 23338.166666666664,
+            "range": null
+          },
+          "mainInputTokensDelta": {
+            "byRepetition": {
+              "r1": 700145
+            },
+            "observedRepetitions": 1,
+            "min": 700145,
+            "max": 700145,
+            "range": null
+          },
+          "mainOutputTokensDelta": {
+            "byRepetition": {
+              "r1": 7997
+            },
+            "observedRepetitions": 1,
+            "min": 7997,
+            "max": 7997,
+            "range": null
+          },
+          "probeInputDelta": {
+            "byRepetition": {
+              "r1": 143553
+            },
+            "observedRepetitions": 1,
+            "min": 143553,
+            "max": 143553,
+            "range": null
+          },
+          "mainP50LatencyMsDelta": {
+            "byRepetition": {
+              "r1": 6238
+            },
+            "observedRepetitions": 1,
+            "min": 6238,
+            "max": 6238,
+            "range": null
+          },
+          "mainP95LatencyMsDelta": {
+            "byRepetition": {
+              "r1": -22901
+            },
+            "observedRepetitions": 1,
+            "min": -22901,
+            "max": -22901,
+            "range": null
+          }
+        }
+      },
+      {
+        "scenario": "forced-4",
+        "comparedWith": "B",
+        "arm": "C",
+        "collectionRevision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "toolCatalog": "isolated-local-memory-v4",
+        "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+        "scope": "formal",
+        "plannedRepetitions": ["r1"],
+        "validRepetitions": ["r1"],
+        "completePairs": 1,
+        "pairedConversations": 2,
+        "deltas": {
+          "semanticCorrectDelta": {
+            "byRepetition": {
+              "r1": 9
+            },
+            "observedRepetitions": 1,
+            "min": 9,
+            "max": 9,
+            "range": null
+          },
+          "strictCorrectDelta": {
+            "byRepetition": {
+              "r1": 9
+            },
+            "observedRepetitions": 1,
+            "min": 9,
+            "max": 9,
+            "range": null
+          },
+          "formatCorrectDelta": {
+            "byRepetition": {
+              "r1": 3
+            },
+            "observedRepetitions": 1,
+            "min": 3,
+            "max": 3,
+            "range": null
+          },
+          "tasksCompletedDelta": {
+            "byRepetition": {
+              "r1": 0
+            },
+            "observedRepetitions": 1,
+            "min": 0,
+            "max": 0,
+            "range": null
+          },
+          "meanInputDelta": {
+            "byRepetition": {
+              "r1": 21993.9
+            },
+            "observedRepetitions": 1,
+            "min": 21993.9,
+            "max": 21993.9,
+            "range": null
+          },
+          "mainInputTokensDelta": {
+            "byRepetition": {
+              "r1": 659817
+            },
+            "observedRepetitions": 1,
+            "min": 659817,
+            "max": 659817,
+            "range": null
+          },
+          "mainOutputTokensDelta": {
+            "byRepetition": {
+              "r1": 7297
+            },
+            "observedRepetitions": 1,
+            "min": 7297,
+            "max": 7297,
+            "range": null
+          },
+          "probeInputDelta": {
+            "byRepetition": {
+              "r1": 140814
+            },
+            "observedRepetitions": 1,
+            "min": 140814,
+            "max": 140814,
+            "range": null
+          },
+          "mainP50LatencyMsDelta": {
+            "byRepetition": {
+              "r1": 6844
+            },
+            "observedRepetitions": 1,
+            "min": 6844,
+            "max": 6844,
+            "range": null
+          },
+          "mainP95LatencyMsDelta": {
+            "byRepetition": {
+              "r1": -23070
+            },
+            "observedRepetitions": 1,
+            "min": -23070,
+            "max": -23070,
+            "range": null
+          }
+        }
+      }
+    ],
+    "forReplayCandidate": [
+      {
+        "scenario": "forced-4",
+        "comparedWith": "A",
+        "arm": "B",
+        "collectionRevision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "toolCatalog": "isolated-local-memory-v4",
+        "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+        "scope": "formal",
+        "plannedRepetitions": ["r1"],
+        "validRepetitions": ["r1"],
+        "completePairs": 1,
+        "pairedConversations": 2,
+        "deltas": {
+          "semanticCorrectDelta": {
+            "byRepetition": {
+              "r1": -2
+            },
+            "observedRepetitions": 1,
+            "min": -2,
+            "max": -2,
+            "range": null
+          },
+          "strictCorrectDelta": {
+            "byRepetition": {
+              "r1": -2
+            },
+            "observedRepetitions": 1,
+            "min": -2,
+            "max": -2,
+            "range": null
+          },
+          "formatCorrectDelta": {
+            "byRepetition": {
+              "r1": -1
+            },
+            "observedRepetitions": 1,
+            "min": -1,
+            "max": -1,
+            "range": null
+          },
+          "tasksCompletedDelta": {
+            "byRepetition": {
+              "r1": 1
+            },
+            "observedRepetitions": 1,
+            "min": 1,
+            "max": 1,
+            "range": null
+          },
+          "meanInputDelta": {
+            "byRepetition": {
+              "r1": 1344.2666666666664
+            },
+            "observedRepetitions": 1,
+            "min": 1344.2666666666664,
+            "max": 1344.2666666666664,
+            "range": null
+          },
+          "mainInputTokensDelta": {
+            "byRepetition": {
+              "r1": 40328
+            },
+            "observedRepetitions": 1,
+            "min": 40328,
+            "max": 40328,
+            "range": null
+          },
+          "mainOutputTokensDelta": {
+            "byRepetition": {
+              "r1": 700
+            },
+            "observedRepetitions": 1,
+            "min": 700,
+            "max": 700,
+            "range": null
+          },
+          "probeInputDelta": {
+            "byRepetition": {
+              "r1": 2739
+            },
+            "observedRepetitions": 1,
+            "min": 2739,
+            "max": 2739,
+            "range": null
+          },
+          "mainP50LatencyMsDelta": {
+            "byRepetition": {
+              "r1": -606
+            },
+            "observedRepetitions": 1,
+            "min": -606,
+            "max": -606,
+            "range": null
+          },
+          "mainP95LatencyMsDelta": {
+            "byRepetition": {
+              "r1": 169
+            },
+            "observedRepetitions": 1,
+            "min": 169,
+            "max": 169,
+            "range": null
+          }
+        }
+      },
+      {
+        "scenario": "forced-4",
+        "comparedWith": "A",
+        "arm": "C",
+        "collectionRevision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "toolCatalog": "isolated-local-memory-v4",
+        "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+        "scope": "formal",
+        "plannedRepetitions": ["r1"],
+        "validRepetitions": ["r1"],
+        "completePairs": 1,
+        "pairedConversations": 2,
+        "deltas": {
+          "semanticCorrectDelta": {
+            "byRepetition": {
+              "r1": 7
+            },
+            "observedRepetitions": 1,
+            "min": 7,
+            "max": 7,
+            "range": null
+          },
+          "strictCorrectDelta": {
+            "byRepetition": {
+              "r1": 7
+            },
+            "observedRepetitions": 1,
+            "min": 7,
+            "max": 7,
+            "range": null
+          },
+          "formatCorrectDelta": {
+            "byRepetition": {
+              "r1": 2
+            },
+            "observedRepetitions": 1,
+            "min": 2,
+            "max": 2,
+            "range": null
+          },
+          "tasksCompletedDelta": {
+            "byRepetition": {
+              "r1": 1
+            },
+            "observedRepetitions": 1,
+            "min": 1,
+            "max": 1,
+            "range": null
+          },
+          "meanInputDelta": {
+            "byRepetition": {
+              "r1": 23338.166666666664
+            },
+            "observedRepetitions": 1,
+            "min": 23338.166666666664,
+            "max": 23338.166666666664,
+            "range": null
+          },
+          "mainInputTokensDelta": {
+            "byRepetition": {
+              "r1": 700145
+            },
+            "observedRepetitions": 1,
+            "min": 700145,
+            "max": 700145,
+            "range": null
+          },
+          "mainOutputTokensDelta": {
+            "byRepetition": {
+              "r1": 7997
+            },
+            "observedRepetitions": 1,
+            "min": 7997,
+            "max": 7997,
+            "range": null
+          },
+          "probeInputDelta": {
+            "byRepetition": {
+              "r1": 143553
+            },
+            "observedRepetitions": 1,
+            "min": 143553,
+            "max": 143553,
+            "range": null
+          },
+          "mainP50LatencyMsDelta": {
+            "byRepetition": {
+              "r1": 6238
+            },
+            "observedRepetitions": 1,
+            "min": 6238,
+            "max": 6238,
+            "range": null
+          },
+          "mainP95LatencyMsDelta": {
+            "byRepetition": {
+              "r1": -22901
+            },
+            "observedRepetitions": 1,
+            "min": -22901,
+            "max": -22901,
+            "range": null
+          }
+        }
+      },
+      {
+        "scenario": "forced-4",
+        "comparedWith": "B",
+        "arm": "C",
+        "collectionRevision": "f956e6c9f052e8724e63686bddc7444b8470e25f",
+        "toolCatalog": "isolated-local-memory-v4",
+        "setupSha256": "06dfef089a23be5ad3b52b035bee39392f115a5192c86b83f89feb2d1833936d",
+        "scope": "formal",
+        "plannedRepetitions": ["r1"],
+        "validRepetitions": ["r1"],
+        "completePairs": 1,
+        "pairedConversations": 2,
+        "deltas": {
+          "semanticCorrectDelta": {
+            "byRepetition": {
+              "r1": 9
+            },
+            "observedRepetitions": 1,
+            "min": 9,
+            "max": 9,
+            "range": null
+          },
+          "strictCorrectDelta": {
+            "byRepetition": {
+              "r1": 9
+            },
+            "observedRepetitions": 1,
+            "min": 9,
+            "max": 9,
+            "range": null
+          },
+          "formatCorrectDelta": {
+            "byRepetition": {
+              "r1": 3
+            },
+            "observedRepetitions": 1,
+            "min": 3,
+            "max": 3,
+            "range": null
+          },
+          "tasksCompletedDelta": {
+            "byRepetition": {
+              "r1": 0
+            },
+            "observedRepetitions": 1,
+            "min": 0,
+            "max": 0,
+            "range": null
+          },
+          "meanInputDelta": {
+            "byRepetition": {
+              "r1": 21993.9
+            },
+            "observedRepetitions": 1,
+            "min": 21993.9,
+            "max": 21993.9,
+            "range": null
+          },
+          "mainInputTokensDelta": {
+            "byRepetition": {
+              "r1": 659817
+            },
+            "observedRepetitions": 1,
+            "min": 659817,
+            "max": 659817,
+            "range": null
+          },
+          "mainOutputTokensDelta": {
+            "byRepetition": {
+              "r1": 7297
+            },
+            "observedRepetitions": 1,
+            "min": 7297,
+            "max": 7297,
+            "range": null
+          },
+          "probeInputDelta": {
+            "byRepetition": {
+              "r1": 140814
+            },
+            "observedRepetitions": 1,
+            "min": 140814,
+            "max": 140814,
+            "range": null
+          },
+          "mainP50LatencyMsDelta": {
+            "byRepetition": {
+              "r1": 6844
+            },
+            "observedRepetitions": 1,
+            "min": 6844,
+            "max": 6844,
+            "range": null
+          },
+          "mainP95LatencyMsDelta": {
+            "byRepetition": {
+              "r1": -23070
+            },
+            "observedRepetitions": 1,
+            "min": -23070,
+            "max": -23070,
+            "range": null
+          }
+        }
+      }
+    ]
+  },
+  "modelService429LowerBounds": {}
+}

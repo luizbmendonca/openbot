@@ -537,6 +537,31 @@ export function Sidebar(props: SidebarProps) {
               <MessageIcon />
               <span>Message</span>
             </button>
+            <Show when={props.appInfo?.installation}>
+              {(metadata) => (
+                <details class="installation-details">
+                  <summary>Installation details</summary>
+                  <p>
+                    {props.appInfo?.name} {props.appInfo?.version} · {props.appInfo?.platform}{" "}
+                    {metadata().architecture}
+                  </p>
+                  <p>
+                    Source: {metadata().repository} ·{" "}
+                    {metadata().revision ?? "revision unavailable"}
+                  </p>
+                  <p>Update channel: {metadata().updateChannel}</p>
+                  <Show
+                    when={
+                      props.appInfo?.platform === "win32" &&
+                      props.updateStatus.phase === "unsupported"
+                    }
+                  >
+                    <p>{props.updateStatus.message}</p>
+                  </Show>
+                  <p>Profile: {metadata().profile}</p>
+                </details>
+              )}
+            </Show>
             <Show when={popoverError()}>
               {(message) => <p class="account-popover-error">{message()}</p>}
             </Show>

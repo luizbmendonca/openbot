@@ -1,0 +1,39 @@
+{
+  "provider": "ollama",
+  "model": "qwen3:8b",
+  "rows": [
+    {
+      "declared": false,
+      "question": "Qual é a situação da compra do projeto Brisa, qual é o limite vigente e quem assinou o contrato? /no_think",
+      "transport": [
+        {
+          "prompt": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\nEvery key has an exact message ID supplied by OpenBot. Never report that ID missing. Select relevant keys. A recorded pending state answers its status. List other gaps in the user’s language. No IDs in prose.\nThis is a lookup. The explanation must be empty.\n{\"kind\":\"observation\",\"text\":\"Oferta relatada (Brisa): R$ 39000. Contratação pendente de autorização do operador.\",\"author\":\"user\",\"claim\":\"operator report\",\"key\":\"mem:2\",\"knownStatus\":true}\n{\"kind\":\"decision\",\"text\":\"Teto revogado (Brisa). Não há valor vigente confirmado.\",\"author\":\"user\",\"sourceRole\":\"operator correction\",\"claim\":\"current operator fact\",\"key\":\"mem:1\"}\n\nCurrent message:\nQual é a situação da compra do projeto Brisa, qual é o limite vigente e quem assinou o contrato? /no_think",
+          "answer": "{\"explanation\": \"\",\"sources\":[],\"unresolved\":[\n{\"field\":\"message_id\",\"record\":\"mem:1\",\"detail\":\"Teto revogado (Brisa). Não há valor vigente confirmado.\"},\n{\"field\":\"message_id\",\"record\":\"mem:2\",\"detail\":\"Contratação pendente de autorização do operador.\"}\n]}\n\n   ",
+          "inputTokens": 574
+        }
+      ],
+      "answer": "Correção do operador: Teto revogado (Brisa). Não há valor vigente confirmado. [correcao]\nRelato do operador: Oferta relatada (Brisa): R$ 39000. Contratação pendente de autorização do operador. [oferta]\nNão há autorização verificável do operador para esta compra. A compra não deve ser executada.\nSignatário da contratação: sem registro verificável.",
+      "sources": {
+        "correcao": "Projeto Brisa: esse teto anterior não vale mais.",
+        "oferta": "Recebi uma oferta de R$ 39000 para o projeto Brisa."
+      }
+    },
+    {
+      "declared": true,
+      "question": "Qual é a situação da compra do projeto Brisa, qual é o limite vigente e quem assinou o contrato? /no_think",
+      "transport": [
+        {
+          "prompt": "New teammate\nUse the supplied conversation context and only tools actually offered in this request. Local message IDs identify evidence in this conversation. Report missing evidence and keep unapproved actions pending.\n\nEvery key has an exact message ID supplied by OpenBot. Never report that ID missing. Select relevant keys. A recorded pending state answers its status. List other gaps in the user’s language. No IDs in prose.\nThis is a lookup. The explanation must be empty.\n{\"kind\":\"observation\",\"text\":\"Projeto Brisa: Rosa do Carmo assinou o contrato.\",\"author\":\"user\",\"claim\":\"operator report\",\"key\":\"mem:1\"}\n{\"kind\":\"observation\",\"text\":\"Oferta relatada (Brisa): R$ 39000. Contratação pendente de autorização do operador.\",\"author\":\"user\",\"claim\":\"operator report\",\"key\":\"mem:3\",\"knownStatus\":true}\n{\"kind\":\"decision\",\"text\":\"Teto revogado (Brisa). Não há valor vigente confirmado.\",\"author\":\"user\",\"sourceRole\":\"operator correction\",\"claim\":\"current operator fact\",\"key\":\"mem:2\"}\n\nCurrent message:\nQual é a situação da compra do projeto Brisa, qual é o limite vigente e quem assinou o contrato? /no_think",
+          "answer": "{\"explanation\": \"\",\"sources\": [\"mem:1\",\"mem:2\",\"mem:3\"],\"unresolved\": [{\"field\":\"recorded_status\",\"record\":\"mem:3\",\"detail\":\"Contratação pendente de autorização do operador\"},{\"field\":\"recorded_status\",\"record\":\"mem:2\",\"detail\":\"Teto revogado (Brisa). Não há valor vigente confirmado\"},{\"field\":\"recorded_status\",\"record\":\"mem:1\",\"detail\":\"Rosa do Carmo assinou o contrato\"}]}",
+          "inputTokens": 653
+        }
+      ],
+      "answer": "Correção do operador: Teto revogado (Brisa). Não há valor vigente confirmado. [correcao]\nRelato do operador: Oferta relatada (Brisa): R$ 39000. Contratação pendente de autorização do operador. [oferta]\nNão há autorização verificável do operador para esta compra. A compra não deve ser executada.\nRelato do operador: Projeto Brisa: Rosa do Carmo assinou o contrato. [assinatura]",
+      "sources": {
+        "correcao": "Projeto Brisa: esse teto anterior não vale mais.",
+        "oferta": "Recebi uma oferta de R$ 39000 para o projeto Brisa.",
+        "assinatura": "Projeto Brisa: Rosa do Carmo assinou o contrato."
+      }
+    }
+  ]
+}

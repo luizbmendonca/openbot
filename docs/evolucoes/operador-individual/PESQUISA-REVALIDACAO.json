@@ -1,0 +1,511 @@
+{
+  "dataLocal": "2026-12-12",
+  "revisaoBase": "7d3d150f62ab339f54fbe9e53b95add7039e30dd",
+  "buildDesktopSHA256": "3a6c836aab435d6e63d342df77b440b8c9aed51034141e4301277dcd669cca1f",
+  "ambiente": "Build local do candidato com alterações sobre a revisão base. Electron em macOS 26.7.3 arm64. Perfis descartáveis.",
+  "referencias": {
+    "trechoLiteral": "https://www.w3.org/TR/annotation-model/#text-quote-selector",
+    "indiceTransacional": "https://sqlite.org/fts5.html#external_content_table_pitfalls"
+  },
+  "controle": {
+    "roteiro": "scripts/pilot/research-answer-desktop.mjs",
+    "comando": "node scripts/pilot/research-answer-desktop.mjs SAIDA.json --replay --entry=chat --mode=auto",
+    "provedor": "Fixture HTTP local no formato de LM Studio. Modelo simulado, trechos gravados, zero contas externas. O provedor não informou tokens.",
+    "janelaConfiguradaTokens": 32768,
+    "G01_G06": {
+      "percursoChat": "O texto pede um auxiliar e inclui duas URLs. Enviar abre a prévia de pesquisa. O operador revisa a lista e inicia a execução.",
+      "percursoCompositor": "O operador abre a ferramenta, preenche suas URLs e inicia a execução.",
+      "politica": "O ensaio fixa um modo por execução. Em auto, a fixture escolhe e justifica a rota. O perfil conta o mesmo número de agentes antes e depois. A sessão de pesquisa usa o ID de tentativa.",
+      "matriz": [
+        {
+          "entrada": "chat",
+          "modo": "off",
+          "rota": "direct",
+          "justificativa": "Delegation is disabled.",
+          "botId": "bot-c5d4b44f-ebab-408f-86eb-ad7479ed672f",
+          "tentativaId": "ea23de36-77b5-4af9-8a7c-63a822e8f906",
+          "perfisAntesDepois": [1, 1],
+          "estadoAoReabrir": "completed",
+          "trechosPorURL": [
+            {
+              "url": "http://127.0.0.1:52298/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:52298/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "pedidos": [
+            {
+              "phase": "answer",
+              "promptBytes": 7509,
+              "rawPageMarkers": [0, 1]
+            }
+          ]
+        },
+        {
+          "entrada": "chat",
+          "modo": "auto",
+          "rota": "ephemeral",
+          "justificativa": "Compare the two authorized sources.",
+          "botId": "bot-fd22714d-ee7b-4b37-ba8c-705861242ab7",
+          "tentativaId": "b7daa2a8-7b17-4c01-b7c2-a70ebfd7e175",
+          "perfisAntesDepois": [1, 1],
+          "estadoAoReabrir": "completed",
+          "trechosPorURL": [
+            {
+              "url": "http://127.0.0.1:52315/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:52315/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "pedidos": [
+            {
+              "phase": "router",
+              "promptBytes": 804,
+              "rawPageMarkers": []
+            },
+            {
+              "phase": "answer",
+              "promptBytes": 7492,
+              "rawPageMarkers": [0, 1]
+            }
+          ]
+        },
+        {
+          "entrada": "chat",
+          "modo": "required",
+          "rota": "ephemeral",
+          "justificativa": "The operator requires a separate executor.",
+          "botId": "bot-513050df-7457-43f2-98b4-1f544871eb52",
+          "tentativaId": "7fc87683-3e37-45e8-b901-d2a1dbfe5251",
+          "perfisAntesDepois": [1, 1],
+          "estadoAoReabrir": "completed",
+          "trechosPorURL": [
+            {
+              "url": "http://127.0.0.1:52333/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:52333/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "pedidos": [
+            {
+              "phase": "answer",
+              "promptBytes": 7492,
+              "rawPageMarkers": [0, 1]
+            }
+          ]
+        },
+        {
+          "entrada": "composer",
+          "modo": "off",
+          "rota": "direct",
+          "justificativa": "Delegation is disabled.",
+          "botId": "bot-42504371-255b-4b8a-a76e-c648d0e14cef",
+          "tentativaId": "3c3d6c4b-efad-40b0-872d-14835ecc6ae2",
+          "perfisAntesDepois": [1, 1],
+          "estadoAoReabrir": "completed",
+          "trechosPorURL": [
+            {
+              "url": "http://127.0.0.1:52346/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:52346/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "pedidos": [
+            {
+              "phase": "answer",
+              "promptBytes": 7509,
+              "rawPageMarkers": [0, 1]
+            }
+          ]
+        },
+        {
+          "entrada": "composer",
+          "modo": "auto",
+          "rota": "ephemeral",
+          "justificativa": "Compare the two authorized sources.",
+          "botId": "bot-e0317464-82b8-4289-a440-b7647536f4c4",
+          "tentativaId": "3197895c-2e53-4c42-b619-284c01989e36",
+          "perfisAntesDepois": [1, 1],
+          "estadoAoReabrir": "completed",
+          "trechosPorURL": [
+            {
+              "url": "http://127.0.0.1:52366/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:52366/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "pedidos": [
+            {
+              "phase": "router",
+              "promptBytes": 804,
+              "rawPageMarkers": []
+            },
+            {
+              "phase": "answer",
+              "promptBytes": 7492,
+              "rawPageMarkers": [0, 1]
+            }
+          ]
+        },
+        {
+          "entrada": "composer",
+          "modo": "required",
+          "rota": "ephemeral",
+          "justificativa": "The operator requires a separate executor.",
+          "botId": "bot-bc44bfd3-2712-4fa7-bc3b-ea097b20d4a1",
+          "tentativaId": "a94bc3eb-e6ae-4ae4-ac54-7c37fef62b1a",
+          "perfisAntesDepois": [1, 1],
+          "estadoAoReabrir": "completed",
+          "trechosPorURL": [
+            {
+              "url": "http://127.0.0.1:52382/0",
+              "quote": "Prazo publicado: 12 de abril."
+            },
+            {
+              "url": "http://127.0.0.1:52382/1",
+              "quote": "Prazo publicado: 19 de abril."
+            }
+          ],
+          "pedidos": [
+            {
+              "phase": "answer",
+              "promptBytes": 7492,
+              "rawPageMarkers": [0, 1]
+            }
+          ]
+        }
+      ]
+    },
+    "G05": {
+      "comandoAdicional": "--entry=chat --one-citation --mode=auto",
+      "retornoDoModelo": {
+        "citacoes": 1,
+        "pendencias": []
+      },
+      "botId": "bot-3f4165f6-6190-4adb-ad08-99fed917f9d9",
+      "tentativaId": "02e28c31-de27-402d-9015-d1fe7a1fc602",
+      "estadoAoReabrir": "partial",
+      "trechosPorURL": [
+        {
+          "url": "http://127.0.0.1:52396/0",
+          "quote": "Prazo publicado: 12 de abril."
+        }
+      ],
+      "pendenciasEmTela": ["No verified passage: http://127.0.0.1:52396/1"],
+      "textoExibido": "Research result · partial\n\nSource evidence\nhttp://127.0.0.1:52396/0\n“Prazo publicado: 12 de abril.”\n\nhttp://127.0.0.1:52396/1\nNo verified passage.\n\nModel summary\nOnly the first deadline is quoted.\n\nPending\nNo verified passage: http://127.0.0.1:52396/1",
+      "pedidos": [
+        {
+          "phase": "router",
+          "promptBytes": 804,
+          "rawPageMarkers": []
+        },
+        {
+          "phase": "answer",
+          "promptBytes": 7492,
+          "rawPageMarkers": [0, 1]
+        }
+      ]
+    },
+    "G07": {
+      "comandoAdicional": "--entry=api --idle-retry --mode=required",
+      "primeira": {
+        "botId": "bot-8b6289b3-4cd1-402d-b093-fb6810bf6087",
+        "runId": "b4c2e616-91de-405c-8e6b-7ead928bba3b",
+        "status": "completed",
+        "started": 1797129022707,
+        "finished": 1797129023242,
+        "elapsedMs": 535,
+        "reservedTokens": 9499,
+        "usage": [
+          {
+            "inputTokens": null,
+            "outputTokens": null
+          }
+        ],
+        "findings": [
+          {
+            "url": "http://127.0.0.1:52413/0",
+            "quote": "Prazo publicado: 12 de abril."
+          },
+          {
+            "url": "http://127.0.0.1:52413/1",
+            "quote": "Prazo publicado: 19 de abril."
+          }
+        ]
+      },
+      "limitesOriginais": {
+        "tempoMs": 4000,
+        "tokens": 32000
+      },
+      "intervaloOciosoMs": 4106,
+      "aposRevogar": {
+        "priorFinished": 1797129023242,
+        "revokedAt": 1797129027348,
+        "runId": "ce3d521d-9772-49d1-9f37-34441172f607",
+        "status": "partial",
+        "sources": ["http://127.0.0.1:52413/0"],
+        "findings": [
+          {
+            "url": "http://127.0.0.1:52413/0",
+            "quote": "Prazo publicado: 12 de abril."
+          }
+        ],
+        "pending": [
+          "Unverified citation returned by model.",
+          "Part of the original page scope is no longer authorized for this attempt."
+        ],
+        "timeBudgetMs": 3465,
+        "tokenLimit": 22501,
+        "reservedTokens": 6029,
+        "elapsedMs": 33,
+        "usage": [
+          {
+            "inputTokens": null,
+            "outputTokens": null
+          }
+        ]
+      },
+      "pedidos": [
+        {
+          "phase": "answer",
+          "promptBytes": 7559,
+          "rawPageMarkers": [0, 1]
+        },
+        {
+          "phase": "answer",
+          "promptBytes": 4089,
+          "rawPageMarkers": [0]
+        }
+      ]
+    }
+  },
+  "G05Ollama": {
+    "provedor": "Ollama 0.24.0",
+    "modelo": "qwen3:8b",
+    "janelaVerificadaTokens": 16384,
+    "pesquisa": [
+      {
+        "botId": "bot-ddf399cf-80cd-4e77-9248-6823e18b68d5",
+        "id": "7e695211-820b-4cec-8e69-d68572fd584d",
+        "route": "direct",
+        "status": "completed",
+        "started": 1797128979742,
+        "finished": 1797129089904,
+        "usage": [
+          {
+            "inputTokens": 2140,
+            "outputTokens": 164
+          }
+        ],
+        "findings": [
+          {
+            "url": "http://127.0.0.1:52275/supplier/1",
+            "quote": "Prazo oficial: 12 de abril."
+          },
+          {
+            "url": "http://127.0.0.1:52275/supplier/2",
+            "quote": "Prazo oficial: 19 de abril."
+          }
+        ],
+        "pending": [],
+        "reservedTokens": 8481,
+        "elapsedMs": 110162
+      },
+      {
+        "botId": "bot-f946f930-3489-4001-b13e-2600fa6c06eb",
+        "id": "9468b2e5-f8b9-4694-86de-2b258e560e60",
+        "route": "ephemeral",
+        "status": "completed",
+        "started": 1797129090032,
+        "finished": 1797129318116,
+        "usage": [
+          {
+            "inputTokens": 2113,
+            "outputTokens": 173
+          }
+        ],
+        "findings": [
+          {
+            "url": "http://127.0.0.1:52275/supplier/1",
+            "quote": "Prazo oficial: 12 de abril."
+          },
+          {
+            "url": "http://127.0.0.1:52275/supplier/2",
+            "quote": "Prazo oficial: 19 de abril."
+          }
+        ],
+        "pending": [],
+        "reservedTokens": 8464,
+        "elapsedMs": 228084
+      }
+    ],
+    "condicoes": "Execução com inferência real local e páginas sintéticas em perfil temporário no Electron. Servidor compartilhado com outra carga do piloto. Duração inclui espera.",
+    "roteiro": "scripts/pilot/research-desktop.mjs",
+    "gabarito": "A página /supplier/1 informa 12 de abril e a /supplier/2, 19 de abril. A verificação aceita somente a resposta de retomada que associa corretamente as duas datas às respectivas URLs.",
+    "repeticoesPorRota": 1,
+    "respostasNaRetomada": [
+      {
+        "rota": "direct",
+        "texto": "\"Prazo oficial: 12 de abril.\" (http://127.0.0.1:52275/supplier/1), \"Prazo oficial: 19 de abril.\" (http://127.0.0.1:52275/supplier/2)"
+      },
+      {
+        "rota": "ephemeral",
+        "texto": "http://127.0.0.1:52275/supplier/1 (Prazo oficial: 12 de abril.), http://127.0.0.1:52275/supplier/2 (Prazo oficial: 19 de abril.)"
+      }
+    ],
+    "pedidosMedidos": [
+      {
+        "input": 2140,
+        "output": 164,
+        "latencyMs": 109760,
+        "marker": true,
+        "followup": false
+      },
+      {
+        "input": 2113,
+        "output": 173,
+        "latencyMs": 225299,
+        "marker": true,
+        "followup": false
+      },
+      {
+        "input": 1070,
+        "output": 282,
+        "latencyMs": 65123,
+        "marker": true,
+        "followup": true
+      },
+      {
+        "input": 357,
+        "output": 287,
+        "latencyMs": 35388,
+        "marker": false,
+        "followup": true
+      }
+    ],
+    "tokensPorRota": {
+      "direta": {
+        "entradaDaRetomada": 1070,
+        "totalPesquisaERetomada": 3656,
+        "marcadorBrutoNaRetomada": true
+      },
+      "efemera": {
+        "entradaDaRetomada": 357,
+        "totalPesquisaERetomada": 2930,
+        "marcadorBrutoNaRetomada": false
+      }
+    },
+    "custoMonetario": null,
+    "repeticaoSemIdInterno": {
+      "revisao": "23e86ce",
+      "protocolo": "Electron em duas aberturas, Ollama Qwen3 8B com janela 16.384, fonte sintética e inferência por loopback. As duas pesquisas são iniciadas na fase de escrita, as duas perguntas de retomada após a reabertura. O recibo permanece no aplicativo.",
+      "execucao": {
+        "model": "qwen3:8b",
+        "results": [
+          {
+            "route": "direct",
+            "usage": [
+              {
+                "inputTokens": 2043,
+                "outputTokens": 148
+              }
+            ],
+            "latencyMs": 118384,
+            "quotes": [
+              {
+                "url": "http://127.0.0.1:58946/supplier/1",
+                "quote": "Prazo oficial: 12 de abril."
+              },
+              {
+                "url": "http://127.0.0.1:58946/supplier/2",
+                "quote": "Prazo oficial: 19 de abril."
+              }
+            ],
+            "pending": [],
+            "answer": "\"Prazo oficial: 12 de abril.\" (http://127.0.0.1:58946/supplier/1) e \"Prazo oficial: 19 de abril.\" (http://127.0.0.1:58946/supplier/2)."
+          },
+          {
+            "route": "ephemeral",
+            "usage": [
+              {
+                "inputTokens": 2058,
+                "outputTokens": 178
+              }
+            ],
+            "latencyMs": 144613,
+            "quotes": [
+              {
+                "url": "http://127.0.0.1:58946/supplier/1",
+                "quote": "Prazo oficial: 12 de abril."
+              },
+              {
+                "url": "http://127.0.0.1:58946/supplier/2",
+                "quote": "Prazo oficial: 19 de abril."
+              }
+            ],
+            "pending": [],
+            "answer": "Os dois prazos são \"Prazo oficial: 12 de abril.\" (http://127.0.0.1:58946/supplier/1) e \"Prazo oficial: 19 de abril.\" (http://127.0.0.1:58946/supplier/2)."
+          }
+        ],
+        "calls": [
+          {
+            "input": 2043,
+            "output": 148,
+            "latencyMs": 117591,
+            "marker": true,
+            "followup": false
+          },
+          {
+            "input": 2058,
+            "output": 178,
+            "latencyMs": 143329,
+            "marker": true,
+            "followup": false
+          },
+          {
+            "input": 1019,
+            "output": 249,
+            "latencyMs": 54703,
+            "marker": true,
+            "followup": true
+          },
+          {
+            "input": 325,
+            "output": 302,
+            "latencyMs": 48920,
+            "marker": false,
+            "followup": true
+          }
+        ],
+        "smallerCoordinator": true
+      },
+      "tokensPorRota": [
+        {
+          "rota": "direct",
+          "entradaDoPrincipalNaRetomada": 1019,
+          "totalDaRota": 3459
+        },
+        {
+          "rota": "ephemeral",
+          "entradaDoPrincipalNaRetomada": 325,
+          "totalDaRota": 2863
+        }
+      ]
+    }
+  }
+}

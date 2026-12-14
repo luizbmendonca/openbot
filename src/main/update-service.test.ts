@@ -95,12 +95,64 @@ describe("UpdateService", () => {
     expect((await service.checkForUpdates()).phase).toBe("unsupported");
     expect(updater.checkForUpdates).not.toHaveBeenCalled();
   });
+
+  it("keeps the unsigned Windows channel manual even if the adapter emits an update", async () => {
+    const updater = new FakeUpdater();
+    const reason = "Use the Windows installer to update.";
+    const service = new UpdateService(updater as unknown as AppUpdater, {
+      currentVersion: "0.2.3",
+      enabled: supportsInstalledUpdates("win32"),
+      disabledReason: reason,
+      beforeInstall: vi.fn(),
+    });
+    service.start();
+    updater.emit("update-available", { version: "0.2.4" });
+    expect(await service.checkForUpdates()).toMatchObject({
+      phase: "unsupported",
+      message: reason,
+    });
+    expect((await service.downloadUpdate()).phase).toBe("unsupported");
+    await expect(service.installUpdate()).rejects.toThrow();
+    expect(updater.checkForUpdates).not.toHaveBeenCalled();
+    expect(updater.downloadUpdate).not.toHaveBeenCalled();
+    expect(updater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "waits for the native macOS signature result (valid=%s)",
+    async (valid) => {
+      const updater = new FakeUpdater();
+      const native = new EventEmitter();
+      const service = new UpdateService(updater as unknown as AppUpdater, {
+        currentVersion: "0.2.2",
+        enabled: true,
+        nativeMacUpdater: native,
+        beforeInstall: vi.fn(),
+      });
+      service.start(false);
+      updater.emit("update-available", { version: "0.2.3" });
+      await service.downloadUpdate();
+      updater.emit("update-downloaded", { version: "0.2.3" });
+      expect(service.getStatus().phase).toBe("downloading");
+      await expect(service.installUpdate()).rejects.toThrow();
+      if (valid) {
+        native.emit("update-downloaded");
+        await service.installUpdate();
+        expect(updater.quitAndInstall).toHaveBeenCalledOnce();
+      } else {
+        updater.emit("error", new Error("signature validation failed"));
+        native.emit("update-downloaded");
+        expect(service.getStatus().phase).toBe("error");
+        expect(updater.quitAndInstall).not.toHaveBeenCalled();
+      }
+    },
+  );
 });
 
 describe("supportsInstalledUpdates", () => {
   it.each([
     ["darwin", true],
-    ["win32", true],
+    ["win32", false],
     ["linux", false],
   ] as const)("returns %s support as %s", (platform, expected) => {
     expect(supportsInstalledUpdates(platform)).toBe(expected);

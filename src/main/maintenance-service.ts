@@ -71,6 +71,10 @@ export async function exportOpenBotData(
         "-Command",
         `Compress-Archive -LiteralPath '${powerShellLiteral(exportRoot)}' -DestinationPath '${powerShellLiteral(archiveCandidate)}' -Force`,
       ]);
+    } else if (process.platform === "linux") {
+      await execFileAsync("zip", ["-q", "-r", archiveCandidate, "OpenBot Backup"], {
+        cwd: temporaryRoot,
+      });
     } else {
       await execFileAsync("/usr/bin/ditto", [
         "-c",

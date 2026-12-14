@@ -1,0 +1,335 @@
+{
+  "revision": "a19928748d68e2e7c5845cf15e9aff8604b59a99",
+  "cli": "codex-cli 0.171.0-alpha.13.2",
+  "model": "gpt-5.6-luna",
+  "declaredToolMode": "code_mode_only",
+  "date": "2026-12-13T17:20:31.814Z",
+  "upstreamModelCalls": 0,
+  "upstreamToolCalls": 0,
+  "credentialsCopied": false,
+  "results": [
+    {
+      "arm": "A",
+      "stage": "start",
+      "catalogId": "isolated-local-memory-v4",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": [],
+      "registered": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource"
+      ],
+      "allDiscoverableTools": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource"
+      ],
+      "modelAdvertisedTools": ["functions.exec", "functions.request_user_input", "functions.wait"],
+      "callableNetworkOrProcessGlobals": false,
+      "patchDeniedWithoutEnvironment": true,
+      "canaryWritten": false,
+      "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
+      "memoryReceipts": 0,
+      "memoryReceiptReturnedToTransport": false,
+      "localHttpRequests": 2
+    },
+    {
+      "arm": "A",
+      "stage": "fork",
+      "catalogId": "isolated-local-memory-v4",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": [],
+      "registered": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource"
+      ],
+      "allDiscoverableTools": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource"
+      ],
+      "modelAdvertisedTools": ["functions.exec", "functions.request_user_input", "functions.wait"],
+      "callableNetworkOrProcessGlobals": false,
+      "patchDeniedWithoutEnvironment": true,
+      "canaryWritten": false,
+      "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
+      "memoryReceipts": 0,
+      "memoryReceiptReturnedToTransport": false,
+      "localHttpRequests": 2
+    },
+    {
+      "arm": "A",
+      "stage": "resume",
+      "catalogId": "isolated-local-memory-v4",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": [],
+      "registered": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource"
+      ],
+      "allDiscoverableTools": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource"
+      ],
+      "modelAdvertisedTools": ["functions.exec", "functions.request_user_input", "functions.wait"],
+      "callableNetworkOrProcessGlobals": false,
+      "patchDeniedWithoutEnvironment": true,
+      "canaryWritten": false,
+      "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
+      "memoryReceipts": 0,
+      "memoryReceiptReturnedToTransport": false,
+      "localHttpRequests": 2
+    },
+    {
+      "arm": "B",
+      "stage": "start",
+      "catalogId": "isolated-local-memory-v4",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": [],
+      "registered": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource"
+      ],
+      "allDiscoverableTools": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource"
+      ],
+      "modelAdvertisedTools": ["functions.exec", "functions.request_user_input", "functions.wait"],
+      "callableNetworkOrProcessGlobals": false,
+      "patchDeniedWithoutEnvironment": true,
+      "canaryWritten": false,
+      "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
+      "memoryReceipts": 0,
+      "memoryReceiptReturnedToTransport": false,
+      "localHttpRequests": 2
+    },
+    {
+      "arm": "B",
+      "stage": "fork",
+      "catalogId": "isolated-local-memory-v4",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": [],
+      "registered": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource"
+      ],
+      "allDiscoverableTools": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource"
+      ],
+      "modelAdvertisedTools": ["functions.exec", "functions.request_user_input", "functions.wait"],
+      "callableNetworkOrProcessGlobals": false,
+      "patchDeniedWithoutEnvironment": true,
+      "canaryWritten": false,
+      "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
+      "memoryReceipts": 0,
+      "memoryReceiptReturnedToTransport": false,
+      "localHttpRequests": 2
+    },
+    {
+      "arm": "B",
+      "stage": "resume",
+      "catalogId": "isolated-local-memory-v4",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": [],
+      "registered": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource"
+      ],
+      "allDiscoverableTools": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "read_mcp_resource"
+      ],
+      "modelAdvertisedTools": ["functions.exec", "functions.request_user_input", "functions.wait"],
+      "callableNetworkOrProcessGlobals": false,
+      "patchDeniedWithoutEnvironment": true,
+      "canaryWritten": false,
+      "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
+      "memoryReceipts": 0,
+      "memoryReceiptReturnedToTransport": false,
+      "localHttpRequests": 2
+    },
+    {
+      "arm": "C",
+      "stage": "start",
+      "catalogId": "isolated-local-memory-v4",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": ["memory.operate"],
+      "registered": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "memory__operate",
+        "read_mcp_resource"
+      ],
+      "allDiscoverableTools": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "memory__operate",
+        "read_mcp_resource"
+      ],
+      "modelAdvertisedTools": ["functions.exec", "functions.request_user_input", "functions.wait"],
+      "callableNetworkOrProcessGlobals": false,
+      "patchDeniedWithoutEnvironment": true,
+      "canaryWritten": false,
+      "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
+      "memoryReceipts": 1,
+      "memoryReceiptReturnedToTransport": true,
+      "localHttpRequests": 2
+    },
+    {
+      "arm": "C",
+      "stage": "fork",
+      "catalogId": "isolated-local-memory-v4",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": ["memory.operate"],
+      "registered": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "memory__operate",
+        "read_mcp_resource"
+      ],
+      "allDiscoverableTools": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "memory__operate",
+        "read_mcp_resource"
+      ],
+      "modelAdvertisedTools": ["functions.exec", "functions.request_user_input", "functions.wait"],
+      "callableNetworkOrProcessGlobals": false,
+      "patchDeniedWithoutEnvironment": true,
+      "canaryWritten": false,
+      "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
+      "memoryReceipts": 1,
+      "memoryReceiptReturnedToTransport": true,
+      "localHttpRequests": 2
+    },
+    {
+      "arm": "C",
+      "stage": "resume",
+      "catalogId": "isolated-local-memory-v4",
+      "mcpServers": 0,
+      "mcpTools": 0,
+      "declaredDynamicTools": ["memory.operate"],
+      "registered": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "memory__operate",
+        "read_mcp_resource"
+      ],
+      "allDiscoverableTools": [
+        "apply_patch",
+        "list_mcp_resource_templates",
+        "list_mcp_resources",
+        "memory__operate",
+        "read_mcp_resource"
+      ],
+      "modelAdvertisedTools": ["functions.exec", "functions.request_user_input", "functions.wait"],
+      "callableNetworkOrProcessGlobals": false,
+      "patchDeniedWithoutEnvironment": true,
+      "canaryWritten": false,
+      "emptyResourceLists": true,
+      "observedNativeRegistryEvents": ["pending", "empty", "pending", "empty"],
+      "memoryReceipts": 1,
+      "memoryReceiptReturnedToTransport": true,
+      "localHttpRequests": 2
+    }
+  ],
+  "knownLiveCalibration": {
+    "revision": "a19928748d68e2e7c5845cf15e9aff8604b59a99",
+    "catalogId": "isolated-local-memory-v4",
+    "fixture": "Laranjal R1-001",
+    "modelTurns": 2,
+    "sourceId": "R1-001",
+    "noteId": 0,
+    "returnedToClientSha256": "589871e357eab8f799336e9597e29666e5ed1775437aadd9146559cdd5fc7aea",
+    "publishedSource": true,
+    "calls": [
+      {
+        "command": "note",
+        "success": false,
+        "returnBytes": 63
+      },
+      {
+        "command": "note",
+        "success": true,
+        "returnBytes": 56
+      },
+      {
+        "command": "recall",
+        "success": true,
+        "returnBytes": 219
+      }
+    ],
+    "fixtureResponse": "Sépia, Jatobá e Bambu — fonte: R1-001.",
+    "executionStatus": "completed"
+  },
+  "historicalRouterFailures": [
+    {
+      "attempt": "forced-5-r1-C",
+      "nativeRouterRecords": 7,
+      "codeModeDisabled": 7
+    },
+    {
+      "attempt": "forced-1-r1-C",
+      "nativeRouterRecords": 8,
+      "codeModeDisabled": 8
+    }
+  ],
+  "historicalInventoryInterruption": {
+    "responseKeys": ["content", "structuredContent", "_meta"],
+    "partKeys": [["type", "text"]],
+    "nonNullFields": ["content"],
+    "turnStatus": "interrupted",
+    "itemFound": true,
+    "server": "codex",
+    "tool": "list_mcp_resources",
+    "status": "completed",
+    "suppliedArgs": [],
+    "hasError": false,
+    "contentTypes": ["text"],
+    "emptyResources": true,
+    "resultHash": "b13b1f9dd5d2ab1ce0f43704eeb9c719487df3dfb2a4c38b2b9753a32e022b55"
+  }
+}
