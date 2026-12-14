@@ -652,6 +652,48 @@ describe.sequential("AgentService", () => {
   });
 });
 
+describe.sequential("AgentService routine messages", () => {
+  it("queues a routine message once per key without a ready provider", async () => {
+    const { store, mailbox } = stores();
+    await store.initialize();
+    await mailbox.initialize();
+    await store.getOrCreate("chief");
+    service = new AgentService(store, mailbox, fakeBrowser());
+
+    const input = {
+      botId: "chief",
+      text: "Routine ROUTINE-SYNTH-9",
+      idempotencyKey: "routine.r.o",
+    };
+    const first = await service.enqueueRoutineMessage(input);
+    const again = await service.enqueueRoutineMessage(input);
+
+    expect(again.messageId).toBe(first.messageId);
+    expect(mailbox.findByIdempotencyKey("routine.r.o")).toBe(first.messageId);
+    expect(service.listQueue("chief").deliveries).toHaveLength(1);
+    expect(service.listQueue("chief").deliveries[0]).toMatchObject({ status: "queued" });
+  });
+
+  it("does not resurrect a deleted agent", async () => {
+    const { store, mailbox } = stores();
+    await store.initialize();
+    await mailbox.initialize();
+    await store.getOrCreate("sales-outbound");
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.deleteBot("sales-outbound");
+
+    await expect(
+      service.enqueueRoutineMessage({
+        botId: "sales-outbound",
+        text: "Routine",
+        idempotencyKey: "routine.r.deleted",
+      }),
+    ).rejects.toThrow("no longer exists");
+    expect(store.list().some((bot) => bot.id === "sales-outbound")).toBe(false);
+    expect(mailbox.findByIdempotencyKey("routine.r.deleted")).toBeNull();
+  });
+});
+
 describe.sequential("AgentService connections", () => {
   it("tests a Codex MCP through a host-owned ephemeral bridge thread without any login", async () => {
     process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([

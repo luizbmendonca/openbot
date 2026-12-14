@@ -577,6 +577,33 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#pendingPrompts.delete(input.requestId);
   }
 
+  /**
+   * Queues a routine's request for an existing agent, once per idempotency key. Never creates
+   * the agent and never starts a provider: the queue drains when the agent's provider is ready.
+   */
+  async enqueueRoutineMessage(input: {
+    botId: string;
+    text: string;
+    idempotencyKey: string;
+  }): Promise<{ messageId: string }> {
+    const bot = this.#store.list().find((candidate) => candidate.id === input.botId);
+    if (!bot) throw new Error("The routine's agent no longer exists.");
+    const receipt = await this.#mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: [bot.id],
+      text: input.text,
+      idempotencyKey: input.idempotencyKey,
+    });
+    const snapshot = this.#ensureSnapshot(bot.id, bot.threadId);
+    this.#syncMailboxMessages(snapshot);
+    await this.#store.updatePreview(bot.id, input.text);
+    this.#emit({ type: "bots-changed", bots: this.#store.list() });
+    this.#emitConversation(snapshot);
+    this.#emitQueue(bot.id);
+    this.#scheduleDrain(bot.id);
+    return { messageId: receipt.messageId };
+  }
+
   async #connect(
     phase: "starting" | "restarting",
     requestedProviders: readonly AgentProvider[],
