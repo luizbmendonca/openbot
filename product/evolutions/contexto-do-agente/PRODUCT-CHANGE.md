@@ -2,7 +2,7 @@
 schema_version: "product-change/1"
 product_id: "bastion"
 evolution_id: "contexto-do-agente"
-updated_at: "2026-12-14T09:40:00Z"
+updated_at: "2026-12-14T09:25:00Z"
 ---
 
 # Product Change — Criação guiada e contexto do agente
@@ -95,7 +95,7 @@ origem, e um pacote de passagem entre provedores. O contexto desta evolução é
 
 | | Contexto (esta evolução) | Memória própria (issue #27) |
 | --- | --- | --- |
-| Quem escreve | Só a pessoa. O agente pode propor um texto, mas só a pessoa salva. | O agente, por ferramenta, durante o trabalho. |
+| Quem escreve | Só a pessoa. O agente pode sugerir uma nota ou um prompt, mas só a pessoa salva. | O agente, por ferramenta, durante o trabalho. |
 | De onde vem | Do que a pessoa digita ou anexa na aba. | Do que acontece na conversa. |
 | Vigência | Vale até a pessoa editar ou remover. Sem prazo. | Cada nota tem fonte, retirada e prazo. |
 | Quando o modelo recebe | O prompt e as notas, em todo turno. Os arquivos, quando o agente decide ler. | Sob demanda, ou na troca de provedor. |
@@ -166,13 +166,16 @@ notas e arquivos de contexto por agente, e ajuste do prompt conversando com o ag
 - `[DECIDED]` Na criação, o agente pergunta e propõe o prompt: a pessoa dá nome e propósito, o
   agente faz até três perguntas e propõe o texto, e ela edita e salva. Dá para pular e escrever
   sozinha. Escolhido pelo owner em 14/12/2026, contra um formulário simples e uma entrevista do zero.
-- `[OPEN]` Se o agente pode sugerir uma nota nova ("quer que eu guarde isto no contexto?") durante o
-  trabalho, para a pessoa aprovar. Isso fica perto da issue #27 e por isso não entra no mapa até o
-  owner decidir.
+- `[DECIDED]` Durante o trabalho, o agente pode sugerir uma nota nova ("quer que eu guarde isto no
+  contexto?"). A sugestão aparece como cartão com o texto proposto, e só entra no contexto quando a
+  pessoa aprova, podendo editar antes. Recusar não grava nada. Decidido pelo owner em 14/12/2026.
+  Isso não é memória própria: o agente não grava sozinho e a nota não guarda fonte, retirada nem
+  prazo, que continuam na issue #27.
 
 ## Decisão do owner
 
 Em 14/12/2026 o owner pediu o shaping desta evolução para construir depois: criação de agente
 guiada e uma aba de contexto ao lado da lista de subagentes, com o prompt inicial editável e
 espaço para informações e arquivos. No mesmo dia decidiu que, na criação, o agente pergunta e
-propõe o prompt, e a pessoa revisa antes de salvar.
+propõe o prompt, e a pessoa revisa antes de salvar; que o agente pode sugerir notas de contexto
+para a pessoa aprovar; e escolheu a fase 01 como alvo.

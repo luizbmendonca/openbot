@@ -1,17 +1,17 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "shaping"
-updated_at: "2026-12-14T09:40:00Z"
+status: "ready_for_development"
+updated_at: "2026-12-14T09:25:00Z"
 ---
 
 # Product Progression — Criação guiada e contexto do agente
 
-> **Próximo alvo proposto:** [Criação guiada e prompt na aba Context](progression/criacao-guiada-e-prompt.md)
+> **Próximo alvo:** [Criação guiada e prompt na aba Context](progression/criacao-guiada-e-prompt.md)
 >
-> Proposta do Product Lead. Enquanto o mapa está em `shaping`, todas as fases ficam `planned`.
-> Quando o owner escolher ou ajustar o alvo, o mapa e a fase passam a `ready_for_development`. As
-> outras evoluções têm lifecycle e alvo próprios.
+> Em 14/12/2026 o owner escolheu a fase 01 como alvo. A linha e a fase estão
+> `ready_for_development`. Uma tarefa de Development executa uma fase por vez. As outras evoluções
+> têm lifecycle e alvo próprios.
 
 ## Base da mudança
 
@@ -22,8 +22,8 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Criação guiada e prompt na aba Context](progression/criacao-guiada-e-prompt.md) | A pessoa cria um agente com nome e propósito, responde a até três perguntas, revisa o prompt proposto e salva. Na aba Context, ao lado de Subagents, ela vê e edita esse prompt, e a próxima resposta já segue a versão nova. | planned |
-| 02 | [Notas e arquivos como contexto](progression/notas-e-arquivos.md) | Na aba Context a pessoa acrescenta notas e arquivos ao agente. O agente segue as notas, lê um arquivo quando a tarefa pede, diz qual item usou, e para de usar o que foi removido. | planned |
+| 01 | [Criação guiada e prompt na aba Context](progression/criacao-guiada-e-prompt.md) | A pessoa cria um agente com nome e propósito, responde a até três perguntas, revisa o prompt proposto e salva. Na aba Context, ao lado de Subagents, ela vê e edita esse prompt, e a próxima resposta já segue a versão nova. | ready_for_development |
+| 02 | [Notas e arquivos como contexto](progression/notas-e-arquivos.md) | Na aba Context a pessoa acrescenta notas e arquivos ao agente. O agente segue as notas, lê um arquivo quando a tarefa pede, diz qual item usou, para de usar o que foi removido, e sugere notas que só entram com aprovação. | planned |
 | 03 | [Ajustar o agente conversando](progression/ajustar-conversando.md) | Da aba, a pessoa pede ao agente para refinar o prompt. Ele pergunta, mostra o que muda, e ela aceita, edita ou descarta. | planned |
 
 ## Cobertura da mudança
@@ -38,7 +38,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | Notas e arquivos de contexto por agente | DECIDED | [02](progression/notas-e-arquivos.md) |
 | Agente diz qual item de contexto usou | INFERRED | [02](progression/notas-e-arquivos.md) |
 | Ajustar o prompt conversando, com prévia do que muda | INFERRED | [03](progression/ajustar-conversando.md) |
-| Agente sugerir uma nota durante o trabalho | OPEN | fora do mapa até o owner decidir — perto da [issue #27](https://github.com/luizbmendonca/openbot/issues/27) |
+| Agente sugerir uma nota durante o trabalho, com aprovação da pessoa | DECIDED | [02](progression/notas-e-arquivos.md) |
 | Memória própria, caderno e passagem entre provedores | EXCLUDED | fora — [issue #27](https://github.com/luizbmendonca/openbot/issues/27) |
 | Contexto compartilhado entre agentes | EXCLUDED | fora — a pasta compartilhada já cobre |
 

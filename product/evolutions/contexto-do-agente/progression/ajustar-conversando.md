@@ -29,7 +29,8 @@ Fases 01 e 02: criação guiada, aba Context com prompt, notas e arquivos.
 
 ## Fora desta fase
 
-- O agente sugerir mudanças por conta própria durante o trabalho.
+- O agente sugerir mudanças no prompt por conta própria durante o trabalho (as notas sugeridas são
+  da fase 02).
 - Histórico de versões do prompt com volta a uma versão antiga.
 
 ## Direção e decisões aplicáveis
