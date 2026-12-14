@@ -2,12 +2,14 @@ import {
   type AgentExchangeSummary,
   type AgentModelId,
   type AgentReasoningEffort,
+  type AgentSetupDraft,
   type AttachmentSummary,
   BOT_AVATAR_COLORS,
   BOT_AVATAR_SHAPES,
   type BotAvatarColor,
   type BotAvatarShape,
   type ConversationMessage,
+  INSTRUCTIONS_UPDATED_ITEM_TYPE,
   type MessageReaction,
 } from "../../shared/ipc";
 
@@ -17,7 +19,8 @@ export const AVATAR_SHAPES: BotAvatarShape[] = [...BOT_AVATAR_SHAPES];
 
 export const AVATAR_COLORS: BotAvatarColor[] = [...BOT_AVATAR_COLORS];
 
-export type MessageKind = "text" | "thinking" | "exchange";
+/** `notice` is a discreet centered line, such as "Instructions updated". */
+export type MessageKind = "text" | "thinking" | "exchange" | "notice";
 
 export interface BotMessage {
   id: string;
@@ -46,7 +49,11 @@ export interface BotProfile {
   id: string;
   name: string;
   role: string;
+  /** The agent's initial prompt, shown and edited in the Context tab. */
   description: string;
+  instructionsUpdatedAt: string | null;
+  /** Guided creation in progress; `null` once the prompt is saved, or for older agents. */
+  setup: AgentSetupDraft | null;
   notifications: boolean;
   model: AgentModelId;
   reasoningEffort: AgentReasoningEffort;
@@ -101,7 +108,11 @@ export function toBotMessage(message: ConversationMessage): BotMessage {
     time: formatTime(message.createdAt),
     streaming: message.status === "streaming",
     itemType: message.itemType,
-    kind: message.exchange ? "exchange" : "text",
+    kind: message.exchange
+      ? "exchange"
+      : message.itemType === INSTRUCTIONS_UPDATED_ITEM_TYPE
+        ? "notice"
+        : "text",
     senderBotId: exchangeSenderId,
     replyToMessageId: message.replyToMessageId,
     attachments: message.attachments,

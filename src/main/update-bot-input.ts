@@ -1,4 +1,5 @@
 import {
+  AGENT_INSTRUCTIONS_MAX_LENGTH,
   isAgentModel,
   isAvatarColor,
   isReasoningEffort,
@@ -19,6 +20,14 @@ export function parseUpdateBot(value: unknown): UpdateBotInput {
       throw new Error(`Invalid ${field}.`);
     }
     if (typeof value[field] === "string") result[field] = value[field];
+  }
+  if (
+    result.description !== undefined &&
+    result.description.trim().length > AGENT_INSTRUCTIONS_MAX_LENGTH
+  ) {
+    throw new Error(
+      `The instructions are too long (max ${AGENT_INSTRUCTIONS_MAX_LENGTH.toLocaleString("en-US")} characters).`,
+    );
   }
   if (value.notifications !== undefined) {
     if (typeof value.notifications !== "boolean") throw new Error("Invalid notifications value.");

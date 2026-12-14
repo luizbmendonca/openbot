@@ -54,6 +54,7 @@
     "test:filesystem": "bun scripts/filesystem-smoke.ts",
     "test:imagegen": "bun scripts/filesystem-smoke.ts --imagegen",
     "test:email-e2e": "bun run build && bun scripts/email-e2e.ts",
+    "test:context-e2e": "bun run build && bun scripts/agent-context-e2e.ts",
     "codex:doctor": "bun scripts/codex-doctor.ts",
     "release:preflight": "bun scripts/release-preflight.ts",
     "release:patch": "bun scripts/prepare-release.ts patch",

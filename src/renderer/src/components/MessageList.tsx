@@ -108,6 +108,13 @@ export function MessageList(props: MessageListProps) {
     <For each={props.messages}>
       {(message) => {
         const animateEntrance = message.animate === true && markMessageSeen(message.id);
+        if (message.kind === "notice") {
+          return (
+            <p class="conversation-notice" role="note">
+              {message.body}
+            </p>
+          );
+        }
         return (
           <Show
             when={message.exchange}

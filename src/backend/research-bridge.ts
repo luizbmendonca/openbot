@@ -282,6 +282,12 @@ export class ResearchBridge {
         }
         const chosen = bots.find((bot) => bot.id === agentId);
         if (!chosen) throw new ResearchError(`Unknown agent: ${agentId}`);
+        if (chosen.setup) {
+          // An agent still being created has no prompt yet and receives no work.
+          throw new ResearchError(
+            `Agent ${chosen.name} is still being created. Pick another one or use the "ephemeral" route.`,
+          );
+        }
         if (!chosen.acceptsResearch) {
           throw new ResearchError(
             `Agent ${chosen.name} does not accept research. Pick another one or use the "ephemeral" route.`,

@@ -58,6 +58,7 @@ import { isAgentProviderId } from "../shared/providers";
 import type { RoutineDraft } from "../shared/routines";
 import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
+import { parseConfirmSetup, parseDraftSetup, parseSaveSetupStep } from "./agent-setup-input";
 import { conversationReplies } from "./conversation-replies";
 import { exportDiagnostics, exportOpenBotData } from "./maintenance-service";
 import { createResearchReader } from "./research-browser";
@@ -210,6 +211,15 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.agentCreateBot, () => service.createBot());
   handleTrusted(IPC_CHANNELS.agentUpdateBot, (input: unknown) =>
     service.updateBot(parseUpdateBot(input)),
+  );
+  handleTrusted(IPC_CHANNELS.agentSaveSetupStep, (input: unknown) =>
+    service.saveSetupStep(parseSaveSetupStep(input)),
+  );
+  handleTrusted(IPC_CHANNELS.agentConfirmSetup, (input: unknown) =>
+    service.confirmSetup(parseConfirmSetup(input)),
+  );
+  handleTrusted(IPC_CHANNELS.agentDraftSetup, (input: unknown) =>
+    service.draftSetup(parseDraftSetup(input)),
   );
   handleTrusted(IPC_CHANNELS.agentDeleteBot, (botId: unknown) =>
     service.deleteBot(requireString(botId, "botId")),
