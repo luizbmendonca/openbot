@@ -36,6 +36,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS;
   delete process.env.OPENBOT_FAKE_THREAD_READ_DELAY;
   delete process.env.OPENBOT_FAKE_AUTO_COMPLETE;
+  delete process.env.OPENBOT_FAKE_EXTERNAL_TURN_MS;
   delete process.env.OPENBOT_FAKE_CONTEXT_USAGE;
   delete process.env.OPENBOT_FAKE_COMPACTION_ERROR;
   delete process.env.OPENBOT_FAKE_ARCHIVED_THREAD;
@@ -283,6 +284,43 @@ describe.sequential("AgentService", () => {
     for (let index = 1; index < conversationSignatures.length; index += 1) {
       expect(conversationSignatures[index]).not.toBe(conversationSignatures[index - 1]);
     }
+  });
+
+  it("does not spin while a queued message waits for a turn without a running delivery", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    process.env.OPENBOT_FAKE_EXTERNAL_TURN_MS = "300";
+    const { store, mailbox } = stores();
+    const nextQueued = mailbox.nextQueued.bind(mailbox);
+    let lookups = 0;
+    let measuring = false;
+    // A spinning drain starves timers and I/O; cap lookups so a regression fails instead of hanging.
+    mailbox.nextQueued = (botId) => {
+      if (measuring) lookups += 1;
+      return lookups > 500 ? null : nextQueued(botId);
+    };
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+
+    await service.sendMessage({ botId: "chief", text: "First task" });
+    await waitFor(
+      () =>
+        service?.listQueue("chief").deliveries[0]?.status === "completed" &&
+        events.some((event) => event.type === "turn-started" && event.turnId === "external-turn"),
+    );
+    measuring = true;
+    await service.sendMessage({ botId: "chief", text: "Routine delivery while busy" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    measuring = false;
+
+    expect(lookups).toBeLessThan(10);
+    expect(service.listQueue("chief").deliveries[1]?.status).toBe("queued");
+
+    await waitFor(() => service?.listQueue("chief").deliveries[1]?.status === "completed");
+    expect(
+      (await protocolMessages()).filter((message) => message.method === "turn/start"),
+    ).toHaveLength(2);
   });
 
   it("waits for active queue drains before shutdown completes", async () => {
@@ -1364,6 +1402,14 @@ process.stdin.on("data", (chunk) => {
             }
             write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
             write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
+            const externalTurnMs = Number(process.env.OPENBOT_FAKE_EXTERNAL_TURN_MS || 0);
+            if (externalTurnMs > 0 && turnId === "turn-1") {
+              const threadId = message.params.threadId;
+              setTimeout(() => {
+                write({ method: "turn/started", params: { threadId, turn: { id: "external-turn" } } });
+                setTimeout(() => write({ method: "turn/completed", params: { threadId, turn: { id: "external-turn", status: "completed" } } }), externalTurnMs);
+              }, 50);
+            }
           }, 20);
         }
       }

@@ -1107,11 +1107,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     )
       return;
     this.#drainingBots.add(botId);
+    // Only re-schedule after this pass did work. Turn completion and compaction completion
+    // schedule their own drain; re-scheduling after an early return would spin on microtasks.
+    let attempted = false;
     try {
       const snapshot = this.#snapshots.get(botId);
       if (snapshot?.activeTurnId) return;
       const context = this.#mailbox.nextQueued(botId);
       if (!context) return;
+      attempted = true;
       const bot = this.#store.list().find((candidate) => candidate.id === botId);
       if (bot?.threadId && this.#reserveContextCompaction(botId, bot.threadId)) {
         await this.#requestContextCompaction(botId, bot.threadId);
@@ -1120,7 +1124,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       await this.#startDelivery(context);
     } finally {
       this.#drainingBots.delete(botId);
-      if (this.#mailbox.nextQueued(botId)) this.#scheduleDrain(botId);
+      if (attempted && this.#mailbox.nextQueued(botId)) this.#scheduleDrain(botId);
     }
   }
 
