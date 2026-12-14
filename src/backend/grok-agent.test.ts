@@ -204,6 +204,19 @@ describe("readGrokMcpServerNames", () => {
     await expect(profile.configuredMcpServerNames?.(other)).resolves.toEqual(["docs"]);
     expect(calls).toEqual([root, other]);
   });
+
+  it("does not keep a failed or timed-out `grok inspect`: the next open reads again", async () => {
+    const answers: unknown[] = [null, { mcpServers: [{ name: "docs" }] }];
+    let calls = 0;
+    const profile = grokAcpProfile(CLI, async () => {
+      calls += 1;
+      return answers.shift() ?? null;
+    });
+    await expect(profile.configuredMcpServerNames?.(root)).resolves.toEqual([]);
+    await expect(profile.configuredMcpServerNames?.(root)).resolves.toEqual(["docs"]);
+    await expect(profile.configuredMcpServerNames?.(root)).resolves.toEqual(["docs"]);
+    expect(calls).toBe(2);
+  });
 });
 
 describe("grokMcpToolName", () => {
@@ -237,6 +250,10 @@ describe("grokMemoryRefusal", () => {
     expect(
       grokMemoryRefusal({ toolCallId: "call_8", title: "save_memory: topic" }, home),
     ).toContain("refused");
+    // A free-text title that only starts with "Remember" is not a memory tool.
+    expect(
+      grokMemoryRefusal({ toolCallId: "call_9", title: "Remember to run tests" }, home),
+    ).toBeNull();
     expect(
       grokMemoryRefusal(
         { toolCallId: "read-1", kind: "read", locations: [{ path: join(home, "AGENTS.md") }] },
@@ -263,9 +280,18 @@ describe("isGrokMissingSession", () => {
     expect(isGrokMissingSession({ message: "Internal error" }, { cwd: root })).toBe(false);
   });
 
-  it("does not take a missing working folder for a lost session", () => {
+  it("does not take a missing working folder for a lost session, and says the folder is gone", () => {
     const gone = join(root, "removed");
-    expect(isGrokMissingSession(notFound, { cwd: gone })).toBe(false);
+    expect(() => isGrokMissingSession(notFound, { cwd: gone })).toThrow(
+      `The agent's working folder ${gone} no longer exists.`,
+    );
+    // A `sessionId` key elsewhere in the data does not name the session.
+    expect(() =>
+      isGrokMissingSession(
+        { message: "Path not found.", data: { code: "FS_NOT_FOUND", sessionId: "abc" } },
+        { cwd: gone },
+      ),
+    ).toThrow("no longer exists");
     expect(
       isGrokMissingSession(
         { message: "Path not found.", data: { code: "FS_NOT_FOUND", path: "sessions/abc" } },

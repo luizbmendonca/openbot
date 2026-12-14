@@ -352,6 +352,73 @@ describe.sequential("AgentService with Gemini", () => {
     expect(conversation.messages.at(-1)).toMatchObject({ author: "assistant", text: "Hello" });
   });
 
+  it("keeps a refused Gemini running while another agent's delivery is still opening its session", async () => {
+    let holdOpen = false;
+    let opening = false;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Reading the folder's MCP names happens while the session opens, before the turn is active.
+    const gemini = fakeGemini({
+      configuredMcpServerNames: async () => {
+        if (holdOpen) {
+          opening = true;
+          await held;
+        }
+        return [];
+      },
+    });
+    const retired =
+      "This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products.";
+    let refuse = true;
+    gemini.agent.onPrompt = async (context) => {
+      if (refuse) throw new RequestError(-32000, retired);
+      await context.update(textChunk("Hello"));
+      return "end_turn";
+    };
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "gemini",
+      gemini.options,
+    );
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    const gemStatus = () => service?.getStatus().providers?.find((p) => p.id === "gemini");
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "gemini:auto" });
+    await store.getOrCreate("writer");
+    await service.updateBot({ botId: "writer", model: "gemini:auto" });
+    await service.sendMessage({ botId: "chief", text: "Hi" });
+    await waitFor(() => gemStatus()?.state === "error");
+
+    refuse = false;
+    holdOpen = true;
+    await service.sendMessage({ botId: "writer", text: "Draft it" });
+    await waitFor(() => opening);
+    expect(gemini.clients[0].hasActiveTurn).toBe(false);
+    await expect(service.checkProvider("gemini")).resolves.toMatchObject({ state: "error" });
+    expect(gemini.clients).toHaveLength(1);
+    expect(gemini.clients[0].running).toBe(true);
+
+    release();
+    await waitFor(() => {
+      const status = service?.listQueue("writer").deliveries[0]?.status;
+      return status === "completed" || status === "failed";
+    });
+    expect(service.listQueue("writer").deliveries[0]?.status).toBe("completed");
+    expect(events.some((event) => event.type === "error" && event.code === "gemini_exited")).toBe(
+      false,
+    );
+    await waitFor(() => gemStatus()?.state === "available");
+  });
+
   it("delegates research from a Gemini agent to a Gemini research child", async () => {
     const PAGE = "https://fornecedor-a.example/precos";
     const gemini = fakeGemini();

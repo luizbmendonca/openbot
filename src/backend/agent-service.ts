@@ -1185,12 +1185,28 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     );
   }
 
+  /**
+   * True while the provider's process serves work: a turn is answering, a delivery this session
+   * started is still opening its session or sending its prompt (no active turn yet), or a research
+   * child is live or starting on it.
+   */
   #providerHasRunningTurn(provider: AgentProvider, client: AcpAgentClient): boolean {
     if (client.hasActiveTurn) return true;
+    if (this.#research?.servesChildOn(client)) return true;
+    const usesProvider = (botId: string) => {
+      const bot = this.#store.list().find((candidate) => candidate.id === botId);
+      return Boolean(bot && providerForBot(bot) === provider);
+    };
     for (const snapshot of this.#snapshots.values()) {
-      if (!snapshot.activeTurnId) continue;
-      const bot = this.#store.list().find((candidate) => candidate.id === snapshot.botId);
-      if (bot && providerForBot(bot) === provider) return true;
+      if (snapshot.activeTurnId && usesProvider(snapshot.botId)) return true;
+    }
+    for (const { delivery } of this.#mailbox.unresolvedDeliveries()) {
+      if (
+        this.#startedDeliveries.has(delivery.id) &&
+        !this.#awaitingRecovery.has(delivery.id) &&
+        usesProvider(delivery.recipientBotId)
+      )
+        return true;
     }
     return false;
   }

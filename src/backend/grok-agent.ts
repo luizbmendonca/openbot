@@ -150,7 +150,7 @@ export function grokMemoryRefusal(
   const title = typeof toolCall.title === "string" ? toolCall.title : "";
   if (
     /^(?:save_memory|memory_write|remember)\b/.test(id) ||
-    /\b(?:save_memory|memory_write)\b|^remember\b/i.test(title)
+    /\b(?:save_memory|memory_write)\b/i.test(title)
   ) {
     return refusal;
   }
@@ -169,8 +169,9 @@ export function grokMemoryRefusal(
 /**
  * Grok Build answers session/load for a session it has no files for with -32603 "Path not found."
  * and `data.code: "FS_NOT_FOUND"` (seen on 1.0.112). The same answer for a missing working folder
- * is not a lost session: unless the error names the session, the folder must exist, so a removed
- * folder surfaces as itself instead of silently starting a new session.
+ * is not a lost session: the folder is checked first, and unless the error's message or path names
+ * the session, a removed folder surfaces as itself (a clear error is thrown) instead of silently
+ * starting a new session.
  */
 export function isGrokMissingSession(
   error: { message: string; data?: unknown },
@@ -181,9 +182,13 @@ export function isGrokMissingSession(
     (isRecord(error.data) && error.data.code === "FS_NOT_FOUND") ||
     /^Path not found\.?$/i.test(error.message.trim());
   if (!notFound) return false;
-  const text = `${error.message}\n${isRecord(error.data) ? JSON.stringify(error.data) : ""}`;
-  if (/session/i.test(text)) return true;
-  return folderExists(context.cwd);
+  if (folderExists(context.cwd)) return true;
+  const data = isRecord(error.data) ? error.data : {};
+  const named = [error.message, data.path, data.message]
+    .filter((part): part is string => typeof part === "string")
+    .join("\n");
+  if (/session/i.test(named)) return true;
+  throw new Error(`The agent's working folder ${context.cwd} no longer exists.`);
 }
 
 /** Cross-session memory off for the process (Grok Build's `GROK_MEMORY=0`). */
@@ -222,15 +227,29 @@ export function grokAcpProfile(
   runInspect: GrokInspectRunner = runGrokInspect,
 ): AcpAgentProfile {
   // `grok inspect` takes up to 15 s: each folder is read once for the life of this CLI's profile.
+  // A failed or timed-out read is not kept, so the next session in that folder tries again.
   const names = new Map<string, Promise<string[]>>();
   return {
     ...GROK_ACP_PROFILE,
     configuredMcpServerNames: (cwd) => {
-      let read = names.get(cwd);
-      if (!read) {
-        read = readGrokMcpServerNames(cli, cwd, runInspect);
-        names.set(cwd, read);
-      }
+      const cached = names.get(cwd);
+      if (cached) return cached;
+      const forget = () => {
+        if (names.get(cwd) === read) names.delete(cwd);
+      };
+      const read: Promise<string[]> = Promise.resolve()
+        .then(() => runInspect(cli, cwd))
+        .then(
+          (report) => {
+            if (report === null || report === undefined) forget();
+            return grokMcpServerNamesFrom(report);
+          },
+          () => {
+            forget();
+            return [];
+          },
+        );
+      names.set(cwd, read);
       return read;
     },
   };

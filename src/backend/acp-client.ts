@@ -112,7 +112,7 @@ export interface AcpAgentProfile {
   directoryArgsFirst?: boolean;
   /**
    * The agent's answer to session/load for a session it does not have, when it is not ACP's
-   * -32002 or a known wording.
+   * -32002 or a known wording. It may throw a clearer error for an answer that is not one.
    */
   isMissingSession?: (error: AcpRequestError, context: { cwd: string }) => boolean;
   /**
