@@ -61,6 +61,11 @@ updated_at: "2026-12-14T12:15:00Z"
 > Em 14/12/2026 o owner pediu para começar a fase 05 já, com o modelo de reserva e o Grok na
 > `main`, sem esperar o fim da fase 01. O Development da fase 05 começou (fase 05
 > `in_development`).
+> O owner decidiu que, no Mac, o Bastion só avisa da versão nova e abre o download: sem Developer
+> ID, o Mac não aceita uma atualização instalada pelo próprio app. No Windows a atualização
+> continua dentro do app. No mesmo dia a fase foi implementada, testada e validada de forma
+> independente. Falta o owner instalar o pacote no Mac e exercitar a atualização e a restauração,
+> então a fase continua `in_development`.
 
 ## Base da mudança
 
