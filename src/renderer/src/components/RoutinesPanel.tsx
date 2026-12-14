@@ -603,8 +603,11 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                     >
                       <p class="connections-note">
                         POST signed JSON{" "}
-                        <code>{`{"id": "<uuid>", "routineId": "${routine().id}"}`}</code> with the
-                        hex Ed25519 signature in <code>x-openbot-signature</code> to:
+                        <code>{`{"id": "<uuid>", "routineId": "${routine().id}", "text": "<optional event content>"}`}</code>{" "}
+                        with the hex Ed25519 signature of the raw body in{" "}
+                        <code>x-openbot-signature</code> to the address below. The optional text, up
+                        to 8 KB, is added to that run's request as event data, after the fixed
+                        request. Each id runs once.
                       </p>
                       <Show
                         when={props.board?.webhook.origin}

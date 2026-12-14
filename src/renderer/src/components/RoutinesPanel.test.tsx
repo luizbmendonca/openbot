@@ -317,6 +317,14 @@ describe("RoutinesPanel", () => {
     expect(
       await screen.findByText(`http://127.0.0.1:41234/routines/${ROUTINE.id}`),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        `{"id": "<uuid>", "routineId": "${ROUTINE.id}", "text": "<optional event content>"}`,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/up to 8 KB, is added to that run's request as event data/),
+    ).toBeVisible();
   });
 
   it("turns on sending the result by e-mail and shows it on the routine", async () => {
