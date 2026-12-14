@@ -1367,6 +1367,55 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     );
   });
 
+  it("resumes an agent's queue after its provider dies mid-turn and restarts", async () => {
+    const copilot = fakeCopilot({ healthCheckIntervalMs: 20 });
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      copilot.options,
+    );
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await service.sendMessage({ botId: "chief", text: "Long task" });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
+    await service.sendMessage({ botId: "chief", text: "Next task" });
+    const [stuck, next] = service.listQueue("chief").deliveries;
+    expect(next).toMatchObject({ status: "queued" });
+
+    copilot.nextHistory = [
+      copilotEvent("user.message", { content: "Long task", clientTurnId: stuck?.id }),
+    ];
+    (copilot.sdks[0] as FakeCopilotSdk).pingError = new Error("Connection is closed.");
+
+    await waitFor(() =>
+      events.some(
+        (event) =>
+          event.type === "turn-completed" &&
+          event.botId === "chief" &&
+          event.status === "interrupted",
+      ),
+    );
+    await waitFor(() => (copilot.sdks[1]?.sessions.at(-1)?.sent.length ?? 0) > 0);
+    const deliveries = service.listQueue("chief").deliveries;
+    expect(deliveries.find((delivery) => delivery.id === stuck?.id)).toMatchObject({
+      status: "interrupted",
+    });
+    expect(deliveries.find((delivery) => delivery.id === next?.id)?.status).toMatch(
+      /starting|running/,
+    );
+    const resent = copilot.sdks.flatMap((sdk) => sdk.sessions.flatMap((s) => s.sent));
+    expect(resent.filter((options) => options.prompt.includes("Long task"))).toHaveLength(1);
+    expect(copilot.sdks[1]?.sessions.at(-1)?.sent.at(-1)?.prompt).toContain("Next task");
+  });
+
   it("keeps another provider's ask-user prompt when one provider's runtime exits", async () => {
     const copilot = fakeCopilot({ healthCheckIntervalMs: 20 });
     const claude = fakeClaudeRuntime();

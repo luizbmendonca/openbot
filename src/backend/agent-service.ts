@@ -1782,6 +1782,31 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const session of this.#browser.getControlState().sessions) {
       if (ownsThread(session.threadId)) this.#browser.endControl(session.threadId, session.turnId);
     }
+    // The dead client will never complete its turns. Release them so the queue can drain once
+    // reconciliation after restart has settled their deliveries; delivery state is left alone so
+    // an already-sent action is never re-run.
+    for (const snapshot of this.#snapshots.values()) {
+      const turnId = snapshot.activeTurnId;
+      if (!turnId) continue;
+      const bot = this.#store.list().find((candidate) => candidate.id === snapshot.botId);
+      if (!bot || providerForBot(bot) !== provider) continue;
+      snapshot.activeTurnId = null;
+      for (const message of snapshot.messages) {
+        if (this.#itemTurns.get(message.id) !== turnId || message.status !== "streaming") continue;
+        message.status = normalizeCompletionStatus("interrupted");
+      }
+      if (snapshot.threadId) {
+        this.#emit({
+          type: "turn-completed",
+          botId: snapshot.botId,
+          threadId: snapshot.threadId,
+          turnId,
+          status: "interrupted",
+        });
+      }
+      this.#emitQueue(snapshot.botId);
+      this.#emitConversation(snapshot);
+    }
   }
 
   #clearCompactionRuntime(): void {
