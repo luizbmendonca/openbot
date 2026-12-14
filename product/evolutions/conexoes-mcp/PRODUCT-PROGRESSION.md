@@ -10,8 +10,8 @@ updated_at: "2026-12-14T14:45:00Z"
 > **Próximo alvo:** [Qualquer endereço ou comando, direto no Bastion](progression/qualquer-endereco-ou-comando.md) (fase 02A)
 >
 > Em 14/12/2026 o owner aprovou o plano de conectar qualquer MCP direto pelo Bastion e pediu para
-> seguir o fluxo. Em 14/12/2026 o Development começou a fase 02A: linha e fase 02A `in_development`. A fase 02 foi dividida em 02A, 02B e 02C, e a 02A é o alvo: linha e fase 02A
-> `ready_for_development`. A fase 01 continua `delivered`. A linha estava `ready_for_deploy`; este
+> seguir o fluxo. Em 14/12/2026 o Development começou a fase 02A: linha e fase 02A `in_development`. A fase 02 foi dividida em 02A, 02B e 02C, e a 02A é o alvo (na época, linha e fase 02A
+> `ready_for_development`). A fase 01 continua `delivered`. A linha estava `ready_for_deploy`; este
 > mapa não registra se a fase 01 já foi para produção.
 >
 > Em 13/12/2026 o owner disse que a Parte 2 está pronta para desenvolvimento e pediu para começar
