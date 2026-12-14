@@ -641,7 +641,10 @@ export function RoutinesManager(props: RoutinesManagerProps) {
                           class="routine-delete-confirm"
                           aria-label={`Delete routine ${routine.name}?`}
                         >
-                          <p>Delete routine “{routine.name}”? Its webhook stops working.</p>
+                          <p>
+                            Delete routine “{routine.name}”?
+                            {routine.webhookKey ? " Its webhook stops working." : ""}
+                          </p>
                           <span class="routine-row-actions">
                             <button
                               type="button"
