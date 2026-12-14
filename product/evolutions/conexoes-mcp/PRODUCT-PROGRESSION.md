@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "ready_for_deploy"
-updated_at: "2026-12-13T20:30:00Z"
+updated_at: "2026-12-14T01:45:00Z"
 ---
 
 # Product Progression — Conexões MCP de um operador
@@ -24,8 +24,8 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
 | 01 | [Assistente de configuração e primeira ligação com o Codex](progression/assistente-e-primeira-ligacao-codex.md) | A pessoa pede numa conversa um MCP que já está no Codex, confirma a prévia, e qualquer agente lê um documento sintético por ele, sem novo login e sem nada copiado. Também traz todos os MCPs do Codex de uma vez, numa prévia única. | delivered |
-| 02 | [Qualquer origem, inclusive ferramenta corporativa](progression/qualquer-origem-e-ferramenta-corporativa.md) | O mesmo assistente liga um MCP de outro programa ou de uma ferramenta corporativa que renova as permissões sozinha, ou conecta um servidor direto quando ligar não é possível. | planned |
-| 03 | [Conexões que se mantêm](progression/conexoes-que-se-mantem.md) | As conexões sobrevivem ao reinício, mostram quando a origem precisa de novo login, ferramentas de mesmo nome mostram a origem, e a pessoa remove uma ligação sem mexer na origem. | planned |
+| 02 | [Qualquer origem, inclusive ferramenta corporativa](progression/qualquer-origem-e-ferramenta-corporativa.md) | Conexões vira o lugar central com três grupos (ligados, disponíveis nas origens, configurados direto). A pessoa liga um ou todos os MCPs de outro programa ou de uma ferramenta corporativa, e cadastra um MCP direto no Bastion como caminho normal. | planned |
+| 03 | [Conexões que se mantêm](progression/conexoes-que-se-mantem.md) | As conexões sobrevivem ao reinício, mostram quando a origem precisa de novo login, ferramentas de mesmo nome mostram a origem, a pessoa remove uma ligação sem mexer na origem e vê, só para consulta, os MCPs configurados direto no Claude. | planned |
 
 ## Cobertura da mudança
 
@@ -35,7 +35,10 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 | Ligar à origem sem copiar segredos, com a origem renovando as permissões | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md), [02](progression/qualquer-origem-e-ferramenta-corporativa.md) |
 | Codex como primeira origem | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md) |
 | Origem genérica: outro app ou ferramenta corporativa | DECIDED | [02](progression/qualquer-origem-e-ferramenta-corporativa.md) |
-| Conexão direta quando ligar não é possível | DECIDED | [02](progression/qualquer-origem-e-ferramenta-corporativa.md) |
+| Tela central de Conexões com ligados, disponíveis nas origens e configurados direto | DECIDED | [02](progression/qualquer-origem-e-ferramenta-corporativa.md) |
+| Ligar todos os MCPs de uma origem de uma vez | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md) (Codex), [02](progression/qualquer-origem-e-ferramenta-corporativa.md) (outras origens e pela tela) |
+| Consulta aos MCPs configurados direto no Claude na mesma tela | INFERRED | [03](progression/conexoes-que-se-mantem.md) |
+| Conexão direta como caminho normal de cadastro | DECIDED | [02](progression/qualquer-origem-e-ferramenta-corporativa.md) |
 | Prévia antes de salvar e teste de leitura antes de "disponível" | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md) |
 | Estados disponível, precisa conectar na origem e indisponível, com motivo | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md), [03](progression/conexoes-que-se-mantem.md) |
 | Todas as conexões disponíveis para todos os agentes | DECIDED | [01](progression/assistente-e-primeira-ligacao-codex.md) |
@@ -47,6 +50,9 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 
 ## Ordem e interações
 
-- A fase 01 entrega o ciclo completo com uma origem só (Codex). A fase 02 generaliza o mesmo
-  assistente para qualquer origem. A fase 03 cuida do que acontece com o tempo.
+- A fase 01 entrega o ciclo completo com uma origem só (Codex). A fase 02 transforma Conexões no
+  lugar central e generaliza o mesmo assistente para qualquer origem e para o cadastro direto. A
+  fase 03 cuida do que acontece com o tempo e completa a visão com os MCPs configurados direto no Claude.
+- Ajuste de 14/12/2026: o owner pediu a tela central e o cadastro direto como caminho normal. As
+  fases 02 e 03 foram ampliadas; a ordem não mudou.
 - Sem dependência de outra evolução. Usa os agentes da v0.1.11 e pode correr em paralelo à Parte 1.
