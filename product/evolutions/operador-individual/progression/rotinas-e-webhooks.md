@@ -35,16 +35,18 @@ disparo produz uma única entrega.
 
 Depois da primeira entrega, o owner pediu para amadurecer o agendador. São `[DECIDED]`:
 
-- **Agenda por intervalo e por dias da semana.** Além do horário diário, a rotina pode rodar a cada
-  N minutos (por exemplo, de 30 em 30), com janela de horário opcional, e o horário diário pode
-  valer só em dias escolhidos. A pessoa não escreve sintaxe de cron.
+- **Agenda aberta.** A pessoa escolhe: um ou vários horários por dia (por exemplo 8h e 17h30), a
+  cada N minutos ou horas (de 5 minutos a 24 horas) com janela de horário opcional, ou N horários
+  sorteados por dia dentro de uma janela. O sorteio é fixo para cada dia, então reiniciar o app não
+  sorteia de novo. Qualquer agenda pode valer só em dias escolhidos, como segunda a sexta. A
+  pessoa não escreve sintaxe de cron.
 - **Perguntar ao reabrir.** Quando o app fica fechado e disparos não rodam, ao reabrir a pessoa vê
   quantos ficaram para trás e em que período, e escolhe rodar agora ou deixar. Rodar agora gera um
   único disparo, o mais recente, e não um por horário perdido. Essa é a política padrão; pular e
   rodar o mais recente sem perguntar continuam disponíveis.
 - **Webhook com conteúdo.** O evento assinado pode trazer um texto, que entra no pedido daquele
   disparo marcado como dado do evento, separado do pedido fixo da rotina.
-- **Data de fim.** A rotina pode ter uma data de fim. Depois dela, não há novos disparos por agenda
+- **Data de fim opcional.** A rotina pode ter uma data de fim; sem ela, roda sem prazo. Depois dela, não há novos disparos por agenda
   nem por webhook. Veio do plano reordenado em 14/12/2026.
 
 ## Como o owner exercita
