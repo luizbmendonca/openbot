@@ -96,10 +96,10 @@ describe("ConnectionsService agent tools", () => {
 });
 
 describe("ConnectionsService structured results", () => {
-  it("always forwards structuredContent, also next to a text item", async () => {
+  it("puts structuredContent in its own item, first when the text is only a generic ack", async () => {
     const service = await createService([], undefined, {
       result: {
-        content: [{ type: "text", text: "Action completed" }],
+        content: [{ type: "text", text: "Action completed." }],
         structuredContent: { files: [{ id: "SYNTH-1", name: "Synthetic.txt" }] },
       },
     });
@@ -112,10 +112,27 @@ describe("ConnectionsService structured results", () => {
     expect(read).toEqual({
       success: true,
       contentItems: [
-        { type: "inputText", text: "Action completed" },
         { type: "inputText", text: '{"files":[{"id":"SYNTH-1","name":"Synthetic.txt"}]}' },
+        { type: "inputText", text: "Action completed." },
       ],
     });
+  });
+
+  it("keeps meaningful text first and the structured JSON as a separate item", async () => {
+    const service = await createService([], undefined, {
+      result: {
+        content: [{ type: "text", text: "Found 1 synthetic file." }],
+        structuredContent: { files: [{ id: "SYNTH-1" }] },
+      },
+    });
+    const saved = await service.save(DOCS);
+    const read = await service.handleTool(
+      toolCall("call_connection_tool", { connectionId: saved.id, tool: "read_document" }),
+    );
+    expect(read.contentItems).toEqual([
+      { type: "inputText", text: "Found 1 synthetic file." },
+      { type: "inputText", text: '{"files":[{"id":"SYNTH-1"}]}' },
+    ]);
   });
 
   it("counts a structured-only test read as success", () => {
@@ -250,6 +267,42 @@ describe("ConnectionsService test reads", () => {
     expect(calls).toEqual(["docs.read_document"]);
     await expect(service.test(saved.id)).resolves.toMatchObject({ state: "available" });
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("ConnectionsService connections without a test read", () => {
+  it("lands as unavailable without calling the origin and never becomes available", async () => {
+    const calls: string[] = [];
+    const service = await createService(calls);
+    const saved = await service.save({ ...DOCS, testRead: null });
+    expect(saved).toMatchObject({
+      state: "unavailable",
+      failure: "no-test-read",
+      reason: "No read-only tool to test; ask the assistant to pick one.",
+      testRead: null,
+    });
+    await expect(service.test(saved.id)).resolves.toMatchObject({ state: "unavailable" });
+    expect(calls).toEqual([]);
+  });
+
+  it("reports sign-in first when the origin needs it", async () => {
+    const service = await createService([], undefined, {
+      servers: [
+        {
+          name: "docs",
+          title: "Docs",
+          pluginId: null,
+          tools: [],
+          apps: [],
+          unsafeTools: [],
+          needsSignIn: true,
+          toolsError: null,
+        },
+      ],
+    });
+    await expect(service.save({ ...DOCS, testRead: null })).resolves.toMatchObject({
+      state: "needs-origin-auth",
+    });
   });
 });
 

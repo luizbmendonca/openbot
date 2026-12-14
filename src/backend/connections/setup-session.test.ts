@@ -32,8 +32,8 @@ describe("ConnectionSetupSession proposals", () => {
 
     expect(result.success).toBe(true);
     const preview = snapshots.at(-1)?.preview;
-    expect(preview?.testRead).toEqual({ tool: "get_page", arguments: args });
-    const saved = await session.confirm(preview?.proposalId ?? "");
+    expect(preview?.items[0]?.testRead).toEqual({ tool: "get_page", arguments: args });
+    const saved = await confirmTested(session, preview?.proposalId ?? "");
     expect(saved).toMatchObject({ state: "available", testRead: { arguments: args } });
     expect(calls.at(-1)).toEqual({ server: "notion", tool: "get_page", arguments: args });
   });
@@ -44,13 +44,13 @@ describe("ConnectionSetupSession proposals", () => {
     await session.handleTool(propose({ testTool: "get_page" }));
 
     const preview = snapshots.at(-1)?.preview;
-    expect(preview?.tools).toEqual([
+    expect(preview?.items[0]?.tools).toEqual([
       { name: "get_page", description: "Read a page" },
       { name: "search", description: "Search pages" },
       { name: "update_page", description: "Change a page", writes: true },
       { name: "delete_page", description: "Delete a page", writes: true },
     ]);
-    const saved = await session.confirm(preview?.proposalId ?? "");
+    const saved = await confirmTested(session, preview?.proposalId ?? "");
     expect(saved.tools.filter((tool) => tool.writes).map((tool) => tool.name)).toEqual([
       "update_page",
       "delete_page",
@@ -127,7 +127,9 @@ describe("ConnectionSetupSession proposals", () => {
     expect(snapshots.length).toBe(emittedBefore);
     expect(session.snapshot().preview?.proposalId).toBe(proposalId);
 
-    await expect(session.confirm(proposalId)).resolves.toMatchObject({ state: "available" });
+    await expect(confirmTested(session, proposalId)).resolves.toMatchObject({
+      state: "available",
+    });
     expect(added).toEqual(["notion"]);
     expect(snapshots.at(-1)?.preview).toBeNull();
   });
@@ -198,6 +200,17 @@ async function createSession(
   return { session, snapshots, calls, threadStarts };
 }
 
+/** Confirms a single-item preview and waits for its test read. */
+async function confirmTested(
+  session: ConnectionSetupSession,
+  proposalId: string,
+): Promise<McpConnection> {
+  const [saved] = await session.confirm(proposalId);
+  const tested = (await session.testsSettled()).find((item) => item.id === saved?.id);
+  if (!tested) throw new Error("The test read did not settle.");
+  return tested;
+}
+
 function propose(args: Record<string, unknown>) {
   return {
     threadId: "setup-1",
@@ -261,6 +274,10 @@ function appsServer() {
   };
 }
 
+function calendarServer() {
+  return { name: "calendar", authStatus: "notLoggedIn", tools: {} };
+}
+
 function notionServer() {
   return {
     name: "notion",
@@ -286,6 +303,186 @@ function notionServer() {
     },
   };
 }
+
+describe("ConnectionSetupSession batch proposals", () => {
+  const batchServers = () => [appsServer(), notionServer(), calendarServer()];
+  const batchItems = [
+    {
+      server: "codex_apps",
+      app: "Google Drive",
+      testTool: "google_drive_search",
+      testArguments: { query: "synthetic" },
+    },
+    { server: "codex_apps", app: "connector_gmail", testTool: "gmail_search" },
+    // Synthetic Pay only offers a writing tool, so no test read can be chosen.
+    { server: "codex_apps", app: "Synthetic Pay" },
+    { server: "notion", testTool: "get_page" },
+    { server: "calendar", name: "Calendar" },
+    { server: "wiki", testTool: "read_page" },
+    { server: "codex_apps", testTool: "gmail_search" },
+  ];
+
+  it("previews every valid item, reports invalid ones by name and saves each with its own state", async () => {
+    const { session, snapshots, calls } = await createSession({
+      servers: batchServers(),
+      declared: [],
+    });
+
+    const result = await session.handleTool(
+      setupCall("propose_connections", { items: batchItems }),
+    );
+
+    expect(result.success).toBe(true);
+    const text = resultText(result);
+    expect(text).toContain("Preview shown with 5 connections");
+    expect(text).toContain("Need sign-in at Codex: Calendar.");
+    expect(text).toContain("No test read, so they will be saved as unavailable: Synthetic Pay.");
+    expect(text).toMatch(/- wiki: Codex has no MCP server named "wiki"/);
+    expect(text).toMatch(/- codex_apps: codex_apps bundles apps/);
+    const preview = snapshots.at(-1)?.preview;
+    expect(preview?.items.map((item) => [item.name, item.app?.id ?? null])).toEqual([
+      ["Google Drive", "connector_drive"],
+      ["Gmail", "connector_gmail"],
+      ["Synthetic Pay", "connector_pix"],
+      ["Notion (synthetic)", null],
+      ["Calendar", null],
+    ]);
+    expect(preview?.items[2]).toMatchObject({ testRead: null, needsSignIn: false });
+    expect(preview?.items[2]?.tools).toEqual([
+      expect.objectContaining({ name: "synthetic_pay_send", writes: true }),
+    ]);
+    expect(preview?.items[4]).toMatchObject({ testRead: null, needsSignIn: true });
+    expect(preview?.rejected.map((item) => item.name)).toEqual(["wiki", "codex_apps"]);
+    expect(snapshots.at(-1)?.error).toBeNull();
+
+    const saved = await session.confirm(preview?.proposalId ?? "");
+    expect(saved).toHaveLength(5);
+    expect(new Set(saved.map((connection) => connection.id)).size).toBe(5);
+    expect(saved.every((connection) => connection.state === "testing")).toBe(true);
+    expect(snapshots.at(-1)?.preview).toBeNull();
+
+    const tested = await session.testsSettled();
+    expect(tested.map((connection) => [connection.name, connection.state])).toEqual([
+      ["Google Drive", "available"],
+      ["Gmail", "available"],
+      ["Synthetic Pay", "unavailable"],
+      ["Notion (synthetic)", "available"],
+      ["Calendar", "needs-origin-auth"],
+    ]);
+    expect(tested[2]).toMatchObject({ failure: "no-test-read" });
+    expect(calls.map((call) => call.tool).sort()).toEqual([
+      "get_page",
+      "gmail_search",
+      "google_drive_search",
+    ]);
+    // A connection without a test read survives a reload.
+    const reloaded = new ConnectionStore(root);
+    await reloaded.initialize();
+    expect(reloaded.list().find((item) => item.name === "Synthetic Pay")?.testRead).toBeNull();
+  });
+
+  it("saves only the items the user kept checked", async () => {
+    const { session, snapshots } = await createSession({ servers: batchServers(), declared: [] });
+    await session.handleTool(setupCall("propose_connections", { items: batchItems }));
+    const preview = snapshots.at(-1)?.preview;
+    const kept = [preview?.items[0]?.itemId ?? "", preview?.items[3]?.itemId ?? ""];
+
+    const saved = await session.confirm(preview?.proposalId ?? "", kept);
+
+    expect(saved.map((connection) => connection.name)).toEqual([
+      "Google Drive",
+      "Notion (synthetic)",
+    ]);
+    await session.testsSettled();
+    await expect(session.confirm(preview?.proposalId ?? "", kept)).rejects.toThrow(
+      "no longer current",
+    );
+  });
+
+  it("refuses an empty selection or unknown item ids", async () => {
+    const { session, snapshots } = await createSession({ servers: batchServers(), declared: [] });
+    await session.handleTool(setupCall("propose_connections", { items: batchItems }));
+    const proposalId = snapshots.at(-1)?.preview?.proposalId ?? "";
+
+    await expect(session.confirm(proposalId, [])).rejects.toThrow("Select at least one");
+    await expect(session.confirm(proposalId, ["item_unknown"])).rejects.toThrow(
+      "no longer current",
+    );
+    expect(session.snapshot().preview?.proposalId).toBe(proposalId);
+  });
+
+  it("fails and creates no preview when no item is valid", async () => {
+    const { session, snapshots } = await createSession({ servers: batchServers(), declared: [] });
+
+    const result = await session.handleTool(
+      setupCall("propose_connections", {
+        items: [
+          { server: "wiki", testTool: "read_page" },
+          { server: "notion", testTool: "update_page" },
+          { server: "notion", testTool: "get_page", testArguments: { token: "TEST-synthetic" } },
+        ],
+      }),
+    );
+
+    expect(result.success).toBe(false);
+    expect(resultText(result)).toMatch(/- wiki:.*\n- notion: update_page.*\n- notion: The test/s);
+    expect(snapshots.at(-1)?.preview ?? null).toBeNull();
+    expect(snapshots.at(-1)?.error).toMatch(/^No preview was created:/);
+  });
+
+  it("runs test reads at most three at a time and lands each state", async () => {
+    let running = 0;
+    let peak = 0;
+    const tested: string[] = [];
+    const connections = {
+      add: async (input: { name: string }) =>
+        ({ id: `conn_${input.name}`, state: "testing" }) as McpConnection,
+      test: async (id: string) => {
+        running++;
+        peak = Math.max(peak, running);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        running--;
+        tested.push(id);
+        if (id === "conn_Gmail") throw new Error("Codex stopped.");
+        return { id, state: "available" } as McpConnection;
+      },
+    } as unknown as ConnectionsService;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { session, snapshots } = await createSession({
+      connections,
+      servers: batchServers(),
+      declared: [],
+    });
+    await session.handleTool(setupCall("propose_connections", { items: batchItems }));
+
+    await session.confirm(snapshots.at(-1)?.preview?.proposalId ?? "");
+    const results = await session.testsSettled();
+
+    expect(peak).toBe(3);
+    expect(tested).toHaveLength(5);
+    // One failing test read does not stop the others.
+    expect(results.map((item) => item.id)).not.toContain("conn_Gmail");
+    expect(results).toHaveLength(4);
+    warn.mockRestore();
+  });
+
+  it("keeps the single proposal as a preview of one item", async () => {
+    const { session, snapshots } = await createSession();
+    await session.handleTool(propose({ testTool: "get_page" }));
+    const preview = snapshots.at(-1)?.preview;
+    expect(preview?.items).toHaveLength(1);
+    expect(preview?.rejected).toEqual([]);
+    // Ids are never pattern-masked, so each new preview gets its own.
+    await session.handleTool(propose({ testTool: "search" }));
+    const next = snapshots.at(-1)?.preview;
+    expect(preview?.proposalId).toMatch(/^proposal_[0-9a-f-]{36}$/);
+    expect(preview?.items[0]?.itemId).toMatch(/^item_[0-9a-f-]{36}$/);
+    expect(next?.proposalId).not.toBe(preview?.proposalId);
+    // The single tool still requires a test tool.
+    const missing = await session.handleTool(propose({}));
+    expect(missing.success).toBe(false);
+  });
+});
 
 describe("ConnectionSetupSession start", () => {
   it("turns off only the servers declared in Codex's config, and plugins and apps by feature", async () => {
@@ -392,7 +589,7 @@ describe("ConnectionSetupSession tool schemas", () => {
     );
     expect(fixed.success).toBe(true);
     expect(snapshots.at(-1)?.error).toBeNull();
-    expect(snapshots.at(-1)?.preview?.testRead).toEqual({
+    expect(snapshots.at(-1)?.preview?.items[0]?.testRead).toEqual({
       tool: "get_file",
       arguments: { fileId: "SYNTH-1" },
     });
@@ -478,17 +675,18 @@ describe("ConnectionSetupSession app scopes", () => {
     );
     expect(scoped.success).toBe(true);
     const preview = snapshots.at(-1)?.preview;
-    expect(preview).toMatchObject({
+    expect(preview?.items).toHaveLength(1);
+    expect(preview?.items[0]).toMatchObject({
       name: "Google Drive",
       server: "codex_apps",
       app: { id: "connector_drive", name: "Google Drive" },
     });
-    expect(preview?.tools.map((tool) => tool.name)).toEqual([
+    expect(preview?.items[0]?.tools.map((tool) => tool.name)).toEqual([
       "google_drive_search",
       "google_drive_fetch",
     ]);
 
-    const saved = await session.confirm(preview?.proposalId ?? "");
+    const saved = await confirmTested(session, preview?.proposalId ?? "");
     expect(saved).toMatchObject({
       state: "available",
       reference: { server: "codex_apps", app: { id: "connector_drive", name: "Google Drive" } },

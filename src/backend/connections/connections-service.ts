@@ -52,6 +52,8 @@ export const BASTION_CONNECTIONS_DYNAMIC_TOOLS = {
   ],
 } as const;
 
+export const NO_TEST_READ_REASON = "No read-only tool to test; ask the assistant to pick one.";
+
 export const BASTION_CONNECTIONS_INSTRUCTIONS = `Use ${BASTION_CONNECTIONS_NAMESPACE}.list_connections to find MCP connections the user linked in Bastion and ${BASTION_CONNECTIONS_NAMESPACE}.call_connection_tool to use them. The origin app keeps the sign-in; never ask the user for credentials for them.`;
 
 /**
@@ -140,19 +142,22 @@ export class ConnectionsService {
           ? scopedTools(listed.tools, app)
           : listed.tools.filter((tool) => saved.has(tool.name));
         if (current.length) tools = current.map(toConnectionTool);
-        if (!tools.some((tool) => tool.name === connection.testRead.tool)) {
+        const testRead = connection.testRead;
+        if (!testRead) {
+          outcome = {
+            state: "unavailable",
+            failure: "no-test-read",
+            reason: NO_TEST_READ_REASON,
+          };
+        } else if (!tools.some((tool) => tool.name === testRead.tool)) {
           outcome = {
             state: "unavailable",
             failure: "not-found",
-            reason: `${server} no longer offers the test tool ${connection.testRead.tool}.`,
+            reason: `${server} no longer offers the test tool ${testRead.tool}.`,
           };
         } else {
           this.#bridge.takeElicitation(server);
-          const result = await this.#bridge.callTool(
-            server,
-            connection.testRead.tool,
-            connection.testRead.arguments,
-          );
+          const result = await this.#bridge.callTool(server, testRead.tool, testRead.arguments);
           outcome = classifyCallResult(result, server);
         }
       }
@@ -245,6 +250,10 @@ function textResult(success: boolean, text: string): DynamicToolResult {
   return { success, contentItems: [{ type: "inputText", text }] };
 }
 
+/** A tool's filler text that carries no data, such as Codex Apps' "Action completed". */
+const GENERIC_ACK =
+  /^(?:(?:the\s+)?(?:action|request|operation|call|tool\s+call)\s+)?(?:completed|succeeded|done|ok|success(?:ful)?)(?:\s+successfully)?[.!]?$/i;
+
 function callContentItems(result: McpCallResult): DynamicToolResult["contentItems"] {
   const items: DynamicToolResult["contentItems"] = [];
   for (const item of result.content) {
@@ -268,9 +277,15 @@ function callContentItems(result: McpCallResult): DynamicToolResult["contentItem
     }
   }
   // Codex Apps answers with a short text ("Action completed") and puts the data in
-  // structuredContent, so it is always forwarded.
+  // structuredContent, so it is always forwarded, as its own item. When the only text is such a
+  // generic acknowledgement, the data comes first so the agent reads it before the filler.
   if (result.structuredContent !== undefined) {
-    items.push({ type: "inputText", text: JSON.stringify(result.structuredContent) });
+    const data = { type: "inputText" as const, text: JSON.stringify(result.structuredContent) };
+    const genericOnly =
+      items.length > 0 &&
+      items.every((item) => item.type === "inputText" && GENERIC_ACK.test(item.text.trim()));
+    if (genericOnly) items.unshift(data);
+    else items.push(data);
   }
   if (items.length === 0)
     items.push({ type: "inputText", text: "(The tool returned no content.)" });

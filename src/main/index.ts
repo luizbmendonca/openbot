@@ -236,8 +236,11 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.connectionsSendSetupMessage, (text: unknown) =>
     service.sendConnectionSetupMessage(requireString(text, "text")),
   );
-  handleTrusted(IPC_CHANNELS.connectionsConfirmProposal, (proposalId: unknown) =>
-    service.confirmConnectionProposal(requireString(proposalId, "proposalId")),
+  handleTrusted(IPC_CHANNELS.connectionsConfirmProposal, (proposalId: unknown, itemIds: unknown) =>
+    service.confirmConnectionProposal(
+      requireString(proposalId, "proposalId"),
+      parseOptionalItemIds(itemIds),
+    ),
   );
   handleTrusted(IPC_CHANNELS.connectionsCloseSetup, () => service.closeConnectionSetup());
 
@@ -771,4 +774,12 @@ function parseBounds(value: unknown): BrowserBounds {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseOptionalItemIds(value: unknown): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 500 || !value.every((id) => typeof id === "string")) {
+    throw new Error("itemIds must be a list of preview item ids.");
+  }
+  return value as string[];
 }

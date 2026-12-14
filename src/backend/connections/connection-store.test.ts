@@ -83,7 +83,7 @@ describe("ConnectionStore", () => {
         arguments: { pageId, maxTokens: 200, environment: "synthetic" },
       },
     });
-    expect(saved.testRead.arguments).toEqual({ pageId, maxTokens: 200, environment: "synthetic" });
+    expect(saved.testRead?.arguments).toEqual({ pageId, maxTokens: 200, environment: "synthetic" });
     expect(await readFile(store.path, "utf8")).toContain(pageId);
 
     await expect(

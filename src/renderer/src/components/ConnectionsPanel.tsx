@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js";
 import type {
   AgentStatus,
+  ConnectionPreviewItem,
   ConnectionSetupSnapshot,
   ConnectionState,
   ConnectionTool,
@@ -42,6 +43,20 @@ function testArguments(args: Record<string, unknown>): string {
   return Object.keys(args).length ? JSON.stringify(args) : "None";
 }
 
+function toolCount(tools: readonly ConnectionTool[]): string {
+  const writes = tools.filter((tool) => tool.writes).length;
+  const count = `${tools.length} tool${tools.length === 1 ? "" : "s"}`;
+  return writes ? `${count} (${writes} write${writes === 1 ? "" : "s"})` : count;
+}
+
+const NO_TEST_READ = "No read-only tool to test; ask the assistant to pick one.";
+
+function itemHint(item: ConnectionPreviewItem): string {
+  if (item.needsSignIn) return "Needs sign-in at origin";
+  if (!item.testRead) return `No test read: it will be saved as Unavailable. ${NO_TEST_READ}`;
+  return "Ready to test";
+}
+
 const STATE_LABELS: Record<ConnectionState, string> = {
   testing: "Testing…",
   available: "Available",
@@ -56,12 +71,10 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   const [sending, setSending] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [saveError, setSaveError] = createSignal("");
-  // The connection the user just saved, looked up live so the note follows its test read.
-  const [savedTarget, setSavedTarget] = createSignal<{
-    name: string;
-    server: string;
-    appId: string | null;
-  } | null>(null);
+  // The connections the user just saved, looked up live so the note follows their test reads.
+  const [savedBatch, setSavedBatch] = createSignal<{ ids: string[]; single: boolean } | null>(null);
+  // Preview items the user unchecked, per proposal; everything else is saved.
+  const [unchecked, setUnchecked] = createSignal<Set<string>>(new Set());
   const [dismissedProposal, setDismissedProposal] = createSignal<string | null>(null);
   const [retesting, setRetesting] = createSignal<string | null>(null);
 
@@ -73,15 +86,13 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
       : "Configure needs Codex installed and signed in.";
   });
   const chatOpen = () => props.setup?.open === true;
-  const savedConnection = createMemo(() => {
-    const target = savedTarget();
-    if (!target) return null;
-    const connection = props.connections.find(
-      (candidate) =>
-        candidate.reference.server === target.server &&
-        (candidate.reference.app?.id ?? null) === target.appId,
-    );
-    return connection ? { name: target.name, connection } : null;
+  const savedConnections = createMemo(() => {
+    const batch = savedBatch();
+    if (!batch) return null;
+    const connections = batch.ids
+      .map((id) => props.connections.find((candidate) => candidate.id === id))
+      .filter((connection): connection is McpConnection => Boolean(connection));
+    return connections.length ? { single: batch.single, connections } : null;
   });
   // The current proposal is always shown; only the one the user cancelled or saved is hidden, and
   // any newer proposal replaces it.
@@ -96,6 +107,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
       (proposalId) => {
         if (!proposalId) return;
         setSaveError("");
+        setUnchecked(new Set<string>());
         // A long chat can push the card below the fold; bring each new one into view.
         queueMicrotask(() => previewCard?.scrollIntoView?.({ block: "nearest" }));
       },
@@ -113,7 +125,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     if (starting() || codexBlocker()) return;
     setStarting(true);
     setError("");
-    setSavedTarget(null);
+    setSavedBatch(null);
     try {
       props.onSetupChange(await window.openbot.connections.startSetup());
     } catch (cause) {
@@ -138,25 +150,44 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     }
   }
 
+  const selectedItems = () =>
+    (preview()?.items ?? []).filter((item) => !unchecked().has(item.itemId));
+
+  function toggleItem(itemId: string, checked: boolean): void {
+    const next = new Set(unchecked());
+    if (checked) next.delete(itemId);
+    else next.add(itemId);
+    setUnchecked(next);
+  }
+
   async function save(): Promise<void> {
     const current = preview();
     if (!current || saving()) return;
+    const single = current.items.length === 1;
+    const selected = selectedItems();
+    if (!selected.length) return;
     setSaving(true);
     setSaveError("");
-    setSavedTarget(null);
+    setSavedBatch(null);
     try {
-      const tested = await window.openbot.connections.confirmProposal(current.proposalId);
-      setSavedTarget({
-        name: current.name,
-        server: current.server,
-        appId: current.app?.id ?? null,
-      });
+      const saved = single
+        ? await window.openbot.connections.confirmProposal(current.proposalId)
+        : await window.openbot.connections.confirmProposal(
+            current.proposalId,
+            selected.map((item) => item.itemId),
+          );
+      setSavedBatch({ ids: saved.map((connection) => connection.id), single });
       setDismissedProposal(current.proposalId);
-      props.onConnectionsChange(
-        props.connections.some((candidate) => candidate.id === tested.id)
-          ? props.connections.map((candidate) => (candidate.id === tested.id ? tested : candidate))
-          : [...props.connections, tested],
-      );
+      // Test reads land through connections-changed; merge what Save returned meanwhile.
+      const byId = new Map(props.connections.map((connection) => [connection.id, connection]));
+      for (const connection of saved) {
+        const known = byId.get(connection.id);
+        // A test result that already arrived is newer than the "testing" record Save returned.
+        if (!known || known.state === "testing" || connection.state !== "testing") {
+          byId.set(connection.id, connection);
+        }
+      }
+      props.onConnectionsChange([...byId.values()]);
     } catch (cause) {
       setSaveError(errorMessage(cause, "Bastion could not save this connection."));
     } finally {
@@ -253,7 +284,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                   </For>
                 </ul>
               </Show>
-              <SavedNote saved={savedConnection()} />
+              <SavedNote saved={savedConnections()} />
               <Show when={codexBlocker()}>
                 {(reason) => <p class="connections-note">{reason()}</p>}
               </Show>
@@ -286,26 +317,91 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                   class="connection-preview"
                   aria-label="Connection preview"
                 >
-                  <h2>{current().name}</h2>
-                  <dl>
-                    <dt>Origin</dt>
-                    <dd>{originLabel(current().server, current().app)}</dd>
-                    <dt>How Bastion reaches it</dt>
-                    <dd>{current().via}</dd>
-                    <dt>Test read</dt>
-                    <dd>{current().testRead.tool}</dd>
-                    <dt>Test arguments</dt>
-                    <dd>
-                      <code>{testArguments(current().testRead.arguments)}</code>
-                    </dd>
-                    <dt>Tools</dt>
-                    <dd>
-                      {toolList(current().tools) || "None listed"}
-                      <Show when={hasWriteTools(current().tools)}>
-                        <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
-                      </Show>
-                    </dd>
-                  </dl>
+                  <Show
+                    when={current().items.length === 1 ? current().items[0] : null}
+                    fallback={
+                      <>
+                        <h2>{current().items.length} connections from Codex</h2>
+                        <p class="connections-note">How Bastion reaches them: {current().via}</p>
+                        <ul class="connection-preview-items">
+                          <For each={current().items}>
+                            {(item) => (
+                              <li class="connection-preview-item">
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    checked={!unchecked().has(item.itemId)}
+                                    disabled={saving()}
+                                    onChange={(event) =>
+                                      toggleItem(item.itemId, event.currentTarget.checked)
+                                    }
+                                  />
+                                  <strong>{item.name}</strong>
+                                </label>
+                                <small>Origin: {originLabel(item.server, item.app)}</small>
+                                <small>
+                                  Test read:{" "}
+                                  {item.testRead
+                                    ? `${item.testRead.tool} ${testArguments(item.testRead.arguments)}`
+                                    : "None"}
+                                </small>
+                                <small class="connection-tools">
+                                  Tools: {toolCount(item.tools)}
+                                </small>
+                                <small class="connection-reason">{itemHint(item)}</small>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                        <Show when={current().items.some((item) => hasWriteTools(item.tools))}>
+                          <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
+                        </Show>
+                      </>
+                    }
+                  >
+                    {(item) => (
+                      <>
+                        <h2>{item().name}</h2>
+                        <dl>
+                          <dt>Origin</dt>
+                          <dd>{originLabel(item().server, item().app)}</dd>
+                          <dt>How Bastion reaches it</dt>
+                          <dd>{current().via}</dd>
+                          <dt>Test read</dt>
+                          <dd>{item().testRead?.tool ?? "None"}</dd>
+                          <dt>Test arguments</dt>
+                          <dd>
+                            <code>{testArguments(item().testRead?.arguments ?? {})}</code>
+                          </dd>
+                          <dt>Tools</dt>
+                          <dd>
+                            {toolList(item().tools) || "None listed"}
+                            <Show when={hasWriteTools(item().tools)}>
+                              <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
+                            </Show>
+                          </dd>
+                          <Show when={item().needsSignIn || !item().testRead}>
+                            <dt>Status</dt>
+                            <dd>{itemHint(item())}</dd>
+                          </Show>
+                        </dl>
+                      </>
+                    )}
+                  </Show>
+                  <Show when={current().rejected.length}>
+                    <div class="connection-preview-rejected">
+                      <p>Not included:</p>
+                      <ul>
+                        <For each={current().rejected}>
+                          {(item) => (
+                            <li>
+                              {item.name}: {item.reason}
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </div>
+                  </Show>
                   <Show when={saveError()}>
                     <p class="initial-setup-error" role="alert">
                       {saveError()}
@@ -323,17 +419,21 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                     <button
                       type="button"
                       class="initial-setup-save"
-                      disabled={saving()}
+                      disabled={saving() || selectedItems().length === 0}
                       onClick={() => void save()}
                     >
-                      {saving() ? "Saving…" : "Save"}
+                      {saving()
+                        ? "Saving…"
+                        : current().items.length === 1
+                          ? "Save"
+                          : `Save ${selectedItems().length} connection${selectedItems().length === 1 ? "" : "s"}`}
                     </button>
                   </div>
                 </section>
               )}
             </Show>
 
-            <SavedNote saved={savedConnection()} />
+            <SavedNote saved={savedConnections()} />
             <Show when={!preview() && saveError()}>
               <p class="initial-setup-error" role="alert">
                 {saveError()}
@@ -416,40 +516,70 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   );
 }
 
-function SavedNote(props: { saved: { name: string; connection: McpConnection } | null }) {
+function SavedNote(props: { saved: { single: boolean; connections: McpConnection[] } | null }) {
   return (
     <Show when={props.saved}>
       {(saved) => (
-        <p class="connections-note" role="status">
-          <Show
-            when={saved().connection.state !== "testing"}
-            fallback={<>Saved {saved().name}. Testing the connection…</>}
-          >
-            <Show
-              when={saved().connection.state === "available"}
-              fallback={
-                <Show
-                  when={saved().connection.failure !== "invalid-arguments"}
-                  fallback={
-                    <>
-                      Saved {saved().name}, but the test read did not succeed.{" "}
-                      {saved().connection.reason ?? ""}
-                    </>
-                  }
-                >
-                  Saved {saved().name}, but the test read did not succeed:{" "}
-                  {STATE_LABELS[saved().connection.state]}. {saved().connection.reason ?? ""} Fix it
-                  at the origin, then use Retest.
-                </Show>
-              }
-            >
-              Saved {saved().name}. The test read succeeded and it is available to every agent.
-              Agents with an open conversation may need a new or resumed conversation to see it.
-            </Show>
-          </Show>
-        </p>
+        <Show
+          when={saved().single ? saved().connections[0] : null}
+          fallback={<BatchNote connections={saved().connections} />}
+        >
+          {(connection) => <SingleNote connection={connection()} />}
+        </Show>
       )}
     </Show>
+  );
+}
+
+function SingleNote(props: { connection: McpConnection }) {
+  const name = () => props.connection.name;
+  return (
+    <p class="connections-note" role="status">
+      <Show
+        when={props.connection.state !== "testing"}
+        fallback={<>Saved {name()}. Testing the connection…</>}
+      >
+        <Show
+          when={props.connection.state === "available"}
+          fallback={
+            <Show
+              when={
+                props.connection.failure !== "invalid-arguments" &&
+                props.connection.failure !== "no-test-read"
+              }
+              fallback={
+                <>
+                  Saved {name()}, but the test read did not succeed. {props.connection.reason ?? ""}
+                </>
+              }
+            >
+              Saved {name()}, but the test read did not succeed:{" "}
+              {STATE_LABELS[props.connection.state]}. {props.connection.reason ?? ""} Fix it at the
+              origin, then use Retest.
+            </Show>
+          }
+        >
+          Saved {name()}. The test read succeeded and it is available to every agent. Agents with an
+          open conversation may need a new or resumed conversation to see it.
+        </Show>
+      </Show>
+    </p>
+  );
+}
+
+function BatchNote(props: { connections: McpConnection[] }) {
+  const count = (state: ConnectionState) =>
+    props.connections.filter((connection) => connection.state === state).length;
+  return (
+    <p class="connections-note" role="status">
+      {props.connections.length} saved: {count("available")} available, {count("needs-origin-auth")}{" "}
+      need sign-in, {count("unavailable")} unavailable
+      <Show when={count("testing")}>{(testing) => <>, {testing()} testing…</>}</Show>.
+      <Show when={count("available")}>
+        {" "}
+        Agents with an open conversation may need a new or resumed conversation to see them.
+      </Show>
+    </p>
   );
 }
 

@@ -930,24 +930,32 @@ describe.sequential("AgentService connection setup assistant", () => {
 
     const session = sessions.at(-1) as ConnectionSetupSnapshot;
     expect(session.preview).toMatchObject({
-      name: "Docs",
       origin: "codex",
-      server: "docs",
       via: "Through origin: Codex App Server",
-      tools: [{ name: "read_document", description: expect.stringContaining("Reads docs.") }],
-      testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+      items: [
+        {
+          name: "Docs",
+          server: "docs",
+          tools: [{ name: "read_document", description: expect.stringContaining("Reads docs.") }],
+          testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+          needsSignIn: false,
+        },
+      ],
+      rejected: [],
     });
     expect(session.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
     expect(JSON.stringify(sessions)).not.toContain("sk-TEST");
     expect(service.listConnections()).toEqual([]);
 
     const proposalId = session.preview?.proposalId ?? "";
-    await expect(service.confirmConnectionProposal(proposalId)).resolves.toMatchObject({
-      name: "Docs",
-      origin: "codex",
-      reference: { kind: "origin-app-server", server: "docs" },
-      state: "available",
-    });
+    await expect(service.confirmConnectionProposal(proposalId)).resolves.toMatchObject([
+      {
+        name: "Docs",
+        origin: "codex",
+        reference: { kind: "origin-app-server", server: "docs" },
+      },
+    ]);
+    await waitFor(() => service?.listConnections()[0]?.state === "available");
     await expect(service.confirmConnectionProposal(proposalId)).rejects.toThrow(
       "no longer current",
     );

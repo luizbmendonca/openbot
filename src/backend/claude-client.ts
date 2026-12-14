@@ -49,7 +49,12 @@ interface ActiveTurn {
   itemId: string;
   text: string;
   assistantMessages: Map<string, string>;
+  /** Set when a new text block started after earlier text; its first delta gets a separator. */
+  pendingSeparator?: boolean;
 }
+
+/** Between text blocks and assistant messages of one turn, so they never run together. */
+const TEXT_SEPARATOR = "\n\n";
 
 interface ThreadRuntime {
   id: string;
@@ -294,6 +299,17 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     if (message.type === "stream_event" && message.parent_tool_use_id === null) {
       const event = message.event as unknown;
       const delta = isRecord(event) ? event.delta : null;
+      // A new text block (after a tool call or another block) starts a new paragraph, the same
+      // separator the complete assistant messages are joined with below.
+      if (
+        isRecord(event) &&
+        event.type === "content_block_start" &&
+        isRecord(event.content_block) &&
+        event.content_block.type === "text" &&
+        runtime.activeTurn?.text
+      ) {
+        runtime.activeTurn.pendingSeparator = true;
+      }
       if (
         event &&
         isRecord(event) &&
@@ -302,7 +318,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         delta.type === "text_delta" &&
         typeof delta.text === "string"
       ) {
-        this.#appendDelta(runtime, delta.text);
+        const turn = runtime.activeTurn;
+        const separator = turn?.pendingSeparator && delta.text ? TEXT_SEPARATOR : "";
+        if (turn && separator) turn.pendingSeparator = false;
+        this.#appendDelta(runtime, separator + delta.text);
       }
       return;
     }
@@ -313,7 +332,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       const text = messageText(message.message);
       if (!turn || !text) return;
       turn.assistantMessages.set(message.uuid, text);
-      const completeText = [...turn.assistantMessages.values()].join("");
+      const completeText = [...turn.assistantMessages.values()].join(TEXT_SEPARATOR);
       if (completeText.startsWith(turn.text)) {
         this.#appendDelta(runtime, completeText.slice(turn.text.length));
       }
@@ -324,7 +343,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const fallback = message.subtype === "success" ? message.result : "";
     const turn = runtime.activeTurn;
     if (turn) {
-      const completeText = [...turn.assistantMessages.values()].join("");
+      const completeText = [...turn.assistantMessages.values()].join(TEXT_SEPARATOR);
       if (completeText) turn.text = completeText;
       else if (!turn.text && fallback) this.#appendDelta(runtime, fallback);
     }
@@ -676,7 +695,7 @@ function messageText(message: unknown): string {
     .filter(isRecord)
     .filter((block) => block.type === "text" && typeof block.text === "string")
     .map((block) => block.text as string)
-    .join("\n");
+    .join(TEXT_SEPARATOR);
 }
 
 function dynamicContent(value: unknown): CallToolResult["content"] {

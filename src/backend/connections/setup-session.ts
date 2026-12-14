@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type {
   ConnectionPreview,
+  ConnectionPreviewItem,
+  ConnectionPreviewRejection,
   ConnectionSetupMessage,
   ConnectionSetupSnapshot,
   McpConnection,
@@ -34,12 +36,15 @@ export const BASTION_SETUP_NAMESPACE = "bastion_setup";
 
 const VIA_CODEX = "Through origin: Codex App Server";
 const NO_PREVIEW = "No preview was created:";
+const MAX_BATCH_ITEMS = 100;
+/** Test reads of a confirmed batch run this many at a time. */
+export const TEST_CONCURRENCY = 3;
 
 export const BASTION_SETUP_DYNAMIC_TOOLS = {
   type: "namespace",
   name: BASTION_SETUP_NAMESPACE,
   description:
-    "Find MCP servers configured in Codex and propose one for the user to link in Bastion.",
+    "Find MCP servers configured in Codex and propose one, or all of them, for the user to link in Bastion.",
   tools: [
     {
       type: "function",
@@ -102,6 +107,51 @@ export const BASTION_SETUP_DYNAMIC_TOOLS = {
         additionalProperties: false,
       },
     },
+    {
+      type: "function",
+      name: "propose_connections",
+      description:
+        "Show the user one preview with several connections at once, for example every MCP server Codex offers. One item per server, and one item per app for a server that bundles apps. A new call replaces the whole preview. Nothing is saved until the user confirms in the Bastion UI.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          items: {
+            type: "array",
+            minItems: 1,
+            maxItems: MAX_BATCH_ITEMS,
+            items: {
+              type: "object",
+              properties: {
+                server: {
+                  type: "string",
+                  description: "Exact server name from list_codex_mcp_servers.",
+                },
+                app: {
+                  type: "string",
+                  description:
+                    "Required for a server that bundles apps: the id or name of one of its apps.",
+                },
+                name: { type: "string", description: "Short display name for the connection." },
+                testTool: {
+                  type: "string",
+                  description:
+                    "A read-only tool of that server (and app) for the test read. Omit it only when no read-only tool with valid arguments exists, or the server needs sign-in and lists no tools: the connection is then saved as unavailable or needing sign-in.",
+                },
+                testArguments: {
+                  type: "object",
+                  description:
+                    "Arguments for the test read, using the exact property names of the tool's inputSchema. Never include credentials.",
+                },
+              },
+              required: ["server"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["items"],
+        additionalProperties: false,
+      },
+    },
   ],
 } as const;
 
@@ -113,7 +163,9 @@ export const SETUP_INSTRUCTIONS = [
   "If nothing matches, say that nothing was saved, what you searched for and where: the Codex App Server and the names of the servers it listed (or that it listed none).",
   "Some servers bundle many apps (for example `codex_apps`, which holds every ChatGPT app the user connected). For those, always link only the app the user asked for: pass it as `app` to propose_connection. Never propose a whole bundle server.",
   `When you find the server, call ${BASTION_SETUP_NAMESPACE}.propose_connection with its exact name, a read-only tool (for example one that lists, gets, reads or searches) and harmless test arguments. Build the test arguments from the tool's inputSchema with its exact property names and every required property; use ${BASTION_SETUP_NAMESPACE}.describe_tool when the schema is summarized.`,
-  "Only after propose_connection returns success, tell the user to review and confirm the preview card. If it returns an error, fix the proposal and call it again, or explain the problem; never say a preview is ready when the call failed. Never claim that the connection is saved: only the user's confirmation in the UI saves it.",
+  `When the user asks for every MCP (all, everything) from Codex, call ${BASTION_SETUP_NAMESPACE}.list_codex_mcp_servers, then call ${BASTION_SETUP_NAMESPACE}.propose_connections ONCE with one item per server, and one item per app of a server that bundles apps (never an item for the whole bundle). For each item pick a read-only tool with test arguments that are valid for its inputSchema (use describe_tool as needed). If no read-only tool with safe, valid arguments exists for an item, or the server needs sign-in and lists no tools, still include it without testTool.`,
+  "If propose_connections reports rejected items, fix them and call it again with the full list (a new call replaces the preview), or tell the user which items were left out and why.",
+  "Only after propose_connection or propose_connections returns success, tell the user to review and confirm the preview card. If it returns an error, fix the proposal and call it again, or explain the problem; never say a preview is ready when the call failed. Never claim that the connection is saved: only the user's confirmation in the UI saves it.",
   "If Codex reports that the server needs sign-in, tell the user to sign in from Codex (for example `codex mcp login <server>`); Bastion never asks for credentials.",
   "Never read, print or edit the origin's configuration or credential files, never run commands, and never ask the user for tokens, passwords or API keys. If the user pastes one, do not repeat it.",
   "Reply in the language the user writes in.",
@@ -206,6 +258,7 @@ export class ConnectionSetupSession {
   #proposal: Proposal | null = null;
   #error: string | null = null;
   #serversLeftEnabled: string[] = [];
+  #tests: Promise<McpConnection[]> = Promise.resolve([]);
 
   constructor(options: SetupSessionOptions) {
     this.#options = options;
@@ -320,26 +373,51 @@ export class ConnectionSetupSession {
     return this.snapshot();
   }
 
-  /** Saves the previewed connection. Only the UI calls this, after the user confirms. */
-  async confirm(proposalId: string): Promise<McpConnection> {
+  /**
+   * Saves the selected preview items (all when itemIds is omitted). Only the UI calls this, after
+   * the user confirms. It returns once every item is stored in the "testing" state; the test reads
+   * then run TEST_CONCURRENCY at a time and each lands its own state (see testsSettled).
+   */
+  async confirm(proposalId: string, itemIds?: readonly string[]): Promise<McpConnection[]> {
     const proposal = this.#proposal;
     if (!this.#open || !proposal || proposal.preview.proposalId !== proposalId) {
       throw new Error("This preview is no longer current. Ask the assistant for a new one.");
     }
-    const { preview } = proposal;
-    // The proposal stays until the connection is stored, so a failed save can be retried.
-    const saved = await this.#options.connections.add({
-      name: preview.name,
-      server: preview.server,
-      app: preview.app,
-      tools: preview.tools,
-      testRead: preview.testRead,
-    });
+    const { items } = proposal.preview;
+    const wanted = itemIds ? new Set(itemIds) : null;
+    if (wanted && [...wanted].some((id) => !items.some((item) => item.itemId === id))) {
+      throw new Error("This preview is no longer current. Ask the assistant for a new one.");
+    }
+    const selected = wanted ? items.filter((item) => wanted.has(item.itemId)) : items;
+    if (!selected.length) throw new Error("Select at least one connection to save.");
+    // The proposal stays until every connection is stored, so a failed save can be retried
+    // (saving is an upsert: items saved before the failure keep their id).
+    const saved: McpConnection[] = [];
+    for (const item of selected) {
+      saved.push(
+        await this.#options.connections.add({
+          name: item.name,
+          server: item.server,
+          app: item.app,
+          tools: item.tools,
+          testRead: item.testRead,
+        }),
+      );
+    }
     if (this.#proposal === proposal) {
       this.#proposal = null;
       this.#emit();
     }
-    return this.#options.connections.test(saved.id);
+    this.#tests = runLimited(
+      saved.map((connection) => () => this.#options.connections.test(connection.id)),
+      TEST_CONCURRENCY,
+    );
+    return saved;
+  }
+
+  /** The test reads started by the last confirm, each settled with its own state. */
+  testsSettled(): Promise<McpConnection[]> {
+    return this.#tests;
   }
 
   async close(): Promise<void> {
@@ -432,8 +510,11 @@ export class ConnectionSetupSession {
         return await this.#listServers(params.arguments);
       }
       if (params.tool === "describe_tool") return await this.#describeTool(params.arguments);
-      if (params.tool === "propose_connection") {
-        const result = await this.#propose(params.arguments);
+      if (params.tool === "propose_connection" || params.tool === "propose_connections") {
+        const result =
+          params.tool === "propose_connection"
+            ? await this.#propose(params.arguments)
+            : await this.#proposeBatch(params.arguments);
         // The user sees why no card appeared, even if the assistant says otherwise.
         if (!result.success) this.#error = `${NO_PREVIEW} ${resultText(result)}`;
         else if (this.#error?.startsWith(NO_PREVIEW)) this.#error = null;
@@ -517,86 +598,85 @@ export class ConnectionSetupSession {
 
   async #propose(value: unknown): Promise<DynamicToolResult> {
     const args = isRecord(value) ? value : {};
-    const serverName = typeof args.server === "string" ? args.server.trim() : "";
-    const testTool = typeof args.testTool === "string" ? args.testTool.trim() : "";
-    const appQuery = typeof args.app === "string" ? args.app.trim() : "";
     const servers = await this.#options.bridge.listServers();
-    const server = servers.find((candidate) => candidate.name === serverName);
-    if (!server) {
-      return textResult(
-        false,
-        `Codex has no MCP server named "${serverName}". Codex App Server lists: ${listNames(servers)}. Nothing was saved.`,
-      );
-    }
-    const app = appQuery ? findApp(server, appQuery) : null;
-    if (appQuery && !app) {
-      return textResult(
-        false,
-        `${server.name} has no app "${appQuery}". Its apps: ${appNames(server)}.`,
-      );
-    }
-    if (!app && isAggregator(server)) {
-      return textResult(
-        false,
-        `${server.name} bundles apps. Pass app with the one the user asked for, so the connection covers only that app's tools. Its apps: ${appNames(server)}.`,
-      );
-    }
-    const tools = scopedTools(server.tools, app);
-    const tool = tools.find((candidate) => candidate.name === testTool);
-    if (!tool) {
-      const scope = app ? `${server.name} (${app.name})` : server.name;
-      return textResult(
-        false,
-        `${scope} has no tool named "${testTool}". Its tools: ${tools.map((candidate) => candidate.name).join(", ") || "none"}.`,
-      );
-    }
-    if (tool.writes) {
-      return textResult(
-        false,
-        `${testTool} is marked by ${server.name} as a tool that changes or deletes data. Choose a read-only tool (one that lists, gets, reads or searches) for the test read.`,
-      );
-    }
-    const testArguments = isRecord(args.testArguments) ? args.testArguments : {};
-    const credential = findCredentialArgument(testArguments);
-    if (credential) {
-      return textResult(
-        false,
-        `The test argument "${credential}" looks like a credential. Bastion never stores credentials: Codex keeps the sign-in. Propose the test read again without credential arguments.`,
-      );
-    }
-    const check = checkArguments(tool.inputSchema, testArguments);
-    if (check.missing.length || check.unknown.length) {
-      const problems = [
-        check.missing.length ? `missing required ${check.missing.join(", ")}` : "",
-        check.unknown.length ? `unknown ${check.unknown.join(", ")}` : "",
-      ].filter(Boolean);
-      return textResult(
-        false,
-        redactText(
-          `The test arguments don't match ${testTool}'s inputSchema: ${problems.join("; ")}. Its properties: ${check.expected.join(", ") || "none"}. Propose again with corrected testArguments.`,
-        ),
-      );
-    }
-    const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : null;
-    // Test arguments are functional values (ids, queries, limits): kept verbatim, never masked.
-    // The app scope is an identifier Bastion matches on, so it is not pattern-masked either.
-    const preview: ConnectionPreview = {
-      ...redactSecrets({
-        proposalId: `proposal_${randomUUID()}`,
-        name: (name ?? app?.name ?? server.title ?? server.name).slice(0, 120),
-        origin: "codex" as const,
-        server: server.name,
-        via: VIA_CODEX,
-        tools: tools.map(toConnectionTool),
-      }),
-      app: app ? { id: app.id, name: redactText(app.name) } : null,
-      testRead: { tool: testTool, arguments: structuredClone(testArguments) },
-    };
-    this.#proposal = { preview };
+    const built = buildItem(args, servers, true);
+    if ("error" in built) return textResult(false, built.error);
+    this.#setPreview([built.item], []);
     return textResult(
       true,
       "Preview shown; waiting for the user's confirmation in the UI. Nothing is saved until the user confirms.",
     );
+  }
+
+  /**
+   * Rule: each item is checked like a single proposal. Valid items go to the preview; invalid ones
+   * are left out and named in the result so the model can fix them and propose the full list
+   * again. The call fails only when no item is valid.
+   */
+  async #proposeBatch(value: unknown): Promise<DynamicToolResult> {
+    const args = isRecord(value) ? value : {};
+    const requested = Array.isArray(args.items) ? args.items : [];
+    if (!requested.length) {
+      return textResult(false, "Pass items: one entry per server, or per app of a bundle server.");
+    }
+    if (requested.length > MAX_BATCH_ITEMS) {
+      return textResult(false, `Propose at most ${MAX_BATCH_ITEMS} items at once.`);
+    }
+    const servers = await this.#options.bridge.listServers();
+    const items: ConnectionPreviewItem[] = [];
+    const rejected: ConnectionPreviewRejection[] = [];
+    const seen = new Set<string>();
+    for (const entry of requested) {
+      const record = isRecord(entry) ? entry : {};
+      const label = itemLabel(record);
+      const built = buildItem(record, servers, false);
+      if ("error" in built) {
+        rejected.push({ name: label, reason: built.error });
+        continue;
+      }
+      const key = `${built.item.server}\u0000${built.item.app?.id ?? ""}`;
+      if (seen.has(key)) {
+        rejected.push({ name: label, reason: "Duplicate of an earlier item in this list." });
+        continue;
+      }
+      seen.add(key);
+      items.push(built.item);
+    }
+    if (!items.length) {
+      return textResult(
+        false,
+        `No item could be proposed:\n${rejected.map((item) => `- ${item.name}: ${item.reason}`).join("\n")}`,
+      );
+    }
+    this.#setPreview(items, rejected);
+    const noTest = items.filter((item) => !item.testRead && !item.needsSignIn);
+    const signIn = items.filter((item) => item.needsSignIn);
+    const lines = [
+      `Preview shown with ${items.length} connection${items.length === 1 ? "" : "s"}; waiting for the user's confirmation in the UI. Nothing is saved until the user confirms.`,
+      signIn.length ? `Need sign-in at Codex: ${signIn.map((item) => item.name).join(", ")}.` : "",
+      noTest.length
+        ? `No test read, so they will be saved as unavailable: ${noTest.map((item) => item.name).join(", ")}.`
+        : "",
+      rejected.length
+        ? `Left out of the preview (fix them and call propose_connections again with the full list):\n${rejected.map((item) => `- ${item.name}: ${item.reason}`).join("\n")}`
+        : "",
+    ].filter(Boolean);
+    return textResult(true, lines.join("\n"));
+  }
+
+  #setPreview(items: ConnectionPreviewItem[], rejected: ConnectionPreviewRejection[]): void {
+    this.#proposal = {
+      preview: {
+        proposalId: `proposal_${randomUUID()}`,
+        origin: "codex",
+        via: VIA_CODEX,
+        items,
+        rejected: rejected.map((item) => ({
+          name: redactText(item.name).slice(0, 120),
+          reason: redactText(item.reason).slice(0, 500),
+        })),
+      },
+    };
   }
 
   #assistantMessage(itemId: string): SetupMessageState {
@@ -644,4 +724,113 @@ function resultText(result: DynamicToolResult): string {
 
 function textResult(success: boolean, text: string): DynamicToolResult {
   return { success, contentItems: [{ type: "inputText", text }] };
+}
+
+type BuiltItem = { item: ConnectionPreviewItem } | { error: string };
+
+/**
+ * Checks one proposed connection against what Codex lists: the server (and app) exists, a bundle
+ * server is scoped to one app, the test tool is in scope and read-only, and its arguments match
+ * its schema without credential-looking values. A batch item may leave out the test tool.
+ */
+function buildItem(
+  args: Record<string, unknown>,
+  servers: OriginServer[],
+  requireTestTool: boolean,
+): BuiltItem {
+  const serverName = typeof args.server === "string" ? args.server.trim() : "";
+  const testTool = typeof args.testTool === "string" ? args.testTool.trim() : "";
+  const appQuery = typeof args.app === "string" ? args.app.trim() : "";
+  const server = servers.find((candidate) => candidate.name === serverName);
+  if (!server) {
+    return {
+      error: `Codex has no MCP server named "${serverName}". Codex App Server lists: ${listNames(servers)}. Nothing was saved.`,
+    };
+  }
+  const app = appQuery ? findApp(server, appQuery) : null;
+  if (appQuery && !app) {
+    return { error: `${server.name} has no app "${appQuery}". Its apps: ${appNames(server)}.` };
+  }
+  if (!app && isAggregator(server)) {
+    return {
+      error: `${server.name} bundles apps. Pass app with the one the user asked for, so the connection covers only that app's tools. Its apps: ${appNames(server)}.`,
+    };
+  }
+  const tools = scopedTools(server.tools, app);
+  const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : null;
+  let testRead: ConnectionPreviewItem["testRead"] = null;
+  if (testTool || requireTestTool) {
+    const tool = tools.find((candidate) => candidate.name === testTool);
+    if (!tool) {
+      const scope = app ? `${server.name} (${app.name})` : server.name;
+      return {
+        error: `${scope} has no tool named "${testTool}". Its tools: ${tools.map((candidate) => candidate.name).join(", ") || "none"}.`,
+      };
+    }
+    if (tool.writes) {
+      return {
+        error: `${testTool} is marked by ${server.name} as a tool that changes or deletes data. Choose a read-only tool (one that lists, gets, reads or searches) for the test read.`,
+      };
+    }
+    const testArguments = isRecord(args.testArguments) ? args.testArguments : {};
+    const credential = findCredentialArgument(testArguments);
+    if (credential) {
+      return {
+        error: `The test argument "${credential}" looks like a credential. Bastion never stores credentials: Codex keeps the sign-in. Propose the test read again without credential arguments.`,
+      };
+    }
+    const check = checkArguments(tool.inputSchema, testArguments);
+    if (check.missing.length || check.unknown.length) {
+      const problems = [
+        check.missing.length ? `missing required ${check.missing.join(", ")}` : "",
+        check.unknown.length ? `unknown ${check.unknown.join(", ")}` : "",
+      ].filter(Boolean);
+      return {
+        error: redactText(
+          `The test arguments don't match ${testTool}'s inputSchema: ${problems.join("; ")}. Its properties: ${check.expected.join(", ") || "none"}. Propose again with corrected testArguments.`,
+        ),
+      };
+    }
+    // Test arguments are functional values (ids, queries, limits): kept verbatim, never masked.
+    testRead = { tool: testTool, arguments: structuredClone(testArguments) };
+  }
+  // The app scope is an identifier Bastion matches on, so it is not pattern-masked.
+  return {
+    item: {
+      itemId: `item_${randomUUID()}`,
+      ...redactSecrets({
+        name: (name ?? app?.name ?? server.title ?? server.name).slice(0, 120),
+        server: server.name,
+        tools: tools.map(toConnectionTool),
+      }),
+      app: app ? { id: app.id, name: redactText(app.name) } : null,
+      testRead,
+      needsSignIn: server.needsSignIn,
+    },
+  };
+}
+
+function itemLabel(args: Record<string, unknown>): string {
+  const server = typeof args.server === "string" && args.server.trim() ? args.server.trim() : "?";
+  const app = typeof args.app === "string" && args.app.trim() ? ` · ${args.app.trim()}` : "";
+  const name = typeof args.name === "string" && args.name.trim() ? `${args.name.trim()} ` : "";
+  return name ? `${name}(${server}${app})` : `${server}${app}`;
+}
+
+/** Runs tasks at most `limit` at a time; a failed task never stops the others. */
+async function runLimited<T>(tasks: Array<() => Promise<T>>, limit: number): Promise<T[]> {
+  const results: T[] = [];
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < tasks.length) {
+      const index = next++;
+      try {
+        results[index] = await tasks[index]();
+      } catch (error) {
+        console.warn(`Bastion connection test failed: ${redactError(error)}`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+  return results.filter((result) => result !== undefined);
 }

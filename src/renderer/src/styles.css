@@ -520,6 +520,51 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.connection-preview-items {
+  max-height: 320px;
+  overflow-y: auto;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.connection-preview-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.connection-preview-item + .connection-preview-item {
+  border-top: 1px solid var(--openbot-line);
+}
+
+.connection-preview-item label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+}
+
+.connection-preview-item small {
+  padding-left: 24px;
+}
+
+.connection-preview-rejected {
+  margin-top: 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.connection-preview-rejected p,
+.connection-preview-rejected ul {
+  margin: 0;
+}
+
 .connections-composer {
   display: flex;
   align-items: flex-end;

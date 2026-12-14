@@ -23,7 +23,8 @@ export interface ConnectionInput {
   /** Limits the connection to one app of a server that bundles several. */
   app?: ConnectionAppScope | null;
   tools: ConnectionTool[];
-  testRead: ConnectionTestRead;
+  /** Null when no read-only tool could be chosen: the connection is saved as unavailable. */
+  testRead: ConnectionTestRead | null;
 }
 
 export interface ConnectionStatePatch {
@@ -49,6 +50,7 @@ const FAILURES: readonly ConnectionFailure[] = [
   "tool-error",
   "not-found",
   "invalid-arguments",
+  "no-test-read",
 ];
 
 /**
@@ -99,7 +101,7 @@ export class ConnectionStore {
   async upsert(input: ConnectionInput): Promise<McpConnection> {
     // Test-read arguments are functional values (ids, queries, limits) and are stored verbatim;
     // a credential-named argument is refused instead of masked.
-    const credential = findCredentialArgument(input.testRead.arguments);
+    const credential = input.testRead ? findCredentialArgument(input.testRead.arguments) : null;
     if (credential) {
       throw new Error(
         `The test read argument "${credential}" looks like a credential. Bastion never stores credentials; the origin keeps the sign-in.`,
@@ -128,10 +130,12 @@ export class ConnectionStore {
         ...(app ? { app } : {}),
       },
       tools: clean.tools.map(cleanTool),
-      testRead: {
-        tool: requiredText(clean.testRead.tool, "Test tool", 200),
-        arguments: structuredClone(clean.testRead.arguments),
-      },
+      testRead: clean.testRead
+        ? {
+            tool: requiredText(clean.testRead.tool, "Test tool", 200),
+            arguments: structuredClone(clean.testRead.arguments),
+          }
+        : null,
       state: "testing",
       failure: null,
       reason: null,
@@ -233,9 +237,10 @@ function isStoredConnection(value: unknown): value is McpConnection {
       (tool) =>
         isRecord(tool) && typeof tool.name === "string" && typeof tool.description === "string",
     ) &&
-    isRecord(value.testRead) &&
-    typeof value.testRead.tool === "string" &&
-    isRecord(value.testRead.arguments) &&
+    (value.testRead === null ||
+      (isRecord(value.testRead) &&
+        typeof value.testRead.tool === "string" &&
+        isRecord(value.testRead.arguments))) &&
     STATES.includes(value.state as ConnectionState) &&
     (value.failure === null || FAILURES.includes(value.failure as ConnectionFailure)) &&
     (value.reason === null || typeof value.reason === "string") &&

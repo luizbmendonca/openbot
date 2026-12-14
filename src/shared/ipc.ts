@@ -469,7 +469,9 @@ export type ConnectionFailure =
   | "tool-error"
   | "not-found"
   /** The test read's arguments were rejected: Bastion's proposal needs fixing, not the origin. */
-  | "invalid-arguments";
+  | "invalid-arguments"
+  /** The connection was saved without a read-only test read, so it can never become available. */
+  | "no-test-read";
 
 export interface ConnectionTool {
   name: string;
@@ -504,7 +506,8 @@ export interface McpConnection {
   origin: ConnectionOrigin;
   reference: { kind: "origin-app-server"; server: string; app?: ConnectionAppScope };
   tools: ConnectionTool[];
-  testRead: ConnectionTestRead;
+  /** Null when no read-only tool could be chosen: the connection stays unavailable. */
+  testRead: ConnectionTestRead | null;
   state: ConnectionState;
   failure: ConnectionFailure | null;
   reason: string | null;
@@ -615,17 +618,36 @@ export interface MaintenanceDesktopApi {
   exportDiagnostics: () => Promise<ExportResult>;
 }
 
-/** What the user confirms before Bastion saves a connection. Never contains secret values. */
-export interface ConnectionPreview {
-  proposalId: string;
+/** One connection the user can save from a preview. Never contains secret values. */
+export interface ConnectionPreviewItem {
+  itemId: string;
   name: string;
-  origin: ConnectionOrigin;
   server: string;
   /** Set when the connection covers only one app of a server that bundles several. */
   app: ConnectionAppScope | null;
-  via: string;
   tools: ConnectionTool[];
-  testRead: ConnectionTestRead;
+  /** Null when no read-only tool with valid arguments was found: it is saved as unavailable. */
+  testRead: ConnectionTestRead | null;
+  /** Codex reports that the server needs sign-in at the origin. */
+  needsSignIn: boolean;
+}
+
+/** What the assistant proposed that Bastion refused to put in the preview, and why. */
+export interface ConnectionPreviewRejection {
+  name: string;
+  reason: string;
+}
+
+/**
+ * What the user confirms before Bastion saves connections: one item for a single proposal, or
+ * several when the user asked for every MCP of the origin. Never contains secret values.
+ */
+export interface ConnectionPreview {
+  proposalId: string;
+  origin: ConnectionOrigin;
+  via: string;
+  items: ConnectionPreviewItem[];
+  rejected: ConnectionPreviewRejection[];
 }
 
 export interface ConnectionSetupMessage {
@@ -648,7 +670,11 @@ export interface ConnectionsDesktopApi {
   test: (connectionId: string) => Promise<McpConnection>;
   startSetup: () => Promise<ConnectionSetupSnapshot>;
   sendSetupMessage: (text: string) => Promise<ConnectionSetupSnapshot>;
-  confirmProposal: (proposalId: string) => Promise<McpConnection>;
+  /**
+   * Saves the selected items of the current preview (all when itemIds is omitted) and returns them
+   * in the "testing" state; each test read then lands through connections-changed.
+   */
+  confirmProposal: (proposalId: string, itemIds?: string[]) => Promise<McpConnection[]>;
   closeSetup: () => Promise<void>;
 }
 

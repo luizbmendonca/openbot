@@ -37,16 +37,32 @@ const PREVIEW_SESSION: ConnectionSetupSnapshot = {
   ],
   preview: {
     proposalId: "proposal_synthetic",
-    name: "Docs",
     origin: "codex",
-    server: "docs",
-    app: null,
     via: "Through origin: Codex App Server",
-    tools: [{ name: "read_document", description: "Read a synthetic document" }],
-    testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+    items: [
+      {
+        itemId: "item_docs",
+        name: "Docs",
+        server: "docs",
+        app: null,
+        tools: [{ name: "read_document", description: "Read a synthetic document" }],
+        testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+        needsSignIn: false,
+      },
+    ],
+    rejected: [],
   },
   error: null,
 };
+
+type Preview = NonNullable<ConnectionSetupSnapshot["preview"]>;
+type PreviewItem = Preview["items"][number];
+
+/** The single-item preview with its item (and optionally the preview) changed. */
+function singlePreview(item: Partial<PreviewItem>, preview: Partial<Preview> = {}): Preview {
+  const base = PREVIEW_SESSION.preview as Preview;
+  return { ...base, ...preview, items: [{ ...base.items[0], ...item } as PreviewItem] };
+}
 
 let setSetup: (value: ConnectionSetupSnapshot | null) => void = () => undefined;
 
@@ -81,7 +97,7 @@ beforeEach(() => {
         sendSetupMessage: vi
           .fn()
           .mockResolvedValue({ ...PREVIEW_SESSION, busy: true, preview: null }),
-        confirmProposal: vi.fn().mockResolvedValue({ ...CONNECTION, state: "available" }),
+        confirmProposal: vi.fn().mockResolvedValue([{ ...CONNECTION, state: "available" }]),
         closeSetup: vi.fn().mockResolvedValue(undefined),
       },
     },
@@ -140,8 +156,7 @@ describe("ConnectionsPanel", () => {
     ).toBeInTheDocument();
 
     await fireEvent.click(screen.getByRole("button", { name: "Configure" }));
-    const basePreview = PREVIEW_SESSION.preview as NonNullable<ConnectionSetupSnapshot["preview"]>;
-    setSetup({ ...PREVIEW_SESSION, preview: { ...basePreview, tools } });
+    setSetup({ ...PREVIEW_SESSION, preview: singlePreview({ tools }) });
     const preview = await screen.findByRole("region", { name: "Connection preview" });
     expect(within(preview).getByText('{"id":"DOC-SYNTH-42"}')).toBeInTheDocument();
     expect(within(preview).getByText(/read_document, delete_doc \(writes\)/)).toBeInTheDocument();
@@ -176,12 +191,14 @@ describe("ConnectionsPanel", () => {
     vi.mocked(window.openbot.connections.confirmProposal).mockImplementationOnce(async () => {
       // The backend clears the preview once the connection is stored, then tests it.
       setSetup({ ...PREVIEW_SESSION, preview: null });
-      return {
-        ...CONNECTION,
-        state: "unavailable",
-        failure: "tool-error",
-        reason: "Document missing",
-      };
+      return [
+        {
+          ...CONNECTION,
+          state: "unavailable",
+          failure: "tool-error",
+          reason: "Document missing",
+        },
+      ];
     });
     renderPanel();
     await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
@@ -215,9 +232,9 @@ describe("ConnectionsPanel", () => {
   });
 
   it("does not show a saved note while Save is still pending", async () => {
-    let resolve: (value: McpConnection) => void = () => undefined;
+    let resolve: (value: McpConnection[]) => void = () => undefined;
     vi.mocked(window.openbot.connections.confirmProposal).mockImplementationOnce(
-      () => new Promise<McpConnection>((done) => (resolve = done)),
+      () => new Promise<McpConnection[]>((done) => (resolve = done)),
     );
     renderPanel(READY, [CONNECTION]);
     await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
@@ -227,7 +244,7 @@ describe("ConnectionsPanel", () => {
 
     expect(window.openbot.connections.confirmProposal).toHaveBeenCalled();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
-    resolve({ ...CONNECTION, state: "available" });
+    resolve([{ ...CONNECTION, state: "available" }]);
     expect(await screen.findByRole("status")).toHaveTextContent(
       "may need a new or resumed conversation",
     );
@@ -248,13 +265,15 @@ describe("ConnectionsPanel", () => {
   it("shows a new proposal after an earlier one was saved", async () => {
     vi.mocked(window.openbot.connections.confirmProposal).mockImplementationOnce(async () => {
       setSetup({ ...PREVIEW_SESSION, preview: null });
-      return {
-        ...CONNECTION,
-        state: "unavailable",
-        failure: "invalid-arguments",
-        reason:
-          "The test read's arguments were rejected: missing fileId. Ask the assistant for a new test.",
-      };
+      return [
+        {
+          ...CONNECTION,
+          state: "unavailable",
+          failure: "invalid-arguments",
+          reason:
+            "The test read's arguments were rejected: missing fileId. Ask the assistant for a new test.",
+        },
+      ];
     });
     renderPanel();
     await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
@@ -267,17 +286,17 @@ describe("ConnectionsPanel", () => {
     expect(note).not.toHaveTextContent("Fix it at the origin");
     expect(screen.queryByRole("region", { name: "Connection preview" })).not.toBeInTheDocument();
 
-    const basePreview = PREVIEW_SESSION.preview as NonNullable<ConnectionSetupSnapshot["preview"]>;
     setSetup({
       ...PREVIEW_SESSION,
-      preview: {
-        ...basePreview,
-        proposalId: "proposal_second",
-        name: "Google Drive",
-        server: "codex_apps",
-        app: { id: "connector_drive", name: "Google Drive" },
-        testRead: { tool: "google_drive_fetch", arguments: { fileId: "SYNTH-1" } },
-      },
+      preview: singlePreview(
+        {
+          name: "Google Drive",
+          server: "codex_apps",
+          app: { id: "connector_drive", name: "Google Drive" },
+          testRead: { tool: "google_drive_fetch", arguments: { fileId: "SYNTH-1" } },
+        },
+        { proposalId: "proposal_second" },
+      ),
     });
     const second = await screen.findByRole("region", { name: "Connection preview" });
     expect(within(second).getByText("Codex · codex_apps · only Google Drive")).toBeInTheDocument();
@@ -293,11 +312,144 @@ describe("ConnectionsPanel", () => {
     }));
     renderPanel();
     await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
-    const basePreview = PREVIEW_SESSION.preview as NonNullable<ConnectionSetupSnapshot["preview"]>;
-    setSetup({ ...PREVIEW_SESSION, preview: { ...basePreview, tools } });
+    setSetup({ ...PREVIEW_SESSION, preview: singlePreview({ tools }) });
     const preview = await screen.findByRole("region", { name: "Connection preview" });
     expect(within(preview).getByText(/tool_29 and 10 more/)).toBeInTheDocument();
     expect(within(preview).queryByText(/tool_30/)).not.toBeInTheDocument();
+  });
+
+  it("lists a batch with checkboxes, saves only the checked items and summarizes their states live", async () => {
+    const item = (patch: Partial<PreviewItem>): PreviewItem => ({
+      itemId: `item_${patch.name}`,
+      name: "",
+      server: "codex_apps",
+      app: null,
+      tools: [{ name: "search", description: "Synthetic" }],
+      testRead: { tool: "search", arguments: { query: "synthetic" } },
+      needsSignIn: false,
+      ...patch,
+    });
+    const items = [
+      item({ name: "Google Drive", app: { id: "connector_drive", name: "Google Drive" } }),
+      item({ name: "Gmail", app: { id: "connector_gmail", name: "Gmail" } }),
+      item({
+        name: "Synthetic Pay",
+        app: { id: "connector_pix", name: "Synthetic Pay" },
+        tools: [{ name: "pay_send", description: "Synthetic", writes: true }],
+        testRead: null,
+      }),
+      item({ name: "Calendar", server: "calendar", tools: [], testRead: null, needsSignIn: true }),
+    ];
+    const connection = (name: string, state: McpConnection["state"]): McpConnection => ({
+      ...CONNECTION,
+      id: `conn_${name}`,
+      name,
+      state,
+      failure: null,
+      reason: null,
+    });
+    let pushConnections: (connections: McpConnection[]) => void = () => undefined;
+    vi.mocked(window.openbot.connections.confirmProposal).mockImplementationOnce(async () => {
+      setSetup({ ...PREVIEW_SESSION, preview: null });
+      return [
+        connection("Google Drive", "testing"),
+        connection("Synthetic Pay", "testing"),
+        connection("Calendar", "testing"),
+      ];
+    });
+    const onClose = vi.fn();
+    render(() => {
+      const [connections, setConnections] = createSignal<McpConnection[]>([]);
+      const [setup, setSetupSignal] = createSignal<ConnectionSetupSnapshot | null>(null);
+      setSetup = setSetupSignal;
+      pushConnections = setConnections;
+      return (
+        <ConnectionsPanel
+          agentStatus={READY}
+          connections={connections()}
+          setup={setup()}
+          onConnectionsChange={setConnections}
+          onSetupChange={setSetupSignal}
+          onClose={onClose}
+        />
+      );
+    });
+    await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    setSetup({
+      ...PREVIEW_SESSION,
+      preview: {
+        ...(PREVIEW_SESSION.preview as Preview),
+        proposalId: "proposal_batch",
+        items,
+        rejected: [{ name: "wiki", reason: 'Codex has no MCP server named "wiki".' }],
+      },
+    });
+
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(within(preview).getByText("4 connections from Codex")).toBeInTheDocument();
+    expect(
+      within(preview).getByText("Origin: Codex · codex_apps · only Gmail"),
+    ).toBeInTheDocument();
+    expect(within(preview).getByText("Tools: 1 tool (1 write)")).toBeInTheDocument();
+    expect(within(preview).getByText("Needs sign-in at origin")).toBeInTheDocument();
+    expect(
+      within(preview).getByText(/No test read: it will be saved as Unavailable/),
+    ).toBeInTheDocument();
+    expect(within(preview).getByText(/wiki: Codex has no MCP server named/)).toBeInTheDocument();
+    const boxes = within(preview).getAllByRole("checkbox");
+    expect(boxes).toHaveLength(4);
+    expect(boxes.every((box) => (box as HTMLInputElement).checked)).toBe(true);
+    expect(within(preview).getByRole("button", { name: "Save 4 connections" })).toBeEnabled();
+
+    await fireEvent.click(within(preview).getByRole("checkbox", { name: "Gmail" }));
+    const save = within(preview).getByRole("button", { name: "Save 3 connections" });
+    await fireEvent.click(save);
+
+    expect(window.openbot.connections.confirmProposal).toHaveBeenCalledWith("proposal_batch", [
+      "item_Google Drive",
+      "item_Synthetic Pay",
+      "item_Calendar",
+    ]);
+    const note = await screen.findByRole("status");
+    expect(note).toHaveTextContent(
+      "3 saved: 0 available, 0 need sign-in, 0 unavailable, 3 testing…",
+    );
+    pushConnections([
+      connection("Google Drive", "available"),
+      connection("Synthetic Pay", "unavailable"),
+      connection("Calendar", "testing"),
+    ]);
+    await waitFor(() =>
+      expect(note).toHaveTextContent(
+        "3 saved: 1 available, 0 need sign-in, 1 unavailable, 1 testing…",
+      ),
+    );
+    pushConnections([
+      connection("Google Drive", "available"),
+      connection("Synthetic Pay", "unavailable"),
+      connection("Calendar", "needs-origin-auth"),
+    ]);
+    await waitFor(() =>
+      expect(note).toHaveTextContent("3 saved: 1 available, 1 need sign-in, 1 unavailable."),
+    );
+  });
+
+  it("disables Save when every batch item is unchecked", async () => {
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    const base = PREVIEW_SESSION.preview as Preview;
+    setSetup({
+      ...PREVIEW_SESSION,
+      preview: {
+        ...base,
+        items: [base.items[0], { ...base.items[0], itemId: "item_other", name: "Other" }],
+      },
+    });
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    for (const box of within(preview).getAllByRole("checkbox")) await fireEvent.click(box);
+    expect(within(preview).getByRole("button", { name: "Save 0 connections" })).toBeDisabled();
+    await fireEvent.click(within(preview).getByRole("checkbox", { name: "Other" }));
+    expect(within(preview).getByRole("button", { name: "Save 1 connection" })).toBeEnabled();
   });
 
   it("disables Configure with the reason when Codex is not ready", async () => {

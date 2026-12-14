@@ -281,8 +281,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#connectionSetup.send(text);
   }
 
-  confirmConnectionProposal(proposalId: string): Promise<McpConnection> {
-    return this.#connectionSetup.confirm(proposalId);
+  confirmConnectionProposal(proposalId: string, itemIds?: string[]): Promise<McpConnection[]> {
+    return this.#connectionSetup.confirm(proposalId, itemIds);
   }
 
   closeConnectionSetup(): Promise<void> {

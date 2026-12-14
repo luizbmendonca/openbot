@@ -156,6 +156,47 @@ fi
   });
 });
 
+describe("ClaudeAgentClient text across blocks and messages", () => {
+  it("separates assistant messages around a tool call instead of gluing them", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    const turnId = "44444444-4444-4444-8444-444444444444";
+    await startTurn(client, threadId, turnId);
+
+    output.push(assistantMessage(threadId, "message-1", "Let me check first."));
+    output.push(assistantMessage(threadId, "message-2", "Connection found."));
+    output.push(resultMessage(threadId, turnId, "Connection found."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    expect(completedText(notifications)).toBe("Let me check first.\n\nConnection found.");
+    expect(notificationDeltas(notifications).join("")).toBe(
+      "Let me check first.\n\nConnection found.",
+    );
+    await client.stop();
+  });
+
+  it("separates streamed text blocks the same way as the complete messages", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    const turnId = "55555555-5555-4555-8555-555555555555";
+    await startTurn(client, threadId, turnId);
+
+    output.push(blockStart(threadId, turnId));
+    output.push(streamDelta(threadId, turnId, "Let me check first."));
+    output.push(assistantMessage(threadId, "message-1", "Let me check first."));
+    output.push(blockStart(threadId, turnId));
+    output.push(streamDelta(threadId, turnId, "Connection found."));
+    output.push(assistantMessage(threadId, "message-2", "Connection found."));
+    output.push(resultMessage(threadId, turnId, "Connection found."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    expect(notificationDeltas(notifications)).toEqual([
+      "Let me check first.",
+      "\n\nConnection found.",
+    ]);
+    expect(completedText(notifications)).toBe("Let me check first.\n\nConnection found.");
+    await client.stop();
+  });
+});
+
 describe("ClaudeAgentClient bastion_connections", () => {
   it("routes connection tools through the same host dynamic-tool dispatch as Codex", async () => {
     root = await mkdtemp(join(tmpdir(), "openbot-claude-client-"));
@@ -179,7 +220,10 @@ describe("ClaudeAgentClient bastion_connections", () => {
       requests.push(request);
       client.respond(request.id, {
         success: true,
-        contentItems: [{ type: "inputText", text: "DOC-SYNTH-42: synthetic document" }],
+        contentItems: [
+          { type: "inputText", text: '{"id":"DOC-SYNTH-42"}' },
+          { type: "inputText", text: "DOC-SYNTH-42: synthetic document" },
+        ],
       });
     });
     client.start();
@@ -209,8 +253,12 @@ describe("ClaudeAgentClient bastion_connections", () => {
       },
     });
 
+    // Structured data and text stay separate content items, never concatenated.
     expect(result).toMatchObject({
-      content: [{ type: "text", text: "DOC-SYNTH-42: synthetic document" }],
+      content: [
+        { type: "text", text: '{"id":"DOC-SYNTH-42"}' },
+        { type: "text", text: "DOC-SYNTH-42: synthetic document" },
+      ],
       isError: false,
     });
     expect(requests).toEqual([
@@ -280,6 +328,16 @@ function streamDelta(threadId: string, turnId: string, text: string): SDKMessage
     session_id: threadId,
     uuid: turnId,
     event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+  } as SDKMessage;
+}
+
+function blockStart(threadId: string, turnId: string): SDKMessage {
+  return {
+    type: "stream_event",
+    parent_tool_use_id: null,
+    session_id: threadId,
+    uuid: turnId,
+    event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
   } as SDKMessage;
 }
 
