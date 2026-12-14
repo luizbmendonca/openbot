@@ -33,11 +33,11 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "postinstall": "install-electron",
+    "postinstall": "install-electron && bun scripts/prepare-bastion-brand.ts --postinstall",
     "dev": "bun run brand:prepare:optional && electron-vite dev --watch",
     "dev:reset": "bun scripts/reset-dev-state.ts",
     "brand:prepare": "bun scripts/prepare-bastion-assets.ts && bun scripts/prepare-bastion-avatars.ts",
-    "brand:prepare:optional": "bun scripts/prepare-bastion-assets.ts --optional && bun scripts/prepare-bastion-avatars.ts --optional",
+    "brand:prepare:optional": "bun scripts/prepare-bastion-brand.ts",
     "build": "bun run brand:prepare:optional && electron-vite build",
     "preview": "electron-vite preview",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",

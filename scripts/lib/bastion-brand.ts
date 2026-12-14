@@ -20,11 +20,15 @@ export interface BrandAsset {
   sha256: string;
 }
 
+/** Pinned SHA-256 of the published icon.icns. */
+export const BASTION_ICNS_SHA256 =
+  "3a09d973f7bdc8ff388f479bb1705a32b4ffedb6e148a306d30977a41e3f6512";
+
 export const BASTION_ICON_ASSETS: readonly BrandAsset[] = [
   {
     name: "icon.icns",
     output: "icon.icns",
-    sha256: "3a09d973f7bdc8ff388f479bb1705a32b4ffedb6e148a306d30977a41e3f6512",
+    sha256: BASTION_ICNS_SHA256,
   },
   {
     name: "icon.ico",
@@ -50,8 +54,16 @@ export type BrandEnvironment = Partial<
   >
 >;
 
+/** Per-request timeout for the default catalog in optional mode (dev, build, postinstall). */
+const OPTIONAL_DOWNLOAD_TIMEOUT_MS = 8_000;
+const STRICT_DOWNLOAD_TIMEOUT_MS = 15_000;
+
 interface CommonOptions {
-  /** Optional mode never reaches the network: without an explicit source it skips quietly. */
+  /**
+   * Optional mode (dev, build, postinstall) downloads from the default catalog when no source is
+   * configured, and falls back to the built-in art with one warning if that download fails or does
+   * not verify. A configured source (env) still fails loudly. Strict mode always fails loudly.
+   */
   optional: boolean;
   env: BrandEnvironment;
   fetch?: typeof fetch;
@@ -84,7 +96,29 @@ export async function prepareBastionAssets(options: PrepareAssetsOptions): Promi
 
   const local = options.env.BASTION_BRAND_DIR;
   const remote = options.env.BASTION_BRAND_URL;
-  if (!local && !remote && options.optional) {
+  const fallBack = options.optional && !local && !remote;
+  const fetchImpl = options.fetch ?? fetch;
+  const read = local
+    ? (name: string) => readFile(join(local, name))
+    : remoteDirectory(
+        remote || DEFAULT_BRAND_URL,
+        "BASTION_BRAND_URL",
+        fetchImpl,
+        timeoutFor(fallBack),
+      );
+  let files: { path: string; bytes: Buffer }[];
+  try {
+    files = await Promise.all(
+      assets.map(async (asset) => {
+        const bytes = await read(asset.name);
+        if (sha256(bytes) !== asset.sha256) {
+          throw new Error(`Bastion asset checksum mismatch: ${asset.name}`);
+        }
+        return { path: join(options.outputDir, asset.output), bytes };
+      }),
+    );
+  } catch (error) {
+    if (!fallBack) throw error;
     // Never keep unverified art around: the renderer and the window would show it.
     await Promise.all(
       assets.map((asset, index) =>
@@ -93,24 +127,9 @@ export async function prepareBastionAssets(options: PrepareAssetsOptions): Promi
           : undefined,
       ),
     );
-    if (cached.some((state) => state !== "missing")) {
-      log("Bastion brand assets are incomplete; using the built-in fallback mark.");
-    }
+    log(`Bastion brand assets unavailable (${describe(error)}); using the built-in fallback mark.`);
     return "skipped";
   }
-
-  const read = local
-    ? (name: string) => readFile(join(local, name))
-    : remoteDirectory(remote || DEFAULT_BRAND_URL, "BASTION_BRAND_URL", options.fetch ?? fetch);
-  const files = await Promise.all(
-    assets.map(async (asset) => {
-      const bytes = await read(asset.name);
-      if (sha256(bytes) !== asset.sha256) {
-        throw new Error(`Bastion asset checksum mismatch: ${asset.name}`);
-      }
-      return { path: join(options.outputDir, asset.output), bytes };
-    }),
-  );
   await Promise.all(files.map((file) => writeAtomically(file.path, file.bytes)));
   return "prepared";
 }
@@ -144,23 +163,37 @@ export async function prepareBastionAvatarPack(
 
   const local = options.env.BASTION_AVATAR_PACK;
   const remote = options.env.BASTION_AVATAR_PACK_URL;
-  if (!local && !remote && options.optional) {
+  const fallBack = options.optional && !local && !remote;
+  let bytes: Buffer;
+  try {
+    bytes = local
+      ? await readFile(local)
+      : await download(
+          plainHttpsUrl(remote || DEFAULT_AVATAR_PACK_URL, "BASTION_AVATAR_PACK_URL"),
+          options.fetch ?? fetch,
+          timeoutFor(fallBack),
+        );
+    if (sha256(bytes) !== expected) throw new Error("Bastion avatar pack checksum mismatch.");
+  } catch (error) {
+    if (!fallBack) throw error;
     if (!existing?.equals(UNAVAILABLE_PACK)) {
       await writeAtomically(options.destination, UNAVAILABLE_PACK);
-      log("Bastion avatar pack unavailable; agents use the built-in silhouettes.");
     }
+    log(
+      `Bastion avatar pack unavailable (${describe(error)}); agents use the built-in silhouettes.`,
+    );
     return "unavailable";
   }
-
-  const bytes = local
-    ? await readFile(local)
-    : await download(
-        plainHttpsUrl(remote || DEFAULT_AVATAR_PACK_URL, "BASTION_AVATAR_PACK_URL"),
-        options.fetch ?? fetch,
-      );
-  if (sha256(bytes) !== expected) throw new Error("Bastion avatar pack checksum mismatch.");
   await writeAtomically(options.destination, bytes);
   return "prepared";
+}
+
+function timeoutFor(optionalDefault: boolean): number {
+  return optionalDefault ? OPTIONAL_DOWNLOAD_TIMEOUT_MS : STRICT_DOWNLOAD_TIMEOUT_MS;
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function withChecksumOverrides(
@@ -234,15 +267,16 @@ function remoteDirectory(
   value: string,
   label: string,
   fetchImpl: typeof fetch,
+  timeoutMs: number,
 ): (name: string) => Promise<Buffer> {
   const root = plainHttpsUrl(`${value.replace(/\/+$/, "")}/`, label);
-  return (name) => download(new URL(name, root), fetchImpl);
+  return (name) => download(new URL(name, root), fetchImpl, timeoutMs);
 }
 
-async function download(url: URL, fetchImpl: typeof fetch): Promise<Buffer> {
+async function download(url: URL, fetchImpl: typeof fetch, timeoutMs: number): Promise<Buffer> {
   const response = await fetchImpl(url, {
     redirect: "error",
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw new Error(`Bastion asset ${url.href} returned HTTP ${response.status}.`);
   return Buffer.from(await response.arrayBuffer());
