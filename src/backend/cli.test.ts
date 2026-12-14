@@ -7,17 +7,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   CodexCliError,
   copilotSpawnEnv,
-  geminiAcpArgs,
   isSpawnableCopilotCandidate,
   isWindowsNpmShellShim,
+  parseAntigravityVersion,
   parseClaudeVersion,
   parseCodexVersion,
   parseCopilotVersion,
-  parseGeminiVersion,
+  resolveAntigravityCli,
   resolveClaudeCli,
   resolveCodexCli,
   resolveCopilotCli,
-  resolveGeminiCli,
   windowsFallbackPaths,
 } from "./cli";
 
@@ -25,7 +24,7 @@ const originalAppData = process.env.APPDATA;
 const originalLocalAppData = process.env.LOCALAPPDATA;
 const originalPath = process.env.PATH;
 const originalCopilotPath = process.env.OPENBOT_COPILOT_PATH;
-const originalGeminiPath = process.env.OPENBOT_GEMINI_PATH;
+const originalAgyPath = process.env.OPENBOT_AGY_PATH;
 const temporaryPaths: string[] = [];
 
 afterEach(async () => {
@@ -33,7 +32,7 @@ afterEach(async () => {
   restoreEnvironment("LOCALAPPDATA", originalLocalAppData);
   restoreEnvironment("PATH", originalPath);
   restoreEnvironment("OPENBOT_COPILOT_PATH", originalCopilotPath);
-  restoreEnvironment("OPENBOT_GEMINI_PATH", originalGeminiPath);
+  restoreEnvironment("OPENBOT_AGY_PATH", originalAgyPath);
   await Promise.all(temporaryPaths.splice(0).map((path) => rm(path, { recursive: true })));
 });
 
@@ -179,36 +178,36 @@ describe("Copilot CLI", () => {
   });
 });
 
-describe("Gemini CLI", () => {
-  it("reads its version and picks the ACP flag it understands", () => {
-    expect(parseGeminiVersion("0.73.0\n")).toBe("0.73.0");
-    expect(() => parseGeminiVersion("gemini")).toThrow(CodexCliError);
-    expect(geminiAcpArgs("0.73.0")).toEqual(["--acp"]);
-    expect(geminiAcpArgs("0.35.2")).toEqual(["--experimental-acp"]);
+describe("Antigravity CLI (Gemini)", () => {
+  it("reads its version", () => {
+    expect(parseAntigravityVersion("agy 1.5.28\n")).toBe("1.5.28");
+    expect(() => parseAntigravityVersion("agy")).toThrow(CodexCliError);
   });
 
   it.skipIf(process.platform === "win32")(
-    "finds an installed CLI, refuses an old one and reports a missing one as not installed",
+    "finds an installed agy, refuses an old one and explains how to install a missing one",
     async () => {
-      const directory = await mkdtemp(join(tmpdir(), "bastion-gemini-cli-"));
+      const directory = await mkdtemp(join(tmpdir(), "bastion-agy-cli-"));
       temporaryPaths.push(directory);
-      const executable = join(directory, "gemini");
-      await writeFile(executable, "#!/bin/sh\necho 0.73.0\n");
+      const executable = join(directory, "agy");
+      await writeFile(executable, "#!/bin/sh\necho 1.5.28\n");
       await chmod(executable, 0o755);
-      process.env.OPENBOT_GEMINI_PATH = executable;
-      await expect(resolveGeminiCli()).resolves.toEqual({
+      process.env.OPENBOT_AGY_PATH = executable;
+      await expect(resolveAntigravityCli()).resolves.toEqual({
         executable,
-        version: "0.73.0",
-        args: ["--acp"],
+        version: "1.5.28",
+        args: ["acp"],
       });
 
-      await writeFile(executable, "#!/bin/sh\necho 0.20.0\n");
-      await expect(resolveGeminiCli()).rejects.toMatchObject({ code: "outdated" });
+      await writeFile(executable, "#!/bin/sh\necho 1.5.20\n");
+      const outdated = resolveAntigravityCli();
+      await expect(outdated).rejects.toMatchObject({ code: "outdated" });
+      await expect(outdated).rejects.toThrow("agy update");
 
-      process.env.OPENBOT_GEMINI_PATH = join(directory, "missing");
-      const missing = resolveGeminiCli();
+      process.env.OPENBOT_AGY_PATH = join(directory, "missing");
+      const missing = resolveAntigravityCli();
       await expect(missing).rejects.toMatchObject({ code: "missing" });
-      await expect(missing).rejects.toThrow("npm install -g @google/gemini-cli");
+      await expect(missing).rejects.toThrow("https://antigravity.google/cli/install.sh");
     },
   );
 });

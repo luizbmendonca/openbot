@@ -1,11 +1,13 @@
 // @vitest-environment node
 
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { RequestError } from "@agentclientprotocol/sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  ACP_ACCOUNT_ACCEPTED,
+  ACP_ACCOUNT_REFUSED,
   AcpAgentClient,
   type AcpAgentProfile,
   AcpSignInError,
@@ -16,7 +18,7 @@ import { GEMINI_ACP_PROFILE } from "./gemini-agent";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
 import { FakeAcpAgent, textChunk, toolCallUpdate, userChunk } from "./testing/acp-agent-fake";
 
-const CLI = { executable: "/usr/local/bin/gemini", version: "0.73.0", args: ["--acp"] };
+const CLI = { executable: "/Users/person/.local/bin/agy", version: "1.5.28", args: ["acp"] };
 let root: string;
 const clients: AcpAgentClient[] = [];
 
@@ -177,8 +179,80 @@ describe("AcpAgentClient", () => {
     };
     const start = startThread(h);
     await expect(start).rejects.toBeInstanceOf(AcpSignInError);
-    await expect(start).rejects.toThrow("Run `gemini` in a terminal and sign in with Google");
+    // The agent's own words reach the person, with how to sign in.
+    await expect(start).rejects.toThrow(
+      'Authentication required: Gemini said "Gemini API key is missing or not configured". Run `agy` in a terminal and sign in',
+    );
     expect(h.client.running).toBe(true);
+    expect(h.notifications).toContainEqual({
+      method: ACP_ACCOUNT_REFUSED,
+      params: {
+        provider: "gemini",
+        message: expect.stringContaining("Gemini API key is missing"),
+        signInRequired: true,
+      },
+    });
+
+    h.agent.newSessionError = { code: -32000, message: "Authentication required" };
+    await expect(startThread(h)).rejects.toThrow(
+      /^Authentication required: Run `agy` in a terminal and sign in/,
+    );
+  });
+
+  it("shows a signed-in account's refusal in the provider's words until a turn completes", async () => {
+    const h = await harness();
+    const retired =
+      "This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products.";
+    let refuse = true;
+    h.agent.onPrompt = async (context) => {
+      if (refuse) throw new RequestError(-32000, retired);
+      await context.update(textChunk("Hello"));
+      return "end_turn";
+    };
+    const threadId = await startThread(h);
+    await h.client.request("turn/start", turnStart(threadId, "Hi", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "failed" } });
+    const error = h.notifications.find((n) => n.method === "error");
+    const shown = (error?.params as { message?: string } | undefined)?.message ?? "";
+    expect(shown).toContain(retired);
+    expect(shown).not.toContain("Authentication required");
+    expect(h.notifications).toContainEqual({
+      method: ACP_ACCOUNT_REFUSED,
+      params: {
+        provider: "gemini",
+        message: expect.stringContaining(retired),
+        signInRequired: false,
+      },
+    });
+
+    refuse = false;
+    await h.client.request("turn/start", turnStart(threadId, "Again", "turn-2"));
+    await waitFor(() => Boolean(completion(h, "turn-2")));
+    expect(h.notifications.filter((n) => n.method === ACP_ACCOUNT_ACCEPTED)).toEqual([
+      { method: ACP_ACCOUNT_ACCEPTED, params: { provider: "gemini" } },
+    ]);
+  });
+
+  it("gives Antigravity its HTTP MCP server although initialize does not advertise it", async () => {
+    const quiet = new FakeAcpAgent();
+    quiet.initialize = { agentCapabilities: { loadSession: true } };
+    const h = await harness({ agent: quiet });
+    await startThread(h);
+    expect(
+      quiet.requests.find((request) => request.method === "session/new")?.params,
+    ).toMatchObject({ mcpServers: [{ type: "http", name: "bastion" }] });
+
+    const strict = new FakeAcpAgent();
+    strict.initialize = { agentCapabilities: { loadSession: true } };
+    const other = await harness({
+      agent: strict,
+      profile: { ...PROFILE, httpMcpWithoutCapability: false },
+    });
+    await startThread(other);
+    expect(
+      strict.requests.find((request) => request.method === "session/new")?.params,
+    ).toMatchObject({ mcpServers: [] });
   });
 
   it("uses auth/status and authenticate when the agent offers them (as Grok Build does)", async () => {
@@ -256,7 +330,7 @@ describe("AcpAgentClient", () => {
       /^<bastion-instructions>\nYou are Chief\.\n\n.*mcp_bastion_namespace__tool.*mcp_bastion_openbot__send_message.*mcp_bastion_ask_user/s,
     );
     // Memory stays in the session.
-    expect(prompts[0]).toContain("do not use save_memory");
+    expect(prompts[0]).toContain("Do not save memories elsewhere");
     expect(prompts[0].endsWith("</bastion-instructions>\n\nFirst")).toBe(true);
     expect(prompts[1]).toBe("Second");
   });
@@ -553,6 +627,8 @@ describe("AcpAgentClient", () => {
 
   it("continues a thread whose session the agent lost in a new session, and says so", async () => {
     const agent = new FakeAcpAgent();
+    // Antigravity answers an unknown session with ACP's resource-not-found code.
+    agent.missingSession = { code: -32002, message: "Resource not found" };
     const first = await harness({ agent });
     const threadId = await startThread(first);
     await first.client.stop();
@@ -680,7 +756,7 @@ describe("AcpAgentClient", () => {
     const spawned: string[][] = [];
     const reached = await harness({ onSpawn: (cli) => spawned.push(cli.args) });
     await startThread(reached);
-    expect(spawned[0]).toEqual(["--acp", "--include-directories", join(root, "shared")]);
+    expect(spawned[0]).toEqual(["acp", "--add-dir", join(root, "shared")]);
     expect(reached.notifications.some((n) => n.method === "warning")).toBe(false);
 
     const h = await harness({ includeDirectories: [] });
@@ -728,10 +804,11 @@ describe("AcpAgentClient", () => {
       ];
       results.push(
         await context.requestPermission(options, {
-          toolCallId: "save_memory-1765700000000-1",
-          title: "in ~/.gemini/GEMINI.md",
+          toolCallId: "edit-1765700000000-1",
+          title: "Edit ~/.gemini/GEMINI.md",
           kind: "edit",
           status: "pending",
+          locations: [{ path: join(homedir(), ".gemini", "GEMINI.md") }],
         }),
       );
       results.push(

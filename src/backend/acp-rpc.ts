@@ -44,6 +44,8 @@ export class AcpConnectionClosedError extends Error {
 export const METHOD_NOT_FOUND = -32601;
 /** ACP: the agent needs the person to sign in first. */
 export const AUTH_REQUIRED = -32000;
+/** ACP: the resource (such as a session id) does not exist. */
+export const RESOURCE_NOT_FOUND = -32002;
 
 interface PeerHandlers {
   request(method: string, params: unknown): Promise<unknown>;
@@ -199,7 +201,7 @@ export class AcpRpcPeer {
 }
 
 /**
- * Starts the agent CLI in ACP mode. npm installs Gemini CLI as a Node script (`gemini.cmd` on
+ * Starts the agent CLI in ACP mode. A CLI npm installs is a Node script (a `.cmd` shim on
  * Windows), so a Windows shim runs through cmd.exe. Its stderr carries logs only and is drained,
  * never recorded.
  */

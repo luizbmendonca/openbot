@@ -30,6 +30,7 @@ import {
   AUTH_REQUIRED,
   defaultAcpTransportFactory,
   METHOD_NOT_FOUND,
+  RESOURCE_NOT_FOUND,
 } from "./acp-rpc";
 import type { AgentProvider } from "./agent-client";
 import { type AcpCliInfo, CodexCliError } from "./cli";
@@ -54,8 +55,8 @@ export interface AcpAccount {
 }
 
 /**
- * What differs between ACP agents (Gemini CLI, Grok Build, …). Everything else in the adapter is
- * the protocol itself, so a new agent is one profile and one CLI resolver.
+ * What differs between ACP agents (Antigravity CLI for Gemini, Grok Build, …). Everything else
+ * in the adapter is the protocol itself, so a new agent is one profile and one CLI resolver.
  */
 export interface AcpAgentProfile {
   provider: AgentProvider;
@@ -72,10 +73,10 @@ export interface AcpAgentProfile {
   /** Environment variables the agent CLI is started with, on top of the person's. */
   env?: Record<string, string>;
   /**
-   * The account the CLI uses, read without the network, when the agent has no auth/status:
-   * null when it is signed out, undefined when that cannot be known (session/new then decides).
+   * The account the CLI uses, when the agent has no auth/status: null when it is signed out,
+   * undefined when that cannot be known (session/new then decides).
    */
-  readAccount?: () => Promise<AcpAccount | null | undefined>;
+  readAccount?: (cli: AcpCliInfo) => Promise<AcpAccount | null | undefined>;
   /** The method to call `authenticate` with after initialize, for an agent that requires it. */
   authenticateWith?: (
     methods: AuthMethod[],
@@ -83,8 +84,14 @@ export interface AcpAgentProfile {
   /** A refusal of the signed-in account (no entitlement), as the message to show; else null. */
   noAccessMessage?: (error: string, account: AcpAccount | null) => string | null;
   /**
+   * The agent runs `type: "http"` MCP servers given in session/new although its initialize does
+   * not advertise `mcpCapabilities.http` (Antigravity CLI).
+   */
+  httpMcpWithoutCapability?: boolean;
+  /**
    * CLI arguments that add a folder to the workspace of every session, for an agent that does not
-   * take `additionalDirectories` in session/new (Gemini CLI's `--include-directories`).
+   * take `additionalDirectories` in session/new, or folders shared by every session (Antigravity
+   * CLI's `--add-dir`).
    */
   includeDirectoryArgs?: (directory: string) => string[];
   /**
@@ -268,6 +275,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   #init: InitializeResponse | null = null;
   #account: AcpAccount | null = null;
   #running = false;
+  /** The agent refused the account since it last completed a turn. */
+  #refused = false;
 
   constructor(cli: AcpCliInfo, profile: AcpAgentProfile, options: AcpAgentClientOptions = {}) {
     super();
@@ -499,10 +508,10 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
               email: typeof active.email === "string" ? active.email : null,
               label: typeof active.label === "string" ? active.label : null,
             }
-          : ((await this.#profile.readAccount?.()) ?? { email: null, label: null });
+          : ((await this.#profile.readAccount?.(this.#cli)) ?? { email: null, label: null });
       }
     } else {
-      account = await this.#profile.readAccount?.();
+      account = await this.#profile.readAccount?.(this.#cli);
     }
     this.#account = account ?? null;
     if (account === null) return { account: null, requiresOpenaiAuth: false };
@@ -934,6 +943,13 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
           if (sendInstructions && this.#ledgers.get(threadId) === ledger) {
             ledger.instructions = instructionsDigest;
           }
+          if (this.#refused) {
+            this.#refused = false;
+            this.emit("notification", {
+              method: ACP_ACCOUNT_ACCEPTED,
+              params: { provider: this.provider },
+            });
+          }
           this.#completeTurn(runtime, "completed", null);
         }
       },
@@ -1198,7 +1214,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     const mcp = this.#init?.agentCapabilities?.mcpCapabilities;
     const tools = this.#bridgeTools(runtime, config);
     if (!tools.length) return null;
-    if (!mcp?.http) {
+    if (!mcp?.http && !this.#profile.httpMcpWithoutCapability) {
       this.emit(
         "diagnostic",
         `${this.#profile.label} does not accept HTTP MCP servers; ${APP_NAME} tools are unavailable.`,
@@ -1421,13 +1437,45 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       if (message !== error.message) error = new AcpRequestError(message, error.code, error.data);
     }
     if (error instanceof AcpRequestError) {
-      if (error.code === AUTH_REQUIRED) {
-        return new AcpSignInError(this.#profile.label, this.#profile.signInMessage, error.message);
-      }
+      // A refusal of the account comes first: an agent may send it as "Authentication required"
+      // although the account is signed in, and the person must read the provider's own reason.
       const noAccess = this.#profile.noAccessMessage?.(error.message, this.#account);
-      if (noAccess) return new CodexCliError(noAccess, "invalid");
+      if (noAccess) {
+        this.#reportRefusal(noAccess, false);
+        return new CodexCliError(noAccess, "invalid");
+      }
+      if (error.code === AUTH_REQUIRED) {
+        const signIn = new AcpSignInError(
+          this.#profile.label,
+          this.#profile.signInMessage,
+          error.message,
+        );
+        this.#reportRefusal(signIn.message, true);
+        return signIn;
+      }
     }
     return asError(error);
+  }
+
+  /**
+   * Tells AgentService that the signed-in account was refused, so the provider is not shown as
+   * ready while it cannot answer; a later completed turn reports it accepted again.
+   */
+  #reportRefusal(message: string, signInRequired: boolean): void {
+    this.#refused = true;
+    this.emit("notification", {
+      method: ACP_ACCOUNT_REFUSED,
+      params: { provider: this.provider, message, signInRequired },
+    });
+  }
+
+  /**
+   * Stops serving because the person asked to check the account again: reported as an exit, so
+   * the provider restarts (a new CLI process reads its sign-in afresh) and turns in flight
+   * recover as after any exit, never resent.
+   */
+  reconnect(reason: string): void {
+    this.#fail(new Error(reason));
   }
 
   #fail(error: Error): void {
@@ -1461,14 +1509,31 @@ export async function removeAcpLedger(stateDirectory: string, threadId: string):
   await rm(acpLedgerPath(stateDirectory, threadId), { force: true }).catch(() => undefined);
 }
 
-/** The agent needs the person to sign in (ACP's -32000 "Authentication required"). */
+/** The agent refused the signed-in account; params `{ provider, message, signInRequired }`. */
+export const ACP_ACCOUNT_REFUSED = "acp/account/refused";
+/** The agent completed a turn again after refusing the account; params `{ provider }`. */
+export const ACP_ACCOUNT_ACCEPTED = "acp/account/accepted";
+
+/**
+ * The agent needs the person to sign in (ACP's -32000 "Authentication required"). The agent's
+ * own words are kept in the message whenever they say more than that.
+ */
 export class AcpSignInError extends CodexCliError {
   constructor(
     readonly agentLabel: string,
     signInMessage: string,
     readonly detail: string,
   ) {
-    super(`Authentication required: ${signInMessage}`, "invalid");
+    const said = detail
+      .trim()
+      .replace(/^authentication required[.:]?\s*/i, "")
+      .replace(/[.\s]+$/, "");
+    super(
+      said
+        ? `Authentication required: ${agentLabel} said "${said}". ${signInMessage}`
+        : `Authentication required: ${signInMessage}`,
+      "invalid",
+    );
     this.name = "AcpSignInError";
   }
 }
@@ -1611,8 +1676,12 @@ export function unwrapJsonMessage(text: string): string {
   return current;
 }
 
-/** The agent has no session by that id (Gemini CLI's wordings, and Bastion's own). */
+/**
+ * The agent has no session by that id: ACP's -32002 (resource not found, as Antigravity CLI
+ * answers), Gemini CLI's wordings, and Bastion's own.
+ */
 function isMissingSession(error: unknown): boolean {
+  if (error instanceof AcpRequestError && error.code === RESOURCE_NOT_FOUND) return true;
   const message = error instanceof Error ? error.message : String(error);
   const details =
     error instanceof AcpRequestError &&

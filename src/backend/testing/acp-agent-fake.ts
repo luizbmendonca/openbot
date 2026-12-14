@@ -45,6 +45,8 @@ export interface FakeSession {
 export class FakeAcpAgent {
   initialize: Partial<InitializeResponse> = {};
   newSessionError: { code: number; message: string } | null = null;
+  /** How session/load answers an unknown session id. */
+  missingSession: { code: number; message: string } | null = null;
   readonly sessions = new Map<string, FakeSession>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
   readonly cancels: string[] = [];
@@ -144,7 +146,12 @@ export class FakeAcpAgent {
       .onRequest(methods.agent.session.load, async ({ params, client }) => {
         this.#record("session/load", params);
         const session = this.sessions.get(params.sessionId);
-        if (!session) throw new RequestError(-32602, `Session not found: ${params.sessionId}`);
+        if (!session) {
+          throw new RequestError(
+            this.missingSession?.code ?? -32602,
+            this.missingSession?.message ?? `Session not found: ${params.sessionId}`,
+          );
+        }
         session.mcpServers = params.mcpServers;
         session.cwd = params.cwd;
         for (const update of session.history) {
@@ -236,7 +243,7 @@ export function toolCallUpdate(id: string): SessionUpdate {
   return { sessionUpdate: "tool_call", toolCallId: id, title: "tool", status: "completed" };
 }
 
-/** Speaks MCP Streamable HTTP to the session's bridge, as Gemini CLI's MCP client does. */
+/** Speaks MCP Streamable HTTP to the session's bridge, as an agent's MCP client does. */
 async function mcpRequest(
   session: FakeSession,
   method: string,

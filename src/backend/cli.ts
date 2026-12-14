@@ -26,8 +26,8 @@ export interface CopilotCliInfo {
 }
 
 /**
- * An installed CLI that speaks the Agent Client Protocol (ACP) over stdio, such as Gemini CLI.
- * `args` start it in ACP mode.
+ * An installed CLI that speaks the Agent Client Protocol (ACP) over stdio, such as Antigravity
+ * CLI. `args` start it in ACP mode.
  */
 export interface AcpCliInfo {
   executable: string;
@@ -35,10 +35,11 @@ export interface AcpCliInfo {
   args: string[];
 }
 
-/** Gemini CLI loads saved sessions over ACP (session/load) from this version on. */
-const MINIMUM_GEMINI_VERSION = [0, 30, 0] as const;
-/** `--acp` replaced `--experimental-acp` (still accepted, deprecated) by this version. */
-const GEMINI_STABLE_ACP_FLAG_VERSION = [0, 40, 0] as const;
+/**
+ * Antigravity CLI loads every MCP tool a session's servers offer from this version on; before it,
+ * tools past a token budget were dropped without a word (google-antigravity/antigravity-cli#1530).
+ */
+const MINIMUM_ANTIGRAVITY_VERSION = [1, 5, 26] as const;
 
 /** The Copilot CLI paired with the bundled @github/copilot-sdk (its `copilotCliVersion`). */
 const MINIMUM_COPILOT_VERSION = [1, 0, 112] as const;
@@ -220,32 +221,38 @@ export async function resolveCopilotCli(lookup: CopilotCliLookup = {}): Promise<
   );
 }
 
+/** How to install Antigravity CLI (https://antigravity.google/docs/getting-started?tab=cli). */
+export const ANTIGRAVITY_INSTALL_COMMAND =
+  process.platform === "win32"
+    ? "irm https://antigravity.google/cli/install.ps1 | iex"
+    : "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+
 /**
- * Finds the user's installed Gemini CLI (`npm i -g @google/gemini-cli` or `brew install
- * gemini-cli`). Bastion never installs it: the person's own CLI and Google sign-in are used.
+ * Finds the user's installed Antigravity CLI (`agy`), which serves Gemini over ACP (`agy acp`).
+ * Bastion never installs it: the person's own CLI and Google sign-in are used.
  */
-export async function resolveGeminiCli(): Promise<AcpCliInfo> {
-  const candidates = await collectCandidates("gemini", process.env.OPENBOT_GEMINI_PATH);
+export async function resolveAntigravityCli(): Promise<AcpCliInfo> {
+  const candidates = await collectCandidates("agy", process.env.OPENBOT_AGY_PATH);
   const failures: CodexCliError[] = [];
 
   for (const candidate of candidates) {
     if (!(await isExecutable(candidate))) continue;
     try {
-      const version = parseGeminiVersion(
+      const version = parseAntigravityVersion(
         await readCliVersion(candidate, nodeCliSpawnEnv(candidate), 15_000),
       );
-      if (!isAtLeast(version, MINIMUM_GEMINI_VERSION)) {
+      if (!isAtLeast(version, MINIMUM_ANTIGRAVITY_VERSION)) {
         throw new CodexCliError(
-          `Gemini CLI ${version} is too old. Run \`npm install -g @google/gemini-cli@latest\` and restart Bastion.`,
+          `Antigravity CLI ${version} is too old for Gemini. Run \`agy update\` and choose Gemini again.`,
           "outdated",
         );
       }
-      return { executable: candidate, version, args: geminiAcpArgs(version) };
+      return { executable: candidate, version, args: ["acp"] };
     } catch (error) {
       failures.push(
         error instanceof CodexCliError
           ? error
-          : new CodexCliError("Gemini CLI was found but could not be started.", "invalid"),
+          : new CodexCliError("Antigravity CLI was found but could not be started.", "invalid"),
       );
     }
   }
@@ -254,23 +261,19 @@ export async function resolveGeminiCli(): Promise<AcpCliInfo> {
   if (outdated) throw outdated;
   if (failures.length > 0) {
     throw new CodexCliError(
-      "Gemini CLI was found but could not be started. Run `gemini --version` in a new terminal.",
+      "Antigravity CLI was found but could not be started. Run `agy --version` in a new terminal.",
       "invalid",
     );
   }
   throw new CodexCliError(
-    "Gemini CLI was not found. Install it with `npm install -g @google/gemini-cli`, run `gemini` and sign in with Google, then choose Gemini again.",
+    `Gemini runs on Google's Antigravity CLI, which was not found. Install it with \`${ANTIGRAVITY_INSTALL_COMMAND}\`, run \`agy\` and sign in with your Google account, then choose Gemini again.`,
     "missing",
   );
 }
 
-export function geminiAcpArgs(version: string): string[] {
-  return isAtLeast(version, GEMINI_STABLE_ACP_FLAG_VERSION) ? ["--acp"] : ["--experimental-acp"];
-}
-
-export function parseGeminiVersion(output: string): string {
+export function parseAntigravityVersion(output: string): string {
   const match = output.match(/(\d+)\.(\d+)\.(\d+)/);
-  if (!match) throw new CodexCliError("Unable to read the Gemini CLI version.", "invalid");
+  if (!match) throw new CodexCliError("Unable to read the Antigravity CLI version.", "invalid");
   return `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}`;
 }
 
@@ -338,7 +341,7 @@ function isAtLeast(version: string, minimum: readonly number[]): boolean {
   return true;
 }
 
-type CliCommand = "codex" | "claude" | "copilot" | "gemini";
+type CliCommand = "codex" | "claude" | "copilot" | "agy";
 
 async function collectCandidates(
   command: CliCommand,
@@ -391,6 +394,9 @@ export function windowsFallbackPaths(
 
   if (command === "codex" && localAppData) {
     paths.push(win32.join(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe"));
+  }
+  if (command === "agy" && localAppData) {
+    paths.push(win32.join(localAppData, "Programs", "Antigravity", "bin", "agy.exe"));
   }
   if ((command === "claude" || command === "copilot") && localAppData) {
     paths.push(win32.join(localAppData, "Microsoft", "WinGet", "Links", `${command}.exe`));

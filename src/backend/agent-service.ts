@@ -41,7 +41,12 @@ import {
   LAZY_AGENT_PROVIDERS,
   providerOfModel,
 } from "../shared/providers";
-import { AcpAgentClient, removeAcpLedger } from "./acp-client";
+import {
+  ACP_ACCOUNT_ACCEPTED,
+  ACP_ACCOUNT_REFUSED,
+  AcpAgentClient,
+  removeAcpLedger,
+} from "./acp-client";
 import type { AgentClient, AgentProvider } from "./agent-client";
 import {
   CodexSetupDrafter,
@@ -60,9 +65,9 @@ import {
   CodexCliError,
   type CodexCliInfo,
   type CopilotCliInfo,
+  resolveAntigravityCli,
   resolveClaudeCli,
   resolveCodexCli,
-  resolveGeminiCli,
 } from "./cli";
 import { CodexOriginBridge, OriginUnavailableError } from "./connections/codex-origin";
 import { ConnectionStore } from "./connections/connection-store";
@@ -340,10 +345,10 @@ const FALLBACK_MODELS: AgentModelOption[] = [
     supportedReasoningEfforts: ["medium"],
   },
   {
-    // Gemini CLI's own routing; listed before Gemini connects so choosing it connects Gemini.
+    // Antigravity CLI's default model; listed before Gemini connects so choosing it connects it.
     id: "gemini:auto",
     name: "Auto",
-    description: "Gemini CLI picks the model for each request.",
+    description: "Antigravity CLI uses its default model.",
     defaultReasoningEffort: "medium",
     supportedReasoningEfforts: ["medium"],
   },
@@ -416,17 +421,17 @@ const DEFAULT_PROVIDER_RUNTIMES: Record<
 };
 
 /**
- * Gemini: the person's installed and signed-in Gemini CLI, driven over ACP. Bastion keeps only a
- * small per-session ledger of the turns it sent, in its data folder.
+ * Gemini: the person's installed and signed-in Antigravity CLI (`agy acp`), driven over ACP.
+ * Bastion keeps only a small per-session ledger of the turns it sent, in its data folder.
  */
 function geminiProviderRuntime(userDataPath: string, sharedRoot: string): AgentProviderRuntime {
   const stateDirectory = join(userDataPath, "acp-sessions", "gemini");
   return {
-    resolveCli: () => resolveGeminiCli(),
+    resolveCli: () => resolveAntigravityCli(),
     createClient: (cli) =>
       new AcpAgentClient(cli as AcpCliInfo, GEMINI_ACP_PROFILE, {
         stateDirectory,
-        // Every agent's second folder; Gemini CLI reaches it only when started with it.
+        // Every agent's second folder, given to the CLI at start as well as per session.
         includeDirectories: [sharedRoot],
       }),
     forgetThread: (threadId) => removeAcpLedger(stateDirectory, threadId),
@@ -487,6 +492,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #clients = new Map<AgentProvider, AgentClient>();
   /** Clients that exited; their late notifications and requests must not touch a restarted runtime. */
   readonly #retiredClients = new WeakSet<AgentClient>();
+  /** Connected providers that refused the signed-in account since their last completed turn. */
+  readonly #refusedProviders = new Set<AgentProvider>();
   readonly #cli = new Map<AgentProvider, ProviderCliInfo>();
   readonly #providerRuntimes: Record<AgentProvider, AgentProviderRuntime>;
   readonly #accounts = new Map<AgentProvider, AccountReadResult["account"]>();
@@ -1126,6 +1133,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** Connects a provider if needed and reports whether it can actually run agents. */
   async checkProvider(provider: AgentProvider): Promise<AgentProviderStatus> {
     this.#providerRuntimes[provider].allowRetry?.();
+    const connected = this.#clients.get(provider);
+    if (connected instanceof AcpAgentClient && this.#refusedProviders.has(provider)) {
+      // The person asks to check a refused account again: a new CLI process reads its sign-in.
+      connected.reconnect(`Reconnecting ${providerLabel(provider)} to check the account again.`);
+    }
     await this.ensureProvider(provider).catch(() => undefined);
     return structuredClone(
       this.#status.providers?.find((candidate) => candidate.id === provider) ?? {
@@ -2144,6 +2156,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #bindClient(client: AgentClient): void {
     client.on("notification", (notification) => {
       if (this.#retiredClients.has(client)) return;
+      if (notification.method === ACP_ACCOUNT_REFUSED) {
+        this.#markAccountRefused(client, notification.params);
+        return;
+      }
+      if (notification.method === ACP_ACCOUNT_ACCEPTED) {
+        this.#markAccountAccepted(client);
+        return;
+      }
       this.#handleNotification(notification);
     });
     client.on("request", (request) => {
@@ -2158,10 +2178,46 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     client.once("exit", (error) => this.#handleExit(client, error));
   }
 
+  /**
+   * The provider refused the signed-in account while answering (it reported signed in and listed
+   * its models): its status says why instead of ready, until a turn completes again or the person
+   * asks to check again.
+   */
+  #markAccountRefused(client: AgentClient, params: unknown): void {
+    const provider = client.provider;
+    if (this.#clients.get(provider) !== client || this.#stopping) return;
+    const message =
+      getString(params, "message") ?? `${providerLabel(provider)} refused the account.`;
+    const signInRequired = isRecord(params) && params.signInRequired === true;
+    this.#refusedProviders.add(provider);
+    const account = this.#accounts.get(provider);
+    this.#setProviderStatus(provider, {
+      state: signInRequired ? "sign-in-required" : "error",
+      version: this.#cli.get(provider)?.version ?? null,
+      message,
+      email: account?.email ?? null,
+      account: accountName(account),
+    });
+  }
+
+  #markAccountAccepted(client: AgentClient): void {
+    const provider = client.provider;
+    if (this.#clients.get(provider) !== client || !this.#refusedProviders.delete(provider)) return;
+    const account = this.#accounts.get(provider);
+    this.#setProviderStatus(provider, {
+      state: "available",
+      version: this.#cli.get(provider)?.version ?? null,
+      message: null,
+      email: account?.email ?? null,
+      account: accountName(account),
+    });
+  }
+
   #handleExit(client: AgentClient, error: Error): void {
     this.#retiredClients.add(client);
     if (this.#clients.get(client.provider) !== client || this.#stopping) return;
     this.#clients.delete(client.provider);
+    this.#refusedProviders.delete(client.provider);
     if (client.provider === "codex") {
       this.#connections.bridge.reset();
       this.#connectionSetup.handleClientExit(client);
@@ -4007,8 +4063,8 @@ function providerFailureStatus(
 }
 
 /**
- * The Copilot runtime or Gemini CLI has no session by that id (it was reinstalled, its state was
- * lost, or the session belongs to another project folder).
+ * The Copilot runtime or Antigravity CLI has no session by that id (it was reinstalled, its state
+ * was lost, or the session belongs to another project folder).
  */
 function isMissingCopilotSession(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);

@@ -8,133 +8,176 @@ import {
   geminiMcpToolName,
   geminiMemoryRefusal,
   geminiNoAccessMessage,
-  readGeminiAccount,
-  readGeminiMcpServerNames,
+  type LoginStatusResult,
+  readAntigravityAccount,
+  readAntigravityMcpServerNames,
 } from "./gemini-agent";
 
+const CLI = { executable: "/Users/person/.local/bin/agy", version: "1.5.28", args: ["acp"] };
 let home: string;
 
 beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), "bastion-gemini-home-"));
-  await mkdir(join(home, ".gemini"));
+  home = await mkdtemp(join(tmpdir(), "bastion-agy-home-"));
+  await mkdir(join(home, ".gemini", "antigravity-cli"), { recursive: true });
 });
 
 afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-describe("readGeminiAccount", () => {
-  it("names the Google account Gemini CLI signed in with, never reading its credentials", async () => {
-    await writeFile(
-      join(home, ".gemini", "settings.json"),
-      '{\n  // chosen by `gemini`\n  "security": { "auth": { "selectedType": "oauth-personal" } },\n}\n',
-    );
-    await writeFile(
-      join(home, ".gemini", "google_accounts.json"),
-      '{"active":"person@example.com","old":[]}',
-    );
-    await writeFile(join(home, ".gemini", "oauth_creds.json"), "not json: must not be read");
-    await expect(readGeminiAccount({ GEMINI_CLI_HOME: home })).resolves.toEqual({
-      email: "person@example.com",
-      label: "Google account",
-    });
-  });
+function status(result: LoginStatusResult | null) {
+  const calls: string[] = [];
+  return {
+    calls,
+    run: async (cli: { executable: string }) => {
+      calls.push(cli.executable);
+      return result;
+    },
+  };
+}
 
-  it("reports a CLI with no sign-in as signed out, and an API key as signed in", async () => {
-    await expect(readGeminiAccount({ GEMINI_CLI_HOME: home })).resolves.toBeNull();
+describe("readAntigravityAccount", () => {
+  it("asks `agy login --status` whether a Google account is signed in", async () => {
+    const signedIn = status({ exitCode: 0, output: "Signed in as person@example.com\n" });
     await expect(
-      readGeminiAccount({ GEMINI_CLI_HOME: home, GEMINI_API_KEY: "set" }),
-    ).resolves.toEqual({ email: null, label: "Gemini API key" });
-    await writeFile(
-      join(home, ".gemini", "settings.json"),
-      '{"security":{"auth":{"selectedType":"vertex-ai"}}}',
-    );
-    await expect(readGeminiAccount({ GEMINI_CLI_HOME: home })).resolves.toEqual({
-      email: null,
-      label: "Vertex AI",
-    });
+      readAntigravityAccount(CLI, { environment: {}, home, runLoginStatus: signedIn.run }),
+    ).resolves.toEqual({ email: "person@example.com", label: "Google account" });
+    expect(signedIn.calls).toEqual([CLI.executable]);
+
+    const noEmail = status({ exitCode: 0, output: "" });
+    await expect(
+      readAntigravityAccount(CLI, { environment: {}, home, runLoginStatus: noEmail.run }),
+    ).resolves.toEqual({ email: null, label: "Google account" });
+
+    const signedOut = status({ exitCode: 1, output: "Not signed in.\n" });
+    await expect(
+      readAntigravityAccount(CLI, { environment: {}, home, runLoginStatus: signedOut.run }),
+    ).resolves.toBeNull();
   });
 
-  it("leaves an unreadable settings file to the first session to decide", async () => {
-    await writeFile(join(home, ".gemini", "settings.json"), "{ not json");
-    await expect(readGeminiAccount({ GEMINI_CLI_HOME: home })).resolves.toBeUndefined();
+  it("leaves an unknown answer to the first session", async () => {
+    for (const result of [
+      null,
+      { exitCode: 1, output: "Error: unknown flag: --status\nUsage: agy login" },
+      { exitCode: 2, output: "" },
+    ]) {
+      await expect(
+        readAntigravityAccount(CLI, { environment: {}, home, runLoginStatus: status(result).run }),
+      ).resolves.toBeUndefined();
+    }
+  });
+
+  it("names an API key or Google Cloud sign-in without asking the CLI", async () => {
+    const never = status(null);
+    await writeFile(
+      join(home, ".gemini", "antigravity-cli", "settings.json"),
+      '{ "modelProvider": "gemini", }',
+    );
+    await expect(
+      readAntigravityAccount(CLI, {
+        environment: { GEMINI_API_KEY: "set" },
+        home,
+        runLoginStatus: never.run,
+      }),
+    ).resolves.toEqual({ email: null, label: "Gemini API key" });
+    await expect(
+      readAntigravityAccount(CLI, {
+        environment: { AGY_ADC_AUTH: "true" },
+        home,
+        runLoginStatus: never.run,
+      }),
+    ).resolves.toEqual({ email: null, label: "Google Cloud credentials" });
+    expect(never.calls).toEqual([]);
   });
 });
 
 describe("geminiNoAccessMessage", () => {
-  it("explains a refused account and ignores other errors", () => {
+  it("shows the provider's own refusal and ignores other errors", () => {
+    const retired =
+      "This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products.";
+    const message = geminiNoAccessMessage(retired, { email: "person@example.com", label: null });
+    expect(message).toContain("Gemini refused your Google account (person@example.com)");
+    expect(message).toContain(retired);
+    expect(message).toContain("Run `agy`");
     expect(
-      geminiNoAccessMessage("PERMISSION_DENIED: The caller does not have permission.", {
-        email: "person@example.com",
-        label: null,
-      }),
-    ).toContain("Your Google account (person@example.com) does not have access to Gemini CLI");
+      geminiNoAccessMessage("PERMISSION_DENIED: The caller does not have permission.", null),
+    ).toContain("PERMISSION_DENIED");
     expect(geminiNoAccessMessage("fetch failed: ECONNRESET", null)).toBeNull();
     expect(geminiNoAccessMessage("403 Forbidden from proxy", null)).toBeNull();
   });
 });
 
-describe("readGeminiMcpServerNames", () => {
-  it("lists the MCP servers of the user, workspace and system settings", async () => {
+describe("readAntigravityMcpServerNames", () => {
+  it("lists the MCP servers of the global and workspace configuration", async () => {
     const workspace = join(home, "agent");
-    await mkdir(join(workspace, ".gemini"), { recursive: true });
+    await mkdir(join(workspace, ".agents"), { recursive: true });
+    await mkdir(join(home, ".gemini", "config"), { recursive: true });
     await writeFile(
-      join(home, ".gemini", "settings.json"),
+      join(home, ".gemini", "config", "mcp_config.json"),
       '{ "mcpServers": { "bastion": { "command": "mine" } }, // theirs\n }',
     );
     await writeFile(
-      join(workspace, ".gemini", "settings.json"),
-      '{ "mcpServers": { "docs": { "httpUrl": "http://localhost" } } }',
+      join(workspace, ".agents", "mcp_config.json"),
+      '{ "mcpServers": { "docs": { "serverUrl": "http://localhost" } } }',
     );
-    await writeFile(join(home, "system.json"), '{ "mcpServers": { "corp": {} } }');
+    await expect(readAntigravityMcpServerNames(workspace, home)).resolves.toEqual([
+      "bastion",
+      "docs",
+    ]);
     await expect(
-      readGeminiMcpServerNames(workspace, {
-        GEMINI_CLI_HOME: home,
-        GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(home, "system.json"),
-      }),
-    ).resolves.toEqual(["corp", "bastion", "docs"]);
+      readAntigravityMcpServerNames(join(home, "none"), join(home, "none")),
+    ).resolves.toEqual([]);
   });
 });
 
 describe("geminiMcpToolName", () => {
-  it("names a tool as Gemini CLI shows it to its model", () => {
+  it("names a tool as Antigravity shows it to its model", () => {
     expect(geminiMcpToolName("bastion", "openbot__send_message")).toBe(
       "mcp_bastion_openbot__send_message",
     );
-    expect(geminiMcpToolName("bastion-app", "a b")).toBe("mcp_bastion-app_a_b");
+    expect(geminiMcpToolName("bastion-app", "a b.c")).toBe("mcp_bastion-app_a_b_c");
   });
 });
 
 describe("geminiMemoryRefusal", () => {
-  it("refuses save_memory and writes to Gemini's memory files, nothing else", () => {
-    const environment = { GEMINI_CLI_HOME: home };
+  it("refuses writes to Antigravity's global files, nothing else", () => {
     expect(
-      geminiMemoryRefusal({ toolCallId: "save_memory-1-1", title: "Save memory" }, environment),
+      geminiMemoryRefusal({ toolCallId: "save_memory-1-1", title: "Save memory" }, home),
     ).toContain("refused");
+    for (const path of [
+      join(home, ".gemini", "GEMINI.md"),
+      join(home, ".gemini", "config", "mcp_config.json"),
+      join(home, ".gemini", "antigravity", "knowledge", "note.md"),
+    ]) {
+      expect(
+        geminiMemoryRefusal({ toolCallId: "edit-1", kind: "edit", locations: [{ path }] }, home),
+      ).toContain("refused");
+    }
+    // Reading, the session's own brain folder and the agent's own files are untouched.
     expect(
       geminiMemoryRefusal(
         {
-          toolCallId: "replace-1-2",
-          kind: "edit",
-          locations: [{ path: join(home, ".gemini", "GEMINI.md") }],
-        },
-        environment,
-      ),
-    ).toContain("refused");
-    expect(
-      geminiMemoryRefusal(
-        {
-          toolCallId: "read_file-1-3",
+          toolCallId: "read-1",
           kind: "read",
           locations: [{ path: join(home, ".gemini", "GEMINI.md") }],
         },
-        environment,
+        home,
       ),
     ).toBeNull();
     expect(
       geminiMemoryRefusal(
-        { toolCallId: "write_file-1-4", kind: "edit", locations: [{ path: join(home, "a.md") }] },
-        environment,
+        {
+          toolCallId: "edit-2",
+          kind: "edit",
+          locations: [{ path: join(home, ".gemini", "antigravity-cli", "brain", "1", "plan.md") }],
+        },
+        home,
+      ),
+    ).toBeNull();
+    expect(
+      geminiMemoryRefusal(
+        { toolCallId: "edit-3", kind: "edit", locations: [{ path: join(home, "a.md") }] },
+        home,
       ),
     ).toBeNull();
   });

@@ -31,7 +31,7 @@ let service: AgentService | null = null;
 const originalCodexPath = process.env.OPENBOT_CODEX_PATH;
 const originalClaudePath = process.env.OPENBOT_CLAUDE_PATH;
 const originalCopilotPath = process.env.OPENBOT_COPILOT_PATH;
-const originalGeminiPath = process.env.OPENBOT_GEMINI_PATH;
+const originalAgyPath = process.env.OPENBOT_AGY_PATH;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "openbot-agent-test-"));
@@ -40,7 +40,7 @@ beforeEach(async () => {
   process.env.OPENBOT_CODEX_PATH = await createFakeCodex(root);
   process.env.OPENBOT_CLAUDE_PATH = join(root, "missing-claude");
   process.env.OPENBOT_COPILOT_PATH = join(root, "missing-copilot");
-  process.env.OPENBOT_GEMINI_PATH = join(root, "missing-gemini");
+  process.env.OPENBOT_AGY_PATH = join(root, "missing-agy");
 });
 
 afterEach(async () => {
@@ -52,8 +52,8 @@ afterEach(async () => {
   else process.env.OPENBOT_CLAUDE_PATH = originalClaudePath;
   if (originalCopilotPath === undefined) delete process.env.OPENBOT_COPILOT_PATH;
   else process.env.OPENBOT_COPILOT_PATH = originalCopilotPath;
-  if (originalGeminiPath === undefined) delete process.env.OPENBOT_GEMINI_PATH;
-  else process.env.OPENBOT_GEMINI_PATH = originalGeminiPath;
+  if (originalAgyPath === undefined) delete process.env.OPENBOT_AGY_PATH;
+  else process.env.OPENBOT_AGY_PATH = originalAgyPath;
   delete process.env.OPENBOT_FAKE_CODEX_LOG;
   delete process.env.OPENBOT_FAKE_AGENT_TOOL;
   delete process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS;

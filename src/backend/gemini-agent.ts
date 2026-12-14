@@ -1,145 +1,169 @@
-import { access, readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { GEMINI_MODEL_PREFIX } from "../shared/providers";
 import type { AcpAccount, AcpAgentProfile } from "./acp-client";
+import { type AcpCliInfo, nodeCliSpawnEnv } from "./cli";
 import { isRecord } from "./protocol";
 
-export const GEMINI_SIGN_IN_MESSAGE =
-  "Run `gemini` in a terminal and sign in with Google, then choose Gemini again.";
+/**
+ * Gemini runs on Google's Antigravity CLI (`agy acp`). Google stopped serving Gemini CLI to
+ * personal accounts (Google AI Pro, Ultra and free Gemini Code Assist) on 2026-06-18; Antigravity
+ * CLI is its successor and speaks the same Agent Client Protocol.
+ * https://antigravity.google/docs/cli/acp.md
+ */
+export const ANTIGRAVITY_SIGN_IN_MESSAGE =
+  "Run `agy` in a terminal and sign in with your Google account (or run `agy acp --login`), then choose Gemini again.";
 
-/** How Gemini CLI names its sign-in types (settings.json `security.auth.selectedType`). */
-const AUTH_TYPE_LABELS: Record<string, string> = {
-  "oauth-personal": "Google account",
-  "gemini-api-key": "Gemini API key",
-  "vertex-ai": "Vertex AI",
-  "compute-default-credentials": "Google Cloud credentials",
-  "cloud-shell": "Cloud Shell",
-  gateway: "AI API gateway",
-};
+/** Antigravity CLI's folder: `~/.gemini` (shared with Gemini CLI). */
+export function antigravityDirectory(home: string = homedir()): string {
+  return join(home, ".gemini");
+}
 
-/** Gemini CLI's folder: `$GEMINI_CLI_HOME/.gemini`, else `~/.gemini`. */
-export function geminiDirectory(environment: NodeJS.ProcessEnv = process.env): string {
-  return join(environment.GEMINI_CLI_HOME?.trim() || homedir(), ".gemini");
+/** What `agy login --status` printed and how it exited; null when it could not run. */
+export interface LoginStatusResult {
+  exitCode: number | null;
+  output: string;
+}
+
+export type LoginStatusRunner = (cli: AcpCliInfo) => Promise<LoginStatusResult | null>;
+
+/**
+ * Runs `agy login --status`, which "exits 0 if signed in, 1 otherwise"
+ * (https://antigravity.google/docs/install?tab=cli). It only reads the sign-in the CLI keeps in
+ * the system keyring; Bastion never sees a credential.
+ */
+export const runAgyLoginStatus: LoginStatusRunner = (cli) =>
+  new Promise((resolvePromise) => {
+    const child = execFile(
+      cli.executable,
+      ["login", "--status"],
+      {
+        timeout: 15_000,
+        maxBuffer: 64 * 1024,
+        windowsHide: true,
+        env: nodeCliSpawnEnv(cli.executable),
+      },
+      (error, stdout, stderr) => {
+        const output = `${String(stdout ?? "")}\n${String(stderr ?? "")}`;
+        if (!error) {
+          resolvePromise({ exitCode: 0, output });
+          return;
+        }
+        const code = (error as NodeJS.ErrnoException & { code?: unknown }).code;
+        // Killed by the timeout, or not started at all: nothing is known.
+        if (typeof code !== "number" || (error as { killed?: boolean }).killed) {
+          resolvePromise(null);
+          return;
+        }
+        resolvePromise({ exitCode: code, output });
+      },
+    );
+    // It must never wait for input (a sign-in flow); the person signs in in their own terminal.
+    child.stdin?.end();
+  });
+
+/**
+ * The account Antigravity CLI uses. A Gemini API key (with `modelProvider: "gemini"`) or Google
+ * Cloud credentials (`AGY_ADC_AUTH=true`) are named by their environment; otherwise
+ * `agy login --status` says whether a Google account is signed in. Null when it is signed out;
+ * undefined when that cannot be known, so the first session decides.
+ */
+export async function readAntigravityAccount(
+  cli: AcpCliInfo,
+  options: {
+    environment?: NodeJS.ProcessEnv;
+    home?: string;
+    runLoginStatus?: LoginStatusRunner;
+  } = {},
+): Promise<AcpAccount | null | undefined> {
+  const environment = options.environment ?? process.env;
+  if (environment.AGY_ADC_AUTH === "true") {
+    return { email: null, label: "Google Cloud credentials" };
+  }
+  if (environment.GEMINI_API_KEY?.trim()) {
+    const settings = await readJson(
+      join(antigravityDirectory(options.home), "antigravity-cli", "settings.json"),
+    );
+    if (isRecord(settings) && settings.modelProvider === "gemini") {
+      return { email: null, label: "Gemini API key" };
+    }
+  }
+  const status = await (options.runLoginStatus ?? runAgyLoginStatus)(cli);
+  if (!status) return undefined;
+  if (status.exitCode === 0) {
+    const email = status.output.match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/)?.[0] ?? null;
+    return { email, label: "Google account" };
+  }
+  // A CLI that does not know the flag is not a signed-out one.
+  if (
+    status.exitCode !== 1 ||
+    /unknown|usage:|invalid|not (?:a )?(?:valid|recognized)/i.test(status.output)
+  ) {
+    return undefined;
+  }
+  return null;
 }
 
 /**
- * The account Gemini CLI signed in with, read from its settings and its cached Google account
- * (the email only; the credentials file is never opened). Null when nothing is configured;
- * undefined when the settings cannot be read, so the first session decides.
+ * The provider's refusal of a signed-in account. Gemini CLI 0.73 answers a personal account with
+ * "This client is no longer supported for Gemini Code Assist for individuals. To continue using
+ * Gemini, please migrate to the Antigravity suite of products."; Antigravity may refuse an
+ * account without the plan or entitlement it needs.
  */
-export async function readGeminiAccount(
-  environment: NodeJS.ProcessEnv = process.env,
-): Promise<AcpAccount | null | undefined> {
-  const directory = geminiDirectory(environment);
-  let selectedType: string | null = null;
-  try {
-    const settings = parseJsonc(await readFile(join(directory, "settings.json"), "utf8"));
-    const security = isRecord(settings) && isRecord(settings.security) ? settings.security : null;
-    const auth = security && isRecord(security.auth) ? security.auth : null;
-    selectedType = auth && typeof auth.selectedType === "string" ? auth.selectedType : null;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
-  }
-  if (!selectedType) {
-    // Without a chosen sign-in, Gemini CLI falls back to these environment variables.
-    if (environment.GEMINI_API_KEY?.trim()) return { email: null, label: "Gemini API key" };
-    if (environment.GOOGLE_GENAI_USE_VERTEXAI === "true") {
-      return { email: null, label: "Vertex AI" };
-    }
-    if (environment.GOOGLE_GEMINI_BASE_URL?.trim()) return { email: null, label: "AI API gateway" };
-    // Its own .env file may hold a key: the first session decides.
-    if (await exists(join(directory, ".env"))) return undefined;
-    return null;
-  }
-  const label = AUTH_TYPE_LABELS[selectedType] ?? selectedType;
-  if (selectedType !== "oauth-personal") return { email: null, label };
-  let email: string | null = null;
-  try {
-    const accounts: unknown = JSON.parse(
-      await readFile(join(directory, "google_accounts.json"), "utf8"),
-    );
-    if (
-      isRecord(accounts) &&
-      typeof accounts.active === "string" &&
-      accounts.active.includes("@")
-    ) {
-      email = accounts.active;
-    }
-  } catch {
-    // The email is for display only.
-  }
-  return { email, label };
-}
-
 const NO_ACCESS_WORDING =
-  /replaced by Antigravity|not eligible|not (?:authorized|permitted) to use|PERMISSION_DENIED|Gemini Code Assist .*(?:not|no longer) (?:available|enabled)/i;
+  /no longer supported|migrate to the Antigravity|replaced by Antigravity|not eligible|not (?:authorized|permitted) to use|PERMISSION_DENIED|Gemini Code Assist .*(?:not|no longer) (?:available|enabled)|service has been disabled|account (?:has been )?(?:disabled|suspended)|violation of (?:the )?terms of service/i;
 
-/** Gemini's refusal of a signed-in account, in the person's words; null for other errors. */
+/** The refusal in the person's words, with the provider's own text; null for other errors. */
 export function geminiNoAccessMessage(error: string, account: AcpAccount | null): string | null {
   if (!NO_ACCESS_WORDING.test(error)) return null;
-  const who = account?.email ? `Your Google account (${account.email})` : "Your Google account";
-  return `${who} does not have access to Gemini CLI: ${error.trim()} Run \`gemini\` to check your sign-in, or choose another provider.`;
-}
-
-/** Gemini CLI's system settings file (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`, else per platform). */
-function geminiSystemSettingsPath(environment: NodeJS.ProcessEnv): string {
-  if (environment.GEMINI_CLI_SYSTEM_SETTINGS_PATH)
-    return environment.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
-  if (process.platform === "darwin") return "/Library/Application Support/GeminiCli/settings.json";
-  if (process.platform === "win32") return "C:\\ProgramData\\gemini-cli\\settings.json";
-  return "/etc/gemini-cli/settings.json";
+  const who = account?.email ? `your Google account (${account.email})` : "your Google account";
+  const reason = error.trim().replace(/[.\s]*$/, ".");
+  return `Gemini refused ${who}: ${reason} Run \`agy\` in a terminal to check your sign-in and plan, or choose another provider.`;
 }
 
 /**
- * The MCP server names the person configured for Gemini CLI in this folder: in its system,
- * system defaults, user and workspace settings. Gemini lets a session's server replace one of
- * these by name, so Bastion's takes another.
+ * The MCP server names the person configured for Antigravity CLI in this folder (its global
+ * `~/.gemini/config/mcp_config.json` and the workspace `.agents/mcp_config.json`). Antigravity
+ * runs a session's server with the name of a configured one as a second, renamed copy, so
+ * Bastion's takes another name.
  */
-export async function readGeminiMcpServerNames(
+export async function readAntigravityMcpServerNames(
   cwd: string,
-  environment: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
 ): Promise<string[]> {
-  const system = geminiSystemSettingsPath(environment);
   const files = [
-    system,
-    environment.GEMINI_CLI_SYSTEM_DEFAULTS_PATH || join(dirname(system), "system-defaults.json"),
-    join(geminiDirectory(environment), "settings.json"),
-    join(cwd, ".gemini", "settings.json"),
+    join(antigravityDirectory(home), "config", "mcp_config.json"),
+    join(cwd, ".agents", "mcp_config.json"),
   ];
   const names = new Set<string>();
   for (const file of files) {
-    try {
-      const settings = parseJsonc(await readFile(file, "utf8"));
-      const servers =
-        isRecord(settings) && isRecord(settings.mcpServers) ? settings.mcpServers : {};
-      for (const name of Object.keys(servers)) names.add(name);
-    } catch {
-      // Missing or unreadable: it configures nothing.
-    }
+    const config = await readJson(file);
+    const servers = isRecord(config) && isRecord(config.mcpServers) ? config.mcpServers : {};
+    for (const name of Object.keys(servers)) names.add(name);
   }
   return [...names];
 }
 
 /**
- * How Gemini CLI names an MCP tool for its model: `mcp_<server>_<tool>`, other characters as
- * `_`, cut in the middle past 63 characters.
+ * How Antigravity names an MCP tool for its model: `mcp_<server>_<tool>`. Names must match
+ * `^[a-zA-Z0-9_-]{1,64}$`; Antigravity drops a longer tool rather than shorten it, so Bastion's
+ * tool names stay well under that.
  */
 export function geminiMcpToolName(server: string, tool: string): string {
-  let name = `mcp_${server}_${tool}`.replace(/[^a-zA-Z0-9_\-.:]/g, "_");
-  if (name.length > 63) name = `${name.slice(0, 30)}...${name.slice(-30)}`;
-  return name;
+  return `mcp_${server}_${tool}`.replace(/[^a-zA-Z0-9_-]/g, "_");
 }
 
 /**
- * Bastion agents remember only within their own Gemini session, as with Copilot (whose memory is
- * off). Gemini CLI saves cross-session memory with save_memory (before 0.73) or by editing its
- * GEMINI.md and memory files under ~/.gemini (0.73 on); ACP cannot turn either off for a session,
- * so those permission requests are refused. Null for any other request.
+ * Bastion agents remember only within their own Gemini session. Antigravity keeps global rules
+ * and settings in ~/.gemini (GEMINI.md, config/, knowledge); a session's own working notes stay
+ * in its brain folder. ACP cannot turn the global ones off for a session, so writes there are
+ * refused. Null for any other request.
  */
 export function geminiMemoryRefusal(
   toolCall: Record<string, unknown>,
-  environment: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
 ): string | null {
   const id = typeof toolCall.toolCallId === "string" ? toolCall.toolCallId : "";
   const title = typeof toolCall.title === "string" ? toolCall.title : "";
@@ -147,12 +171,14 @@ export function geminiMemoryRefusal(
     "Gemini tried to save a memory outside this conversation. Bastion agents keep memory only in their own Gemini session, so the change was refused.";
   if (/^save_memory\b/.test(id) || /\bsave_memory\b/.test(title)) return refusal;
   if (toolCall.kind === "read" || toolCall.kind === "search") return null;
-  const directory = resolve(geminiDirectory(environment));
+  const directory = resolve(antigravityDirectory(home));
+  const brain = join(directory, "antigravity-cli", "brain");
   const locations = Array.isArray(toolCall.locations) ? toolCall.locations : [];
   for (const location of locations) {
     if (!isRecord(location) || typeof location.path !== "string") continue;
-    const path = relative(directory, resolve(location.path));
-    if (path && !path.startsWith("..") && !isAbsolute(path)) return refusal;
+    const target = resolve(location.path);
+    if (isInside(brain, target)) continue;
+    if (isInside(directory, target)) return refusal;
   }
   return null;
 }
@@ -164,38 +190,40 @@ export const GEMINI_ACP_PROFILE: AcpAgentProfile = {
   autoModel: {
     id: "auto",
     name: "Auto",
-    description: "Gemini CLI picks the model for each request.",
+    description: "Antigravity CLI uses its default model.",
   },
-  defaultModels: [
-    { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", description: "Gemini model." },
-    { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", description: "Gemini model." },
-  ],
-  signInMessage: GEMINI_SIGN_IN_MESSAGE,
-  // Gemini CLI starts MCP servers (Bastion's tools among them) only in a trusted folder. Agents
-  // work in their own Bastion folders with full access, as on the other providers.
-  env: { GEMINI_CLI_TRUST_WORKSPACE: "true" },
-  readAccount: () => readGeminiAccount(),
+  // Antigravity reports its models with each session; until then only its default is offered.
+  defaultModels: [],
+  signInMessage: ANTIGRAVITY_SIGN_IN_MESSAGE,
+  readAccount: (cli) => readAntigravityAccount(cli),
   noAccessMessage: geminiNoAccessMessage,
-  // One Gemini process serves every agent, so only folders shared by all (Bastion's shared
-  // folder) can be given at start; Gemini CLI takes no additionalDirectories in session/new.
-  includeDirectoryArgs: (directory) => ["--include-directories", directory],
-  configuredMcpServerNames: (cwd) => readGeminiMcpServerNames(cwd),
+  // `agy acp` runs `type: "http"` servers from session/new but does not advertise
+  // mcpCapabilities.http in initialize (google-antigravity/antigravity-cli#1604).
+  httpMcpWithoutCapability: true,
+  // One process serves every agent, so only folders shared by all (Bastion's shared folder) are
+  // given at start; each session also gets its own in session/new (additionalDirectories).
+  includeDirectoryArgs: (directory) => ["--add-dir", directory],
+  configuredMcpServerNames: (cwd) => readAntigravityMcpServerNames(cwd),
   mcpToolName: geminiMcpToolName,
   refusePermission: (toolCall) => geminiMemoryRefusal(toolCall),
   sessionInstructions:
-    "Your memory is this conversation. Do not save memories elsewhere: do not use save_memory, and do not edit GEMINI.md or memory files in Gemini's own folder (~/.gemini); such changes are refused.",
+    "Your memory is this conversation. Do not save memories elsewhere: do not edit GEMINI.md, knowledge or settings files in Antigravity's own folder (~/.gemini); such changes are refused.",
 };
 
-async function exists(path: string): Promise<boolean> {
+function isInside(directory: string, target: string): boolean {
+  const path = relative(directory, target);
+  return Boolean(path) && !path.startsWith("..") && !isAbsolute(path);
+}
+
+/** A JSON file that may hold comments and trailing commas; null when missing or unreadable. */
+async function readJson(path: string): Promise<unknown> {
   try {
-    await access(path);
-    return true;
+    return parseJsonc(await readFile(path, "utf8"));
   } catch {
-    return false;
+    return null;
   }
 }
 
-/** settings.json may hold comments and trailing commas (JSONC). */
 function parseJsonc(text: string): unknown {
   let output = "";
   let inString = false;

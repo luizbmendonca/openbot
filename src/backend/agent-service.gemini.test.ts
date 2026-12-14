@@ -3,6 +3,7 @@
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { RequestError } from "@agentclientprotocol/sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentEvent } from "../shared/ipc";
 import { AcpAgentClient, type AcpAgentProfile } from "./acp-client";
@@ -22,7 +23,7 @@ const saved = {
   codex: process.env.OPENBOT_CODEX_PATH,
   claude: process.env.OPENBOT_CLAUDE_PATH,
   copilot: process.env.OPENBOT_COPILOT_PATH,
-  gemini: process.env.OPENBOT_GEMINI_PATH,
+  gemini: process.env.OPENBOT_AGY_PATH,
 };
 
 beforeEach(async () => {
@@ -31,7 +32,7 @@ beforeEach(async () => {
   process.env.OPENBOT_CODEX_PATH = join(root, "missing-codex");
   process.env.OPENBOT_CLAUDE_PATH = join(root, "missing-claude");
   process.env.OPENBOT_COPILOT_PATH = join(root, "missing-copilot");
-  process.env.OPENBOT_GEMINI_PATH = join(root, "missing-gemini");
+  process.env.OPENBOT_AGY_PATH = join(root, "missing-agy");
 });
 
 afterEach(async () => {
@@ -41,7 +42,7 @@ afterEach(async () => {
     OPENBOT_CODEX_PATH: saved.codex,
     OPENBOT_CLAUDE_PATH: saved.claude,
     OPENBOT_COPILOT_PATH: saved.copilot,
-    OPENBOT_GEMINI_PATH: saved.gemini,
+    OPENBOT_AGY_PATH: saved.gemini,
   })) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -63,9 +64,9 @@ function fakeGemini(profile: Partial<AcpAgentProfile> = {}): {
       providers: {
         gemini: {
           resolveCli: async () => ({
-            executable: join(root, "gemini"),
-            version: "0.73.0",
-            args: ["--acp"],
+            executable: join(root, "agy"),
+            version: "1.5.28",
+            args: ["acp"],
           }),
           createClient: (cli) => {
             const client = new AcpAgentClient(
@@ -121,7 +122,7 @@ describe.sequential("AgentService with Gemini", () => {
       expect.objectContaining({
         id: "gemini",
         state: "not-installed",
-        message: expect.stringContaining("npm install -g @google/gemini-cli"),
+        message: expect.stringContaining("Antigravity CLI"),
         capabilities: expect.objectContaining({ usage: "unavailable", bastionTools: true }),
       }),
     );
@@ -142,7 +143,8 @@ describe.sequential("AgentService with Gemini", () => {
     await service.initialize();
     await expect(service.checkProvider("gemini")).resolves.toMatchObject({
       state: "sign-in-required",
-      message: "Run `gemini` in a terminal and sign in with Google, then choose Gemini again.",
+      message:
+        "Run `agy` in a terminal and sign in with your Google account (or run `agy acp --login`), then choose Gemini again.",
     });
     expect(gemini.agent.requests.some((request) => request.method === "session/new")).toBe(false);
   });
@@ -186,7 +188,7 @@ describe.sequential("AgentService with Gemini", () => {
       expect.objectContaining({
         id: "gemini",
         state: "available",
-        version: "0.73.0",
+        version: "1.5.28",
         account: "person@example.com",
       }),
     );
@@ -223,6 +225,64 @@ describe.sequential("AgentService with Gemini", () => {
     await expect(service.getUsage()).resolves.toEqual({
       limits: [expect.objectContaining({ provider: "gemini", state: "unavailable" })],
     });
+  });
+
+  it("shows Gemini's refusal of a signed-in account instead of ready, and checks it again", async () => {
+    const gemini = fakeGemini();
+    const retired =
+      "This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products.";
+    let refuse = true;
+    gemini.agent.onPrompt = async (context) => {
+      if (refuse) throw new RequestError(-32000, retired);
+      await context.update(textChunk("Hello"));
+      return "end_turn";
+    };
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "gemini",
+      gemini.options,
+    );
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    const gemStatus = () => service?.getStatus().providers?.find((p) => p.id === "gemini");
+    await service.initialize();
+    expect(gemStatus()?.state).toBe("available");
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "gemini:auto" });
+    await service.sendMessage({ botId: "chief", text: "Hi" });
+    await waitFor(() => gemStatus()?.state === "error");
+    // The provider's own words, never a sign-in request for a signed-in account.
+    expect(gemStatus()?.message).toContain(retired);
+    expect(gemStatus()?.message).not.toContain("Authentication required");
+    expect(gemStatus()?.account).toBe("person@example.com");
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "failed");
+    // The conversation shows the same words.
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "error",
+        botId: "chief",
+        message: expect.stringContaining(retired),
+      }),
+    );
+
+    // Checking again starts a new CLI process, which reads its sign-in afresh.
+    refuse = false;
+    await expect(service.checkProvider("gemini")).resolves.toMatchObject({ state: "available" });
+    expect(gemini.clients).toHaveLength(2);
+    expect(gemini.clients[0].running).toBe(false);
+
+    // A completed turn after a refusal also restores it.
+    refuse = true;
+    await service.sendMessage({ botId: "chief", text: "Again" });
+    await waitFor(() => gemStatus()?.state === "error");
+    refuse = false;
+    await service.sendMessage({ botId: "chief", text: "Once more" });
+    await waitFor(() => gemStatus()?.state === "available");
   });
 
   it("delegates research from a Gemini agent to a Gemini research child", async () => {

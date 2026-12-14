@@ -331,7 +331,10 @@ export const AGENT_MODELS = [
 export type StaticAgentModelId = (typeof AGENT_MODELS)[number];
 /** A GitHub Copilot model, discovered at runtime: `copilot:<sdk model id>`. */
 export type CopilotModelId = `copilot:${string}`;
-/** A Gemini model, as the Gemini CLI names it: `gemini:<model id>` (`gemini:auto` routes). */
+/**
+ * A Gemini model, as Antigravity CLI names it: `gemini:<model id>` (`gemini:auto` is the CLI's
+ * default model).
+ */
 export type GeminiModelId = `gemini:${string}`;
 export type AgentModelId = StaticAgentModelId | CopilotModelId | GeminiModelId;
 /** Same shape as providers.ts checks; kept here so this file's imports stay as they are. */

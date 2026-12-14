@@ -79,8 +79,9 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
   gemini: {
     id: "gemini",
     label: "Gemini",
-    runtimeLabel: "Gemini CLI",
-    signInCommand: "gemini",
+    // Google ended Gemini CLI for personal accounts; Antigravity CLI (`agy acp`) serves Gemini.
+    runtimeLabel: "Antigravity CLI",
+    signInCommand: "agy",
     defaultModel: "gemini:auto",
     capabilities: {
       workspaceTools: true,
@@ -88,7 +89,7 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
       askUser: true,
       browser: true,
       computerUse: false,
-      // Gemini CLI keeps each conversation and loads it again (ACP session/load).
+      // Antigravity CLI keeps each conversation and loads it again (ACP session/load).
       nativeMemory: true,
       usage: "unavailable",
     },

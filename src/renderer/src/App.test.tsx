@@ -1840,7 +1840,7 @@ describe("OpenBot connected desktop shell", () => {
       {
         id: "gemini",
         state: "available",
-        version: "0.73.0",
+        version: "1.5.28",
         message: null,
         email: "person@example.com",
         account: "person@example.com",
@@ -1852,7 +1852,7 @@ describe("OpenBot connected desktop shell", () => {
       {
         id: "gemini:auto",
         name: "Auto",
-        description: "Gemini CLI picks the model for each request.",
+        description: "Antigravity CLI uses its default model.",
         defaultReasoningEffort: "medium",
         supportedReasoningEfforts: ["medium"],
       },
@@ -1871,7 +1871,7 @@ describe("OpenBot connected desktop shell", () => {
     const picker = screen.getByRole("dialog", { name: "Choose agent model" });
     await fireEvent.click(within(picker).getByRole("tab", { name: /^Gemini:/ }));
     expect(
-      within(picker).getByText("0.73.0 (Gemini CLI) · person@example.com"),
+      within(picker).getByText("1.5.28 (Antigravity CLI) · person@example.com"),
     ).toBeInTheDocument();
     expect(within(picker).getByRole("option", { name: "Auto, default" })).toBeEnabled();
     await fireEvent.click(within(picker).getByRole("option", { name: "Gemini 2.5 Pro" }));
