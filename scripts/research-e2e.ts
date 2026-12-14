@@ -3,11 +3,12 @@
 //   bun run build && bun run test:research-e2e
 //
 // It launches out/main through Electron with a fresh userData folder, a scripted stand-in for
-// `codex app-server` (scripts/e2e/fake-codex.cjs) and a local HTTP server with three fictitious
+// `codex app-server` (scripts/e2e/fake-codex.cjs) and a local HTTP server with four fictitious
 // supplier pages, then plays the owner's scenario in the visible UI: ask for a comparison, check
 // the route, the single result card, sources, quotes, the contradiction and the invented quote;
 // open the child session; revoke a page and ask again; cancel a run whose child answers late;
-// kill the app during a run and relaunch it.
+// kill the app during a run and relaunch it; approve, from the conversation itself, a page the
+// child asks for mid-run.
 //
 // Needs Playwright (`npm i -g playwright` or a local install). On a headless Linux host the
 // script re-runs itself under `xvfb-run`. As root, Electron runs as `nobody` (its renderer does
@@ -167,9 +168,9 @@ async function waitUntil<T>(
   throw new Error(`Timed out waiting for ${label}${last ? ` (${String(last)})` : ""}`);
 }
 
-// --- Fixture server: three fictitious supplier pages; every request is logged. ---
+// --- Fixture server: four fictitious supplier pages; every request is logged. ---
 const fixtures: Record<string, string> = {};
-for (const name of ["fornecedor-a", "fornecedor-b", "fornecedor-c"]) {
+for (const name of ["fornecedor-a", "fornecedor-b", "fornecedor-c", "fornecedor-d"]) {
   fixtures[`/${name}`] = readFileSync(join(scriptsRoot, "e2e", "fixtures", `${name}.html`), "utf8");
 }
 const requestLog: string[] = [];
@@ -192,6 +193,7 @@ const origin = `http://127.0.0.1:${address.port}`;
 const PAGE_A = `${origin}/fornecedor-a`;
 const PAGE_B = `${origin}/fornecedor-b`;
 const PAGE_C = `${origin}/fornecedor-c`;
+const PAGE_D = `${origin}/fornecedor-d`;
 const fetchesOf = (url: string) =>
   requestLog.filter((line) => line === `GET ${new URL(url).pathname}`).length;
 
@@ -242,7 +244,7 @@ const screenshotDir = (() => {
 })();
 const screenshots: string[] = [];
 
-function setChild(mode: "script" | "hold"): void {
+function setChild(mode: "script" | "hold" | "request"): void {
   writeFileSync(controlPath, JSON.stringify({ child: mode }));
   if (isRoot) chownSync(controlPath, NOBODY, NOBODY);
 }
@@ -610,6 +612,51 @@ try {
   );
   await shot(page, "06-reinicio-interrompida-dados-mantidos.png");
   await closeResearchPanel(page);
+
+  // --- 7: the child asks for a fourth page mid-run; the person approves it in the conversation. ---
+  setChild("request");
+  await sendMessage(page, bot.name, COMPARE([PAGE_A]));
+  const fifth = await newRun(page, knownRuns, "the run that asks for page D");
+  const notice = page.getByRole("region", { name: "Research approval" });
+  await notice.waitFor({ timeout: 20_000 });
+  const asking = (await runById(page, fifth.id)) as RunView;
+  const noticeText = await notice.innerText();
+  check(
+    asking.status === "running" &&
+      asking.pages.some((item) => item.url === PAGE_D && item.state === "pending_approval") &&
+      noticeText.includes(PAGE_D) &&
+      noticeText.includes("Reason: Delta is a fourth supplier of the same CX-40 box"),
+    "the conversation shows the child's request for page D with its reason",
+  );
+  check(fetchesOf(PAGE_D) === 0, "page D is not fetched before the person approves it");
+  check(
+    (await notice.getByRole("button", { name: "Open research" }).count()) === 1,
+    "the notice offers Open research",
+  );
+  await notice.scrollIntoViewIfNeeded();
+  await shot(page, "07-aprovacao-na-conversa.png");
+  const turnBeforeApproval = asking.childTurnId;
+  await notice.getByRole("button", { name: `Approve ${PAGE_D}` }).click();
+  await notice.waitFor({ state: "hidden", timeout: 10_000 });
+  check(true, "the notice goes away once the page is approved");
+  await cardFor(page, fifth.id).waitFor({ timeout: 30_000 });
+  const approved = (await runById(page, fifth.id)) as RunView;
+  check(
+    approved.status === "completed" &&
+      approved.childTurnId === turnBeforeApproval &&
+      approved.pages.find((item) => item.url === PAGE_D)?.state === "authorized" &&
+      fetchesOf(PAGE_D) > 0,
+    "the child read page D in the same turn after the approval",
+  );
+  const deltaFinding = cardFor(page, fifth.id)
+    .getByTestId("research-finding")
+    .filter({ hasText: "A caixa modelo CX-40 custa R$ 4,20 por unidade na Delta" });
+  const deltaText = await deltaFinding.first().innerText();
+  check(
+    deltaText.includes(`Source: ${PAGE_D}`) && !deltaText.includes("not supported"),
+    "the result cites page D with a verified quote",
+  );
+  setChild("script");
 } catch (error) {
   failures.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
 } finally {
@@ -637,7 +684,7 @@ if (failures.length) {
   process.exit(1);
 }
 // Screenshots may land on a network mount: confirm they are still there before reporting.
-await new Promise((resolve) => setTimeout(resolve, 2_000));
+await new Promise((resolve) => setTimeout(resolve, 10_000));
 const missing = screenshots.filter((path) => !existsSync(path));
 if (missing.length) {
   process.stderr.write(`Screenshots missing: ${missing.join(", ")}\n`);

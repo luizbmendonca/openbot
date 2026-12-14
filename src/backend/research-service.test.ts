@@ -299,6 +299,22 @@ describe("authorization", () => {
     expect(run.pending).toEqual(["Page denied: https://new.example/"]);
   });
 
+  it("refuses a second request for a page the person denied or revoked in the same run", async () => {
+    ports.texts = [`See ${A} and ${B}`];
+    const { runId } = await service.request(request([A, B]));
+    const waiting = service.requestPage(runId, C, "more context");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await service.deny(runId, C);
+    expect(await waiting).toEqual({ url: C, state: "denied" });
+    await expect(service.requestPage(runId, C, "please")).rejects.toThrow(/already denied/);
+    await service.revoke("chief", B);
+    await expect(service.requestPage(runId, B, "please")).rejects.toThrow(/already revoked/);
+    const run = service.get(runId);
+    expect(run?.pages.find((page) => page.url === C)?.state).toBe("denied");
+    expect(run?.pages.find((page) => page.url === B)?.state).toBe("revoked");
+    expect(run?.pages.some((page) => page.state === "pending_approval")).toBe(false);
+  });
+
   it("treats an approval that never comes as denied after the time limit", async () => {
     await service.stop();
     service = await open({ approvalTimeoutMs: 30 });

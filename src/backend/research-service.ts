@@ -482,9 +482,11 @@ export class ResearchService {
       const revoked = (state.revocations[current.botId] ?? []).includes(url);
       const existing = current.pages.find((page) => page.url === url);
       if (existing) {
+        // The person already decided in this run: no new prompt, so the child cannot loop.
         if (existing.state === "revoked" || existing.state === "denied") {
-          existing.state = "pending_approval";
-          existing.why = reason;
+          throw new ResearchError(
+            `The person already ${existing.state} this page in this research: ${url}. Do not ask for it again.`,
+          );
         }
         return { url, state: existing.state };
       }

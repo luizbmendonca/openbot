@@ -30,6 +30,7 @@ import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
 import { ChoiceCard, PromptCard } from "./ConversationPrompts";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
 import { ProviderModelPicker } from "./ProviderModelPicker";
+import { ResearchApprovalNotice } from "./ResearchApprovalNotice";
 import { ResearchResultCard } from "./ResearchResult";
 import { SidebarToggleIcon } from "./Sidebar";
 
@@ -1962,6 +1963,11 @@ export function Conversation(props: ConversationProps) {
             </div>
           )}
         </Show>
+        <ResearchApprovalNotice
+          board={props.researchBoard}
+          botId={props.bot?.id}
+          onOpenResearch={(runId) => props.onOpenResearch?.(runId)}
+        />
         <Show when={composerError()}>
           <div class="composer-error" role="alert">
             {composerError()}

@@ -3,7 +3,9 @@
 // It speaks the JSON-RPC lines Bastion uses and plays two parts:
 // - the parent agent: a person's message with supplier URLs makes it call openbot.research;
 // - the research child: it reads the authorized pages, captures one and submits a result,
-//   or (control file "hold") reads one page and waits until it is interrupted, then submits late.
+//   or (control file "hold") reads one page and waits until it is interrupted, then submits late,
+//   or (control file "request") reads page A, asks the person for a fourth page (D) with
+//   request_page, reads it once approved and submits a result that cites it.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
 // OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
 const fs = require("node:fs");
@@ -20,6 +22,7 @@ const PAGE = {
   a: `${origin}/fornecedor-a`,
   b: `${origin}/fornecedor-b`,
   c: `${origin}/fornecedor-c`,
+  d: `${origin}/fornecedor-d`,
 };
 // Unique per process: a relaunched app must never get an id it already stored.
 const prefix = `${process.pid}-${Date.now().toString(36)}`;
@@ -81,6 +84,28 @@ const CHILD_SCRIPT = [
   { tool: "read_page", arguments: { url: PAGE.c } },
   { tool: "capture_page", arguments: { url: PAGE.a } },
   { tool: "submit_result", arguments: RESULT },
+];
+const REQUEST_WHY = "Delta is a fourth supplier of the same CX-40 box worth comparing";
+const REQUEST_SCRIPT = [
+  { tool: "read_page", arguments: { url: PAGE.a } },
+  { tool: "request_page", arguments: { url: PAGE.d, why: REQUEST_WHY } },
+  { tool: "read_page", arguments: { url: PAGE.d } },
+  {
+    tool: "submit_result",
+    arguments: {
+      summary: "Delta is cheaper than Alfa for the CX-40 box.",
+      findings: [
+        RESULT.findings[0],
+        {
+          claim: "Delta sells the CX-40 box for R$ 4,20",
+          url: PAGE.d,
+          quote: "A caixa modelo CX-40 custa R$ 4,20 por unidade na Delta",
+        },
+      ],
+      contradictions: [],
+      pending: [],
+    },
+  },
 ];
 const HOLD_SCRIPT = [{ tool: "read_page", arguments: { url: PAGE.a } }];
 const LATE_SUBMIT = {
@@ -174,7 +199,7 @@ function startResearchTurn(message) {
   researchTurns.set(turnId, {
     threadId,
     mode,
-    calls: mode === "hold" ? HOLD_SCRIPT : CHILD_SCRIPT,
+    calls: mode === "hold" ? HOLD_SCRIPT : mode === "request" ? REQUEST_SCRIPT : CHILD_SCRIPT,
     done: false,
   });
   write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });

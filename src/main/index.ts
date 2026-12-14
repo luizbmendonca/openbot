@@ -61,7 +61,7 @@ import { resolveUserDataPath } from "./user-data";
 
 app.setName(APP_NAME);
 // Pin userData before anything reads it: the default would follow the new product name.
-// --user-data-dir and OPENBOT_USER_DATA_DIR still select another folder (tests, isolated runs).
+// Unpackaged only: --user-data-dir and OPENBOT_USER_DATA_DIR select another folder (tests, E2E).
 app.setPath(
   "userData",
   resolveUserDataPath({

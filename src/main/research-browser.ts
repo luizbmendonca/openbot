@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BrowserWindow, session } from "electron";
+import { APP_NAME } from "../shared/branding";
 
 /** Page text kept per read; the research service keeps the same bound. */
 export const RESEARCH_READER_MAX_TEXT = 24_000;
@@ -110,7 +111,7 @@ async function withIsolatedPage<T>(
   const window = new BrowserWindow({
     width: 1024,
     height: 768,
-    title: "OpenBot · Pesquisa",
+    title: `${APP_NAME} · Research`,
     show: false,
     skipTaskbar: true,
     focusable: false,

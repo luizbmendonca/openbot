@@ -9,6 +9,17 @@ import {
   UNSUPPORTED_LABEL,
 } from "../../../shared/research";
 
+/**
+ * The delivered result text without its <research_result> frame tags, for when the run is not on
+ * the board: the plain sections (Question, Route, Findings, Contradictions, Pending) remain.
+ */
+export function plainResearchText(text: string): string {
+  return text
+    .replace(/<\/?\s*research_result\b[^>]*>/gi, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /** Revoked URLs for the agent that asked for the run. */
 export function revokedFor(board: ResearchBoard | null | undefined, botId: string): string[] {
   return board?.revocations[botId] ?? [];
@@ -178,7 +189,11 @@ export function ResearchResultCard(props: {
   return (
     <Show
       when={run()}
-      fallback={<p class="message-copy research-result-fallback">{props.fallback}</p>}
+      fallback={
+        <p class="message-copy research-result-fallback" data-testid="research-result-fallback">
+          {plainResearchText(props.fallback)}
+        </p>
+      }
     >
       {(current) => (
         <article

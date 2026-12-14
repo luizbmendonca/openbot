@@ -10,9 +10,10 @@ export function userDataPath(appDataPath: string, isPackaged: boolean): string {
 }
 
 /**
- * The userData folder to pin. An explicit `--user-data-dir` switch wins, then the
- * OPENBOT_USER_DATA_DIR environment variable (tests and isolated runs); otherwise the pinned
- * product folder.
+ * The userData folder to pin. In an unpackaged build (development, E2E on the built app) an
+ * explicit `--user-data-dir` switch wins, then the OPENBOT_USER_DATA_DIR environment variable;
+ * otherwise the pinned product folder. A packaged app ignores both, so an installed copy always
+ * keeps its data in the product folder.
  */
 export function resolveUserDataPath(input: {
   appDataPath: string;
@@ -20,7 +21,8 @@ export function resolveUserDataPath(input: {
   userDataDirSwitch?: string;
   environmentOverride?: string;
 }): string {
-  for (const candidate of [input.userDataDirSwitch, input.environmentOverride]) {
+  const overrides = input.isPackaged ? [] : [input.userDataDirSwitch, input.environmentOverride];
+  for (const candidate of overrides) {
     const value = candidate?.trim();
     if (value) return isAbsolute(value) ? value : resolve(value);
   }

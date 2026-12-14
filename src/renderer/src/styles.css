@@ -4053,6 +4053,35 @@ textarea {
   padding: 0 12px 15px;
 }
 
+.research-approval-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 10px 6px;
+  border: 1px solid rgba(255, 196, 0, 0.35);
+  border-radius: 12px;
+  background: #2a2618;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.research-approval-notice ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.research-approval-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
 .composer-reply-preview {
   display: flex;
   min-height: 42px;
