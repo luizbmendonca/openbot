@@ -24,8 +24,9 @@ export function lastDailyOccurrence(
   now: number,
 ) {
   // A daily schedule can have a missing wall time on a forward transition.
-  // For catch-up only the latest occurrence matters, across at most three local days.
-  const lower = Math.max(from, now - (schedule.missed === "skip" ? 60_000 : 3 * 86_400_000));
+  // Only the latest occurrence in (from, now] matters, across at most three local days. The
+  // caller narrows `from` for "skip"; the window itself never depends on the tick interval.
+  const lower = Math.max(from, now - 3 * 86_400_000);
   for (let instant = Math.floor(now / 60_000) * 60_000; instant > lower; instant -= 60_000) {
     const local = localMinute(instant, schedule.zone);
     if (local.endsWith(` ${schedule.time}`)) return { identity: local, instant };

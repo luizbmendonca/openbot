@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { connect, createServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import {
   routineIdempotencyKey,
 } from "./routine-service";
 import { RoutineStore } from "./routine-store";
+import { RoutineWebhookServer } from "./routine-webhook";
 
 let root: string;
 let now: number;
@@ -56,10 +58,13 @@ class FakeMailbox implements RoutinePort {
   findDelivered = (key: string) => this.messages.get(key)?.id ?? null;
 }
 
-async function open(): Promise<RoutineService> {
+/** Opens the service as the app does; `start: false` leaves it as before the agents loaded. */
+async function open({ start = true } = {}): Promise<RoutineService> {
   const store = new RoutineStore(root);
   await store.load();
-  return new RoutineService(store, mailbox, { clock: () => now });
+  const opened = new RoutineService(store, mailbox, { clock: () => now });
+  if (start) await opened.start();
+  return opened;
 }
 
 beforeEach(async () => {
@@ -229,6 +234,25 @@ describe("RoutineService restart and reconcile", () => {
     expect(mailbox.enqueues).toBe(2);
   });
 
+  it("cancels open occurrences when the routine is deleted and refuses to reconcile them", async () => {
+    const { routine, occurrence } = await interruptedFire(false);
+    const held = await service.save(null, 0, { ...DRAFT, requiresApproval: true });
+    const waiting = await service.fire(held.id, randomUUID());
+    await service.delete(routine.id);
+    await service.delete(held.id);
+    expect(service.board().occurrences.map((item) => [item.id, item.state, item.detail])).toEqual(
+      expect.arrayContaining([
+        [occurrence.id, "cancelled", "The routine was deleted."],
+        [waiting.id, "cancelled", "The routine was deleted."],
+      ]),
+    );
+    await expect(service.reconcile(occurrence.id)).rejects.toThrow("Only an uncertain");
+    await expect(service.approve(waiting.id, waiting.sha256)).rejects.toThrow(
+      "not waiting for approval",
+    );
+    expect(mailbox.enqueues).toBe(1);
+  });
+
   it("reconciles only uncertain occurrences", async () => {
     const routine = await service.save(null, 0, DRAFT);
     const delivered = await service.fire(routine.id, randomUUID());
@@ -380,7 +404,10 @@ describe("RoutineService daily schedule", () => {
 
     mailbox.bots.delete("chief");
     await service.handleBotsChanged([{ id: "sales" }]);
-    expect(service.board().routines[0]).toMatchObject({ ownerDeleted: true, schedule: null });
+    expect(service.board().routines[0]).toMatchObject({
+      ownerDeleted: true,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
     expect(service.board().occurrences[0]).toMatchObject({
       state: "cancelled",
       detail: "The routine's agent was deleted.",
@@ -404,8 +431,106 @@ describe("RoutineService daily schedule", () => {
     mailbox.bots.delete("chief");
     await reopenAt("2026-12-10T09:00:30Z");
     await service.start();
-    expect(service.board().routines[0]).toMatchObject({ ownerDeleted: true, schedule: null });
+    expect(service.board().routines[0]).toMatchObject({ ownerDeleted: true });
     expect(service.board().occurrences).toEqual([]);
+  });
+
+  it("runs a skip occurrence that came due between ticks more than a minute apart", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "skip" },
+    });
+    await at("2026-12-10T08:59:59.500Z");
+    await service.tick();
+    await at("2026-12-10T09:01:00.200Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.UTC.2026-12-10 09:00"]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("runs a skip occurrence that came due after opening but before start", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "skip" },
+    });
+    await service.stop();
+    now = Date.parse("2026-12-10T08:59:30Z");
+    service = await open({ start: false });
+    await at("2026-12-10T09:00:30Z");
+    await service.tick();
+    expect(identities()).toEqual([]);
+    await service.start();
+    expect(identities()).toEqual(["daily.UTC.2026-12-10 09:00"]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("resumes the kept schedule from now when another agent is chosen", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    mailbox.bots.delete("chief");
+    await service.handleBotsChanged([{ id: "sales" }]);
+    await at("2026-12-12T10:00:00Z");
+    await service.tick();
+    const saved = await service.save(routine.id, 1, {
+      ...DRAFT,
+      botId: "sales",
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    expect(saved).toMatchObject({ checkedAt: now, schedule: { time: "09:00" } });
+    expect(saved.ownerDeleted).toBeUndefined();
+    await service.tick();
+    expect(identities()).toEqual([]);
+    await at("2026-12-13T09:00:10Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.UTC.2026-12-13 09:00"]);
+    expect(service.board().occurrences[0]).toMatchObject({ botId: "sales", state: "delivered" });
+  });
+
+  it("does not rewrite routines.json on a tick that created nothing", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+    });
+    const path = join(root, "routines.json");
+    const before = await readFile(path, "utf8");
+    await at("2026-12-10T08:30:00Z");
+    await service.tick();
+    expect(await readFile(path, "utf8")).toBe(before);
+    await at("2026-12-10T09:00:10Z");
+    await service.tick();
+    expect(await readFile(path, "utf8")).not.toBe(before);
+    expect(identities()).toEqual(["daily.UTC.2026-12-10 09:00"]);
+  });
+});
+
+describe("RoutineService before start", () => {
+  it("refuses to deliver and keeps the webhook closed until start", async () => {
+    await service.stop();
+    service = await open({ start: false });
+    const routine = await service.save(null, 0, DRAFT);
+    await expect(service.fire(routine.id, randomUUID())).rejects.toThrow("Routines are starting");
+    await expect(service.approve(randomUUID(), "0")).rejects.toThrow("Routines are starting");
+    await expect(service.reconcile(randomUUID())).rejects.toThrow("Routines are starting");
+    await expect(
+      service.acceptWebhook(routine.id, Buffer.from("{}"), "0".repeat(128)),
+    ).rejects.toMatchObject({ status: 503 });
+    const keys = generateKeyPairSync("ed25519");
+    await service.configureWebhook(
+      routine.id,
+      keys.publicKey.export({ type: "spki", format: "pem" }).toString(),
+    );
+    expect(service.board().webhook.origin).toBeNull();
+    expect(mailbox.enqueues).toBe(0);
+
+    await service.start();
+    expect(service.board().webhook.origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect((await service.fire(routine.id, randomUUID())).state).toBe("delivered");
   });
 });
 
@@ -439,11 +564,14 @@ describe("RoutineService approval", () => {
     const waiting = await service.fire(routine.id, randomUUID());
     await service.save(routine.id, 1, { ...DRAFT, requiresApproval: true, text: "Changed" });
 
-    const result = await service.approve(waiting.id, waiting.sha256);
-    expect(result).toMatchObject({
+    expect(service.board().occurrences[0]).toMatchObject({
+      id: waiting.id,
       state: "cancelled",
       detail: "Routine changed; approve the new version.",
     });
+    await expect(service.approve(waiting.id, waiting.sha256)).rejects.toThrow(
+      "not waiting for approval",
+    );
     expect(mailbox.enqueues).toBe(0);
     const next = await service.fire(routine.id, randomUUID());
     expect(next).toMatchObject({ version: 2, text: "Changed", state: "awaiting-approval" });
@@ -462,8 +590,14 @@ describe("RoutineService webhook", () => {
   const keys = generateKeyPairSync("ed25519");
   const publicPem = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
 
+  /** Posts a signed event; an object payload gets the URL's routine id unless it names one. */
   function post(url: string, payload: unknown, signature?: string): Promise<Response> {
-    const body = JSON.stringify(payload);
+    const routineId = url.split("/").at(-1);
+    const body = JSON.stringify(
+      payload && typeof payload === "object" && !("routineId" in payload)
+        ? { ...payload, routineId }
+        : payload,
+    );
     return fetch(url, {
       method: "POST",
       body,
@@ -550,6 +684,38 @@ describe("RoutineService webhook", () => {
     expect(mailbox.enqueues).toBe(1);
   });
 
+  it("refuses an event signed for another routine with the same key", async () => {
+    const { routine, url } = await enabled();
+    const other = await service.save(null, 0, { ...DRAFT, name: "Other" });
+    await service.configureWebhook(other.id, publicPem);
+    const otherUrl = `${service.board().webhook.origin}/routines/${other.id}`;
+    const event = { id: randomUUID(), routineId: routine.id };
+    expect((await post(otherUrl, event)).status).toBe(403);
+    expect((await post(url, { id: randomUUID(), routineId: null })).status).toBe(403);
+    expect((await post(url, event)).status).toBe(200);
+    expect(service.board().occurrences.map((item) => item.routineId)).toEqual([routine.id]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("opens on a free port when the saved one is taken and shows the new origin", async () => {
+    const { url } = await enabled();
+    const port = Number(new URL(url).port);
+    await service.stop();
+    const squatter = createServer();
+    await new Promise<void>((resolve) => squatter.listen(port, "127.0.0.1", resolve));
+    try {
+      service = await open();
+      const origin = service.board().webhook.origin;
+      expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(origin).not.toBe(`http://127.0.0.1:${port}`);
+      expect(service.board().webhook.error).toBeNull();
+      const stored = JSON.parse(await readFile(join(root, "routines.json"), "utf8"));
+      expect(stored.port).toBe(Number(new URL(origin ?? "").port));
+    } finally {
+      await new Promise<void>((resolve) => squatter.close(() => resolve()));
+    }
+  });
+
   it("closes the webhook when the owner agent is deleted", async () => {
     const { url } = await enabled();
     mailbox.bots.delete("chief");
@@ -563,5 +729,33 @@ describe("RoutineService webhook", () => {
     const { url } = await enabled();
     await service.stop();
     await expect(post(url, { id: randomUUID() })).rejects.toThrow();
+  });
+});
+
+describe("RoutineWebhookServer", () => {
+  it("drops a client that stalls while sending the event", async () => {
+    const handler = vi.fn(async () => ({}));
+    const server = new RoutineWebhookServer(handler, 100);
+    const port = await server.listen(0);
+    try {
+      const socket = connect(port, "127.0.0.1");
+      const closed = new Promise<string>((resolve) => {
+        let received = "";
+        socket.on("data", (chunk) => {
+          received += chunk.toString();
+        });
+        socket.on("close", () => resolve(received));
+        socket.on("error", () => undefined);
+      });
+      socket.write(
+        `POST /routines/${randomUUID()} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\n{"id"`,
+      );
+      const started = Date.now();
+      await closed;
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+    }
   });
 });

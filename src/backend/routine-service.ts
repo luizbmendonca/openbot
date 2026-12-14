@@ -7,6 +7,7 @@ import {
   type RoutineBoard,
   type RoutineDraft,
 } from "../shared/routines";
+import { isRecord } from "./protocol";
 import { lastDailyOccurrence } from "./routine-schedule";
 import type { RoutineState, RoutineStore } from "./routine-store";
 import { RoutineWebhookServer, WEBHOOK_MAX_BYTES, WebhookError } from "./routine-webhook";
@@ -39,6 +40,8 @@ const MAX_TEXT = 100_000;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const OWNER_DELETED_DETAIL = "The routine's agent was deleted.";
 const VERSION_CHANGED_DETAIL = "Routine changed; approve the new version.";
+const ROUTINE_DELETED_DETAIL = "The routine was deleted.";
+const STARTING_MESSAGE = "Routines are starting. Try again in a moment.";
 
 /** What an approval binds to: the exact version, agent and request. */
 export function routineDigest(version: number, botId: string, text: string): string {
@@ -120,15 +123,32 @@ export class RoutineService {
       if (previous.version !== expectedVersion) {
         throw new Error("This routine has a newer version. Reload before saving.");
       }
-      // An occurrence already due under the previous version is kept, with that version.
-      const pending = this.#collectDue(state, previous, now);
-      if (pending) due.push(pending);
+      // A routine whose agent was deleted resumes from now: nothing it missed meanwhile runs.
+      const reowned = previous.ownerDeleted === true;
+      // An occurrence already due under the previous version is kept, with that version. Before
+      // start() nothing is delivered, so the check is left to the first tick.
+      if (this.#started && !reowned) {
+        const pending = this.#collectDue(state, previous, now);
+        if (pending) due.push(pending);
+      }
       Object.assign(previous, draft, {
         version: previous.version + 1,
-        checkedAt: Math.max(previous.checkedAt, now),
+        checkedAt: reowned
+          ? now
+          : this.#started
+            ? Math.max(previous.checkedAt, now)
+            : previous.checkedAt,
         updatedAt: stamp,
       });
       delete previous.ownerDeleted;
+      // An approval binds to one version: what waits for an older one can never be approved.
+      for (const occurrence of state.occurrences) {
+        if (occurrence.routineId !== previous.id || occurrence.state !== "awaiting-approval") {
+          continue;
+        }
+        if (occurrence.version >= previous.version) continue;
+        setState(occurrence, "cancelled", VERSION_CHANGED_DETAIL, now);
+      }
       return structuredClone(previous);
     });
     this.#changed();
@@ -140,9 +160,11 @@ export class RoutineService {
     await this.#store.update((state) => {
       requireRoutine(state, id);
       state.routines = state.routines.filter((routine) => routine.id !== id);
+      // A delivery in flight records its own outcome; nothing else stays actionable.
       for (const occurrence of state.occurrences) {
-        if (occurrence.routineId !== id || occurrence.state !== "awaiting-approval") continue;
-        setState(occurrence, "cancelled", "The routine was deleted.", this.#clock());
+        if (occurrence.routineId !== id) continue;
+        if (occurrence.state !== "awaiting-approval" && occurrence.state !== "uncertain") continue;
+        setState(occurrence, "cancelled", ROUTINE_DELETED_DETAIL, this.#clock());
       }
       for (const key of Object.keys(state.webhookEvents)) {
         if (key.startsWith(`${id}/`)) delete state.webhookEvents[key];
@@ -174,20 +196,30 @@ export class RoutineService {
     await Promise.allSettled([...this.#inFlight]);
   }
 
-  /** Materializes the latest due daily occurrence of each scheduled routine, at most once. */
+  /**
+   * Materializes the latest due daily occurrence of each scheduled routine, at most once. Only a
+   * tick that created an occurrence is written: the persisted checkedAt may lag, which is safe
+   * because an occurrence identity is created once.
+   */
   async tick(): Promise<void> {
-    if (this.#stopped) return;
+    if (this.#stopped || !this.#started) return;
     const now = this.#clock();
     const due: Occurrence[] = [];
-    await this.#store.update((state) => {
-      for (const routine of state.routines) {
-        if (!routine.schedule || routine.ownerDeleted || now <= routine.checkedAt) continue;
-        if (!this.#port.botExists(routine.botId)) continue;
-        const occurrence = this.#collectDue(state, routine, now);
-        if (occurrence) due.push(occurrence);
-        routine.checkedAt = now;
-      }
-    });
+    let created = false;
+    await this.#store.update(
+      (state) => {
+        for (const routine of state.routines) {
+          if (!routine.schedule || routine.ownerDeleted || now <= routine.checkedAt) continue;
+          if (!this.#port.botExists(routine.botId)) continue;
+          const before = state.occurrences.length;
+          const occurrence = this.#collectDue(state, routine, now);
+          if (occurrence) due.push(occurrence);
+          if (state.occurrences.length !== before) created = true;
+          routine.checkedAt = now;
+        }
+      },
+      () => created,
+    );
     if (due.length) this.#changed();
     await Promise.all(due.map((occurrence) => this.#track(this.#finishDelivery(occurrence))));
   }
@@ -199,7 +231,8 @@ export class RoutineService {
   #collectDue(state: RoutineState, routine: Routine, now: number): Occurrence | null {
     const schedule = routine.schedule;
     if (!schedule || now <= routine.checkedAt) return null;
-    // "skip" never runs what came due while the app was closed.
+    // "skip" never runs what came due while the app was closed; whatever came due since it
+    // opened runs, however far apart the ticks are.
     const from =
       schedule.missed === "skip"
         ? Math.max(routine.checkedAt, this.#openedAt - 1)
@@ -231,8 +264,8 @@ export class RoutineService {
     await this.#store.update((state) => {
       for (const routine of state.routines) {
         if (!ids.has(routine.id)) continue;
+        // The schedule is kept for when another agent is chosen; ownerDeleted stops it.
         routine.ownerDeleted = true;
-        routine.schedule = null;
         routine.webhookKey = null;
         routine.updatedAt = new Date(this.#clock()).toISOString();
       }
@@ -248,6 +281,7 @@ export class RoutineService {
 
   /** Delivers an occurrence the user approved, only for the exact version they reviewed. */
   async approve(occurrenceId: string, sha256: string): Promise<Occurrence> {
+    this.#requireStarted();
     const result = await this.#store.update((state) => {
       const occurrence = requireOccurrence(state, occurrenceId);
       if (occurrence.state !== "awaiting-approval") {
@@ -257,11 +291,12 @@ export class RoutineService {
         throw new Error("The request changed. Review it again before approving.");
       }
       const routine = state.routines.find((candidate) => candidate.id === occurrence.routineId);
-      if (!routine || routine.version !== occurrence.version) {
+      if (!routine) throw new Error(ROUTINE_DELETED_DETAIL);
+      this.#requireOwner(routine);
+      if (routine.version !== occurrence.version) {
         setState(occurrence, "cancelled", VERSION_CHANGED_DETAIL, this.#clock());
         return { occurrence: structuredClone(occurrence), deliver: false };
       }
-      this.#requireOwner(routine);
       setState(occurrence, "delivering", null, this.#clock());
       return { occurrence: structuredClone(occurrence), deliver: true };
     });
@@ -288,11 +323,15 @@ export class RoutineService {
    * once, under the same idempotency key.
    */
   async reconcile(occurrenceId: string): Promise<Occurrence> {
+    this.#requireStarted();
     const result = await this.#store.update((state) => {
       const occurrence = requireOccurrence(state, occurrenceId);
       if (occurrence.state !== "uncertain") {
         throw new Error("Only an uncertain delivery can be reconciled.");
       }
+      const routine = state.routines.find((candidate) => candidate.id === occurrence.routineId);
+      if (!routine) throw new Error(ROUTINE_DELETED_DETAIL);
+      this.#requireOwner(routine);
       const messageId = this.#port.findDelivered(
         routineIdempotencyKey(occurrence.routineId, occurrence.id),
       );
@@ -346,6 +385,7 @@ export class RoutineService {
    */
   async acceptWebhook(id: string, body: Buffer, signature: string): Promise<WebhookReceipt> {
     if (this.#stopped) throw new WebhookError(503, "Routines are stopping.");
+    if (!this.#started) throw new WebhookError(503, STARTING_MESSAGE);
     const routine = this.#store.state.routines.find((candidate) => candidate.id === id);
     if (
       !routine?.webhookKey ||
@@ -358,16 +398,20 @@ export class RoutineService {
       throw new WebhookError(403, "Invalid signature.");
     }
     let eventId: string;
+    let routineId: unknown;
     try {
       const event: unknown = JSON.parse(body.toString("utf8"));
-      const value =
-        event && typeof event === "object" && !Array.isArray(event)
-          ? Reflect.get(event, "id")
-          : undefined;
+      const record = event && typeof event === "object" && !Array.isArray(event) ? event : null;
+      const value = record ? Reflect.get(record, "id") : undefined;
       if (typeof value !== "string" || !UUID.test(value)) throw new Error("Invalid event id.");
       eventId = value.toLowerCase();
+      routineId = record ? Reflect.get(record, "routineId") : undefined;
     } catch {
       throw new WebhookError(400, "The event must be JSON with a UUID id.");
+    }
+    // The signature covers the routine id, so an event signed for one routine never runs another.
+    if (typeof routineId !== "string" || routineId.toLowerCase() !== id) {
+      throw new WebhookError(403, "The event is signed for another routine.");
     }
     const bodyHash = createHash("sha256").update(body).digest("hex");
     const key = `${id}/${eventId}`;
@@ -405,7 +449,9 @@ export class RoutineService {
       .catch(() => undefined)
       .then(async () => {
         const wanted =
-          !this.#stopped && this.#store.state.routines.some((routine) => routine.webhookKey);
+          this.#started &&
+          !this.#stopped &&
+          this.#store.state.routines.some((routine) => routine.webhookKey);
         if (!wanted) {
           if (this.#webhook.listening) {
             await this.#webhook.close();
@@ -415,7 +461,15 @@ export class RoutineService {
         }
         if (this.#webhook.listening) return;
         try {
-          const port = await this.#webhook.listen(this.#store.state.port ?? 0);
+          const saved = this.#store.state.port ?? 0;
+          let port: number;
+          try {
+            port = await this.#webhook.listen(saved);
+          } catch (error) {
+            // Another program took the saved port: open on a free one and show the new origin.
+            if (saved === 0 || !isRecord(error) || error.code !== "EADDRINUSE") throw error;
+            port = await this.#webhook.listen(0);
+          }
           this.#webhookError = null;
           if (this.#store.state.port !== port) {
             await this.#store.update((state) => {
@@ -437,6 +491,7 @@ export class RoutineService {
     if (typeof requestId !== "string" || !UUID.test(requestId)) {
       throw new Error("Invalid request id.");
     }
+    this.#requireStarted();
     const routine = this.#store.state.routines.find((candidate) => candidate.id === id);
     if (!routine) throw new Error("Unknown routine.");
     this.#requireOwner(routine);
@@ -515,6 +570,11 @@ export class RoutineService {
     this.#inFlight.add(task);
     void task.finally(() => this.#inFlight.delete(task)).catch(() => undefined);
     return task;
+  }
+
+  /** Nothing is delivered before start(): the agents may not be loaded yet. */
+  #requireStarted(): void {
+    if (!this.#started) throw new Error(STARTING_MESSAGE);
   }
 
   #requireOwner(routine: Routine): void {

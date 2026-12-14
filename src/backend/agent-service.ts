@@ -594,13 +594,22 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       text: input.text,
       idempotencyKey: input.idempotencyKey,
     });
-    const snapshot = this.#ensureSnapshot(bot.id, bot.threadId);
-    this.#syncMailboxMessages(snapshot);
-    await this.#store.updatePreview(bot.id, input.text);
-    this.#emit({ type: "bots-changed", bots: this.#store.list() });
-    this.#emitConversation(snapshot);
-    this.#emitQueue(bot.id);
-    this.#scheduleDrain(bot.id);
+    // The message is queued: a failure to refresh the views must not report it as failed.
+    try {
+      const snapshot = this.#ensureSnapshot(bot.id, bot.threadId);
+      this.#syncMailboxMessages(snapshot);
+      await this.#store.updatePreview(bot.id, input.text);
+      this.#emit({ type: "bots-changed", bots: this.#store.list() });
+      this.#emitConversation(snapshot);
+      this.#emitQueue(bot.id);
+    } catch (error) {
+      console.error("Routine message queued, but the agent view did not refresh:", error);
+    }
+    try {
+      this.#scheduleDrain(bot.id);
+    } catch (error) {
+      console.error("Routine message queued, but its delivery was not scheduled:", error);
+    }
     return { messageId: receipt.messageId };
   }
 

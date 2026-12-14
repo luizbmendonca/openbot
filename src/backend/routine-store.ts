@@ -79,13 +79,16 @@ export class RoutineStore {
     if (interrupted) await this.#write(this.#state);
   }
 
-  /** Runs one change against the state and persists it; rolls back if either fails. */
-  update<T>(change: (state: RoutineState) => T): Promise<T> {
+  /**
+   * Runs one change against the state and persists it; rolls back if either fails. When
+   * `persist` returns false the change stays in memory only and is written with the next update.
+   */
+  update<T>(change: (state: RoutineState) => T, persist?: (result: T) => boolean): Promise<T> {
     const run = this.#queue.then(async () => {
       const previous = structuredClone(this.#state);
       try {
         const result = change(this.#state);
-        await this.#write(this.#state);
+        if (!persist || persist(result)) await this.#write(this.#state);
         return result;
       } catch (error) {
         this.#state = previous;

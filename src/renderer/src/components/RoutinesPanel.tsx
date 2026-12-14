@@ -395,8 +395,9 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                       }
                     >
                       <p class="connections-note">
-                        POST signed JSON <code>{'{"id": "<uuid>"}'}</code> with the hex Ed25519
-                        signature in <code>x-openbot-signature</code> to:
+                        POST signed JSON{" "}
+                        <code>{`{"id": "<uuid>", "routineId": "${routine().id}"}`}</code> with the
+                        hex Ed25519 signature in <code>x-openbot-signature</code> to:
                       </p>
                       <Show
                         when={props.board?.webhook.origin}

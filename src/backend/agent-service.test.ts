@@ -674,6 +674,29 @@ describe.sequential("AgentService routine messages", () => {
     expect(service.listQueue("chief").deliveries[0]).toMatchObject({ status: "queued" });
   });
 
+  it("returns the queued message even when refreshing the agent view fails", async () => {
+    const { store, mailbox } = stores();
+    await store.initialize();
+    await mailbox.initialize();
+    await store.getOrCreate("chief");
+    service = new AgentService(store, mailbox, fakeBrowser());
+    store.updatePreview = async () => {
+      throw new Error("Preview disk full.");
+    };
+    const error = console.error;
+    console.error = () => undefined;
+    try {
+      const receipt = await service.enqueueRoutineMessage({
+        botId: "chief",
+        text: "Routine ROUTINE-SYNTH-10",
+        idempotencyKey: "routine.r.preview",
+      });
+      expect(mailbox.findByIdempotencyKey("routine.r.preview")).toBe(receipt.messageId);
+    } finally {
+      console.error = error;
+    }
+  });
+
   it("does not resurrect a deleted agent", async () => {
     const { store, mailbox } = stores();
     await store.initialize();
