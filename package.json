@@ -48,6 +48,7 @@
     "test": "vitest run",
     "test:backend": "vitest run src/backend",
     "test:browser": "bun scripts/browser-smoke.ts",
+    "test:research-reader": "bun scripts/research-reader-smoke.ts",
     "test:codex": "bun scripts/codex-doctor.ts --strict",
     "test:filesystem": "bun scripts/filesystem-smoke.ts",
     "test:imagegen": "bun scripts/filesystem-smoke.ts --imagegen",

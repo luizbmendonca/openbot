@@ -146,6 +146,15 @@ const openbotApi: OpenBotDesktopApi = {
     configureWebhook: (routineId, publicKeyPem) =>
       ipcRenderer.invoke(IPC_CHANNELS.routinesConfigureWebhook, routineId, publicKeyPem),
   },
+  research: {
+    board: (botId) => ipcRenderer.invoke(IPC_CHANNELS.researchBoard, botId ?? null),
+    approve: (runId, url) => ipcRenderer.invoke(IPC_CHANNELS.researchApprove, runId, url),
+    deny: (runId, url) => ipcRenderer.invoke(IPC_CHANNELS.researchDeny, runId, url),
+    revoke: (botId, url) => ipcRenderer.invoke(IPC_CHANNELS.researchRevoke, botId, url),
+    cancel: (runId) => ipcRenderer.invoke(IPC_CHANNELS.researchCancel, runId),
+    openCapture: (runId, url) => ipcRenderer.invoke(IPC_CHANNELS.researchOpenCapture, runId, url),
+    openPage: (url) => ipcRenderer.invoke(IPC_CHANNELS.researchOpenPage, url),
+  },
 };
 
 contextBridge.exposeInMainWorld("openbot", openbotApi);

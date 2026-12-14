@@ -1,3 +1,4 @@
+import type { ResearchBoard, ResearchRun } from "./research";
 import type { Occurrence, Routine, RoutineBoard, RoutineDraft } from "./routines";
 
 export const IPC_CHANNELS = {
@@ -55,6 +56,13 @@ export const IPC_CHANNELS = {
   routinesReject: "routines:reject",
   routinesReconcile: "routines:reconcile",
   routinesConfigureWebhook: "routines:configure-webhook",
+  researchBoard: "research:board",
+  researchApprove: "research:approve",
+  researchDeny: "research:deny",
+  researchRevoke: "research:revoke",
+  researchCancel: "research:cancel",
+  researchOpenCapture: "research:open-capture",
+  researchOpenPage: "research:open-page",
 } as const;
 
 export type DesktopPlatform = "darwin" | "win32" | "linux";
@@ -515,7 +523,8 @@ export type AgentEvent =
   | { type: "connections-changed"; connections: McpConnection[] }
   | { type: "connection-setup"; session: ConnectionSetupSnapshot }
   | { type: "error"; botId?: string; code: string; message: string }
-  | { type: "routines-changed"; board: RoutineBoard };
+  | { type: "routines-changed"; board: RoutineBoard }
+  | { type: "research-changed"; board: ResearchBoard };
 
 /** Where a connection's MCP server is configured and authenticated. Only Codex in phase 01. */
 export type ConnectionOrigin = "codex";
@@ -773,6 +782,21 @@ export interface RoutinesDesktopApi {
   configureWebhook: (routineId: string, publicKeyPem: string | null) => Promise<Routine>;
 }
 
+export interface ResearchDesktopApi {
+  /** Every run (newest first) and revocation; only one agent's when botId is given. */
+  board: (botId?: string) => Promise<ResearchBoard>;
+  /** Approves a page awaiting approval; a run waiting for it starts. */
+  approve: (runId: string, url: string) => Promise<ResearchRun>;
+  deny: (runId: string, url: string) => Promise<ResearchRun>;
+  /** Revokes a URL for an agent: running research loses it, past findings become unsupported. */
+  revoke: (botId: string, url: string) => Promise<void>;
+  cancel: (runId: string) => Promise<ResearchRun>;
+  /** Opens the PNG the app captured for that page of the run. */
+  openCapture: (runId: string, url: string) => Promise<void>;
+  /** Opens an http(s) page in the external browser. */
+  openPage: (url: string) => Promise<void>;
+}
+
 export interface OpenBotDesktopApi {
   getAppInfo: () => Promise<AppInfo>;
   getSetupState: () => Promise<AppSetupState>;
@@ -787,4 +811,5 @@ export interface OpenBotDesktopApi {
   update: UpdateDesktopApi;
   maintenance: MaintenanceDesktopApi;
   routines: RoutinesDesktopApi;
+  research: ResearchDesktopApi;
 }

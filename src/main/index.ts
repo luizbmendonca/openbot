@@ -20,6 +20,8 @@ import { AgentService } from "../backend/agent-service";
 import { BotStore } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
 import { MailboxStore } from "../backend/mailbox-store";
+import { ResearchService } from "../backend/research-service";
+import { ResearchStore } from "../backend/research-store";
 import { RoutineService } from "../backend/routine-service";
 import { RoutineStore } from "../backend/routine-store";
 import { APP_NAME } from "../shared/branding";
@@ -48,16 +50,27 @@ import type { RoutineDraft } from "../shared/routines";
 import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
 import { exportDiagnostics, exportOpenBotData } from "./maintenance-service";
+import { createResearchReader } from "./research-browser";
+import { registerResearchHandlers } from "./research-ipc";
 import { readSetupState, writeSetupState } from "./setup-store";
 import { handleTrusted } from "./trusted-ipc";
 import { isTrustedRendererUrl } from "./trusted-renderer";
 import { parseUpdateBot } from "./update-bot-input";
 import { supportsInstalledUpdates, UpdateService } from "./update-service";
-import { userDataPath } from "./user-data";
+import { resolveUserDataPath } from "./user-data";
 
 app.setName(APP_NAME);
 // Pin userData before anything reads it: the default would follow the new product name.
-app.setPath("userData", userDataPath(app.getPath("appData"), app.isPackaged));
+// --user-data-dir and OPENBOT_USER_DATA_DIR still select another folder (tests, isolated runs).
+app.setPath(
+  "userData",
+  resolveUserDataPath({
+    appDataPath: app.getPath("appData"),
+    isPackaged: app.isPackaged,
+    userDataDirSwitch: app.commandLine.getSwitchValue("user-data-dir"),
+    environmentOverride: process.env.OPENBOT_USER_DATA_DIR,
+  }),
+);
 app.enableSandbox();
 if (process.platform === "win32") app.setAppUserModelId("app.openbot.desktop");
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -81,6 +94,7 @@ let browserHost: BrowserHost | null = null;
 let agentService: AgentService | null = null;
 let mailboxStore: MailboxStore | null = null;
 let routineService: RoutineService | null = null;
+let researchService: ResearchService | null = null;
 let updateService: UpdateService | null = null;
 let isQuitting = false;
 let shutdownStarted = false;
@@ -420,6 +434,17 @@ if (!hasSingleInstanceLock) {
       });
       const routines = routineService;
       routines.onChanged((board) => forwardAgentEvent({ type: "routines-changed", board }));
+      // Delegated research: attached before initialize() so threads receive openbot.research.
+      const researchRoot = join(app.getPath("userData"), "research");
+      const researchStore = new ResearchStore(app.getPath("userData"));
+      await researchStore.load();
+      researchService = new ResearchService(researchStore, {
+        ...service.researchPorts(),
+        ...createResearchReader({ researchRoot }),
+      });
+      const research = researchService;
+      service.attachResearch(research);
+      research.onChanged((board) => forwardAgentEvent({ type: "research-changed", board }));
       const { autoUpdater } = electronUpdater;
       updateService = new UpdateService(autoUpdater, {
         currentVersion: app.getVersion(),
@@ -443,6 +468,13 @@ if (!hasSingleInstanceLock) {
         agentInitialization.start(),
       );
       registerRoutineHandlers(routines);
+      registerResearchHandlers({
+        handle: handleTrusted,
+        service: research,
+        researchRoot,
+        openPath: (path) => shell.openPath(path),
+        openExternal: (url) => shell.openExternal(url),
+      });
       configureApplicationMenu(service, updateService);
       await loadRenderer(mainWindow);
       void agentInitialization
@@ -454,6 +486,9 @@ if (!hasSingleInstanceLock) {
         .finally(() => {
           if (shutdownStarted) return;
           routines.start().catch((error) => console.error("Unable to start routines:", error));
+          research
+            .start()
+            .catch((error) => console.error("Unable to resume research deliveries:", error));
         });
 
       app.on("activate", () => {
@@ -551,6 +586,7 @@ async function prepareForShutdown(): Promise<void> {
   updateService?.stop();
   await (browserHost?.destroy() ?? Promise.resolve());
   await (routineService?.stop() ?? Promise.resolve());
+  await (researchService?.stop() ?? Promise.resolve());
   await (agentService?.stop() ?? Promise.resolve());
 }
 
