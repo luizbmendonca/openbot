@@ -212,6 +212,8 @@ export class ResearchBridge {
   readonly #finished = new Set<string>();
   /** Child thread/start requests not answered yet. */
   #pendingStarts = 0;
+  /** The clients those unanswered thread/start requests went to. */
+  readonly #startingOn: AgentClient[] = [];
   readonly #tasks = new Set<Promise<unknown>>();
 
   constructor(options: ResearchBridgeOptions) {
@@ -245,6 +247,13 @@ export class ResearchBridge {
    */
   get startingChild(): boolean {
     return this.#pendingStarts > 0;
+  }
+
+  /** True while a child is live, or starting, on this provider client. */
+  servesChildOn(client: AgentClient): boolean {
+    if (this.#startingOn.includes(client)) return true;
+    for (const child of this.#children.values()) if (child.client === client) return true;
+    return false;
   }
 
   /** Live (not yet ended) child threads, for tests and diagnostics. */
@@ -337,6 +346,7 @@ export class ResearchBridge {
     const base = this.#options.childThreadParams(executor);
     let response: ThreadResponse;
     this.#pendingStarts += 1;
+    this.#startingOn.push(client);
     try {
       response = await client.request<ThreadResponse>("thread/start", {
         ...base,
@@ -349,13 +359,14 @@ export class ResearchBridge {
           BASTION_CONNECTIONS_DYNAMIC_TOOLS,
           RESEARCH_CHILD_DYNAMIC_TOOLS,
         ],
-        // Codex: no native sub-agents. The Claude and Copilot adapters read toolProfile instead.
+        // Codex: no native sub-agents. The Claude, Copilot and ACP (Gemini, Grok) adapters read toolProfile.
         ...(provider === "codex"
           ? { config: { ...RESEARCH_CHILD_CODEX_CONFIG } }
           : { toolProfile: "research-child" }),
       });
     } finally {
       this.#pendingStarts -= 1;
+      this.#startingOn.splice(this.#startingOn.indexOf(client), 1);
     }
     const threadId = response.thread.id;
     const child: ChildThread = { runId: run.id, client, turnId: null };

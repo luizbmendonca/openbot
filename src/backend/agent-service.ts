@@ -34,7 +34,19 @@ import type {
   UpdateBotInput,
 } from "../shared/ipc";
 import { INSTRUCTIONS_UPDATED_ITEM_TYPE, isAgentModel, isReasoningEffort } from "../shared/ipc";
-import { AGENT_PROVIDERS, providerOfModel } from "../shared/providers";
+import {
+  AGENT_PROVIDER_IDS,
+  AGENT_PROVIDERS,
+  isLazyProvider,
+  LAZY_AGENT_PROVIDERS,
+  providerOfModel,
+} from "../shared/providers";
+import {
+  ACP_ACCOUNT_ACCEPTED,
+  ACP_ACCOUNT_REFUSED,
+  AcpAgentClient,
+  removeAcpLedger,
+} from "./acp-client";
 import type { AgentClient, AgentProvider } from "./agent-client";
 import {
   CodexSetupDrafter,
@@ -48,12 +60,15 @@ import { answersKey, type BotStore } from "./bot-store";
 import { BROWSER_DYNAMIC_TOOLS, type BrowserHost, OPENBOT_BROWSER_NAMESPACE } from "./browser-host";
 import { ClaudeAgentClient } from "./claude-client";
 import {
+  type AcpCliInfo,
   type ClaudeCliInfo,
   CodexCliError,
   type CodexCliInfo,
   type CopilotCliInfo,
+  resolveAntigravityCli,
   resolveClaudeCli,
   resolveCodexCli,
+  resolveGrokCli,
 } from "./cli";
 import { CodexOriginBridge, OriginUnavailableError } from "./connections/codex-origin";
 import { ConnectionStore } from "./connections/connection-store";
@@ -81,6 +96,8 @@ import {
   CopilotRuntimeResolver,
   type FetchLike,
 } from "./copilot-runtime";
+import { GEMINI_ACP_PROFILE } from "./gemini-agent";
+import { GROK_ACP_PROFILE, grokAcpProfile } from "./grok-agent";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import {
   type AccountRateLimitResult,
@@ -256,6 +273,8 @@ const INITIAL_STATUS: AgentStatus = {
     { id: "codex", state: "not-started", version: null, message: null },
     { id: "claude", state: "not-started", version: null, message: null },
     { id: "copilot", state: "not-started", version: null, message: null },
+    { id: "gemini", state: "not-started", version: null, message: null },
+    { id: "grok", state: "not-started", version: null, message: null },
   ],
   capabilities: {
     chat: "unavailable",
@@ -328,6 +347,22 @@ const FALLBACK_MODELS: AgentModelOption[] = [
     defaultReasoningEffort: "medium",
     supportedReasoningEfforts: ["medium"],
   },
+  {
+    // Antigravity CLI's default model; listed before Gemini connects so choosing it connects it.
+    id: "gemini:auto",
+    name: "Auto",
+    description: "Antigravity CLI uses its default model.",
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: ["medium"],
+  },
+  {
+    // Grok Build's default model; listed before Grok connects so choosing it connects it.
+    id: "grok:auto",
+    name: "Auto",
+    description: "Grok Build uses its default model.",
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: ["medium"],
+  },
 ];
 
 interface ModelListResponse {
@@ -338,10 +373,11 @@ interface ModelListResponse {
     supportedReasoningEfforts?: Array<{ reasoningEffort?: string }>;
     hidden?: boolean;
     billingMultiplier?: number | null;
+    description?: string;
   }>;
 }
 
-type ProviderCliInfo = CodexCliInfo | ClaudeCliInfo | CopilotCliInfo;
+type ProviderCliInfo = CodexCliInfo | ClaudeCliInfo | CopilotCliInfo | AcpCliInfo;
 
 /** Replaces how a provider's CLI is found and its client created; tests inject fakes. */
 export interface AgentProviderRuntime {
@@ -360,6 +396,8 @@ export interface AgentProviderRuntime {
   resume?: () => void;
   /** The person chose this provider again: retry a failed install without waiting. */
   allowRetry?: () => void;
+  /** An agent was deleted: removes what the provider keeps about its thread on disk. */
+  forgetThread?: (threadId: string) => Promise<void>;
 }
 
 export interface AgentServiceOptions {
@@ -377,9 +415,12 @@ export interface AgentServiceOptions {
  * research start retries them until it passes, then one automatic retry runs if an agent uses
  * them. Codex and Claude keep their own behaviour.
  */
-const RETRY_COOLDOWN_PROVIDERS: ReadonlySet<AgentProvider> = new Set(["copilot"]);
+const RETRY_COOLDOWN_PROVIDERS: ReadonlySet<AgentProvider> = new Set(LAZY_AGENT_PROVIDERS);
 
-const DEFAULT_PROVIDER_RUNTIMES: Record<Exclude<AgentProvider, "copilot">, AgentProviderRuntime> = {
+const DEFAULT_PROVIDER_RUNTIMES: Record<
+  Exclude<AgentProvider, "copilot" | "gemini" | "grok">,
+  AgentProviderRuntime
+> = {
   codex: {
     resolveCli: resolveCodexCli,
     createClient: (cli, timeoutMs) => new CodexAppServerClient(cli.executable, timeoutMs),
@@ -389,6 +430,41 @@ const DEFAULT_PROVIDER_RUNTIMES: Record<Exclude<AgentProvider, "copilot">, Agent
     createClient: (cli) => new ClaudeAgentClient(cli),
   },
 };
+
+/**
+ * Gemini: the person's installed and signed-in Antigravity CLI (`agy acp`), driven over ACP.
+ * Bastion keeps only a small per-session ledger of the turns it sent, in its data folder.
+ */
+function geminiProviderRuntime(userDataPath: string, sharedRoot: string): AgentProviderRuntime {
+  const stateDirectory = join(userDataPath, "acp-sessions", "gemini");
+  return {
+    resolveCli: () => resolveAntigravityCli(),
+    createClient: (cli) =>
+      new AcpAgentClient(cli as AcpCliInfo, GEMINI_ACP_PROFILE, {
+        stateDirectory,
+        // Every agent's second folder, given to the CLI at start as well as per session.
+        includeDirectories: [sharedRoot],
+      }),
+    forgetThread: (threadId) => removeAcpLedger(stateDirectory, threadId),
+  };
+}
+
+/**
+ * Grok: the person's installed and signed-in Grok Build CLI (`grok agent stdio`), driven over ACP.
+ * Bastion keeps only a small per-session ledger of the turns it sent, in its data folder.
+ */
+function grokProviderRuntime(userDataPath: string, sharedRoot: string): AgentProviderRuntime {
+  const stateDirectory = join(userDataPath, "acp-sessions", "grok");
+  return {
+    resolveCli: () => resolveGrokCli(),
+    createClient: (cli) =>
+      new AcpAgentClient(cli as AcpCliInfo, grokAcpProfile(cli as AcpCliInfo), {
+        stateDirectory,
+        includeDirectories: [sharedRoot],
+      }),
+    forgetThread: (threadId) => removeAcpLedger(stateDirectory, threadId),
+  };
+}
 
 /** Copilot: the installed CLI when compatible, else the pinned runtime downloaded on first use. */
 function copilotProviderRuntime(userDataPath: string, fetch?: FetchLike): AgentProviderRuntime {
@@ -444,6 +520,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #clients = new Map<AgentProvider, AgentClient>();
   /** Clients that exited; their late notifications and requests must not touch a restarted runtime. */
   readonly #retiredClients = new WeakSet<AgentClient>();
+  /** Connected providers that refused the signed-in account since their last completed turn. */
+  readonly #refusedProviders = new Set<AgentProvider>();
   readonly #cli = new Map<AgentProvider, ProviderCliInfo>();
   readonly #providerRuntimes: Record<AgentProvider, AgentProviderRuntime>;
   readonly #accounts = new Map<AgentProvider, AccountReadResult["account"]>();
@@ -501,6 +579,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#providerRuntimes = {
       ...DEFAULT_PROVIDER_RUNTIMES,
       copilot: copilotProviderRuntime(store.userDataPath, options.copilotFetch),
+      gemini: geminiProviderRuntime(store.userDataPath, store.sharedRoot),
+      grok: grokProviderRuntime(store.userDataPath, store.sharedRoot),
       ...options.providers,
     };
     this.#store = store;
@@ -643,10 +723,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async createBot(): Promise<BotSummary> {
     let bot = await this.#store.createBot();
     let provider: AgentProvider | null = this.#preferredProvider;
-    if (provider === "copilot") {
-      await this.ensureProvider("copilot").catch(() => undefined);
-      // A Copilot that is not installed or signed in must not own new agents; use a ready one.
-      if (!this.#clients.has("copilot")) {
+    if (isLazyProvider(provider)) {
+      await this.ensureProvider(provider).catch(() => undefined);
+      // A lazy provider that is not installed or signed in must not own new agents; use a ready one.
+      if (!this.#clients.has(provider)) {
         provider = (["codex", "claude"] as const).find((id) => this.#clients.has(id)) ?? null;
       }
     }
@@ -662,6 +742,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return bot;
   }
 
+  #providerState(provider: AgentProvider): AgentProviderStatus["state"] | undefined {
+    return this.#status.providers?.find((candidate) => candidate.id === provider)?.state;
+  }
+
   async updateBot(input: UpdateBotInput): Promise<BotSummary> {
     const previous = this.#store.list().find((bot) => bot.id === input.botId);
     if (input.model && previous && providerOfModel(input.model) !== providerForBot(previous)) {
@@ -670,14 +754,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     } else if (
       input.model &&
       previous &&
-      providerOfModel(input.model) === "copilot" &&
-      !this.#clients.has("copilot") &&
-      this.#status.providers?.find((candidate) => candidate.id === "copilot")?.state === "error"
+      isLazyProvider(providerOfModel(input.model)) &&
+      !this.#clients.has(providerOfModel(input.model)) &&
+      this.#providerState(providerOfModel(input.model)) === "error"
     ) {
-      // Choosing a Copilot model again in a Copilot conversation is an explicit retry of a failed
-      // runtime install, even within its cooldown. The conversation keeps its model either way.
-      this.#providerRuntimes.copilot.allowRetry?.();
-      await this.ensureProvider("copilot").catch(() => undefined);
+      // Choosing a lazy provider's model again in its conversation is an explicit retry of a
+      // failed start, even within its cooldown. The conversation keeps its model either way.
+      const lazy = providerOfModel(input.model);
+      this.#providerRuntimes[lazy].allowRetry?.();
+      await this.ensureProvider(lazy).catch(() => undefined);
     }
     const profileChanged =
       input.name !== undefined ||
@@ -944,7 +1029,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (!this.#clients.has(provider) && this.#initialized) await this.ensureProvider(provider);
       const client = this.#clients.get(provider);
       if (!client?.running) throw new Error(`${providerLabel(provider)} is not available.`);
-      if (client instanceof ClaudeAgentClient || client instanceof CopilotAgentClient) {
+      if (
+        client instanceof ClaudeAgentClient ||
+        client instanceof CopilotAgentClient ||
+        client instanceof AcpAgentClient
+      ) {
         return client.generateOnce({ ...request, cwd: this.#store.sharedRoot });
       }
       return this.#setupDrafter.generate(client, request);
@@ -989,6 +1078,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#clearCompactionTimer(bot.threadId);
     }
     this.#compactingBots.delete(botId);
+    if (bot.threadId) await this.#forgetProviderThread(bot.threadId);
     this.#providerFailures.delete(botId);
     this.#resendOffers.delete(botId);
     this.#dismissedOffers.delete(botId);
@@ -1000,6 +1090,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
   }
 
+  /** Removes what providers keep about a deleted agent's thread (Gemini's turn ledger). */
+  async #forgetProviderThread(threadId: string): Promise<void> {
+    for (const client of this.#clients.values()) {
+      if (client instanceof AcpAgentClient) await client.forgetThread(threadId);
+    }
+    await Promise.all(
+      Object.values(this.#providerRuntimes).map((runtime) =>
+        runtime.forgetThread?.(threadId).catch(() => undefined),
+      ),
+    );
+  }
+
   async initialize(): Promise<void> {
     this.#stopping = false;
     for (const runtime of Object.values(this.#providerRuntimes)) runtime.resume?.();
@@ -1009,16 +1111,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#connections.initialize(),
     ]);
     this.#initialized = true;
-    // Copilot connects lazily: only when it is preferred or a stored agent runs on it.
-    const copilotInUse =
-      this.#preferredProvider === "copilot" ||
-      this.#store.list().some((bot) => providerForBot(bot) === "copilot");
+    // Copilot and Gemini connect lazily: only when preferred or a stored agent runs on them.
+    const inUse = (provider: AgentProvider) =>
+      this.#preferredProvider === provider ||
+      this.#store.list().some((bot) => providerForBot(bot) === provider);
+    const lazyInUse = LAZY_AGENT_PROVIDERS.filter(inUse);
     await Promise.all([
-      this.#connect(
-        "starting",
-        copilotInUse ? ["codex", "claude", "copilot"] : ["codex", "claude"],
+      this.#connect("starting", ["codex", "claude", ...lazyInUse]),
+      ...LAZY_AGENT_PROVIDERS.filter((provider) => !inUse(provider)).map((provider) =>
+        this.#probeProvider(provider),
       ),
-      copilotInUse ? undefined : this.#probeProvider("copilot"),
     ]);
   }
 
@@ -1060,7 +1162,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** Connects a provider if needed and reports whether it can actually run agents. */
   async checkProvider(provider: AgentProvider): Promise<AgentProviderStatus> {
     this.#providerRuntimes[provider].allowRetry?.();
+    const connected = this.#clients.get(provider);
+    if (connected instanceof AcpAgentClient && this.#refusedProviders.has(provider)) {
+      // The person asks to check a refused account again: a new CLI process reads its sign-in.
+      // One process serves every agent on the provider, so while any of them is answering it is
+      // left running and the refusal stays shown; a completed turn reports the account accepted.
+      if (this.#providerHasRunningTurn(provider, connected)) return this.#providerStatus(provider);
+      this.#retireQuietly(connected);
+    }
     await this.ensureProvider(provider).catch(() => undefined);
+    return this.#providerStatus(provider);
+  }
+
+  #providerStatus(provider: AgentProvider): AgentProviderStatus {
     return structuredClone(
       this.#status.providers?.find((candidate) => candidate.id === provider) ?? {
         id: provider,
@@ -1069,6 +1183,46 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         message: `${providerLabel(provider)} is not ready.`,
       },
     );
+  }
+
+  /**
+   * True while the provider's process serves work: a turn is answering, a delivery this session
+   * started is still opening its session or sending its prompt (no active turn yet), or a research
+   * child is live or starting on it.
+   */
+  #providerHasRunningTurn(provider: AgentProvider, client: AcpAgentClient): boolean {
+    if (client.hasActiveTurn) return true;
+    if (this.#research?.servesChildOn(client)) return true;
+    const usesProvider = (botId: string) => {
+      const bot = this.#store.list().find((candidate) => candidate.id === botId);
+      return Boolean(bot && providerForBot(bot) === provider);
+    };
+    for (const snapshot of this.#snapshots.values()) {
+      if (snapshot.activeTurnId && usesProvider(snapshot.botId)) return true;
+    }
+    for (const { delivery } of this.#mailbox.unresolvedDeliveries()) {
+      if (
+        this.#startedDeliveries.has(delivery.id) &&
+        !this.#awaitingRecovery.has(delivery.id) &&
+        usesProvider(delivery.recipientBotId)
+      )
+        return true;
+    }
+    return false;
+  }
+
+  /**
+   * Stops a refused provider's idle CLI so the next start reads its sign-in afresh. Asked for by
+   * the person, it is not a crash: no exit is reported and no restart attempt is counted.
+   */
+  #retireQuietly(client: AcpAgentClient): void {
+    const provider = client.provider;
+    this.#retiredClients.add(client);
+    this.#clients.delete(provider);
+    this.#refusedProviders.delete(provider);
+    this.#research?.handleClientExit(client);
+    this.#clearProviderRuntime(client);
+    void client.stop().catch(() => undefined);
   }
 
   /**
@@ -1169,7 +1323,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const read = snapshotFromThread(botId, response.thread, (deliveryId) =>
         this.#mailbox.getDelivery(deliveryId),
       );
-      const fromThread = providerForBot(bot) === "copilot" ? keepStoppedReplies(read, live) : read;
+      const fromThread = isLazyProvider(providerForBot(bot))
+        ? keepStoppedReplies(read, live)
+        : read;
       const snapshot =
         live && live.revision > revisionAtStart
           ? mergeConversationSnapshots(fromThread, live)
@@ -1180,9 +1336,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#threadToBot.set(bot.threadId, botId);
       return structuredClone(snapshot);
     } catch (error) {
-      // A Copilot session the runtime no longer has (such as after a reinstall) keeps the local
-      // conversation without an error card; its next turn resumes or recreates the session.
-      if (providerForBot(bot) !== "copilot" || !isMissingCopilotSession(error)) {
+      // A Copilot or Gemini session the runtime no longer has (such as after a reinstall) keeps the
+      // local conversation without an error card; its next turn resumes or recreates the session.
+      if (!isLazyProvider(providerForBot(bot)) || !isMissingCopilotSession(error)) {
         this.#emitError("thread_read_failed", error, botId);
       }
       const snapshot = this.#ensureSnapshot(botId, bot.threadId);
@@ -1896,7 +2052,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const message =
           provider === "copilot"
             ? copilotSignInMessage((cli as CopilotCliInfo).source)
-            : `Run \`${AGENT_PROVIDERS[provider].signInCommand}\` to use ${providerLabel(provider)}.`;
+            : provider === "gemini"
+              ? GEMINI_ACP_PROFILE.signInMessage
+              : provider === "grok"
+                ? GROK_ACP_PROFILE.signInMessage
+                : `Run \`${AGENT_PROVIDERS[provider].signInCommand}\` to use ${providerLabel(provider)}.`;
         this.#setProviderStatus(provider, {
           state: "sign-in-required",
           version: cli.version,
@@ -1971,7 +2131,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   ): void {
     const primaryProvider: AgentProvider = this.#clients.has(this.#preferredProvider)
       ? this.#preferredProvider
-      : ((["codex", "claude", "copilot"] as const).find((id) => this.#clients.has(id)) ?? "codex");
+      : (AGENT_PROVIDER_IDS.find((id) => this.#clients.has(id)) ?? "codex");
     this.#setStatus({
       phase: "ready",
       cliVersion: this.#cli.get(primaryProvider)?.version ?? null,
@@ -2074,6 +2234,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #bindClient(client: AgentClient): void {
     client.on("notification", (notification) => {
       if (this.#retiredClients.has(client)) return;
+      if (notification.method === ACP_ACCOUNT_REFUSED) {
+        this.#markAccountRefused(client, notification.params);
+        return;
+      }
+      if (notification.method === ACP_ACCOUNT_ACCEPTED) {
+        this.#markAccountAccepted(client);
+        return;
+      }
       this.#handleNotification(notification);
     });
     client.on("request", (request) => {
@@ -2088,10 +2256,46 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     client.once("exit", (error) => this.#handleExit(client, error));
   }
 
+  /**
+   * The provider refused the signed-in account while answering (it reported signed in and listed
+   * its models): its status says why instead of ready, until a turn completes again or the person
+   * asks to check again.
+   */
+  #markAccountRefused(client: AgentClient, params: unknown): void {
+    const provider = client.provider;
+    if (this.#clients.get(provider) !== client || this.#stopping) return;
+    const message =
+      getString(params, "message") ?? `${providerLabel(provider)} refused the account.`;
+    const signInRequired = isRecord(params) && params.signInRequired === true;
+    this.#refusedProviders.add(provider);
+    const account = this.#accounts.get(provider);
+    this.#setProviderStatus(provider, {
+      state: signInRequired ? "sign-in-required" : "error",
+      version: this.#cli.get(provider)?.version ?? null,
+      message,
+      email: account?.email ?? null,
+      account: accountName(account),
+    });
+  }
+
+  #markAccountAccepted(client: AgentClient): void {
+    const provider = client.provider;
+    if (this.#clients.get(provider) !== client || !this.#refusedProviders.delete(provider)) return;
+    const account = this.#accounts.get(provider);
+    this.#setProviderStatus(provider, {
+      state: "available",
+      version: this.#cli.get(provider)?.version ?? null,
+      message: null,
+      email: account?.email ?? null,
+      account: accountName(account),
+    });
+  }
+
   #handleExit(client: AgentClient, error: Error): void {
     this.#retiredClients.add(client);
     if (this.#clients.get(client.provider) !== client || this.#stopping) return;
     this.#clients.delete(client.provider);
+    this.#refusedProviders.delete(client.provider);
     if (client.provider === "codex") {
       this.#connections.bridge.reset();
       this.#connectionSetup.handleClientExit(client);
@@ -2721,7 +2925,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           supportedReasoningEfforts: efforts.length ? efforts : fallback.supportedReasoningEfforts,
         });
       }
-      if (provider === "copilot") discovered.push(...dynamicModels(response));
+      if (isLazyProvider(provider)) {
+        discovered.push(
+          ...dynamicModels(provider, response).filter(
+            (model) => !discovered.some((known) => known.id === model.id),
+          ),
+        );
+      }
     } catch {
       discovered.push(...FALLBACK_MODELS.filter((model) => providerOfModel(model.id) === provider));
     }
@@ -2733,7 +2943,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...FALLBACK_MODELS.map((fallback) => discoveredById.get(fallback.id) ?? fallback),
       ...[...discoveredById.values()].filter(
         (model) =>
-          providerOfModel(model.id) === "copilot" &&
+          isLazyProvider(providerOfModel(model.id)) &&
           !FALLBACK_MODELS.some((fallback) => fallback.id === model.id),
       ),
     ];
@@ -2855,7 +3065,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           messages: live.messages.filter((message) => !ofRecoveredTurn(message)),
         }
       : undefined;
-    const snapshot = providerForBot(bot) === "copilot" ? keepStoppedReplies(read, others) : read;
+    const snapshot = isLazyProvider(providerForBot(bot)) ? keepStoppedReplies(read, others) : read;
     snapshot.revision = (live?.revision ?? 0) + 1;
     // The queue's emit that follows syncs and emits it.
     this.#snapshots.set(bot.id, snapshot);
@@ -3600,7 +3810,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** Usage of every connected provider; a provider that reports none is "unavailable", never 0. */
   async #refreshUsage(): Promise<AccountUsage> {
     const limits: AccountUsageLimit[] = [];
-    for (const provider of ["codex", "claude", "copilot"] as const) {
+    for (const provider of AGENT_PROVIDER_IDS) {
       const client = this.#clients.get(provider);
       if (!client) continue;
       limits.push(...(await readProviderUsage(client)));
@@ -3841,6 +4051,8 @@ function authState(
   if (provider === "copilot") {
     return { kind: "copilot", login: account?.login ?? null, host: account?.host ?? null };
   }
+  if (provider === "gemini") return { kind: "gemini", email: account?.email ?? null };
+  if (provider === "grok") return { kind: "grok", email: account?.email ?? null };
   return provider === "codex"
     ? { kind: "chatgpt", email: account?.email ?? null }
     : { kind: "claude", email: account?.email ?? null };
@@ -3850,11 +4062,15 @@ function authState(
 function accountName(account: AccountReadResult["account"] | undefined): string | null {
   if (!account) return null;
   if (account.login) return `@${account.login}`;
-  return account.email ?? null;
+  // Gemini or Grok signed in without an email (a key, Vertex AI, Grok's cached sign-in): name how.
+  return (
+    account.email ??
+    (account.type === "gemini" || account.type === "grok" ? (account.planType ?? null) : null)
+  );
 }
 
-/** Catalog entries for a provider whose models are discovered at runtime (Copilot). */
-function dynamicModels(response: ModelListResponse): AgentModelOption[] {
+/** Catalog entries for a provider whose models are discovered at runtime (Copilot, Gemini, Grok). */
+function dynamicModels(provider: AgentProvider, response: ModelListResponse): AgentModelOption[] {
   const models: AgentModelOption[] = [];
   for (const item of response.data) {
     if (item.hidden || !item.model || !isAgentModel(item.model)) continue;
@@ -3872,11 +4088,13 @@ function dynamicModels(response: ModelListResponse): AgentModelOption[] {
       id: item.model,
       name: item.displayName || item.model,
       description:
-        multiplier === null
-          ? "GitHub Copilot model."
-          : multiplier === 0
-            ? "GitHub Copilot model included in your plan."
-            : `GitHub Copilot model · ${multiplier}× premium requests.`,
+        provider !== "copilot"
+          ? item.description || `${providerLabel(provider)} model.`
+          : multiplier === null
+            ? "GitHub Copilot model."
+            : multiplier === 0
+              ? "GitHub Copilot model included in your plan."
+              : `GitHub Copilot model · ${multiplier}× premium requests.`,
       defaultReasoningEffort:
         isReasoningEffort(item.defaultReasoningEffort) &&
         supported.includes(item.defaultReasoningEffort)
@@ -3926,10 +4144,13 @@ function providerFailureStatus(
   return { state: "error", version: version ?? null, message };
 }
 
-/** The Copilot runtime has no session by that id (it was reinstalled or its state was lost). */
+/**
+ * The Copilot runtime or Antigravity CLI has no session by that id (it was reinstalled, its state
+ * was lost, or the session belongs to another project folder).
+ */
 function isMissingCopilotSession(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /session not found/i.test(message);
+  return /session not found|No previous sessions found|Invalid session identifier/i.test(message);
 }
 
 function isRequestTimeout(error: unknown, method: string): boolean {

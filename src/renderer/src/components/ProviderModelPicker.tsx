@@ -6,7 +6,15 @@ import type {
   AgentProviderStatus,
   AgentStatus,
 } from "../../../shared/ipc";
-import { AGENT_PROVIDERS, providerOfModel, unqualifyModel } from "../../../shared/providers";
+import {
+  AGENT_PROVIDERS,
+  BETA_PROVIDER_NOTE,
+  isBetaProvider,
+  isLazyProvider,
+  providerOfModel,
+  unqualifyModel,
+} from "../../../shared/providers";
+import { BetaBadge } from "./ProviderPicker";
 
 interface ProviderModelPickerProps {
   value: AgentModelId;
@@ -27,23 +35,32 @@ interface ProviderModelPickerProps {
   onRetryProvider?: (provider: AgentProviderId) => Promise<void>;
 }
 
-const PROVIDERS: AgentProviderId[] = ["claude", "codex", "copilot"];
+const PROVIDERS: AgentProviderId[] = ["claude", "codex", "copilot", "gemini", "grok"];
 const COPILOT_AUTO: AgentModelId = "copilot:auto";
+/** Each lazy provider's own model routing, offered whatever its catalog says. */
+const AUTO_MODELS: Partial<Record<AgentProviderId, AgentModelId>> = {
+  copilot: COPILOT_AUTO,
+  gemini: "gemini:auto",
+  grok: "grok:auto",
+};
 
 /**
- * The model an agent actually runs on. A connected Copilot runs a stored model its catalog does
- * not offer (another plan's model, or any model on Copilot Free) on automatic selection.
+ * The model an agent actually runs on. A connected Copilot, Gemini or Grok runs a stored model its
+ * catalog does not offer (another plan's model, or any model on Copilot Free) on automatic
+ * selection.
  */
 export function effectiveModel(
   model: AgentModelId,
   modelOptions: AgentModelOption[],
   agentStatus: AgentStatus,
 ): AgentModelId {
-  if (providerOfModel(model) !== "copilot" || model === COPILOT_AUTO) return model;
-  const copilot = agentStatus.providers?.find((provider) => provider.id === "copilot");
-  if (copilot?.state !== "available") return model;
+  const provider = providerOfModel(model);
+  const auto = AUTO_MODELS[provider];
+  if (!auto || model === auto) return model;
+  const status = agentStatus.providers?.find((candidate) => candidate.id === provider);
+  if (status?.state !== "available") return model;
   if (modelOptions.some((option) => option.id === model)) return model;
-  return modelOptions.some((option) => option.id === COPILOT_AUTO) ? COPILOT_AUTO : model;
+  return modelOptions.some((option) => option.id === auto) ? auto : model;
 }
 
 export function ProviderModelPicker(props: ProviderModelPickerProps) {
@@ -89,7 +106,9 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
   // usable models: its rail shows why instead of a model list.
   const railProblem = createMemo(() => {
     const status = railStatus();
-    if (railProvider() !== "copilot" || railAvailable() || status.state === "checking") return null;
+    if (!isLazyProvider(railProvider()) || railAvailable() || status.state === "checking") {
+      return null;
+    }
     return status.message ?? `${providerName(railProvider())} is unavailable.`;
   });
   // Copilot Free offers no model list: only Copilot's automatic selection.
@@ -267,7 +286,9 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                     aria-controls="provider-model-panel"
                     aria-label={`${providerName(provider)}: ${providerSummary(provider, status())}`}
                     tabIndex={selected() ? 0 : -1}
-                    title={`${providerName(provider)} · ${providerSummary(provider, status())}`}
+                    title={`${providerName(provider)} · ${providerSummary(provider, status())}${
+                      isBetaProvider(provider) ? ` · ${BETA_PROVIDER_NOTE}` : ""
+                    }`}
                     onClick={() => setRailProvider(provider)}
                     onKeyDown={(event) => {
                       if (event.key === "ArrowDown" || event.key === "ArrowRight") {
@@ -293,7 +314,12 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
             aria-label={`${providerName(railProvider())} models`}
           >
             <div class="provider-model-heading">
-              <strong>{providerName(railProvider())}</strong>
+              <strong>
+                {providerName(railProvider())}
+                <Show when={isBetaProvider(railProvider())}>
+                  <BetaBadge />
+                </Show>
+              </strong>
               <span>
                 {railProblem()
                   ? providerStatusLabel(railStatus().state)
@@ -422,7 +448,9 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                             (option) => providerForModel(option.id) === provider,
                           )}
                         >
-                          <optgroup label={providerName(provider)}>
+                          <optgroup
+                            label={`${providerName(provider)}${isBetaProvider(provider) ? " (Beta)" : ""}`}
+                          >
                             <For
                               each={fallbackChoices().filter(
                                 (option) => providerForModel(option.id) === provider,
@@ -526,8 +554,38 @@ function displayModelName(name: string | undefined, fallback: string): string {
 function ProviderMark(props: { provider: AgentProviderId; large?: boolean }) {
   return (
     <Show when={props.provider !== "copilot"} fallback={<CopilotMark large={props.large} />}>
-      <OpenModelMark provider={props.provider} large={props.large} />
+      <Show when={props.provider !== "gemini"} fallback={<GeminiMark large={props.large} />}>
+        <Show when={props.provider !== "grok"} fallback={<GrokMark large={props.large} />}>
+          <OpenModelMark provider={props.provider} large={props.large} />
+        </Show>
+      </Show>
     </Show>
+  );
+}
+
+function GeminiMark(props: { large?: boolean }) {
+  return (
+    <svg
+      class="provider-model-mark provider-model-mark-gemini"
+      classList={{ "provider-model-mark-large": props.large }}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path d="M12 2c.5 5.3 4.7 9.5 10 10-5.3.5-9.5 4.7-10 10-.5-5.3-4.7-9.5-10-10 5.3-.5 9.5-4.7 10-10Z" />
+    </svg>
+  );
+}
+
+function GrokMark(props: { large?: boolean }) {
+  return (
+    <svg
+      class="provider-model-mark provider-model-mark-grok"
+      classList={{ "provider-model-mark-large": props.large }}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path d="M4 4h3.2l12.8 16h-3.2L4 4Zm12.6 0H20l-5.4 6.7-1.7-2.1L16.6 4ZM7.4 20H4l5.4-6.7 1.7 2.1L7.4 20Z" />
+    </svg>
   );
 }
 

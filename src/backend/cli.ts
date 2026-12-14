@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, dirname, extname, join, win32 } from "node:path";
+import { delimiter, dirname, extname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -24,6 +24,22 @@ export interface CopilotCliInfo {
   /** The person's own CLI, or the runtime Bastion downloaded into its data folder. */
   source?: "installed" | "managed";
 }
+
+/**
+ * An installed CLI that speaks the Agent Client Protocol (ACP) over stdio, such as Antigravity
+ * CLI. `args` start it in ACP mode.
+ */
+export interface AcpCliInfo {
+  executable: string;
+  version: string;
+  args: string[];
+}
+
+/**
+ * Antigravity CLI loads every MCP tool a session's servers offer from this version on; before it,
+ * tools past a token budget were dropped without a word (google-antigravity/antigravity-cli#1530).
+ */
+const MINIMUM_ANTIGRAVITY_VERSION = [1, 5, 26] as const;
 
 /** The Copilot CLI paired with the bundled @github/copilot-sdk (its `copilotCliVersion`). */
 const MINIMUM_COPILOT_VERSION = [1, 0, 112] as const;
@@ -205,12 +221,121 @@ export async function resolveCopilotCli(lookup: CopilotCliLookup = {}): Promise<
   );
 }
 
+/** How to install Antigravity CLI (https://antigravity.google/docs/getting-started?tab=cli). */
+export const ANTIGRAVITY_INSTALL_COMMAND =
+  process.platform === "win32"
+    ? "irm https://antigravity.google/cli/install.ps1 | iex"
+    : "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+
 /**
- * Environment for the Copilot CLI. npm installs it as a `#!/usr/bin/env node` script, and a packaged
- * macOS app has a minimal PATH, so the CLI's own directory (where npm also put `node`) comes first.
- * Auto-update stays off: a CLI that replaces itself mid-session can stop speaking the SDK protocol.
+ * Finds the user's installed Antigravity CLI (`agy`), which serves Gemini over ACP (`agy acp`).
+ * Bastion never installs it: the person's own CLI and Google sign-in are used.
  */
-export function copilotSpawnEnv(
+export async function resolveAntigravityCli(): Promise<AcpCliInfo> {
+  const candidates = await collectCandidates("agy", process.env.OPENBOT_AGY_PATH);
+  const failures: CodexCliError[] = [];
+
+  for (const candidate of candidates) {
+    if (!(await isExecutable(candidate))) continue;
+    try {
+      const version = parseAntigravityVersion(
+        await readCliVersion(candidate, nodeCliSpawnEnv(candidate), 15_000),
+      );
+      if (!isAtLeast(version, MINIMUM_ANTIGRAVITY_VERSION)) {
+        throw new CodexCliError(
+          `Antigravity CLI ${version} is too old for Gemini. Run \`agy update\` and choose Gemini again.`,
+          "outdated",
+        );
+      }
+      return { executable: candidate, version, args: ["acp"] };
+    } catch (error) {
+      failures.push(
+        error instanceof CodexCliError
+          ? error
+          : new CodexCliError("Antigravity CLI was found but could not be started.", "invalid"),
+      );
+    }
+  }
+
+  const outdated = failures.find((failure) => failure.code === "outdated");
+  if (outdated) throw outdated;
+  if (failures.length > 0) {
+    throw new CodexCliError(
+      "Antigravity CLI was found but could not be started. Run `agy --version` in a new terminal.",
+      "invalid",
+    );
+  }
+  throw new CodexCliError(
+    `Gemini runs on Google's Antigravity CLI, which was not found. Install it with \`${ANTIGRAVITY_INSTALL_COMMAND}\`, run \`agy\` and sign in with your Google account, then choose Gemini again.`,
+    "missing",
+  );
+}
+
+/**
+ * How to install Grok Build, xAI's Grok CLI (https://docs.x.ai/build/overview). It installs
+ * `grok` in ~/.grok/bin and adds it to PATH; `npm install -g @xai-official/grok` does the same.
+ */
+export const GROK_INSTALL_COMMAND =
+  process.platform === "win32"
+    ? "irm https://x.ai/cli/unified/install.ps1 | iex"
+    : "curl -fsSL https://x.ai/cli/unified/install.sh | bash";
+
+/**
+ * Finds the user's installed Grok Build CLI (`grok`), which serves Grok over ACP
+ * (`grok agent stdio`). Bastion never installs it: the person's own CLI and sign-in are used.
+ * `--no-leader` keeps each Bastion process its own agent, so the environment it is started with
+ * (such as memory turned off) applies, instead of a shared leader started elsewhere.
+ */
+export async function resolveGrokCli(): Promise<AcpCliInfo> {
+  const candidates = await collectCandidates("grok", process.env.OPENBOT_GROK_PATH);
+  const failures: CodexCliError[] = [];
+
+  for (const candidate of candidates) {
+    if (!(await isExecutable(candidate))) continue;
+    try {
+      const version = parseGrokVersion(
+        await readCliVersion(candidate, nodeCliSpawnEnv(candidate), 15_000),
+      );
+      return { executable: candidate, version, args: ["agent", "--no-leader", "stdio"] };
+    } catch (error) {
+      failures.push(
+        error instanceof CodexCliError
+          ? error
+          : new CodexCliError("Grok Build was found but could not be started.", "invalid"),
+      );
+    }
+  }
+
+  if (failures.length > 0) {
+    throw new CodexCliError(
+      "Grok Build was found but could not be started. Run `grok --version` in a new terminal.",
+      "invalid",
+    );
+  }
+  throw new CodexCliError(
+    `Grok runs on xAI's Grok Build CLI, which was not found. Install it with \`${GROK_INSTALL_COMMAND}\`, run \`grok login\`, then choose Grok again.`,
+    "missing",
+  );
+}
+
+/** `grok --version` prints, for example, `grok 1.0.112 (87734434fd21)`. */
+export function parseGrokVersion(output: string): string {
+  const match = output.match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!match) throw new CodexCliError("Unable to read the Grok Build version.", "invalid");
+  return `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}`;
+}
+
+export function parseAntigravityVersion(output: string): string {
+  const match = output.match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!match) throw new CodexCliError("Unable to read the Antigravity CLI version.", "invalid");
+  return `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}`;
+}
+
+/**
+ * Environment for a CLI npm installed as a `#!/usr/bin/env node` script: a packaged macOS app has
+ * a minimal PATH, so the CLI's own directory (where npm also put `node`) comes first.
+ */
+export function nodeCliSpawnEnv(
   executable: string,
   environment: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
@@ -224,8 +349,19 @@ export function copilotSpawnEnv(
   if (directory && directory !== "." && !current.split(delimiter).includes(directory)) {
     env[pathKey] = current ? `${directory}${delimiter}${current}` : directory;
   }
-  env.COPILOT_AUTO_UPDATE = "false";
   return env;
+}
+
+/**
+ * Environment for the Copilot CLI. npm installs it as a `#!/usr/bin/env node` script, and a packaged
+ * macOS app has a minimal PATH, so the CLI's own directory (where npm also put `node`) comes first.
+ * Auto-update stays off: a CLI that replaces itself mid-session can stop speaking the SDK protocol.
+ */
+export function copilotSpawnEnv(
+  executable: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  return { ...nodeCliSpawnEnv(executable, environment), COPILOT_AUTO_UPDATE: "false" };
 }
 
 export function parseCopilotVersion(output: string): string {
@@ -259,7 +395,7 @@ function isAtLeast(version: string, minimum: readonly number[]): boolean {
   return true;
 }
 
-type CliCommand = "codex" | "claude" | "copilot";
+type CliCommand = "codex" | "claude" | "copilot" | "agy" | "grok";
 
 async function collectCandidates(
   command: CliCommand,
@@ -313,6 +449,14 @@ export function windowsFallbackPaths(
   if (command === "codex" && localAppData) {
     paths.push(win32.join(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe"));
   }
+  if (command === "agy" && localAppData) {
+    paths.push(win32.join(localAppData, "Programs", "Antigravity", "bin", "agy.exe"));
+  }
+  if (command === "grok") {
+    const home = environment.GROK_HOME?.trim();
+    const grok = home && win32.isAbsolute(home) ? home : win32.join(userHome, ".grok");
+    paths.push(win32.join(grok, "bin", "grok.exe"));
+  }
   if ((command === "claude" || command === "copilot") && localAppData) {
     paths.push(win32.join(localAppData, "Microsoft", "WinGet", "Links", `${command}.exe`));
   }
@@ -335,13 +479,26 @@ export function windowsFallbackPaths(
 function posixFallbackPaths(command: CliCommand): string[] {
   const paths = [join(homedir(), ".local", "bin", command)];
   if (command === "claude") paths.push(join(homedir(), ".claude", "local", "claude"));
+  // Grok Build's installers put the binary in its home folder ($GROK_HOME, else ~/.grok).
+  if (command === "grok") paths.push(join(grokHome(), "bin", "grok"));
   paths.push(`/opt/homebrew/bin/${command}`, `/usr/local/bin/${command}`);
   return paths;
+}
+
+/** Grok Build's folder: `$GROK_HOME` when it is an absolute path, else `~/.grok`. */
+export function grokHome(
+  userHome: string = homedir(),
+  environment: NodeJS.ProcessEnv = process.env,
+): string {
+  const configured = environment.GROK_HOME?.trim();
+  if (configured && isAbsolute(configured)) return configured;
+  return join(userHome, ".grok");
 }
 
 async function readCliVersion(
   candidate: string,
   env: NodeJS.ProcessEnv = process.env,
+  timeoutMs = 5_000,
 ): Promise<string> {
   if (process.platform === "win32" && [".bat", ".cmd"].includes(extname(candidate).toLowerCase())) {
     const commandProcessor = process.env.ComSpec?.trim() || "cmd.exe";
@@ -350,7 +507,7 @@ async function readCliVersion(
       commandProcessor,
       ["/d", "/s", "/c", `""${escapedCandidate}" --version"`],
       {
-        timeout: 5_000,
+        timeout: timeoutMs,
         maxBuffer: 64 * 1024,
         windowsHide: true,
         windowsVerbatimArguments: true,
@@ -361,7 +518,7 @@ async function readCliVersion(
   }
 
   const { stdout } = await execFileAsync(candidate, ["--version"], {
-    timeout: 5_000,
+    timeout: timeoutMs,
     maxBuffer: 64 * 1024,
     windowsHide: process.platform === "win32",
     env,
