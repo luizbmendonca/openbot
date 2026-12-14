@@ -392,7 +392,8 @@ if (!hasSingleInstanceLock) {
   void app
     .whenReady()
     .then(async () => {
-      if (!app.isPackaged && existsSync(applicationIcon)) app.dock?.setIcon(applicationIcon);
+      // The macOS Dock icon comes from the app bundle: the packaged app and the dev Electron.app
+      // (branded by scripts/prepare-bastion-brand.ts) both carry the verified Bastion icns.
       configureContentSecurityPolicy();
       mainWindow = createWindow();
       const store = new BotStore(app.getPath("userData"), homedir());
