@@ -40,6 +40,37 @@ describe("MailboxStore", () => {
     await expect(access(first?.managedAttachments[0]?.path ?? "missing")).resolves.toBeUndefined();
   });
 
+  it("delivers one research result per key and only counts person-sent texts", async () => {
+    await store.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: ["chief"],
+      text: "Veja https://a.example/p",
+    });
+    await store.enqueue({
+      sender: { kind: "bot", botId: "sales-outbound" },
+      recipientBotIds: ["chief"],
+      text: "Veja https://b.example/p",
+    });
+    const input = {
+      sender: { kind: "research" as const, runId: "run-1", botId: "chief" },
+      recipientBotIds: ["chief"],
+      text: "<research_result>…</research_result>",
+      idempotencyKey: "research.run-1",
+    };
+    const first = await store.enqueue(input);
+    expect(await store.enqueue(input)).toEqual(first);
+
+    const restored = new MailboxStore(join(root, "user-data"), join(root, "Shared"));
+    await restored.initialize();
+    expect(restored.userTexts("chief")).toEqual(["Veja https://a.example/p"]);
+    const results = restored
+      .conversationMessages("chief")
+      .filter((message) => message.itemType === "research-result");
+    expect(results).toEqual([
+      expect.objectContaining({ author: "system", researchRunId: "run-1" }),
+    ]);
+  });
+
   it("persists cancellation, pause state, and idempotent agent sends", async () => {
     const first = await store.enqueue({
       sender: { kind: "bot", botId: "chief" },

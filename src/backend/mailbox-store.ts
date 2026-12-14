@@ -9,6 +9,7 @@ import type {
   ConversationMessage,
   DraftAttachment,
   MessageReaction,
+  MessageSender,
   QueueDelivery,
   QueueDeliveryStatus,
   QueuedMessageReceipt,
@@ -32,7 +33,7 @@ interface StoredDraft extends StoredAttachment {
 
 interface StoredMessage {
   id: string;
-  sender: { kind: "user" } | { kind: "bot"; botId: string };
+  sender: MessageSender;
   text: string;
   attachments: StoredAttachment[];
   replyToMessageId: string | null;
@@ -292,6 +293,22 @@ export class MailboxStore {
     return this.#receipt(messageId);
   }
 
+  /**
+   * Texts the person sent to this agent, newest last. Only `user` senders count: messages from
+   * agents or research results never authorize a research page.
+   */
+  userTexts(botId: string, limit = 50): string[] {
+    const received = new Set(
+      this.#state.deliveries
+        .filter((delivery) => delivery.recipientBotId === botId)
+        .map((delivery) => delivery.messageId),
+    );
+    return this.#state.messages
+      .filter((message) => message.sender.kind === "user" && received.has(message.id))
+      .slice(-limit)
+      .map((message) => message.text);
+  }
+
   /** The message stored under an idempotency key, or null when none was committed. */
   findByIdempotencyKey(key: string): string | null {
     const messageId = this.#state.idempotency[key];
@@ -360,8 +377,18 @@ export class MailboxStore {
         messages.push({
           id: delivery.id,
           turnId: storedDelivery.turnId ?? undefined,
-          author: message.sender.kind === "bot" ? "agent" : "user",
-          source: message.sender.kind === "bot" ? "agent" : "user",
+          author:
+            message.sender.kind === "bot"
+              ? "agent"
+              : message.sender.kind === "research"
+                ? "system"
+                : "user",
+          source:
+            message.sender.kind === "bot"
+              ? "agent"
+              : message.sender.kind === "research"
+                ? "system"
+                : "user",
           text: message.text,
           senderBotId: message.sender.kind === "bot" ? message.sender.botId : undefined,
           attachments: message.attachments.map(toAttachmentSummary),
@@ -393,7 +420,13 @@ export class MailboxStore {
               : undefined,
           createdAt: message.createdAt,
           status: delivery.status === "failed" ? "failed" : "completed",
-          itemType: message.sender.kind === "bot" ? "agent-exchange" : undefined,
+          itemType:
+            message.sender.kind === "bot"
+              ? "agent-exchange"
+              : message.sender.kind === "research"
+                ? "research-result"
+                : undefined,
+          ...(message.sender.kind === "research" ? { researchRunId: message.sender.runId } : {}),
         });
       }
     }
@@ -955,7 +988,10 @@ function isStoredMessage(value: unknown): value is StoredMessage {
     typeof value.id === "string" &&
     isRecord(value.sender) &&
     (value.sender.kind === "user" ||
-      (value.sender.kind === "bot" && typeof value.sender.botId === "string")) &&
+      (value.sender.kind === "bot" && typeof value.sender.botId === "string") ||
+      (value.sender.kind === "research" &&
+        typeof value.sender.runId === "string" &&
+        typeof value.sender.botId === "string")) &&
     typeof value.text === "string" &&
     Array.isArray(value.attachments) &&
     value.attachments.every(isStoredAttachment) &&

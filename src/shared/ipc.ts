@@ -181,6 +181,8 @@ export interface BotSummary {
   updatedAt: string | null;
   avatarShape: BotAvatarShape;
   avatarColor: BotAvatarColor;
+  /** The agent opted in to run delegated research for other agents ("aceita pesquisas"). */
+  acceptsResearch: boolean;
 }
 
 export const AGENT_MODELS = [
@@ -301,6 +303,7 @@ export interface UpdateBotInput {
   reasoningEffort?: AgentReasoningEffort;
   avatarShape?: BotAvatarShape;
   avatarColor?: BotAvatarColor;
+  acceptsResearch?: boolean;
 }
 
 export type ConversationMessageAuthor = "user" | "assistant" | "agent" | "system";
@@ -350,11 +353,17 @@ export type QueueDeliveryStatus =
   | "interrupted"
   | "cancelled";
 
+/** Who sent a mailbox message: the person, another agent, or a delegated research run. */
+export type MessageSender =
+  | { kind: "user" }
+  | { kind: "bot"; botId: string }
+  | { kind: "research"; runId: string; botId: string };
+
 export interface QueueDelivery {
   id: string;
   messageId: string;
   recipientBotId: string;
-  sender: { kind: "user" } | { kind: "bot"; botId: string };
+  sender: MessageSender;
   text: string;
   attachments: AttachmentSummary[];
   replyToMessageId: string | null;
@@ -386,6 +395,8 @@ export interface ConversationMessage {
   delivery?: Pick<QueueDelivery, "id" | "status" | "position">;
   exchange?: AgentExchangeSummary;
   reaction?: MessageReaction | null;
+  /** Set on a delegated research result (itemType "research-result"). */
+  researchRunId?: string;
 }
 
 export const MESSAGE_REACTIONS = ["👍", "👎", "❤️", "😂", "🎉", "😮"] as const;
