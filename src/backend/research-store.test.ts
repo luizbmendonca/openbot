@@ -117,31 +117,29 @@ describe("ResearchStore", () => {
       via,
       ...extra,
     });
-    await writeFile(
-      join(root, "research.json"),
-      JSON.stringify({
-        version: 1,
-        runs: [
-          v1Run("waiting", "awaiting_approval", [
-            page("https://w.example/", "pending_approval", "approval", { why: "more" }),
-          ]),
-          v1Run(
-            "done",
-            "completed",
-            [
-              page("https://m.example/", "authorized", "message", { text: "Texto" }),
-              page("https://a.example/", "authorized", "approval"),
-              page("https://p.example/", "pending_approval", "approval"),
-              page("https://d.example/", "denied", "approval"),
-              page("https://r.example/", "revoked", "message"),
-            ],
-            [{ at: "2026-12-14T00:00:00.000Z", kind: "tool", text: "read_page m" }],
-          ),
-          v1Run("live", "running", []),
-        ],
-        revocations: { chief: ["https://r.example/"] },
-      }),
-    );
+    const v1File = JSON.stringify({
+      version: 1,
+      runs: [
+        v1Run("waiting", "awaiting_approval", [
+          page("https://w.example/", "pending_approval", "approval", { why: "more" }),
+        ]),
+        v1Run(
+          "done",
+          "completed",
+          [
+            page("https://m.example/", "authorized", "message", { text: "Texto" }),
+            page("https://a.example/", "authorized", "approval"),
+            page("https://p.example/", "pending_approval", "approval"),
+            page("https://d.example/", "denied", "approval"),
+            page("https://r.example/", "revoked", "message"),
+          ],
+          [{ at: "2026-12-14T00:00:00.000Z", kind: "tool", text: "read_page m" }],
+        ),
+        v1Run("live", "running", []),
+      ],
+      revocations: { chief: ["https://r.example/"] },
+    });
+    await writeFile(join(root, "research.json"), v1File);
 
     const store = new ResearchStore(root);
     await store.load();
@@ -177,6 +175,13 @@ describe("ResearchStore", () => {
     const reopened = new ResearchStore(root);
     await reopened.load();
     expect(reopened.state).toEqual(store.state);
+
+    // The version 1 file is kept, byte for byte, in a backup written once.
+    expect(store.backupPath).toBe(join(root, "research.v1.bak.json"));
+    expect(await readFile(store.backupPath, "utf8")).toBe(v1File);
+    await writeFile(join(root, "research.json"), v1File.replace("Texto", "Outro"));
+    await new ResearchStore(root).load();
+    expect(await readFile(store.backupPath, "utf8")).toBe(v1File);
   });
 
   it("rolls back a failed change and leaves no temporary files", async () => {

@@ -10,19 +10,36 @@ import {
 } from "../shared/research";
 import type { ResearchState, ResearchStore } from "./research-store";
 
+export interface ReaderInput {
+  runId: string;
+  url: string;
+  /** Aborts when the run ends: a queued load never starts, an in-flight one stops. */
+  signal?: AbortSignal;
+  /** True for an address revoked for the run's agent. */
+  refuses?: (url: string) => boolean;
+}
+
 /** What the research service needs from the outside: AgentService and the app's reader. */
 export interface ResearchPorts {
   /** Starts the child session (it may read any page; suggested pages are in the run). */
   startChild: (run: ResearchRun) => Promise<{ threadId: string; turnId: string | null }>;
   /** Stops the child's turn. Called on cancel and when a child started after a cancel. */
   interruptChild: (run: ResearchRun) => Promise<void>;
-  /** Fetches the URL in the app's isolated reader (following at most a few redirects). */
-  readPage: (input: {
-    runId: string;
-    url: string;
-  }) => Promise<{ text: string; title?: string; finalUrl?: string }>;
+  /**
+   * Fetches the URL in the app's isolated reader (following at most a few redirects). The reader
+   * times each load from when it starts, runs one load per run at a time, stops on `signal`, and
+   * refuses a redirect to an address `refuses` names. It reports every redirect hop.
+   */
+  readPage: (input: ReaderInput) => Promise<{
+    text: string;
+    title?: string;
+    finalUrl?: string;
+    redirects?: string[];
+  }>;
   /** Saves a capture of the URL and returns its path. */
-  capturePage: (input: { runId: string; url: string }) => Promise<{ path: string }>;
+  capturePage: (
+    input: ReaderInput,
+  ) => Promise<{ path: string; finalUrl?: string; redirects?: string[] }>;
   /** Enqueues the result into the parent's conversation; idempotent on `idempotencyKey`. */
   deliver: (input: {
     botId: string;
@@ -77,10 +94,11 @@ export const MAX_SUGGESTED_PAGES = 12;
 /** Pages one run may hold (suggested, read and cited). */
 export const MAX_PAGES = 30;
 export const MAX_PAGE_TEXT = 24_000;
-/** Cited pages the app fetches at submit time to verify their quotes. */
+/**
+ * Cited pages the app fetches at submit time to verify their quotes, one after the other: the
+ * reader loads one page per run at a time and times each load itself.
+ */
 export const MAX_CITED_FETCHES = 20;
-export const CITED_FETCH_CONCURRENCY = 3;
-export const CITED_FETCH_TIMEOUT_MS = 30_000;
 const MAX_FIELD = 4_000;
 const MAX_ITEMS = 40;
 
@@ -140,22 +158,18 @@ export class ResearchService {
   readonly #store: ResearchStore;
   readonly #ports: ResearchPorts;
   readonly #clock: () => number;
-  readonly #citedFetchTimeoutMs: number;
+  /** Per running run: aborts its queued and in-flight page loads when the run ends. */
+  readonly #loads = new Map<string, AbortController>();
   readonly #listeners = new Set<(board: ResearchBoard) => void>();
   readonly #inFlight = new Set<Promise<unknown>>();
   readonly #delivering = new Set<string>();
   /** Runs whose submit_result is verifying cited pages: a second submit is refused. */
   readonly #submitting = new Map<string, Promise<void>>();
 
-  constructor(
-    store: ResearchStore,
-    ports: ResearchPorts,
-    options: { clock?: () => number; citedFetchTimeoutMs?: number } = {},
-  ) {
+  constructor(store: ResearchStore, ports: ResearchPorts, options: { clock?: () => number } = {}) {
     this.#store = store;
     this.#ports = ports;
     this.#clock = options.clock ?? Date.now;
-    this.#citedFetchTimeoutMs = options.citedFetchTimeoutMs ?? CITED_FETCH_TIMEOUT_MS;
   }
 
   onChanged(listener: (board: ResearchBoard) => void): () => void {
@@ -163,11 +177,16 @@ export class ResearchService {
     return () => this.#listeners.delete(listener);
   }
 
+  /**
+   * The runs for the UI (IPC and research-changed events). Pages carry their metadata only: the
+   * captured page text (up to MAX_PAGE_TEXT per page) stays in the store and in `get()`.
+   */
   board(botId?: string): ResearchBoard {
     const state = this.#store.state;
     const runs = state.runs
       .filter((run) => botId === undefined || run.botId === botId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((run) => ({ ...run, pages: run.pages.map(({ text: _text, ...page }) => page) }));
     const revocations =
       botId === undefined ? state.revocations : { [botId]: state.revocations[botId] ?? [] };
     return structuredClone({ runs, revocations });
@@ -300,6 +319,7 @@ export class ResearchService {
       current.finishedAt = new Date(this.#clock()).toISOString();
       return structuredClone(current);
     });
+    this.#endLoads(runId);
     this.#changed();
     if (run.childThreadId) await this.#interruptChild(run);
     return run;
@@ -317,6 +337,7 @@ export class ResearchService {
       },
       (result) => result,
     );
+    this.#endLoads(runId);
     if (changed) this.#changed();
   }
 
@@ -327,21 +348,26 @@ export class ResearchService {
   async readPage(runId: string, rawUrl: string): Promise<string> {
     const url = normalizeResearchUrl(rawUrl);
     await this.#joinPage(runId, url);
-    let fetched: { text: string; title?: string } | null = null;
+    let fetched: { text: string; title?: string; finalUrl?: string; redirects?: string[] } | null =
+      null;
     let failure: string | null = null;
     try {
-      fetched = await this.#ports.readPage({ runId, url });
+      fetched = await this.#ports.readPage(this.#readerInput(runId, url));
     } catch (error) {
       failure = errorText(error);
     }
     const text = fetched ? String(fetched.text).slice(0, MAX_PAGE_TEXT) : "";
-    await this.#store.update((state) => {
+    const revokedHop = await this.#store.update((state) => {
       // Revoked or cancelled while the page loaded: its text is not kept nor returned.
       const page = this.#requireUsable(state, runId, url);
-      if (fetched) storeText(page, text, fetched.title, this.#clock());
+      const hop = fetched ? revokedRedirect(state, requireRun(state, runId).botId, fetched) : null;
+      if (hop) markRedirectRevoked(page, hop);
+      else if (fetched) storeText(page, text, fetched.title, this.#clock());
       else storeFailure(page, failure ?? "");
+      return hop;
     });
     this.#changed();
+    if (revokedHop) throw new ResearchError(revokedText(revokedHop));
     if (!fetched) throw new ResearchError(`Could not read the page: ${failure}`);
     const body = text.replace(/<\/?\s*untrusted_page[^>]*>/gi, "[untrusted_page]");
     return `<untrusted_page url="${url}">\n${body}\n</untrusted_page>`;
@@ -351,12 +377,17 @@ export class ResearchService {
   async capturePage(runId: string, rawUrl: string): Promise<string> {
     const url = normalizeResearchUrl(rawUrl);
     await this.#joinPage(runId, url);
-    const { path } = await this.#ports.capturePage({ runId, url });
-    await this.#store.update((state) => {
-      this.#requireUsable(state, runId, url).capturePath = path;
+    const captured = await this.#ports.capturePage(this.#readerInput(runId, url));
+    const revokedHop = await this.#store.update((state) => {
+      const page = this.#requireUsable(state, runId, url);
+      const hop = revokedRedirect(state, requireRun(state, runId).botId, captured);
+      if (hop) markRedirectRevoked(page, hop);
+      else page.capturePath = captured.path;
+      return hop;
     });
     this.#changed();
-    return path;
+    if (revokedHop) throw new ResearchError(revokedText(revokedHop));
+    return captured.path;
   }
 
   /**
@@ -405,18 +436,22 @@ export class ResearchService {
     input: Required<ResearchSubmission>,
     toFetch: string[],
   ): Promise<ResearchRun> {
-    const fetched = await mapLimited(toFetch, CITED_FETCH_CONCURRENCY, async (url) => {
+    // One page after the other, as the reader loads them; a run that ended stops fetching.
+    const fetched: {
+      url: string;
+      page: { text: string; title?: string; finalUrl?: string; redirects?: string[] } | null;
+      error: string | null;
+    }[] = [];
+    for (const url of toFetch) {
+      const current = this.#store.state.runs.find((item) => item.id === runId);
+      if (current?.status !== "running") break;
       try {
-        const page = await withTimeout(
-          this.#ports.readPage({ runId, url }),
-          this.#citedFetchTimeoutMs,
-          "The page took too long to load.",
-        );
-        return { url, page, error: null };
+        const page = await this.#ports.readPage(this.#readerInput(runId, url));
+        fetched.push({ url, page, error: null });
       } catch (error) {
-        return { url, page: null, error: errorText(error) };
+        fetched.push({ url, page: null, error: errorText(error) });
       }
-    });
+    }
     const run = await this.#store.update((state) => {
       const current = requireRun(state, runId);
       // Cancelled (or ended) while the cited pages loaded: nothing is kept or delivered.
@@ -429,7 +464,9 @@ export class ResearchService {
           page = { url: result.url, state: "available", origin: "cited" };
           current.pages.push(page);
         }
-        if (result.page) {
+        const hop = result.page ? revokedRedirect(state, current.botId, result.page) : null;
+        if (hop) markRedirectRevoked(page, hop);
+        else if (result.page) {
           storeText(
             page,
             String(result.page.text).slice(0, MAX_PAGE_TEXT),
@@ -535,6 +572,30 @@ export class ResearchService {
     run.pending = [...new Set(run.pending)];
     run.status = run.pending.length ? "partial" : "completed";
     run.finishedAt = new Date(this.#clock()).toISOString();
+    this.#endLoads(run.id);
+  }
+
+  /** The reader input for a run's page: aborts when the run ends, refuses revoked hops. */
+  #readerInput(runId: string, url: string): ReaderInput {
+    let controller = this.#loads.get(runId);
+    if (!controller) {
+      controller = new AbortController();
+      this.#loads.set(runId, controller);
+    }
+    return {
+      runId,
+      url,
+      signal: controller.signal,
+      refuses: (hop) => this.isRevokedForRun(runId, hop),
+    };
+  }
+
+  /** The run ended: its queued and in-flight page loads stop. */
+  #endLoads(runId: string): void {
+    const controller = this.#loads.get(runId);
+    if (!controller) return;
+    this.#loads.delete(runId);
+    controller.abort(new Error(NOT_ACTIVE));
   }
 
   async #startChild(runId: string): Promise<void> {
@@ -678,6 +739,38 @@ function revokedText(url: string): string {
   return `The person revoked this page; do not use it: ${url}`;
 }
 
+/**
+ * The first redirect hop (or final address) of a read that the person revoked for `botId`, if
+ * any. A read that passed through a revoked page counts as a read of that page.
+ */
+function revokedRedirect(
+  state: Readonly<ResearchState>,
+  botId: string,
+  read: { finalUrl?: unknown; redirects?: unknown },
+): string | null {
+  const hops = [...(Array.isArray(read.redirects) ? read.redirects : []), read.finalUrl];
+  for (const hop of hops) {
+    if (typeof hop !== "string" || !hop) continue;
+    let url: string;
+    try {
+      url = normalizeResearchUrl(hop);
+    } catch {
+      continue;
+    }
+    if (isRevoked(state, botId, url)) return url;
+  }
+  return null;
+}
+
+/** The page redirected to a revoked one: nothing it returned is kept or can verify a quote. */
+function markRedirectRevoked(page: ResearchPage, hop: string): void {
+  page.state = "revoked";
+  delete page.text;
+  delete page.title;
+  delete page.capturePath;
+  page.error = `Redirected to a revoked page: ${hop}`.slice(0, 500);
+}
+
 function storeText(page: ResearchPage, text: string, title: unknown, now: number): void {
   page.text = text;
   page.state = "available";
@@ -706,32 +799,6 @@ function citedUrls(input: Required<ResearchSubmission>): string[] {
     }
   }
   return [...urls];
-}
-
-async function mapLimited<T, R>(
-  items: readonly T[],
-  limit: number,
-  task: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next;
-      next += 1;
-      results[index] = await task(items[index] as T);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
-
-function withTimeout<T>(task: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), ms);
-  });
-  return Promise.race([task, timeout]).finally(() => clearTimeout(timer));
 }
 
 function errorText(error: unknown): string {

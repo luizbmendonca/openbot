@@ -3,17 +3,18 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type ResearchRun, researchResultText } from "../shared/research";
+import { createResearchLoadQueue, LOAD_TIMED_OUT } from "../main/research-load-queue";
+import { type ResearchBoard, type ResearchRun, researchResultText } from "../shared/research";
 import {
   ALREADY_SUBMITTING,
   CHILD_ENDED_PENDING,
-  CITED_FETCH_CONCURRENCY,
   isQuoteLongEnough,
   MAX_CITED_FETCHES,
   MAX_PAGES,
   NO_VERIFIED_FINDING_PENDING,
   NOT_ACTIVE,
   normalizeQuoteText,
+  type ReaderInput,
   type ResearchPorts,
   type ResearchRequest,
   ResearchService,
@@ -63,6 +64,12 @@ class FakePorts implements ResearchPorts {
   maxReadsInFlight = 0;
   /** Called when a read starts, before it waits for readGate. */
   onRead: (url: string) => void = () => undefined;
+  /** Every reader input, as the service passed it. */
+  readonly inputs: ReaderInput[] = [];
+  /** Redirect hops a page reports (the fake follows them even to a revoked address). */
+  redirects: Record<string, string[]> = {};
+  /** Pages that hang until their load is aborted. */
+  readonly hanging = new Set<string>();
 
   startChild = async (run: ResearchRun) => {
     this.started.push(run.id);
@@ -74,25 +81,35 @@ class FakePorts implements ResearchPorts {
     this.interrupted.push(run.id);
   };
 
-  readPage = async ({ url }: { runId: string; url: string }) => {
+  readPage = async (input: ReaderInput) => {
+    const { url } = input;
+    this.inputs.push(input);
     this.fetched.push(url);
     this.readsInFlight += 1;
     this.maxReadsInFlight = Math.max(this.maxReadsInFlight, this.readsInFlight);
     try {
       this.onRead(url);
       if (this.readGate) await this.readGate;
+      const hops = this.redirects[url] ?? [];
+      const finalUrl = hops.at(-1) ?? url;
       const text =
-        PAGES[url] ?? (url.startsWith("https://many.example/") ? `Synthetic page at ${url}` : null);
+        PAGES[finalUrl.split("#")[0] as string] ??
+        (url.startsWith("https://many.example/") ? `Synthetic page at ${url}` : null);
       if (text === null) throw new Error("404");
-      return { text, title: url };
+      return { text, title: url, finalUrl, redirects: hops };
     } finally {
       this.readsInFlight -= 1;
     }
   };
 
-  capturePage = async ({ runId, url }: { runId: string; url: string }) => ({
-    path: `/captures/${runId}/${encodeURIComponent(url)}.png`,
-  });
+  capturePage = async ({ runId, url }: ReaderInput) => {
+    const hops = this.redirects[url] ?? [];
+    return {
+      path: `/captures/${runId}/${encodeURIComponent(url)}.png`,
+      finalUrl: hops.at(-1) ?? url,
+      redirects: hops,
+    };
+  };
 
   deliver = async (input: {
     botId: string;
@@ -139,10 +156,10 @@ async function until(condition: () => boolean, label: string): Promise<void> {
   }
 }
 
-async function open(options: { citedFetchTimeoutMs?: number } = {}): Promise<ResearchService> {
+async function open(): Promise<ResearchService> {
   const store = new ResearchStore(root);
   await store.load();
-  const opened = new ResearchService(store, ports, options);
+  const opened = new ResearchService(store, ports);
   await opened.start();
   return opened;
 }
@@ -291,6 +308,25 @@ describe("open reading", () => {
   });
 });
 
+describe("board payload", () => {
+  it("sends page metadata without the captured page text, which the store keeps", async () => {
+    const boards: ResearchBoard[] = [];
+    service.onChanged((board) => boards.push(board));
+    const { runId } = await service.request(request([A]));
+    await service.readPage(runId, A);
+    const changed = boards.at(-1)?.runs.find((run) => run.id === runId);
+    expect(changed?.pages[0]).toMatchObject({ url: A, state: "available", title: A });
+    expect(changed?.pages[0]).not.toHaveProperty("text");
+    expect(service.board().runs[0]?.pages[0]).not.toHaveProperty("text");
+    expect(JSON.stringify(boards)).not.toContain("Delivery in 5 days");
+    // The store (research.json) and the run itself still hold the text quotes verify against.
+    expect(service.get(runId)?.pages[0]?.text).toBe(PAGES[A]);
+    await service.stop();
+    service = await open();
+    expect(service.get(runId)?.pages[0]?.text).toBe(PAGES[A]);
+  });
+});
+
 describe("verification on submit", () => {
   it("verifies quotes against host-captured text after normalization", async () => {
     const { runId } = await service.request(request([A, B]));
@@ -364,41 +400,88 @@ describe("verification on submit", () => {
     ]);
   });
 
-  it("gives up on a cited page that takes too long", async () => {
-    await service.stop();
-    service = await open({ citedFetchTimeoutMs: 20 });
+  it("times each cited load from its own start: a slow page does not time out the next", async () => {
+    // The fake reader works like the app's: one load per run at a time, each timed by itself.
+    const queue = createResearchLoadQueue(50);
+    const read = ports.readPage;
+    ports.readPage = (input) =>
+      queue.run(input.runId, input.signal, (signal) => {
+        if (!ports.hanging.has(input.url)) return read(input);
+        ports.fetched.push(input.url);
+        return new Promise<never>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      });
+    ports.hanging.add(A);
     const { runId } = await service.request(request([]));
-    const loading = gate();
-    ports.readGate = loading.wait;
     const run = await service.submitResult(runId, {
-      findings: [{ claim: "D", url: D, quote: QD }],
+      findings: [
+        { claim: "A", url: A, quote: QA },
+        { claim: "B", url: B, quote: QB },
+      ],
     });
-    loading.release();
-    expect(run.pages[0]).toMatchObject({
+    expect(ports.fetched).toEqual([A, B]);
+    expect(run.pages.find((page) => page.url === A)).toMatchObject({
       state: "unavailable",
-      error: "The page took too long to load.",
+      error: LOAD_TIMED_OUT,
     });
-    expect(run.status).toBe("partial");
+    expect(run.findings.map((finding) => finding.verified)).toEqual([false, true]);
   });
 
-  it("fetches cited pages three at a time and at most twenty per submit", async () => {
+  it("fetches cited pages one at a time and at most twenty per submit", async () => {
     const { runId } = await service.request(request([]));
     const findings = Array.from({ length: 25 }, (_, index) => ({
       claim: `Page ${index}`,
       url: `https://many.example/${index}`,
       quote: `Synthetic page at https://many.example/${index}`,
     }));
-    // The reads wait until three are in flight at once.
-    const full = gate();
-    ports.readGate = full.wait;
-    ports.onRead = () => {
-      if (ports.readsInFlight >= CITED_FETCH_CONCURRENCY) full.release();
-    };
     const run = await service.submitResult(runId, { findings });
     expect(ports.fetched).toHaveLength(MAX_CITED_FETCHES);
-    expect(ports.maxReadsInFlight).toBe(CITED_FETCH_CONCURRENCY);
+    expect(ports.maxReadsInFlight).toBe(1);
     expect(run.findings.filter((finding) => finding.verified)).toHaveLength(MAX_CITED_FETCHES);
     expect(run.status).toBe("partial");
+  });
+
+  it("does not verify a cited page that redirects to a revoked page", async () => {
+    const revoked = "https://www.supplier-a.example/prices";
+    await service.revoke("chief", revoked);
+    ports.redirects[A] = [revoked];
+    PAGES[revoked] = PAGES[A] as string;
+    try {
+      const { runId } = await service.request(request([]));
+      const run = await service.submitResult(runId, {
+        findings: [{ claim: "A costs 12", url: A, quote: QA }],
+      });
+      // The reader is told to refuse the revoked hop; a reader that still follows it is caught.
+      expect(ports.inputs[0]?.refuses?.(`${revoked}#x`)).toBe(true);
+      expect(ports.inputs[0]?.refuses?.(A)).toBe(false);
+      expect(run.findings[0]?.verified).toBe(false);
+      expect(run.pages[0]).toMatchObject({ url: A, state: "revoked" });
+      expect(run.pages[0]?.text).toBeUndefined();
+      expect(run.status).toBe("partial");
+      expect(run.pending).toContain(`Page revoked: ${A}`);
+    } finally {
+      delete PAGES[revoked];
+    }
+  });
+
+  it("refuses a read or capture that redirects to a revoked page, keeping nothing", async () => {
+    const revoked = "https://www.supplier-b.example/prices";
+    await service.revoke("chief", revoked);
+    ports.redirects[B] = ["https://supplier-b.example/moved", `${revoked}#top`];
+    PAGES[revoked] = PAGES[B] as string;
+    try {
+      const { runId } = await service.request(request([]));
+      await expect(service.readPage(runId, B)).rejects.toThrow(/revoked/);
+      expect(service.get(runId)?.pages[0]).toMatchObject({ url: B, state: "revoked" });
+      expect(service.get(runId)?.pages[0]?.text).toBeUndefined();
+      const other = await service.request(request([], { botId: "sales" }));
+      await service.revoke("sales", revoked);
+      await expect(service.capturePage(other.runId, B)).rejects.toThrow(/revoked/);
+      expect(service.get(other.runId)?.pages[0]?.capturePath).toBeUndefined();
+    } finally {
+      delete PAGES[revoked];
+    }
   });
 
   it("never verifies a short quote even when the page contains it", async () => {
@@ -593,6 +676,29 @@ describe("single delivery", () => {
     loading.release();
     await outcome;
     expect(service.get(runId)).toMatchObject({ status: "cancelled", findings: [], pages: [] });
+    expect(ports.deliveries).toEqual([]);
+  });
+
+  it("aborts the in-flight cited load on cancel and skips the queued ones", async () => {
+    const { runId } = await service.request(request([]));
+    const loading = gate();
+    ports.readGate = loading.wait;
+    const submitted = service.submitResult(runId, {
+      findings: [
+        { claim: "A", url: A, quote: QA },
+        { claim: "B", url: B, quote: QB },
+        { claim: "C", url: C, quote: QC },
+      ],
+    });
+    const outcome = expect(submitted).rejects.toThrow(NOT_ACTIVE);
+    await until(() => ports.fetched.includes(A), "A fetch");
+    const signal = ports.inputs[0]?.signal;
+    expect(signal?.aborted).toBe(false);
+    await service.cancel(runId);
+    expect(signal?.aborted).toBe(true);
+    loading.release();
+    await outcome;
+    expect(ports.fetched).toEqual([A]);
     expect(ports.deliveries).toEqual([]);
   });
 

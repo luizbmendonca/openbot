@@ -1463,7 +1463,7 @@ describe.sequential("AgentService delegated research (Codex)", () => {
         },
       },
     ]);
-    const { agent, research, chats, store, mailbox, fetched, events } = await harness();
+    const { agent, research, chats, store, fetched, events } = await harness();
     await agent.sendMessage({ botId: "chief", text: `Pesquise o preço em ${PAGE_A}` });
 
     await waitFor(() => Boolean(research.board().runs[0]?.deliveredMessageId));
@@ -1535,7 +1535,6 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject({ author: "system", researchRunId: run.id });
     expect(results[0].text).toContain("Custa R$ 12,00");
-    expect(mailbox.userTexts("chief")).toEqual([`Pesquise o preço em ${PAGE_A}`]);
 
     // Nothing the child said or did reaches the parent conversation or the agent list.
     expect(JSON.stringify(conversation)).not.toContain("CHILD-ONLY");

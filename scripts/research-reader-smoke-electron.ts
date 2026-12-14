@@ -46,6 +46,13 @@ const server = createServer((request, response) => {
     response.end();
     return;
   }
+  if (path.startsWith("/slow-")) {
+    setTimeout(() => {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(`<p>Slow page ${path}.</p>`);
+    }, 900);
+    return;
+  }
   if (path === "/missing") {
     response.writeHead(404, { "content-type": "text/html" });
     response.end("<p>not here</p>");
@@ -121,6 +128,18 @@ async function main(): Promise<void> {
         redirected.finalUrl === `${origin}/redirect-target`,
       "an http(s) redirect is followed and the final address is returned",
     );
+    check(
+      JSON.stringify(redirected.redirects) === JSON.stringify([`${origin}/redirect-target`]),
+      "every redirect hop is reported",
+    );
+    const refusedHop = await rejects(
+      reader.readPage({
+        runId,
+        url: `${origin}/redirect`,
+        refuses: (hop) => hop === `${origin}/redirect-target`,
+      }),
+    );
+    check(refusedHop.includes("revoked"), `a redirect to a refused address stops (${refusedHop})`);
     check(page.finalUrl === `${origin}/supplier-a`, "a page without redirect keeps its address");
     const loop = await rejects(reader.readPage({ runId, url: `${origin}/hop-1` }));
     check(
@@ -135,6 +154,31 @@ async function main(): Promise<void> {
     check(scheme.length > 0, "non-HTTP URLs are refused");
     const badRun = await rejects(reader.readPage({ runId: "../x", url: `${origin}/supplier-a` }));
     check(badRun.length > 0, "unsafe run ids are refused");
+
+    // Each load is timed from its own start: two 0.9 s pages queued in one run both load
+    // under a 1.5 s timeout, although the second waits for the first.
+    const timed = createResearchReader({ researchRoot, timeoutMs: 1_500 });
+    const [slowA, slowB] = await Promise.all([
+      timed.readPage({ runId: "slow-run", url: `${origin}/slow-a` }),
+      timed.readPage({ runId: "slow-run", url: `${origin}/slow-b` }),
+    ]);
+    check(
+      slowA.text.includes("slow-a") && slowB.text.includes("slow-b"),
+      "a queued load gets its full timeout",
+    );
+    const controller = new AbortController();
+    const inFlight = rejects(
+      timed.readPage({ runId: "cancel-run", url: `${origin}/slow-c`, signal: controller.signal }),
+    );
+    const queued = rejects(
+      timed.readPage({ runId: "cancel-run", url: `${origin}/slow-d`, signal: controller.signal }),
+    );
+    setTimeout(() => controller.abort(), 100);
+    const cancelled = await Promise.all([inFlight, queued]);
+    check(
+      cancelled.every((message) => message.includes("ended")) && !requests.includes("GET /slow-d"),
+      `a cancelled run stops its in-flight load and never starts the queued one (${cancelled})`,
+    );
 
     const forbidden = [
       "/style.css",

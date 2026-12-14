@@ -562,3 +562,52 @@ describe("ChildSessionPane", () => {
     expect(transcript).toHaveTextContent("Comparando os dois planos.");
   });
 });
+
+describe("research conversation store", () => {
+  it("keeps the first snapshot when a delta arrived before it, replaying the newer deltas", async () => {
+    let answer: (snapshot: ConversationSnapshot) => void = () => undefined;
+    window.openbot.research.conversation = vi.fn(
+      () =>
+        new Promise<ConversationSnapshot>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const store = createResearchConversationStore();
+    const loading = store.load("run-1");
+    const delta = (text: string, revision: number) =>
+      store.handleEvent({
+        type: "research-conversation-delta",
+        runId: "run-1",
+        messageId: "agent-live",
+        delta: text,
+        createdAt: "2026-12-14T12:00:01.000Z",
+        revision,
+      });
+    delta("Lendo ", 2);
+    delta("a página A", 3);
+    // The snapshot read over IPC was taken after the first delta and before the second.
+    const snapshot = childSnapshot("run-1", 2);
+    answer({
+      ...snapshot,
+      messages: [
+        ...snapshot.messages,
+        message({ id: "agent-live", itemType: "agentMessage", text: "Lendo " }),
+      ],
+    });
+    await loading;
+    expect(store.loaded("run-1")).toBe(true);
+    const messages = store.messages("run-1");
+    const ids = messages.map((item) => item.id);
+    // The snapshot's messages are there, not only the streamed one.
+    expect(ids).toEqual(expect.arrayContaining(["run-1:request", "agent-1", "run-1:result"]));
+    expect(ids.at(-1)).toBe("agent-live");
+    expect(messages.at(-1)?.body).toBe("Lendo a página A");
+    // Once loaded, an older snapshot is still ignored.
+    store.handleEvent({
+      type: "research-conversation-changed",
+      runId: "run-1",
+      snapshot: { ...childSnapshot("run-1", 1), messages: [] },
+    });
+    expect(store.messages("run-1")).toHaveLength(messages.length);
+  });
+});

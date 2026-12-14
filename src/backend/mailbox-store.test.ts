@@ -40,7 +40,7 @@ describe("MailboxStore", () => {
     await expect(access(first?.managedAttachments[0]?.path ?? "missing")).resolves.toBeUndefined();
   });
 
-  it("delivers one research result per key and only counts person-sent texts", async () => {
+  it("delivers one research result per key", async () => {
     await store.enqueue({
       sender: { kind: "user" },
       recipientBotIds: ["chief"],
@@ -62,7 +62,6 @@ describe("MailboxStore", () => {
 
     const restored = new MailboxStore(join(root, "user-data"), join(root, "Shared"));
     await restored.initialize();
-    expect(restored.userTexts("chief")).toEqual(["Veja https://a.example/p"]);
     const results = restored
       .conversationMessages("chief")
       .filter((message) => message.itemType === "research-result");

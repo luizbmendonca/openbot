@@ -389,6 +389,13 @@ export class ResearchBridge {
 
   /** The provider process of some children exited: their runs end interrupted, without delivery. */
   handleClientExit(client: AgentClient): void {
+    // No turn/completed will come from a dead process: browser control of its turns ends here,
+    // for live children and for retired ones (cancelled) whose turn had not completed yet.
+    for (const [threadId, child] of [...this.#ended, ...this.#children]) {
+      if (child.client !== client || !child.turnId) continue;
+      this.#options.browser.endControl(threadId, child.turnId);
+      child.turnId = null;
+    }
     for (const [threadId, child] of [...this.#children]) {
       if (child.client !== client) continue;
       this.#retire(threadId);

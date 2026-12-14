@@ -373,6 +373,20 @@ describe("ResearchBridge child registry", () => {
     );
   });
 
+  it("ends browser control of the children's turns when their provider exits", async () => {
+    const { client } = fakeClient();
+    const bridge = await setup(client);
+    const first = await request("chief");
+    const second = await request("sales");
+    // A cancelled child is retired before its turn completes: its control still ends on exit.
+    await service.cancel(first.runId);
+    bridge.handleClientExit(client);
+    await bridge.settle();
+    expect(endedControls.sort()).toEqual(["child-1:turn-1", "child-2:turn-2"]);
+    expect(service.get(second.runId)?.status).toBe("interrupted");
+    expect(bridge.liveChildCount).toBe(0);
+  });
+
   it("bounds the retired children it remembers", async () => {
     const { client } = fakeClient();
     const bridge = await setup(client);

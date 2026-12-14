@@ -58,6 +58,11 @@ export class ResearchStore {
     return this.#statePath;
   }
 
+  /** Copy of a version 1 research.json, written before its first migration. */
+  get backupPath(): string {
+    return join(dirname(this.#statePath), "research.v1.bak.json");
+  }
+
   /** The live state. Callers must not mutate it outside update(). */
   get state(): Readonly<ResearchState> {
     return this.#state;
@@ -69,7 +74,9 @@ export class ResearchStore {
    */
   async load(): Promise<void> {
     await mkdir(dirname(this.#statePath), { recursive: true, mode: 0o700 });
-    const { state, migrated } = await this.#readState();
+    const { state, migrated, raw } = await this.#readState();
+    // Keep the version 1 file as it was, once, before the migrated state overwrites it.
+    if (migrated) await writeBackupOnce(this.backupPath, raw);
     this.#state = state;
     let changed = migrated;
     for (const run of this.#state.runs) {
@@ -102,22 +109,34 @@ export class ResearchStore {
     return run;
   }
 
-  async #readState(): Promise<{ state: ResearchState; migrated: boolean }> {
+  async #readState(): Promise<{ state: ResearchState; migrated: boolean; raw: string }> {
     let parsed: unknown;
+    let raw: string;
     try {
-      parsed = JSON.parse(await readFile(this.#statePath, "utf8"));
+      raw = await readFile(this.#statePath, "utf8");
+      parsed = JSON.parse(raw);
     } catch (error) {
       if (isRecord(error) && error.code === "ENOENT")
-        return { state: emptyState(), migrated: false };
+        return { state: emptyState(), migrated: false, raw: "" };
       throw error;
     }
-    if (isStoredState(parsed)) return { state: structuredClone(parsed), migrated: false };
-    if (isVersion1State(parsed)) return { state: migrateVersion1(parsed), migrated: true };
+    if (isStoredState(parsed)) return { state: structuredClone(parsed), migrated: false, raw };
+    if (isVersion1State(parsed)) return { state: migrateVersion1(parsed), migrated: true, raw };
     throw new Error("Research state is corrupt or from a newer version; refusing to overwrite it.");
   }
 
   async #write(state: ResearchState): Promise<void> {
     await writeJsonAtomically(this.#statePath, state);
+  }
+}
+
+/** Writes `content` to `path` unless a file is already there (an earlier backup is kept). */
+async function writeBackupOnce(path: string, content: string): Promise<void> {
+  try {
+    await writeFile(path, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if (isRecord(error) && error.code === "EEXIST") return;
+    throw error;
   }
 }
 

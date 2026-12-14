@@ -25,9 +25,15 @@ export interface ResearchConversationStore {
 }
 
 const EMPTY: BotMessage[] = [];
+/** Deltas kept per chat until its first snapshot arrives, to replay over that snapshot. */
+const MAX_EARLY_DELTAS = 500;
+
+type DeltaEvent = Extract<AgentEvent, { type: "research-conversation-delta" }>;
 
 export function createResearchConversationStore(): ResearchConversationStore {
   const [state, setState] = createStore<{ chats: Record<string, ResearchChat> }>({ chats: {} });
+  /** Deltas of chats not loaded yet: a snapshot older than them must not erase them. */
+  const earlyDeltas = new Map<string, DeltaEvent[]>();
 
   function ensure(runId: string): ResearchChat {
     const existing = state.chats[runId];
@@ -45,7 +51,13 @@ export function createResearchConversationStore(): ResearchConversationStore {
 
   function applySnapshot(runId: string, snapshot: ConversationSnapshot): void {
     const chat = ensure(runId);
-    if (snapshot.revision < chat.revision) return;
+    // Once loaded, an older snapshot adds nothing. The first one always applies, even when a
+    // delta came first: the deltas newer than the snapshot are replayed over it.
+    if (chat.loaded && snapshot.revision < chat.revision) return;
+    const replay = (earlyDeltas.get(runId) ?? []).filter(
+      (delta) => delta.revision > snapshot.revision,
+    );
+    earlyDeltas.delete(runId);
     setState("chats", runId, {
       revision: snapshot.revision,
       loaded: true,
@@ -58,10 +70,16 @@ export function createResearchConversationStore(): ResearchConversationStore {
       "messages",
       reconcile(toBotMessages(snapshot.messages), { key: "id" }),
     );
+    for (const delta of replay) applyDelta(delta);
   }
 
-  function applyDelta(event: Extract<AgentEvent, { type: "research-conversation-delta" }>): void {
+  function applyDelta(event: DeltaEvent): void {
     const chat = ensure(event.runId);
+    if (!chat.loaded) {
+      const early = earlyDeltas.get(event.runId) ?? [];
+      if (early.length < MAX_EARLY_DELTAS) early.push(event);
+      earlyDeltas.set(event.runId, early);
+    }
     if (event.revision <= chat.revision) return;
     setState("chats", event.runId, "revision", event.revision);
     const index = chat.messages.findIndex((message) => message.id === event.messageId);

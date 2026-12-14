@@ -293,22 +293,6 @@ export class MailboxStore {
     return this.#receipt(messageId);
   }
 
-  /**
-   * Texts the person sent to this agent, newest last. Only `user` senders count: messages from
-   * agents or research results never authorize a research page.
-   */
-  userTexts(botId: string, limit = 50): string[] {
-    const received = new Set(
-      this.#state.deliveries
-        .filter((delivery) => delivery.recipientBotId === botId)
-        .map((delivery) => delivery.messageId),
-    );
-    return this.#state.messages
-      .filter((message) => message.sender.kind === "user" && received.has(message.id))
-      .slice(-limit)
-      .map((message) => message.text);
-  }
-
   /** The message stored under an idempotency key, or null when none was committed. */
   findByIdempotencyKey(key: string): string | null {
     const messageId = this.#state.idempotency[key];
