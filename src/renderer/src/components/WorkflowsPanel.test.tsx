@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { EmailSend } from "../../../shared/email";
 import type { Routine } from "../../../shared/routines";
 import type {
   Workflow,
@@ -76,6 +77,7 @@ function renderPanel(
     emailAccount?: string | null;
     startFromRoutineId?: string;
     startFromRunId?: string;
+    emailSends?: Record<string, EmailSend>;
     routines?: Routine[];
     bots?: typeof BOTS;
   } = {},
@@ -96,6 +98,7 @@ function renderPanel(
         emailAccount={options.emailAccount ?? null}
         startFromRoutineId={options.startFromRoutineId}
         startFromRunId={options.startFromRunId}
+        emailSends={options.emailSends}
         onOpenSourceReply={onOpenSourceReply}
         onOpenStepSession={onOpenStepSession}
         onClose={onClose}
@@ -804,6 +807,72 @@ describe("WorkflowsPanel runs", () => {
     runs = [run()];
     renderPanel({ startFromRunId: "run-1" });
     expect(await screen.findByRole("region", { name: "Run of After the survey" })).toBeVisible();
+  });
+
+  it("shows no e-mail line on a run whose version does not send by e-mail", async () => {
+    const done = run({
+      step: { botId: "writer", state: "completed", attempt: 1, sessionId: "s1", threadId: "t1" },
+      result: { text: "Three lines.", at: STAMP, sessionId: "s1" },
+    });
+    stored = [workflow()];
+    // A run whose version does not send by e-mail shows no e-mail line.
+    runs = [done];
+    renderPanel({ startFromRunId: "run-1" });
+    const plain = await screen.findByRole("region", { name: "Run of After the survey" });
+    expect(within(plain).getByRole("region", { name: "Result" })).toHaveTextContent("Three lines.");
+    expect(within(plain).queryByTestId("workflow-run-email")).not.toBeInTheDocument();
+  });
+
+  it("shows the e-mail as being prepared, then its state and receipt", async () => {
+    const key = "workflow.w1.run-1";
+    stored = [workflow()];
+    runs = [
+      run({
+        step: { botId: "writer", state: "completed", attempt: 1, sessionId: "s1", threadId: "t1" },
+        result: { text: "Three lines.", at: STAMP, sessionId: "s1" },
+        emailKey: key,
+      }),
+    ];
+    const send: EmailSend = {
+      id: "send-1",
+      key,
+      kind: "workflow",
+      source: {
+        kind: "workflow",
+        workflowId: "w1",
+        workflowName: "After the survey",
+        runId: "run-1",
+      },
+      botId: "writer",
+      mailboxMessageId: null,
+      replyMessageId: null,
+      text: "Three lines.",
+      textSha256: "digest",
+      account: "owner@gmail.com",
+      to: "owner@gmail.com",
+      proposedTo: null,
+      rfcMessageId: "<bastion.1@gmail.com>",
+      state: "sent",
+      waitingFor: null,
+      detail: null,
+      attempts: 1,
+      lastAttemptAt: STAMP,
+      notFoundAt: null,
+      receipt: {
+        account: "owner@gmail.com",
+        to: "owner@gmail.com",
+        acceptedAt: STAMP,
+        gmailId: "42",
+      },
+      createdAt: STAMP,
+      updatedAt: STAMP,
+    };
+    renderPanel({ startFromRunId: "run-1", emailSends: { [key]: send } });
+    const view = await screen.findByRole("region", { name: "Run of After the survey" });
+    const email = within(view).getByTestId("workflow-run-email");
+    expect(email).toHaveTextContent("Sent");
+    expect(email).toHaveTextContent("Sent from owner@gmail.com to owner@gmail.com");
+    expect(email).toHaveTextContent("Gmail id 42");
   });
 });
 

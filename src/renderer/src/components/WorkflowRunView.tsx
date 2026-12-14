@@ -1,4 +1,5 @@
 import { For, type JSX, Show } from "solid-js";
+import type { EmailSend } from "../../../shared/email";
 import {
   canRetryStep,
   runState,
@@ -8,6 +9,7 @@ import {
   WORKFLOW_STEP_STATE_LABELS,
   type WorkflowRun,
 } from "../../../shared/workflows";
+import { EmailSendStatus } from "./EmailSendStatus";
 
 export interface WorkflowRunViewProps {
   run: WorkflowRun;
@@ -16,6 +18,8 @@ export interface WorkflowRunViewProps {
   /** The agent's name, or null when it was deleted. */
   agentName: (botId: string) => string | null;
   busy?: boolean;
+  /** The send of this run's result by e-mail, once it exists. */
+  emailSend?: EmailSend | null;
   onBack: () => void;
   /** Opens the routine agent's conversation at the reply this run started from. */
   onOpenSourceReply?: (run: WorkflowRun) => void;
@@ -214,6 +218,16 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
           <section class="workflow-run-result" aria-label="Result">
             <h3>Result · {formatRunTime(result().at)}</h3>
             <p>{result().text}</p>
+            <Show when={run().emailKey}>
+              <div class="results-email" data-testid="workflow-run-email">
+                <Show
+                  when={props.emailSend}
+                  fallback={<small class="results-meta">Email: being prepared</small>}
+                >
+                  {(send) => <EmailSendStatus send={send()} />}
+                </Show>
+              </div>
+            </Show>
           </section>
         )}
       </Show>

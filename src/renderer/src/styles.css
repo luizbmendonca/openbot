@@ -7013,3 +7013,37 @@ textarea {
   background: rgba(224, 178, 92, 0.12);
   font-size: 11px;
 }
+
+/* Results: what the workflow runs produced. */
+.results-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.results-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.results-item > p {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.results-meta {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.results-email {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

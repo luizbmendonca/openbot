@@ -986,6 +986,130 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.getByRole("heading", { name: "Chief" })).toBeInTheDocument();
   });
 
+  it("opens Results from the account menu, with the e-mail of a result, and goes to its run", async () => {
+    const stamp = "2026-12-14T12:00:00.000Z";
+    const version = {
+      input: { kind: "routine-result" as const, routineId: "routine-1" },
+      step: { kind: "ask-agent" as const, botId: "chief", request: "Summarize" },
+      emailResult: true,
+      number: 1,
+      activatedAt: stamp,
+    };
+    const session = {
+      id: "run-1-step-1",
+      runId: "run-1",
+      workflowId: "w1",
+      botId: "chief",
+      attempt: 1,
+      title: "After the survey",
+      status: "completed" as const,
+      createdAt: stamp,
+      finishedAt: stamp,
+    };
+    const workflowBoard = {
+      // The workflow was removed; its result stays.
+      workflows: [],
+      runs: [
+        {
+          id: "run-1",
+          workflowId: "w1",
+          workflowName: "After the survey",
+          version,
+          sourceKey: "routine.routine-1.occurrence-1",
+          input: {
+            routineId: "routine-1",
+            routineName: "Daily survey",
+            occurrenceId: "occurrence-1",
+            trigger: "manual",
+            botId: "chief",
+            state: "completed" as const,
+            openedAt: stamp,
+            endedAt: stamp,
+            replyMessageId: "reply-1",
+            text: "The survey.",
+          },
+          step: {
+            botId: "chief",
+            state: "completed" as const,
+            attempt: 1,
+            sessionId: session.id,
+            threadId: "step-thread",
+            startedAt: stamp,
+            endedAt: stamp,
+          },
+          sessions: [session],
+          result: { text: "RESULT-SYNTH-77", at: stamp, sessionId: session.id },
+          emailKey: "workflow.w1.run-1",
+          createdAt: stamp,
+        },
+      ],
+    };
+    Object.assign(window.openbot, {
+      workflows: { board: vi.fn().mockResolvedValue(workflowBoard), session: vi.fn() },
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Results" }));
+    const panel = await screen.findByRole("dialog", { name: "Results" });
+    expect(await within(panel).findByText("RESULT-SYNTH-77")).toBeInTheDocument();
+    expect(within(panel).getByTestId("result-email")).toHaveTextContent("Email: being prepared");
+
+    // The send of this result arrives with the e-mail board.
+    emitAgentEvent?.({
+      type: "email-changed",
+      board: {
+        connector: { account: "owner@gmail.com", vaultKind: "os", verifiedAt: stamp },
+        sends: [
+          {
+            id: "send-1",
+            key: "workflow.w1.run-1",
+            kind: "workflow",
+            source: {
+              kind: "workflow",
+              workflowId: "w1",
+              workflowName: "After the survey",
+              runId: "run-1",
+            },
+            botId: "chief",
+            mailboxMessageId: null,
+            replyMessageId: null,
+            text: "RESULT-SYNTH-77",
+            textSha256: "digest",
+            account: "owner@gmail.com",
+            to: "owner@gmail.com",
+            proposedTo: null,
+            rfcMessageId: "<bastion.1@gmail.com>",
+            state: "sent",
+            waitingFor: null,
+            detail: null,
+            attempts: 1,
+            lastAttemptAt: stamp,
+            notFoundAt: null,
+            receipt: {
+              account: "owner@gmail.com",
+              to: "owner@gmail.com",
+              acceptedAt: stamp,
+              gmailId: "4242",
+            },
+            createdAt: stamp,
+            updatedAt: stamp,
+          },
+        ],
+      },
+    });
+    await waitFor(() =>
+      expect(within(panel).getByTestId("result-email")).toHaveTextContent("Gmail id 4242"),
+    );
+
+    // "Open run" leaves Results for the run in Workflows, where the same receipt shows.
+    await fireEvent.click(within(panel).getByRole("button", { name: "Open run" }));
+    expect(screen.queryByRole("dialog", { name: "Results" })).not.toBeInTheDocument();
+    const view = await screen.findByRole("region", { name: "Run of After the survey" });
+    expect(within(view).getByTestId("workflow-run-email")).toHaveTextContent("Gmail id 4242");
+  });
+
   it("opens Connections from the account menu next to Providers", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });

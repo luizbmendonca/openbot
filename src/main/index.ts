@@ -37,6 +37,7 @@ import { RoutineEmailBridge } from "../backend/routine-email";
 import { RoutineService } from "../backend/routine-service";
 import { RoutineStore } from "../backend/routine-store";
 import { safeStorageVault } from "../backend/secret-vault";
+import { WorkflowEmailBridge } from "../backend/workflow-email";
 import { WorkflowObserver } from "../backend/workflow-observer";
 import { WorkflowService } from "../backend/workflow-service";
 import { WorkflowStepConversations } from "../backend/workflow-step-conversations";
@@ -717,6 +718,9 @@ if (!hasSingleInstanceLock) {
         research,
       });
       workflowObserver = observer;
+      // A version with "Send the result by email" sends each run's result, once per run.
+      const workflowEmail = new WorkflowEmailBridge({ publication, workflows });
+      workflows.onRunCompleted((run) => workflowEmail.handleRunCompleted(run));
       service.setTurnResultListener(
         fanOut("Turn result", [
           (result) => bridge.handleTurnResult(result),
@@ -804,6 +808,8 @@ if (!hasSingleInstanceLock) {
           publication
             .start()
             .then(() => bridge.sweep())
+            // Results saved just before the app closed still get their e-mail, once.
+            .then(() => workflowEmail.sweep())
             .catch((error) => console.error("Unable to start email sends:", error));
         });
 

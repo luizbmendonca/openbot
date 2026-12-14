@@ -27,7 +27,9 @@ export type EmailSendSource =
       trigger: EmailSendTrigger;
       identity: string;
     }
-  | { kind: "conversation"; botId: string; botName: string };
+  | { kind: "conversation"; botId: string; botName: string }
+  /** The result of one run of a workflow, approved by activating the version the run is on. */
+  | { kind: "workflow"; workflowId: string; workflowName: string; runId: string };
 
 /** What Gmail accepted: shown to the person as the send's receipt. */
 export interface EmailReceipt {
@@ -41,14 +43,20 @@ export interface EmailReceipt {
 /** One send of one result: unique per key, never dispatched twice unless proven not sent. */
 export interface EmailSend {
   id: string;
-  /** routine.<routineId>.<occurrenceId> or conversation.<botId>.<messageId>. */
+  /**
+   * routine.<routineId>.<occurrenceId>, conversation.<botId>.<messageId> or
+   * workflow.<workflowId>.<runId>.
+   */
   key: string;
   kind: EmailSendSource["kind"];
   source: EmailSendSource;
   botId: string;
   /** The routine request delivered to the agent's mailbox; null for conversation sends. */
   mailboxMessageId: string | null;
-  /** The assistant message whose text is sent; null while waiting for the reply. */
+  /**
+   * The assistant message whose text is sent; null while waiting for the reply, and for a
+   * workflow result (its text comes from a step session, not from a conversation).
+   */
   replyMessageId: string | null;
   /** The reply, frozen before the first dispatch. */
   text: string | null;
@@ -122,6 +130,18 @@ export interface EmailDesktopApi {
   reconcile: (sendId: string) => Promise<EmailSend>;
   /** Only after a Gmail lookup found nothing: the person says it did not arrive, send again. */
   declareNotSent: (sendId: string) => Promise<EmailSend>;
+}
+
+/** Where a send came from, in a few words, for lists. */
+export function emailSourceLabel(source: EmailSendSource): string {
+  switch (source.kind) {
+    case "routine":
+      return `Routine ${source.routineName}`;
+    case "workflow":
+      return `Workflow ${source.workflowName}`;
+    default:
+      return `Conversation with ${source.botName}`;
+  }
 }
 
 export const EMAIL_STATE_LABELS: Record<EmailSendState, string> = {

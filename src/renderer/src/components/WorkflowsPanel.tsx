@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onMount, Show } from "solid-js";
+import type { EmailSend } from "../../../shared/email";
 import type { Routine } from "../../../shared/routines";
 import {
   activationBlock,
@@ -35,6 +36,8 @@ interface WorkflowsPanelProps {
   onBoardChange: (board: WorkflowBoard) => void;
   /** The connected Gmail account; null when none is connected. */
   emailAccount: string | null;
+  /** Email sends by key, to show the send of a run's result on the run. */
+  emailSends?: Readonly<Record<string, EmailSend>>;
   /** Opens the editor on a new workflow that uses this routine ("Use in workflow"). */
   startFromRoutineId?: string | null;
   /** Opens the panel on this run (a link from elsewhere in the app). */
@@ -427,6 +430,9 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                     runs={allRuns()}
                     agentName={agentName}
                     busy={busy()}
+                    emailSend={
+                      (run().emailKey ? props.emailSends?.[run().emailKey as string] : null) ?? null
+                    }
                     onBack={() => setOpenRunId(null)}
                     onOpenSourceReply={props.onOpenSourceReply}
                     onOpenStepSession={props.onOpenStepSession}

@@ -37,6 +37,7 @@ import { InitialSetup } from "./components/InitialSetup";
 import { MissedRunsNotice } from "./components/MissedRunsNotice";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
 import { ProvidersPanel } from "./components/ProvidersPanel";
+import { ResultsPanel } from "./components/ResultsPanel";
 import { RoutinesPanel } from "./components/RoutinesPanel";
 import { Sidebar, type SidebarAgentState } from "./components/Sidebar";
 import { WorkflowsPanel } from "./components/WorkflowsPanel";
@@ -160,6 +161,9 @@ export function App() {
   const [workflowBoard, setWorkflowBoard] = createSignal<WorkflowBoard | null>(null);
   /** The routine "Use in workflow" was clicked on: the Workflows editor opens prefilled with it. */
   const [workflowRoutineId, setWorkflowRoutineId] = createSignal<string | null>(null);
+  /** The run "Open run" was clicked on in Results: Workflows opens on it. */
+  const [workflowRunId, setWorkflowRunId] = createSignal<string | null>(null);
+  const [resultsOpen, setResultsOpen] = createSignal(false);
   const researchConversations = createResearchConversationStore();
   const workflowSessions = createWorkflowSessionStore();
   const [stepSessionRequest, setStepSessionRequest] = createSignal<{
@@ -194,6 +198,14 @@ export function App() {
     const sends: Record<string, EmailSend> = {};
     for (const send of emailBoard()?.sends ?? []) {
       if (send.source.kind === "routine") sends[send.source.occurrenceId] ??= send;
+    }
+    return sends;
+  });
+  /** Workflow result sends by key (a run's emailKey), for the chip on a run and in Results. */
+  const workflowEmailSends = createMemo(() => {
+    const sends: Record<string, EmailSend> = {};
+    for (const send of emailBoard()?.sends ?? []) {
+      if (send.source.kind === "workflow") sends[send.key] ??= send;
     }
     return sends;
   });
@@ -550,6 +562,8 @@ export function App() {
   function closeWorkflows() {
     setWorkflowsOpen(false);
     setWorkflowRoutineId(null);
+    setWorkflowRunId(null);
+    setResultsOpen(false);
   }
 
   /** A run's "Open source reply": the routine agent's conversation, at that reply when shown. */
@@ -968,6 +982,7 @@ export function App() {
               }
               onOpenEmail={() => setEmailOpen(true)}
               onOpenWorkflows={() => setWorkflowsOpen(true)}
+              onOpenResults={() => setResultsOpen(true)}
               workflowsAttention={
                 workflowBoard()?.workflows.filter((workflow) => workflow.review).length ?? 0
               }
@@ -1104,10 +1119,28 @@ export function App() {
               board={workflowBoard()}
               onBoardChange={setWorkflowBoard}
               emailAccount={emailBoard()?.connector?.account ?? null}
+              emailSends={workflowEmailSends()}
               startFromRoutineId={workflowRoutineId()}
+              startFromRunId={workflowRunId()}
               onOpenSourceReply={openWorkflowSourceReply}
               onOpenStepSession={openWorkflowStepSession}
               onClose={closeWorkflows}
+            />
+          </Show>
+          <Show when={resultsOpen()}>
+            <ResultsPanel
+              board={workflowBoard()}
+              onBoardChange={setWorkflowBoard}
+              emailSends={workflowEmailSends()}
+              agentName={(botId) => botList().find((bot) => bot.id === botId)?.name ?? null}
+              onOpenSourceReply={openWorkflowSourceReply}
+              onOpenStepSession={openWorkflowStepSession}
+              onOpenRun={(run) => {
+                setResultsOpen(false);
+                setWorkflowRunId(run.id);
+                setWorkflowsOpen(true);
+              }}
+              onClose={() => setResultsOpen(false)}
             />
           </Show>
           <Show when={emailOpen()}>
