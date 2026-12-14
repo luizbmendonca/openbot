@@ -277,6 +277,22 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.agentRespondToPrompt, (input: unknown) =>
     service.respondToPrompt(parsePromptResponse(input)),
   );
+  handleTrusted(IPC_CHANNELS.agentSwitchToFallback, (botId: unknown) =>
+    service.switchToFallback(requireString(botId, "botId")),
+  );
+  handleTrusted(IPC_CHANNELS.agentResendAfterFallback, (input: unknown) => {
+    if (!isObject(input)) throw new Error("Invalid resend request.");
+    return service.resendAfterFallback(
+      requireString(input.botId, "botId"),
+      requireString(input.deliveryId, "deliveryId"),
+    );
+  });
+  handleTrusted(IPC_CHANNELS.agentDismissFallbackOffer, (botId: unknown) =>
+    service.dismissFallbackOffer(requireString(botId, "botId")),
+  );
+  handleTrusted(IPC_CHANNELS.agentRetryProvider, (provider: unknown) =>
+    service.checkProvider(parseProviderId(provider)),
+  );
 
   handleTrusted(IPC_CHANNELS.connectionsList, () => service.listConnections());
   handleTrusted(IPC_CHANNELS.connectionsTest, (connectionId: unknown) =>
@@ -641,9 +657,12 @@ async function requestMacPermission(permission: MacPermissionId): Promise<MacPer
 
 function parseProvider(input: unknown): AgentProviderId {
   if (!input || typeof input !== "object") throw new Error("Setup input is required.");
-  const provider = Reflect.get(input, "preferredProvider");
-  if (!isAgentProviderId(provider)) throw new Error("Unknown provider.");
-  return provider;
+  return parseProviderId(Reflect.get(input, "preferredProvider"));
+}
+
+function parseProviderId(input: unknown): AgentProviderId {
+  if (!isAgentProviderId(input)) throw new Error("Unknown provider.");
+  return input;
 }
 
 function parseMacPermission(input: unknown): MacPermissionId {

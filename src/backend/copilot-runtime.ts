@@ -152,6 +152,10 @@ export class CopilotRuntimeInstaller {
   #abort: AbortController | null = null;
   #cancelled = false;
   #failure: { error: CodexCliError; at: number } | null = null;
+  /** When the last download began, failed or not: an implicit reinstall waits out the cooldown. */
+  #lastAttemptAt: number | null = null;
+  /** The person asked to retry: the next ensure() may download even within the cooldown. */
+  #retryAllowed = false;
 
   constructor(options: CopilotRuntimeInstallerOptions) {
     this.#root = options.rootDirectory;
@@ -190,7 +194,8 @@ export class CopilotRuntimeInstaller {
   /**
    * Returns the installed runtime, downloading it once; concurrent calls share one download. A
    * failed install is reported again without downloading until the cooldown passes or
-   * `allowRetry()` is called (the person chose Copilot again).
+   * `allowRetry()` is called (the person asked to retry). An install that vanished or was damaged
+   * is downloaded again implicitly at most once per cooldown as well.
    */
   ensure(report: RuntimeReporter = () => undefined): Promise<CopilotCliInfo> {
     if (this.#cancelled) return Promise.reject(cancelledError());
@@ -200,9 +205,10 @@ export class CopilotRuntimeInstaller {
     return this.#install;
   }
 
-  /** The person chose Copilot again: a failed install may be retried at once. */
+  /** The person asked to retry: a failed or missing install may be downloaded at once. */
   allowRetry(): void {
     this.#failure = null;
+    this.#retryAllowed = true;
   }
 
   /** Stops a download in flight (the app is quitting); no download starts until resume(). */
@@ -226,16 +232,31 @@ export class CopilotRuntimeInstaller {
       );
     }
     const pinned = this.#packages[platform];
+    const explicit = this.#retryAllowed;
+    this.#retryAllowed = false;
     const existing = await verifyInstall(directory, platform, pinned.integrity);
     if (existing) {
       this.#failure = null;
       return existing;
     }
     if (this.#cancelled) throw cancelledError();
-    const failure = this.#failure;
-    if (failure && this.#now() - failure.at < COPILOT_RUNTIME_RETRY_COOLDOWN_MS) {
-      throw failure.error;
+    if (!explicit) {
+      const failure = this.#failure;
+      if (failure && this.#now() - failure.at < COPILOT_RUNTIME_RETRY_COOLDOWN_MS) {
+        throw failure.error;
+      }
+      // A runtime that disappeared soon after the last download is not fetched again by itself.
+      if (
+        this.#lastAttemptAt !== null &&
+        this.#now() - this.#lastAttemptAt < COPILOT_RUNTIME_RETRY_COOLDOWN_MS
+      ) {
+        throw new CodexCliError(
+          "The Copilot runtime is missing or damaged. Use Retry to download it again.",
+          "invalid",
+        );
+      }
     }
+    this.#lastAttemptAt = this.#now();
     try {
       const installed = await this.#download(platform, directory, report);
       this.#failure = null;
@@ -415,19 +436,19 @@ function installError(error: unknown, aborted: boolean): CodexCliError {
   if (error instanceof CodexCliError) return error;
   if (error instanceof CopilotRuntimeIntegrityError) {
     return new CodexCliError(
-      "The downloaded Copilot runtime failed its integrity check and was discarded. Choose Copilot again to retry.",
+      "The downloaded Copilot runtime failed its integrity check and was discarded. Use Retry to try again.",
       "invalid",
     );
   }
   if (error instanceof CopilotRuntimeArchiveError) {
     return new CodexCliError(
-      `The Copilot runtime archive was rejected: ${error.message} Choose Copilot again to retry.`,
+      `The Copilot runtime archive was rejected: ${error.message} Use Retry to try again.`,
       "invalid",
     );
   }
   const detail = error instanceof Error ? error.message : String(error);
   return new CodexCliError(
-    `Could not download the Copilot runtime (${detail}). Check your internet connection, then choose Copilot again to retry.`,
+    `Could not download the Copilot runtime (${detail}). Check your internet connection and the permissions of Bastion's data folder, then use Retry.`,
     "invalid",
   );
 }
@@ -841,7 +862,7 @@ export class CopilotRuntimeResolver {
     }
   }
 
-  /** The person chose Copilot again: retry a failed runtime install at once. */
+  /** The person asked to retry: retry a failed or missing runtime install at once. */
   allowRetry(): void {
     this.#installer.allowRetry();
   }

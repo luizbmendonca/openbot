@@ -4,10 +4,12 @@ import { roleFromPurpose, templatePrompt } from "../../shared/agent-setup";
 import type {
   AgentEvent,
   AgentPromptQuestion,
+  AgentProviderState,
   AgentStatus,
   AttachmentImportEvent,
   BotSummary,
   ConversationSnapshot,
+  FallbackOffer,
   UpdateStatus,
 } from "../../shared/ipc";
 import { App } from "./App";
@@ -320,6 +322,20 @@ describe("OpenBot connected desktop shell", () => {
           setQueuePaused: vi.fn().mockResolvedValue(undefined),
           interrupt: vi.fn().mockResolvedValue(undefined),
           respondToPrompt: vi.fn().mockResolvedValue(undefined),
+          switchToFallback: vi.fn().mockImplementation(async (botId) => ({
+            ...BOTS.find((bot) => bot.id === botId),
+            model: "gpt-5.6-sol",
+            fallbackModel: "copilot:gpt-5.4",
+            threadId: null,
+          })),
+          resendAfterFallback: vi.fn().mockResolvedValue({ messageId: "m-2", deliveries: [] }),
+          dismissFallbackOffer: vi.fn().mockResolvedValue(undefined),
+          retryProvider: vi.fn().mockImplementation(async (id) => ({
+            id,
+            state: "available",
+            version: "1.0.112",
+            message: null,
+          })),
           onEvent: vi.fn((listener) => {
             emitAgentEvent = listener;
             return () => undefined;
@@ -1847,6 +1863,463 @@ describe("OpenBot connected desktop shell", () => {
     );
   });
 
+  it("sets and clears the agent's fallback model in the model picker", async () => {
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
+    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    const fallback = within(picker).getByRole("combobox", { name: "Fallback model" });
+    expect(fallback).toHaveValue("");
+    // The agent's own model is never its fallback.
+    expect(within(fallback).queryByRole("option", { name: "Codex · Luna" })).toBeNull();
+    await fireEvent.change(fallback, { target: { value: "claude-opus-5" } });
+    await waitFor(() =>
+      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
+        botId: "chief",
+        fallbackModel: "claude-opus-5",
+      }),
+    );
+    expect(window.openbot.agent.switchToFallback).not.toHaveBeenCalled();
+
+    await fireEvent.change(fallback, { target: { value: "" } });
+    await waitFor(() =>
+      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
+        botId: "chief",
+        fallbackModel: null,
+      }),
+    );
+  });
+
+  it("switches to the fallback only after confirmation, then offers an explicit resend", async () => {
+    const status = copilotStatus();
+    status.providers = status.providers?.map((provider) =>
+      provider.id === "copilot"
+        ? { ...provider, state: "error", message: "The Copilot runtime could not start." }
+        : provider,
+    );
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValue(status);
+    vi.mocked(window.openbot.agent.listModels).mockResolvedValue([
+      ...(await window.openbot.agent.listModels()),
+      ...COPILOT_MODELS,
+    ]);
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([
+      { ...BOTS[0], model: "copilot:gpt-5.4", fallbackModel: "gpt-5.6-sol" },
+      ...BOTS.slice(1),
+    ]);
+    const uncertain = {
+      deliveryId: "delivery-cut",
+      text: "Send the weekly numbers",
+      sent: true,
+      resendable: true,
+      toolCalls: [
+        {
+          namespace: "openbot",
+          tool: "send_message",
+          label: "Message to Sales Outbound",
+          state: "confirmed" as const,
+        },
+      ],
+    };
+    vi.mocked(window.openbot.agent.listQueue).mockImplementation(async (botId) => ({
+      botId,
+      paused: false,
+      deliveries: [],
+      ...(botId === "chief"
+        ? {
+            fallbackOffer: {
+              kind: "switch" as const,
+              provider: "copilot" as const,
+              reason: "The Copilot runtime could not start.",
+              fallbackModel: "gpt-5.6-sol" as const,
+              settling: false,
+              uncertain,
+            },
+          }
+        : {}),
+    }));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    const offer = await screen.findByRole("region", { name: "Fallback model" });
+    expect(offer).toHaveTextContent(
+      "GitHub Copilot is unavailable. Switch this agent to Sol? It starts without this conversation's history.",
+    );
+    expect(offer).toHaveTextContent("may have partially run on GitHub Copilot");
+    expect(
+      within(within(offer).getByRole("list", { name: "Actions that may have run" })).getByText(
+        "Message to Sales Outbound",
+      ),
+    ).toBeInTheDocument();
+    expect(window.openbot.agent.switchToFallback).not.toHaveBeenCalled();
+    expect(window.openbot.agent.updateBot).not.toHaveBeenCalled();
+
+    await fireEvent.click(within(offer).getByRole("button", { name: "Switch to Sol" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.switchToFallback).toHaveBeenCalledWith("chief"),
+    );
+    await screen.findByRole("button", { name: "Agent model: Sol" });
+
+    emitAgentEvent?.({
+      type: "queue-changed",
+      snapshot: {
+        botId: "chief",
+        paused: false,
+        deliveries: [],
+        fallbackOffer: {
+          kind: "resend",
+          provider: "copilot",
+          reason: "The Copilot runtime could not start.",
+          fallbackModel: "gpt-5.6-sol",
+          settling: false,
+          uncertain,
+        },
+      },
+    });
+    const resend = await screen.findByRole("button", { name: "Send again on Sol" });
+    expect(screen.getByRole("region", { name: "Fallback model" })).toHaveTextContent(
+      "The interrupted message was not sent again.",
+    );
+    expect(window.openbot.agent.resendAfterFallback).not.toHaveBeenCalled();
+    expect(window.openbot.agent.sendMessage).not.toHaveBeenCalled();
+    await fireEvent.click(resend);
+    await waitFor(() =>
+      expect(window.openbot.agent.resendAfterFallback).toHaveBeenCalledWith({
+        botId: "chief",
+        deliveryId: "delivery-cut",
+      }),
+    );
+  });
+
+  it("does not re-read a failing conversation in a loop and shows its error once", async () => {
+    const failure = new Error(
+      "Error invoking remote method 'agent:read-conversation': Error: Could not download the Copilot runtime (Load failed).",
+    );
+    const status = (phase: AgentStatus["phase"]): AgentEvent => ({
+      type: "status",
+      status: {
+        phase,
+        cliVersion: null,
+        auth: { kind: "unknown" },
+        capabilities: {
+          chat: phase === "ready" ? "ready" : "unavailable",
+          browser: "ready",
+          computerUse: "unavailable",
+        },
+        message: null,
+        fullAccess: true,
+      },
+    });
+    let reads = 0;
+    vi.mocked(window.openbot.agent.readConversation).mockImplementation(async (botId) => {
+      reads += 1;
+      if (reads === 1) {
+        return { botId, threadId: "thread-chief", activeTurnId: null, revision: 0, messages: [] };
+      }
+      // As the backend did: every read restarted the provider, flipping the service's phase.
+      setTimeout(() => emitAgentEvent?.(status("starting")));
+      setTimeout(() => emitAgentEvent?.(status("ready")), 5);
+      throw failure;
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await waitFor(() => expect(reads).toBe(1));
+    emitAgentEvent?.(status("starting"));
+    emitAgentEvent?.(status("ready"));
+    await screen.findByText(/Could not download the Copilot runtime/);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(reads).toBeLessThanOrEqual(3);
+    expect(screen.getAllByText(/Could not download the Copilot runtime/)).toHaveLength(1);
+
+    // The same error reported again by the backend adds no second card.
+    emitAgentEvent?.({ type: "error", botId: "chief", code: "x", message: failure.message });
+    emitAgentEvent?.({ type: "error", botId: "chief", code: "x", message: failure.message });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getAllByText(/Could not download the Copilot runtime/)).toHaveLength(1);
+  });
+
+  it("shows a failed first load's error and reads the conversation again after the backoff", async () => {
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout", "Date"],
+    });
+    try {
+      let reads = 0;
+      vi.mocked(window.openbot.agent.readConversation).mockImplementation(async (botId) => {
+        reads += 1;
+        if (reads === 1) throw new Error("Could not read the stored conversation.");
+        return {
+          botId,
+          threadId: "thread-chief",
+          activeTurnId: null,
+          revision: 1,
+          messages: [
+            {
+              id: "restored-after-retry",
+              author: "assistant",
+              text: "Restored after the retry",
+              createdAt: "2026-08-12T10:00:00.000Z",
+              status: "completed",
+            },
+          ],
+        };
+      });
+      render(() => <App />);
+      // The error card shows even though no conversation ever loaded.
+      expect(
+        await screen.findByText("Could not read the stored conversation."),
+      ).toBeInTheDocument();
+      expect(reads).toBe(1);
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(reads).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(await screen.findByText("Restored after the retry")).toBeInTheDocument();
+      expect(reads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("re-reads the conversation once when the active agent's provider becomes available", async () => {
+    const withCodex = (state: AgentProviderState): AgentStatus => ({
+      phase: "ready",
+      cliVersion: "2.1.231",
+      auth: { kind: "unknown" },
+      providers: [
+        { id: "codex", state, version: null, message: null },
+        { id: "claude", state: "available", version: "2.1.231", message: null },
+      ],
+      capabilities: { chat: "ready", browser: "ready", computerUse: "unavailable" },
+      message: null,
+      fullAccess: true,
+    });
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValue(withCodex("error"));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await waitFor(() => expect(window.openbot.agent.readConversation).toHaveBeenCalledTimes(1));
+
+    // Codex flapping between checking and failed re-reads nothing.
+    emitAgentEvent?.({ type: "status", status: withCodex("checking") });
+    emitAgentEvent?.({ type: "status", status: withCodex("error") });
+    emitAgentEvent?.({ type: "status", status: withCodex("checking") });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(window.openbot.agent.readConversation).toHaveBeenCalledTimes(1);
+
+    // Chief runs on Codex: Codex connecting re-reads its history once.
+    emitAgentEvent?.({ type: "status", status: withCodex("available") });
+    emitAgentEvent?.({ type: "status", status: withCodex("available") });
+    await waitFor(() => expect(window.openbot.agent.readConversation).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(window.openbot.agent.readConversation).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows why a switch to the fallback was refused, and retries the failed provider from the offer", async () => {
+    const offer = {
+      kind: "switch" as const,
+      provider: "copilot" as const,
+      reason: "Could not download the Copilot runtime (EACCES).",
+      fallbackModel: "gpt-5.6-sol" as const,
+      settling: false,
+      uncertain: null,
+    };
+    let offered = true;
+    vi.mocked(window.openbot.agent.listQueue).mockImplementation(async (botId) => ({
+      botId,
+      paused: false,
+      deliveries: [],
+      ...(botId === "chief" && offered ? { fallbackOffer: offer } : {}),
+    }));
+    vi.mocked(window.openbot.agent.switchToFallback).mockImplementationOnce(async () => {
+      offered = false;
+      throw new Error(
+        "Error invoking remote method 'agent:switch-to-fallback': Error: GitHub Copilot is working again, so this agent keeps its model; change its model instead if you still want to switch.",
+      );
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    let banner = await screen.findByRole("region", { name: "Fallback model" });
+    await fireEvent.click(within(banner).getByRole("button", { name: "Retry GitHub Copilot" }));
+    await waitFor(() => expect(window.openbot.agent.retryProvider).toHaveBeenCalledWith("copilot"));
+    expect(window.openbot.agent.switchToFallback).not.toHaveBeenCalled();
+
+    banner = screen.getByRole("region", { name: "Fallback model" });
+    await fireEvent.click(within(banner).getByRole("button", { name: "Switch to Sol" }));
+    const alert = await screen.findByText(
+      "GitHub Copilot is working again, so this agent keeps its model; change its model instead if you still want to switch.",
+    );
+    expect(alert).toBeVisible();
+    // The refused offer is gone at once, not left for another click.
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Fallback model" })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("retries a failed Copilot from Providers & permissions and from the model picker", async () => {
+    const failed = copilotStatus();
+    failed.providers = failed.providers?.map((provider) =>
+      provider.id === "copilot"
+        ? {
+            id: "copilot",
+            state: "error",
+            version: null,
+            message: "Could not download the Copilot runtime (EACCES). Use Retry.",
+          }
+        : provider,
+    );
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValue(failed);
+    vi.mocked(window.openbot.agent.retryProvider).mockResolvedValueOnce({
+      id: "copilot",
+      state: "error",
+      version: null,
+      message: "Could not download the Copilot runtime (EACCES). Use Retry.",
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
+    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    await fireEvent.click(within(picker).getByRole("tab", { name: /^GitHub Copilot:/ }));
+    await fireEvent.click(within(picker).getByRole("button", { name: "Retry GitHub Copilot" }));
+    await waitFor(() => expect(window.openbot.agent.retryProvider).toHaveBeenCalledTimes(1));
+    expect(window.openbot.agent.retryProvider).toHaveBeenLastCalledWith("copilot");
+    await fireEvent.keyDown(document, { key: "Escape" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Providers & permissions" }));
+    const providers = screen.getByRole("radiogroup", { name: "Default provider" });
+    await fireEvent.click(
+      within(providers).getByRole("radio", { name: /GitHub Copilot.*Unavailable/ }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Providers & permissions" });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Retry GitHub Copilot" }));
+    await waitFor(() => expect(window.openbot.agent.retryProvider).toHaveBeenCalledTimes(2));
+    // The retry connected Copilot: it is available and needs no Retry any more.
+    await waitFor(() =>
+      expect(
+        within(providers).getByRole("radio", { name: /GitHub Copilot.*Available/ }),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      within(dialog).queryByRole("button", { name: "Retry GitHub Copilot" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("suggests choosing a fallback when the provider fails and none is chosen", async () => {
+    vi.mocked(window.openbot.agent.listQueue).mockImplementation(async (botId) => ({
+      botId,
+      paused: false,
+      deliveries: [],
+      fallbackOffer: {
+        kind: "switch",
+        provider: "codex",
+        reason: "Codex requires a ChatGPT subscription login.",
+        fallbackModel: null,
+        settling: false,
+        uncertain: null,
+      },
+    }));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    const offer = await screen.findByRole("region", { name: "Fallback model" });
+    expect(offer).toHaveTextContent("Codex is unavailable.");
+    expect(offer).toHaveTextContent("Choose a fallback model in the model picker");
+    expect(within(offer).queryByRole("button", { name: /Switch to/ })).toBeNull();
+    await fireEvent.click(within(offer).getByRole("button", { name: "Not now" }));
+    expect(window.openbot.agent.dismissFallbackOffer).toHaveBeenCalledWith("chief");
+  });
+
+  it("shows the stored fallback model as selected when the picker opens", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([
+      { ...BOTS[0], fallbackModel: "claude-opus-5" },
+      ...BOTS.slice(1),
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
+    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    const fallback = within(picker).getByRole("combobox", { name: "Fallback model" });
+    expect(fallback).toHaveValue("claude-opus-5");
+    expect(
+      (within(fallback).getByRole("option", { name: /Claude Opus 5$/ }) as HTMLOptionElement)
+        .selected,
+    ).toBe(true);
+  });
+
+  it("asks for a fallback on another provider when the chosen one is on the failed provider", async () => {
+    vi.mocked(window.openbot.agent.listQueue).mockImplementation(async (botId) => ({
+      botId,
+      paused: false,
+      deliveries: [],
+      fallbackOffer: {
+        kind: "switch",
+        provider: "codex",
+        reason: "You've hit your usage limit.",
+        fallbackModel: null,
+        fallbackOnFailedProvider: true,
+        settling: false,
+        uncertain: null,
+      },
+    }));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    const offer = await screen.findByRole("region", { name: "Fallback model" });
+    expect(offer).toHaveTextContent("fallback model is also on Codex");
+    expect(offer).toHaveTextContent("Choose a fallback on another provider");
+    expect(within(offer).queryByRole("button", { name: /Switch to/ })).toBeNull();
+  });
+
+  it("warns about history only for another provider, and says a routine gets no result", async () => {
+    let offer = {
+      kind: "switch" as const,
+      provider: "codex" as const,
+      reason: "Codex is unavailable.",
+      fallbackModel: "gpt-5.6-sol" as const,
+      settling: false,
+      uncertain: null,
+    } as FallbackOffer;
+    vi.mocked(window.openbot.agent.listQueue).mockImplementation(async (botId) => ({
+      botId,
+      paused: false,
+      deliveries: [],
+      fallbackOffer: offer,
+    }));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    const region = await screen.findByRole("region", { name: "Fallback model" });
+    expect(region).toHaveTextContent("Switch this agent to Sol?");
+    expect(region).not.toHaveTextContent("without this conversation's history");
+
+    offer = {
+      kind: "resend",
+      provider: "codex",
+      reason: "Codex is unavailable.",
+      fallbackModel: "claude-opus-5",
+      settling: false,
+      uncertain: {
+        deliveryId: "delivery-routine",
+        text: "Daily digest",
+        sent: true,
+        resendable: true,
+        fromRoutine: true,
+        toolCalls: [],
+      },
+    };
+    emitAgentEvent?.({
+      type: "queue-changed",
+      snapshot: { botId: "chief", paused: false, deliveries: [], fallbackOffer: offer },
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Fallback model" })).toHaveTextContent(
+        "The routine will not send its result; run the routine again if you need it.",
+      ),
+    );
+  });
+
   it("lets a not-yet-started Copilot be chosen so it connects on use", async () => {
     const status = copilotStatus();
     status.auth = { kind: "chatgpt", email: "norbert@example.com" };
@@ -2548,6 +3021,95 @@ describe("OpenBot connected desktop shell", () => {
         screen.queryByText("Chief is ready. Send a message to get started."),
       ).not.toBeInTheDocument(),
     );
+  });
+
+  it("replaces the open conversation live when the agent switches provider", async () => {
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    emitAgentEvent?.({
+      type: "conversation",
+      snapshot: {
+        botId: "chief",
+        threadId: "copilot-thread",
+        activeTurnId: null,
+        revision: 5,
+        messages: [
+          {
+            id: "copilot-question",
+            author: "user",
+            text: "Write the long essay",
+            createdAt: "2026-12-14T10:00:00.000Z",
+            status: "completed",
+          },
+          {
+            id: "copilot-essay",
+            author: "assistant",
+            text: "A partial essay that was cut off",
+            createdAt: "2026-12-14T10:00:01.000Z",
+            status: "interrupted",
+          },
+        ],
+      },
+    });
+    await screen.findByText("A partial essay that was cut off");
+
+    const note = {
+      id: "conversation-break-2026-12-14T10:05:00.000Z",
+      author: "system" as const,
+      source: "system" as const,
+      text: "Switched to Luna. New conversation; earlier history stays with GitHub Copilot.",
+      createdAt: "2026-12-14T10:05:00.000Z",
+      status: "completed" as const,
+      itemType: "notice",
+    };
+    emitAgentEvent?.({
+      type: "conversation",
+      snapshot: {
+        botId: "chief",
+        threadId: null,
+        activeTurnId: null,
+        revision: 6,
+        messages: [note],
+      },
+    });
+    await screen.findByText(note.text);
+    await waitFor(() =>
+      expect(screen.queryByText("A partial essay that was cut off")).not.toBeInTheDocument(),
+    );
+
+    emitAgentEvent?.({
+      type: "conversation",
+      snapshot: {
+        botId: "chief",
+        threadId: "codex-thread",
+        activeTurnId: null,
+        revision: 9,
+        messages: [
+          note,
+          {
+            id: "delivery-luna",
+            author: "user",
+            text: "Reply with exactly: LUNA AFTER SWITCH OK",
+            createdAt: "2026-12-14T10:06:00.000Z",
+            status: "completed",
+          },
+          {
+            id: "luna-reply",
+            author: "assistant",
+            text: "LUNA AFTER SWITCH OK",
+            createdAt: "2026-12-14T10:06:01.000Z",
+            status: "completed",
+          },
+        ],
+      },
+    });
+    expect(
+      await screen.findByText("LUNA AFTER SWITCH OK", { selector: ".message-copy" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(note.text).closest(".message-entry")).toHaveClass(
+      "message-entry-notice",
+    );
+    expect(screen.queryByText("Write the long essay")).not.toBeInTheDocument();
   });
 
   it("replies to a message through the composer and keeps the reference in the queued input", async () => {

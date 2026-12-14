@@ -19,6 +19,7 @@ import {
   type BotAvatarShape,
   type BotSummary,
   type ConfirmAgentSetupInput,
+  type ConversationBreak,
   DEFAULT_AVATAR_SHAPE,
   isAgentModel,
   isAvatarColor,
@@ -124,6 +125,12 @@ export class BotStore {
       }
     }
     if (input.notifications !== undefined) bot.notifications = input.notifications;
+    if (input.fallbackModel !== undefined && input.fallbackModel !== null) {
+      if (!isAgentModel(input.fallbackModel)) throw new Error("Invalid fallback model.");
+      if (input.fallbackModel === (input.model ?? bot.model)) {
+        throw new Error("The fallback model must differ from the agent's model.");
+      }
+    }
     if (input.model !== undefined) {
       // A thread is the provider's native session: another provider cannot continue it.
       if (providerOfModel(input.model) !== providerOfModel(bot.model)) {
@@ -131,8 +138,11 @@ export class BotStore {
         bot.threadId = null;
         delete bot.instructionUpdates;
       }
+      // Switching to the fallback keeps the person's pair: the model it left becomes the fallback.
+      if (input.model === bot.fallbackModel) bot.fallbackModel = bot.model;
       bot.model = input.model;
     }
+    if (input.fallbackModel !== undefined) bot.fallbackModel = input.fallbackModel;
     if (input.reasoningEffort !== undefined) bot.reasoningEffort = input.reasoningEffort;
     if (input.avatarShape !== undefined) bot.avatarShape = input.avatarShape;
     if (input.avatarColor !== undefined) bot.avatarColor = input.avatarColor;
@@ -290,6 +300,20 @@ export class BotStore {
     await this.#persist();
   }
 
+  /** Records where a provider change started a new conversation for this agent. */
+  async setConversationBreak(
+    id: string,
+    conversationBreak: ConversationBreak,
+  ): Promise<BotSummary> {
+    const bot = this.#requireBot(id);
+    bot.conversationBreak = {
+      ...conversationBreak,
+      carriedDeliveryIds: [...conversationBreak.carriedDeliveryIds],
+    };
+    await this.#persist();
+    return { ...bot };
+  }
+
   async updatePreview(id: string, preview: string): Promise<void> {
     const bot = this.#requireBot(id);
     bot.preview = preview.slice(0, 180);
@@ -360,6 +384,7 @@ export class BotStore {
       avatarShape: defaultAvatarShape(id),
       avatarColor: "auto",
       acceptsResearch: false,
+      fallbackModel: null,
     };
   }
 
@@ -417,15 +442,22 @@ function isStoredBot(value: unknown): value is StoredBot {
 /**
  * Reads agents saved before the Bastion avatars: legacy shapes map to their Bastion shape. The
  * stored color is never rewritten; only new agents start with `auto`. Agents saved before
- * delegated research do not accept research.
+ * delegated research do not accept research. A fallback model this build does not know, or one
+ * equal to the agent's model, reads as none, so a newer build's choice never blocks loading.
  */
 function migrateStoredBot(bot: StoredBot): StoredBot {
   const storedShape: unknown = bot.avatarShape;
+  const storedFallback: unknown = bot.fallbackModel;
+  const storedBreak: unknown = bot.conversationBreak;
   const migrated: StoredBot = {
     ...bot,
     avatarShape: normalizeAvatarShape(storedShape) ?? DEFAULT_AVATAR_SHAPE,
     acceptsResearch: bot.acceptsResearch === true,
+    fallbackModel:
+      isAgentModel(storedFallback) && storedFallback !== bot.model ? storedFallback : null,
   };
+  // A break this build cannot read is dropped: the conversation then shows all of its messages.
+  if (!isConversationBreak(storedBreak)) delete migrated.conversationBreak;
   // Fields added after version 1 are optional: a malformed value is dropped, never fatal.
   const updatedAt: unknown = bot.instructionsUpdatedAt;
   if (updatedAt !== undefined && updatedAt !== null && typeof updatedAt !== "string") {
@@ -443,6 +475,18 @@ function migrateStoredBot(bot: StoredBot): StoredBot {
   }
   if (bot.setup !== undefined && !isSetupDraft(bot.setup)) delete migrated.setup;
   return migrated;
+}
+
+function isConversationBreak(value: unknown): value is ConversationBreak {
+  return (
+    isRecord(value) &&
+    typeof value.at === "string" &&
+    !Number.isNaN(Date.parse(value.at)) &&
+    isAgentModel(value.fromModel) &&
+    isAgentModel(value.toModel) &&
+    Array.isArray(value.carriedDeliveryIds) &&
+    value.carriedDeliveryIds.every((id) => typeof id === "string")
+  );
 }
 
 function isSetupDraft(value: unknown): value is AgentSetupDraft {

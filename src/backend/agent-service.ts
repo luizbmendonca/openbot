@@ -7,6 +7,7 @@ import type {
   AccountUsageLimit,
   AccountUsageWindow,
   AgentEvent,
+  AgentModelId,
   AgentModelOption,
   AgentPromptQuestion,
   AgentProviderStatus,
@@ -15,11 +16,13 @@ import type {
   BotSummary,
   ConfirmAgentSetupInput,
   ConnectionSetupSnapshot,
+  ConversationBreak,
   ConversationMessage,
   ConversationSnapshot,
   DraftAgentSetupInput,
   DraftAgentSetupResult,
   DraftAttachment,
+  FallbackOffer,
   McpConnection,
   QueuedMessageReceipt,
   QueueSnapshot,
@@ -27,6 +30,7 @@ import type {
   SaveAgentSetupStepInput,
   SendMessageInput,
   SetMessageReactionInput,
+  UncertainToolCall,
   UpdateBotInput,
 } from "../shared/ipc";
 import { INSTRUCTIONS_UPDATED_ITEM_TYPE, isAgentModel, isReasoningEffort } from "../shared/ipc";
@@ -61,6 +65,8 @@ import {
 } from "./connections/connections-service";
 import { BASTION_SETUP_NAMESPACE, ConnectionSetupSession } from "./connections/setup-session";
 import {
+  CONVERSATION_BREAK_ID_PREFIX,
+  isConversationBreakNote,
   keepStoppedReplies,
   mergeConversationSnapshots,
   newAssistantMessage,
@@ -68,8 +74,13 @@ import {
   snapshotFromThread,
   sortConversationMessages,
 } from "./conversation-snapshots";
-import { CopilotAgentClient, copilotSignInMessage } from "./copilot-client";
-import { CopilotRuntimeInstaller, CopilotRuntimeResolver, type FetchLike } from "./copilot-runtime";
+import { CopilotAgentClient, copilotSignInMessage, isCopilotNoAccess } from "./copilot-client";
+import {
+  COPILOT_RUNTIME_RETRY_COOLDOWN_MS,
+  CopilotRuntimeInstaller,
+  CopilotRuntimeResolver,
+  type FetchLike,
+} from "./copilot-runtime";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import {
   type AccountRateLimitResult,
@@ -140,6 +151,99 @@ interface ThreadContextBudget {
   compactionTurnId: string | null;
   lastCompactedTokens: number | null;
 }
+
+/**
+ * What a provider failure cut off for one agent, until the person sends it a new message, a switch
+ * or a dismissal.
+ */
+interface ProviderFailure {
+  provider: AgentProvider;
+  /**
+   * "turn": the provider failed a reply with a provider-level error (quota, rate limit with no
+   * retry, entitlement or access, authentication, an unavailable model) although it still runs.
+   */
+  kind: "provider" | "turn";
+  reason: string;
+  deliveryId: string | null;
+  /** The delivery reached the provider, so it may already have had effects. */
+  sent: boolean;
+}
+
+/** After a confirmed switch: the cut-off message the person may send again on the new model. */
+interface ResendOffer {
+  provider: AgentProvider;
+  reason: string;
+  deliveryId: string;
+  model: AgentModelId;
+  sent: boolean;
+  /** A resend of it is being queued: a second click does nothing until it settles. */
+  inFlight: boolean;
+}
+
+/** The provider's error for a turn, read when the turn ends failed. */
+interface TurnError {
+  botId: string;
+  message: string;
+  /** The provider itself refused: the switch to a fallback can help. */
+  providerLevel: boolean;
+}
+
+/** Codex `codexErrorInfo` values that say the provider, not the request, refused the turn. */
+const PROVIDER_LEVEL_ERROR_INFO = new Set(["usageLimitExceeded", "unauthorized"]);
+
+/** Wording of a provider-level refusal: quota, rate limit, access, sign-in or an unavailable model. */
+const PROVIDER_LEVEL_ERROR_WORDING = new RegExp(
+  [
+    "quota",
+    "usage[ _-]?limit",
+    "rate[ _-]?limit",
+    "too many requests",
+    "\\b429\\b",
+    "insufficient[ _](?:credits?|balance|funds|quota)",
+    "credit balance",
+    "billing",
+    "payment required",
+    "entitle",
+    "\\bno[ _]access\\b",
+    "(?:does not|do not|doesn't|don't) have access",
+    "not (?:authorized|permitted|allowed) to use",
+    "unauthori[sz]ed",
+    "authenticat",
+    "\\b401\\b",
+    "invalid (?:api[ _-]?key|token|credentials)",
+    "(?:log|sign)[ _-]?in (?:again|required)",
+    "not (?:logged|signed) in",
+    "token (?:has )?expired",
+    "model[^.\\n]{0,80}(?:not found|unavailable|not available|not supported|does not exist|not enabled|deprecated|retired)",
+    "model_not_found",
+    "(?:unsupported|unknown|invalid) model",
+  ].join("|"),
+  "i",
+);
+
+/** A turn error that a fallback on another provider can help with. */
+function isProviderLevelError(message: string, errorInfo: unknown = null): boolean {
+  const info = isRecord(errorInfo) ? Object.keys(errorInfo)[0] : errorInfo;
+  if (typeof info === "string" && PROVIDER_LEVEL_ERROR_INFO.has(info)) return true;
+  return PROVIDER_LEVEL_ERROR_WORDING.test(message) || isCopilotNoAccess(new Error(message));
+}
+
+/** Provider states in which an agent of that provider cannot run, once no restart is pending. */
+const UNUSABLE_PROVIDER_STATES = new Set([
+  "error",
+  "sign-in-required",
+  "not-installed",
+  "outdated",
+]);
+
+/** Bastion tools whose effects reach beyond the agent's own conversation. */
+const EXTERNAL_EFFECT_TOOLS = new Set([
+  "openbot.send_message",
+  "openbot.research",
+  `${BASTION_CONNECTIONS_NAMESPACE}.call_connection_tool`,
+]);
+/** Turns whose external tool calls the in-flight journal keeps at most. */
+const TOOL_JOURNAL_LIMIT = 200;
 
 const CONTEXT_COMPACTION_THRESHOLD = 0.8;
 const CONTEXT_COMPACTION_TIMEOUT_MS = 120_000;
@@ -262,7 +366,18 @@ export interface AgentServiceOptions {
   providers?: Partial<Record<AgentProvider, AgentProviderRuntime>>;
   /** Downloads the Copilot runtime; the app passes Electron's net.fetch so proxies apply. */
   copilotFetch?: FetchLike;
+  /** The clock of the provider retry cooldown; tests inject one. */
+  now?: () => number;
+  /** How long a provider that failed to start is left alone by implicit paths. */
+  providerRetryCooldownMs?: number;
 }
+
+/**
+ * Providers that a failed start puts in a retry cooldown: no conversation read, queue drain or
+ * research start retries them until it passes, then one automatic retry runs if an agent uses
+ * them. Codex and Claude keep their own behaviour.
+ */
+const RETRY_COOLDOWN_PROVIDERS: ReadonlySet<AgentProvider> = new Set(["copilot"]);
 
 const DEFAULT_PROVIDER_RUNTIMES: Record<Exclude<AgentProvider, "copilot">, AgentProviderRuntime> = {
   codex: {
@@ -312,6 +427,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #pendingPrompts = new Map<RequestId, PendingPrompt>();
   readonly #itemTurns = new Map<string, string>();
   readonly #turnAssociations = new Map<string, Promise<void>>();
+  /**
+   * Turns whose completion already arrived. A turn can complete while its delivery is still being
+   * recorded as running; that late record must not make the finished turn active again.
+   */
+  readonly #finishedTurns = new Set<string>();
   readonly #drainingBots = new Set<string>();
   readonly #scheduledDrains = new Set<string>();
   readonly #drainTasks = new Map<string, Promise<void>>();
@@ -347,6 +467,26 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #models = structuredClone(FALLBACK_MODELS);
   #research: ResearchBridge | null = null;
   #turnResultListener: TurnResultListener | null = null;
+  /** Per agent: what its provider's latest failure cut off. Never switches anything by itself. */
+  readonly #providerFailures = new Map<string, ProviderFailure>();
+  /** Per agent switched to its fallback: the cut-off message, sent again only explicitly. */
+  readonly #resendOffers = new Map<string, ResendOffer>();
+  /** Agents whose offer the person dismissed; cleared by a new failure or a reconnect. */
+  readonly #dismissedOffers = new Set<string>();
+  /** In-flight journal: Bastion tools with external effects each turn called, by turn id. */
+  readonly #toolJournal = new Map<string, UncertainToolCall[]>();
+  /** The provider's error for a turn, by turn id, read and removed when the turn ends. */
+  readonly #turnErrors = new Map<string, TurnError>();
+  readonly #offerSignatures = new Map<string, string>();
+  #offerRefreshScheduled = false;
+  readonly #now: () => number;
+  readonly #retryCooldownMs: number;
+  /** When each cooldown provider last failed to start; cleared once it connects. */
+  readonly #providerFailedAt = new Map<AgentProvider, number>();
+  /** One automatic retry per cooldown provider, when its cooldown ends. */
+  readonly #autoRetryTimers = new Map<AgentProvider, NodeJS.Timeout>();
+  /** Agents whose latest queue snapshot showed the person a switch offer. */
+  readonly #visibleSwitchOffers = new Set<string>();
 
   constructor(
     store: BotStore,
@@ -369,6 +509,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#computerUsePrerequisites = computerUsePrerequisites;
     this.#requestTimeoutMs = requestTimeoutMs;
     this.#preferredProvider = preferredProvider;
+    this.#now = options.now ?? Date.now;
+    this.#retryCooldownMs = options.providerRetryCooldownMs ?? COPILOT_RUNTIME_RETRY_COOLDOWN_MS;
     const resolveCodexOrigin = () => this.#resolveCodexOrigin();
     this.#connections = new ConnectionsService(
       new ConnectionStore(store.userDataPath),
@@ -543,17 +685,51 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       input.description !== undefined ||
       input.model !== undefined ||
       input.reasoningEffort !== undefined;
-    const bot = await this.#store.updateBot(input);
-    if (previous?.threadId && !bot.threadId) {
-      this.#threadToBot.delete(previous.threadId);
-      this.#loadedThreads.delete(previous.threadId);
-      this.#snapshots.delete(bot.id);
+    let bot = await this.#store.updateBot(input);
+    if (previous && providerForBot(previous) !== providerForBot(bot)) {
+      // The new provider starts its own conversation. The open one is replaced by it, with a note
+      // where it starts, live and after a reload alike.
+      if (previous.threadId) {
+        this.#threadToBot.delete(previous.threadId);
+        this.#loadedThreads.delete(previous.threadId);
+      }
+      const messages = this.#mailbox.conversationMessages(bot.id);
+      if (previous.threadId || messages.length > 0) {
+        const earlierBreak = previous.conversationBreak;
+        const earlierStart = earlierBreak ? Date.parse(earlierBreak.at) : Number.NaN;
+        const earlierCarried = new Set(earlierBreak?.carriedDeliveryIds ?? []);
+        // Nothing was said since the last change: the history still stays where that one left it.
+        const unchangedSinceBreak =
+          earlierBreak &&
+          !previous.threadId &&
+          messages.every(
+            (message) =>
+              Date.parse(message.createdAt) < earlierStart || earlierCarried.has(message.id),
+          );
+        const waiting = (status: string) => ["queued", "starting", "running"].includes(status);
+        bot = await this.#store.setConversationBreak(bot.id, {
+          at: new Date().toISOString(),
+          fromModel: unchangedSinceBreak ? earlierBreak.fromModel : previous.model,
+          toModel: bot.model,
+          // Deliveries to this agent and messages it sent to others that are still waiting.
+          carriedDeliveryIds: messages
+            .filter((message) =>
+              message.delivery
+                ? waiting(message.delivery.status)
+                : message.exchange?.direction === "outgoing" &&
+                  message.exchange.deliveries.some((delivery) => waiting(delivery.status)),
+            )
+            .map((message) => message.id),
+        });
+      }
+      this.#resetConversation(bot.id);
     }
     if (profileChanged && bot.threadId) {
       // Re-resume before the next turn so App Server receives the updated standing instructions.
       this.#loadedThreads.delete(bot.threadId);
     }
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
+    this.#refreshFallbackOffers();
     const snapshot = this.#snapshots.get(bot.id);
     if (snapshot && input.description !== undefined) {
       // Shows the "Instructions updated" line of a prompt edit right away.
@@ -561,6 +737,118 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#emitConversation(snapshot);
     }
     return bot;
+  }
+
+  /**
+   * Switches an agent whose provider failed to its fallback model. Only the person's confirmation
+   * calls this; Bastion never switches by itself. Before the switch, every delivery of the agent
+   * still awaiting recovery is settled, and nothing already sent is sent again: the cut-off
+   * message is only offered for an explicit resend on the new model.
+   */
+  async switchToFallback(botId: string): Promise<BotSummary> {
+    const bot = this.#store.list().find((candidate) => candidate.id === botId);
+    if (!bot) throw new Error(`Unknown bot: ${botId}`);
+    let offer = this.#fallbackOffer(bot);
+    // A second click after the switch: it already happened.
+    if (offer?.kind === "resend") return bot;
+    if (offer?.kind !== "switch") {
+      // The person confirmed the offer they saw. It stands, even while the provider retries,
+      // unless the provider is actually working again: then the banner goes and says why.
+      const provider = providerForBot(bot);
+      const shown = this.#visibleSwitchOffers.has(botId);
+      if (!shown || this.#providerWorking(provider)) {
+        this.#emitQueue(botId);
+        throw new Error(
+          this.#providerWorking(provider)
+            ? `${providerLabel(provider)} is working again, so this agent keeps its model; change its model instead if you still want to switch.`
+            : `${providerLabel(provider)} is reconnecting; wait for it, or change its model instead.`,
+        );
+      }
+      offer = this.#fallbackOffer(bot, true);
+      if (offer?.kind !== "switch") {
+        throw new Error("This agent's provider is working; change its model instead.");
+      }
+    }
+    const fallback = offer.fallbackModel;
+    if (!fallback) {
+      throw new Error(
+        offer.fallbackOnFailedProvider
+          ? `Choose a fallback model for this agent on a provider other than ${providerLabel(offer.provider)} first.`
+          : "Choose a fallback model for this agent first.",
+      );
+    }
+    if (this.#snapshots.get(botId)?.activeTurnId && this.#clientForBot(bot)) {
+      throw new Error("Stop the current reply before switching models.");
+    }
+    // Reconcile before any retry: what the failed runtime cut off ends here, without a resend.
+    await this.#settleAgentAwaitingRecovery(botId);
+    const failure = this.#providerFailures.get(botId);
+    const option = this.#models.find((candidate) => candidate.id === fallback);
+    const reasoningEffort =
+      option && !option.supportedReasoningEfforts.includes(bot.reasoningEffort)
+        ? option.defaultReasoningEffort
+        : undefined;
+    const updated = await this.updateBot({
+      botId,
+      model: fallback,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+    });
+    this.#providerFailures.delete(botId);
+    this.#dismissedOffers.delete(botId);
+    if (failure?.deliveryId) {
+      this.#resendOffers.set(botId, {
+        provider: offer.provider,
+        reason: offer.reason,
+        deliveryId: failure.deliveryId,
+        model: updated.model,
+        sent: failure.sent,
+        inFlight: false,
+      });
+    }
+    this.#emitQueue(botId);
+    this.#scheduleDrain(botId);
+    return updated;
+  }
+
+  /** Sends the message a provider failure cut off again, on the model the person switched to. */
+  async resendAfterFallback(botId: string, deliveryId: string): Promise<QueuedMessageReceipt> {
+    const offer = this.#resendOffers.get(botId);
+    const bot = this.#store.list().find((candidate) => candidate.id === botId);
+    const context = this.#mailbox.getDelivery(deliveryId);
+    if (
+      !offer ||
+      offer.inFlight ||
+      !bot ||
+      offer.deliveryId !== deliveryId ||
+      offer.model !== bot.model ||
+      !context ||
+      context.delivery.recipientBotId !== botId ||
+      context.delivery.sender.kind !== "user"
+    ) {
+      throw new Error("This message can no longer be sent again.");
+    }
+    // Exactly once: a second click waits for this one, and only a queued resend uses the offer up.
+    offer.inFlight = true;
+    try {
+      const receipt = await this.#enqueueUserMessage(bot, {
+        text: context.delivery.text,
+        sourcePaths: context.managedAttachments.map((attachment) => attachment.path),
+        replyToMessageId: context.delivery.replyToMessageId,
+      });
+      if (this.#resendOffers.get(botId) === offer) this.#resendOffers.delete(botId);
+      this.#emitQueue(botId);
+      return receipt;
+    } finally {
+      offer.inFlight = false;
+    }
+  }
+
+  /** Hides an agent's fallback offer until its provider fails again or reconnects. */
+  async dismissFallbackOffer(botId: string): Promise<void> {
+    this.#resendOffers.delete(botId);
+    this.#providerFailures.delete(botId);
+    this.#dismissedOffers.add(botId);
+    this.#emitQueue(botId);
   }
 
   /** Saves a step of the guided creation; the name and title show as soon as they are given. */
@@ -701,6 +989,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#clearCompactionTimer(bot.threadId);
     }
     this.#compactingBots.delete(botId);
+    this.#providerFailures.delete(botId);
+    this.#resendOffers.delete(botId);
+    this.#dismissedOffers.delete(botId);
+    this.#offerSignatures.delete(botId);
+    this.#visibleSwitchOffers.delete(botId);
+    for (const [turnId, turnError] of this.#turnErrors) {
+      if (turnError.botId === botId) this.#turnErrors.delete(turnId);
+    }
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
   }
 
@@ -775,11 +1071,27 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     );
   }
 
-  async ensureProvider(provider: AgentProvider): Promise<void> {
+  /**
+   * Connects a provider if needed. An implicit start (a conversation read, a queue drain, a
+   * research child) never retries a provider still in its retry cooldown: only the person's own
+   * actions do.
+   */
+  async ensureProvider(
+    provider: AgentProvider,
+    options: { implicit?: boolean } = {},
+  ): Promise<void> {
     if (this.#clients.has(provider)) return;
     // Quitting: never start a runtime, or its download, again.
     if (this.#stopping)
       throw new Error(`${providerLabel(provider)} is not available while ${APP_NAME} stops.`);
+    if (options.implicit && this.#coolingDown(provider)) {
+      const status = this.#status.providers?.find((candidate) => candidate.id === provider);
+      throw new Error(
+        this.#startFailures.get(provider) ??
+          status?.message ??
+          `${providerLabel(provider)} is unavailable.`,
+      );
+    }
     await this.#startProvider(provider, "starting");
     if (this.#clients.has(provider)) return;
     const status = this.#status.providers?.find((candidate) => candidate.id === provider);
@@ -791,6 +1103,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#initialized = false;
     for (const timer of this.#restartTimers.values()) clearTimeout(timer);
     this.#restartTimers.clear();
+    for (const timer of this.#autoRetryTimers.values()) clearTimeout(timer);
+    this.#autoRetryTimers.clear();
     this.#awaitingRecovery.clear();
     this.#startedDeliveries.clear();
     this.#clearCompactionRuntime();
@@ -821,8 +1135,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (cached?.activeTurnId) return structuredClone(cached);
     const revisionAtStart = cached?.revision ?? 0;
 
-    if (!this.#clientForBot(bot) && this.#initialized) {
-      await this.ensureProvider(providerForBot(bot));
+    if (!this.#clientForBot(bot) && this.#initialized && !this.#coolingDown(providerForBot(bot))) {
+      // Reading never fails because the provider is down: the stored conversation is shown, and
+      // the provider's own status and offer say why.
+      await this.ensureProvider(providerForBot(bot), { implicit: true }).catch(() => undefined);
     }
     const client = this.#clientForBot(bot);
     if (!bot.threadId || !client || this.#status.phase !== "ready") {
@@ -842,6 +1158,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       // A turn started while the thread was read: the live view owns the conversation now, and
       // replacing it with the read history would drop that active turn.
       if (live?.activeTurnId) return structuredClone(live);
+      // The provider changed while the thread was read: that thread is no longer this agent's.
+      if (
+        this.#store.list().find((candidate) => candidate.id === botId)?.threadId !== bot.threadId
+      ) {
+        const current = this.#ensureSnapshot(botId, null);
+        this.#syncMailboxMessages(current);
+        return structuredClone(current);
+      }
       const read = snapshotFromThread(botId, response.thread, (deliveryId) =>
         this.#mailbox.getDelivery(deliveryId),
       );
@@ -856,7 +1180,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#threadToBot.set(bot.threadId, botId);
       return structuredClone(snapshot);
     } catch (error) {
-      this.#emitError("thread_read_failed", error, botId);
+      // A Copilot session the runtime no longer has (such as after a reinstall) keeps the local
+      // conversation without an error card; its next turn resumes or recreates the session.
+      if (providerForBot(bot) !== "copilot" || !isMissingCopilotSession(error)) {
+        this.#emitError("thread_read_failed", error, botId);
+      }
       const snapshot = this.#ensureSnapshot(botId, bot.threadId);
       this.#syncMailboxMessages(snapshot);
       return structuredClone(snapshot);
@@ -880,12 +1208,211 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   listQueue(botId: string): QueueSnapshot {
     const queue = this.#mailbox.listQueue(botId);
+    const bot = this.#store.list().find((candidate) => candidate.id === botId);
+    const fallbackOffer = bot ? this.#fallbackOffer(bot) : null;
+    if (fallbackOffer?.kind === "switch") this.#visibleSwitchOffers.add(botId);
+    else this.#visibleSwitchOffers.delete(botId);
     return {
       ...queue,
       deliveries: queue.deliveries.map((delivery) =>
         this.#isAwaitingRecovery(delivery) ? { ...delivery, awaitingRecovery: true } : delivery,
       ),
+      ...(fallbackOffer ? { fallbackOffer } : {}),
     };
+  }
+
+  /**
+   * What Bastion offers an agent whose provider failed: a switch to its fallback once the
+   * provider is unusable (no restart pending) or failed a reply, then, after a confirmed switch,
+   * an explicit resend of the message the failure cut off. Null when there is nothing to offer.
+   */
+  #fallbackOffer(bot: BotSummary, honourShown = false): FallbackOffer | null {
+    const resend = this.#resendOffers.get(bot.id);
+    if (resend && resend.model === bot.model) {
+      const uncertain = this.#uncertainDelivery(resend.deliveryId, resend.sent);
+      if (uncertain?.resendable) {
+        return {
+          kind: "resend",
+          provider: resend.provider,
+          reason: resend.reason,
+          fallbackModel: bot.model,
+          settling: false,
+          uncertain,
+        };
+      }
+    }
+    if (this.#dismissedOffers.has(bot.id) && !honourShown) return null;
+    const provider = providerForBot(bot);
+    const failure = this.#providerFailures.get(bot.id);
+    const current = failure?.provider === provider ? failure : undefined;
+    // Only a provider-level failure offers the switch: an unusable provider, or a reply the
+    // provider itself refused (recorded as "turn" only when provider-level).
+    if (!honourShown && !this.#providerUnusable(provider) && current?.kind !== "turn") return null;
+    const status = this.#status.providers?.find((candidate) => candidate.id === provider);
+    // While a failed provider retries, its status is progress; the offer keeps the failure.
+    const statusReason =
+      status && UNUSABLE_PROVIDER_STATES.has(status.state)
+        ? status.message
+        : (this.#startFailures.get(provider) ?? status?.message);
+    const reason =
+      (current?.kind === "turn" ? current.reason : statusReason) ??
+      current?.reason ??
+      `${providerLabel(provider)} is unavailable.`;
+    // A fallback on the failed provider would fail the same way: ask for another provider's.
+    const fallback = bot.fallbackModel ?? null;
+    const fallbackOnFailedProvider = fallback !== null && providerOfModel(fallback) === provider;
+    return {
+      kind: "switch",
+      provider,
+      reason,
+      fallbackModel: fallbackOnFailedProvider ? null : fallback,
+      ...(fallbackOnFailedProvider ? { fallbackOnFailedProvider: true } : {}),
+      settling: this.#mailbox
+        .listQueue(bot.id)
+        .deliveries.some((delivery) => this.#isAwaitingRecovery(delivery)),
+      uncertain: current?.deliveryId
+        ? this.#uncertainDelivery(current.deliveryId, current.sent)
+        : null,
+    };
+  }
+
+  /** A delivery a failure ended without completing it, with the external tools it called. */
+  #uncertainDelivery(deliveryId: string, sent: boolean): FallbackOffer["uncertain"] {
+    const context = this.#mailbox.getDelivery(deliveryId);
+    if (!context) return null;
+    const { delivery } = context;
+    if (delivery.status !== "interrupted" && delivery.status !== "failed") return null;
+    const toolCalls = sent
+      ? [
+          ...(this.#toolJournal.get(delivery.id) ?? []),
+          ...(delivery.turnId && delivery.turnId !== delivery.id
+            ? (this.#toolJournal.get(delivery.turnId) ?? [])
+            : []),
+        ]
+      : [];
+    return {
+      deliveryId: delivery.id,
+      text: delivery.text,
+      sent,
+      resendable: delivery.sender.kind === "user",
+      // A routine's message carries its idempotency key; the person's own messages carry none.
+      ...(delivery.sender.kind === "user" && this.#mailbox.idempotencyKeyFor(delivery.messageId)
+        ? { fromRoutine: true }
+        : {}),
+      toolCalls: structuredClone(toolCalls),
+    };
+  }
+
+  /** The provider cannot run agents and no restart or connection attempt is pending. */
+  #providerUnusable(provider: AgentProvider): boolean {
+    if (this.#clients.has(provider)) return false;
+    // A provider retrying after it failed to start stays unusable until it connects, so its
+    // offer does not flicker while it retries.
+    if (this.#providerFailedAt.has(provider)) return true;
+    if (this.#isStarting(provider)) return false;
+    const state = this.#status.providers?.find((candidate) => candidate.id === provider)?.state;
+    return state !== undefined && UNUSABLE_PROVIDER_STATES.has(state);
+  }
+
+  #recordFailure(botId: string, failure: ProviderFailure): void {
+    const earlier = this.#providerFailures.get(botId);
+    // A message that never reached the provider must not hide one that reached it and may have
+    // partly run: that one, with its journal, stays what the offer warns about.
+    const keepEarlier =
+      earlier?.sent === true &&
+      !failure.sent &&
+      earlier.provider === failure.provider &&
+      earlier.deliveryId !== failure.deliveryId;
+    if (!keepEarlier) this.#providerFailures.set(botId, failure);
+    this.#dismissedOffers.delete(botId);
+  }
+
+  /** Records a failed reply, only when the provider itself refused it (see TurnError). */
+  #recordTurnFailure(
+    owner: BotSummary,
+    deliveryId: string,
+    turnError: Pick<TurnError, "message" | "providerLevel"> | undefined,
+  ): void {
+    if (!turnError?.providerLevel) return;
+    this.#recordFailure(owner.id, {
+      provider: providerForBot(owner),
+      kind: "turn",
+      reason: turnError.message,
+      deliveryId,
+      sent: true,
+    });
+  }
+
+  /**
+   * Tells each agent whose offer changed, through its queue snapshot. It runs once the current
+   * synchronous step is done, so a runtime exit that schedules its restart never flashes an offer.
+   */
+  #refreshFallbackOffers(): void {
+    if (this.#offerRefreshScheduled) return;
+    this.#offerRefreshScheduled = true;
+    queueMicrotask(() => {
+      this.#offerRefreshScheduled = false;
+      this.#emitChangedFallbackOffers();
+    });
+  }
+
+  #emitChangedFallbackOffers(): void {
+    if (!this.#initialized || this.#stopping) return;
+    for (const bot of this.#store.list()) {
+      const signature = JSON.stringify(this.#fallbackOffer(bot));
+      if ((this.#offerSignatures.get(bot.id) ?? "null") === signature) continue;
+      this.#emit({ type: "queue-changed", snapshot: this.listQueue(bot.id) });
+      this.#offerSignatures.set(bot.id, signature);
+    }
+  }
+
+  /** Records an external-effect Bastion tool call of a turn, before Bastion runs it. */
+  #journalToolCall(params: DynamicToolCallParams): UncertainToolCall | null {
+    if (!params.namespace || !EXTERNAL_EFFECT_TOOLS.has(`${params.namespace}.${params.tool}`)) {
+      return null;
+    }
+    const entry: UncertainToolCall = {
+      namespace: params.namespace,
+      tool: params.tool,
+      label: this.#toolCallLabel(params),
+      state: "sent",
+    };
+    const calls = this.#toolJournal.get(params.turnId) ?? [];
+    calls.push(entry);
+    this.#toolJournal.delete(params.turnId);
+    this.#toolJournal.set(params.turnId, calls);
+    if (this.#toolJournal.size > TOOL_JOURNAL_LIMIT) {
+      // The journal of a delivery an offer still warns about is never evicted.
+      const kept = new Set<string>();
+      for (const record of [...this.#providerFailures.values(), ...this.#resendOffers.values()]) {
+        if (!record.deliveryId) continue;
+        kept.add(record.deliveryId);
+        const turnId = this.#mailbox.getDelivery(record.deliveryId)?.delivery.turnId;
+        if (turnId) kept.add(turnId);
+      }
+      for (const key of this.#toolJournal.keys()) {
+        if (this.#toolJournal.size <= TOOL_JOURNAL_LIMIT) break;
+        if (!kept.has(key) && key !== params.turnId) this.#toolJournal.delete(key);
+      }
+    }
+    return entry;
+  }
+
+  /** Names what a tool call did without repeating its arguments' contents. */
+  #toolCallLabel(params: DynamicToolCallParams): string {
+    const args = isRecord(params.arguments) ? params.arguments : {};
+    if (params.tool === "send_message") {
+      const ids = Array.isArray(args.recipientBotIds)
+        ? args.recipientBotIds.filter((id): id is string => typeof id === "string")
+        : [];
+      const names = ids.map(
+        (id) => this.#store.list().find((candidate) => candidate.id === id)?.name ?? id,
+      );
+      return names.length ? `Message to ${names.join(", ")}` : "Message to another agent";
+    }
+    if (params.tool === "research") return "Delegated research";
+    const tool = typeof args.tool === "string" ? args.tool.slice(0, 80) : "a tool";
+    return `Connection tool ${tool}`;
   }
 
   /**
@@ -959,9 +1486,25 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** Records an interrupted delivery and reports it once; true only when this call ended it. */
   async #settleInterrupted(context: DeliveryContext, reason: string): Promise<boolean> {
     const ended = await this.#markTerminal(context.delivery.id, "interrupted", reason);
+    if (ended && (reason === PROVIDER_STOPPED_REASON || reason === APP_RESTARTED_REASON)) {
+      this.#recordProviderStop(context, reason);
+    }
     this.#emitQueue(context.delivery.recipientBotId);
     if (ended) this.#reportTurnResult(context, "interrupted", null);
     return ended;
+  }
+
+  /** A delivery its provider's runtime cut off: it may already have had effects. */
+  #recordProviderStop(context: DeliveryContext, reason: string): void {
+    const owner = this.#store.list().find((bot) => bot.id === context.delivery.recipientBotId);
+    if (!owner) return;
+    this.#recordFailure(owner.id, {
+      provider: providerForBot(owner),
+      kind: "provider",
+      reason,
+      deliveryId: context.delivery.id,
+      sent: true,
+    });
   }
 
   async cancelQueuedMessage(botId: string, deliveryId: string): Promise<void> {
@@ -980,14 +1523,39 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async sendMessage(input: SendMessageInput): Promise<QueuedMessageReceipt> {
     const bot = await this.#store.getOrCreate(input.botId);
-    requireSetUp(bot);
-    await this.ensureProvider(providerForBot(bot));
-    const receipt = await this.#mailbox.enqueue({
-      sender: { kind: "user" },
-      recipientBotIds: [bot.id],
+    const receipt = await this.#enqueueUserMessage(bot, {
       text: input.text,
       draftIds: input.attachmentDraftIds ?? [],
       replyToMessageId: input.replyToMessageId ?? null,
+    });
+    // The person's new message supersedes what an earlier failure cut off. Nothing else does:
+    // agent, routine and research messages, and messages queued before the failure, keep it.
+    const hadFailure = this.#providerFailures.delete(bot.id);
+    if (this.#resendOffers.delete(bot.id) || hadFailure) this.#emitQueue(bot.id);
+    return receipt;
+  }
+
+  async #enqueueUserMessage(
+    bot: BotSummary,
+    input: {
+      text: string;
+      draftIds?: string[];
+      sourcePaths?: string[];
+      replyToMessageId: string | null;
+    },
+  ): Promise<QueuedMessageReceipt> {
+    requireSetUp(bot);
+    const provider = providerForBot(bot);
+    // The person's message is an explicit action: within the retry cooldown it still tries to
+    // start the provider once, as Retry does.
+    if (!this.#clients.has(provider) && this.#coolingDown(provider)) {
+      this.#providerRuntimes[provider].allowRetry?.();
+    }
+    await this.ensureProvider(provider);
+    const receipt = await this.#mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: [bot.id],
+      ...input,
     });
     const delivery = this.#mailbox.getDelivery(receipt.deliveries[0].id);
     if (!delivery) throw new Error("Unable to create queued message.");
@@ -1134,7 +1702,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#research = new ResearchBridge({
       service,
       clientFor: async (provider) => {
-        await this.ensureProvider(provider);
+        await this.ensureProvider(provider, { implicit: true });
         return this.#requireReadyClient(provider);
       },
       bots: () => this.#store.list(),
@@ -1217,6 +1785,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const start = this.#connectProvider(provider, phase).finally(() => {
       if (this.#providerStarts.get(provider) === start) this.#providerStarts.delete(provider);
       this.#settlePhase();
+      this.#refreshFallbackOffers();
     });
     this.#providerStarts.set(provider, start);
     return start;
@@ -1337,6 +1906,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         });
         await client.stop().catch(() => undefined);
         await this.#settleFailedProvider(provider, message, hadClients);
+        // Signing in is the person's step: retrying by itself cannot succeed before it.
+        this.#recordStartFailure(provider, { autoRetry: false });
         return;
       }
       if (provider === "codex" && account.account.type !== "chatgpt") {
@@ -1355,10 +1926,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         error instanceof Error ? error.message : String(error),
         hadClients,
       );
+      // After the failure settled what it cut off, so the offer shows only once it is settled.
+      this.#recordStartFailure(provider);
       return;
     }
 
     this.#startFailures.delete(provider);
+    this.#providerFailedAt.delete(provider);
+    this.#clearAutoRetry(provider);
+    for (const bot of this.#store.list()) {
+      if (providerForBot(bot) === provider) this.#dismissedOffers.delete(bot.id);
+    }
     await this.#refreshModelCatalog(provider);
     const computerUse =
       provider === "codex"
@@ -1446,6 +2024,47 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (botProvider !== provider && this.#isStarting(botProvider)) continue;
       this.#scheduleDrain(bot.id);
     }
+  }
+
+  /** Whether implicit paths must leave a provider that failed to start alone for now. */
+  #coolingDown(provider: AgentProvider): boolean {
+    const failedAt = this.#providerFailedAt.get(provider);
+    return failedAt !== undefined && this.#now() - failedAt < this.#retryCooldownMs;
+  }
+
+  /**
+   * Starts a provider's retry cooldown, and schedules its one automatic retry for when it ends:
+   * only if an agent still uses the provider then. A retry that fails starts the next cooldown.
+   * A provider that needs sign-in gets no automatic retry.
+   */
+  #recordStartFailure(provider: AgentProvider, options: { autoRetry?: boolean } = {}): void {
+    if (!RETRY_COOLDOWN_PROVIDERS.has(provider) || this.#stopping) return;
+    this.#providerFailedAt.set(provider, this.#now());
+    this.#clearAutoRetry(provider);
+    if (options.autoRetry === false) return;
+    const timer = setTimeout(() => {
+      this.#autoRetryTimers.delete(provider);
+      if (this.#stopping || !this.#initialized) return;
+      if (this.#clients.has(provider) || this.#isStarting(provider)) return;
+      if (!this.#store.list().some((bot) => providerForBot(bot) === provider)) return;
+      void this.#startProvider(provider, "starting").catch(() => undefined);
+    }, this.#retryCooldownMs);
+    timer.unref?.();
+    this.#autoRetryTimers.set(provider, timer);
+  }
+
+  #clearAutoRetry(provider: AgentProvider): void {
+    const timer = this.#autoRetryTimers.get(provider);
+    if (timer) clearTimeout(timer);
+    this.#autoRetryTimers.delete(provider);
+  }
+
+  /** Connected and reporting itself available: an agent of it runs now. */
+  #providerWorking(provider: AgentProvider): boolean {
+    return (
+      this.#clients.has(provider) &&
+      this.#status.providers?.find((candidate) => candidate.id === provider)?.state === "available"
+    );
   }
 
   #isStarting(provider: AgentProvider): boolean {
@@ -1657,12 +2276,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         case "item/tool/call": {
           if (!isDynamicToolCall(request.params)) throw new Error("Invalid dynamic tool request.");
+          // In-flight journal: recorded before it runs, confirmed once Bastion answered it.
+          const journaled = this.#journalToolCall(request.params);
           if (request.params.namespace === OPENBOT_BROWSER_NAMESPACE) {
             client.respond(request.id, await this.#browser.handleDynamicTool(request.params));
             return;
           }
           if (request.params.namespace === "openbot") {
-            client.respond(request.id, await this.#handleOpenBotTool(request.params));
+            const result = await this.#handleOpenBotTool(request.params);
+            if (journaled) journaled.state = "confirmed";
+            client.respond(request.id, result);
             return;
           }
           if (request.params.namespace === BASTION_SETUP_NAMESPACE) {
@@ -1670,7 +2293,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             return;
           }
           if (request.params.namespace === BASTION_CONNECTIONS_NAMESPACE) {
-            client.respond(request.id, await this.#connections.handleTool(request.params));
+            const result = await this.#connections.handleTool(request.params);
+            if (journaled) journaled.state = "confirmed";
+            client.respond(request.id, result);
             return;
           }
           throw new Error(`Unsupported dynamic tool namespace: ${request.params.namespace}`);
@@ -1906,7 +2531,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       // The recipient may not exist yet: getOrCreate creates it.
       if (!stillStarting(false)) return;
       const bot = await this.#store.getOrCreate(delivery.recipientBotId);
-      await this.ensureProvider(providerForBot(bot));
+      await this.ensureProvider(providerForBot(bot), { implicit: true });
       if (!stillStarting()) return;
       const client = this.#requireReadyClient(providerForBot(bot));
       const threadId = await this.#ensureThread(bot, client);
@@ -2014,7 +2639,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       await this.#mailbox.markRunning(delivery.id, response.turn.id);
       // A conversation read during the awaits may have replaced the snapshot taken above.
       const current = this.#ensureSnapshot(bot.id, threadId);
-      current.activeTurnId = response.turn.id;
+      // The runtime may have died while the turn was recorded: its exit already ended the turn on
+      // screen, and its delivery awaits recovery. A dead turn must not own the conversation again,
+      // or the recovered reply would never replace its stopped one.
+      // The turn may also have completed during those awaits: a finished turn never becomes
+      // active again, or the agent's queue and conversation reads would wait on it forever.
+      if (
+        this.#clients.get(client.provider) === client &&
+        !this.#finishedTurns.has(response.turn.id)
+      ) {
+        current.activeTurnId = response.turn.id;
+      }
       this.#syncDeliveryMessage(current, delivery.id);
       this.#emitQueue(bot.id);
       this.#emitConversation(current);
@@ -2035,6 +2670,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#emitQueue(delivery.recipientBotId);
       // Already ended by Stop or delete: that was its one result.
       if (!ended) return;
+      const owner = this.#store.list().find((bot) => bot.id === delivery.recipientBotId);
+      if (owner) {
+        // Never sent: the provider refused or could not take it.
+        this.#recordFailure(owner.id, {
+          provider: providerForBot(owner),
+          kind: "provider",
+          reason: error instanceof Error ? error.message : String(error),
+          deliveryId: delivery.id,
+          sent: false,
+        });
+        this.#emitQueue(owner.id);
+      }
       this.#emitError("delivery_start_failed", error, delivery.recipientBotId);
       this.#reportTurnResult(context, "failed", null);
       this.#scheduleDrain(delivery.recipientBotId);
@@ -2173,6 +2820,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       );
       if (ended && recovered && turnId)
         this.#showRecoveredTurn(recovered.bot, recovered.snapshot, turnId);
+      if (ended && owner && terminal === "interrupted") {
+        this.#recordFailure(owner.id, {
+          provider: providerForBot(owner),
+          kind: "provider",
+          reason,
+          deliveryId: delivery.id,
+          sent: true,
+        });
+      } else if (ended && owner && terminal === "failed") {
+        this.#recordTurnFailure(owner, delivery.id, {
+          message: reason,
+          providerLevel: isProviderLevelError(reason),
+        });
+      }
       this.#emitQueue(delivery.recipientBotId);
       if (ended) this.#reportTurnResult(context, terminal, reply, turnId);
     }
@@ -2257,10 +2918,64 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     };
   }
 
+  /**
+   * Starts an agent's conversation over after its provider changed. The snapshot keeps its
+   * revision so the renderer, which ignores older revisions, takes the new conversation.
+   */
+  #resetConversation(botId: string): void {
+    const previous = this.#snapshots.get(botId);
+    const snapshot: ConversationSnapshot = {
+      botId,
+      threadId: null,
+      activeTurnId: null,
+      revision: previous?.revision ?? 0,
+      messages: [],
+    };
+    this.#snapshots.set(botId, snapshot);
+    this.#syncMailboxMessages(snapshot);
+    this.#emitConversation(snapshot);
+  }
+
+  /** The note where a provider change started a new conversation, or null without one. */
+  #conversationBreakNote(conversationBreak: ConversationBreak): ConversationMessage {
+    const model =
+      this.#models.find((option) => option.id === conversationBreak.toModel)?.name ??
+      conversationBreak.toModel;
+    const earlier = providerLabel(providerOfModel(conversationBreak.fromModel));
+    return {
+      id: `${CONVERSATION_BREAK_ID_PREFIX}${conversationBreak.at}`,
+      author: "system",
+      source: "system",
+      text: `Switched to ${model}. New conversation; earlier history stays with ${earlier}.`,
+      createdAt: conversationBreak.at,
+      status: "completed",
+      itemType: "notice",
+    };
+  }
+
   #syncMailboxMessages(snapshot: ConversationSnapshot): void {
+    const conversationBreak = this.#store
+      .list()
+      .find((bot) => bot.id === snapshot.botId)?.conversationBreak;
+    // Messages from before a provider change belong to the earlier conversation, except those
+    // still waiting at the change: the new provider answers them.
+    const startedAt = conversationBreak ? Date.parse(conversationBreak.at) : Number.NaN;
+    const carried = new Set(conversationBreak?.carriedDeliveryIds ?? []);
+    const earlier = (message: ConversationMessage) =>
+      Date.parse(message.createdAt) < startedAt && !carried.has(message.id);
+    if (conversationBreak) {
+      const note = this.#conversationBreakNote(conversationBreak);
+      snapshot.messages = snapshot.messages.filter(
+        (message) => !isConversationBreakNote(message) || message.id === note.id,
+      );
+      if (!snapshot.messages.some((message) => message.id === note.id)) {
+        snapshot.messages.push(note);
+      }
+    }
     this.#syncInstructionUpdates(snapshot);
     const indexes = new Map(snapshot.messages.map((message, index) => [message.id, index]));
     for (const mailboxMessage of this.#mailbox.conversationMessages(snapshot.botId)) {
+      if (earlier(mailboxMessage)) continue;
       const index = indexes.get(mailboxMessage.id);
       if (index !== undefined) snapshot.messages[index] = mailboxMessage;
       else {
@@ -2298,7 +3013,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #emitQueue(botId: string): void {
-    this.#emit({ type: "queue-changed", snapshot: this.listQueue(botId) });
+    const queue = this.listQueue(botId);
+    this.#offerSignatures.set(botId, JSON.stringify(queue.fallbackOffer ?? null));
+    this.#emit({ type: "queue-changed", snapshot: queue });
     const affectedBots = new Set([botId, ...this.#mailbox.senderBotIdsForRecipient(botId)]);
     for (const affectedBotId of affectedBots) {
       const snapshot = this.#snapshots.get(affectedBotId);
@@ -2408,7 +3125,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const turnId = getString(turn, "id");
         if (!turnId) return;
         const status = getString(turn, "status") ?? "completed";
+        const error = getRecord(turn, "error");
+        const turnError = getString(error, "message");
+        if (turnError) {
+          this.#turnErrors.set(turnId, {
+            botId,
+            message: turnError,
+            providerLevel: isProviderLevelError(turnError, error?.codexErrorInfo),
+          });
+        }
+        this.#rememberFinishedTurn(turnId);
         if (this.#contextBudgets.get(threadId)?.compactionTurnId === turnId) {
+          this.#turnErrors.delete(turnId);
           this.#finishContextCompaction(botId, threadId, status);
           return;
         }
@@ -2447,8 +3175,33 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       case "warning": {
         const message = getString(params, "message") ?? notification.method;
         if (notification.method === "warning" && isNonActionableCodexWarning(message)) return;
+        const errorTurnId = getString(params, "turnId");
+        // An error the provider still retries is not how the turn ends.
+        if (
+          notification.method === "error" &&
+          botId &&
+          errorTurnId &&
+          !(isRecord(params) && params.willRetry === true)
+        ) {
+          const error = getRecord(params, "error");
+          const errorMessage = getString(error, "message") ?? message;
+          this.#turnErrors.set(errorTurnId, {
+            botId,
+            message: errorMessage,
+            providerLevel: isProviderLevelError(errorMessage, error?.codexErrorInfo),
+          });
+        }
         this.#emitError(`agent_${notification.method}`, message, botId);
       }
+    }
+  }
+
+  #rememberFinishedTurn(turnId: string): void {
+    this.#finishedTurns.add(turnId);
+    // Only a recent completion can race its own start; keep the set small.
+    if (this.#finishedTurns.size > 256) {
+      const oldest = this.#finishedTurns.values().next().value;
+      if (oldest !== undefined) this.#finishedTurns.delete(oldest);
     }
   }
 
@@ -2470,9 +3223,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
     const delivery = this.#mailbox.findDeliveryByTurn(turnId);
     const latestAssistant = finalAssistantReply(snapshot.messages, turnId);
+    const turnError = this.#turnErrors.get(turnId);
+    this.#turnErrors.delete(turnId);
     if (delivery) {
       const terminal =
         status === "failed" ? "failed" : status === "interrupted" ? "interrupted" : "completed";
+      if (terminal === "failed") {
+        const owner = this.#store.list().find((bot) => bot.id === botId);
+        if (owner) this.#recordTurnFailure(owner, delivery.delivery.id, turnError);
+      } else if (terminal === "completed") {
+        this.#toolJournal.delete(turnId);
+        this.#toolJournal.delete(delivery.delivery.id);
+      }
       const ended = await this.#markTerminal(delivery.delivery.id, terminal);
       this.#syncDeliveryMessage(this.#ensureSnapshot(botId, threadId), delivery.delivery.id);
       this.#emitQueue(botId);
@@ -2855,6 +3617,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       capabilities: patch.capabilities ?? this.#status.capabilities,
     };
     this.#emit({ type: "status", status: this.getStatus() });
+    if (patch.providers) this.#refreshFallbackOffers();
   }
 
   #emitConversation(snapshot: ConversationSnapshot): void {
@@ -3161,6 +3924,12 @@ function providerFailureStatus(
     }
   }
   return { state: "error", version: version ?? null, message };
+}
+
+/** The Copilot runtime has no session by that id (it was reinstalled or its state was lost). */
+function isMissingCopilotSession(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /session not found/i.test(message);
 }
 
 function isRequestTimeout(error: unknown, method: string): boolean {

@@ -40,6 +40,10 @@ export const IPC_CHANNELS = {
   agentSetQueuePaused: "agent:set-queue-paused",
   agentInterrupt: "agent:interrupt",
   agentRespondToPrompt: "agent:respond-to-prompt",
+  agentSwitchToFallback: "agent:switch-to-fallback",
+  agentResendAfterFallback: "agent:resend-after-fallback",
+  agentDismissFallbackOffer: "agent:dismiss-fallback-offer",
+  agentRetryProvider: "agent:retry-provider",
   agentEvent: "agent:event",
   connectionsList: "connections:list",
   connectionsTest: "connections:test",
@@ -237,6 +241,24 @@ export interface BotSummary {
   setup?: AgentSetupDraft;
   /** The agent opted in to run delegated research for other agents ("Accepts research from other agents"). */
   acceptsResearch: boolean;
+  /**
+   * Model Bastion offers to switch to when this agent's provider fails. Never used without the
+   * person's confirmation. Absent or null: no fallback chosen.
+   */
+  fallbackModel?: AgentModelId | null;
+  /**
+   * The latest provider change that started a new conversation. Messages from before it stay with
+   * the provider that answered them; the conversation shows a note where the new one starts.
+   */
+  conversationBreak?: ConversationBreak | null;
+}
+
+export interface ConversationBreak {
+  at: string;
+  fromModel: AgentModelId;
+  toModel: AgentModelId;
+  /** Deliveries still waiting at the change: the new conversation answers and shows them. */
+  carriedDeliveryIds: string[];
 }
 
 /** The initial prompt of an agent is stored in `description` and capped at this length. */
@@ -424,6 +446,8 @@ export interface UpdateBotInput {
   avatarShape?: BotAvatarShape;
   avatarColor?: BotAvatarColor;
   acceptsResearch?: boolean;
+  /** A model other than the agent's own; null clears it. */
+  fallbackModel?: AgentModelId | null;
 }
 
 export type ConversationMessageAuthor = "user" | "assistant" | "agent" | "system";
@@ -504,6 +528,56 @@ export interface QueueSnapshot {
   botId: string;
   paused: boolean;
   deliveries: QueueDelivery[];
+  /** Set while the agent's provider failed and the person can switch it to its fallback model. */
+  fallbackOffer?: FallbackOffer | null;
+}
+
+/** A Bastion tool with external effects that an uncertain delivery called. */
+export interface UncertainToolCall {
+  namespace: string;
+  tool: string;
+  /** What it did, without its arguments' contents. */
+  label: string;
+  /** "sent": the provider asked for it; "confirmed": Bastion ran it and answered. */
+  state: "sent" | "confirmed";
+}
+
+/**
+ * What Bastion offers when an agent's provider fails. "switch": the provider is unusable and the
+ * person may confirm a switch to the fallback model; nothing switches on its own. "resend": the
+ * agent was switched, and the message the failure cut off can be sent again, only explicitly.
+ */
+export interface FallbackOffer {
+  kind: "switch" | "resend";
+  /** The provider that failed. */
+  provider: AgentProviderId;
+  reason: string;
+  /**
+   * For "switch", the agent's fallback (null when none is chosen, or when it is on the failed
+   * provider); for "resend", its new model.
+   */
+  fallbackModel: AgentModelId | null;
+  /** The chosen fallback is on the failed provider: the person should choose another provider's. */
+  fallbackOnFailedProvider?: boolean;
+  /** A delivery of this agent still awaits recovery: the switch waits until it is settled. */
+  settling: boolean;
+  /** The message the failure cut off. It is never re-sent automatically. */
+  uncertain: {
+    deliveryId: string;
+    text: string;
+    /** It reached the provider, so it may already have had effects. */
+    sent: boolean;
+    /** The person sent it, so they can send it again; another agent's or research's cannot. */
+    resendable: boolean;
+    /** A routine sent it: a resend is the person's message, and the routine gets no result. */
+    fromRoutine?: boolean;
+    toolCalls: UncertainToolCall[];
+  } | null;
+}
+
+export interface ResendAfterFallbackInput {
+  botId: string;
+  deliveryId: string;
 }
 
 export interface ConversationMessage {
@@ -802,6 +876,13 @@ export interface AgentDesktopApi {
   setQueuePaused: (input: SetQueuePausedInput) => Promise<void>;
   interrupt: (input: InterruptTurnInput) => Promise<void>;
   respondToPrompt: (input: RespondToPromptInput) => Promise<void>;
+  /** Switches the agent to its fallback model, only after the person confirmed the offer. */
+  switchToFallback: (botId: string) => Promise<BotSummary>;
+  /** Sends the message a provider failure cut off again, on the agent's new model. */
+  resendAfterFallback: (input: ResendAfterFallbackInput) => Promise<QueuedMessageReceipt>;
+  dismissFallbackOffer: (botId: string) => Promise<void>;
+  /** The person asked to retry a failed provider now, even within its retry cooldown. */
+  retryProvider: (provider: AgentProviderId) => Promise<AgentProviderStatus>;
   onEvent: (listener: (event: AgentEvent) => void) => () => void;
 }
 

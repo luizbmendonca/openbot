@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { SessionConfig } from "@github/copilot-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { templatePrompt } from "../shared/agent-setup";
-import type { AgentEvent, ConnectionSetupSnapshot } from "../shared/ipc";
+import type { AgentEvent, ConnectionSetupSnapshot, ConversationSnapshot } from "../shared/ipc";
 import {
   type AgentProviderRuntime,
   AgentService,
@@ -3765,15 +3765,884 @@ describe.sequential("AgentService with GitHub Copilot", () => {
   });
 });
 
+describe.sequential("AgentService fallback model", () => {
+  it("offers the fallback only once the cut-off delivery is settled, switches only on confirmation and never resends", async () => {
+    const copilot = fakeCopilot();
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("missing fake");
+    let resolves = 0;
+    let releaseRestart: () => void = () => undefined;
+    const restartReleased = new Promise<void>((resolve) => {
+      releaseRestart = resolve;
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: {
+        copilot: {
+          ...runtime,
+          resolveCli: async (report) => {
+            resolves += 1;
+            if (resolves > 1) {
+              await restartReleased;
+              throw new Error("The Copilot runtime could not start.");
+            }
+            return runtime.resolveCli(report);
+          },
+        },
+      },
+    });
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await store.getOrCreate("scout", "Scout");
+    await service.updateBot({
+      botId: "chief",
+      model: "copilot:auto",
+      fallbackModel: "gpt-5.6-sol",
+    });
+    expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
+
+    await service.sendMessage({ botId: "chief", text: "Long task" });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
+    const deliveryId = service.listQueue("chief").deliveries[0]?.id;
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    await waitFor(() => (sdk.sessions.at(-1)?.sent.length ?? 0) > 0);
+    // The turn messages another agent before its runtime dies.
+    const config = sdk.created[0] as SessionConfig;
+    const sendTool = config.tools?.find((tool) => tool.name === "openbot__send_message");
+    await sendTool?.handler?.(
+      { recipientBotIds: ["scout"], text: "Please check the numbers" },
+      { sessionId: "s", toolCallId: "call-1", toolName: "openbot__send_message", arguments: {} },
+    );
+
+    sdk.exit();
+    // A restart is pending: the delivery awaits recovery and nothing is offered yet.
+    expect(service.listQueue("chief").deliveries[0]).toMatchObject({ awaitingRecovery: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
+    await expect(service.switchToFallback("chief")).rejects.toThrow("change its model instead");
+
+    releaseRestart();
+    await waitFor(() => service?.listQueue("chief").fallbackOffer?.kind === "switch");
+    const offered = service.listQueue("chief");
+    expect(offered.deliveries[0]).toMatchObject({ id: deliveryId, status: "interrupted" });
+    expect(offered.fallbackOffer).toMatchObject({
+      kind: "switch",
+      provider: "copilot",
+      fallbackModel: "gpt-5.6-sol",
+      settling: false,
+      uncertain: {
+        deliveryId,
+        text: "Long task",
+        sent: true,
+        resendable: true,
+        toolCalls: [
+          {
+            namespace: "openbot",
+            tool: "send_message",
+            label: "Message to Scout",
+            state: "confirmed",
+          },
+        ],
+      },
+    });
+    // The offer reached the renderer only with the delivery already settled.
+    const firstOffer = events.find(
+      (event) => event.type === "queue-changed" && event.snapshot.fallbackOffer,
+    );
+    if (firstOffer?.type !== "queue-changed") throw new Error("No offer was emitted.");
+    expect(firstOffer.snapshot.deliveries.some((delivery) => delivery.awaitingRecovery)).toBe(
+      false,
+    );
+
+    // Nothing switches without the person's confirmation.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(service.listBots().find((bot) => bot.id === "chief")?.model).toBe("copilot:auto");
+
+    const switched = await service.switchToFallback("chief");
+    expect(switched).toMatchObject({
+      model: "gpt-5.6-sol",
+      fallbackModel: "copilot:auto",
+      threadId: null,
+    });
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "resend",
+      provider: "copilot",
+      fallbackModel: "gpt-5.6-sol",
+      uncertain: { deliveryId, sent: true },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const longTaskStarts = async () =>
+      (await protocolMessages()).filter(
+        (message) =>
+          message.method === "turn/start" && JSON.stringify(message.params).includes("Long task"),
+      );
+    expect(await longTaskStarts()).toHaveLength(0);
+
+    // Only the explicit resend sends it again, once, on the fallback.
+    await service.resendAfterFallback("chief", deliveryId as string);
+    await waitFor(async () => (await longTaskStarts()).length === 1);
+    expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
+    await expect(service.resendAfterFallback("chief", deliveryId as string)).rejects.toThrow(
+      "can no longer be sent again",
+    );
+    const copilotSends = copilot.sdks.flatMap((candidate) =>
+      candidate.sessions.flatMap((session) => session.sent),
+    );
+    expect(copilotSends.filter((sent) => sent.prompt.includes("Long task"))).toHaveLength(1);
+  });
+
+  it("offers the switch when the provider fails a reply, and asks for a fallback when none is chosen", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      copilot.options,
+    );
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await service.sendMessage({ botId: "chief", text: "Write the report" });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
+    const deliveryId = service.listQueue("chief").deliveries[0]?.id;
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    await waitFor(() => (sdk.sessions.at(-1)?.sent.length ?? 0) > 0);
+    const session = sdk.sessions.at(-1);
+    session?.emit(copilotEvent("user.message", { content: "Write", clientTurnId: deliveryId }));
+    session?.emit(
+      copilotEvent("session.error", {
+        errorType: "quota",
+        message: "You have reached your premium request quota.",
+      }),
+    );
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "failed");
+    await waitFor(() => service?.listQueue("chief").fallbackOffer !== undefined);
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "switch",
+      provider: "copilot",
+      reason: "You have reached your premium request quota.",
+      fallbackModel: null,
+      uncertain: { deliveryId, sent: true, toolCalls: [] },
+    });
+    await expect(service.switchToFallback("chief")).rejects.toThrow("Choose a fallback model");
+    expect(service.listBots().find((bot) => bot.id === "chief")?.model).toBe("copilot:gpt-5.4");
+
+    await service.updateBot({ botId: "chief", fallbackModel: "gpt-5.6-luna" });
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      fallbackModel: "gpt-5.6-luna",
+    });
+    await service.dismissFallbackOffer("chief");
+    expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
+  });
+
+  /**
+   * Chief runs on Copilot with a fallback; its "Long task" reply calls send_message to Scout and
+   * then fails with the given Copilot error. Claude is the fake fallback provider.
+   */
+  async function failCopilotReply(
+    options: { error?: string; fallbackModel?: string; pauseWithAgentMessage?: boolean } = {},
+  ) {
+    const copilot = fakeCopilot();
+    const claude = fakeClaudeRuntime();
+    const claudeRuntime = claude.runtime as AgentProviderRuntime;
+    const control = { failClaude: false };
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: {
+        ...copilot.options.providers,
+        claude: {
+          ...claudeRuntime,
+          resolveCli: async (report) => {
+            if (control.failClaude) throw new Error("Claude could not start.");
+            return claudeRuntime.resolveCli(report);
+          },
+        },
+      },
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await store.getOrCreate("scout", "Scout");
+    await service.updateBot({
+      botId: "chief",
+      model: "copilot:gpt-5.4",
+      fallbackModel: (options.fallbackModel ?? "claude-opus-5") as never,
+    });
+    await service.sendMessage({ botId: "chief", text: "Long task" });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
+    const deliveryId = service.listQueue("chief").deliveries[0]?.id as string;
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    await waitFor(() => (sdk.sessions.at(-1)?.sent.length ?? 0) > 0);
+    const session = sdk.sessions.at(-1);
+    session?.emit(copilotEvent("user.message", { content: "Long", clientTurnId: deliveryId }));
+    const config = sdk.created[0] as SessionConfig;
+    const sendTool = config.tools?.find((tool) => tool.name === "openbot__send_message");
+    await sendTool?.handler?.(
+      { recipientBotIds: ["scout"], text: "Please check the numbers" },
+      { sessionId: "s", toolCallId: "call-1", toolName: "openbot__send_message", arguments: {} },
+    );
+    let agentMessageId: string | null = null;
+    if (options.pauseWithAgentMessage) {
+      // Queued before the failure, held by a paused queue.
+      await service.setQueuePaused("chief", true);
+      const receipt = await mailbox.enqueue({
+        sender: { kind: "bot", botId: "scout" },
+        recipientBotIds: ["chief"],
+        text: "Numbers from Scout",
+      });
+      agentMessageId = receipt.deliveries[0]?.id ?? null;
+    }
+    session?.emit(
+      copilotEvent("session.error", {
+        errorType: "quota",
+        message: options.error ?? "You have reached your premium request quota.",
+      }),
+    );
+    await waitFor(
+      () =>
+        service?.listQueue("chief").deliveries.find((delivery) => delivery.id === deliveryId)
+          ?.status === "failed",
+    );
+    return { service, copilot, claude, control, deliveryId, session, agentMessageId };
+  }
+
+  it("keeps the resend offer when the fallback provider fails to start, and resends exactly once", async () => {
+    const { service, claude, control, deliveryId } = await failCopilotReply();
+    await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
+    await service.switchToFallback("chief");
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "resend",
+      uncertain: { deliveryId },
+    });
+
+    // Claude's runtime dies and cannot start again: the resend fails and keeps its offer.
+    control.failClaude = true;
+    claude.client?.emit("exit", new Error("Claude exited"));
+    await expect(service.resendAfterFallback("chief", deliveryId)).rejects.toThrow();
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "resend",
+      uncertain: { deliveryId },
+    });
+    expect(claude.turns).toHaveLength(0);
+
+    control.failClaude = false;
+    // Two clicks at once: only one resend is queued.
+    const results = await Promise.allSettled([
+      service.resendAfterFallback("chief", deliveryId),
+      service.resendAfterFallback("chief", deliveryId),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    await waitFor(() => claude.turns.length === 1);
+    expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
+    await expect(service.resendAfterFallback("chief", deliveryId)).rejects.toThrow(
+      "can no longer be sent again",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(claude.turns).toHaveLength(1);
+  });
+
+  it("keeps the offer when a message queued before the failure starts, until the person writes", async () => {
+    const { service, claude, deliveryId, agentMessageId } = await failCopilotReply({
+      pauseWithAgentMessage: true,
+    });
+    await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
+    await service.switchToFallback("chief");
+    await service.setQueuePaused("chief", false);
+    // Scout's message, queued before the failure, runs on the fallback.
+    await waitFor(() => claude.turns.length === 1);
+    expect(
+      service.listQueue("chief").deliveries.find((delivery) => delivery.id === agentMessageId)
+        ?.status,
+    ).toBe("running");
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "resend",
+      uncertain: { deliveryId },
+    });
+
+    // Only the person's new message supersedes the offer.
+    await service.sendMessage({ botId: "chief", text: "Never mind" });
+    expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
+  });
+
+  it("replaces the open conversation with the fallback's new one, live and after a reload", async () => {
+    const { service, claude } = await failCopilotReply();
+    await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
+    const before = await service.readConversation("chief");
+    expect(before.messages.some((message) => message.text === "Long task")).toBe(true);
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    const conversationEvents = () =>
+      events.flatMap((event) =>
+        event.type === "conversation" && event.snapshot.botId === "chief" ? [event.snapshot] : [],
+      );
+
+    await service.switchToFallback("chief");
+    // The renderer ignores older revisions: the new conversation must come after the old one.
+    const switched = conversationEvents().at(-1);
+    expect(switched?.revision).toBeGreaterThan(before.revision);
+    expect(switched?.threadId).toBeNull();
+    // The message the agent sent Scout still waits for Scout, so it stays, after the note.
+    expect(switched?.messages.map((message) => message.text)).toEqual([
+      expect.stringMatching(
+        /^Switched to .+\. New conversation; earlier history stays with GitHub Copilot\.$/,
+      ),
+      "Please check the numbers",
+    ]);
+    expect(switched?.messages[0]).toMatchObject({ author: "system", itemType: "notice" });
+
+    const receipt = await service.sendMessage({
+      botId: "chief",
+      text: "Reply with exactly: LUNA AFTER SWITCH OK",
+    });
+    const deliveryId = receipt.deliveries[0]?.id as string;
+    await waitFor(() => claude.turns.length === 1);
+    const reply = { id: "reply-1", type: "agentMessage", text: "LUNA AFTER SWITCH OK" };
+    claude.client?.emit("notification", {
+      method: "item/completed",
+      params: { threadId: claude.threadId, turnId: "claude-turn-1", item: reply },
+    });
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: "claude-turn-1", status: "completed" } },
+    });
+    await waitFor(
+      () =>
+        service.listQueue("chief").deliveries.find((d) => d.id === deliveryId)?.status ===
+        "completed",
+    );
+
+    // Live: every emitted snapshot is newer than the last, and the latest shows the reply.
+    const revisions = conversationEvents().map((snapshot) => snapshot.revision);
+    expect(revisions).toEqual([...revisions].sort((left, right) => left - right));
+    const live = conversationEvents().at(-1);
+    const texts = (snapshot: ConversationSnapshot | undefined) =>
+      snapshot?.messages.map((message) => message.text) ?? [];
+    expect(live?.threadId).toBe(claude.threadId);
+    expect(texts(live)).toEqual([
+      expect.stringMatching(/^Switched to /),
+      "Please check the numbers",
+      "Reply with exactly: LUNA AFTER SWITCH OK",
+      "LUNA AFTER SWITCH OK",
+    ]);
+
+    // After a reload the thread is read again: the same conversation, the note included.
+    claude.readTurns = [
+      {
+        id: "claude-turn-1",
+        status: "completed",
+        items: [
+          {
+            id: "user-1",
+            type: "userMessage",
+            clientId: deliveryId,
+            content: [{ type: "text", text: "Reply with exactly: LUNA AFTER SWITCH OK" }],
+          },
+          reply,
+        ],
+      },
+    ];
+    const reloaded = await service.readConversation("chief");
+    expect(texts(reloaded)).toEqual(texts(live));
+    expect(reloaded.revision).toBeGreaterThan(live?.revision ?? 0);
+  });
+
+  it("starts the same new conversation on a manual provider change, with no note for an empty agent", async () => {
+    const { service } = await failCopilotReply();
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const changed = await service.readConversation("chief");
+    expect(changed.messages.map((message) => message.text)).toEqual([
+      expect.stringMatching(/earlier history stays with GitHub Copilot\.$/),
+      "Please check the numbers",
+    ]);
+
+    const fresh = await service.createBot();
+    await service.updateBot({ botId: fresh.id, model: "claude-opus-5" });
+    expect(
+      service.listBots().find((bot) => bot.id === fresh.id)?.conversationBreak,
+    ).toBeUndefined();
+    expect((await service.readConversation(fresh.id)).messages).toEqual([]);
+  });
+
+  /** A service with Copilot and Claude, and the agents "chief" and "sales". */
+  async function twoProviders() {
+    const copilot = fakeCopilot();
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: { ...copilot.options.providers, claude: claude.runtime },
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await store.getOrCreate("sales", "Sales");
+    return { service, copilot, claude };
+  }
+
+  it("carries deliveries queued, starting or running at a provider change, after its note", async () => {
+    const { service, copilot, claude } = await twoProviders();
+    const status = (botId: string, id: string) =>
+      service.listQueue(botId).deliveries.find((delivery) => delivery.id === id)?.status;
+    const texts = (snapshot: ConversationSnapshot) =>
+      snapshot.messages.map((message) => message.text);
+
+    // Sales runs a Copilot turn.
+    await service.updateBot({ botId: "sales", model: "copilot:gpt-5.4" });
+    const running = (await service.sendMessage({ botId: "sales", text: "Running one" }))
+      .deliveries[0]?.id as string;
+    await waitFor(() => status("sales", running) === "running");
+    await waitFor(() => (copilot.sdks[0]?.sessions.at(-1)?.sent.length ?? 0) > 0);
+
+    // Chief's Claude turn is starting, and another message waits behind it.
+    let releaseStart: () => void = () => undefined;
+    claude.turnStartGate = new Promise<void>((resolve) => {
+      releaseStart = resolve;
+    });
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const starting = (await service.sendMessage({ botId: "chief", text: "Starting one" }))
+      .deliveries[0]?.id as string;
+    await waitFor(() => claude.turns.length === 1);
+    expect(status("chief", starting)).toBe("starting");
+    const queued = (await service.sendMessage({ botId: "chief", text: "Queued one" })).deliveries[0]
+      ?.id as string;
+    expect(status("chief", queued)).toBe("queued");
+
+    await service.updateBot({ botId: "sales", model: "claude-opus-5" });
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+
+    const breakOf = (botId: string) =>
+      service.listBots().find((bot) => bot.id === botId)?.conversationBreak;
+    expect(breakOf("sales")?.carriedDeliveryIds).toEqual([running]);
+    expect(breakOf("chief")?.carriedDeliveryIds).toEqual([starting, queued]);
+    // They were sent before the change, yet the new conversation starts at its note.
+    expect(texts(await service.readConversation("sales"))).toEqual([
+      expect.stringMatching(/^Switched to .+ earlier history stays with GitHub Copilot\.$/),
+      "Running one",
+    ]);
+    expect(texts(await service.readConversation("chief"))).toEqual([
+      expect.stringMatching(/^Switched to .+ earlier history stays with Claude\.$/),
+      "Starting one",
+      "Queued one",
+    ]);
+    releaseStart();
+  });
+
+  it("keeps the new conversation when a read of the old thread finishes after the change", async () => {
+    const { service, claude } = await twoProviders();
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const deliveryId = (await service.sendMessage({ botId: "chief", text: "Old question" }))
+      .deliveries[0]?.id as string;
+    await waitFor(() => claude.turns.length === 1);
+    const reply = { id: "reply-1", type: "agentMessage", text: "Old answer" };
+    claude.client?.emit("notification", {
+      method: "item/completed",
+      params: { threadId: claude.threadId, turnId: "claude-turn-1", item: reply },
+    });
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: "claude-turn-1", status: "completed" } },
+    });
+    await waitFor(
+      () =>
+        service.listQueue("chief").deliveries.find((d) => d.id === deliveryId)?.status ===
+        "completed",
+    );
+    claude.readTurns = [
+      {
+        id: "claude-turn-1",
+        status: "completed",
+        items: [
+          {
+            id: "user-1",
+            type: "userMessage",
+            clientId: deliveryId,
+            content: [{ type: "text", text: "Old question" }],
+          },
+          reply,
+        ],
+      },
+    ];
+
+    // The person reloads; the old thread is still being read when the provider changes.
+    claude.reads = 0;
+    let releaseRead: () => void = () => undefined;
+    claude.readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const reading = service.readConversation("chief");
+    await waitFor(() => claude.reads === 1);
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    releaseRead();
+    const read = await reading;
+
+    const note = expect.stringMatching(/^Switched to .+ earlier history stays with Claude\.$/);
+    expect(read.threadId).toBeNull();
+    expect(read.messages.map((message) => message.text)).toEqual([note]);
+    const later = await service.readConversation("chief");
+    expect(later.threadId).toBeNull();
+    expect(later.messages.map((message) => message.text)).toEqual([note]);
+  });
+
+  it("names where the history stays when the agent switches back before anything new was said", async () => {
+    const { service } = await failCopilotReply();
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    const bot = service.listBots().find((candidate) => candidate.id === "chief");
+    expect(bot?.conversationBreak).toMatchObject({
+      fromModel: "copilot:gpt-5.4",
+      toModel: "copilot:gpt-5.4",
+    });
+    const back = await service.readConversation("chief");
+    expect(back.messages.map((message) => message.text)).toEqual([
+      expect.stringMatching(/^Switched to .+ earlier history stays with GitHub Copilot\.$/),
+      "Please check the numbers",
+    ]);
+  });
+
+  it("keeps a failure that reached the provider, with its journal, over a later unsent one", async () => {
+    const { service, session, deliveryId, agentMessageId } = await failCopilotReply({
+      pauseWithAgentMessage: true,
+    });
+    await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
+    // Scout's queued message then fails before it reaches Copilot.
+    if (session) session.sendError = new Error("Copilot refused the message.");
+    await service.setQueuePaused("chief", false);
+    await waitFor(
+      () =>
+        service.listQueue("chief").deliveries.find((delivery) => delivery.id === agentMessageId)
+          ?.status === "failed",
+    );
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "switch",
+      reason: "You have reached your premium request quota.",
+      uncertain: {
+        deliveryId,
+        sent: true,
+        toolCalls: [{ tool: "send_message", label: "Message to Scout" }],
+      },
+    });
+  });
+
+  it("offers no switch when a reply fails for a reason other than the provider", async () => {
+    const { service } = await failCopilotReply({
+      error: "The reply stream ended unexpectedly.",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
+    await expect(service.switchToFallback("chief")).rejects.toThrow("change its model instead");
+  });
+
+  it("asks for a fallback on another provider when the chosen one is on the failed provider", async () => {
+    const { service } = await failCopilotReply({ fallbackModel: "copilot:auto" });
+    await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "switch",
+      provider: "copilot",
+      fallbackModel: null,
+      fallbackOnFailedProvider: true,
+    });
+    await expect(service.switchToFallback("chief")).rejects.toThrow(
+      "on a provider other than GitHub Copilot",
+    );
+    expect(service.listBots().find((bot) => bot.id === "chief")?.model).toBe("copilot:gpt-5.4");
+  });
+
+  it("offers nothing to an agent whose provider works", async () => {
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", fallbackModel: "claude-opus-5" });
+    expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
+    await expect(service.switchToFallback("chief")).rejects.toThrow("change its model instead");
+    expect(service.listBots().find((bot) => bot.id === "chief")?.model).toBe("gpt-5.6-luna");
+  });
+});
+
+describe.sequential("AgentService provider retry cooldown", () => {
+  /** A Copilot whose runtime install fails until `control.failing` is false. */
+  function failingCopilot(options: { cooldownMs?: number; now?: () => number } = {}) {
+    const copilot = fakeCopilot();
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("Missing Copilot runtime.");
+    const control = { failing: true, gate: null as Promise<void> | null };
+    const resolveCli = vi.fn(async (report?: (message: string) => void) => {
+      if (control.gate) await control.gate;
+      if (control.failing) {
+        throw new CodexCliError(
+          "Could not download the Copilot runtime (EACCES: permission denied). Check your internet connection and the permissions of Bastion's data folder, then use Retry.",
+          "invalid",
+        );
+      }
+      return runtime.resolveCli(report);
+    });
+    const allowRetry = vi.fn();
+    const { store, mailbox } = stores();
+    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: {
+        copilot: {
+          ...runtime,
+          resolveCli,
+          allowRetry,
+          probe: async () => ({ version: null, message: null }),
+        },
+      },
+      providerRetryCooldownMs: options.cooldownMs ?? 60_000,
+      ...(options.now ? { now: options.now } : {}),
+    });
+    service = agents;
+    return { agents, store, control, resolveCli, allowRetry, copilot };
+  }
+
+  const copilotState = (agents: AgentService) =>
+    agents.getStatus().providers?.find((provider) => provider.id === "copilot")?.state;
+
+  it("never retries a failed Copilot install from conversation reads or drains within the cooldown", async () => {
+    let now = 1_000_000;
+    const { agents, store, control, resolveCli, allowRetry } = failingCopilot({
+      now: () => now,
+    });
+    await agents.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "copilot:auto", fallbackModel: "gpt-5.6-sol" });
+    const events: AgentEvent[] = [];
+    agents.on("event", (event) => events.push(event));
+
+    // The first read starts Copilot, which fails to install.
+    await expect(agents.readConversation("chief")).resolves.toMatchObject({ botId: "chief" });
+    expect(resolveCli).toHaveBeenCalledTimes(1);
+    expect(copilotState(agents)).toBe("error");
+    const offer = agents.listQueue("chief").fallbackOffer;
+    expect(offer).toMatchObject({ kind: "switch", fallbackModel: "gpt-5.6-sol" });
+
+    // A renderer reading the conversation again and again downloads nothing and never throws.
+    for (let read = 0; read < 50; read += 1) {
+      await expect(agents.readConversation("chief")).resolves.toMatchObject({ botId: "chief" });
+    }
+    // The offer the person sees stays the same throughout.
+    expect(agents.listQueue("chief").fallbackOffer).toEqual(offer);
+    await agents.enqueueRoutineMessage({
+      botId: "chief",
+      text: "Routine while Copilot is down",
+      idempotencyKey: "routine.cooldown.1",
+    });
+    // The routine's delivery fails on its own drain, after the mailbox writes: wait for that.
+    await waitFor(() =>
+      events.some(
+        (event) =>
+          event.type === "error" &&
+          event.botId === "chief" &&
+          event.code === "delivery_start_failed",
+      ),
+    );
+    // Then leave room for any duplicate report or extra install attempt to show up.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(resolveCli).toHaveBeenCalledTimes(1);
+    expect(allowRetry).not.toHaveBeenCalled();
+    // Only the routine's own delivery reports its failure, once; the reads report nothing.
+    expect(
+      events
+        .filter((event) => event.type === "error" && event.botId === "chief")
+        .map((event) => (event.type === "error" ? event.code : null)),
+    ).toEqual(["delivery_start_failed"]);
+    expect(agents.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "switch",
+      reason: offer?.reason,
+    });
+    expect(
+      events.filter((event) => event.type === "status" && event.status.phase !== "ready"),
+    ).toEqual([]);
+
+    // Once the cooldown passes, an implicit read may try once more, then waits again.
+    now += 60_000;
+    await agents.readConversation("chief");
+    expect(resolveCli).toHaveBeenCalledTimes(2);
+    for (let read = 0; read < 10; read += 1) await agents.readConversation("chief");
+    expect(resolveCli).toHaveBeenCalledTimes(2);
+
+    // The person's Retry bypasses the cooldown at once.
+    control.failing = false;
+    await expect(agents.checkProvider("copilot")).resolves.toMatchObject({ state: "available" });
+    expect(allowRetry).toHaveBeenCalledTimes(1);
+    expect(resolveCli).toHaveBeenCalledTimes(3);
+    await waitFor(() => !agents.listQueue("chief").fallbackOffer);
+  });
+
+  it("retries a failed Copilot once when its cooldown ends, only while an agent uses it", async () => {
+    const cooldownMs = 250;
+    const unused = failingCopilot({ cooldownMs });
+    await unused.agents.initialize();
+    await unused.agents.checkProvider("copilot");
+    expect(unused.resolveCli).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, cooldownMs + 150));
+    // No agent runs on Copilot: nothing retries it.
+    expect(unused.resolveCli).toHaveBeenCalledTimes(1);
+    await unused.agents.stop();
+
+    const used = failingCopilot({ cooldownMs });
+    await used.store.getOrCreate("chief");
+    await used.store.updateBot({ botId: "chief", model: "copilot:auto" });
+    await used.agents.initialize();
+    expect(used.resolveCli).toHaveBeenCalledTimes(1);
+    expect(copilotState(used.agents)).toBe("error");
+    // One automatic retry when the cooldown ends; a failed one waits a whole cooldown again.
+    await waitFor(() => used.resolveCli.mock.calls.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, cooldownMs / 2));
+    expect(used.resolveCli).toHaveBeenCalledTimes(2);
+    used.control.failing = false;
+    await waitFor(() => copilotState(used.agents) === "available");
+    expect(used.resolveCli).toHaveBeenCalledTimes(3);
+    await new Promise((resolve) => setTimeout(resolve, cooldownMs + 100));
+    expect(used.resolveCli).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry a Copilot that needs sign-in by itself when its cooldown ends", async () => {
+    const cooldownMs = 150;
+    const copilot = fakeCopilot({
+      configure: (sdk) => {
+        sdk.auth = { isAuthenticated: false, statusMessage: "Not logged in" };
+      },
+    });
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("Missing Copilot runtime.");
+    const resolveCli = vi.fn(runtime.resolveCli);
+    const { store, mailbox } = stores();
+    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: { copilot: { ...runtime, resolveCli } },
+      providerRetryCooldownMs: cooldownMs,
+    });
+    service = agents;
+    await agents.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "copilot:auto" });
+    await agents.readConversation("chief");
+    expect(copilotState(agents)).toBe("sign-in-required");
+    const starts = resolveCli.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, cooldownMs + 150));
+    expect(resolveCli).toHaveBeenCalledTimes(starts);
+  });
+
+  it("tries a cooling-down Copilot once when the person sends a message", async () => {
+    let now = 1_000_000;
+    const { agents, store, control, resolveCli, allowRetry } = failingCopilot({
+      now: () => now,
+    });
+    await agents.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "copilot:auto" });
+    await agents.readConversation("chief");
+    expect(resolveCli).toHaveBeenCalledTimes(1);
+    expect(copilotState(agents)).toBe("error");
+
+    // Within the cooldown, the message is an explicit action: one start, with the runtime retry
+    // allowed, and nothing else.
+    now += 1_000;
+    await expect(agents.sendMessage({ botId: "chief", text: "Still there?" })).rejects.toThrow(
+      /Could not download the Copilot runtime/,
+    );
+    expect(allowRetry).toHaveBeenCalledTimes(1);
+    expect(resolveCli).toHaveBeenCalledTimes(2);
+
+    control.failing = false;
+    await expect(agents.sendMessage({ botId: "chief", text: "And now?" })).resolves.toMatchObject({
+      deliveries: [expect.anything()],
+    });
+    expect(allowRetry).toHaveBeenCalledTimes(2);
+    expect(resolveCli).toHaveBeenCalledTimes(3);
+    expect(copilotState(agents)).toBe("available");
+  });
+
+  it("honours a switch offer the person saw while Copilot retries, and refuses it once Copilot works", async () => {
+    const { agents, store, control } = failingCopilot();
+    await agents.initialize();
+    await store.getOrCreate("chief");
+    await store.getOrCreate("scout", "Scout");
+    for (const botId of ["chief", "scout"]) {
+      await store.updateBot({ botId, model: "copilot:auto", fallbackModel: "gpt-5.6-sol" });
+    }
+    await agents.readConversation("chief");
+    expect(agents.listQueue("chief").fallbackOffer).toMatchObject({ kind: "switch" });
+    expect(agents.listQueue("scout").fallbackOffer).toMatchObject({ kind: "switch" });
+
+    // The person retries; while Copilot is checking again, the offer does not flicker away.
+    let release: () => void = () => undefined;
+    control.gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const retry = agents.checkProvider("copilot");
+    await waitFor(() => copilotState(agents) === "checking");
+    expect(agents.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "switch",
+      reason: expect.stringContaining("Could not download the Copilot runtime"),
+    });
+    await expect(agents.switchToFallback("chief")).resolves.toMatchObject({
+      model: "gpt-5.6-sol",
+    });
+    release();
+    control.gate = null;
+    await retry;
+
+    // Copilot recovers: the stale banner's switch is refused with its reason, and the offer goes.
+    control.failing = false;
+    await agents.checkProvider("copilot");
+    expect(copilotState(agents)).toBe("available");
+    await expect(agents.switchToFallback("scout")).rejects.toThrow(
+      "GitHub Copilot is working again, so this agent keeps its model",
+    );
+    expect(agents.listQueue("scout")).not.toHaveProperty("fallbackOffer");
+    expect(agents.listBots().find((bot) => bot.id === "scout")?.model).toBe("copilot:auto");
+  });
+
+  it("keeps the local conversation without an error card when the Copilot session is gone", async () => {
+    const copilot = fakeCopilot({
+      configure: (sdk) => {
+        sdk.resumeSession = async () => {
+          throw new Error("Request session.getMessages failed with message: Session not found");
+        };
+      },
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "codex",
+      copilot.options,
+    );
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "copilot:auto" });
+    await store.setThreadId("chief", "copilot-session-gone");
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await expect(service.readConversation("chief")).resolves.toMatchObject({
+      botId: "chief",
+      threadId: "copilot-session-gone",
+    });
+    expect(events.filter((event) => event.type === "error")).toEqual([]);
+  });
+});
+
 function fakeClaudeRuntime() {
   const state = {
     clients: [] as Array<EventEmitter & AgentClientLike>,
     client: null as (EventEmitter & AgentClientLike) | null,
     threadId: "claude-thread",
     turns: [] as string[],
+    /** The turns thread/read returns. */
+    readTurns: [] as unknown[],
     responses: [] as Array<{ id: unknown; result: unknown }>,
     /** When set, turn/start is recorded but answers only once this settles. */
     turnStartGate: null as Promise<void> | null,
+    /** When set, thread/read answers only once this settles. */
+    readGate: null as Promise<void> | null,
+    /** The thread/read requests received. */
+    reads: 0,
     runtime: null as unknown as NonNullable<AgentServiceOptions["providers"]>["claude"],
   };
   state.runtime = {
@@ -3797,8 +4666,12 @@ function fakeClaudeRuntime() {
             case "thread/start":
             case "thread/resume":
               return { thread: { id: state.threadId } };
-            case "thread/read":
-              return { thread: { id: state.threadId, turns: [] } };
+            case "thread/read": {
+              const thread = { id: state.threadId, turns: state.readTurns };
+              state.reads += 1;
+              if (state.readGate) await state.readGate;
+              return { thread };
+            }
             case "turn/start": {
               const id = `claude-turn-${state.turns.length + 1}`;
               state.turns.push(id);

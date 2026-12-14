@@ -22,7 +22,7 @@ import type {
   UpdateStatus,
 } from "../../shared/ipc";
 import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
-import { AGENT_PROVIDER_IDS } from "../../shared/providers";
+import { AGENT_PROVIDER_IDS, providerOfModel } from "../../shared/providers";
 import type { ResearchBoard } from "../../shared/research";
 import type { RoutineBoard } from "../../shared/routines";
 import type { AgentWritingMode } from "./components/AgentSetupFlow";
@@ -71,6 +71,20 @@ const FALLBACK_UPDATE_STATUS: UpdateStatus = {
 };
 
 type PromptEvent = Extract<AgentEvent, { type: "prompt" }>;
+
+/**
+ * After a conversation failed to load, it is read again by itself no sooner than this: a failing
+ * read never turns into a request loop.
+ */
+const CONVERSATION_RETRY_MS = 5_000;
+
+interface ConversationLoad {
+  inFlight: boolean;
+  /** Asked again while a read was in flight: read once more when it ends. */
+  again: boolean;
+  failedAt: number | null;
+  timer?: ReturnType<typeof setTimeout>;
+}
 
 const LEFT_PANEL_STORAGE_KEY = "openbot:left-panel-width";
 const LEFT_PANEL_COLLAPSED_STORAGE_KEY = "openbot:left-panel-collapsed";
@@ -142,6 +156,7 @@ export function App() {
   );
   const pendingConversationSnapshots = new Map<string, ConversationSnapshot>();
   const recentReplyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const conversationLoads = new Map<string, ConversationLoad>();
   let conversationFrame: number | undefined;
 
   const activeBot = createMemo(
@@ -177,6 +192,8 @@ export function App() {
       if (conversationFrame !== undefined) cancelAnimationFrame(conversationFrame);
       for (const timer of recentReplyTimers.values()) clearTimeout(timer);
       recentReplyTimers.clear();
+      for (const load of conversationLoads.values()) if (load.timer) clearTimeout(load.timer);
+      conversationLoads.clear();
     });
     void Promise.resolve()
       .then(() => window.openbot.email.board())
@@ -234,20 +251,81 @@ export function App() {
       .catch(() => undefined);
   });
 
+  // Only whether chat is ready, or whether the active agent's own provider is available, reloads
+  // the conversation: a provider flapping between checking and failed must not re-read it each time.
+  const chatReady = createMemo(() => agentStatus().phase === "ready");
+  const activeProviderAvailable = createMemo(() => {
+    const model = activeBot()?.model;
+    if (!model) return false;
+    const provider = providerOfModel(model);
+    return (
+      (agentStatus().providers ?? []).find((candidate) => candidate.id === provider)?.state ===
+      "available"
+    );
+  });
   createEffect(() => {
     const botId = activeBotId();
-    agentStatus().phase;
+    chatReady();
+    activeProviderAvailable();
     if (!botId) return;
+    loadConversation(botId);
+  });
+
+  /**
+   * Reads an agent's conversation and queue: one read per agent at a time, and after a failed
+   * read the next one waits CONVERSATION_RETRY_MS, so an error never re-triggers a read loop.
+   */
+  function loadConversation(botId: string) {
+    let load = conversationLoads.get(botId);
+    if (!load) {
+      load = { inFlight: false, again: false, failedAt: null };
+      conversationLoads.set(botId, load);
+    }
+    const current = load;
+    if (current.inFlight) {
+      current.again = true;
+      return;
+    }
+    if (current.timer) return;
+    const wait =
+      current.failedAt === null ? 0 : current.failedAt + CONVERSATION_RETRY_MS - Date.now();
+    if (wait > 0) {
+      current.timer = setTimeout(() => {
+        current.timer = undefined;
+        loadConversation(botId);
+      }, wait);
+      return;
+    }
+    current.inFlight = true;
     void Promise.all([
       window.openbot.agent.readConversation(botId),
       window.openbot.agent.listQueue(botId),
     ])
       .then(([snapshot, queue]) => {
-        setQueues((current) => ({ ...current, [botId]: queue }));
+        current.failedAt = null;
+        setQueues((queues) => ({ ...queues, [botId]: queue }));
         scheduleConversation(snapshot);
       })
-      .catch((error) => appendUiError(botId, error, "Load failed"));
-  });
+      .catch((error) => {
+        current.failedAt = Date.now();
+        appendUiError(botId, error, "Load failed");
+        // A first load that fails still shows its error card, and reads once more by itself
+        // after the backoff, through the same one-in-flight and backoff rules.
+        if (conversationLoaded()[botId] === true) return;
+        setConversationLoaded((loaded) => ({ ...loaded, [botId]: true }));
+        if (current.timer) return;
+        current.timer = setTimeout(() => {
+          current.timer = undefined;
+          if (conversationLoads.get(botId) === current) loadConversation(botId);
+        }, CONVERSATION_RETRY_MS);
+      })
+      .finally(() => {
+        current.inFlight = false;
+        if (!current.again) return;
+        current.again = false;
+        loadConversation(botId);
+      });
+  }
 
   function handleAgentEvent(event: AgentEvent) {
     switch (event.type) {
@@ -617,6 +695,71 @@ export function App() {
       .catch((error) => appendUiError(bot.id, error, "Resume failed"));
   }
 
+  async function switchToFallback(): Promise<void> {
+    const bot = activeBot();
+    if (!bot) return;
+    try {
+      const stored = await window.openbot.agent.switchToFallback(bot.id);
+      const existing = botList().find((candidate) => candidate.id === bot.id);
+      if (existing) Object.assign(existing, toBotProfile(stored));
+    } catch (error) {
+      // A refused switch may have changed the offer: show the one that stands now.
+      await refreshQueue(bot.id);
+      throw new Error(ipcErrorMessage(error));
+    }
+  }
+
+  async function resendAfterFallback(deliveryId: string): Promise<void> {
+    const bot = activeBot();
+    if (!bot) return;
+    try {
+      await window.openbot.agent.resendAfterFallback({ botId: bot.id, deliveryId });
+    } catch (error) {
+      await refreshQueue(bot.id);
+      throw new Error(ipcErrorMessage(error));
+    }
+  }
+
+  async function refreshQueue(botId: string): Promise<void> {
+    try {
+      const queue = await window.openbot.agent.listQueue(botId);
+      setQueues((current) => ({ ...current, [botId]: queue }));
+    } catch {
+      // The queue event that follows shows it.
+    }
+  }
+
+  /** The person's explicit Retry of a failed provider: it bypasses the retry cooldown. */
+  async function retryProvider(provider: AgentProviderId): Promise<void> {
+    try {
+      const status = await window.openbot.agent.retryProvider(provider);
+      setAgentStatus((current) => ({
+        ...current,
+        providers: (current.providers ?? []).some((candidate) => candidate.id === provider)
+          ? (current.providers ?? []).map((candidate) =>
+              candidate.id === provider ? status : candidate,
+            )
+          : [...(current.providers ?? []), status],
+      }));
+      if (status.state === "available") {
+        await window.openbot.agent
+          .listModels()
+          .then(setModelOptions)
+          .catch(() => undefined);
+      }
+    } catch (error) {
+      throw new Error(ipcErrorMessage(error));
+    }
+  }
+
+  function dismissFallbackOffer() {
+    const bot = activeBot();
+    if (!bot) return;
+    void window.openbot.agent
+      .dismissFallbackOffer(bot.id)
+      .catch((error) => appendUiError(bot.id, error, "Dismiss failed"));
+  }
+
   function stopActiveTurn() {
     const bot = activeBot();
     if (!bot) return;
@@ -639,21 +782,28 @@ export function App() {
     return usage;
   }
 
+  /** One card per distinct error: the same error again does not add another card. */
   function appendUiError(botId: string, error: unknown, status: string) {
     const body = error instanceof Error ? error.message : String(error);
-    setUiErrors((current) => ({
-      ...current,
-      [botId]: [
-        ...(current[botId] ?? []),
-        {
-          id: `ui-${Date.now()}-${Math.random()}`,
-          author: "bot",
-          body,
-          time: formatTime(new Date().toISOString()),
-          status,
-        },
-      ],
-    }));
+    setUiErrors((current) => {
+      const existing = current[botId] ?? [];
+      if (existing.some((message) => message.body === body)) {
+        return current;
+      }
+      return {
+        ...current,
+        [botId]: [
+          ...existing,
+          {
+            id: `ui-${Date.now()}-${Math.random()}`,
+            author: "bot",
+            body,
+            time: formatTime(new Date().toISOString()),
+            status,
+          },
+        ],
+      };
+    });
   }
 
   const activeQueue = createMemo(() => {
@@ -723,6 +873,7 @@ export function App() {
             agentStatus={agentStatus()}
             platform={appInfo()?.platform ?? "darwin"}
             onSave={saveSetup}
+            onRetryProvider={retryProvider}
           />
         }
       >
@@ -810,6 +961,10 @@ export function App() {
             onAnswerPrompt={answerPrompt}
             onCancelQueuedMessage={cancelQueuedMessage}
             onResumeQueue={resumeQueue}
+            onSwitchToFallback={switchToFallback}
+            onRetryProvider={retryProvider}
+            onResendAfterFallback={resendAfterFallback}
+            onDismissFallbackOffer={dismissFallbackOffer}
             onActivateBrowserTab={activateBrowserTab}
             onCloseBrowserTab={closeBrowserTab}
             onToggleLeftSidebar={() => setSidebarCollapsed(false)}
@@ -884,6 +1039,7 @@ export function App() {
               agentStatus={agentStatus()}
               platform={appInfo()?.platform ?? "darwin"}
               onSave={saveSetup}
+              onRetryProvider={retryProvider}
               onClose={() => setPermissionsOpen(false)}
             />
           </Show>
@@ -914,6 +1070,7 @@ function toBotProfile(stored: BotSummary): BotProfile {
     avatarShape: normalizeAvatarShape(stored.avatarShape) ?? DEFAULT_AVATAR_SHAPE,
     avatarColor: stored.avatarColor ?? "auto",
     acceptsResearch: stored.acceptsResearch === true,
+    fallbackModel: stored.fallbackModel ?? null,
     time: stored.updatedAt ? formatTime(stored.updatedAt) : "now",
     preview: cleanPreview(stored.preview),
   };
@@ -976,4 +1133,10 @@ function withoutBot<T>(values: Record<string, T>, botId: string): Record<string,
   const next = { ...values };
   delete next[botId];
   return next;
+}
+
+/** Electron prefixes errors thrown in the main process; show the person only the reason. */
+function ipcErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "");
 }

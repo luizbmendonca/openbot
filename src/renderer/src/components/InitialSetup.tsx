@@ -20,8 +20,18 @@ interface InitialSetupProps {
   agentStatus: AgentStatus;
   platform: DesktopPlatform;
   onSave: (provider: AgentProviderId) => Promise<void>;
+  /** Retries a provider that failed, at the person's request. */
+  onRetryProvider?: (provider: AgentProviderId) => Promise<void>;
   onClose?: () => void;
 }
+
+/** Provider states a Retry can fix once the cause is gone. */
+const RETRYABLE_STATES = new Set<AgentProviderState>([
+  "error",
+  "sign-in-required",
+  "not-installed",
+  "outdated",
+]);
 
 const PROVIDERS: Array<{
   id: AgentProviderId;
@@ -59,6 +69,7 @@ export function InitialSetup(props: InitialSetupProps) {
   );
   const [permissions, setPermissions] = createSignal(EMPTY_PERMISSIONS);
   const [saving, setSaving] = createSignal(false);
+  const [retrying, setRetrying] = createSignal(false);
   const [permissionBusy, setPermissionBusy] = createSignal<MacPermissionId | null>(null);
   const [error, setError] = createSignal("");
   const providerOptions = createMemo<ProviderPickerOption[]>(() =>
@@ -139,6 +150,26 @@ export function InitialSetup(props: InitialSetupProps) {
       setError(errorMessage(cause, `${APP_NAME} could not open this macOS permission.`));
     } finally {
       setPermissionBusy(null);
+    }
+  }
+
+  /** The selected provider failed: the person may retry it once its cause is fixed. */
+  const retryableOption = createMemo(() => {
+    const option = selectedOption();
+    return option && props.onRetryProvider && RETRYABLE_STATES.has(option.state) ? option : null;
+  });
+
+  async function retry(): Promise<void> {
+    const option = retryableOption();
+    if (!option || retrying()) return;
+    setRetrying(true);
+    setError("");
+    try {
+      await props.onRetryProvider?.(option.id);
+    } catch (cause) {
+      setError(ipcErrorMessage(errorMessage(cause, `${APP_NAME} could not retry ${option.name}.`)));
+    } finally {
+      setRetrying(false);
     }
   }
 
@@ -251,6 +282,18 @@ export function InitialSetup(props: InitialSetupProps) {
         </Show>
 
         <div class="initial-setup-actions">
+          <Show when={retryableOption()}>
+            {(option) => (
+              <button
+                type="button"
+                class="initial-setup-secondary"
+                disabled={retrying() || saving()}
+                onClick={() => void retry()}
+              >
+                {retrying() ? `Retrying ${option().name}…` : `Retry ${option().name}`}
+              </button>
+            )}
+          </Show>
           <Show when={props.reviewing}>
             <button type="button" class="initial-setup-secondary" onClick={props.onClose}>
               Cancel

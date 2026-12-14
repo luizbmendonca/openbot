@@ -20,6 +20,11 @@ interface ProviderModelPickerProps {
   /** Warn that a model of another provider starts without this agent's history. */
   warnOnProviderSwitch?: boolean;
   onChange: (model: AgentModelId) => void;
+  /** The agent's fallback model; the picker offers it only when onFallbackChange is set. */
+  fallbackModel?: AgentModelId | null;
+  onFallbackChange?: (model: AgentModelId | null) => void;
+  /** Retries a provider that failed, at the person's request. */
+  onRetryProvider?: (provider: AgentProviderId) => Promise<void>;
 }
 
 const PROVIDERS: AgentProviderId[] = ["claude", "codex", "copilot"];
@@ -43,6 +48,21 @@ export function effectiveModel(
 
 export function ProviderModelPicker(props: ProviderModelPickerProps) {
   const [open, setOpen] = createSignal(false);
+  const [retrying, setRetrying] = createSignal(false);
+  const [retryError, setRetryError] = createSignal<string | null>(null);
+  async function retryRailProvider(): Promise<void> {
+    const retry = props.onRetryProvider;
+    if (!retry || retrying()) return;
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      await retry(railProvider());
+    } catch (error) {
+      setRetryError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRetrying(false);
+    }
+  }
   const value = createMemo(() =>
     effectiveModel(props.value, props.modelOptions, props.agentStatus),
   );
@@ -80,6 +100,33 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
       railModels().length > 0 &&
       railModels().every((option) => option.id === COPILOT_AUTO),
   );
+  /**
+   * Every model but the agent's own on a provider that can run it (a lazy one connects when
+   * used), plus a stored fallback the catalog no longer lists.
+   */
+  const fallbackChoices = createMemo(() => {
+    const usable = new Set(
+      PROVIDERS.filter((provider) =>
+        ["available", "not-started", "checking"].includes(
+          providerAvailability(props.agentStatus, props.modelOptions, provider).state,
+        ),
+      ),
+    );
+    const choices = props.modelOptions.filter(
+      (option) => option.id !== value() && usable.has(providerForModel(option.id)),
+    );
+    const stored = props.fallbackModel;
+    if (stored && stored !== value() && !choices.some((option) => option.id === stored)) {
+      choices.push({
+        id: stored,
+        name: unqualifyModel(stored),
+        description: "",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["medium"],
+      });
+    }
+    return choices;
+  });
   const switchesProvider = createMemo(
     () => props.warnOnProviderSwitch !== false && railProvider() !== activeProvider(),
   );
@@ -255,9 +302,30 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
             </div>
             <Show when={railProblem()}>
               {(problem) => (
-                <p class="provider-model-unavailable" role="note">
-                  {problem()}
-                </p>
+                <>
+                  <p class="provider-model-unavailable" role="note">
+                    {problem()}
+                  </p>
+                  <Show when={props.onRetryProvider}>
+                    <button
+                      type="button"
+                      class="provider-model-retry"
+                      disabled={retrying()}
+                      onClick={() => void retryRailProvider()}
+                    >
+                      {retrying()
+                        ? `Retrying ${providerName(railProvider())}…`
+                        : `Retry ${providerName(railProvider())}`}
+                    </button>
+                  </Show>
+                  <Show when={retryError()}>
+                    {(message) => (
+                      <p class="provider-model-unavailable" role="alert">
+                        {message()}
+                      </p>
+                    )}
+                  </Show>
+                </>
               )}
             </Show>
             <Show when={switchesProvider() && !railProblem()}>
@@ -331,6 +399,55 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                   }}
                 </For>
               </div>
+            </Show>
+            <Show when={props.onFallbackChange}>
+              {(onFallbackChange) => (
+                <label class="provider-model-fallback">
+                  <span>Fallback model</span>
+                  <select
+                    aria-label="Fallback model"
+                    value={props.fallbackModel ?? ""}
+                    onChange={(event) => {
+                      const next = event.currentTarget.value;
+                      onFallbackChange()(next ? (next as AgentModelId) : null);
+                    }}
+                  >
+                    <option value="" selected={!props.fallbackModel}>
+                      None
+                    </option>
+                    <For each={PROVIDERS}>
+                      {(provider) => (
+                        <Show
+                          when={fallbackChoices().some(
+                            (option) => providerForModel(option.id) === provider,
+                          )}
+                        >
+                          <optgroup label={providerName(provider)}>
+                            <For
+                              each={fallbackChoices().filter(
+                                (option) => providerForModel(option.id) === provider,
+                              )}
+                            >
+                              {(option) => (
+                                <option
+                                  value={option.id}
+                                  selected={option.id === props.fallbackModel}
+                                >
+                                  {`${providerName(provider)} · ${displayModelName(option.name, option.id)}`}
+                                </option>
+                              )}
+                            </For>
+                          </optgroup>
+                        </Show>
+                      )}
+                    </For>
+                  </select>
+                  <small>
+                    If {providerName(activeProvider())} fails, Bastion offers this model and
+                    switches only after you confirm.
+                  </small>
+                </label>
+              )}
             </Show>
           </div>
         </div>

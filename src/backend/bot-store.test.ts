@@ -474,6 +474,112 @@ describe("BotStore", () => {
     expect(reopened.list().find((bot) => bot.id === "chief")?.model).toBe("copilot:gpt-5.4");
   });
 
+  it("stores a fallback model across restarts, clears it and swaps it on a switch", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    const created = await store.getOrCreate("chief");
+    expect(created.fallbackModel).toBeNull();
+    await store.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await store.setThreadId("chief", "copilot-session");
+    const withFallback = await store.updateBot({ botId: "chief", fallbackModel: "gpt-5.6-sol" });
+    expect(withFallback.fallbackModel).toBe("gpt-5.6-sol");
+    await store.flush();
+
+    const reopened = new BotStore(userData, join(root, "home"));
+    await reopened.initialize();
+    expect(reopened.list().find((bot) => bot.id === "chief")?.fallbackModel).toBe("gpt-5.6-sol");
+
+    await expect(
+      reopened.updateBot({ botId: "chief", fallbackModel: "copilot:gpt-5.4" }),
+    ).rejects.toThrow("must differ");
+    await expect(
+      reopened.updateBot({ botId: "chief", fallbackModel: "not-a-model" as never }),
+    ).rejects.toThrow("Invalid fallback model");
+
+    // Switching to the fallback clears the native session and keeps the pair the other way round.
+    const switched = await reopened.updateBot({ botId: "chief", model: "gpt-5.6-sol" });
+    expect(switched).toMatchObject({
+      model: "gpt-5.6-sol",
+      fallbackModel: "copilot:gpt-5.4",
+      threadId: null,
+    });
+
+    const cleared = await reopened.updateBot({ botId: "chief", fallbackModel: null });
+    expect(cleared.fallbackModel).toBeNull();
+  });
+
+  it("reads an unknown or invalid stored fallback as none instead of refusing the state", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.getOrCreate("legacy");
+    await store.getOrCreate("same");
+    await store.flush();
+    const statePath = join(userData, "bots.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    for (const bot of state.bots) {
+      if (bot.id === "chief") bot.fallbackModel = "gemini:future-model";
+      if (bot.id === "legacy") delete bot.fallbackModel;
+      if (bot.id === "same") bot.fallbackModel = bot.model;
+    }
+    await writeFile(statePath, JSON.stringify(state));
+
+    const reopened = new BotStore(userData, join(root, "home"));
+    await reopened.initialize();
+    expect(reopened.list().map((bot) => [bot.id, bot.fallbackModel])).toEqual(
+      expect.arrayContaining([
+        ["chief", null],
+        ["legacy", null],
+        ["same", null],
+      ]),
+    );
+  });
+
+  it("keeps a valid stored conversation break and drops a malformed one instead of refusing the state", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    const valid = {
+      at: "2026-12-14T10:00:00.000Z",
+      fromModel: "copilot:gpt-5.4",
+      toModel: "claude-opus-5",
+      carriedDeliveryIds: ["delivery-1"],
+    };
+    const malformed: Record<string, unknown> = {
+      "bad-time": { ...valid, at: "not a time" },
+      "no-time": { ...valid, at: undefined },
+      "bad-from": { ...valid, fromModel: "gemini:future-model" },
+      "bad-to": { ...valid, toModel: 42 },
+      "bad-ids": { ...valid, carriedDeliveryIds: ["delivery-1", 7] },
+      "no-ids": { ...valid, carriedDeliveryIds: "delivery-1" },
+      "not-a-record": "2026-12-14T10:00:00.000Z",
+    };
+    for (const id of ["valid", ...Object.keys(malformed)]) await store.getOrCreate(id);
+    await store.setConversationBreak("valid", valid as never);
+    await store.flush();
+    const statePath = join(userData, "bots.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    for (const bot of state.bots) {
+      if (bot.id in malformed) bot.conversationBreak = malformed[bot.id];
+    }
+    await writeFile(statePath, JSON.stringify(state));
+
+    const reopened = new BotStore(userData, join(root, "home"));
+    await reopened.initialize();
+    const breaks = new Map(reopened.list().map((bot) => [bot.id, bot.conversationBreak]));
+    expect(breaks.get("valid")).toEqual(valid);
+    for (const id of Object.keys(malformed)) expect(breaks.get(id)).toBeUndefined();
+    expect(reopened.list()).toHaveLength(Object.keys(malformed).length + 1);
+  });
+
   it("drops the instruction update lines with the conversation on a provider switch", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);
