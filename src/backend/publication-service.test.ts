@@ -20,7 +20,9 @@ import {
 import {
   type ConversationReplyPort,
   conversationSendKey,
+  GMAIL_INDEX_GRACE_MS,
   matchingReceipt,
+  normalizeGmailAddress,
   PublicationService,
   type PublicationServiceOptions,
   rfcMessageIdFor,
@@ -136,17 +138,21 @@ async function setup(options: Partial<PublicationServiceOptions> = {}) {
   await store.load();
   const smtp = new FakeSmtp();
   const mailbox = new FakeMailbox();
-  let now = Date.parse("2026-12-14T08:00:00.000Z");
+  const clock = { now: Date.parse("2026-12-14T08:00:00.000Z") };
   const service = new PublicationService(store, {
     vault: fakeVault(),
     smtp,
     sentMailbox: mailbox.factory,
     replies,
-    clock: () => now++,
+    clock: () => clock.now++,
     log: () => undefined,
     ...options,
   });
-  return { store, smtp, mailbox, service };
+  /** Lets Gmail's index catch up: a lookup now may say "not found". */
+  const later = () => {
+    clock.now += GMAIL_INDEX_GRACE_MS;
+  };
+  return { store, smtp, mailbox, service, clock, later };
 }
 
 async function disk(): Promise<string> {
@@ -211,9 +217,9 @@ describe("PublicationService connector", () => {
     await service.connect({ account: ACCOUNT, appPassword: SECRET });
     await service.disconnect();
     expect(JSON.parse(await disk()).connector).toBeNull();
-    await expect(service.sendConversation("bot-1", "msg-1", textDigest(REPLY))).rejects.toThrow(
-      /Connect a Gmail account/,
-    );
+    await expect(
+      service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT),
+    ).rejects.toThrow(/Connect a Gmail account/);
     expect(smtp.sends).toHaveLength(0);
   });
 });
@@ -242,7 +248,7 @@ describe("PublicationService conversation sends", () => {
     await service.connect({ account: ACCOUNT, appPassword: SECRET });
     const key = conversationSendKey("bot-1", "msg-1");
     mailbox.matches = [match("1790000000000000042", rfcMessageIdFor(key, ACCOUNT))];
-    const sent = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY));
+    const sent = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
     expect(sent).toMatchObject({
       key,
       state: "sent",
@@ -266,7 +272,7 @@ describe("PublicationService conversation sends", () => {
       subject: "Bastion: reply from Ada",
     });
     expect(smtp.sends[0].text.startsWith(`${REPLY}\n\n-- \nSent by Bastion`)).toBe(true);
-    const again = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY));
+    const again = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
     expect(again.id).toBe(sent.id);
     expect(smtp.sends).toHaveLength(1);
     expect((await service.previewConversationSend("bot-1", "msg-1")).existing?.id).toBe(sent.id);
@@ -276,9 +282,9 @@ describe("PublicationService conversation sends", () => {
   it("refuses a text that changed since the review", async () => {
     const { service, smtp } = await setup();
     await service.connect({ account: ACCOUNT, appPassword: SECRET });
-    await expect(service.sendConversation("bot-1", "msg-1", textDigest("old"))).rejects.toThrow(
-      /changed/,
-    );
+    await expect(
+      service.sendConversation("bot-1", "msg-1", textDigest("old"), ACCOUNT),
+    ).rejects.toThrow(/changed/);
     expect(smtp.sends).toHaveLength(0);
     expect(service.board().sends).toHaveLength(0);
   });
@@ -287,7 +293,7 @@ describe("PublicationService conversation sends", () => {
     const { service, smtp } = await setup();
     await service.connect({ account: ACCOUNT, appPassword: SECRET });
     smtp.outcomes = ["not-sent"];
-    const failed = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY));
+    const failed = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
     expect(failed).toMatchObject({ state: "failed", attempts: 1 });
     expect(failed.detail).toMatch(/^Not sent: 550/);
     await expect(service.declareNotSent(failed.id)).rejects.toThrow(/Check Gmail first/);
@@ -305,7 +311,7 @@ describe("PublicationService conversation sends", () => {
     const { service, smtp, mailbox } = await setup();
     await service.connect({ account: ACCOUNT, appPassword: SECRET });
     smtp.outcomes = ["uncertain"];
-    const uncertain = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY));
+    const uncertain = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
     expect(uncertain.state).toBe("uncertain");
     expect(uncertain.detail).toMatch(/Check Gmail before sending again/);
     await expect(service.retry(uncertain.id)).rejects.toThrow(/Only a send that failed/);
@@ -325,7 +331,7 @@ describe("PublicationService conversation sends", () => {
     const { service, smtp, mailbox } = await setup();
     await service.connect({ account: ACCOUNT, appPassword: SECRET });
     smtp.outcomes = ["uncertain"];
-    const uncertain = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY));
+    const uncertain = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
     const id = uncertain.rfcMessageId as string;
     mailbox.matches = [match("1790000000000000100", id), match("1790000000000000099", id)];
     const found = await service.reconcile(uncertain.id);
@@ -334,12 +340,20 @@ describe("PublicationService conversation sends", () => {
   });
 
   it("allows sending again only after a lookup found nothing, with the same Message-ID", async () => {
-    const { service, smtp, mailbox } = await setup();
+    const { service, smtp, mailbox, later } = await setup();
     await service.connect({ account: ACCOUNT, appPassword: SECRET });
     smtp.outcomes = ["uncertain"];
-    const uncertain = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY));
+    const uncertain = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
     // A message with the same id but another sender is not this send.
     mailbox.matches = [match("1", uncertain.rfcMessageId as string, { from: [OTHER] })];
+    // Right after the attempt Gmail may not have indexed it yet: not found does not count.
+    const tooSoon = await service.reconcile(uncertain.id);
+    expect(tooSoon).toMatchObject({ state: "uncertain", notFoundAt: null });
+    expect(tooSoon.detail).toBe(
+      "Not found yet; Gmail may still be indexing. Check again in a couple of minutes.",
+    );
+    await expect(service.declareNotSent(uncertain.id)).rejects.toThrow(/Check Gmail first/);
+    later();
     const missing = await service.reconcile(uncertain.id);
     expect(missing).toMatchObject({ state: "uncertain", notFoundAt: expect.any(String) });
     expect(missing.detail).toMatch(/Not found in Gmail/);
@@ -356,7 +370,7 @@ describe("PublicationService conversation sends", () => {
     const { service, smtp, mailbox } = await setup();
     await service.connect({ account: ACCOUNT, appPassword: SECRET });
     smtp.outcomes = ["leak"];
-    const uncertain = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY));
+    const uncertain = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
     expect(uncertain.state).toBe("uncertain");
     mailbox.error = new Error(`IMAP login ${SPACED} timed out`);
     const checked = await service.reconcile(uncertain.id);
@@ -370,7 +384,7 @@ describe("PublicationService conversation sends", () => {
     const { service, smtp, mailbox } = await setup();
     await service.connect({ account: ACCOUNT, appPassword: SECRET });
     smtp.outcomes = ["uncertain"];
-    const uncertain = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY));
+    const uncertain = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
     await service.connect({ account: OTHER, appPassword: SECRET });
     await service.idle();
     const checked = await service.reconcile(uncertain.id);
@@ -388,9 +402,146 @@ describe("PublicationService conversation sends", () => {
     await store.update((state) => {
       if (state.connector) state.connector.secretCipher = "garbage";
     });
-    const failed = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY));
+    const failed = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
     expect(failed).toMatchObject({ state: "failed", attempts: 0 });
     expect(smtp.sends).toHaveLength(0);
+  });
+});
+
+describe("PublicationService review findings", () => {
+  it("binds a conversation send to the destination the person reviewed", async () => {
+    const { service, smtp } = await setup();
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    const preview = await service.previewConversationSend("bot-1", "msg-1");
+    expect(preview.to).toBe(ACCOUNT);
+    // The account changed after the review.
+    await service.connect({ account: OTHER, appPassword: SECRET });
+    await expect(
+      service.sendConversation("bot-1", "msg-1", preview.sha256, ACCOUNT),
+    ).rejects.toThrow(`Gmail is now connected as ${OTHER}, not ${ACCOUNT}`);
+    expect(smtp.sends).toHaveLength(0);
+    const sent = await service.sendConversation("bot-1", "msg-1", preview.sha256, OTHER);
+    expect(sent).toMatchObject({ state: "sent", to: OTHER });
+  });
+
+  it("does not email by hand a reply a routine already emails", async () => {
+    const { service, smtp } = await setup();
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    const routineSend = await service.createRoutineSend({
+      routineId: "r-1",
+      routineName: "Resumo diário",
+      occurrenceId: "o-1",
+      trigger: "manual",
+      identity: "manual.1",
+      botId: "bot-1",
+      mailboxMessageId: "mailbox-1",
+    });
+    await service.replyReady(routineSend.key, { replyMessageId: "msg-1", text: REPLY });
+    await service.idle();
+    expect(smtp.sends).toHaveLength(1);
+    const preview = await service.previewConversationSend("bot-1", "msg-1");
+    expect(preview.existing).toMatchObject({ id: routineSend.id, kind: "routine" });
+    const again = await service.sendConversation("bot-1", "msg-1", preview.sha256, ACCOUNT);
+    expect(again.id).toBe(routineSend.id);
+    expect(smtp.sends).toHaveLength(1);
+    expect(service.board().sends).toHaveLength(1);
+  });
+
+  it("returns from replyReady once the text is frozen, before SMTP finishes", async () => {
+    let release: () => void = () => undefined;
+    let dispatched = 0;
+    const smtp: SmtpPort = {
+      verify: async () => undefined,
+      send: () => {
+        dispatched += 1;
+        return new Promise((resolve) => {
+          release = () => resolve({ acceptedAt: "2026-12-14T08:00:01.000Z", response: "250" });
+        });
+      },
+    };
+    const { service } = await setup({ smtp });
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    const waiting = await service.createRoutineSend({
+      routineId: "r-1",
+      routineName: "Resumo diário",
+      occurrenceId: "o-1",
+      trigger: "manual",
+      identity: "manual.1",
+      botId: "bot-1",
+      mailboxMessageId: "mailbox-1",
+    });
+    const frozen = await service.replyReady(waiting.key, { replyMessageId: "m-9", text: REPLY });
+    expect(frozen).toMatchObject({ text: REPLY, textSha256: textDigest(REPLY) });
+    expect(JSON.parse(await disk()).sends[0]).toMatchObject({ text: REPLY });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(dispatched).toBe(1);
+    expect(service.send(waiting.id)?.state).toBe("sending");
+    release();
+    await service.idle();
+    expect(service.send(waiting.id)?.state).toBe("sent");
+  });
+
+  it("ignores a stale not-found lookup that started before a new attempt", async () => {
+    const pending: Array<() => void> = [];
+    const { service, smtp, later } = await setup({
+      sentMailbox: () => ({
+        verify: async () => undefined,
+        findByMessageId: () =>
+          new Promise<SentMatch[]>((resolve) => pending.push(() => resolve([]))),
+      }),
+    });
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    smtp.outcomes = ["uncertain", "uncertain"];
+    const first = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
+    later();
+    const lookup = service.reconcile(first.id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    pending.shift()?.();
+    expect((await lookup).notFoundAt).not.toBeNull();
+    later();
+    // A slow lookup starts, then the person sends again and that attempt is ambiguous too.
+    const slow = service.reconcile(first.id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const second = await service.declareNotSent(first.id);
+    expect(second).toMatchObject({ state: "uncertain", attempts: 2, notFoundAt: null });
+    later();
+    pending.shift()?.();
+    const after = await slow;
+    expect(after).toMatchObject({ state: "uncertain", attempts: 2, notFoundAt: null });
+    await expect(service.declareNotSent(first.id)).rejects.toThrow(/Check Gmail first/);
+    expect(smtp.sends).toHaveLength(2);
+  });
+
+  it("fills the Gmail id of sent receipts at start and on connect, never changing their state", async () => {
+    const first = await setup();
+    await first.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    const sent = await first.service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
+    expect(sent.receipt?.gmailId).toBeNull();
+    const second = await setup();
+    second.mailbox.matches = [match("4242", sent.rfcMessageId as string)];
+    await second.service.start();
+    await second.service.idle();
+    expect(second.service.send(sent.id)).toMatchObject({
+      state: "sent",
+      receipt: { gmailId: "4242" },
+    });
+
+    await second.store.update((state) => {
+      if (state.sends[0].receipt) state.sends[0].receipt.gmailId = null;
+    });
+    second.mailbox.matches = [];
+    await second.service.disconnect();
+    await second.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    await second.service.idle();
+    expect(second.service.send(sent.id)).toMatchObject({
+      state: "sent",
+      receipt: { gmailId: null },
+    });
+    second.mailbox.matches = [match("4243", sent.rfcMessageId as string)];
+    await second.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    await second.service.idle();
+    expect(second.service.send(sent.id)?.receipt?.gmailId).toBe("4243");
+    expect(second.smtp.sends).toHaveLength(0);
   });
 });
 
@@ -398,7 +549,7 @@ describe("PublicationService restart", () => {
   it("turns a send cut by a restart into uncertain and checks Gmail at start", async () => {
     const first = await setup();
     await first.service.connect({ account: ACCOUNT, appPassword: SECRET });
-    const sent = await first.service.sendConversation("bot-1", "msg-1", textDigest(REPLY));
+    const sent = await first.service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
     await first.store.update((state) => {
       state.sends[0].state = "sending";
       state.sends[0].receipt = null;
@@ -416,6 +567,22 @@ describe("PublicationService restart", () => {
       receipt: { gmailId: "77" },
     });
     expect(second.smtp.sends).toHaveLength(0);
+  });
+
+  it("reads sends stored before lastAttemptAt and proposedTo existed", async () => {
+    const first = await setup();
+    await first.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    await first.service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
+    const legacy = JSON.parse(await disk());
+    delete legacy.sends[0].lastAttemptAt;
+    delete legacy.sends[0].proposedTo;
+    await writeFile(statePath, JSON.stringify(legacy), "utf8");
+    const second = await setup();
+    expect(second.service.board().sends[0]).toMatchObject({
+      state: "sent",
+      lastAttemptAt: null,
+      proposedTo: null,
+    });
   });
 
   it("refuses to overwrite an unreadable state file", async () => {
@@ -482,11 +649,16 @@ describe("PublicationService routine sends", () => {
     await service.connect({ account: OTHER, appPassword: SECRET });
     await service.idle();
     const pending = service.send(waiting.id);
-    expect(pending).toMatchObject({ state: "waiting", waitingFor: "confirmation" });
+    expect(pending).toMatchObject({
+      state: "waiting",
+      waitingFor: "confirmation",
+      to: ACCOUNT,
+      proposedTo: OTHER,
+    });
     expect(smtp.sends).toHaveLength(0);
     await expect(service.confirm(waiting.id, textDigest("other"))).rejects.toThrow(/changed/);
     const confirmed = await service.confirm(waiting.id, textDigest(REPLY));
-    expect(confirmed).toMatchObject({ state: "sent", account: OTHER, to: OTHER });
+    expect(confirmed).toMatchObject({ state: "sent", account: OTHER, to: OTHER, proposedTo: null });
     expect(smtp.sends[0]).toMatchObject({ account: OTHER, to: OTHER });
   });
 
@@ -531,6 +703,21 @@ describe("matchingReceipt", () => {
       matchingReceipt([match("1", "bastion.1@gmail.com")], id, ACCOUNT, ACCOUNT)?.gmailId,
     ).toBe("1");
   });
+
+  it("compares Gmail addresses as Gmail does: dots, +tags and googlemail.com", () => {
+    const id = "<bastion.1@gmail.com>";
+    const rewritten = match("1", id, {
+      from: ["O.W.N.E.R@googlemail.com"],
+      to: ["owner+bastion@gmail.com"],
+    });
+    expect(matchingReceipt([rewritten], id, ACCOUNT, ACCOUNT)?.gmailId).toBe("1");
+    expect(normalizeGmailAddress("Ow.ner+x@GoogleMail.com")).toBe("owner@gmail.com");
+    // Other domains keep dots and tags.
+    expect(normalizeGmailAddress("o.wner+x@example.com")).toBe("o.wner+x@example.com");
+    expect(
+      matchingReceipt([match("1", id, { to: ["owner@example.com"] })], id, ACCOUNT, ACCOUNT),
+    ).toBeNull();
+  });
 });
 
 describe("PublicationService with a real SMTP server", () => {
@@ -569,7 +756,12 @@ describe("PublicationService with a real SMTP server", () => {
       });
       const { service, mailbox } = await setup({ smtp });
       await service.connect({ account: ACCOUNT, appPassword: SECRET });
-      const uncertain = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY));
+      const uncertain = await service.sendConversation(
+        "bot-1",
+        "msg-1",
+        textDigest(REPLY),
+        ACCOUNT,
+      );
       expect(uncertain.state).toBe("uncertain");
       expect(datas).toBe(1);
       mailbox.matches = [match("5", uncertain.rfcMessageId as string)];

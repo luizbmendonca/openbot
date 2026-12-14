@@ -805,6 +805,41 @@ describe.sequential("AgentService routine messages", () => {
     expect(results).toHaveLength(1);
   });
 
+  it("does not wait for a slow turn result listener before the next delivery", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "ROUTINE_RESULT_TEXT";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const results: TurnResult[] = [];
+    const completed: string[] = [];
+    // An email send that never ends (SMTP hanging) must not hold the agent.
+    service.setTurnResultListener((result) => {
+      results.push(result);
+      return new Promise<void>(() => undefined);
+    });
+    service.on("event", (event: AgentEvent) => {
+      if (event.type === "turn-completed") completed.push(event.turnId);
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+
+    const first = await service.enqueueRoutineMessage({
+      botId: "chief",
+      text: "Routine ROUTINE-SYNTH-13",
+      idempotencyKey: "routine.r.slow1",
+    });
+    const second = await service.enqueueRoutineMessage({
+      botId: "chief",
+      text: "Routine ROUTINE-SYNTH-14",
+      idempotencyKey: "routine.r.slow2",
+    });
+    await waitFor(() => results.length === 2 && completed.length === 2);
+    expect(results.map((result) => result.mailboxMessageId)).toEqual([
+      first.messageId,
+      second.messageId,
+    ]);
+    expect(mailbox.deliveryForMessage(second.messageId)?.status).toBe("completed");
+  });
+
   it("reports a failed turn without text, even when it streamed a reply", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "PARTIAL_TEXT";
     process.env.OPENBOT_FAKE_TURN_STATUS = "failed";

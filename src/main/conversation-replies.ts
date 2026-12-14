@@ -5,11 +5,17 @@ import type { ConversationSnapshot } from "../shared/ipc";
 export interface ConversationSource {
   listBots(): Array<{ id: string; name: string }>;
   readConversation(botId: string): Promise<ConversationSnapshot>;
+  /** The agent service's own check: a final reply of a turn that is no longer running. */
+  assistantReply(
+    botId: string,
+    messageId: string,
+  ): Promise<{ text: string; turnId: string } | null>;
 }
 
 /**
  * Finds a completed reply of an agent in its conversation: an assistant message that is not
- * commentary, not an agent exchange and not empty. Anything else cannot be sent by email.
+ * commentary, not an agent exchange and not empty, of a turn that has finished (as the agent
+ * service decides). Anything else cannot be sent by email.
  */
 export function conversationReplies(source: ConversationSource): ConversationReplyPort {
   return {
@@ -27,7 +33,9 @@ export function conversationReplies(source: ConversationSource): ConversationRep
       ) {
         return null;
       }
-      return { text: message.text, turnId: message.turnId ?? null };
+      // A reply whose turn is still running may yet change or be superseded.
+      const reply = await source.assistantReply(botId, messageId);
+      return reply ? { text: reply.text, turnId: reply.turnId } : null;
     },
     botName: (botId) => source.listBots().find((bot) => bot.id === botId)?.name ?? null,
   };

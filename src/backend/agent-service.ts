@@ -267,7 +267,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * Sets the backend-only listener told once whenever a mailbox delivery reaches a terminal state:
    * a turn completed, failed or was interrupted (also when recovered after a restart), its start
    * failed, or the user cancelled it while queued. Null removes it. The listener runs after the
-   * mailbox recorded the state; its errors are logged and never change the delivery.
+   * mailbox recorded the state and is not awaited: a slow listener never holds the turn's
+   * completion or the next delivery. Its errors are logged and never change the delivery.
    */
   setTurnResultListener(listener: TurnResultListener | null): void {
     this.#turnResultListener = listener;
@@ -561,7 +562,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const context = this.#mailbox.getDelivery(deliveryId);
     await this.#mailbox.cancel(botId, deliveryId);
     this.#emitQueue(botId);
-    if (context) await this.#reportTurnResult(context, "cancelled", null);
+    if (context) this.#reportTurnResult(context, "cancelled", null);
   }
 
   async setQueuePaused(botId: string, paused: boolean): Promise<void> {
@@ -1220,7 +1221,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           "The recipient already has an active turn.",
         );
         this.#emitQueue(bot.id);
-        if (ended) await this.#reportTurnResult(context, "failed", null);
+        if (ended) this.#reportTurnResult(context, "failed", null);
         return;
       }
 
@@ -1330,7 +1331,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       );
       this.#emitQueue(delivery.recipientBotId);
       this.#emitError("delivery_start_failed", error, delivery.recipientBotId);
-      if (ended) await this.#reportTurnResult(context, "failed", null);
+      if (ended) this.#reportTurnResult(context, "failed", null);
       this.#scheduleDrain(delivery.recipientBotId);
     }
   }
@@ -1427,7 +1428,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         terminal === "completed" ? null : reason,
       );
       this.#emitQueue(delivery.recipientBotId);
-      if (ended) await this.#reportTurnResult(context, terminal, reply, turnId);
+      if (ended) this.#reportTurnResult(context, terminal, reply, turnId);
     }
   }
 
@@ -1442,18 +1443,23 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return before === "starting" || before === "running";
   }
 
-  /** Tells the backend listener how a delivery ended; see setTurnResultListener. */
-  async #reportTurnResult(
+  /**
+   * Tells the backend listener how a delivery ended; see setTurnResultListener. The listener is
+   * called synchronously, in delivery order, but never awaited: what it does next (an email send,
+   * a Gmail lookup) must not hold the turn's completion, its events or the next delivery.
+   */
+  #reportTurnResult(
     context: DeliveryContext,
     terminal: TurnResult["terminal"],
     reply: ConversationMessage | null,
     turnId: string | null = context.delivery.turnId,
-  ): Promise<void> {
+  ): void {
     const listener = this.#turnResultListener;
     if (!listener) return;
     const { delivery } = context;
+    const failed = (error: unknown) => console.error("Turn result listener failed:", error);
     try {
-      await listener({
+      const pending = listener({
         botId: delivery.recipientBotId,
         turnId,
         mailboxMessageId: delivery.messageId,
@@ -1462,8 +1468,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         text: terminal === "completed" && reply ? reply.text : null,
         replyMessageId: terminal === "completed" && reply ? reply.id : null,
       });
+      if (pending) void Promise.resolve(pending).catch(failed);
     } catch (error) {
-      console.error("Turn result listener failed:", error);
+      failed(error);
     }
   }
 
@@ -1670,7 +1677,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         await this.#relayAgentResult(botId, turnId, delivery, latestAssistant.text);
       }
       if (ended) {
-        await this.#reportTurnResult(delivery, terminal, latestAssistant ?? null, turnId);
+        this.#reportTurnResult(delivery, terminal, latestAssistant ?? null, turnId);
       }
     }
     if (latestAssistant) {

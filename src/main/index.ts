@@ -434,8 +434,11 @@ if (!hasSingleInstanceLock) {
       routines.onChanged((board) => forwardAgentEvent({ type: "routines-changed", board }));
       const publicationStore = new PublicationStore(app.getPath("userData"));
       await publicationStore.load();
-      const mailEndpoints = gmailEndpoints();
-      const allowBasicSecret = process.env.OPENBOT_ALLOW_BASIC_SECRET === "1";
+      // Mail server and secret-storage overrides exist for local fakes (end-to-end runs) only:
+      // an installed build always talks to Gmail over TLS and needs the OS keychain.
+      const allowOverrides = !app.isPackaged;
+      const mailEndpoints = gmailEndpoints(process.env, allowOverrides);
+      const allowBasicSecret = allowOverrides && process.env.OPENBOT_ALLOW_BASIC_SECRET === "1";
       // Without a keyring Linux reports no encryption at all unless plain-text mode is opted into;
       // only end-to-end runs do that, and the vault then reports "basic".
       if (allowBasicSecret && process.platform === "linux")
@@ -659,6 +662,7 @@ function registerEmailHandlers(publication: PublicationService): void {
       requireString(input.botId, "botId"),
       requireString(input.messageId, "messageId"),
       requireString(input.sha256, "sha256"),
+      requireString(input.to, "to"),
     );
   });
   handleTrusted(IPC_CHANNELS.emailConfirm, (sendId: unknown, sha256: unknown) =>

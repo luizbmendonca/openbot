@@ -8,6 +8,7 @@ import {
   classifySmtpError,
   GmailSmtp,
   gmailEndpoints,
+  IMAP_TIMEOUTS,
   ImapSentMailbox,
   type MailEndpoint,
   SmtpSendError,
@@ -185,21 +186,24 @@ describe("transport helpers", () => {
     expect(scrubbed).toContain("a •••• b");
   });
 
-  it("uses Gmail over TLS unless the environment points at a fake", () => {
-    expect(gmailEndpoints({})).toEqual({
+  it("uses Gmail over TLS unless overrides are allowed and point at a fake", () => {
+    const gmail = {
       smtp: { host: "smtp.gmail.com", port: 465, secure: true, insecure: false },
       imap: { host: "imap.gmail.com", port: 993, secure: true, insecure: false },
-    });
-    expect(
-      gmailEndpoints({
-        OPENBOT_GMAIL_SMTP: "127.0.0.1:2525",
-        OPENBOT_GMAIL_IMAP: "127.0.0.1:1143",
-        OPENBOT_GMAIL_INSECURE: "1",
-      }),
-    ).toEqual({
+    };
+    const fakes = {
+      OPENBOT_GMAIL_SMTP: "127.0.0.1:2525",
+      OPENBOT_GMAIL_IMAP: "127.0.0.1:1143",
+      OPENBOT_GMAIL_INSECURE: "1",
+    };
+    expect(gmailEndpoints({}, true)).toEqual(gmail);
+    expect(gmailEndpoints(fakes, true)).toEqual({
       smtp: { host: "127.0.0.1", port: 2525, secure: false, insecure: true },
       imap: { host: "127.0.0.1", port: 1143, secure: false, insecure: true },
     });
+    // An installed build ignores the environment.
+    expect(gmailEndpoints(fakes, false)).toEqual(gmail);
+    expect(gmailEndpoints(fakes)).toEqual(gmail);
   });
 
   it("builds a message whose body is the text verbatim", async () => {
@@ -334,6 +338,24 @@ describe("ImapSentMailbox against a scripted IMAP server", () => {
     expect(
       await new ImapSentMailbox(endpoint, ACCOUNT, SECRET).findByMessageId("<x@gmail.com>"),
     ).toEqual([]);
+  });
+
+  it("bounds every IMAP lookup with modest timeouts", async () => {
+    let seen: Record<string, unknown> | null = null;
+    const mailbox = new ImapSentMailbox(
+      { host: "imap.example.test", port: 993, secure: true, insecure: false },
+      ACCOUNT,
+      SECRET,
+      (options) => {
+        seen = options as unknown as Record<string, unknown>;
+        throw new Error("connect timed out");
+      },
+    );
+    await expect(mailbox.findByMessageId("<x@gmail.com>")).rejects.toThrow("connect timed out");
+    expect(seen).toMatchObject(IMAP_TIMEOUTS);
+    expect(IMAP_TIMEOUTS.connectionTimeout).toBeLessThanOrEqual(30_000);
+    expect(IMAP_TIMEOUTS.greetingTimeout).toBeLessThanOrEqual(30_000);
+    expect(IMAP_TIMEOUTS.socketTimeout).toBeLessThanOrEqual(120_000);
   });
 
   it("fails a refused login without exposing the secret", async () => {

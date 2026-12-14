@@ -17,14 +17,28 @@ export interface GmailEndpoints {
 }
 
 /**
- * smtp.gmail.com:465 and imap.gmail.com:993 over TLS. OPENBOT_GMAIL_SMTP / OPENBOT_GMAIL_IMAP
- * ("host:port") point them at local fakes; OPENBOT_GMAIL_INSECURE=1 also drops TLS for those.
+ * smtp.gmail.com:465 and imap.gmail.com:993 over TLS. Only when allowOverrides (development and
+ * end-to-end runs, never an installed build) do OPENBOT_GMAIL_SMTP / OPENBOT_GMAIL_IMAP
+ * ("host:port") point them at local fakes and OPENBOT_GMAIL_INSECURE=1 drop TLS for those.
  */
-export function gmailEndpoints(env: NodeJS.ProcessEnv = process.env): GmailEndpoints {
-  const insecure = env.OPENBOT_GMAIL_INSECURE === "1";
+export function gmailEndpoints(
+  env: NodeJS.ProcessEnv = process.env,
+  allowOverrides = false,
+): GmailEndpoints {
+  const insecure = allowOverrides && env.OPENBOT_GMAIL_INSECURE === "1";
   return {
-    smtp: endpoint(env.OPENBOT_GMAIL_SMTP, "smtp.gmail.com", 465, insecure),
-    imap: endpoint(env.OPENBOT_GMAIL_IMAP, "imap.gmail.com", 993, insecure),
+    smtp: endpoint(
+      allowOverrides ? env.OPENBOT_GMAIL_SMTP : undefined,
+      "smtp.gmail.com",
+      465,
+      insecure,
+    ),
+    imap: endpoint(
+      allowOverrides ? env.OPENBOT_GMAIL_IMAP : undefined,
+      "imap.gmail.com",
+      993,
+      insecure,
+    ),
   };
 }
 
@@ -279,6 +293,13 @@ export type ImapClient = Pick<
   | "capabilities"
 >;
 
+/** A lookup must fail in seconds, not minutes: an unreachable server leaves the send uncertain. */
+export const IMAP_TIMEOUTS = {
+  connectionTimeout: 20_000,
+  greetingTimeout: 15_000,
+  socketTimeout: 60_000,
+} as const;
+
 export class ImapSentMailbox implements SentMailbox {
   readonly #endpoint: MailEndpoint;
   readonly #account: string;
@@ -357,6 +378,7 @@ export class ImapSentMailbox implements SentMailbox {
       auth: { user: this.#account, pass: this.#secret },
       tls: endpoint.insecure ? { rejectUnauthorized: false } : { servername: endpoint.host },
       logger: false,
+      ...IMAP_TIMEOUTS,
       disableAutoIdle: true,
       verifyOnly: false,
     });

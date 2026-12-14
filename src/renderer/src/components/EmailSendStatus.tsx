@@ -76,10 +76,24 @@ export function EmailSendStatus(props: EmailSendStatusProps) {
               </small>
             )}
           </Show>
-          <Show when={!props.send.receipt && props.send.to}>
+          <Show
+            when={
+              props.send.state === "waiting" && props.send.waitingFor === "confirmation"
+                ? null
+                : !props.send.receipt && props.send.to
+            }
+          >
             <small>To: {props.send.to}</small>
           </Show>
           <Show when={props.send.state === "waiting" && props.send.waitingFor === "confirmation"}>
+            <Show when={props.send.proposedTo}>
+              {(proposedTo) => (
+                <small class="email-proposed-to">
+                  To: {proposedTo()}
+                  {props.send.to && props.send.to !== proposedTo() ? ` (was ${props.send.to})` : ""}
+                </small>
+              )}
+            </Show>
             <pre class="email-preview-text">{props.send.text}</pre>
           </Show>
           <span class="routine-row-actions">

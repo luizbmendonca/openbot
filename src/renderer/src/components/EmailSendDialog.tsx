@@ -40,7 +40,7 @@ export function EmailSendDialog(props: EmailSendDialogProps) {
 
   async function confirm(): Promise<void> {
     const current = preview();
-    if (!current || busy()) return;
+    if (!current?.to || busy()) return;
     setBusy(true);
     setError("");
     try {
@@ -48,6 +48,7 @@ export function EmailSendDialog(props: EmailSendDialogProps) {
         botId: props.botId,
         messageId: props.messageId,
         sha256: current.sha256,
+        to: current.to,
       });
       setResult(sent);
     } catch (cause) {
@@ -107,6 +108,12 @@ export function EmailSendDialog(props: EmailSendDialogProps) {
               </p>
             </div>
           )}
+        </Show>
+
+        <Show when={preview()?.existing?.kind === "routine"}>
+          <p class="connections-note">
+            A routine already emails this reply; it is not sent again by hand.
+          </p>
         </Show>
 
         <Show when={send()}>{(current) => <EmailSendStatus send={current()} />}</Show>

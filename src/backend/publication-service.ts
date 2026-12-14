@@ -58,6 +58,10 @@ const NOT_A_REPLY = "Only a completed reply from the agent can be sent by email.
 const UNREADABLE_SECRET =
   "Not sent: Bastion can't read the saved app password. Disconnect and connect Gmail again.";
 const NOT_FOUND = "Not found in Gmail. If the email did not arrive, you can send it again.";
+const NOT_FOUND_YET =
+  "Not found yet; Gmail may still be indexing. Check again in a couple of minutes.";
+/** Gmail's search can lag behind a send: only a lookup this long after it counts as not found. */
+export const GMAIL_INDEX_GRACE_MS = 2 * 60_000;
 
 export function conversationSendKey(botId: string, messageId: string): string {
   return `conversation.${botId}.${messageId}`;
@@ -165,7 +169,10 @@ export class PublicationService {
     return send ? structuredClone(send) : null;
   }
 
-  /** Resumes what a restart left: waiting sends with a connector, then uncertain sends. */
+  /**
+   * Resumes what a restart left: waiting sends with a connector, then uncertain sends, then the
+   * Gmail id of sent receipts that never got one.
+   */
   async start(): Promise<void> {
     const sends = this.#store.state.sends;
     for (const send of sends.filter(isWaitingConnector)) {
@@ -174,6 +181,7 @@ export class PublicationService {
     for (const send of sends.filter((item) => item.state === "uncertain")) {
       this.#background(this.reconcile(send.id));
     }
+    this.#fillReceipts();
   }
 
   async stop(): Promise<void> {
@@ -221,7 +229,19 @@ export class PublicationService {
         this.#background(this.reconcile(send.id));
       }
     }
+    this.#fillReceipts();
     return this.board();
+  }
+
+  /** Looks up the Gmail id of sent receipts of the connected account that have none (fill-in only). */
+  #fillReceipts(): void {
+    const account = this.#store.state.connector?.account;
+    if (!account) return;
+    for (const send of this.#store.state.sends) {
+      if (send.state === "sent" && send.receipt?.gmailId === null && send.account === account) {
+        this.#background(this.reconcile(send.id));
+      }
+    }
   }
 
   /** Forgets the credential. Sends stay as they are; nothing is dispatched until a reconnect. */
@@ -239,7 +259,7 @@ export class PublicationService {
   ): Promise<ConversationSendPreview> {
     const reply = await this.#conversationReply(botId, messageId);
     const source = this.#conversationSource(botId);
-    const existing = this.sendByKey(conversationSendKey(botId, messageId));
+    const existing = this.#existingForReply(botId, messageId);
     return {
       to: this.#store.state.connector?.account ?? null,
       subject: composeEmail(source, reply.text, this.#now()).subject,
@@ -251,20 +271,35 @@ export class PublicationService {
 
   /**
    * Sends one reply of a conversation to the connected account. sha256 is the digest of the text
-   * the person reviewed. A second request for the same reply returns the existing send.
+   * and `to` the destination the person reviewed. A second request for the same reply, or for a
+   * reply a routine already emails, returns the existing send.
    */
-  async sendConversation(botId: string, messageId: string, sha256: string): Promise<EmailSend> {
+  async sendConversation(
+    botId: string,
+    messageId: string,
+    sha256: string,
+    to: string,
+  ): Promise<EmailSend> {
     const key = conversationSendKey(botId, messageId);
-    const existing = this.sendByKey(key);
+    const existing = this.#existingForReply(botId, messageId);
     if (existing) return existing;
-    if (!this.#store.state.connector) throw new Error(NO_CONNECTOR);
+    const connector = this.#store.state.connector;
+    if (!connector) throw new Error(NO_CONNECTOR);
+    if (to.trim().toLowerCase() !== connector.account) {
+      throw new Error(
+        `Gmail is now connected as ${connector.account}, not ${to}. Review the send again.`,
+      );
+    }
     const reply = await this.#conversationReply(botId, messageId);
     if (textDigest(reply.text) !== sha256) {
       throw new Error("The reply changed since you reviewed it. Review it again.");
     }
     const source = this.#conversationSource(botId);
-    const sent = await this.#dispatch((state) => {
-      if (state.sends.some((item) => item.key === key)) return null;
+    const sent = await this.#dispatch((state, bound) => {
+      if (bound.account !== connector.account) {
+        throw new Error("The connected account changed. Review the send again.");
+      }
+      if (findExistingForReply(state, botId, messageId)) return null;
       const send = newSend(key, source, botId, this.#now());
       send.replyMessageId = messageId;
       send.text = reply.text;
@@ -272,7 +307,13 @@ export class PublicationService {
       state.sends.push(send);
       return send;
     });
-    return sent ?? (this.sendByKey(key) as EmailSend);
+    return sent ?? (this.#existingForReply(botId, messageId) as EmailSend);
+  }
+
+  /** The send of this reply, by hand or by a routine; a cancelled routine send sent nothing. */
+  #existingForReply(botId: string, messageId: string): EmailSend | null {
+    const send = findExistingForReply(this.#store.state, botId, messageId);
+    return send ? structuredClone(send) : null;
   }
 
   /** Creates the send of a routine occurrence, waiting for the agent's reply. Idempotent per key. */
@@ -324,18 +365,22 @@ export class PublicationService {
     if (reply.text.length > MAX_TEXT) {
       return (await this.cancel(key, "The agent's reply is too long to send by email.")) ?? current;
     }
-    await this.#store.update((state) => {
+    const frozen = await this.#store.update((state) => {
       const send = requireSend(state, current.id);
-      if (send.state !== "waiting" || send.waitingFor !== "reply") return;
+      if (send.state !== "waiting" || send.waitingFor !== "reply") return false;
       send.replyMessageId = reply.replyMessageId;
       send.text = reply.text;
       send.textSha256 = textDigest(reply.text);
       send.waitingFor = "connector";
       send.detail = "Waiting for a connected Gmail account.";
       send.updatedAt = this.#now();
+      return true;
     });
     this.#emit();
-    return await this.#resumeWaiting(current.id);
+    // The text is frozen and persisted; SMTP and the Gmail lookup run in the background (idle()
+    // waits for them), so the agent's turn never waits for the network.
+    if (frozen) this.#background(this.#resumeWaiting(current.id));
+    return this.send(current.id) as EmailSend;
   }
 
   /**
@@ -371,6 +416,11 @@ export class PublicationService {
       }
       if (send.textSha256 !== sha256) {
         throw new Error("The text changed since you reviewed it. Review it again.");
+      }
+      if (send.proposedTo !== null && send.proposedTo !== connector.account) {
+        throw new Error(
+          `Gmail is now connected as ${connector.account}, not ${send.proposedTo}. Review it again.`,
+        );
       }
       send.account = connector.account;
       send.to = connector.account;
@@ -434,6 +484,9 @@ export class PublicationService {
       if (send.state !== "uncertain") return structuredClone(send);
       return await this.#annotate(sendId, UNREADABLE_SECRET.replace("Not sent: ", ""));
     }
+    // A lookup that started before a new attempt says nothing about that attempt.
+    const attemptsBefore = send.attempts;
+    const lookupStartedAt = this.#clock();
     let matches: SentMatch[];
     try {
       matches = await this.#sentMailbox(connector.account, secret).findByMessageId(
@@ -461,9 +514,12 @@ export class PublicationService {
         };
       } else if (found && current.state === "sent" && current.receipt) {
         current.receipt.gmailId = found.gmailId;
-      } else if (!found && current.state === "uncertain") {
-        current.detail = NOT_FOUND;
-        current.notFoundAt = this.#now();
+      } else if (!found && current.state === "uncertain" && current.attempts === attemptsBefore) {
+        const lastAttempt = current.lastAttemptAt ? Date.parse(current.lastAttemptAt) : Number.NaN;
+        const settled =
+          Number.isNaN(lastAttempt) || lookupStartedAt - lastAttempt >= GMAIL_INDEX_GRACE_MS;
+        current.detail = settled ? NOT_FOUND : NOT_FOUND_YET;
+        current.notFoundAt = settled ? this.#now() : null;
       } else {
         return structuredClone(current);
       }
@@ -500,6 +556,7 @@ export class PublicationService {
       if (!from.includes(send.state)) return structuredClone(send);
       send.state = "waiting";
       send.waitingFor = "confirmation";
+      send.proposedTo = connected;
       send.detail = `This send was for ${send.account}; Gmail is now connected as ${connected}. Review it to send to ${connected}.`;
       send.updatedAt = this.#now();
       return structuredClone(send);
@@ -529,6 +586,7 @@ export class PublicationService {
       const now = this.#now();
       send.updatedAt = now;
       send.waitingFor = null;
+      send.proposedTo = null;
       send.notFoundAt = null;
       if (secret === null) {
         send.state = "failed";
@@ -541,6 +599,7 @@ export class PublicationService {
       send.state = "sending";
       send.detail = null;
       send.attempts += 1;
+      send.lastAttemptAt = now;
       return { send: structuredClone(send), transmit: true };
     });
     if (!started) return null;
@@ -672,11 +731,13 @@ function newSend(key: string, source: EmailSendSource, botId: string, stamp: str
     textSha256: null,
     account: null,
     to: null,
+    proposedTo: null,
     rfcMessageId: null,
     state: "waiting",
     waitingFor: null,
     detail: null,
     attempts: 0,
+    lastAttemptAt: null,
     notFoundAt: null,
     receipt: null,
     createdAt: stamp,
@@ -694,8 +755,41 @@ function requireSend(state: Readonly<PublicationState>, sendId: string): EmailSe
   return send;
 }
 
+function findExistingForReply(
+  state: Readonly<PublicationState>,
+  botId: string,
+  messageId: string,
+): EmailSend | null {
+  const key = conversationSendKey(botId, messageId);
+  return (
+    state.sends.find((item) => item.key === key) ??
+    state.sends.find(
+      (item) =>
+        item.botId === botId && item.replyMessageId === messageId && item.state !== "cancelled",
+    ) ??
+    null
+  );
+}
+
+/**
+ * For comparison only: Gmail ignores dots and a +tag in the local part, and googlemail.com is
+ * gmail.com, so a header Gmail rewrote still matches the account.
+ */
+export function normalizeGmailAddress(address: string): string {
+  const value = address.trim().toLowerCase();
+  const at = value.lastIndexOf("@");
+  if (at < 0) return value;
+  let local = value.slice(0, at);
+  let domain = value.slice(at + 1);
+  if (domain === "googlemail.com") domain = "gmail.com";
+  if (domain === "gmail.com") {
+    local = local.split("+")[0].replace(/\./g, "");
+  }
+  return `${local}@${domain}`;
+}
+
 function sameAddress(left: string, right: string): boolean {
-  return left.trim().toLowerCase() === right.trim().toLowerCase();
+  return normalizeGmailAddress(left) === normalizeGmailAddress(right);
 }
 
 function bareMessageId(value: string): string {

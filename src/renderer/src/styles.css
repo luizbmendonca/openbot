@@ -5134,11 +5134,21 @@ textarea {
 }
 
 .email-send-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
   align-items: flex-start;
 }
 
-.email-receipt {
+.email-send-row .email-send-status,
+.email-send-row .email-send-details {
+  width: 100%;
+}
+
+.email-receipt,
+.email-proposed-to,
+.email-send-details small {
+  max-width: 100%;
   overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .email-preview-text {

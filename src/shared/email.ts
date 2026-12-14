@@ -56,6 +56,11 @@ export interface EmailSend {
   /** The Gmail account the send is bound to; the destination is always the same address. */
   account: string | null;
   to: string | null;
+  /**
+   * While waiting for a confirmation: the connected account the send would go from and to once
+   * the person confirms. Null otherwise.
+   */
+  proposedTo: string | null;
   /** Fixed once bound to an account, so Gmail can be searched for it. */
   rfcMessageId: string | null;
   state: EmailSendState;
@@ -63,6 +68,8 @@ export interface EmailSend {
   detail: string | null;
   /** SMTP dispatches started. */
   attempts: number;
+  /** When the latest dispatch started; a Gmail lookup right after it may not see the message yet. */
+  lastAttemptAt: string | null;
   /** Set when the latest Gmail lookup found nothing: only then can the person declare it not sent. */
   notFoundAt: string | null;
   receipt: EmailReceipt | null;
@@ -88,6 +95,7 @@ export interface ConversationSendPreview {
   text: string;
   /** sha256 of the text; sending binds to it. */
   sha256: string;
+  /** A send of this reply that already exists, by hand or by a routine. */
   existing: EmailSend | null;
 }
 
@@ -95,6 +103,8 @@ export interface ConversationSendInput {
   botId: string;
   messageId: string;
   sha256: string;
+  /** The destination the person reviewed; it must still be the connected account. */
+  to: string;
 }
 
 export interface EmailDesktopApi {

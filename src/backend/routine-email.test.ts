@@ -410,3 +410,67 @@ describe.sequential("routine results by email", () => {
     expect(received).toHaveLength(1);
   });
 });
+
+describe("RoutineEmailBridge and a slow Gmail", () => {
+  it("settles a turn result once the text is frozen, without waiting for SMTP", async () => {
+    const store = new PublicationStore(join(root, "user-data"));
+    await store.load();
+    let release: () => void = () => undefined;
+    let smtpCalls = 0;
+    const publication = new PublicationService(store, {
+      vault,
+      smtp: {
+        verify: async () => undefined,
+        send: () => {
+          smtpCalls += 1;
+          return new Promise((resolve) => {
+            release = () => resolve({ acceptedAt: "2026-12-14T08:00:01.000Z", response: "250 OK" });
+          });
+        },
+      },
+      sentMailbox: noSentCopy,
+      replies: { assistantReply: async () => null, botName: () => "Chief" },
+      log: () => undefined,
+    });
+    await publication.connect({ account: ACCOUNT, appPassword: SECRET });
+    const occurrence = {
+      id: "o1",
+      routineId: "r1",
+      botId: "chief",
+      trigger: "manual",
+      identity: "manual.1",
+      emailResult: true,
+      state: "delivered",
+      messageId: "m1",
+    } as unknown as Occurrence;
+    const bridge = new RoutineEmailBridge({
+      publication,
+      routines: {
+        board: () =>
+          ({ routines: [{ id: "r1", name: "Daily" }], occurrences: [occurrence] }) as never,
+      },
+      mailbox: { findByIdempotencyKey: () => "m1", deliveryForMessage: () => null },
+      agents: { botExists: () => true, turnReply: async () => null },
+    });
+    await bridge.handleTurnResult({
+      botId: "chief",
+      turnId: "t1",
+      mailboxMessageId: "m1",
+      idempotencyKey: routineSendKey("r1", "o1"),
+      terminal: "completed",
+      text: REPLY,
+      replyMessageId: "a1",
+    });
+    // The listener returned with the text frozen; SMTP then starts and hangs in the background.
+    const send = publication.sendByKey(routineSendKey("r1", "o1"));
+    expect(send).toMatchObject({ text: REPLY, textSha256: expect.any(String) });
+    for (let tries = 0; smtpCalls === 0 && tries < 100; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(smtpCalls).toBe(1);
+    expect(publication.sendByKey(routineSendKey("r1", "o1"))?.state).toBe("sending");
+    release();
+    await publication.idle();
+    expect(publication.sendByKey(routineSendKey("r1", "o1"))?.state).toBe("sent");
+  });
+});

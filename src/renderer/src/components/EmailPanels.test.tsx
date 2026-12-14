@@ -23,11 +23,13 @@ function emailSend(patch: Partial<EmailSend> = {}): EmailSend {
     textSha256: "digest-1",
     account: ACCOUNT,
     to: ACCOUNT,
+    proposedTo: null,
     rfcMessageId: "<bastion.1@gmail.com>",
     state: "sent",
     waitingFor: null,
     detail: null,
     attempts: 1,
+    lastAttemptAt: "2026-12-14T08:00:00.000Z",
     notFoundAt: null,
     receipt: {
       account: ACCOUNT,
@@ -134,6 +136,7 @@ describe("EmailSendDialog", () => {
       botId: "chief",
       messageId: "msg-1",
       sha256: "digest-1",
+      to: ACCOUNT,
     });
     await waitFor(() => expect(screen.getByText("Sent")).toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Send email" })).not.toBeInTheDocument();
@@ -204,6 +207,21 @@ describe("EmailSendStatus", () => {
     expect(window.openbot.email.retry).toHaveBeenCalledWith("failed");
     await fireEvent.click(screen.getByRole("button", { name: "Send from the connected account" }));
     expect(window.openbot.email.confirm).toHaveBeenCalledWith("confirm", "digest-1");
+  });
+
+  it("shows the connected account, not the old one, as the destination awaiting confirmation", () => {
+    render(() => (
+      <EmailSendStatus
+        send={emailSend({
+          state: "waiting",
+          waitingFor: "confirmation",
+          receipt: null,
+          proposedTo: "new@gmail.com",
+        })}
+      />
+    ));
+    expect(screen.getByText(`To: new@gmail.com (was ${ACCOUNT})`)).toBeInTheDocument();
+    expect(screen.queryByText(`To: ${ACCOUNT}`)).not.toBeInTheDocument();
   });
 });
 

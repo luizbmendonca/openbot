@@ -12,8 +12,9 @@
  *
  * Steps: connect Gmail; a daily routine with "Send the result by e-mail" fired by hand sends one
  * email; a second fire whose SMTP connection drops after DATA (message stored) is uncertain after
- * a restart and reconciles to sent without a second email; a conversation reply sent by email from
- * the More menu, through the confirmation dialog.
+ * a restart (Gmail not indexed yet: "not found yet", no resend offered) and reconciles to sent
+ * without a second email; the routine's reply cannot be emailed again by hand; a new conversation
+ * reply is sent by email from the More menu, through the confirmation dialog.
  */
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -517,10 +518,15 @@ async function main(): Promise<void> {
     ({ app, page } = await launch(context));
     running = app;
     await page.getByText("New agent").first().waitFor();
-    // At start Bastion looks the uncertain send up in Gmail; it is not indexed yet.
+    // At start Bastion looks the uncertain send up in Gmail; it is not indexed yet. So soon after
+    // the attempt, "not found" does not count: no "send again" is offered.
     await waitForSend(
       page,
-      (send) => send.id === second.id && send.state === "uncertain" && send.notFoundAt !== null,
+      (send) =>
+        send.id === second.id &&
+        send.state === "uncertain" &&
+        send.notFoundAt === null &&
+        (send.detail ?? "").startsWith("Not found yet"),
       "lookup after restart",
     );
     await openFromAccountMenu(page, "Email");
@@ -545,11 +551,28 @@ async function main(): Promise<void> {
       `3 lost SMTP reply + restart -> uncertain -> Check in Gmail -> sent: passed (Message-ID ${secondId}: ${countFor(secondId)} email)`,
     );
 
-    // 4. Send a conversation reply by email from the More menu.
-    const message = page
-      .locator("article.message-entry-bot")
-      .filter({ hasText: REPLY_TEXT })
-      .first();
+    // 4. Send a conversation reply by email from the More menu. A reply the routine already
+    // emailed is not sent again by hand.
+    const replies = page.locator("article.message-entry-bot").filter({ hasText: REPLY_TEXT });
+    const routineReply = replies.first();
+    await routineReply.hover();
+    await routineReply.getByRole("button", { name: "More message actions" }).click();
+    await page.getByRole("menuitem", { name: "Send by email" }).click();
+    const already = page.getByRole("dialog", { name: "Send by email" });
+    await already.getByText("A routine already emails this reply").waitFor();
+    assert(
+      (await already.getByRole("button", { name: "Send email" }).count()) === 0,
+      "no manual send of a reply the routine emailed",
+    );
+    await already.getByRole("button", { name: "Close" }).click();
+    // A new question in the conversation gets a reply of its own, which is emailed by hand.
+    const before = await replies.count();
+    const composer = page.getByRole("textbox", { name: /^Message / });
+    await composer.click();
+    await page.keyboard.type("Anything else for today?");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await waitFor(async () => (await replies.count()) > before, "a new conversation reply");
+    const message = replies.last();
     await message.hover();
     await message.getByRole("button", { name: "More message actions" }).click();
     await page.getByRole("menuitem", { name: "Send by email" }).click();

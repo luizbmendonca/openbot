@@ -69,6 +69,11 @@ export class PublicationStore {
   async load(): Promise<void> {
     await mkdir(dirname(this.#statePath), { recursive: true, mode: 0o700 });
     this.#state = await this.#readState();
+    // Sends stored before lastAttemptAt existed: their attempt is long past.
+    for (const send of this.#state.sends) {
+      send.lastAttemptAt ??= null;
+      send.proposedTo ??= null;
+    }
     // Whether Gmail accepted a send cut by a restart is unknown: it must be checked, not resent.
     let interrupted = false;
     for (const send of this.#state.sends) {
@@ -184,6 +189,7 @@ function isSend(value: unknown): value is EmailSend {
     isNullableString(value.textSha256) &&
     isNullableString(value.account) &&
     isNullableString(value.to) &&
+    (value.proposedTo === undefined || isNullableString(value.proposedTo)) &&
     isNullableString(value.rfcMessageId) &&
     STATES.includes(value.state as EmailSendState) &&
     (value.waitingFor === null || WAITING.includes(value.waitingFor as EmailWaitingFor)) &&
@@ -191,6 +197,7 @@ function isSend(value: unknown): value is EmailSend {
     typeof value.attempts === "number" &&
     Number.isInteger(value.attempts) &&
     value.attempts >= 0 &&
+    (value.lastAttemptAt === undefined || isNullableString(value.lastAttemptAt)) &&
     isNullableString(value.notFoundAt) &&
     (value.receipt === null || isReceipt(value.receipt)) &&
     isString(value.createdAt) &&
