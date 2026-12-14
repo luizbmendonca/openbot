@@ -2300,6 +2300,92 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     });
   });
 
+  async function lazyCopilotStart(text: string) {
+    const copilot = fakeCopilot();
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("missing fake");
+    let resolves = 0;
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { store, mailbox } = stores();
+    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: {
+        copilot: {
+          ...runtime,
+          resolveCli: async (report) => {
+            resolves += 1;
+            // The first call is the launch probe; the lazy start waits for the test.
+            if (resolves > 1) await released;
+            return runtime.resolveCli(report);
+          },
+        },
+      },
+    });
+    service = agents;
+    const results: TurnResult[] = [];
+    agents.setTurnResultListener((result) => {
+      results.push(result);
+    });
+    await agents.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "copilot:auto" });
+    await agents.enqueueRoutineMessage({
+      botId: "chief",
+      text,
+      idempotencyKey: `routine.r.${text}`,
+    });
+    await waitFor(() => agents.listQueue("chief").deliveries[0]?.status === "starting");
+    await waitFor(() => resolves === 2);
+    const sent = () =>
+      copilot.sdks.flatMap((sdk) => sdk.sessions.flatMap((session) => session.sent));
+    const connected = () =>
+      waitFor(
+        () => agents.getStatus().providers?.find((p) => p.id === "copilot")?.state === "available",
+      );
+    return { agents, store, results, release, sent, connected };
+  }
+
+  it("shows a delivery starting during a lazy provider start as working", async () => {
+    const { agents, release, sent, connected, results } = await lazyCopilotStart("Lazy");
+    expect(agents.listQueue("chief").deliveries[0]).toMatchObject({ status: "starting" });
+    expect(agents.listQueue("chief").deliveries[0]).not.toHaveProperty("awaitingRecovery");
+    release();
+    await connected();
+    await waitFor(() => sent().some((options) => options.prompt.includes("Lazy")));
+    expect(results).toEqual([]);
+  });
+
+  it("does not start a turn when Stop ends a delivery during a lazy provider start", async () => {
+    const { agents, release, sent, connected, results } = await lazyCopilotStart("Halted");
+    await agents.interrupt("chief", "no-turn-yet");
+    expect(results).toEqual([expect.objectContaining({ terminal: "interrupted", text: null })]);
+    expect(agents.listQueue("chief")).toMatchObject({
+      paused: true,
+      deliveries: [expect.objectContaining({ status: "interrupted" })],
+    });
+    release();
+    await connected();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent()).toEqual([]);
+    expect(results).toHaveLength(1);
+  });
+
+  it("does not start a turn for an agent deleted during a lazy provider start", async () => {
+    const { agents, store, release, sent, connected, results } = await lazyCopilotStart("Gone");
+    await expect(agents.deleteBot("chief")).rejects.toThrow("Stop the agent");
+    await agents.interrupt("chief", "no-turn-yet");
+    await agents.deleteBot("chief");
+    expect(store.list().some((bot) => bot.id === "chief")).toBe(false);
+    release();
+    await connected();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent()).toEqual([]);
+    expect(store.list().some((bot) => bot.id === "chief")).toBe(false);
+    expect(results).toHaveLength(1);
+  });
+
   it("does not show a delivery restored as running as working before its provider connects", async () => {
     const copilot = fakeCopilot();
     const runtime = copilot.options.providers?.copilot;

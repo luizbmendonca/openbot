@@ -599,8 +599,15 @@ export function App() {
 
   function stopActiveTurn() {
     const bot = activeBot();
-    const turnId = bot ? activeTurns()[bot.id] : null;
-    if (!bot || !turnId) return;
+    if (!bot) return;
+    // A delivery awaiting recovery has no live turn; Stop ends it through the same path.
+    const awaiting = queues()[bot.id]?.deliveries.find(
+      (delivery) =>
+        (delivery.status === "starting" || delivery.status === "running") &&
+        delivery.awaitingRecovery,
+    );
+    const turnId = activeTurns()[bot.id] ?? (awaiting ? (awaiting.turnId ?? awaiting.id) : null);
+    if (!turnId) return;
     void window.openbot.agent
       .interrupt({ botId: bot.id, turnId })
       .catch((error) => appendUiError(bot.id, error, "Stop failed"));

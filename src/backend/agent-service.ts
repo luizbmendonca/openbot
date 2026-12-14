@@ -145,6 +145,8 @@ const DEFAULT_CODEX_MODEL = "gpt-5.6-luna";
 const MANAGED_COPILOT_RUNTIME_LABEL = "Bastion runtime";
 /** Why a delivery ended when its provider's runtime exited under it. */
 const PROVIDER_STOPPED_REASON = "The provider stopped before this reply finished.";
+/** Why a delivery ended when Stop came while its provider was still connecting. */
+const STOPPED_BEFORE_START_REASON = "Stopped before this delivery started.";
 /** Why a delivery ended when Bastion itself restarted under it. */
 const APP_RESTARTED_REASON =
   "Bastion restarted before this delivery reached a confirmed terminal state.";
@@ -315,6 +317,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * restarted runtime's reconciliation settles how the delivery ended, from its history.
    */
   readonly #awaitingRecovery = new Set<string>();
+  /** Deliveries this session began to start; never "restored at launch". */
+  readonly #startedDeliveries = new Set<string>();
   readonly #restartTimers = new Map<AgentProvider, NodeJS.Timeout>();
   #models = structuredClone(FALLBACK_MODELS);
   #turnResultListener: TurnResultListener | null = null;
@@ -644,6 +648,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const timer of this.#restartTimers.values()) clearTimeout(timer);
     this.#restartTimers.clear();
     this.#awaitingRecovery.clear();
+    this.#startedDeliveries.clear();
     this.#clearCompactionRuntime();
     this.#pendingPrompts.clear();
     const turnAssociations = [...this.#turnAssociations.values()];
@@ -738,10 +743,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /**
    * A starting or running delivery no connected provider is carrying: its runtime exited under
    * it, or Bastion restarted and its provider has not connected yet. It is not shown as working.
+   * A delivery this session is starting (its provider may still be connecting) is not one.
    */
   #isAwaitingRecovery(delivery: { id: string; status: string; recipientBotId: string }): boolean {
     if (delivery.status !== "starting" && delivery.status !== "running") return false;
     if (this.#awaitingRecovery.has(delivery.id)) return true;
+    if (this.#startedDeliveries.has(delivery.id)) return false;
     const owner = this.#store.list().find((bot) => bot.id === delivery.recipientBotId);
     return !owner || !this.#clientForBot(owner);
   }
@@ -776,6 +783,29 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (owner && providerForBot(owner) !== provider) continue;
       await this.#settleInterrupted(context, PROVIDER_STOPPED_REASON);
     }
+  }
+
+  /**
+   * Ends, as interrupted, an agent's deliveries this session is starting while their provider is
+   * still connecting: nothing was sent yet, and #startDelivery sees they ended and sends nothing.
+   */
+  async #settleAgentPendingStarts(botId: string): Promise<number> {
+    let settled = 0;
+    for (const context of this.#mailbox.unresolvedDeliveries()) {
+      const { delivery } = context;
+      if (
+        delivery.recipientBotId !== botId ||
+        delivery.status !== "starting" ||
+        delivery.turnId ||
+        !this.#startedDeliveries.has(delivery.id) ||
+        this.#awaitingRecovery.has(delivery.id)
+      )
+        continue;
+      const owner = this.#store.list().find((bot) => bot.id === botId);
+      if (owner && this.#clientForBot(owner)) continue;
+      if (await this.#settleInterrupted(context, STOPPED_BEFORE_START_REASON)) settled += 1;
+    }
+    return settled;
   }
 
   /** Records an interrupted delivery and reports it once; true only when this call ended it. */
@@ -842,14 +872,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async interrupt(botId: string, turnId: string): Promise<void> {
     const bot = await this.#store.getOrCreate(botId);
-    // A delivery whose runtime is gone has no live turn to interrupt: it ends here instead.
-    if ((await this.#settleAgentAwaitingRecovery(botId)) > 0) {
+    // A delivery whose runtime is gone, or whose provider is still connecting, has no live turn
+    // to interrupt: it ends here instead, once.
+    const settled =
+      (await this.#settleAgentAwaitingRecovery(botId)) +
+      (await this.#settleAgentPendingStarts(botId));
+    if (settled > 0) {
+      await this.#mailbox.setPaused(botId, true);
+      this.#emitQueue(botId);
       const client = this.#clientForBot(bot);
-      if (!client || !bot.threadId || !this.#snapshots.get(botId)?.activeTurnId) {
-        await this.#mailbox.setPaused(botId, true);
-        this.#emitQueue(botId);
-        return;
+      const activeTurnId = this.#snapshots.get(botId)?.activeTurnId;
+      if (client && this.#status.phase === "ready" && bot.threadId && activeTurnId) {
+        await client.request("turn/interrupt", { threadId: bot.threadId, turnId: activeTurnId });
       }
+      return;
     }
     const client = this.#requireReadyClient(providerForBot(bot));
     if (!bot.threadId) return;
@@ -1597,13 +1633,25 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async #startDelivery(context: DeliveryContext): Promise<void> {
     const { delivery, managedAttachments } = context;
+    // Stop or delete may end the delivery, or remove its agent, while a lazy provider connects;
+    // then nothing is sent. Its result was already reported by whoever ended it.
+    const stillStarting = (agentCreated = true): boolean =>
+      this.#mailbox.getDelivery(delivery.id)?.delivery.status === "starting" &&
+      !this.#awaitingRecovery.has(delivery.id) &&
+      (!agentCreated ||
+        this.#store.list().some((candidate) => candidate.id === delivery.recipientBotId));
     try {
+      this.#startedDeliveries.add(delivery.id);
       await this.#mailbox.markStarting(delivery.id);
       this.#emitQueue(delivery.recipientBotId);
+      // The recipient may not exist yet: getOrCreate creates it.
+      if (!stillStarting(false)) return;
       const bot = await this.#store.getOrCreate(delivery.recipientBotId);
       await this.ensureProvider(providerForBot(bot));
+      if (!stillStarting()) return;
       const client = this.#requireReadyClient(providerForBot(bot));
       const threadId = await this.#ensureThread(bot, client);
+      if (!stillStarting()) return;
       const snapshot = this.#ensureSnapshot(bot.id, threadId);
       if (snapshot.activeTurnId) {
         const ended = await this.#markTerminal(
@@ -1721,8 +1769,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         error instanceof Error ? error.message : String(error),
       );
       this.#emitQueue(delivery.recipientBotId);
+      // Already ended by Stop or delete: that was its one result.
+      if (!ended) return;
       this.#emitError("delivery_start_failed", error, delivery.recipientBotId);
-      if (ended) this.#reportTurnResult(context, "failed", null);
+      this.#reportTurnResult(context, "failed", null);
       this.#scheduleDrain(delivery.recipientBotId);
     }
   }
@@ -1795,6 +1845,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const { delivery } = context;
       const owner = this.#store.list().find((bot) => bot.id === delivery.recipientBotId);
       if (!includes(owner)) continue;
+      // This session is starting or running it on a live runtime: there is nothing to recover.
+      if (this.#startedDeliveries.has(delivery.id) && !this.#awaitingRecovery.has(delivery.id)) {
+        continue;
+      }
       // Cut off by its runtime's exit, not by Bastion restarting.
       const cutOff = this.#awaitingRecovery.has(delivery.id);
       // Settled meanwhile, by its turn's completion or by another provider's reconciliation.
@@ -1892,6 +1946,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const before = this.#mailbox.getDelivery(deliveryId)?.delivery.status;
     await this.#mailbox.markTerminal(deliveryId, terminal, error);
     this.#awaitingRecovery.delete(deliveryId);
+    this.#startedDeliveries.delete(deliveryId);
     return before === "starting" || before === "running";
   }
 

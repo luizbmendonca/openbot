@@ -969,6 +969,15 @@ export function Conversation(props: ConversationProps) {
     const control = browserControlForTab(tab);
     return control ? props.bots.find((bot) => bot.threadId === control.threadId) : undefined;
   };
+  /** A delivery whose runtime is gone: Stop ends it instead of waiting for recovery. */
+  const awaitingRecovery = () =>
+    Boolean(
+      props.queue?.deliveries.some(
+        (delivery) =>
+          (delivery.status === "starting" || delivery.status === "running") &&
+          delivery.awaitingRecovery,
+      ),
+    );
   const agentActivity = createMemo<"Queued" | "Working" | null>(() => {
     if (
       props.activeTurnId ||
@@ -2080,7 +2089,7 @@ export function Conversation(props: ConversationProps) {
             />
           </div>
           <Show
-            when={props.activeTurnId}
+            when={props.activeTurnId || awaitingRecovery()}
             fallback={
               <button
                 type="button"

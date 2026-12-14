@@ -2078,6 +2078,41 @@ describe("OpenBot connected desktop shell", () => {
     });
   });
 
+  it("offers Stop for a delivery awaiting recovery and stops it through interrupt", async () => {
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    expect(screen.queryByRole("button", { name: "Stop agent" })).toBeNull();
+    emitAgentEvent?.({
+      type: "queue-changed",
+      snapshot: {
+        botId: "chief",
+        paused: false,
+        deliveries: [
+          {
+            id: "delivery-1",
+            messageId: "message-1",
+            recipientBotId: "chief",
+            sender: { kind: "user" },
+            text: "Cut off",
+            attachments: [],
+            replyToMessageId: null,
+            status: "running",
+            position: null,
+            turnId: "turn-gone",
+            error: null,
+            createdAt: new Date().toISOString(),
+            awaitingRecovery: true,
+          },
+        ],
+      },
+    });
+    await fireEvent.click(await screen.findByRole("button", { name: "Stop agent" }));
+    expect(window.openbot.agent.interrupt).toHaveBeenCalledWith({
+      botId: "chief",
+      turnId: "turn-gone",
+    });
+  });
+
   it("persists the onboarding focus before queuing the first user message", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
