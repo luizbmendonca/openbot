@@ -17,7 +17,7 @@ import {
 } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
 import { ConnectionsService } from "./connections-service";
-import { pickTestCandidates } from "./test-candidates";
+import { hasWriteName, pickTestCandidates } from "./test-candidates";
 
 let root: string;
 
@@ -489,6 +489,55 @@ describe("pickTestCandidates", () => {
     expect(picked.map((item) => item.tool)).toEqual(["whoami", "list_repos", "search"]);
     expect(picked.every((item) => Object.keys(item.arguments).length === 0)).toBe(true);
   });
+
+  it("picks only tools that say they read or start with a read verb", () => {
+    const picked = pickTestCandidates(
+      [
+        { name: "pets.logout", description: "" },
+        { name: "space.sync_now", description: "" },
+        { name: "pets.list_pets", description: "" },
+        { name: "pets.get_current_user", description: "" },
+        { name: "space.list_spaces", description: "" },
+        { name: "pets.get_and_delete", description: "" },
+        { name: "pets.get_and_delete_hinted", description: "", readOnly: true },
+        { name: "space.request_access", description: "" },
+        { name: "space.follow_space", description: "" },
+        { name: "space.check_in", description: "" },
+      ],
+      10,
+    );
+    expect(picked.map((item) => item.tool)).toEqual([
+      "pets.get_current_user",
+      "pets.list_pets",
+      "space.list_spaces",
+    ]);
+  });
+
+  it("allows a tool marked readOnlyHint with an unusual name, but never a write word", () => {
+    const picked = pickTestCandidates([
+      { name: "space.pulse", description: "", readOnly: true },
+      { name: "space.sync_pulse", description: "", readOnly: true },
+      { name: "space.pulse_check", description: "" },
+      { name: "space.check_status", description: "" },
+      { name: "github_list_repos", description: "", app: { id: "github", name: "GitHub" } },
+    ]);
+    expect(picked.map((item) => item.tool)).toEqual([
+      "space.pulse",
+      "github_list_repos",
+      "space.check_status",
+    ]);
+  });
+
+  it("vetoes write words in model-chosen names without vetoing nouns", () => {
+    expect(hasWriteName("pets.logout")).toBe(true);
+    expect(hasWriteName("space.sync_now")).toBe(true);
+    expect(hasWriteName("get_and_delete")).toBe(true);
+    expect(hasWriteName("star_repo")).toBe(true);
+    expect(hasWriteName("generateReport")).toBe(true);
+    expect(hasWriteName("get_pull_request")).toBe(false);
+    expect(hasWriteName("list_starred_repos")).toBe(false);
+    expect(hasWriteName("get_lock_status")).toBe(false);
+  });
 });
 
 describe("ConnectionsService test read candidates", () => {
@@ -543,6 +592,23 @@ describe("ConnectionsService test read candidates", () => {
     const saved = await service.save(twoReads);
 
     expect(saved).toMatchObject({ state: "unavailable", failure: "transport" });
+    expect(saved.reason).not.toContain("Tried:");
+    expect(calls).toEqual(["docs.read_document"]);
+  });
+
+  it("stops when Codex no longer lists the server instead of trying the next read", async () => {
+    const calls: string[] = [];
+    const service = await createService(calls, undefined, {
+      servers: [docsServer(["read_document", "list_documents"])],
+    });
+    service.bridge.callTool = (async (server: string, tool: string) => {
+      calls.push(`${server}.${tool}`);
+      throw new Error("unknown MCP server docs");
+    }) as typeof service.bridge.callTool;
+
+    const saved = await service.save(twoReads);
+
+    expect(saved).toMatchObject({ state: "unavailable", failure: "not-found" });
     expect(saved.reason).not.toContain("Tried:");
     expect(calls).toEqual(["docs.read_document"]);
   });

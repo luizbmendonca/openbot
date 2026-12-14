@@ -60,7 +60,10 @@ export const BASTION_CONNECTIONS_DYNAMIC_TOOLS = {
 export const NO_TEST_READ_REASON =
   "No read-only tool without required inputs; ask the assistant to pick one.";
 
-/** Failures of one test read that let the next candidate run (see #tryCandidates). */
+/**
+ * Failures of one test read that let the next candidate run (see #tryCandidates). not-found does
+ * so only when the server no longer offers that one tool, not when the whole server is gone.
+ */
 const NEXT_CANDIDATE_FAILURES: ReadonlySet<ConnectionFailure | null> =
   new Set<ConnectionFailure | null>(["tool-error", "invalid-arguments", "not-found"]);
 
@@ -246,6 +249,9 @@ export class ConnectionsService {
       if (this.#bridge.takeElicitation(server)) {
         return { outcome: needsOriginInteraction(server), winner: null };
       }
+      // A call that fails as not-found means Codex no longer lists the server: no other tool
+      // of it can answer either.
+      if (outcome.failure === "not-found") return { outcome, winner: null };
       if (!NEXT_CANDIDATE_FAILURES.has(outcome.failure)) return { outcome, winner: null };
     }
     const last = outcome ?? notFound(server);
