@@ -1,15 +1,27 @@
 // @vitest-environment node
 
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConnectionSetupSnapshot, McpConnection } from "../../shared/ipc";
+import type { ConnectionSetupSnapshot, DirectAddSnapshot, McpConnection } from "../../shared/ipc";
 import type { AgentClient } from "../agent-client";
 import { CodexOriginBridge } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
 import { ConnectionsService } from "./connections-service";
-import { ConnectionSetupSession, itemRisk, SETUP_CONFIG_OVERRIDES } from "./setup-session";
+import { DirectClientPool } from "./direct-client";
+import { DirectSecretStore } from "./direct-secrets";
+import {
+  BASTION_SETUP_DYNAMIC_TOOLS,
+  ConnectionSetupSession,
+  DIRECT_TARGET_SECRET_REFUSED,
+  itemRisk,
+  SETUP_CONFIG_OVERRIDES,
+  SETUP_INSTRUCTIONS,
+} from "./setup-session";
+import { startFakeMcpServer } from "./testing/fake-mcp-server";
 
 const NOTION_PAGE_ID = "0123456789abcdef0123456789abcdef";
 
@@ -164,6 +176,132 @@ describe("ConnectionSetupSession proposals", () => {
     });
     expect(added).toEqual(["notion"]);
     expect(snapshots.at(-1)?.preview).toBeNull();
+  });
+});
+
+describe("ConnectionSetupSession direct proposals", () => {
+  async function directSession() {
+    const flows: Array<DirectAddSnapshot | null> = [];
+    const vault = {
+      kind: () => "os" as const,
+      encrypt: (plain: string) => Buffer.from(plain).toString("base64"),
+      decrypt: (cipher: string) => Buffer.from(cipher, "base64").toString(),
+    };
+    const secrets = new DirectSecretStore(root, vault, false);
+    const pool = new DirectClientPool({ secretFor: (id) => secrets.get(id) });
+    const bridge = new CodexOriginBridge(async () => {
+      throw new Error("unused");
+    }, root);
+    const service = new ConnectionsService(new ConnectionStore(root), bridge, () => undefined, {
+      pool,
+      secrets,
+      onFlowChanged: (flow) => flows.push(flow),
+    });
+    await service.initialize();
+    const created = await createSession({ connections: service });
+    return { ...created, service, flows };
+  }
+
+  it("offers only a target, and tells the assistant to keep keys out of chat", () => {
+    const tool = BASTION_SETUP_DYNAMIC_TOOLS.tools.find(
+      (item) => item.name === "propose_direct_connection",
+    );
+    expect(tool?.inputSchema).toMatchObject({
+      required: ["target"],
+      additionalProperties: false,
+    });
+    expect(Object.keys(tool?.inputSchema.properties ?? {})).toEqual(["target"]);
+    expect(SETUP_INSTRUCTIONS).toMatch(/propose_direct_connection/);
+    expect(SETUP_INSTRUCTIONS).toMatch(/Never ask for keys, tokens or passwords in chat/);
+    // Phase 01: Codex servers are still found and proposed first.
+    expect(SETUP_INSTRUCTIONS).toMatch(/list_codex_mcp_servers before answering/);
+  });
+
+  it("opens the add dialog prefilled for an address, and nothing is saved", async () => {
+    const server = await startFakeMcpServer({ mode: "key" });
+    try {
+      const { session, service, flows } = await directSession();
+      const result = await session.handleTool(
+        setupCall("propose_direct_connection", { target: server.url }),
+      );
+      expect(result.success).toBe(true);
+      expect(resultText(result)).toMatch(/opened the add dialog/);
+      expect(resultText(result)).not.toContain(server.url);
+      // A local address is not contacted on the assistant's word: the person continues first.
+      const staged = service.direct.snapshot();
+      expect(staged).toMatchObject({ stage: "confirm-address", target: server.url });
+      expect(resultText(result)).toMatch(/only after the user continues/);
+      expect(flows.some((flow) => flow?.stage === "probing")).toBe(false);
+      await service.direct.confirm(staged?.flowId ?? "");
+      expect(service.direct.snapshot()).toMatchObject({ stage: "needs-key", target: server.url });
+      expect(flows.at(-1)).toMatchObject({ stage: "needs-key" });
+      expect(service.list()).toEqual([]);
+      await service.stopDirect();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a target that carries a secret, without repeating it or opening anything", async () => {
+    const { session, service, flows } = await directSession();
+    const targets = [
+      "https://mcp.example.com/mcp?api_key=SYNTHKEY1234",
+      "https://user:pw-SYNTH@mcp.example.com/mcp",
+      "https://mcp.example.com/s/0123456789abcdef0123456789abcdef/mcp",
+      "GITHUB_TOKEN=ghp_SYNTHSYNTHSYNTHSYNTH1234 npx -y @modelcontextprotocol/server-github@1.0.0",
+      "npx -y some-mcp@1.0.0 --token tok-SYNTH-value",
+      "npx -y some-mcp@1.0.0 --header Authorization: Bearer SYNTHBEARER",
+    ];
+    for (const target of targets) {
+      const result = await session.handleTool(setupCall("propose_direct_connection", { target }));
+      expect(result.success).toBe(false);
+      expect(resultText(result)).toBe(DIRECT_TARGET_SECRET_REFUSED);
+      expect(JSON.stringify(session.snapshot())).not.toContain("SYNTH");
+    }
+    expect(service.direct.snapshot()).toBeNull();
+    expect(flows).toEqual([]);
+  });
+
+  it("does not contact a local address the assistant proposed until the person continues", async () => {
+    let requests = 0;
+    const local = createServer((_request, response) => {
+      requests += 1;
+      response.statusCode = 404;
+      response.end();
+    });
+    await new Promise<void>((resolve) => local.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = local.address() as AddressInfo;
+      const { session, service } = await directSession();
+      const result = await session.handleTool(
+        setupCall("propose_direct_connection", { target: `http://127.0.0.1:${port}/mcp` }),
+      );
+      expect(result.success).toBe(true);
+      expect(service.direct.snapshot()?.stage).toBe("confirm-address");
+      expect(requests).toBe(0);
+      // The person typing the same address is checked at once.
+      const typed = await service.direct.start(`http://127.0.0.1:${port}/mcp`);
+      expect(typed.stage).not.toBe("confirm-address");
+      expect(requests).toBeGreaterThan(0);
+      await service.stopDirect();
+    } finally {
+      await new Promise((resolve) => local.close(resolve));
+    }
+  });
+
+  it("takes a command that only names its variables", async () => {
+    const { session, service } = await directSession();
+    const result = await session.handleTool(
+      setupCall("propose_direct_connection", {
+        target: "GITHUB_TOKEN= npx -y @modelcontextprotocol/server-github@1.0.0",
+      }),
+    );
+    expect(result.success).toBe(true);
+    expect(service.direct.snapshot()).toMatchObject({
+      stage: "confirm-command",
+      command: { envNames: ["GITHUB_TOKEN"] },
+    });
+    await service.stopDirect();
   });
 });
 

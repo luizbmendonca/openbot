@@ -15,10 +15,14 @@ import type {
   AttachmentDataInput,
   BotSummary,
   ConfirmAgentSetupInput,
+  ConnectionRemoveResult,
   ConnectionSetupSnapshot,
   ConversationBreak,
   ConversationMessage,
   ConversationSnapshot,
+  DirectAddSnapshot,
+  DirectConfirmResult,
+  DirectSecretInput,
   DraftAgentSetupInput,
   DraftAgentSetupResult,
   DraftAttachment,
@@ -78,6 +82,7 @@ import {
   BASTION_CONNECTIONS_NAMESPACE,
   ConnectionsService,
 } from "./connections/connections-service";
+import { type DirectConnectionsOptions, directConnectionsDeps } from "./connections/direct-wiring";
 import { BASTION_SETUP_NAMESPACE, ConnectionSetupSession } from "./connections/setup-session";
 import { ConversationLogStore } from "./conversation-log-store";
 import {
@@ -415,6 +420,8 @@ export interface AgentServiceOptions {
   now?: () => number;
   /** How long a provider that failed to start is left alone by implicit paths. */
   providerRetryCooldownMs?: number;
+  /** MCP servers configured directly in Bastion; without it they are not offered. */
+  directConnections?: DirectConnectionsOptions;
 }
 
 /**
@@ -608,6 +615,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       new ConnectionStore(store.userDataPath),
       new CodexOriginBridge(resolveCodexOrigin, store.sharedRoot),
       (connections) => this.#emit({ type: "connections-changed", connections }),
+      directConnectionsDeps(store.userDataPath, options.directConnections, (flow) =>
+        this.#emit({ type: "direct-add", flow }),
+      ),
     );
     this.#connectionSetup = new ConnectionSetupSession({
       resolveClient: resolveCodexOrigin,
@@ -730,6 +740,34 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   closeConnectionSetup(): Promise<void> {
     return this.#connectionSetup.close();
+  }
+
+  startDirectConnection(target: string): Promise<DirectAddSnapshot> {
+    return this.#connections.direct.start(target);
+  }
+
+  submitDirectSecret(flowId: string, input: DirectSecretInput): Promise<DirectAddSnapshot> {
+    return this.#connections.direct.submitSecret(flowId, input);
+  }
+
+  loginDirectConnection(flowId: string): Promise<DirectAddSnapshot> {
+    return this.#connections.direct.login(flowId);
+  }
+
+  confirmDirectConnection(flowId: string): Promise<DirectConfirmResult> {
+    return this.#connections.direct.confirm(flowId);
+  }
+
+  cancelDirectConnection(flowId: string): Promise<void> {
+    return this.#connections.direct.cancel(flowId);
+  }
+
+  reconnectConnection(connectionId: string): Promise<DirectAddSnapshot> {
+    return this.#connections.reconnect(connectionId);
+  }
+
+  removeConnection(connectionId: string): Promise<ConnectionRemoveResult> {
+    return this.#connections.remove(connectionId);
   }
 
   async createBot(): Promise<BotSummary> {
@@ -1303,6 +1341,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const clients = [...this.#clients.values()];
     this.#clients.clear();
     await Promise.all(clients.map((client) => client.stop().catch(() => undefined)));
+    await this.#connections.stopDirect().catch(() => undefined);
     // Background turn bookkeeping writes bot and mailbox state. Let it settle, then wait for the
     // stores to finish writing, so stopping never leaves a state file half-replaced.
     await Promise.allSettled([

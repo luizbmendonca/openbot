@@ -16,6 +16,7 @@ import type {
   BrowserTab,
   ConnectionSetupSnapshot,
   ConversationSnapshot,
+  DirectAddSnapshot,
   McpConnection,
   QueueSnapshot,
   UpdateBotInput,
@@ -138,6 +139,7 @@ export function App() {
   const [connectionsOpen, setConnectionsOpen] = createSignal(false);
   const [connections, setConnections] = createSignal<McpConnection[]>([]);
   const [connectionSetup, setConnectionSetup] = createSignal<ConnectionSetupSnapshot | null>(null);
+  const [directFlow, setDirectFlow] = createSignal<DirectAddSnapshot | null>(null);
   const [routinesOpen, setRoutinesOpen] = createSignal(false);
   const [routineBoard, setRoutineBoard] = createSignal<RoutineBoard | null>(null);
   // The missed runs whose notice was dismissed: kept here, since the notice unmounts while the
@@ -380,6 +382,9 @@ export function App() {
         return;
       case "connection-setup":
         setConnectionSetup(event.session.open ? event.session : null);
+        return;
+      case "direct-add":
+        setDirectFlow(event.flow);
         return;
       case "routines-changed":
         applyRoutineBoard(event.board);
@@ -1006,6 +1011,8 @@ export function App() {
               setup={connectionSetup()}
               onConnectionsChange={setConnections}
               onSetupChange={setConnectionSetup}
+              directFlow={directFlow()}
+              onDirectFlowChange={setDirectFlow}
               onClose={() => setConnectionsOpen(false)}
             />
           </Show>

@@ -227,6 +227,27 @@ describe("profile backup", () => {
     );
   });
 
+  it("leaves direct connections' access out and notes it", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    await writeFile(
+      join(paths.userData, "connection-secrets.json"),
+      '{"version":1,"entries":{"conn_1":{"vaultKind":"os","cipher":"cipher-SYNTH"}}}\n',
+    );
+    const zipPath = await backup(paths);
+    const entries = await readZipEntries(zipPath);
+    expect(entries.map((entry) => entry.name)).not.toContain("userData/connection-secrets.json");
+    const manifestEntry = entries.find((entry) => entry.name === BACKUP_MANIFEST_ENTRY);
+    const manifest = JSON.parse(
+      (await readZipEntry(zipPath, manifestEntry as (typeof entries)[number])).toString(),
+    ) as BackupManifest;
+    expect(manifest.secretsRemoved).toContainEqual(
+      expect.stringMatching(/^connection-secrets\.json: .*directly in Bastion/),
+    );
+    expect(manifest.excludes.join(" ")).toMatch(/configured directly in Bastion/);
+    expect((await readFile(zipPath)).toString("latin1")).not.toContain("cipher-SYNTH");
+  });
+
   it("refuses a backup larger than the limit and leaves no file", async () => {
     const paths = await layout();
     await seedProfile(paths);

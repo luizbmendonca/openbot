@@ -54,6 +54,8 @@ export const RESTORE_PENDING_FILE = "restore-pending.json";
 const RESTORE_STAGING_PREFIX = "restore-staging-";
 const RESTORE_FAILED_PREFIX = "restore-failed-";
 const PUBLICATION_FILE = "publication.json";
+/** Direct connections' keys and sign-ins (see DirectSecretStore): never part of a backup. */
+const CONNECTION_SECRETS_FILE = "connection-secrets.json";
 /**
  * Folders never part of a backup, with the reason the manifest records. node_modules is rebuilt by
  * `bun install`/`npm install`; a git history is reproducible from its remote. Both can hold tens of
@@ -90,6 +92,7 @@ export const BACKUP_INCLUDES = [
 
 export const BACKUP_EXCLUDES = [
   "Gmail app password: enter it again after a restore",
+  "Access of servers configured directly in Bastion (keys, sign-ins and secret values, connection-secrets.json): connect them again after a restore",
   "Full conversation history kept by the provider CLIs (~/.codex, ~/.claude, Copilot, ~/.gemini, ~/.grok) and their sign-ins",
   "Browser cookies, sign-ins and cache",
   "Browser downloads (~/OpenBot/Downloads)",
@@ -190,6 +193,12 @@ export async function writeProfileBackup(
   try {
     const written: BackupFile[] = [];
     const secretsRemoved: string[] = [];
+    // The file is never collected; the note tells a restore why those servers need connecting.
+    if (await exists(join(source.userDataDir, CONNECTION_SECRETS_FILE))) {
+      secretsRemoved.push(
+        `${CONNECTION_SECRETS_FILE}: access of servers configured directly in Bastion (connect them again)`,
+      );
+    }
     for (const directory of directories) await writer.addDirectory(directory);
     for (const file of files) {
       if (file.archivePath === `${USER_DATA_PREFIX}/${PUBLICATION_FILE}`) {

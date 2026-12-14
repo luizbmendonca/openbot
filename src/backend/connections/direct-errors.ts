@@ -1,0 +1,267 @@
+import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
+import { SseError } from "@modelcontextprotocol/sdk/client/sse.js";
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { OAuthError, ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { isRecord } from "../protocol";
+import {
+  type ConnectionOutcome,
+  classifyCallResult,
+  invalidArguments,
+  isInvalidArguments,
+  type McpCallResult,
+} from "./codex-origin";
+import { DirectTargetError } from "./direct-url";
+import { redactText, SECRET_MASK } from "./redact";
+
+/** The saved access of a direct server is missing or was refused: the person must connect again. */
+export class DirectAuthError extends Error {
+  constructor(message = "The server refused the saved access.") {
+    super(message);
+    this.name = "DirectAuthError";
+  }
+}
+
+/**
+ * A saved connection's access is not in this computer's secure storage (a profile restored from a
+ * backup, which never carries it, or a vault that can no longer decrypt it): connect again.
+ */
+export class DirectMissingSecretError extends DirectAuthError {
+  constructor(message = "The access to this server is not on this computer.") {
+    super(message);
+    this.name = "DirectMissingSecretError";
+  }
+}
+
+/** The server does not speak MCP the way Bastion needs (no tools, HTML, unknown protocol). */
+export class DirectIncompatibleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DirectIncompatibleError";
+  }
+}
+
+/**
+ * A local command could not start or stopped before it answered. The message names the command
+ * and, at most, a redacted tail of what it wrote to stderr.
+ */
+export class DirectProcessError extends Error {
+  /** Whether the command never got the request (it did not start, or exited while starting). */
+  readonly notSent: boolean;
+
+  constructor(message: string, notSent = true) {
+    super(message);
+    this.name = "DirectProcessError";
+    this.notSent = notSent;
+  }
+}
+
+/** The connection dropped after a call was sent: it may or may not have run. */
+export const UNCERTAIN_RESULT =
+  "The connection dropped during the call, so its result is uncertain. Check at the service before repeating it.";
+
+const NETWORK_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EPIPE",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+
+/** Errors that mean the request never reached the server (nothing ran). */
+const NOT_SENT_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+function causeCode(error: unknown): string | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && isRecord(current); depth += 1) {
+    if (typeof current.code === "string") return current.code;
+    current = current.cause;
+  }
+  return null;
+}
+
+function isTlsError(error: unknown): boolean {
+  const code = causeCode(error) ?? "";
+  return /CERT|SSL|TLS|SELF_SIGNED/i.test(code);
+}
+
+/** The HTTP status an SDK transport error carries, if any. */
+export function httpStatus(error: unknown): number | null {
+  if (
+    (error instanceof StreamableHTTPError || error instanceof SseError) &&
+    typeof error.code === "number" &&
+    error.code >= 100 &&
+    error.code < 600
+  ) {
+    return error.code;
+  }
+  if (error instanceof Error) {
+    // "(HTTP 500)" from the transports, "HTTP 500: …" / "HTTP 500 trying to load …" from the SDK's
+    // sign-in helpers, "Non-200 status code (401)" from an SSE stream.
+    const match =
+      /\(HTTP (\d{3})\)/.exec(error.message) ??
+      /(?:^|: )HTTP (\d{3})\b/.exec(error.message) ??
+      (error instanceof SseError ? /status code \((\d{3})\)/i.exec(error.message) : null);
+    if (match) return Number(match[1]);
+  }
+  return null;
+}
+
+/** Whether an error means the request never left Bastion, so retrying cannot repeat an action. */
+export function wasNotSent(error: unknown): boolean {
+  const code = causeCode(error);
+  return (
+    (code !== null && NOT_SENT_CODES.has(code)) ||
+    error instanceof DirectAuthError ||
+    error instanceof DirectTargetError ||
+    (error instanceof DirectProcessError && error.notSent)
+  );
+}
+
+/** Replaces each pending secret value in a text, then masks anything else that looks secret. */
+export function scrubText(text: string, scrub: readonly string[] = []): string {
+  let result = text;
+  for (const value of scrub) {
+    if (value && value.length >= 4) result = result.split(value).join(SECRET_MASK);
+  }
+  return redactText(result);
+}
+
+/**
+ * Maps a failure of a direct server to a connection state with a reason for the person. Reasons
+ * never quote the server's body or headers: they name the cause and what to do.
+ */
+export function classifyDirectError(
+  error: unknown,
+  label: string,
+  scrub: readonly string[] = [],
+): ConnectionOutcome {
+  if (error instanceof DirectMissingSecretError) return missingSecret(label);
+  if (error instanceof DirectAuthError || error instanceof UnauthorizedError) {
+    return needsConnect(label);
+  }
+  if (error instanceof DirectTargetError) {
+    return { state: "unavailable", failure: "transport", reason: scrubText(error.message, scrub) };
+  }
+  if (error instanceof DirectProcessError) {
+    return { state: "unavailable", failure: "transport", reason: scrubText(error.message, scrub) };
+  }
+  if (error instanceof DirectIncompatibleError) {
+    return {
+      state: "unavailable",
+      failure: "incompatible",
+      reason: scrubText(error.message, scrub),
+    };
+  }
+  const status = httpStatus(error);
+  if (status === 401 || status === 403) return needsConnect(label);
+  if (status === 404 || status === 405) {
+    return incompatible(
+      `${label} does not answer as an MCP server at this address (HTTP ${status}).`,
+    );
+  }
+  if (status !== null && status >= 500) {
+    return transport(`${label} failed on its side (HTTP ${status}). Try again later.`);
+  }
+  if (status !== null) {
+    return incompatible(`${label} answered in a way Bastion does not understand (HTTP ${status}).`);
+  }
+  // A sign-in server's failure: its message may quote the server's body, so it is never shown.
+  if (error instanceof ServerError) {
+    return transport(`${label}'s sign-in server failed on its side. Try again later.`);
+  }
+  if (error instanceof OAuthError) return needsConnect(label);
+  if (error instanceof StreamableHTTPError && error.code === -1) {
+    return incompatible(`${label} did not answer with MCP messages; check the address.`);
+  }
+  if (error instanceof McpError) {
+    if (error.code === ErrorCode.InvalidParams || isInvalidArguments(error.message)) {
+      return invalidArguments(scrubText(error.message, scrub));
+    }
+    if (error.code === ErrorCode.RequestTimeout) {
+      return transport(`${label} did not answer in time.`);
+    }
+    if (error.code === ErrorCode.ConnectionClosed) {
+      return transport(`The connection to ${label} closed.`);
+    }
+    if (error.code === ErrorCode.MethodNotFound) {
+      return incompatible(`${label} does not support what Bastion asked (MCP method not found).`);
+    }
+    return {
+      state: "unavailable",
+      failure: "tool-error",
+      reason: `${label} reported an error: ${scrubText(error.message, scrub).slice(0, 240)}`,
+    };
+  }
+  if (error instanceof SyntaxError || (isRecord(error) && error.name === "ZodError")) {
+    return incompatible(`${label} answered with messages Bastion could not read.`);
+  }
+  if (isTlsError(error)) {
+    return transport(`Bastion could not verify ${label}'s secure certificate.`);
+  }
+  const code = causeCode(error);
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    return transport(`Bastion could not find ${label}; check the address and the network.`);
+  }
+  if (code === "ECONNREFUSED") return transport(`${label} refused the connection.`);
+  if (code !== null && NETWORK_CODES.has(code)) {
+    return transport(`Bastion could not reach ${label} (${code}).`);
+  }
+  if (isRecord(error) && error.name === "AbortError") {
+    return transport(`${label} did not answer in time.`);
+  }
+  if (error instanceof TypeError && /fetch failed/i.test(error.message)) {
+    return transport(`Bastion could not reach ${label}.`);
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  if (/unauthori[sz]ed|\b401\b|\b403\b|forbidden/i.test(message)) return needsConnect(label);
+  return transport(
+    `Bastion could not reach ${label}: ${scrubText(message, scrub).replace(/\s+/g, " ").slice(0, 200)}`,
+  );
+}
+
+/** Maps a completed tool call of a direct server to a connection state. */
+export function classifyDirectResult(result: McpCallResult, label: string): ConnectionOutcome {
+  const outcome = classifyCallResult(result, label);
+  // classifyCallResult speaks of Codex sign-in; a direct server's refusal needs a new connection.
+  return outcome.state === "needs-origin-auth" ? needsConnect(label) : outcome;
+}
+
+/** The saved access is not on this computer (after a restore, or a vault that cannot decrypt it). */
+export function missingSecret(label: string): ConnectionOutcome {
+  return {
+    state: "needs-connect",
+    failure: "authorization",
+    reason: `The access to ${label} is not on this computer (for example after restoring a backup, which never carries it). Connect again.`,
+  };
+}
+
+export function needsConnect(label: string): ConnectionOutcome {
+  return {
+    state: "needs-connect",
+    failure: "authorization",
+    reason: `${label} refused the saved access. Connect again.`,
+  };
+}
+
+function transport(reason: string): ConnectionOutcome {
+  return { state: "unavailable", failure: "transport", reason };
+}
+
+function incompatible(reason: string): ConnectionOutcome {
+  return { state: "unavailable", failure: "incompatible", reason };
+}

@@ -1,0 +1,442 @@
+import { createHash, randomBytes } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
+
+/**
+ * How the fake server behaves: open (no sign-in), key (a header must carry the key), sse (the
+ * older SSE transport only), html (a web page, not MCP), 500 (fails), oauth (sign-in with
+ * registration) and no-registration (sign-in metadata without a registration endpoint).
+ */
+export type FakeMcpMode = "open" | "key" | "sse" | "html" | "500" | "oauth" | "no-registration";
+
+export interface FakeMcpServer {
+  /** The MCP endpoint, http://127.0.0.1:<port>/mcp. */
+  url: string;
+  origin: string;
+  mode: FakeMcpMode;
+  /** The key a "key" server accepts; change it to make the saved key stop working. */
+  key: string;
+  /** The header that must carry the key; Authorization expects "Bearer <key>". */
+  header: string;
+  /** Tool calls received, as "tool" or "tool:<json arguments>". */
+  calls: string[];
+  /** Values of the key header received, to check what Bastion sent. */
+  receivedKeys: string[];
+  /** Makes list_items answer with isError. */
+  failReads: boolean;
+  /** Sign-in (oauth mode): what the authorization server saw and how it answers. */
+  oauth: FakeOAuthState;
+  close: () => Promise<void>;
+}
+
+export interface FakeOAuthState {
+  /** Clients registered through /register. */
+  registrations: number;
+  /** Query of each /authorize request. */
+  authorizeRequests: URLSearchParams[];
+  /** Successful refresh_token grants. */
+  refreshes: number;
+  /** Access tokens the MCP endpoint accepts. */
+  accessTokens: Set<string>;
+  /** Refresh tokens the token endpoint accepts (each used one is rotated out). */
+  refreshTokens: Set<string>;
+  /** expires_in of issued tokens, in seconds. */
+  expiresIn: number;
+  /** Advertise authorization_response_iss_parameter_supported and send iss on the callback. */
+  issSupported: boolean;
+  /** Replaces the callback's state (undefined keeps the real one). */
+  callbackState?: string;
+  /** Replaces the callback's iss (undefined keeps the issuer, null leaves it out). */
+  callbackIss?: string | null;
+  /** Makes /authorize answer with error=access_denied. */
+  deny: boolean;
+  /** Makes every refresh fail with invalid_grant (the person revoked Bastion at the service). */
+  revoked: boolean;
+  /** Makes the MCP endpoint refuse every access token issued so far. */
+  expireAccessTokens: () => void;
+  /** Advertise code_challenge_methods_supported with S256 (false leaves it out). */
+  pkce: boolean;
+  /** Makes /register answer 400 with this OAuth error (e.g. invalid_redirect_uri). */
+  registrationError?: string;
+  /** Makes /token answer 500 with this plain body. */
+  tokenFailureBody?: string;
+}
+
+export interface FakeMcpOptions {
+  mode: FakeMcpMode;
+  key?: string;
+  header?: string;
+  name?: string;
+  /** The MCP endpoint's path (default /mcp), e.g. one that carries a secret segment. */
+  path?: string;
+  /**
+   * Serves Protected Resource Metadata only at this path (named in WWW-Authenticate), not at the
+   * well-known ones: a sign-in must follow the challenge to find it.
+   */
+  prmPath?: string;
+  /** The scope the 401 challenge names. */
+  challengeScope?: string;
+  /** scopes_supported of the Protected Resource Metadata. */
+  scopesSupported?: string[];
+}
+
+/** A real MCP server (SDK McpServer) on 127.0.0.1:0 for tests of direct connections. */
+export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeMcpServer> {
+  const sseSessions = new Map<string, SSEServerTransport>();
+  const fake: FakeMcpServer = {
+    url: "",
+    origin: "",
+    mode: options.mode,
+    key: options.key ?? "fake-key-SYNTH-0001",
+    header: options.header ?? "Authorization",
+    calls: [],
+    receivedKeys: [],
+    failReads: false,
+    oauth: {
+      registrations: 0,
+      authorizeRequests: [],
+      refreshes: 0,
+      accessTokens: new Set(),
+      refreshTokens: new Set(),
+      expiresIn: 3600,
+      issSupported: true,
+      deny: false,
+      revoked: false,
+      expireAccessTokens: () => fake.oauth.accessTokens.clear(),
+      pkce: true,
+    },
+    close: async () => undefined,
+  };
+  const clients = new Map<string, string[]>();
+  const codes = new Map<
+    string,
+    { clientId: string; redirectUri: string; challenge: string; resource: string | null }
+  >();
+  let issued = 0;
+  const issue = () => {
+    issued += 1;
+    const access = `at-SYNTH-${issued}-${randomBytes(6).toString("hex")}`;
+    const refresh = `rt-SYNTH-${issued}-${randomBytes(6).toString("hex")}`;
+    fake.oauth.accessTokens.add(access);
+    fake.oauth.refreshTokens.add(refresh);
+    return {
+      access_token: access,
+      token_type: "Bearer",
+      expires_in: fake.oauth.expiresIn,
+      refresh_token: refresh,
+    };
+  };
+
+  const authorizationServer = async (
+    url: URL,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<boolean> => {
+    if (url.pathname === "/register" && request.method === "POST") {
+      const body = (await readJson(request)) as { redirect_uris?: string[] };
+      if (fake.oauth.registrationError) {
+        send(
+          response,
+          400,
+          "application/json",
+          JSON.stringify({
+            error: fake.oauth.registrationError,
+            error_description: "registration-body-SYNTH",
+          }),
+        );
+        return true;
+      }
+      fake.oauth.registrations += 1;
+      const clientId = `client-SYNTH-${fake.oauth.registrations}`;
+      clients.set(clientId, body?.redirect_uris ?? []);
+      send(
+        response,
+        201,
+        "application/json",
+        JSON.stringify({
+          ...body,
+          client_id: clientId,
+          client_id_issued_at: Math.floor(Date.now() / 1000),
+        }),
+      );
+      return true;
+    }
+    if (url.pathname === "/authorize" && request.method === "GET") {
+      const query = url.searchParams;
+      fake.oauth.authorizeRequests.push(query);
+      const redirectUri = query.get("redirect_uri") ?? "";
+      const clientId = query.get("client_id") ?? "";
+      if (
+        !clients.get(clientId)?.includes(redirectUri) ||
+        query.get("code_challenge_method") !== "S256"
+      ) {
+        send(response, 400, "text/plain", "bad authorization request");
+        return true;
+      }
+      const back = new URL(redirectUri);
+      if (fake.oauth.deny) back.searchParams.set("error", "access_denied");
+      else {
+        const code = `code-${randomBytes(8).toString("hex")}`;
+        codes.set(code, {
+          clientId,
+          redirectUri,
+          challenge: query.get("code_challenge") ?? "",
+          resource: query.get("resource"),
+        });
+        back.searchParams.set("code", code);
+      }
+      const state = fake.oauth.callbackState ?? query.get("state");
+      if (state !== null) back.searchParams.set("state", state);
+      const iss =
+        fake.oauth.callbackIss === undefined
+          ? fake.oauth.issSupported
+            ? fake.origin
+            : null
+          : fake.oauth.callbackIss;
+      if (iss !== null) back.searchParams.set("iss", iss);
+      response.writeHead(302, { location: back.href });
+      response.end();
+      return true;
+    }
+    if (url.pathname === "/token" && request.method === "POST") {
+      if (fake.oauth.tokenFailureBody !== undefined) {
+        send(response, 500, "text/plain", fake.oauth.tokenFailureBody);
+        return true;
+      }
+      const form = new URLSearchParams(await readText(request));
+      const fail = (error: string) =>
+        send(response, 400, "application/json", JSON.stringify({ error }));
+      if (form.get("grant_type") === "authorization_code") {
+        const entry = codes.get(form.get("code") ?? "");
+        codes.delete(form.get("code") ?? "");
+        const verifier = form.get("code_verifier") ?? "";
+        const challenge = createHash("sha256").update(verifier).digest("base64url");
+        if (
+          !entry ||
+          entry.clientId !== form.get("client_id") ||
+          entry.redirectUri !== form.get("redirect_uri") ||
+          entry.challenge !== challenge
+        ) {
+          fail("invalid_grant");
+          return true;
+        }
+        send(response, 200, "application/json", JSON.stringify(issue()));
+        return true;
+      }
+      if (form.get("grant_type") === "refresh_token") {
+        const refresh = form.get("refresh_token") ?? "";
+        if (fake.oauth.revoked || !fake.oauth.refreshTokens.has(refresh)) {
+          fail("invalid_grant");
+          return true;
+        }
+        // Rotation: the used refresh token stops working.
+        fake.oauth.refreshTokens.delete(refresh);
+        fake.oauth.refreshes += 1;
+        send(response, 200, "application/json", JSON.stringify(issue()));
+        return true;
+      }
+      fail("unsupported_grant_type");
+      return true;
+    }
+    return false;
+  };
+
+  const mcp = () => {
+    const server = new McpServer({ name: options.name ?? "fake-mcp", version: "1.0.0" });
+    server.registerTool(
+      "list_items",
+      { description: "List the items", annotations: { readOnlyHint: true } },
+      async () => {
+        fake.calls.push("list_items");
+        if (fake.failReads) {
+          return { isError: true, content: [{ type: "text", text: "The item store is offline." }] };
+        }
+        return { content: [{ type: "text", text: "item-SYNTH-1, item-SYNTH-2" }] };
+      },
+    );
+    server.registerTool(
+      "delete_item",
+      {
+        description: "Delete an item",
+        inputSchema: { id: z.string() },
+        annotations: { destructiveHint: true },
+      },
+      async ({ id }) => {
+        fake.calls.push(`delete_item:${JSON.stringify({ id })}`);
+        return { content: [{ type: "text", text: `deleted ${id}` }] };
+      },
+    );
+    server.registerTool(
+      "echo",
+      { description: "Echo a text", inputSchema: { text: z.string() } },
+      async ({ text }) => {
+        fake.calls.push(`echo:${JSON.stringify({ text })}`);
+        return { content: [{ type: "text", text }] };
+      },
+    );
+    return server;
+  };
+
+  const handle = async (request: IncomingMessage, response: ServerResponse) => {
+    const url = new URL(request.url ?? "/", fake.origin);
+    if (url.pathname.startsWith("/.well-known/") || url.pathname === options.prmPath) {
+      return wellKnown(url.pathname, response);
+    }
+    if (fake.mode === "500") return send(response, 500, "text/plain", "boom");
+    if (fake.mode === "html") {
+      return send(response, 200, "text/html", "<!doctype html><title>Hi</title><p>Welcome</p>");
+    }
+    if (fake.mode === "oauth" && (await authorizationServer(url, request, response))) return;
+    const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
+    const signedIn =
+      bearer === fake.key || (fake.mode === "oauth" && fake.oauth.accessTokens.has(bearer));
+    if ((fake.mode === "oauth" || fake.mode === "no-registration") && !signedIn) {
+      const scope = options.challengeScope ? `, scope="${options.challengeScope}"` : "";
+      response.setHeader(
+        "www-authenticate",
+        `Bearer resource_metadata="${fake.origin}${options.prmPath ?? "/.well-known/oauth-protected-resource/mcp"}"${scope}`,
+      );
+      return send(response, 401, "application/json", '{"error":"invalid_token"}');
+    }
+    if (fake.mode === "key") {
+      const received = request.headers[fake.header.toLowerCase()];
+      const value = Array.isArray(received) ? received[0] : received;
+      if (value) fake.receivedKeys.push(value);
+      const expected =
+        fake.header.toLowerCase() === "authorization" ? `Bearer ${fake.key}` : fake.key;
+      if (value !== expected) {
+        return send(response, 401, "application/json", '{"error":"unauthorized"}');
+      }
+    }
+    if (fake.mode === "sse") {
+      if (url.pathname === "/mcp" && request.method === "GET") {
+        const transport = new SSEServerTransport("/messages", response);
+        sseSessions.set(transport.sessionId, transport);
+        response.on("close", () => sseSessions.delete(transport.sessionId));
+        await mcp().connect(transport);
+        return;
+      }
+      if (url.pathname === "/messages" && request.method === "POST") {
+        const transport = sseSessions.get(url.searchParams.get("sessionId") ?? "");
+        if (!transport) return send(response, 404, "text/plain", "no session");
+        await transport.handlePostMessage(request, response, await readJson(request));
+        return;
+      }
+      return send(response, 404, "text/plain", "not found");
+    }
+    if (url.pathname.replace(/\/$/, "") !== (options.path ?? "/mcp"))
+      return send(response, 404, "text/plain", "not found");
+    // Stateless Streamable HTTP: a server and transport per request.
+    const server = mcp();
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    response.on("close", () => {
+      void transport.close();
+      void server.close();
+    });
+    await server.connect(transport);
+    await transport.handleRequest(
+      request,
+      response,
+      request.method === "POST" ? await readJson(request) : undefined,
+    );
+  };
+
+  const wellKnown = (path: string, response: ServerResponse) => {
+    if (fake.mode !== "oauth" && fake.mode !== "no-registration") {
+      return send(response, 404, "text/plain", "not found");
+    }
+    if (
+      options.prmPath
+        ? path === options.prmPath
+        : path.startsWith("/.well-known/oauth-protected-resource")
+    ) {
+      return send(
+        response,
+        200,
+        "application/json",
+        JSON.stringify({
+          resource: fake.url,
+          authorization_servers: [fake.origin],
+          ...(options.scopesSupported ? { scopes_supported: options.scopesSupported } : {}),
+        }),
+      );
+    }
+    if (path === "/.well-known/oauth-authorization-server") {
+      return send(
+        response,
+        200,
+        "application/json",
+        JSON.stringify({
+          issuer: fake.origin,
+          authorization_endpoint: `${fake.origin}/authorize`,
+          token_endpoint: `${fake.origin}/token`,
+          ...(fake.mode === "oauth" ? { registration_endpoint: `${fake.origin}/register` } : {}),
+          ...(fake.oauth.issSupported
+            ? { authorization_response_iss_parameter_supported: true }
+            : {}),
+          response_types_supported: ["code"],
+          grant_types_supported: ["authorization_code", "refresh_token"],
+          token_endpoint_auth_methods_supported: ["none"],
+          ...(fake.oauth.pkce ? { code_challenge_methods_supported: ["S256"] } : {}),
+        }),
+      );
+    }
+    return send(response, 404, "text/plain", "not found");
+  };
+
+  const http = createServer((request, response) => {
+    handle(request, response).catch(() => {
+      if (!response.headersSent) send(response, 500, "text/plain", "fake server error");
+      else response.end();
+    });
+  });
+  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const { port } = http.address() as AddressInfo;
+  fake.origin = `http://127.0.0.1:${port}`;
+  fake.url = `${fake.origin}${options.path ?? "/mcp"}`;
+  fake.close = async () => {
+    for (const transport of sseSessions.values()) await transport.close().catch(() => undefined);
+    http.closeAllConnections();
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+  };
+  return fake;
+}
+
+function send(response: ServerResponse, status: number, type: string, body: string): void {
+  response.writeHead(status, { "content-type": type });
+  response.end(body);
+}
+
+async function readText(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readJson(request: IncomingMessage): Promise<unknown> {
+  const text = await readText(request);
+  return text ? JSON.parse(text) : undefined;
+}
+
+/**
+ * An openExternal for tests: "the browser" follows the authorization page's redirect to the
+ * loopback callback, as a person who approves the sign-in would.
+ */
+export function approvingBrowser(opened: string[] = []): (url: string) => Promise<void> {
+  return async (url) => {
+    opened.push(url);
+    const page = await fetch(url, { redirect: "manual" });
+    await page.body?.cancel().catch(() => undefined);
+    const location = page.headers.get("location");
+    if (!location) return;
+    const back = await fetch(location);
+    await back.text();
+  };
+}
