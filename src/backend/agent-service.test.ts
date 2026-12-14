@@ -1551,6 +1551,112 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     );
   });
 
+  it("runs Copilot Free agents on automatic selection and reports its chat quota", async () => {
+    const copilot = fakeCopilot({
+      configure: (sdk) => {
+        sdk.models = [];
+        sdk.quota = {
+          premium_interactions: {
+            isUnlimitedEntitlement: false,
+            entitlementRequests: 0,
+            usedRequests: 0,
+            remainingPercentage: 0,
+          },
+          chat: {
+            isUnlimitedEntitlement: false,
+            entitlementRequests: 2_000,
+            usedRequests: 8,
+            remainingPercentage: 99.6,
+          },
+        };
+      },
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      copilot.options,
+    );
+    await service.initialize();
+    const copilotModels = service.listModels().filter((model) => model.id.startsWith("copilot:"));
+    expect(copilotModels.map((model) => model.id)).toEqual(["copilot:auto"]);
+    await store.getOrCreate("chief");
+    // A model of a former plan stays stored, and runs on automatic selection.
+    await store.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await service.sendMessage({ botId: "chief", text: "Hello" });
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    await waitFor(() => (sdk.sessions.at(-1)?.sent.length ?? 0) > 0);
+    expect(sdk.created.at(-1)).toMatchObject({ model: "auto" });
+
+    const usage = await service.getUsage();
+    expect(usage.limits).toContainEqual(
+      expect.objectContaining({ id: "copilot-chat", provider: "copilot", entitled: 2_000 }),
+    );
+  });
+
+  it("keeps a reply's streamed text, marked stopped, when the Copilot runtime is killed", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      copilot.options,
+    );
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "copilot:auto" });
+    await service.sendMessage({ botId: "chief", text: "Long task" });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
+    const deliveryId = service.listQueue("chief").deliveries[0]?.id;
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    await waitFor(() => (sdk.sessions.at(-1)?.sent.length ?? 0) > 0);
+    sdk.sessions
+      .at(-1)
+      ?.emit(
+        copilotEvent("assistant.message_delta", { messageId: "m", deltaContent: "Half an answer" }),
+      );
+    await waitFor(() =>
+      events.some(
+        (event) => event.type === "conversation-delta" && event.delta === "Half an answer",
+      ),
+    );
+
+    // Deltas are not kept in the session history: only the prompt is.
+    copilot.nextHistory = [
+      copilotEvent("user.message", { content: "Long task", clientTurnId: deliveryId }),
+    ];
+    sdk.exit();
+    await waitFor(() => copilot.sdks.length === 2 && service?.getStatus().phase === "ready");
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "interrupted");
+    // The reply stops at once, with what it had streamed.
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "turn-completed", botId: "chief", status: "interrupted" }),
+    );
+
+    const conversation = await service.readConversation("chief");
+    expect(conversation.messages).toEqual([
+      expect.objectContaining({ author: "user", text: "Long task" }),
+      expect.objectContaining({
+        author: "assistant",
+        text: "Half an answer",
+        status: "interrupted",
+      }),
+    ]);
+    // Nothing is sent again.
+    const sent = copilot.sdks.flatMap((candidate) => candidate.sessions.flatMap((s) => s.sent));
+    expect(sent.filter((options) => options.prompt.includes("Long task"))).toHaveLength(1);
+  });
+
   it("resumes an agent's queue after its provider dies mid-turn and restarts", async () => {
     const copilot = fakeCopilot({ healthCheckIntervalMs: 20 });
     const { store, mailbox } = stores();

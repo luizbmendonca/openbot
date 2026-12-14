@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
@@ -61,6 +62,11 @@ export interface CopilotSdkClient {
   getQuota(): Promise<Record<string, CopilotQuotaSnapshot | undefined>>;
   createSession(config: SessionConfig): Promise<CopilotSdkSession>;
   resumeSession(sessionId: string, config: ResumeSessionConfig): Promise<CopilotSdkSession>;
+  /**
+   * Reports, once, that the runtime process exited after start(). Without it a dead runtime is
+   * noticed only by the periodic ping.
+   */
+  onExit?(handler: (error: Error) => void): void;
 }
 
 export type CopilotClientFactory = (cli: CopilotCliInfo) => CopilotSdkClient;
@@ -129,6 +135,8 @@ interface ToolRoute {
 const TEXT_SEPARATOR = "\n\n";
 const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 15_000;
 const SUPPORTED_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+/** Copilot's own model routing; every plan, Copilot Free included, offers it. */
+const AUTO_MODEL = "auto";
 
 export const defaultCopilotClientFactory: CopilotClientFactory = (cli) => {
   if (cli.executable.toLowerCase().endsWith(".js")) {
@@ -142,8 +150,21 @@ export const defaultCopilotClientFactory: CopilotClientFactory = (cli) => {
     env: copilotSpawnEnv(cli.executable),
     clientInfo: { applicationName: APP_NAME, integrationName: "bastion-agent" },
   });
+  let exitHandler: ((error: Error) => void) | null = null;
   return {
-    start: () => client.start(),
+    start: async () => {
+      await client.start();
+      // The SDK keeps its spawned runtime private and reports its death only once the closed
+      // connection drains (up to 10 s later). Watching the process notices a crash at once.
+      const child = (client as unknown as { cliProcess?: ChildProcess | null }).cliProcess;
+      child?.once("exit", (code, signal) => {
+        exitHandler?.(
+          new Error(
+            `The Copilot runtime exited unexpectedly (${signal ? `signal ${signal}` : `code ${code}`}).`,
+          ),
+        );
+      });
+    },
     stop: () => client.stop(),
     ping: () => client.ping(),
     getAuthStatus: () => client.getAuthStatus(),
@@ -151,6 +172,9 @@ export const defaultCopilotClientFactory: CopilotClientFactory = (cli) => {
     getQuota: async () => (await client.rpc.account.getQuota({})).quotaSnapshots,
     createSession: (config) => client.createSession(config),
     resumeSession: (sessionId, config) => client.resumeSession(sessionId, config),
+    onExit: (handler) => {
+      exitHandler = handler;
+    },
   };
 };
 
@@ -168,6 +192,8 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
   readonly #threadOpenings = new Map<string, Promise<ThreadRuntime>>();
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
   readonly #models = new Map<string, ModelInfo>();
+  /** The model catalog was read; until then no model is known to be unavailable. */
+  #catalogRead = false;
   #sdk: CopilotSdkClient | null = null;
   #healthCheck: NodeJS.Timeout | null = null;
   #running = false;
@@ -342,6 +368,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
   async #listModels(): Promise<unknown[]> {
     const models = await this.#requireSdk().listModels();
     this.#models.clear();
+    this.#catalogRead = true;
     const data: unknown[] = [];
     for (const model of models) {
       if (model.policy?.state === "disabled") continue;
@@ -373,10 +400,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
 
   async #readUsage(): Promise<AccountUsageLimit[]> {
     try {
-      const snapshots = await this.#requireSdk().getQuota();
-      const premium = snapshots.premium_interactions;
-      if (!premium) return [unavailableUsage()];
-      return [copilotPremiumUsage(premium)];
+      return [copilotUsage(await this.#requireSdk().getQuota())];
     } catch (error) {
       if (isConnectionClosed(error)) throw error;
       return [unavailableUsage()];
@@ -432,7 +456,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         : { kind: "approve-once" };
     const onUserInputRequest: UserInputHandler = (request) =>
       this.#requestUserInput(runtime, request.question, request.choices, request.requestId);
-    const model = config?.model ? unqualifyModel(config.model) : undefined;
+    const model = config?.model ? this.#runnableModel(config.model) : undefined;
     const effort = model ? this.#effortFor(model, config?.effort) : undefined;
     const base = {
       clientName: "bastion",
@@ -472,6 +496,9 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     this.#sdk = sdk;
     try {
       await sdk.start();
+      sdk.onExit?.((error) => {
+        if (this.#sdk === sdk) this.#fail(error);
+      });
     } catch (error) {
       const mismatch = protocolMismatchError(asError(error).message, this.#cli.version);
       if (mismatch) {
@@ -495,7 +522,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       (requestedModel !== currentModel ||
         (requestedEffort && requestedEffort !== runtime.config?.effort))
     ) {
-      const model = unqualifyModel(requestedModel);
+      const model = this.#runnableModel(requestedModel);
       const effort = this.#effortFor(model, requestedEffort ?? undefined);
       await runtime.session.setModel(model, effort ? { reasoningEffort: effort } : undefined);
       if (runtime.config) {
@@ -820,6 +847,16 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     });
   }
 
+  /**
+   * The model to run: a model the catalog does not offer (another plan's model, or any model
+   * when Copilot Free lists none) runs on Copilot's automatic selection instead of failing.
+   */
+  #runnableModel(qualified: string): string {
+    const model = unqualifyModel(qualified);
+    if (model === AUTO_MODEL || !this.#catalogRead || this.#models.has(model)) return model;
+    return AUTO_MODEL;
+  }
+
   #effortFor(model: string, effort: string | undefined): string | undefined {
     if (!effort) return undefined;
     const info = this.#models.get(model);
@@ -947,13 +984,36 @@ export function copilotToolName(namespace: string | null, tool: string): string 
   return namespace ? `${namespace}__${tool}` : tool;
 }
 
+/**
+ * The quota worth showing: premium requests, or, on a plan without any (Copilot Free), the chat
+ * quota. A plan with no premium requests and no chat quota reports an entitlement of zero.
+ */
+export function copilotUsage(
+  snapshots: Record<string, CopilotQuotaSnapshot | undefined>,
+): AccountUsageLimit {
+  const premium = snapshots.premium_interactions;
+  const chat = snapshots.chat;
+  const noPremium =
+    premium && premium.isUnlimitedEntitlement !== true && premium.entitlementRequests === 0;
+  if (premium && !noPremium) return copilotPremiumUsage(premium);
+  if (chat) return copilotQuotaUsage(chat, "copilot-chat");
+  return premium ? copilotPremiumUsage(premium) : unavailableUsage();
+}
+
 /** Maps the premium-request quota; an unlimited entitlement has no total, never a zero. */
 export function copilotPremiumUsage(snapshot: CopilotQuotaSnapshot): AccountUsageLimit {
+  return copilotQuotaUsage(snapshot, "copilot-premium");
+}
+
+function copilotQuotaUsage(
+  snapshot: CopilotQuotaSnapshot,
+  id: "copilot-premium" | "copilot-chat",
+): AccountUsageLimit {
   const unlimited = snapshot.isUnlimitedEntitlement === true;
   const remaining = finiteNumber(snapshot.remainingPercentage);
   const resetsAt = snapshot.resetDate ? Date.parse(snapshot.resetDate) : Number.NaN;
   return {
-    id: "copilot-premium",
+    id,
     provider: "copilot",
     state: "reported",
     unit: "requests",

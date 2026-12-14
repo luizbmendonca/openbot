@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import type { SessionConfig } from "@github/copilot-sdk";
+import { CopilotClient, RuntimeConnection, type SessionConfig } from "@github/copilot-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CopilotAccessError,
@@ -8,6 +8,7 @@ import {
   copilotNoAccessReason,
   copilotPremiumUsage,
   copilotSignInMessage,
+  copilotUsage,
   isConnectionClosed,
   isCopilotNoAccess,
 } from "./copilot-client";
@@ -431,6 +432,67 @@ describe("CopilotAgentClient", () => {
     expect(session().models).toEqual([["claude-sonnet-4.6", undefined]]);
   });
 
+  it("runs on automatic selection when the plan lists no models or not the stored one", async () => {
+    // Copilot Free: the catalog is empty, chat works with "auto".
+    const free = await createHarness();
+    free.sdk.models = [];
+    await expect(free.client.request("model/list", {})).resolves.toEqual({ data: [] });
+    await free.client.request("thread/start", {
+      cwd: "/w",
+      model: "copilot:gpt-5.4",
+      effort: "high",
+      dynamicTools: [],
+    });
+    expect(free.sdk.created[0]).toMatchObject({ model: "auto" });
+    expect(free.sdk.created[0]).not.toHaveProperty("reasoningEffort");
+
+    // A paid plan whose catalog no longer offers the stored model.
+    const { client, session, threadId } = await startedThread();
+    await client.request("turn/start", {
+      threadId,
+      model: "copilot:gpt-9-preview",
+      clientUserMessageId: "t1",
+      input: [],
+    });
+    expect(session().models).toEqual([["auto", undefined]]);
+  });
+
+  it("exits as soon as the runtime process dies, without waiting for a ping", async () => {
+    const { client, sdk, notifications, session, threadId } = await startedThread();
+    const exits: Error[] = [];
+    client.once("exit", (error) => exits.push(error));
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    session().emit(event("assistant.message_delta", { messageId: "m", deltaContent: "Half" }));
+
+    sdk.exit();
+    expect(exits.map((error) => error.message)).toEqual([
+      "The Copilot runtime exited unexpectedly (signal SIGKILL).",
+    ]);
+    expect(client.running).toBe(false);
+    // The turn is left for AgentService to settle from the session history, never resent.
+    expect(turnStatuses(notifications)).toEqual([]);
+    expect(session().sent).toHaveLength(1);
+  });
+
+  it("can watch the SDK's spawned runtime process, which the SDK keeps private", () => {
+    // defaultCopilotClientFactory reads this field to notice a crash at once; an SDK bump that
+    // renames it must fail here rather than silently fall back to the slow ping.
+    const client = new CopilotClient({
+      connection: RuntimeConnection.forStdio({ path: "/nonexistent/copilot" }),
+      useLoggedInUser: true,
+    });
+    expect(Object.hasOwn(client, "cliProcess")).toBe(true);
+  });
+
+  it("ignores the exit of a runtime it stopped itself", async () => {
+    const { client, sdk } = await createHarness();
+    const exits: Error[] = [];
+    client.on("exit", (error) => exits.push(error));
+    await client.stop();
+    sdk.exit();
+    expect(exits).toEqual([]);
+  });
+
   it("routes Bastion tool calls and returns text, images and failures", async () => {
     const { client, sdk, requests, threadId } = await startedThread();
     await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
@@ -632,6 +694,60 @@ describe("CopilotAgentClient", () => {
         },
       ],
     });
+  });
+
+  it("shows the chat quota on a plan without premium requests", async () => {
+    const free = {
+      isUnlimitedEntitlement: false,
+      entitlementRequests: 0,
+      usedRequests: 0,
+      remainingPercentage: 0,
+      resetDate: "2027-01-01T00:00:00Z",
+    };
+    const chat = {
+      isUnlimitedEntitlement: false,
+      entitlementRequests: 2_000,
+      usedRequests: 8,
+      remainingPercentage: 99.6,
+      resetDate: "2027-01-01T00:00:00Z",
+    };
+    const { client, sdk } = await createHarness();
+    sdk.quota = { premium_interactions: free, chat };
+    await expect(client.request("account/usage/read", {})).resolves.toEqual({
+      limits: [
+        {
+          id: "copilot-chat",
+          provider: "copilot",
+          state: "reported",
+          unit: "requests",
+          used: 8,
+          entitled: 2_000,
+          primary: { usedPercent: 100 - 99.6, windowDurationMins: null, resetsAt: 1_798_761_600 },
+          secondary: null,
+        },
+      ],
+    });
+    // No chat quota either: a reported entitlement of zero, never "0% left" of something.
+    expect(copilotUsage({ premium_interactions: free })).toMatchObject({
+      id: "copilot-premium",
+      state: "reported",
+      entitled: 0,
+    });
+    // A plan with premium requests keeps showing them.
+    expect(
+      copilotUsage({
+        premium_interactions: { ...free, entitlementRequests: 300, remainingPercentage: 60 },
+        chat,
+      }),
+    ).toMatchObject({ id: "copilot-premium", entitled: 300 });
+    // Unlimited premium requests are not "zero".
+    expect(
+      copilotUsage({
+        premium_interactions: { ...free, isUnlimitedEntitlement: true, entitlementRequests: -1 },
+        chat,
+      }),
+    ).toMatchObject({ id: "copilot-premium", entitled: null });
+    expect(copilotUsage({})).toMatchObject({ id: "copilot-premium", state: "unavailable" });
   });
 
   it("exits when the runtime connection closes", async () => {

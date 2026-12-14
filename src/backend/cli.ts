@@ -137,12 +137,20 @@ export async function resolveClaudeCli(): Promise<ClaudeCliInfo> {
   );
 }
 
+export interface CopilotCliLookup {
+  /**
+   * The version already known for an executable that has not changed since it was read, or null.
+   * A known version is used without starting the CLI.
+   */
+  knownVersion?: (executable: string) => Promise<string | null>;
+}
+
 /**
  * Finds the user's installed GitHub Copilot CLI. It never resolves to a JavaScript entry point: the
  * SDK would run it with Electron itself. When none is compatible, copilot-runtime.ts supplies the
  * pinned runtime Bastion downloads.
  */
-export async function resolveCopilotCli(): Promise<CopilotCliInfo> {
+export async function resolveCopilotCli(lookup: CopilotCliLookup = {}): Promise<CopilotCliInfo> {
   const candidates = await collectCandidates("copilot", process.env.OPENBOT_COPILOT_PATH);
   const failures: CodexCliError[] = [];
   let shellOnly = false;
@@ -155,9 +163,11 @@ export async function resolveCopilotCli(): Promise<CopilotCliInfo> {
     }
 
     try {
-      const version = parseCopilotVersion(
-        await readCliVersion(candidate, copilotSpawnEnv(candidate)),
-      );
+      const known = lookup.knownVersion
+        ? await lookup.knownVersion(candidate).catch(() => null)
+        : null;
+      const version =
+        known ?? parseCopilotVersion(await readCliVersion(candidate, copilotSpawnEnv(candidate)));
       if (!isAtLeast(version, MINIMUM_COPILOT_VERSION)) {
         throw new CodexCliError(
           `Copilot CLI ${version} is too old. Run \`copilot update\` and restart Bastion.`,

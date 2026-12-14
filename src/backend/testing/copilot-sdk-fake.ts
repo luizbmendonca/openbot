@@ -76,6 +76,18 @@ export class FakeCopilotSdk implements CopilotSdkClient {
   pingError: Error | null = null;
   startError: Error | null = null;
   listModelsError: Error | null = null;
+  /** What listModels returns; Copilot Free returns none. */
+  models: ModelInfo[] | null = null;
+  quota: Record<string, CopilotQuotaSnapshot | undefined> | null = null;
+  #exitHandler: ((error: Error) => void) | null = null;
+
+  /** The runtime process dies (like a kill), without the connection reporting it yet. */
+  exit(error = new Error("The Copilot runtime exited unexpectedly (signal SIGKILL).")): void {
+    this.#exitHandler?.(error);
+  }
+  onExit(handler: (error: Error) => void): void {
+    this.#exitHandler = handler;
+  }
 
   async start(): Promise<void> {
     if (this.startError) throw this.startError;
@@ -92,10 +104,11 @@ export class FakeCopilotSdk implements CopilotSdkClient {
   }
   async listModels(): Promise<ModelInfo[]> {
     if (this.listModelsError) throw this.listModelsError;
-    return FAKE_COPILOT_MODELS;
+    return this.models ?? FAKE_COPILOT_MODELS;
   }
   async getQuota(): Promise<Record<string, CopilotQuotaSnapshot | undefined>> {
     if (this.quotaError) throw this.quotaError;
+    if (this.quota) return this.quota;
     return {
       premium_interactions: {
         isUnlimitedEntitlement: false,

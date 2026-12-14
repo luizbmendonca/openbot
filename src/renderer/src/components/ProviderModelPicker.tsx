@@ -23,9 +23,29 @@ interface ProviderModelPickerProps {
 }
 
 const PROVIDERS: AgentProviderId[] = ["claude", "codex", "copilot"];
+const COPILOT_AUTO: AgentModelId = "copilot:auto";
+
+/**
+ * The model an agent actually runs on. A connected Copilot runs a stored model its catalog does
+ * not offer (another plan's model, or any model on Copilot Free) on automatic selection.
+ */
+export function effectiveModel(
+  model: AgentModelId,
+  modelOptions: AgentModelOption[],
+  agentStatus: AgentStatus,
+): AgentModelId {
+  if (providerOfModel(model) !== "copilot" || model === COPILOT_AUTO) return model;
+  const copilot = agentStatus.providers?.find((provider) => provider.id === "copilot");
+  if (copilot?.state !== "available") return model;
+  if (modelOptions.some((option) => option.id === model)) return model;
+  return modelOptions.some((option) => option.id === COPILOT_AUTO) ? COPILOT_AUTO : model;
+}
 
 export function ProviderModelPicker(props: ProviderModelPickerProps) {
   const [open, setOpen] = createSignal(false);
+  const value = createMemo(() =>
+    effectiveModel(props.value, props.modelOptions, props.agentStatus),
+  );
   const [railProvider, setRailProvider] = createSignal<AgentProviderId>(
     providerForModel(props.value),
   );
@@ -34,9 +54,9 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
   let root: HTMLDivElement | undefined;
 
   const selectedModel = createMemo(() =>
-    props.modelOptions.find((option) => option.id === props.value),
+    props.modelOptions.find((option) => option.id === value()),
   );
-  const activeProvider = createMemo(() => providerForModel(props.value));
+  const activeProvider = createMemo(() => providerForModel(value()));
   const railModels = createMemo(() =>
     props.modelOptions.filter((option) => providerForModel(option.id) === railProvider()),
   );
@@ -52,6 +72,14 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
     if (railProvider() !== "copilot" || railAvailable() || status.state === "checking") return null;
     return status.message ?? `${providerName(railProvider())} is unavailable.`;
   });
+  // Copilot Free offers no model list: only Copilot's automatic selection.
+  const autoOnly = createMemo(
+    () =>
+      railProvider() === "copilot" &&
+      railStatus().state === "available" &&
+      railModels().length > 0 &&
+      railModels().every((option) => option.id === COPILOT_AUTO),
+  );
   const switchesProvider = createMemo(
     () => props.warnOnProviderSwitch !== false && railProvider() !== activeProvider(),
   );
@@ -83,7 +111,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
   function focusModel(model?: AgentModelId): void {
     requestAnimationFrame(() => {
       const preferred = model ? modelButtons.get(model) : undefined;
-      (preferred ?? modelButtons.get(railModels()[0]?.id ?? props.value))?.focus();
+      (preferred ?? modelButtons.get(railModels()[0]?.id ?? value()))?.focus();
     });
   }
 
@@ -109,7 +137,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
     props.onChange(model);
   }
 
-  const triggerModelName = () => displayModelName(selectedModel()?.name, props.value);
+  const triggerModelName = () => displayModelName(selectedModel()?.name, value());
   const field = () => props.variant === "field";
 
   return (
@@ -142,7 +170,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
           if (event.key !== "ArrowDown") return;
           event.preventDefault();
           setPickerOpen(true);
-          focusModel(props.value);
+          focusModel(value());
         }}
       >
         <Show when={field()}>
@@ -238,6 +266,11 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                 agent's history.
               </p>
             </Show>
+            <Show when={autoOnly() && !railProblem()}>
+              <p class="provider-model-auto-only" role="note">
+                Your plan offers automatic model selection only.
+              </p>
+            </Show>
             <Show when={!railProblem()}>
               <div
                 class="provider-model-list"
@@ -246,12 +279,11 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
               >
                 <For each={railModels()}>
                   {(model, index) => {
-                    const selected = () => props.value === model.id;
+                    const selected = () => value() === model.id;
                     const firstFocusable = () =>
                       railAvailable() &&
                       (selected() ||
-                        (!railModels().some((option) => option.id === props.value) &&
-                          index() === 0));
+                        (!railModels().some((option) => option.id === value()) && index() === 0));
                     return (
                       <button
                         ref={(element) => modelButtons.set(model.id, element)}

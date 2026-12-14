@@ -1,12 +1,22 @@
 // @vitest-environment node
 
 import { createHash } from "node:crypto";
-import { appendFile, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import {
+  appendFile,
+  chmod,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CodexCliError, type CopilotCliInfo } from "./cli";
+import { CodexCliError, type CopilotCliInfo, resolveCopilotCli } from "./cli";
 import { CopilotAgentClient } from "./copilot-client";
 import {
   COPILOT_RUNTIME_CLI_VERSION,
@@ -298,6 +308,85 @@ describe("CopilotRuntimeResolver", () => {
     await expect(updated.resolve()).resolves.toMatchObject({ source: "installed" });
     expect(calls()).toBe(1);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "never starts a known-incompatible installed CLI again after a relaunch",
+    async () => {
+      const archive = runtimeArchive();
+      const { fetch } = fakeFetch(archive);
+      const runs = join(root, "runs.log");
+      const installed = join(root, "copilot");
+      await writeFile(
+        installed,
+        `#!/bin/sh\necho run >> '${runs}'\necho 'GitHub Copilot CLI 1.0.125.'\n`,
+      );
+      await chmod(installed, 0o755);
+      const previousPath = process.env.OPENBOT_COPILOT_PATH;
+      // Only to limit the lookup to this file; the resolver treats it as found on the PATH.
+      process.env.OPENBOT_COPILOT_PATH = installed;
+      const versionRuns = async () =>
+        (await readFile(runs, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
+      const launch = () =>
+        new CopilotRuntimeResolver({
+          installer: installerFor(archive, fetch),
+          resolveInstalled: (lookup) => resolveCopilotCli(lookup),
+          explicitPath: () => undefined,
+        });
+      const spawned: string[] = [];
+      const factory = (runtime: CopilotCliInfo) => {
+        spawned.push(runtime.executable);
+        const sdk = new FakeCopilotSdk();
+        if (runtime.source === "installed") {
+          sdk.startError = new Error(
+            "SDK protocol version mismatch: SDK supports versions 3-3, but server reports version 4.",
+          );
+        }
+        return sdk;
+      };
+      try {
+        const first = launch();
+        const cli = await first.resolve();
+        expect(cli).toMatchObject({ executable: installed, source: "installed" });
+        const client = new CopilotAgentClient(cli, factory, {
+          healthCheckIntervalMs: 0,
+          replaceIncompatibleCli: (candidate) => first.replaceIncompatible(candidate),
+        });
+        client.start();
+        await client.request("initialize", {});
+        await client.stop();
+        expect(spawned).toEqual([installed, client.cli.executable]);
+        expect(await versionRuns()).toBe(1);
+
+        // Relaunch: neither the startup probe nor the start runs the incompatible CLI.
+        spawned.length = 0;
+        const second = launch();
+        await expect(second.probe()).resolves.toEqual({
+          version: COPILOT_RUNTIME_CLI_VERSION,
+          message: null,
+        });
+        const relaunched = await second.resolve();
+        expect(relaunched.source).toBe("managed");
+        const next = new CopilotAgentClient(relaunched, factory, { healthCheckIntervalMs: 0 });
+        next.start();
+        await next.request("initialize", {});
+        await next.stop();
+        expect(spawned).toEqual([relaunched.executable]);
+        expect(spawned).not.toContain(installed);
+        expect(await versionRuns()).toBe(1);
+
+        // A changed (updated) CLI is read again.
+        const later = new Date(Date.now() + 60_000);
+        await utimes(installed, later, later);
+        await expect(launch().resolve()).resolves.toMatchObject({ source: "managed" });
+        expect(await versionRuns()).toBe(2);
+        await expect(launch().resolve()).resolves.toMatchObject({ source: "managed" });
+        expect(await versionRuns()).toBe(2);
+      } finally {
+        if (previousPath === undefined) delete process.env.OPENBOT_COPILOT_PATH;
+        else process.env.OPENBOT_COPILOT_PATH = previousPath;
+      }
+    },
+  );
 
   it("never downloads in place of an explicit OPENBOT_COPILOT_PATH", async () => {
     const archive = runtimeArchive();

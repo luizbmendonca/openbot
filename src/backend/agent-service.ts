@@ -49,6 +49,7 @@ import {
 } from "./connections/connections-service";
 import { BASTION_SETUP_NAMESPACE, ConnectionSetupSession } from "./connections/setup-session";
 import {
+  keepStoppedReplies,
   mergeConversationSnapshots,
   newAssistantMessage,
   normalizeCompletionStatus,
@@ -584,10 +585,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         "thread/read",
         { threadId: bot.threadId, includeTurns: true },
       );
-      const fromThread = snapshotFromThread(botId, response.thread, (deliveryId) =>
+      const live = this.#snapshots.get(botId);
+      const read = snapshotFromThread(botId, response.thread, (deliveryId) =>
         this.#mailbox.getDelivery(deliveryId),
       );
-      const live = this.#snapshots.get(botId);
+      const fromThread = providerForBot(bot) === "copilot" ? keepStoppedReplies(read, live) : read;
       const snapshot =
         live && live.revision > revisionAtStart
           ? mergeConversationSnapshots(fromThread, live)

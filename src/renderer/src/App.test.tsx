@@ -840,6 +840,68 @@ describe("OpenBot connected desktop shell", () => {
     expect(trigger.querySelector(".provider-model-mark-copilot")).toBeInTheDocument();
   });
 
+  it("runs an existing Copilot Free agent on Auto without blocking its composer", async () => {
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValue(copilotStatus());
+    // Copilot Free lists no models: only automatic selection remains.
+    vi.mocked(window.openbot.agent.listModels).mockResolvedValue([
+      ...(await window.openbot.agent.listModels()),
+      COPILOT_MODELS[0],
+    ]);
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([
+      { ...BOTS[0], model: "copilot:gpt-5.4", threadId: "copilot-session" },
+      ...BOTS.slice(1),
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    const trigger = await screen.findByRole("button", { name: "Agent model: Auto" });
+    const composer = screen.getByLabelText("Message Chief");
+    await waitFor(() => expect(composer).toHaveAttribute("contenteditable", "true"));
+    expect(screen.queryByText("Choose a model to continue")).not.toBeInTheDocument();
+
+    await fireEvent.click(trigger);
+    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    expect(within(picker).getByRole("note")).toHaveTextContent(
+      "Your plan offers automatic model selection only.",
+    );
+    expect(within(picker).getByRole("option", { name: "Auto, default" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
+  it("ends the model onboarding once a conversation that looked empty loads", async () => {
+    render(() => <App />);
+    await screen.findByRole("button", { name: "Onboarding model: Luna" });
+
+    emitAgentEvent?.({
+      type: "conversation",
+      snapshot: {
+        botId: "chief",
+        threadId: "thread-chief",
+        activeTurnId: null,
+        revision: 2,
+        messages: [
+          {
+            id: "m1",
+            turnId: "t1",
+            author: "user",
+            text: "Earlier request",
+            createdAt: new Date().toISOString(),
+            status: "completed",
+          },
+        ],
+      },
+    });
+    await screen.findByText("Earlier request");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Onboarding model: Luna" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByLabelText("Message Chief")).toHaveAttribute("contenteditable", "true");
+  });
+
   it("lets a not-yet-started Copilot be chosen so it connects on use", async () => {
     const status = copilotStatus();
     status.auth = { kind: "chatgpt", email: "norbert@example.com" };
@@ -1027,6 +1089,52 @@ describe("OpenBot connected desktop shell", () => {
         "Files & commands · Bastion tools · Asks you · Usage reported",
       ),
     ).not.toHaveLength(0);
+  });
+
+  it("shows Copilot Free's chat quota instead of premium requests it does not have", async () => {
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValue(copilotStatus());
+    vi.mocked(window.openbot.agent.getUsage).mockResolvedValue({
+      limits: [
+        {
+          id: "copilot-chat",
+          provider: "copilot",
+          state: "reported",
+          unit: "requests",
+          used: 8,
+          entitled: 2_000,
+          primary: { usedPercent: 4, windowDurationMins: null, resetsAt: 1_798_761_600 },
+          secondary: null,
+        },
+      ],
+    });
+    render(() => <App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open account menu" }));
+    expect(await screen.findByText("GitHub Copilot chat")).toBeInTheDocument();
+    expect(screen.getByText(/^96% left · resets /)).toBeInTheDocument();
+    expect(screen.queryByText("GitHub Copilot premium requests")).not.toBeInTheDocument();
+  });
+
+  it("says a Copilot plan has no premium requests instead of 0% left", async () => {
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValue(copilotStatus());
+    vi.mocked(window.openbot.agent.getUsage).mockResolvedValue({
+      limits: [
+        {
+          id: "copilot-premium",
+          provider: "copilot",
+          state: "reported",
+          unit: "requests",
+          used: 0,
+          entitled: 0,
+          primary: { usedPercent: 100, windowDurationMins: null, resetsAt: null },
+          secondary: null,
+        },
+      ],
+    });
+    render(() => <App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open account menu" }));
+    expect(await screen.findByText("GitHub Copilot premium requests")).toBeInTheDocument();
+    expect(screen.getByText("None on this plan")).toBeInTheDocument();
+    expect(screen.queryByText("0% left")).not.toBeInTheDocument();
   });
 
   it("rolls back a failed header model change and reports the error", async () => {

@@ -6,6 +6,7 @@ import {
   open,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
@@ -15,7 +16,12 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { createGunzip } from "node:zlib";
-import { CodexCliError, type CopilotCliInfo, resolveCopilotCli } from "./cli";
+import {
+  CodexCliError,
+  type CopilotCliInfo,
+  type CopilotCliLookup,
+  resolveCopilotCli,
+} from "./cli";
 
 /**
  * The Copilot runtime Bastion downloads when no compatible Copilot CLI is installed: the platform
@@ -694,7 +700,7 @@ class ChunkReader {
 export interface CopilotRuntimeResolverOptions {
   installer: CopilotRuntimeInstaller;
   /** Finds the user's own Copilot CLI; defaults to the PATH and known install locations. */
-  resolveInstalled?: () => Promise<CopilotCliInfo>;
+  resolveInstalled?: (lookup?: CopilotCliLookup) => Promise<CopilotCliInfo>;
   /** An explicit CLI path (OPENBOT_COPILOT_PATH) is used as is, never replaced by a download. */
   explicitPath?: () => string | undefined;
   /**
@@ -710,14 +716,14 @@ export interface CopilotRuntimeResolverOptions {
  */
 export class CopilotRuntimeResolver {
   readonly #installer: CopilotRuntimeInstaller;
-  readonly #resolveInstalled: () => Promise<CopilotCliInfo>;
+  readonly #resolveInstalled: (lookup?: CopilotCliLookup) => Promise<CopilotCliInfo>;
   readonly #explicitPath: () => string | undefined;
   readonly #incompatibleFile: string;
   /**
-   * Installed CLIs (by path and version) that failed the protocol handshake; skipped, even after a
-   * relaunch, until the CLI is updated or moved.
+   * Installed CLIs that failed the protocol handshake; skipped, even after a relaunch, until the
+   * CLI is updated or moved. An unchanged one is not even started to read its version.
    */
-  #incompatible: Promise<Set<string>> | null = null;
+  #incompatible: Promise<IncompatibleCli[]> | null = null;
 
   constructor(options: CopilotRuntimeResolverOptions) {
     this.#installer = options.installer;
@@ -727,32 +733,63 @@ export class CopilotRuntimeResolver {
       options.incompatibleFile ?? join(options.installer.rootDirectory, INCOMPATIBLE_FILE);
   }
 
-  #incompatibleClis(): Promise<Set<string>> {
+  #incompatibleClis(): Promise<IncompatibleCli[]> {
     this.#incompatible ??= readFile(this.#incompatibleFile, "utf8")
       .then((text) => {
         const parsed = JSON.parse(text) as { clis?: unknown };
-        return new Set(
-          (Array.isArray(parsed.clis) ? parsed.clis : []).filter(
-            (key): key is string => typeof key === "string",
-          ),
-        );
+        return (Array.isArray(parsed.clis) ? parsed.clis : []).flatMap(readIncompatibleCli);
       })
-      .catch(() => new Set<string>());
+      .catch(() => []);
     return this.#incompatible;
   }
 
   async #isIncompatible(cli: CopilotCliInfo): Promise<boolean> {
-    return (await this.#incompatibleClis()).has(cliKey(cli));
+    const clis = await this.#incompatibleClis();
+    const path = await resolvedPath(cli.executable);
+    return clis.some((entry) => entry.path === path && entry.version === cli.version);
+  }
+
+  /** The version of a remembered incompatible CLI whose file has not changed since. */
+  async #knownVersion(executable: string): Promise<string | null> {
+    const clis = await this.#incompatibleClis();
+    if (clis.length === 0) return null;
+    const path = await resolvedPath(executable);
+    const info = await stat(path);
+    const entry = clis.find(
+      (candidate) =>
+        candidate.path === path &&
+        candidate.size === info.size &&
+        candidate.mtimeMs === info.mtimeMs,
+    );
+    return entry?.version ?? null;
+  }
+
+  #lookup(): CopilotCliLookup {
+    return { knownVersion: (executable) => this.#knownVersion(executable) };
   }
 
   async #rememberIncompatible(cli: CopilotCliInfo): Promise<void> {
     const clis = await this.#incompatibleClis();
-    if (clis.has(cliKey(cli))) return;
-    clis.add(cliKey(cli));
+    const path = await resolvedPath(cli.executable);
+    const info = await stat(path).catch(() => null);
+    const entry: IncompatibleCli = {
+      path,
+      version: cli.version,
+      ...(info ? { size: info.size, mtimeMs: info.mtimeMs } : {}),
+    };
+    const index = clis.findIndex(
+      (candidate) => candidate.path === path && candidate.version === cli.version,
+    );
+    if (index !== -1) {
+      if (clis[index]?.size === entry.size && clis[index]?.mtimeMs === entry.mtimeMs) return;
+      clis.splice(index, 1, entry);
+    } else {
+      clis.push(entry);
+    }
     try {
       await mkdir(resolve(this.#incompatibleFile, ".."), { recursive: true });
       const temporary = `${this.#incompatibleFile}.${randomUUID()}.tmp`;
-      await writeFile(temporary, `${JSON.stringify({ clis: [...clis] })}\n`);
+      await writeFile(temporary, `${JSON.stringify({ clis })}\n`);
       await rename(temporary, this.#incompatibleFile);
     } catch {
       // Remembered for this session only.
@@ -771,8 +808,10 @@ export class CopilotRuntimeResolver {
   async resolve(report?: RuntimeReporter): Promise<CopilotCliInfo> {
     if (this.#explicitPath()) return this.#resolveInstalled();
     try {
-      const installed = await this.#resolveInstalled();
+      const installed = await this.#resolveInstalled(this.#lookup());
       if (!(await this.#isIncompatible(installed))) return { ...installed, source: "installed" };
+      // Same version, touched file: remember it as it is now, so it is not started next time.
+      await this.#rememberIncompatible(installed);
     } catch (error) {
       if (!(error instanceof CodexCliError)) throw error;
       // Missing, too old or not startable: the managed runtime replaces it.
@@ -797,7 +836,7 @@ export class CopilotRuntimeResolver {
     }
     let installedError: unknown = null;
     try {
-      const installed = await this.#resolveInstalled();
+      const installed = await this.#resolveInstalled(this.#lookup());
       if (!(await this.#isIncompatible(installed))) {
         return { version: installed.version, message: null };
       }
@@ -818,6 +857,37 @@ export class CopilotRuntimeResolver {
   }
 }
 
-function cliKey(cli: CopilotCliInfo): string {
-  return `${cli.executable}\0${cli.version}`;
+/**
+ * An installed CLI that failed the protocol handshake, by resolved path (the login-shell lookup
+ * and the fallback locations may name it through different links) and version (an updated CLI is
+ * tried again). Its size and modification time let a relaunch skip starting it at all.
+ */
+interface IncompatibleCli {
+  path: string;
+  version: string;
+  size?: number;
+  mtimeMs?: number;
+}
+
+function readIncompatibleCli(value: unknown): IncompatibleCli[] {
+  // Written by an earlier version as "path\0version".
+  if (typeof value === "string") {
+    const [path, version] = value.split("\0");
+    return path && version ? [{ path, version }] : [];
+  }
+  if (!isRecord(value) || typeof value.path !== "string" || typeof value.version !== "string") {
+    return [];
+  }
+  return [
+    {
+      path: value.path,
+      version: value.version,
+      ...(typeof value.size === "number" ? { size: value.size } : {}),
+      ...(typeof value.mtimeMs === "number" ? { mtimeMs: value.mtimeMs } : {}),
+    },
+  ];
+}
+
+function resolvedPath(executable: string): Promise<string> {
+  return realpath(executable).catch(() => executable);
 }

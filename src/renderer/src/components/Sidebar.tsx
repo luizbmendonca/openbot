@@ -46,20 +46,32 @@ function providerUsageRow(limit: AccountUsageLimit): { label: string; value: str
     return { label: `Usage not reported by ${name}`, value: "—" };
   }
   if (limit.unit === "requests") {
-    const label = `${name} premium requests`;
+    // Copilot Free has no premium requests; its chat quota is what limits it.
+    const chat = limit.id === "copilot-chat";
+    const label = chat ? `${name} chat` : `${name} premium requests`;
     if (limit.entitled === null) {
       return { label, value: limit.used == null ? "Unlimited" : `${limit.used} · unlimited` };
     }
+    if (limit.entitled === 0 && !chat) return { label, value: "None on this plan" };
     const remaining = limit.primary
       ? Math.max(0, Math.round(100 - limit.primary.usedPercent))
       : null;
-    return { label, value: remaining === null ? "—" : `${remaining}% left` };
+    if (remaining === null) return { label, value: "—" };
+    const resets = chat ? resetLabel(limit.primary?.resetsAt ?? null) : null;
+    return { label, value: resets ? `${remaining}% left · ${resets}` : `${remaining}% left` };
   }
   const window = limit.secondary ?? limit.primary;
   return {
     label: `${name} usage`,
     value: window ? `${Math.max(0, Math.round(100 - window.usedPercent))}% left` : "—",
   };
+}
+
+function resetLabel(resetsAt: number | null): string | null {
+  if (resetsAt === null) return null;
+  const date = new Date(resetsAt * 1_000);
+  if (Number.isNaN(date.getTime())) return null;
+  return `resets ${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
 }
 
 function sidebarAgentStateLabel(state: SidebarAgentState): string {

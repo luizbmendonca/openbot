@@ -28,7 +28,7 @@ import { AgentAvatar } from "./AgentAvatar";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
 import { ChoiceCard, PromptCard } from "./ConversationPrompts";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
-import { ProviderModelPicker } from "./ProviderModelPicker";
+import { effectiveModel, ProviderModelPicker } from "./ProviderModelPicker";
 import { SidebarToggleIcon } from "./Sidebar";
 
 interface ConversationProps {
@@ -838,8 +838,17 @@ export function Conversation(props: ConversationProps) {
       BROWSER_PANEL_MAX,
     ),
   );
-  const selectedModel = createMemo(() =>
-    props.modelOptions.find((option) => option.id === settingsModel()),
+  const selectedModel = createMemo(() => {
+    const model = effectiveModel(settingsModel(), props.modelOptions, props.agentStatus);
+    return props.modelOptions.find((option) => option.id === model);
+  });
+  /** A connected Copilot always has a model to run: its own, or automatic selection. */
+  const copilotModelReady = createMemo(
+    () =>
+      settingsModel().startsWith("copilot:") &&
+      props.agentStatus.providers?.some(
+        (provider) => provider.id === "copilot" && provider.state === "available",
+      ) === true,
   );
   const reasoningOptions = createMemo(
     () => selectedModel()?.supportedReasoningEfforts ?? ["medium" as const],
@@ -853,7 +862,7 @@ export function Conversation(props: ConversationProps) {
     return Boolean(botId && onboardingActive() && modelConfirmedBots()[botId]);
   });
   const onboardingModelRequired = createMemo(
-    () => agentReady() && onboardingActive() && !onboardingModelConfirmed(),
+    () => agentReady() && onboardingActive() && !onboardingModelConfirmed() && !copilotModelReady(),
   );
   const currentDraft = createMemo(() => {
     const id = props.bot?.id;
@@ -1179,6 +1188,24 @@ export function Conversation(props: ConversationProps) {
     )
       return;
     setOnboardingBots((current) => ({ ...current, [botId]: true }));
+  });
+
+  // A conversation that was still loading looked empty: once it has messages (not just a local
+  // error notice) it needs no onboarding, unless the person already chose a model in it.
+  createEffect(() => {
+    const botId = props.bot?.id;
+    if (
+      !botId ||
+      !props.messages.some((message) => !message.id.startsWith("ui-")) ||
+      !onboardingBots()[botId] ||
+      modelConfirmedBots()[botId]
+    )
+      return;
+    setOnboardingBots((current) => {
+      const next = { ...current };
+      delete next[botId];
+      return next;
+    });
   });
 
   createEffect(() => {

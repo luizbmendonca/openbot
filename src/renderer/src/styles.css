@@ -2972,6 +2972,14 @@ textarea {
   line-height: 15px;
 }
 
+.provider-model-auto-only {
+  margin: 0 4px 8px;
+  padding: 0 4px;
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 11px;
+  line-height: 15px;
+}
+
 .provider-model-list {
   display: grid;
   max-height: 320px;
