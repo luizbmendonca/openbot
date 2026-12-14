@@ -349,7 +349,7 @@ export class ResearchBridge {
           BASTION_CONNECTIONS_DYNAMIC_TOOLS,
           RESEARCH_CHILD_DYNAMIC_TOOLS,
         ],
-        // Codex: no native sub-agents. The Claude, Copilot and ACP (Gemini) adapters read toolProfile.
+        // Codex: no native sub-agents. The Claude, Copilot and ACP (Gemini, Grok) adapters read toolProfile.
         ...(provider === "codex"
           ? { config: { ...RESEARCH_CHILD_CODEX_CONFIG } }
           : { toolProfile: "research-child" }),

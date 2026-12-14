@@ -1894,6 +1894,61 @@ describe("OpenBot connected desktop shell", () => {
     expect(trigger.querySelector(".provider-model-mark-gemini")).toBeInTheDocument();
   });
 
+  it("offers Grok, labelled Beta, in the model picker", async () => {
+    const status = copilotStatus();
+    status.providers = [
+      ...(status.providers ?? []),
+      {
+        id: "grok",
+        state: "available",
+        version: "1.0.112",
+        message: null,
+        email: null,
+        account: "Grok account",
+      },
+    ];
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce(status);
+    vi.mocked(window.openbot.agent.listModels).mockResolvedValueOnce([
+      ...(await window.openbot.agent.listModels()),
+      {
+        id: "grok:auto",
+        name: "Auto",
+        description: "Grok Build uses its default model.",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["medium"],
+      },
+      {
+        id: "grok:grok-4.6",
+        name: "Grok 4.6",
+        description: "Grok model.",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["medium"],
+      },
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
+    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    const tab = within(picker).getByRole("tab", { name: /^Grok:/ });
+    expect(tab).toHaveAttribute(
+      "title",
+      expect.stringContaining("Beta: not yet tested with a real account."),
+    );
+    await fireEvent.click(tab);
+    expect(within(picker).getByText("1.0.112 (Grok Build) · Grok account")).toBeInTheDocument();
+    await fireEvent.click(within(picker).getByRole("option", { name: "Grok 4.6" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
+        botId: "chief",
+        model: "grok:grok-4.6",
+        reasoningEffort: "medium",
+      }),
+    );
+    const trigger = await screen.findByRole("button", { name: "Agent model: Grok 4.6" });
+    expect(trigger.querySelector(".provider-model-mark-grok")).toBeInTheDocument();
+  });
+
   it("runs an existing Copilot Free agent on Auto without blocking its composer", async () => {
     vi.mocked(window.openbot.agent.getStatus).mockResolvedValue(copilotStatus());
     // Copilot Free lists no models: only automatic selection remains.

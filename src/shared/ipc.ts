@@ -120,7 +120,7 @@ export type AgentPhase = "idle" | "starting" | "ready" | "restarting" | "blocked
 
 export type CapabilityState = "ready" | "setup-required" | "unavailable";
 
-export type AgentProviderId = "codex" | "claude" | "copilot" | "gemini";
+export type AgentProviderId = "codex" | "claude" | "copilot" | "gemini" | "grok";
 export type AgentProviderState =
   | "not-started"
   | "checking"
@@ -178,7 +178,8 @@ export type AgentAuthState =
   | { kind: "chatgpt"; email: string | null }
   | { kind: "claude"; email: string | null }
   | { kind: "copilot"; login: string | null; host: string | null }
-  | { kind: "gemini"; email: string | null };
+  | { kind: "gemini"; email: string | null }
+  | { kind: "grok"; email: string | null };
 
 export interface AccountUsageWindow {
   usedPercent: number;
@@ -336,9 +337,12 @@ export type CopilotModelId = `copilot:${string}`;
  * default model).
  */
 export type GeminiModelId = `gemini:${string}`;
-export type AgentModelId = StaticAgentModelId | CopilotModelId | GeminiModelId;
+/** A Grok model, as Grok Build names it: `grok:<model id>` (`grok:auto` is the CLI's default). */
+export type GrokModelId = `grok:${string}`;
+export type AgentModelId = StaticAgentModelId | CopilotModelId | GeminiModelId | GrokModelId;
 /** Same shape as providers.ts checks; kept here so this file's imports stay as they are. */
 const GEMINI_MODEL_ID_PATTERN = /^gemini:[A-Za-z0-9._-]{1,100}$/;
+const GROK_MODEL_ID_PATTERN = /^grok:[A-Za-z0-9._-]{1,100}$/;
 
 export const AGENT_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type AgentReasoningEffort = (typeof AGENT_REASONING_EFFORTS)[number];
@@ -411,7 +415,8 @@ export function isAgentModel(value: unknown): value is AgentModelId {
   return (
     (typeof value === "string" && AGENT_MODELS.includes(value as StaticAgentModelId)) ||
     isCopilotModelId(value) ||
-    (typeof value === "string" && GEMINI_MODEL_ID_PATTERN.test(value))
+    (typeof value === "string" && GEMINI_MODEL_ID_PATTERN.test(value)) ||
+    (typeof value === "string" && GROK_MODEL_ID_PATTERN.test(value))
   );
 }
 

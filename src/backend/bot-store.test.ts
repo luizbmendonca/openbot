@@ -524,7 +524,7 @@ describe("BotStore", () => {
     const statePath = join(userData, "bots.json");
     const state = JSON.parse(await readFile(statePath, "utf8"));
     for (const bot of state.bots) {
-      if (bot.id === "chief") bot.fallbackModel = "grok:future-model";
+      if (bot.id === "chief") bot.fallbackModel = "mistral:future-model";
       if (bot.id === "legacy") delete bot.fallbackModel;
       if (bot.id === "same") bot.fallbackModel = bot.model;
     }
@@ -556,7 +556,7 @@ describe("BotStore", () => {
     const malformed: Record<string, unknown> = {
       "bad-time": { ...valid, at: "not a time" },
       "no-time": { ...valid, at: undefined },
-      "bad-from": { ...valid, fromModel: "grok:future-model" },
+      "bad-from": { ...valid, fromModel: "mistral:future-model" },
       "bad-to": { ...valid, toModel: 42 },
       "bad-ids": { ...valid, carriedDeliveryIds: ["delivery-1", 7] },
       "no-ids": { ...valid, carriedDeliveryIds: "delivery-1" },

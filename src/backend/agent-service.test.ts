@@ -32,6 +32,7 @@ const originalCodexPath = process.env.OPENBOT_CODEX_PATH;
 const originalClaudePath = process.env.OPENBOT_CLAUDE_PATH;
 const originalCopilotPath = process.env.OPENBOT_COPILOT_PATH;
 const originalAgyPath = process.env.OPENBOT_AGY_PATH;
+const originalGrokPath = process.env.OPENBOT_GROK_PATH;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "openbot-agent-test-"));
@@ -41,6 +42,7 @@ beforeEach(async () => {
   process.env.OPENBOT_CLAUDE_PATH = join(root, "missing-claude");
   process.env.OPENBOT_COPILOT_PATH = join(root, "missing-copilot");
   process.env.OPENBOT_AGY_PATH = join(root, "missing-agy");
+  process.env.OPENBOT_GROK_PATH = join(root, "missing-grok");
 });
 
 afterEach(async () => {
@@ -54,6 +56,8 @@ afterEach(async () => {
   else process.env.OPENBOT_COPILOT_PATH = originalCopilotPath;
   if (originalAgyPath === undefined) delete process.env.OPENBOT_AGY_PATH;
   else process.env.OPENBOT_AGY_PATH = originalAgyPath;
+  if (originalGrokPath === undefined) delete process.env.OPENBOT_GROK_PATH;
+  else process.env.OPENBOT_GROK_PATH = originalGrokPath;
   delete process.env.OPENBOT_FAKE_CODEX_LOG;
   delete process.env.OPENBOT_FAKE_AGENT_TOOL;
   delete process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS;
@@ -125,6 +129,7 @@ describe.sequential("AgentService", () => {
         { id: "claude", state: "not-installed", version: null },
         { id: "copilot", state: "not-installed", version: null },
         { id: "gemini", state: "not-installed", version: null },
+        { id: "grok", state: "not-installed", version: null },
       ],
       capabilities: { chat: "ready", browser: "ready", computerUse: "ready" },
     });
@@ -198,6 +203,7 @@ describe.sequential("AgentService", () => {
         },
         { id: "copilot", state: "not-installed" },
         { id: "gemini", state: "not-installed" },
+        { id: "grok", state: "not-installed" },
       ],
     });
     await service.setPreferredProvider("codex");

@@ -102,7 +102,7 @@ export function InitialSetup(props: InitialSetupProps) {
   const selectedOption = createMemo(() =>
     providerOptions().find((provider) => provider.id === selectedProvider()),
   );
-  /** Copilot and Gemini connect lazily: before one is the default, say whether it works. */
+  /** Copilot, Gemini and Grok connect lazily: before one is the default, say whether it works. */
   const verificationNote = createMemo(() => {
     const option = selectedOption();
     if (!option || !VERIFIED_ON_SAVE.has(option.id) || option.state === "available") return null;

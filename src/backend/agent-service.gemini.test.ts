@@ -24,6 +24,7 @@ const saved = {
   claude: process.env.OPENBOT_CLAUDE_PATH,
   copilot: process.env.OPENBOT_COPILOT_PATH,
   gemini: process.env.OPENBOT_AGY_PATH,
+  grok: process.env.OPENBOT_GROK_PATH,
 };
 
 beforeEach(async () => {
@@ -33,6 +34,7 @@ beforeEach(async () => {
   process.env.OPENBOT_CLAUDE_PATH = join(root, "missing-claude");
   process.env.OPENBOT_COPILOT_PATH = join(root, "missing-copilot");
   process.env.OPENBOT_AGY_PATH = join(root, "missing-agy");
+  process.env.OPENBOT_GROK_PATH = join(root, "missing-grok");
 });
 
 afterEach(async () => {
@@ -43,6 +45,7 @@ afterEach(async () => {
     OPENBOT_CLAUDE_PATH: saved.claude,
     OPENBOT_COPILOT_PATH: saved.copilot,
     OPENBOT_AGY_PATH: saved.gemini,
+    OPENBOT_GROK_PATH: saved.grok,
   })) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;

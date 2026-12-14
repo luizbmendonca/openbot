@@ -277,7 +277,10 @@ export function Sidebar(props: SidebarProps) {
   const accountEmail = createMemo(() => {
     const auth = props.agentStatus.auth;
     if (auth.kind === "copilot") return auth.login ? `@${auth.login}` : null;
-    return auth.kind === "chatgpt" || auth.kind === "claude" || auth.kind === "gemini"
+    return auth.kind === "chatgpt" ||
+      auth.kind === "claude" ||
+      auth.kind === "gemini" ||
+      auth.kind === "grok"
       ? auth.email
       : null;
   });

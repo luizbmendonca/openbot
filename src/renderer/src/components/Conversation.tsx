@@ -1381,7 +1381,7 @@ export function Conversation(props: ConversationProps) {
                 </strong>
                 <p>
                   {props.agentStatus.message ??
-                    "Install and sign in to Codex CLI, Claude CLI, GitHub Copilot CLI or Antigravity CLI (for Gemini), then restart Bastion."}
+                    "Install and sign in to Codex CLI, Claude CLI, GitHub Copilot CLI, Antigravity CLI (for Gemini) or Grok Build (for Grok), then restart Bastion."}
                 </p>
               </div>
               <Show

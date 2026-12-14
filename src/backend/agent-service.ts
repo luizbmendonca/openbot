@@ -68,6 +68,7 @@ import {
   resolveAntigravityCli,
   resolveClaudeCli,
   resolveCodexCli,
+  resolveGrokCli,
 } from "./cli";
 import { CodexOriginBridge, OriginUnavailableError } from "./connections/codex-origin";
 import { ConnectionStore } from "./connections/connection-store";
@@ -96,6 +97,7 @@ import {
   type FetchLike,
 } from "./copilot-runtime";
 import { GEMINI_ACP_PROFILE } from "./gemini-agent";
+import { GROK_ACP_PROFILE, grokAcpProfile } from "./grok-agent";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import {
   type AccountRateLimitResult,
@@ -272,6 +274,7 @@ const INITIAL_STATUS: AgentStatus = {
     { id: "claude", state: "not-started", version: null, message: null },
     { id: "copilot", state: "not-started", version: null, message: null },
     { id: "gemini", state: "not-started", version: null, message: null },
+    { id: "grok", state: "not-started", version: null, message: null },
   ],
   capabilities: {
     chat: "unavailable",
@@ -352,6 +355,14 @@ const FALLBACK_MODELS: AgentModelOption[] = [
     defaultReasoningEffort: "medium",
     supportedReasoningEfforts: ["medium"],
   },
+  {
+    // Grok Build's default model; listed before Grok connects so choosing it connects it.
+    id: "grok:auto",
+    name: "Auto",
+    description: "Grok Build uses its default model.",
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: ["medium"],
+  },
 ];
 
 interface ModelListResponse {
@@ -407,7 +418,7 @@ export interface AgentServiceOptions {
 const RETRY_COOLDOWN_PROVIDERS: ReadonlySet<AgentProvider> = new Set(LAZY_AGENT_PROVIDERS);
 
 const DEFAULT_PROVIDER_RUNTIMES: Record<
-  Exclude<AgentProvider, "copilot" | "gemini">,
+  Exclude<AgentProvider, "copilot" | "gemini" | "grok">,
   AgentProviderRuntime
 > = {
   codex: {
@@ -432,6 +443,23 @@ function geminiProviderRuntime(userDataPath: string, sharedRoot: string): AgentP
       new AcpAgentClient(cli as AcpCliInfo, GEMINI_ACP_PROFILE, {
         stateDirectory,
         // Every agent's second folder, given to the CLI at start as well as per session.
+        includeDirectories: [sharedRoot],
+      }),
+    forgetThread: (threadId) => removeAcpLedger(stateDirectory, threadId),
+  };
+}
+
+/**
+ * Grok: the person's installed and signed-in Grok Build CLI (`grok agent stdio`), driven over ACP.
+ * Bastion keeps only a small per-session ledger of the turns it sent, in its data folder.
+ */
+function grokProviderRuntime(userDataPath: string, sharedRoot: string): AgentProviderRuntime {
+  const stateDirectory = join(userDataPath, "acp-sessions", "grok");
+  return {
+    resolveCli: () => resolveGrokCli(),
+    createClient: (cli) =>
+      new AcpAgentClient(cli as AcpCliInfo, grokAcpProfile(cli as AcpCliInfo), {
+        stateDirectory,
         includeDirectories: [sharedRoot],
       }),
     forgetThread: (threadId) => removeAcpLedger(stateDirectory, threadId),
@@ -552,6 +580,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...DEFAULT_PROVIDER_RUNTIMES,
       copilot: copilotProviderRuntime(store.userDataPath, options.copilotFetch),
       gemini: geminiProviderRuntime(store.userDataPath, store.sharedRoot),
+      grok: grokProviderRuntime(store.userDataPath, store.sharedRoot),
       ...options.providers,
     };
     this.#store = store;
@@ -1978,7 +2007,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             ? copilotSignInMessage((cli as CopilotCliInfo).source)
             : provider === "gemini"
               ? GEMINI_ACP_PROFILE.signInMessage
-              : `Run \`${AGENT_PROVIDERS[provider].signInCommand}\` to use ${providerLabel(provider)}.`;
+              : provider === "grok"
+                ? GROK_ACP_PROFILE.signInMessage
+                : `Run \`${AGENT_PROVIDERS[provider].signInCommand}\` to use ${providerLabel(provider)}.`;
         this.#setProviderStatus(provider, {
           state: "sign-in-required",
           version: cli.version,
@@ -3974,6 +4005,7 @@ function authState(
     return { kind: "copilot", login: account?.login ?? null, host: account?.host ?? null };
   }
   if (provider === "gemini") return { kind: "gemini", email: account?.email ?? null };
+  if (provider === "grok") return { kind: "grok", email: account?.email ?? null };
   return provider === "codex"
     ? { kind: "chatgpt", email: account?.email ?? null }
     : { kind: "claude", email: account?.email ?? null };
@@ -3983,11 +4015,14 @@ function authState(
 function accountName(account: AccountReadResult["account"] | undefined): string | null {
   if (!account) return null;
   if (account.login) return `@${account.login}`;
-  // Gemini signed in with a key or Vertex AI has no email: name how it is signed in.
-  return account.email ?? (account.type === "gemini" ? (account.planType ?? null) : null);
+  // Gemini or Grok signed in without an email (a key, Vertex AI, Grok's cached sign-in): name how.
+  return (
+    account.email ??
+    (account.type === "gemini" || account.type === "grok" ? (account.planType ?? null) : null)
+  );
 }
 
-/** Catalog entries for a provider whose models are discovered at runtime (Copilot, Gemini). */
+/** Catalog entries for a provider whose models are discovered at runtime (Copilot, Gemini, Grok). */
 function dynamicModels(provider: AgentProvider, response: ModelListResponse): AgentModelOption[] {
   const models: AgentModelOption[] = [];
   for (const item of response.data) {

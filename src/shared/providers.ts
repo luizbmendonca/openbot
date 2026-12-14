@@ -4,6 +4,7 @@ import type {
   AgentProviderId,
   CopilotModelId,
   GeminiModelId,
+  GrokModelId,
 } from "./ipc";
 
 /** Static facts about each agent provider. Its runtime state lives in AgentProviderStatus. */
@@ -30,6 +31,7 @@ export const AGENT_PROVIDER_IDS = [
   "claude",
   "copilot",
   "gemini",
+  "grok",
 ] as const satisfies readonly AgentProviderId[];
 
 export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> = {
@@ -100,6 +102,25 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
       usage: "unavailable",
     },
   },
+  grok: {
+    id: "grok",
+    label: "Grok",
+    // xAI's Grok Build CLI, driven over ACP (`grok agent stdio`).
+    runtimeLabel: "Grok Build",
+    signInCommand: "grok login",
+    defaultModel: "grok:auto",
+    beta: true,
+    capabilities: {
+      workspaceTools: true,
+      bastionTools: true,
+      askUser: true,
+      browser: true,
+      computerUse: false,
+      // Grok Build keeps each conversation and loads it again (ACP session/load).
+      nativeMemory: true,
+      usage: "unavailable",
+    },
+  },
 };
 
 /**
@@ -109,6 +130,7 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
 export const LAZY_AGENT_PROVIDERS = [
   "copilot",
   "gemini",
+  "grok",
 ] as const satisfies readonly AgentProviderId[];
 
 export function isLazyProvider(provider: AgentProviderId): boolean {
@@ -119,10 +141,13 @@ export const COPILOT_MODEL_PREFIX = "copilot:";
 const COPILOT_MODEL_PATTERN = /^copilot:[A-Za-z0-9._-]{1,100}$/;
 export const GEMINI_MODEL_PREFIX = "gemini:";
 const GEMINI_MODEL_PATTERN = /^gemini:[A-Za-z0-9._-]{1,100}$/;
+export const GROK_MODEL_PREFIX = "grok:";
+const GROK_MODEL_PATTERN = /^grok:[A-Za-z0-9._-]{1,100}$/;
 /** Prefixes of the providers whose model ids Bastion qualifies (`<prefix><provider model id>`). */
 const QUALIFIED_MODEL_PREFIXES: ReadonlyArray<[string, AgentProviderId]> = [
   [COPILOT_MODEL_PREFIX, "copilot"],
   [GEMINI_MODEL_PREFIX, "gemini"],
+  [GROK_MODEL_PREFIX, "grok"],
 ];
 
 export function isAgentProviderId(value: unknown): value is AgentProviderId {
@@ -135,6 +160,10 @@ export function isCopilotModelId(value: unknown): value is CopilotModelId {
 
 export function isGeminiModelId(value: unknown): value is GeminiModelId {
   return typeof value === "string" && GEMINI_MODEL_PATTERN.test(value);
+}
+
+export function isGrokModelId(value: unknown): value is GrokModelId {
+  return typeof value === "string" && GROK_MODEL_PATTERN.test(value);
 }
 
 /** Which provider runs a model. Codex and Claude ids are unchanged; Copilot and Gemini ids are prefixed. */
@@ -156,7 +185,12 @@ export function qualifyGeminiModel(modelId: string): GeminiModelId {
   return `${GEMINI_MODEL_PREFIX}${modelId}`;
 }
 
-/** Model id as its provider knows it (strips the Copilot or Gemini prefix). */
+/** Bastion model id for a model id Grok Build reports. */
+export function qualifyGrokModel(modelId: string): GrokModelId {
+  return `${GROK_MODEL_PREFIX}${modelId}`;
+}
+
+/** Model id as its provider knows it (strips the Copilot, Gemini or Grok prefix). */
 export function unqualifyModel(model: string): string {
   for (const [prefix] of QUALIFIED_MODEL_PREFIXES) {
     if (model.startsWith(prefix)) return model.slice(prefix.length);

@@ -164,7 +164,7 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.saveSetup, async (input: unknown): Promise<AppSetupState> => {
     const preferredProvider = parseProvider(input);
     if (isLazyProvider(preferredProvider)) {
-      // Copilot and Gemini connect lazily; check now so a provider that cannot run is never the default.
+      // Copilot, Gemini and Grok connect lazily; check now so a provider that cannot run is never the default.
       await initializeAgent();
       const status = await service.checkProvider(preferredProvider);
       if (status.state !== "available") {

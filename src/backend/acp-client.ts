@@ -54,6 +54,14 @@ export interface AcpAccount {
   label: string | null;
 }
 
+/** What initialize and authenticate said about the agent's sign-in. */
+export interface AcpAuthContext {
+  /** The methods the agent advertised in initialize. */
+  authMethods: AuthMethod[];
+  /** The method `authenticate` succeeded with; null when none was tried or it failed. */
+  authenticatedWith: string | null;
+}
+
 /**
  * What differs between ACP agents (Antigravity CLI for Gemini, Grok Build, …). Everything else
  * in the adapter is the protocol itself, so a new agent is one profile and one CLI resolver.
@@ -76,7 +84,10 @@ export interface AcpAgentProfile {
    * The account the CLI uses, when the agent has no auth/status: null when it is signed out,
    * undefined when that cannot be known (session/new then decides).
    */
-  readAccount?: (cli: AcpCliInfo) => Promise<AcpAccount | null | undefined>;
+  readAccount?: (
+    cli: AcpCliInfo,
+    context: AcpAuthContext,
+  ) => Promise<AcpAccount | null | undefined>;
   /** The method to call `authenticate` with after initialize, for an agent that requires it. */
   authenticateWith?: (
     methods: AuthMethod[],
@@ -94,6 +105,16 @@ export interface AcpAgentProfile {
    * CLI's `--add-dir`).
    */
   includeDirectoryArgs?: (directory: string) => string[];
+  /**
+   * The folder arguments go before the CLI's own arguments (a global flag of a CLI whose ACP mode
+   * is a subcommand, such as `grok --add-dir <folder> agent stdio`).
+   */
+  directoryArgsFirst?: boolean;
+  /**
+   * The agent's answer to session/load for a session it does not have, when it is not ACP's
+   * -32002 or a known wording.
+   */
+  isMissingSession?: (error: AcpRequestError) => boolean;
   /**
    * MCP server names the person already configured for the agent in this folder. Bastion's own
    * server takes another name rather than replace theirs.
@@ -274,6 +295,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   #peer: AcpRpcPeer | null = null;
   #init: InitializeResponse | null = null;
   #account: AcpAccount | null = null;
+  /** The method `authenticate` succeeded with after the last initialize. */
+  #authenticatedWith: string | null = null;
   #running = false;
   /** The agent refused the account since it last completed a turn. */
   #refused = false;
@@ -440,7 +463,12 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       (directory) => this.#profile.includeDirectoryArgs?.(directory) ?? [],
     );
     const cli = includeArgs.length
-      ? { ...this.#cli, args: [...this.#cli.args, ...includeArgs] }
+      ? {
+          ...this.#cli,
+          args: this.#profile.directoryArgsFirst
+            ? [...includeArgs, ...this.#cli.args]
+            : [...this.#cli.args, ...includeArgs],
+        }
       : this.#cli;
     const transport = this.#createTransport(cli, this.#profile.env);
     this.#transport = transport;
@@ -472,10 +500,12 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       );
     }
     this.#init = response;
+    this.#authenticatedWith = null;
     const method = this.#profile.authenticateWith?.(response.authMethods ?? []);
     if (method) {
       try {
         await peer.request("authenticate", method);
+        this.#authenticatedWith = method.methodId;
       } catch (error) {
         if (error instanceof AcpConnectionClosedError) throw error;
         // Signed out: account/read reports it.
@@ -508,10 +538,13 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
               email: typeof active.email === "string" ? active.email : null,
               label: typeof active.label === "string" ? active.label : null,
             }
-          : ((await this.#profile.readAccount?.(this.#cli)) ?? { email: null, label: null });
+          : ((await this.#profile.readAccount?.(this.#cli, this.#authContext())) ?? {
+              email: null,
+              label: null,
+            });
       }
     } else {
-      account = await this.#profile.readAccount?.(this.#cli);
+      account = await this.#profile.readAccount?.(this.#cli, this.#authContext());
     }
     this.#account = account ?? null;
     if (account === null) return { account: null, requiresOpenaiAuth: false };
@@ -524,6 +557,13 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
         planType: account?.label ?? null,
       },
       requiresOpenaiAuth: false,
+    };
+  }
+
+  #authContext(): AcpAuthContext {
+    return {
+      authMethods: this.#init?.authMethods ?? [],
+      authenticatedWith: this.#authenticatedWith,
     };
   }
 
@@ -626,7 +666,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     try {
       await this.#loadRuntime(threadId, config);
     } catch (error) {
-      if (!isMissingSession(error)) throw error;
+      if (!isMissingSession(error, this.#profile)) throw error;
       await this.#replaceLostSession(threadId, config);
     }
   }
@@ -1680,8 +1720,9 @@ export function unwrapJsonMessage(text: string): string {
  * The agent has no session by that id: ACP's -32002 (resource not found, as Antigravity CLI
  * answers), Gemini CLI's wordings, and Bastion's own.
  */
-function isMissingSession(error: unknown): boolean {
+function isMissingSession(error: unknown, profile: AcpAgentProfile): boolean {
   if (error instanceof AcpRequestError && error.code === RESOURCE_NOT_FOUND) return true;
+  if (error instanceof AcpRequestError && profile.isMissingSession?.(error)) return true;
   const message = error instanceof Error ? error.message : String(error);
   const details =
     error instanceof AcpRequestError &&

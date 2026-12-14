@@ -46,7 +46,9 @@ export class FakeAcpAgent {
   initialize: Partial<InitializeResponse> = {};
   newSessionError: { code: number; message: string } | null = null;
   /** How session/load answers an unknown session id. */
-  missingSession: { code: number; message: string } | null = null;
+  missingSession: { code: number; message: string; data?: unknown } | null = null;
+  /** How authenticate answers; null accepts it. */
+  authenticateError: { code: number; message: string } | null = null;
   readonly sessions = new Map<string, FakeSession>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
   readonly cancels: string[] = [];
@@ -115,6 +117,9 @@ export class FakeAcpAgent {
       })
       .onRequest(methods.agent.authenticate, ({ params }) => {
         this.#record("authenticate", params);
+        if (this.authenticateError) {
+          throw new RequestError(this.authenticateError.code, this.authenticateError.message);
+        }
         return {};
       })
       .onRequest(methods.agent.auth.status, ({ params }) => {
@@ -150,6 +155,7 @@ export class FakeAcpAgent {
           throw new RequestError(
             this.missingSession?.code ?? -32602,
             this.missingSession?.message ?? `Session not found: ${params.sessionId}`,
+            this.missingSession?.data,
           );
         }
         session.mcpServers = params.mcpServers;

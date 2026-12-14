@@ -35,16 +35,17 @@ interface ProviderModelPickerProps {
   onRetryProvider?: (provider: AgentProviderId) => Promise<void>;
 }
 
-const PROVIDERS: AgentProviderId[] = ["claude", "codex", "copilot", "gemini"];
+const PROVIDERS: AgentProviderId[] = ["claude", "codex", "copilot", "gemini", "grok"];
 const COPILOT_AUTO: AgentModelId = "copilot:auto";
 /** Each lazy provider's own model routing, offered whatever its catalog says. */
 const AUTO_MODELS: Partial<Record<AgentProviderId, AgentModelId>> = {
   copilot: COPILOT_AUTO,
   gemini: "gemini:auto",
+  grok: "grok:auto",
 };
 
 /**
- * The model an agent actually runs on. A connected Copilot or Gemini runs a stored model its
+ * The model an agent actually runs on. A connected Copilot, Gemini or Grok runs a stored model its
  * catalog does not offer (another plan's model, or any model on Copilot Free) on automatic
  * selection.
  */
@@ -554,7 +555,9 @@ function ProviderMark(props: { provider: AgentProviderId; large?: boolean }) {
   return (
     <Show when={props.provider !== "copilot"} fallback={<CopilotMark large={props.large} />}>
       <Show when={props.provider !== "gemini"} fallback={<GeminiMark large={props.large} />}>
-        <OpenModelMark provider={props.provider} large={props.large} />
+        <Show when={props.provider !== "grok"} fallback={<GrokMark large={props.large} />}>
+          <OpenModelMark provider={props.provider} large={props.large} />
+        </Show>
       </Show>
     </Show>
   );
@@ -569,6 +572,19 @@ function GeminiMark(props: { large?: boolean }) {
       aria-hidden="true"
     >
       <path d="M12 2c.5 5.3 4.7 9.5 10 10-5.3.5-9.5 4.7-10 10-.5-5.3-4.7-9.5-10-10 5.3-.5 9.5-4.7 10-10Z" />
+    </svg>
+  );
+}
+
+function GrokMark(props: { large?: boolean }) {
+  return (
+    <svg
+      class="provider-model-mark provider-model-mark-grok"
+      classList={{ "provider-model-mark-large": props.large }}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path d="M4 4h3.2l12.8 16h-3.2L4 4Zm12.6 0H20l-5.4 6.7-1.7-2.1L16.6 4ZM7.4 20H4l5.4-6.7 1.7 2.1L7.4 20Z" />
     </svg>
   );
 }
