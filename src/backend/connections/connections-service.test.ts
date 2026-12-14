@@ -17,7 +17,7 @@ import {
 } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
 import { ConnectionsService } from "./connections-service";
-import { hasWriteName, pickTestCandidates } from "./test-candidates";
+import { hasWriteName, isAutoTestTool, pickTestCandidates } from "./test-candidates";
 
 let root: string;
 
@@ -537,6 +537,24 @@ describe("pickTestCandidates", () => {
     expect(hasWriteName("get_pull_request")).toBe(false);
     expect(hasWriteName("list_starred_repos")).toBe(false);
     expect(hasWriteName("get_lock_status")).toBe(false);
+  });
+
+  it("does not pick unannotated chained, credential or session actions on its own", () => {
+    const auto = (name: string) => isAutoTestTool({ name, description: "" });
+    for (const name of [
+      "fetch_new_token",
+      "get_or_init",
+      "get_and_reserve",
+      "list_then_wipe",
+      "search_and_replace",
+      "current_session_end",
+      "get_otp",
+    ]) {
+      expect(auto(name), name).toBe(false);
+    }
+    expect(auto("sites.list_sites")).toBe(true);
+    expect(auto("github.get_profile")).toBe(true);
+    expect(auto("google_drive.recent_documents")).toBe(true);
   });
 });
 

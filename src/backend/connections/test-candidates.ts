@@ -194,6 +194,24 @@ function words(value: string): string[] {
     .filter(Boolean);
 }
 
+/** Words that keep an unannotated tool from being picked by Bastion on its own. */
+const UNANNOTATED_VETO_WORDS = new Set([
+  "and",
+  "or",
+  "then",
+  "token",
+  "otp",
+  "init",
+  "provision",
+  "session",
+  "end",
+  "logoff",
+  "increment",
+  "reserve",
+  "renew",
+  "replace",
+]);
+
 /** The words of a tool's action: its name after any dotted app prefix (google_drive.). */
 function actionWords(name: string): string[] {
   const dot = name.lastIndexOf(".");
@@ -239,7 +257,11 @@ function appActionWords(tool: OriginTool): string[] {
 export function isAutoTestTool(tool: OriginTool): boolean {
   if (!isSafeTestTool(tool)) return false;
   if (tool.readOnly === true) return true;
-  const [first, second] = appActionWords(tool);
+  const action = appActionWords(tool);
+  // Unannotated names that chain a second action (get_and_reserve, get_or_init) or touch
+  // credentials or sessions (fetch_new_token, current_session_end) are left to the assistant.
+  if (action.some((word) => UNANNOTATED_VETO_WORDS.has(word))) return false;
+  const [first, second] = action;
   // "check" reads only as check_status; check_in or check_out change something.
   if (first === "check") return second === "status";
   return first !== undefined && READ_VERBS.has(first);
