@@ -1,0 +1,265 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type {
+  InputState,
+  StepState,
+  Workflow,
+  WorkflowDefinition,
+  WorkflowReviewReason,
+  WorkflowRun,
+  WorkflowStepSession,
+  WorkflowVersion,
+} from "../shared/workflows";
+import { isRecord } from "./protocol";
+
+/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
+export const WORKFLOW_STATE_VERSION = 1;
+
+export interface WorkflowStoreState {
+  version: typeof WORKFLOW_STATE_VERSION;
+  /** In creation order. */
+  workflows: Workflow[];
+  /** In creation order: newest last. */
+  runs: WorkflowRun[];
+}
+
+/** Why a step that was working when the app closed shows as interrupted. */
+export const STEP_RESTART_REASON = "The app restarted while this step was working.";
+
+const INPUT_STATES: readonly InputState[] = ["waiting", "completed", "failed", "needs-review"];
+const STEP_STATES: readonly StepState[] = [
+  "pending",
+  "queued",
+  "starting",
+  "running",
+  "completed",
+  "failed",
+  "interrupted",
+];
+const SESSION_STATUSES: readonly WorkflowStepSession["status"][] = [
+  "running",
+  "completed",
+  "failed",
+  "interrupted",
+];
+const REVIEW_REASONS: readonly WorkflowReviewReason[] = ["routine-deleted", "agent-deleted"];
+
+function emptyState(): WorkflowStoreState {
+  return { version: 1, workflows: [], runs: [] };
+}
+
+/**
+ * Persists workflows and their runs in userData/workflows.json. Every update runs alone: the next
+ * one starts only after the previous one was written, and a failed write restores the state it
+ * started from.
+ */
+export class WorkflowStore {
+  readonly #statePath: string;
+  #state: WorkflowStoreState = emptyState();
+  #queue: Promise<unknown> = Promise.resolve();
+
+  constructor(userDataPath: string) {
+    this.#statePath = join(userDataPath, "workflows.json");
+  }
+
+  get path(): string {
+    return this.#statePath;
+  }
+
+  /** The live state. Callers must not mutate it outside update(). */
+  get state(): Readonly<WorkflowStoreState> {
+    return this.#state;
+  }
+
+  async load(): Promise<void> {
+    await mkdir(dirname(this.#statePath), { recursive: true, mode: 0o700 });
+    this.#state = await this.#readState();
+    // A step session cannot survive a restart: its thread ended with the provider process. The
+    // step shows as interrupted and waits for the person; it is never run again on its own.
+    const stamp = new Date().toISOString();
+    let interrupted = false;
+    for (const run of this.#state.runs) {
+      if (run.step.state !== "starting" && run.step.state !== "running") continue;
+      run.step.state = "interrupted";
+      run.step.reason = STEP_RESTART_REASON;
+      run.step.endedAt = stamp;
+      run.step.threadId = null;
+      for (const session of run.sessions) {
+        if (session.status !== "running") continue;
+        session.status = "interrupted";
+        session.finishedAt = stamp;
+      }
+      interrupted = true;
+    }
+    if (interrupted) await this.#write(this.#state);
+  }
+
+  /**
+   * Runs one change against the state and persists it; rolls back if either fails. When
+   * `persist` returns false the change stays in memory only and is written with the next update.
+   */
+  update<T>(
+    change: (state: WorkflowStoreState) => T,
+    persist?: (result: T) => boolean,
+  ): Promise<T> {
+    const run = this.#queue.then(async () => {
+      const previous = structuredClone(this.#state);
+      try {
+        const result = change(this.#state);
+        if (!persist || persist(result)) await this.#write(this.#state);
+        return result;
+      } catch (error) {
+        this.#state = previous;
+        throw error;
+      }
+    });
+    this.#queue = run.catch(() => undefined);
+    return run;
+  }
+
+  async #readState(): Promise<WorkflowStoreState> {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(this.#statePath, "utf8"));
+      if (!isStoredState(parsed)) {
+        throw new Error(
+          "Workflow state is corrupt or from a newer version; refusing to overwrite it.",
+        );
+      }
+      return structuredClone(parsed);
+    } catch (error) {
+      if (isRecord(error) && error.code === "ENOENT") return emptyState();
+      throw error;
+    }
+  }
+
+  async #write(state: WorkflowStoreState): Promise<void> {
+    const serialized = `${JSON.stringify(state, null, 2)}\n`;
+    const temporaryPath = `${this.#statePath}.${process.pid}.${randomUUID()}.tmp`;
+    await writeFile(temporaryPath, serialized, { encoding: "utf8", mode: 0o600 });
+    await rename(temporaryPath, this.#statePath);
+  }
+}
+
+function isStoredState(value: unknown): value is WorkflowStoreState {
+  return (
+    isRecord(value) &&
+    value.version === WORKFLOW_STATE_VERSION &&
+    Array.isArray(value.workflows) &&
+    value.workflows.every(isStoredWorkflow) &&
+    Array.isArray(value.runs) &&
+    value.runs.every(isStoredRun)
+  );
+}
+
+function optionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+function nullableString(value: unknown): boolean {
+  return value === null || typeof value === "string";
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isDefinition(value: unknown): value is WorkflowDefinition {
+  return (
+    isRecord(value) &&
+    isRecord(value.input) &&
+    value.input.kind === "routine-result" &&
+    typeof value.input.routineId === "string" &&
+    isRecord(value.step) &&
+    value.step.kind === "ask-agent" &&
+    typeof value.step.botId === "string" &&
+    typeof value.step.request === "string" &&
+    typeof value.emailResult === "boolean"
+  );
+}
+
+function isVersion(value: unknown): value is WorkflowVersion {
+  return (
+    isRecord(value) &&
+    isCount(value.number) &&
+    value.number >= 1 &&
+    typeof value.activatedAt === "string" &&
+    isDefinition(value)
+  );
+}
+
+function isStoredWorkflow(value: unknown): value is Workflow {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.name === "string" &&
+    isCount(value.revision) &&
+    (value.draft === null || isDefinition(value.draft)) &&
+    (value.active === null || isVersion(value.active)) &&
+    typeof value.paused === "boolean" &&
+    (value.review === null ||
+      (isRecord(value.review) &&
+        REVIEW_REASONS.includes(value.review.reason as WorkflowReviewReason) &&
+        typeof value.review.at === "string")) &&
+    typeof value.createdAt === "string" &&
+    typeof value.updatedAt === "string"
+  );
+}
+
+function isStoredSession(value: unknown): value is WorkflowStepSession {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.runId === "string" &&
+    typeof value.workflowId === "string" &&
+    typeof value.botId === "string" &&
+    isCount(value.attempt) &&
+    typeof value.title === "string" &&
+    SESSION_STATUSES.includes(value.status as WorkflowStepSession["status"]) &&
+    typeof value.createdAt === "string" &&
+    optionalString(value.finishedAt)
+  );
+}
+
+function isStoredRun(value: unknown): value is WorkflowRun {
+  if (!isRecord(value) || !isRecord(value.input) || !isRecord(value.step)) return false;
+  const { input, step, result } = value;
+  return (
+    typeof value.id === "string" &&
+    typeof value.workflowId === "string" &&
+    typeof value.workflowName === "string" &&
+    isVersion(value.version) &&
+    typeof value.sourceKey === "string" &&
+    typeof input.routineId === "string" &&
+    typeof input.routineName === "string" &&
+    typeof input.occurrenceId === "string" &&
+    typeof input.trigger === "string" &&
+    typeof input.botId === "string" &&
+    INPUT_STATES.includes(input.state as InputState) &&
+    optionalString(input.reason) &&
+    optionalString(input.whoActs) &&
+    typeof input.openedAt === "string" &&
+    optionalString(input.endedAt) &&
+    optionalString(input.turnId) &&
+    optionalString(input.replyMessageId) &&
+    optionalString(input.text) &&
+    typeof step.botId === "string" &&
+    STEP_STATES.includes(step.state as StepState) &&
+    isCount(step.attempt) &&
+    nullableString(step.sessionId) &&
+    nullableString(step.threadId) &&
+    optionalString(step.queuedAt) &&
+    optionalString(step.startedAt) &&
+    optionalString(step.endedAt) &&
+    optionalString(step.reason) &&
+    Array.isArray(value.sessions) &&
+    value.sessions.every(isStoredSession) &&
+    (result === null ||
+      (isRecord(result) &&
+        typeof result.text === "string" &&
+        typeof result.at === "string" &&
+        typeof result.sessionId === "string")) &&
+    nullableString(value.emailKey) &&
+    typeof value.createdAt === "string"
+  );
+}

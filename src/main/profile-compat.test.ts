@@ -12,6 +12,7 @@ import { MAILBOX_STATE_VERSION } from "../backend/mailbox-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { RESEARCH_STATE_VERSION } from "../backend/research-store";
 import { ROUTINE_STATE_VERSION } from "../backend/routine-store";
+import { WORKFLOW_STATE_VERSION } from "../backend/workflow-store";
 import {
   BACKUPS_FOLDER,
   compareVersions,
@@ -58,6 +59,7 @@ describe("PROFILE_STORES", () => {
       "mailbox.json": MAILBOX_STATE_VERSION,
       "conversation-log.json": CONVERSATION_LOG_STATE_VERSION,
       "routines.json": ROUTINE_STATE_VERSION,
+      "workflows.json": WORKFLOW_STATE_VERSION,
       "research.json": RESEARCH_STATE_VERSION,
       "connections.json": CONNECTION_STATE_VERSION,
       "publication.json": PUBLICATION_STATE_VERSION,

@@ -26,6 +26,7 @@ import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
 import { AGENT_PROVIDER_IDS, providerOfModel } from "../../shared/providers";
 import type { ResearchBoard } from "../../shared/research";
 import type { RoutineBoard } from "../../shared/routines";
+import type { WorkflowBoard } from "../../shared/workflows";
 import type { AgentWritingMode } from "./components/AgentSetupFlow";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
@@ -38,6 +39,7 @@ import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/Panel
 import { ProvidersPanel } from "./components/ProvidersPanel";
 import { RoutinesPanel } from "./components/RoutinesPanel";
 import { Sidebar, type SidebarAgentState } from "./components/Sidebar";
+import { WorkflowsPanel } from "./components/WorkflowsPanel";
 import {
   accentForAvatarColor,
   accentForBot,
@@ -152,6 +154,10 @@ export function App() {
    */
   const applyRoutineBoard = (board: RoutineBoard) =>
     setRoutineBoard((current) => (current && board.revision < current.revision ? current : board));
+  const [workflowsOpen, setWorkflowsOpen] = createSignal(false);
+  const [workflowBoard, setWorkflowBoard] = createSignal<WorkflowBoard | null>(null);
+  /** The routine "Use in workflow" was clicked on: the Workflows editor opens prefilled with it. */
+  const [workflowRoutineId, setWorkflowRoutineId] = createSignal<string | null>(null);
   const researchConversations = createResearchConversationStore();
   const [researchBoard, setResearchBoard] = createSignal<ResearchBoard | null>(null);
   const [emailOpen, setEmailOpen] = createSignal(false);
@@ -208,6 +214,11 @@ export function App() {
     void Promise.resolve()
       .then(() => window.openbot.routines.board())
       .then(applyRoutineBoard)
+      .catch(() => undefined);
+    // Loaded at once so workflows that need review show on the Workflows menu entry.
+    void Promise.resolve()
+      .then(() => window.openbot.workflows.board())
+      .then(setWorkflowBoard)
       .catch(() => undefined);
     void window.openbot.update
       .getStatus()
@@ -399,6 +410,9 @@ export function App() {
         return;
       case "email-changed":
         setEmailBoard(event.board);
+        return;
+      case "workflows-changed":
+        setWorkflowBoard(event.board);
         return;
       case "error":
         if (event.botId) appendUiError(event.botId, event.message, "Error");
@@ -919,6 +933,10 @@ export function App() {
                 routineBoard()?.routines.filter((routine) => routine.missed).length ?? 0
               }
               onOpenEmail={() => setEmailOpen(true)}
+              onOpenWorkflows={() => setWorkflowsOpen(true)}
+              workflowsAttention={
+                workflowBoard()?.workflows.filter((workflow) => workflow.review).length ?? 0
+              }
               onBackupData={async () => {
                 await window.openbot.maintenance.exportData();
               }}
@@ -1030,7 +1048,30 @@ export function App() {
                   {(send) => <EmailSendStatus send={send()} compact />}
                 </Show>
               )}
+              onUseInWorkflow={(routine) => {
+                setWorkflowRoutineId(routine.id);
+                setRoutinesOpen(false);
+                setWorkflowsOpen(true);
+              }}
               onClose={() => setRoutinesOpen(false)}
+            />
+          </Show>
+          <Show when={workflowsOpen()}>
+            <WorkflowsPanel
+              bots={botList().map((bot) => ({
+                id: bot.id,
+                name: bot.name,
+                ...(bot.setup ? { settingUp: true } : {}),
+              }))}
+              routines={routineBoard()?.routines ?? null}
+              board={workflowBoard()}
+              onBoardChange={setWorkflowBoard}
+              emailAccount={emailBoard()?.connector?.account ?? null}
+              startFromRoutineId={workflowRoutineId()}
+              onClose={() => {
+                setWorkflowsOpen(false);
+                setWorkflowRoutineId(null);
+              }}
             />
           </Show>
           <Show when={emailOpen()}>

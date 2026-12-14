@@ -36,6 +36,8 @@ import { RoutineEmailBridge } from "../backend/routine-email";
 import { RoutineService } from "../backend/routine-service";
 import { RoutineStore } from "../backend/routine-store";
 import { safeStorageVault } from "../backend/secret-vault";
+import { WorkflowService } from "../backend/workflow-service";
+import { WorkflowStore } from "../backend/workflow-store";
 import { APP_NAME, RELEASE_REPOSITORY } from "../shared/branding";
 import {
   type AgentEvent,
@@ -90,6 +92,7 @@ import { isTrustedRendererUrl } from "./trusted-renderer";
 import { parseUpdateBot } from "./update-bot-input";
 import { UpdateService, updateModeFor } from "./update-service";
 import { resolveUserDataPath } from "./user-data";
+import { registerWorkflowHandlers } from "./workflow-ipc";
 
 app.setName(APP_NAME);
 // Pin userData before anything reads it: the default would follow the new product name.
@@ -675,6 +678,20 @@ if (!hasSingleInstanceLock) {
       routineEmail = bridge;
       service.setTurnResultListener((result) => bridge.handleTurnResult(result));
       routines.onChanged(() => bridge.ownersChanged());
+      // Workflows continue after a routine replies; here, their definitions and review rules.
+      const workflowStore = new WorkflowStore(app.getPath("userData"));
+      await workflowStore.load();
+      const workflows = new WorkflowService(workflowStore, {
+        routineExists: (routineId) =>
+          routineStore.state.routines.some((routine) => routine.id === routineId),
+        botExists,
+      });
+      workflows.onChanged((board) => forwardAgentEvent({ type: "workflows-changed", board }));
+      const workflowOwnersChanged = () =>
+        workflows
+          .ownersChanged()
+          .catch((error) => console.error("Unable to review workflows:", error));
+      routines.onChanged(workflowOwnersChanged);
       const { autoUpdater } = electronUpdater;
       appOrigin = await readAppOrigin({
         isPackaged: app.isPackaged,
@@ -696,6 +713,7 @@ if (!hasSingleInstanceLock) {
       service.on("event", (event) => {
         if (event.type !== "bots-changed") return;
         bridge.ownersChanged();
+        void workflowOwnersChanged();
         routines.handleBotsChanged(event.bots).catch((error) => {
           console.error("Unable to apply agent changes to routines:", error);
         });
@@ -715,6 +733,13 @@ if (!hasSingleInstanceLock) {
         openPath: (path) => shell.openPath(path),
         openExternal: (url) => shell.openExternal(url),
       });
+      registerWorkflowHandlers({
+        handle: handleTrusted,
+        service: workflows,
+        session: async () => {
+          throw new Error("This step session is not available.");
+        },
+      });
       registerEmailHandlers(publication);
       configureApplicationMenu(service, updateService);
       // Every store opened: record which build last wrote this profile.
@@ -732,6 +757,8 @@ if (!hasSingleInstanceLock) {
         .finally(() => {
           if (shutdownStarted) return;
           routines.start().catch((error) => console.error("Unable to start routines:", error));
+          // Only now is the agent list known: review what was deleted while the app was closed.
+          workflows.start().catch((error) => console.error("Unable to start workflows:", error));
           research
             .start()
             .catch((error) => console.error("Unable to resume research deliveries:", error));

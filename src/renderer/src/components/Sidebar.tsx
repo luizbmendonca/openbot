@@ -34,6 +34,9 @@ interface SidebarProps {
   onOpenRoutines: () => void;
   /** Routines waiting for the person (missed runs to run or dismiss); 0 shows no badge. */
   routinesAttention?: number;
+  onOpenWorkflows?: () => void;
+  /** Workflows that stopped and ask for review; 0 shows no badge. */
+  workflowsAttention?: number;
   onOpenEmail?: () => void;
   /** Saves a complete backup; resolves once saved or cancelled. */
   onBackupData?: () => Promise<void>;
@@ -273,6 +276,16 @@ function RoutinesIcon() {
     <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
       <circle cx="10" cy="10" r="6.5" />
       <path d="M10 6.5V10l2.4 1.6" />
+    </svg>
+  );
+}
+
+function WorkflowsIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
+      <rect x="3" y="3.5" width="6" height="4.5" rx="1.2" />
+      <rect x="11" y="12" width="6" height="4.5" rx="1.2" />
+      <path d="M6 8v3.5a2.5 2.5 0 0 0 2.5 2.5H11" />
     </svg>
   );
 }
@@ -698,6 +711,29 @@ export function Sidebar(props: SidebarProps) {
                 )}
               </Show>
             </button>
+            <Show when={props.onOpenWorkflows}>
+              {(onOpenWorkflows) => (
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="account-menu-row"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onOpenWorkflows()();
+                  }}
+                >
+                  <WorkflowsIcon />
+                  <span>Workflows</span>
+                  <Show when={props.workflowsAttention}>
+                    {(count) => (
+                      <span class="account-menu-badge" title="Workflows that need review">
+                        {count()}
+                      </span>
+                    )}
+                  </Show>
+                </button>
+              )}
+            </Show>
             <Show when={props.onOpenEmail}>
               {(onOpenEmail) => (
                 <button

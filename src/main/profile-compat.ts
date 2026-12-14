@@ -8,6 +8,7 @@ import { MAILBOX_STATE_VERSION } from "../backend/mailbox-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { RESEARCH_STATE_VERSION } from "../backend/research-store";
 import { ROUTINE_STATE_VERSION } from "../backend/routine-store";
+import { WORKFLOW_STATE_VERSION } from "../backend/workflow-store";
 import { APP_NAME } from "../shared/branding";
 import { isNewerStateVersion } from "../shared/state-version";
 import { SETUP_STATE_VERSION } from "./setup-store";
@@ -44,6 +45,7 @@ export const PROFILE_STORES: readonly ProfileStore[] = [
     supportedVersion: CONVERSATION_LOG_STATE_VERSION,
   },
   { file: "routines.json", label: "Routines", supportedVersion: ROUTINE_STATE_VERSION },
+  { file: "workflows.json", label: "Workflows", supportedVersion: WORKFLOW_STATE_VERSION },
   { file: "research.json", label: "Research", supportedVersion: RESEARCH_STATE_VERSION },
   { file: "connections.json", label: "Connectors", supportedVersion: CONNECTION_STATE_VERSION },
   {

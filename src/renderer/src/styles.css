@@ -5809,6 +5809,79 @@ textarea {
   color: #ff8278;
 }
 
+/* Workflows: the editor is a vertical list of blocks, then the plan in plain language. */
+.workflow-state-active {
+  color: #8dc29c;
+}
+
+.workflow-state-paused {
+  color: #e7c27a;
+}
+
+.workflow-state-needs-review,
+.workflow-review,
+.workflow-warning {
+  color: #ff8278;
+}
+
+.workflow-warning {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.workflow-form .workflow-version,
+.workflow-form .workflow-review,
+.workflow-form .workflow-blocked {
+  margin: 0;
+}
+
+.workflow-form .workflow-review {
+  font-size: 12px;
+}
+
+.workflow-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workflow-block,
+.workflow-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--openbot-line);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.workflow-block h2,
+.workflow-plan h2 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.workflow-block p,
+.workflow-plan p {
+  margin: 0;
+}
+
+.workflow-plan ol {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
 .child-session-pages h3,
 .research-sections h3 {
   margin: 0 0 6px;

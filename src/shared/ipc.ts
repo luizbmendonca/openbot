@@ -2,6 +2,7 @@ import type { EmailBoard, EmailDesktopApi } from "./email";
 import { isCopilotModelId, providerOfModel } from "./providers";
 import type { ResearchBoard, ResearchRun } from "./research";
 import type { Occurrence, Routine, RoutineBoard, RoutineDraft } from "./routines";
+import type { WorkflowBoard, WorkflowDesktopApi } from "./workflows";
 
 export const IPC_CHANNELS = {
   getAppInfo: "app:get-info",
@@ -82,6 +83,14 @@ export const IPC_CHANNELS = {
   researchCancel: "research:cancel",
   researchOpenCapture: "research:open-capture",
   researchOpenPage: "research:open-page",
+  workflowsBoard: "workflows:board",
+  workflowsSave: "workflows:save",
+  workflowsActivate: "workflows:activate",
+  workflowsDiscardDraft: "workflows:discard-draft",
+  workflowsSetPaused: "workflows:set-paused",
+  workflowsRemove: "workflows:remove",
+  workflowsRetryStep: "workflows:retry-step",
+  workflowsSession: "workflows:session",
   emailBoard: "email:board",
   emailConnect: "email:connect",
   emailDisconnect: "email:disconnect",
@@ -798,6 +807,18 @@ export type AgentEvent =
       createdAt: string;
       revision: number;
     }
+  | { type: "workflows-changed"; board: WorkflowBoard }
+  /** A workflow step session's chat changed (throttled); `snapshot` is the whole chat. */
+  | { type: "workflow-session-changed"; sessionId: string; snapshot: ConversationSnapshot }
+  /** Streamed text of a workflow step message, between two snapshots. */
+  | {
+      type: "workflow-session-delta";
+      sessionId: string;
+      messageId: string;
+      delta: string;
+      createdAt: string;
+      revision: number;
+    }
   | { type: "email-changed"; board: EmailBoard };
 
 /**
@@ -1257,5 +1278,6 @@ export interface OpenBotDesktopApi {
   maintenance: MaintenanceDesktopApi;
   routines: RoutinesDesktopApi;
   research: ResearchDesktopApi;
+  workflows: WorkflowDesktopApi;
   email: EmailDesktopApi;
 }

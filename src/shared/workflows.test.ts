@@ -1,0 +1,161 @@
+import { describe, expect, it } from "vitest";
+import {
+  activationBlock,
+  lastRun,
+  reviewReason,
+  runState,
+  WORKFLOW_STATE_LABELS,
+  type WorkflowDefinition,
+  type WorkflowRun,
+  workflowPlanPreview,
+  workflowState,
+} from "./workflows";
+
+const DEFINITION: WorkflowDefinition = {
+  input: { kind: "routine-result", routineId: "routine-1" },
+  step: { kind: "ask-agent", botId: "writer", request: "Summarize the survey" },
+  emailResult: false,
+};
+
+const owners = {
+  routineExists: (id: string) => id === "routine-1",
+  botExists: (id: string) => id === "writer",
+};
+
+const VERSION = { ...DEFINITION, number: 1, activatedAt: "2026-12-14T00:00:00.000Z" };
+
+describe("workflowState", () => {
+  it("shows review first, then paused, active and draft", () => {
+    const review = { reason: "agent-deleted" as const, at: VERSION.activatedAt };
+    expect(workflowState({ active: null, paused: false, review: null })).toBe("draft");
+    expect(workflowState({ active: VERSION, paused: false, review: null })).toBe("active");
+    expect(workflowState({ active: VERSION, paused: true, review: null })).toBe("paused");
+    expect(workflowState({ active: VERSION, paused: true, review })).toBe("needs-review");
+    expect(Object.values(WORKFLOW_STATE_LABELS)).toEqual([
+      "Draft",
+      "Active",
+      "Paused",
+      "Needs review",
+    ]);
+  });
+});
+
+describe("activationBlock and reviewReason", () => {
+  it("allows a complete definition", () => {
+    expect(activationBlock(DEFINITION, owners)).toBeNull();
+    expect(reviewReason(DEFINITION, owners)).toBeNull();
+  });
+
+  it("names what is missing, and asks for review only for what was deleted", () => {
+    const noRoutine = { ...DEFINITION, input: { kind: "routine-result" as const, routineId: "" } };
+    expect(activationBlock(noRoutine, owners)).toContain("Choose the routine");
+    expect(reviewReason(noRoutine, owners)).toBeNull();
+    const deletedRoutine = {
+      ...DEFINITION,
+      input: { kind: "routine-result" as const, routineId: "gone" },
+    };
+    expect(activationBlock(deletedRoutine, owners)).toContain("no longer exists");
+    expect(reviewReason(deletedRoutine, owners)).toBe("routine-deleted");
+    const deletedAgent = { ...DEFINITION, step: { ...DEFINITION.step, botId: "gone" } };
+    expect(activationBlock(deletedAgent, owners)).toContain("agent this workflow asks");
+    expect(reviewReason(deletedAgent, owners)).toBe("agent-deleted");
+    const noRequest = { ...DEFINITION, step: { ...DEFINITION.step, request: " \n" } };
+    expect(activationBlock(noRequest, owners)).toContain("Write what to ask");
+  });
+});
+
+describe("workflowPlanPreview", () => {
+  it("says what is observed, who receives what and where the result appears", () => {
+    const plan = workflowPlanPreview(DEFINITION, {
+      routineName: "Daily survey",
+      agentName: "Writer",
+      emailAccount: null,
+    });
+    expect(plan.lines).toHaveLength(4);
+    expect(plan.lines[0]).toContain("the routine “Daily survey”");
+    expect(plan.lines[0]).toContain("never triggers it");
+    expect(plan.lines[1]).toContain("The agent “Writer” receives your request");
+    expect(plan.lines[1]).toContain("“Summarize the survey”");
+    expect(plan.lines[1]).toContain("marked as data");
+    expect(plan.lines[2]).toContain("Results");
+    expect(plan.lines[3]).toBe("The result is not sent by e-mail.");
+    expect(plan.warnings).toEqual([]);
+  });
+
+  it("says where the e-mail goes, and warns when Gmail is not connected", () => {
+    const withEmail = { ...DEFINITION, emailResult: true };
+    const connected = workflowPlanPreview(withEmail, {
+      routineName: "Daily survey",
+      agentName: "Writer",
+      emailAccount: "person@example.com",
+    });
+    expect(connected.lines[3]).toContain("your own Gmail account (person@example.com)");
+    expect(connected.lines[3]).toContain("Activating approves");
+    expect(connected.warnings).toEqual([]);
+
+    const disconnected = workflowPlanPreview(withEmail, {
+      routineName: null,
+      agentName: null,
+      emailAccount: null,
+    });
+    expect(disconnected.lines[0]).toContain("Each time the routine gets");
+    expect(disconnected.lines[3]).toContain("your own Gmail account.");
+    expect(disconnected.warnings).toEqual([expect.stringContaining("Gmail is not connected")]);
+  });
+});
+
+describe("runState and lastRun", () => {
+  function run(
+    id: string,
+    input: WorkflowRun["input"]["state"],
+    step: WorkflowRun["step"]["state"],
+    workflowId = "w1",
+  ): WorkflowRun {
+    return {
+      id,
+      workflowId,
+      workflowName: "W",
+      version: VERSION,
+      sourceKey: `routine.routine-1.${id}`,
+      input: {
+        routineId: "routine-1",
+        routineName: "Daily survey",
+        occurrenceId: id,
+        trigger: "manual",
+        botId: "chief",
+        state: input,
+        openedAt: VERSION.activatedAt,
+      },
+      step: { botId: "writer", state: step, attempt: 0, sessionId: null, threadId: null },
+      sessions: [],
+      result: null,
+      emailKey: null,
+      createdAt: VERSION.activatedAt,
+    };
+  }
+
+  it("reads the input first, then the step", () => {
+    expect(runState(run("a", "waiting", "pending"))).toBe("waiting");
+    expect(runState(run("a", "failed", "pending"))).toBe("failed");
+    expect(runState(run("a", "needs-review", "pending"))).toBe("needs-review");
+    expect(runState(run("a", "completed", "queued"))).toBe("queued");
+    expect(runState(run("a", "completed", "starting"))).toBe("running");
+    expect(runState(run("a", "completed", "running"))).toBe("running");
+    expect(runState(run("a", "completed", "completed"))).toBe("completed");
+    expect(runState(run("a", "completed", "failed"))).toBe("failed");
+    expect(runState(run("a", "completed", "interrupted"))).toBe("failed");
+  });
+
+  it("finds the newest run of a workflow", () => {
+    const board = {
+      workflows: [],
+      runs: [
+        run("c", "waiting", "pending", "w2"),
+        run("b", "completed", "completed"),
+        run("a", "failed", "pending"),
+      ],
+    };
+    expect(lastRun(board, "w1")?.id).toBe("b");
+    expect(lastRun(board, "w3")).toBeNull();
+  });
+});

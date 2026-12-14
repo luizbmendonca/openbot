@@ -1,0 +1,641 @@
+import { createEffect, createMemo, createSignal, For, onMount, Show } from "solid-js";
+import type { Routine } from "../../../shared/routines";
+import {
+  activationBlock,
+  lastRun,
+  runState,
+  sameDefinition,
+  WORKFLOW_APP_OPEN_NOTICE,
+  WORKFLOW_NAME_MAX,
+  WORKFLOW_REVIEW_REASONS,
+  WORKFLOW_RUN_STATE_LABELS,
+  WORKFLOW_STATE_LABELS,
+  type Workflow,
+  type WorkflowBoard,
+  type WorkflowDefinition,
+  workflowPlanPreview,
+  workflowState,
+} from "../../../shared/workflows";
+import { errorMessage } from "../errors";
+
+interface WorkflowAgent {
+  id: string;
+  name: string;
+  /** Still being created: it cannot work yet, so it is not offered for the step. */
+  settingUp?: boolean;
+}
+
+interface WorkflowsPanelProps {
+  bots: WorkflowAgent[];
+  /** Every routine; null while they load. */
+  routines: Routine[] | null;
+  board: WorkflowBoard | null;
+  onBoardChange: (board: WorkflowBoard) => void;
+  /** The connected Gmail account; null when none is connected. */
+  emailAccount: string | null;
+  /** Opens the editor on a new workflow that uses this routine ("Use in workflow"). */
+  startFromRoutineId?: string | null;
+  onClose: () => void;
+}
+
+interface Form {
+  /** Null for a workflow not saved yet. */
+  id: string | null;
+  revision: number;
+  name: string;
+  routineId: string;
+  botId: string;
+  request: string;
+  emailResult: boolean;
+}
+
+function definitionOfForm(form: Form): WorkflowDefinition {
+  return {
+    input: { kind: "routine-result", routineId: form.routineId },
+    step: { kind: "ask-agent", botId: form.botId, request: form.request.trim() },
+    emailResult: form.emailResult,
+  };
+}
+
+/** What the workflow would do next: its draft, else its active version. */
+function editable(workflow: Workflow): WorkflowDefinition | null {
+  return workflow.draft ?? workflow.active;
+}
+
+/** "Version 2 active, draft not activated", "Version 1 active" or "Not activated yet". */
+export function describeVersion(workflow: Pick<Workflow, "active" | "draft">): string {
+  if (!workflow.active) return "Not activated yet";
+  return `Version ${workflow.active.number} active${workflow.draft ? ", draft not activated" : ""}`;
+}
+
+export function WorkflowsPanel(props: WorkflowsPanelProps) {
+  const [form, setForm] = createSignal<Form | null>(null);
+  const [error, setError] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [notice, setNotice] = createSignal("");
+  /** The workflow whose Remove asks to confirm. */
+  const [confirmingRemove, setConfirmingRemove] = createSignal<string | null>(null);
+
+  const workflows = () => props.board?.workflows ?? [];
+  const routines = () => props.routines ?? [];
+  const routineName = (routineId: string) =>
+    routines().find((routine) => routine.id === routineId)?.name ?? null;
+  const agentName = (botId: string) => props.bots.find((bot) => bot.id === botId)?.name ?? null;
+  const owners = {
+    routineExists: (routineId: string) => routineName(routineId) !== null,
+    botExists: (botId: string) => agentName(botId) !== null,
+  };
+  const editing = createMemo(() => {
+    const id = form()?.id;
+    return id ? (workflows().find((workflow) => workflow.id === id) ?? null) : null;
+  });
+
+  function newForm(routineId = ""): Form {
+    const name = routineId ? routineName(routineId) : null;
+    return {
+      id: null,
+      revision: 0,
+      name: name ? `After ${name}`.slice(0, WORKFLOW_NAME_MAX) : "",
+      routineId,
+      botId: "",
+      request: "",
+      emailResult: false,
+    };
+  }
+
+  function formFor(workflow: Workflow): Form {
+    const definition = editable(workflow);
+    const routineId = definition?.input.routineId ?? "";
+    const botId = definition?.step.botId ?? "";
+    return {
+      id: workflow.id,
+      revision: workflow.revision,
+      name: workflow.name,
+      // A deleted routine or agent shows as not chosen, so the person picks another.
+      routineId: owners.routineExists(routineId) ? routineId : "",
+      botId: owners.botExists(botId) ? botId : "",
+      request: definition?.step.request ?? "",
+      emailResult: definition?.emailResult ?? false,
+    };
+  }
+
+  function openForm(next: Form | null): void {
+    setNotice("");
+    setError("");
+    setConfirmingRemove(null);
+    setForm(next);
+  }
+
+  function update(patch: Partial<Form>): void {
+    const current = form();
+    if (current) setForm({ ...current, ...patch });
+  }
+
+  /** The ids offered in a select, stable while the list is rebuilt with the same ids. */
+  const sameIds = (a: string[], b: string[]) =>
+    a.length === b.length && a.every((id, index) => id === b[index]);
+  const routineOptions = createMemo(() => routines().map((routine) => routine.id), undefined, {
+    equals: sameIds,
+  });
+  const agentOptions = createMemo(
+    () =>
+      props.bots.filter((bot) => !bot.settingUp || bot.id === form()?.botId).map((bot) => bot.id),
+    undefined,
+    { equals: sameIds },
+  );
+
+  let routineSelect: HTMLSelectElement | undefined;
+  let agentSelect: HTMLSelectElement | undefined;
+  // After any change to the options, each select shows the form's choice again.
+  createEffect(() => {
+    const current = form();
+    routineOptions();
+    agentOptions();
+    if (!current) return;
+    if (routineSelect?.isConnected && routineSelect.value !== current.routineId) {
+      routineSelect.value = current.routineId;
+    }
+    if (agentSelect?.isConnected && agentSelect.value !== current.botId) {
+      agentSelect.value = current.botId;
+    }
+  });
+
+  // A form whose workflow was removed elsewhere closes with a notice instead of failing on Save.
+  createEffect(() => {
+    const current = form();
+    if (!current?.id || !props.board || editing()) return;
+    const name = current.name.trim() || "This workflow";
+    openForm(null);
+    setNotice(`${name} was removed elsewhere, so the editor closed.`);
+  });
+
+  onMount(() => {
+    if (props.startFromRoutineId) setForm(newForm(props.startFromRoutineId));
+    window.openbot.workflows
+      .board()
+      .then(props.onBoardChange)
+      .catch((cause) => setError(errorMessage(cause, "Bastion could not load workflows.")));
+  });
+
+  async function run<T>(action: () => Promise<T>, fallback: string): Promise<T | undefined> {
+    if (busy()) return undefined;
+    setBusy(true);
+    setError("");
+    try {
+      return await action();
+    } catch (cause) {
+      setError(errorMessage(cause, fallback));
+      return undefined;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refresh(): Promise<void> {
+    props.onBoardChange(await window.openbot.workflows.board());
+  }
+
+  async function act(action: () => Promise<unknown>, fallback: string): Promise<void> {
+    await run(async () => {
+      try {
+        await action();
+      } finally {
+        // Also after a refusal: a stale revision means the list here is old.
+        await refresh().catch(() => undefined);
+      }
+    }, fallback);
+  }
+
+  function saveForm(current: Form): Promise<Workflow> {
+    return window.openbot.workflows.save({
+      ...(current.id ? { id: current.id, expectedRevision: current.revision } : {}),
+      name: current.name,
+      definition: definitionOfForm(current),
+    });
+  }
+
+  async function saveDraft(): Promise<void> {
+    const current = form();
+    if (!current) return;
+    const saved = await run(async () => {
+      const workflow = await saveForm(current);
+      await refresh();
+      return workflow;
+    }, "Bastion could not save this workflow.");
+    if (saved) openForm(null);
+  }
+
+  async function activate(): Promise<void> {
+    const current = form();
+    if (!current) return;
+    const activated = await run(async () => {
+      const saved = await saveForm(current);
+      // Saved as a draft even if activating is refused: the form follows the stored revision.
+      // The board first, so the form finds the workflow it now edits.
+      await refresh();
+      setForm({ ...current, id: saved.id, revision: saved.revision });
+      try {
+        return await window.openbot.workflows.activate(saved.id, saved.revision);
+      } finally {
+        await refresh().catch(() => undefined);
+      }
+    }, "Bastion could not activate this workflow.");
+    if (activated) openForm(null);
+  }
+
+  async function remove(workflow: Workflow): Promise<void> {
+    setConfirmingRemove(null);
+    await run(async () => {
+      props.onBoardChange(await window.openbot.workflows.remove(workflow.id));
+    }, "Bastion could not remove this workflow.");
+  }
+
+  /** One line for the list: what the workflow would do, in the fewest words. */
+  function describe(workflow: Workflow): string {
+    const definition = editable(workflow);
+    if (!definition) return "";
+    const routine = definition.input.routineId
+      ? (routineName(definition.input.routineId) ?? "Deleted routine")
+      : "no routine chosen";
+    const agent = definition.step.botId
+      ? (agentName(definition.step.botId) ?? "Deleted agent")
+      : "no agent chosen";
+    return `After routine: ${routine} · Ask: ${agent}${
+      definition.emailResult ? " · result by e-mail" : ""
+    }`;
+  }
+
+  function describeLastRun(workflow: Workflow): string {
+    const run = props.board ? lastRun(props.board, workflow.id) : null;
+    if (!run) return "No runs yet";
+    return `Last run: ${WORKFLOW_RUN_STATE_LABELS[runState(run)]} · ${new Date(
+      run.createdAt,
+    ).toLocaleString()}`;
+  }
+
+  return (
+    <main class="initial-setup-screen">
+      <section
+        class="initial-setup connections-panel routines-panel workflows-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="workflows-title"
+      >
+        <header class="initial-setup-header">
+          <p class="initial-setup-eyebrow">Bastion</p>
+          <h1 id="workflows-title">Workflows</h1>
+          <p class="initial-setup-intro">
+            When a routine gets its reply, another agent continues the work with it, and the result
+            appears in Results. {WORKFLOW_APP_OPEN_NOTICE}
+          </p>
+        </header>
+
+        <Show when={notice()}>
+          <p class="connections-note routine-notice" role="status">
+            {notice()}
+          </p>
+        </Show>
+
+        <Show when={!form()}>
+          <div class="routine-new">
+            <button
+              type="button"
+              class="initial-setup-save"
+              disabled={busy()}
+              onClick={() => openForm(newForm())}
+            >
+              New workflow
+            </button>
+          </div>
+        </Show>
+
+        <Show
+          when={form()}
+          fallback={
+            <section class="connections-list" aria-label="Workflows">
+              <Show
+                when={workflows().length}
+                fallback={<p class="connections-empty">No workflows yet.</p>}
+              >
+                <ul>
+                  <For each={workflows()}>
+                    {(workflow) => (
+                      <li class="connection-row routine-row">
+                        <span class="connection-copy">
+                          <strong>{workflow.name}</strong>
+                          <small>{describe(workflow)}</small>
+                          <small>{describeVersion(workflow)}</small>
+                          <small>{describeLastRun(workflow)}</small>
+                          <Show when={workflow.review}>
+                            {(review) => (
+                              <small class="connection-reason workflow-review">
+                                {WORKFLOW_REVIEW_REASONS[review().reason]}
+                              </small>
+                            )}
+                          </Show>
+                        </span>
+                        <span
+                          class={`connection-state workflow-state-${workflowState(workflow)}`}
+                          data-testid={`workflow-state-${workflow.id}`}
+                        >
+                          {WORKFLOW_STATE_LABELS[workflowState(workflow)]}
+                        </span>
+                        <span class="routine-row-actions">
+                          <button
+                            type="button"
+                            class="mac-permission-action"
+                            aria-label={`Edit ${workflow.name}`}
+                            disabled={busy()}
+                            onClick={() => openForm(formFor(workflow))}
+                          >
+                            Edit
+                          </button>
+                          <Show when={workflow.active}>
+                            <button
+                              type="button"
+                              class="mac-permission-action"
+                              aria-label={`${workflow.paused ? "Resume" : "Pause"} ${workflow.name}`}
+                              disabled={busy()}
+                              onClick={() =>
+                                void act(
+                                  () =>
+                                    window.openbot.workflows.setPaused(
+                                      workflow.id,
+                                      !workflow.paused,
+                                    ),
+                                  "Bastion could not change this workflow.",
+                                )
+                              }
+                            >
+                              {workflow.paused ? "Resume" : "Pause"}
+                            </button>
+                          </Show>
+                          <Show when={workflow.active && workflow.draft}>
+                            <button
+                              type="button"
+                              class="mac-permission-action"
+                              aria-label={`Discard the draft of ${workflow.name}`}
+                              disabled={busy()}
+                              onClick={() =>
+                                void act(
+                                  () => window.openbot.workflows.discardDraft(workflow.id),
+                                  "Bastion could not discard this draft.",
+                                )
+                              }
+                            >
+                              Discard draft
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            class="mac-permission-action"
+                            aria-label={`Remove ${workflow.name}`}
+                            aria-expanded={confirmingRemove() === workflow.id}
+                            disabled={busy()}
+                            onClick={() => setConfirmingRemove(workflow.id)}
+                          >
+                            Remove
+                          </button>
+                        </span>
+                        <Show when={confirmingRemove() === workflow.id}>
+                          <fieldset
+                            class="routine-delete-confirm"
+                            aria-label={`Remove workflow ${workflow.name}?`}
+                          >
+                            <p>
+                              Remove workflow “{workflow.name}”? It stops running. Its routine and
+                              its past results stay.
+                            </p>
+                            <span class="routine-row-actions">
+                              <button
+                                type="button"
+                                class="mac-permission-action"
+                                disabled={busy()}
+                                onClick={() => setConfirmingRemove(null)}
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                class="mac-permission-action routine-delete-action"
+                                disabled={busy()}
+                                onClick={() => void remove(workflow)}
+                              >
+                                Remove
+                              </button>
+                            </span>
+                          </fieldset>
+                        </Show>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            </section>
+          }
+        >
+          {(current) => {
+            const definition = createMemo(() => definitionOfForm(current()));
+            const blocked = createMemo(() => activationBlock(definition(), owners));
+            const plan = createMemo(() =>
+              workflowPlanPreview(definition(), {
+                routineName: routineName(current().routineId),
+                agentName: agentName(current().botId),
+                emailAccount: props.emailAccount,
+              }),
+            );
+            /** The form matches what already runs: there is nothing to activate. */
+            const unchanged = createMemo(() => {
+              const active = editing()?.active;
+              return Boolean(active && sameDefinition(active, definition()));
+            });
+            const status = createMemo(() => {
+              const workflow = editing();
+              if (!workflow?.active)
+                return "Draft: not activated yet. Nothing runs until Activate.";
+              return unchanged()
+                ? `Version ${workflow.active.number} active.`
+                : `Version ${workflow.active.number} active, draft not activated. The active version keeps running until you activate this one.`;
+            });
+            return (
+              <form
+                class="routine-form workflow-form"
+                aria-label={current().id ? "Edit workflow" : "New workflow"}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void activate();
+                }}
+              >
+                <p class="connections-note workflow-version" role="status">
+                  {status()}
+                </p>
+                <Show when={editing()?.review}>
+                  {(review) => (
+                    <p class="connection-reason workflow-review" role="alert">
+                      Needs review: {WORKFLOW_REVIEW_REASONS[review().reason]}
+                    </p>
+                  )}
+                </Show>
+                <label>
+                  <span>Name</span>
+                  <input
+                    value={current().name}
+                    maxLength={WORKFLOW_NAME_MAX}
+                    onInput={(event) => update({ name: event.currentTarget.value })}
+                  />
+                </label>
+
+                <ol class="workflow-blocks">
+                  <li class="workflow-block">
+                    <h2>Use routine result</h2>
+                    <label>
+                      <span>Routine</span>
+                      <select
+                        ref={routineSelect}
+                        value={current().routineId}
+                        onChange={(event) => update({ routineId: event.currentTarget.value })}
+                      >
+                        <option value="" disabled>
+                          Choose a routine
+                        </option>
+                        <For each={routineOptions()}>
+                          {(routineId) => (
+                            <option value={routineId} selected={routineId === current().routineId}>
+                              {routineName(routineId)}
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                    </label>
+                    <p class="connections-note">
+                      Any run of the routine counts: by hand, on schedule or from its webhook. The
+                      workflow only observes the routine and never triggers it.
+                    </p>
+                    <Show when={props.routines !== null && routines().length === 0}>
+                      <p class="connection-reason">
+                        There are no routines yet. Create one in Routines first.
+                      </p>
+                    </Show>
+                  </li>
+                  <li class="workflow-block">
+                    <h2>Ask the agent</h2>
+                    <label>
+                      <span>Agent</span>
+                      <select
+                        ref={agentSelect}
+                        value={current().botId}
+                        onChange={(event) => update({ botId: event.currentTarget.value })}
+                      >
+                        <option value="" disabled>
+                          Choose an agent
+                        </option>
+                        <For each={agentOptions()}>
+                          {(botId) => (
+                            <option value={botId} selected={botId === current().botId}>
+                              {agentName(botId)}
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                    </label>
+                    <label>
+                      <span>Request</span>
+                      <textarea
+                        rows={4}
+                        value={current().request}
+                        onInput={(event) => update({ request: event.currentTarget.value })}
+                      />
+                    </label>
+                    <p class="connections-note">
+                      The agent gets this request with the routine's reply, in a session of its own.
+                    </p>
+                  </li>
+                  <li class="workflow-block">
+                    <h2>Results</h2>
+                    <p class="connections-note">Each run's result is kept in Results.</p>
+                    <label class="routine-check">
+                      <input
+                        type="checkbox"
+                        checked={current().emailResult}
+                        onChange={(event) => update({ emailResult: event.currentTarget.checked })}
+                      />
+                      <span>Send the result by email</span>
+                    </label>
+                    <Show when={editing()?.active}>
+                      <p class="connections-note">
+                        Changing this option takes effect only after you activate again.
+                      </p>
+                    </Show>
+                  </li>
+                </ol>
+
+                <section class="workflow-plan" aria-label="Plan preview">
+                  <h2>What this workflow will do</h2>
+                  <ol>
+                    <For each={plan().lines}>{(line) => <li>{line}</li>}</For>
+                  </ol>
+                  <For each={plan().warnings}>
+                    {(warning) => (
+                      <p class="connection-reason workflow-warning" role="status">
+                        {warning}
+                      </p>
+                    )}
+                  </For>
+                  <p class="connections-note">{WORKFLOW_APP_OPEN_NOTICE}</p>
+                </section>
+
+                <Show when={blocked()}>
+                  {(reason) => (
+                    <p class="connections-note workflow-blocked" role="status">
+                      To activate: {reason()}
+                    </p>
+                  )}
+                </Show>
+
+                <div class="initial-setup-actions">
+                  <button
+                    type="button"
+                    class="initial-setup-secondary"
+                    disabled={busy()}
+                    onClick={() => openForm(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    class="initial-setup-secondary"
+                    disabled={busy() || !current().name.trim()}
+                    onClick={() => void saveDraft()}
+                  >
+                    Save draft
+                  </button>
+                  <button
+                    type="submit"
+                    class="initial-setup-save"
+                    disabled={busy() || !current().name.trim() || blocked() !== null || unchanged()}
+                  >
+                    {busy() ? "Working…" : "Activate"}
+                  </button>
+                </div>
+              </form>
+            );
+          }}
+        </Show>
+
+        <Show when={error()}>
+          <p class="initial-setup-error" role="alert">
+            {error()}
+          </p>
+        </Show>
+
+        <Show when={!form()}>
+          <div class="initial-setup-actions">
+            <button type="button" class="initial-setup-secondary" onClick={() => props.onClose()}>
+              Close
+            </button>
+          </div>
+        </Show>
+      </section>
+    </main>
+  );
+}

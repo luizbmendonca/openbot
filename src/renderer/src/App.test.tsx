@@ -753,6 +753,94 @@ describe("OpenBot connected desktop shell", () => {
     );
   });
 
+  it("opens Workflows from the account menu, and from a routine's Use in workflow", async () => {
+    const routine = {
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "Daily survey",
+      botId: "chief",
+      text: "Survey",
+      schedule: null,
+      requiresApproval: false,
+      emailResult: false,
+      endsAt: null,
+      version: 1,
+      checkedAt: 0,
+      webhookKey: null,
+      createdAt: "2026-12-14T12:00:00.000Z",
+      updatedAt: "2026-12-14T12:00:00.000Z",
+    };
+    const routineBoard = {
+      routines: [routine],
+      occurrences: [],
+      webhook: { origin: null, error: null },
+      started: true,
+      revision: 0,
+    };
+    const definition = {
+      input: { kind: "routine-result" as const, routineId: routine.id },
+      step: { kind: "ask-agent" as const, botId: "missing", request: "Summarize" },
+      emailResult: false,
+    };
+    const workflowBoard = {
+      workflows: [
+        {
+          id: "w1",
+          name: "After the survey",
+          revision: 2,
+          draft: null,
+          active: { ...definition, number: 1, activatedAt: "2026-12-14T12:00:00.000Z" },
+          paused: false,
+          review: null,
+          createdAt: "2026-12-14T12:00:00.000Z",
+          updatedAt: "2026-12-14T12:00:00.000Z",
+        },
+      ],
+      runs: [],
+    };
+    Object.assign(window.openbot, {
+      routines: { board: vi.fn().mockResolvedValue(routineBoard) },
+      workflows: { board: vi.fn().mockResolvedValue(workflowBoard) },
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+    const entry = screen.getByRole("menuitem", { name: "Workflows" });
+    await fireEvent.click(entry);
+    const panel = await screen.findByRole("dialog", { name: "Workflows" });
+    expect(await within(panel).findByText("After the survey")).toBeInTheDocument();
+    expect(within(panel).getByTestId("workflow-state-w1")).toHaveTextContent("Active");
+
+    // The service found the step agent deleted: the list and the menu entry show it.
+    emitAgentEvent?.({
+      type: "workflows-changed",
+      board: {
+        ...workflowBoard,
+        workflows: [
+          {
+            ...workflowBoard.workflows[0],
+            review: { reason: "agent-deleted", at: "2026-12-14T12:05:00.000Z" },
+          },
+        ],
+      },
+    });
+    await waitFor(() =>
+      expect(within(panel).getByTestId("workflow-state-w1")).toHaveTextContent("Needs review"),
+    );
+    await fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+    expect(screen.getByRole("menuitem", { name: /Workflows/ })).toHaveTextContent("1");
+
+    await fireEvent.click(screen.getByRole("menuitem", { name: /Routines/ }));
+    const routines = await screen.findByRole("dialog", { name: "Routines" });
+    await fireEvent.click(
+      await within(routines).findByRole("button", { name: "Use Daily survey in a workflow" }),
+    );
+    expect(screen.queryByRole("dialog", { name: "Routines" })).not.toBeInTheDocument();
+    const editor = await screen.findByRole("form", { name: "New workflow" });
+    expect(within(editor).getByLabelText("Routine")).toHaveValue(routine.id);
+    expect(within(editor).getByLabelText("Name")).toHaveValue("After Daily survey");
+  });
+
   it("opens Connections from the account menu next to Providers", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
