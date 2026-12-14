@@ -407,6 +407,11 @@ export interface QueueDelivery {
   turnId: string | null;
   error: string | null;
   createdAt: string;
+  /**
+   * The runtime running this delivery exited: its turn has ended in the conversation, and the
+   * delivery waits for the restarted runtime to settle how it ended. Not "working".
+   */
+  awaitingRecovery?: boolean;
 }
 
 export interface QueueSnapshot {

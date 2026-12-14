@@ -973,7 +973,9 @@ export function Conversation(props: ConversationProps) {
     if (
       props.activeTurnId ||
       props.queue?.deliveries.some(
-        (delivery) => delivery.status === "starting" || delivery.status === "running",
+        (delivery) =>
+          (delivery.status === "starting" || delivery.status === "running") &&
+          !delivery.awaitingRecovery,
       )
     ) {
       return "Working";
@@ -1163,7 +1165,9 @@ export function Conversation(props: ConversationProps) {
     const botId = props.bot?.id;
     const lastMessage = props.messages[props.messages.length - 1];
     props.activeTurnId;
-    props.queue?.deliveries.map((delivery) => `${delivery.id}:${delivery.status}`).join("|");
+    props.queue?.deliveries
+      .map((delivery) => `${delivery.id}:${delivery.status}:${delivery.awaitingRecovery}`)
+      .join("|");
     lastMessage?.body;
     lastMessage?.status;
     lastMessage?.exchange?.deliveries

@@ -1956,7 +1956,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     );
   });
 
-  it("ends a turn as interrupted the moment the Copilot runtime dies, before any restart", async () => {
+  it("ends a turn at once when the Copilot runtime dies, and tells a routine how it ended after recovery", async () => {
     const copilot = fakeCopilot();
     const runtime = copilot.options.providers?.copilot;
     if (!runtime) throw new Error("missing fake");
@@ -1972,7 +1972,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
           ...runtime,
           resolveCli: async (report) => {
             resolves += 1;
-            // The restart (and the reconciliation after it) cannot finish during this test.
+            // The restart (and the reconciliation after it) waits for the test.
             if (resolves > 1) await restartReleased;
             return runtime.resolveCli(report);
           },
@@ -1981,11 +1981,20 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     });
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
+    const results: TurnResult[] = [];
+    service.setTurnResultListener((result) => {
+      results.push(result);
+    });
     await service.initialize();
     await store.getOrCreate("chief");
     await service.updateBot({ botId: "chief", model: "copilot:auto" });
-    await service.sendMessage({ botId: "chief", text: "Long task" });
+    const { messageId } = await service.enqueueRoutineMessage({
+      botId: "chief",
+      text: "Long task",
+      idempotencyKey: "routine.r.died",
+    });
     await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
+    const deliveryId = service.listQueue("chief").deliveries[0]?.id;
     const sdk = copilot.sdks[0] as FakeCopilotSdk;
     await waitFor(() => (sdk.sessions.at(-1)?.sent.length ?? 0) > 0);
     sdk.sessions
@@ -1999,13 +2008,14 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       ),
     );
 
+    // The next runtime finds the turn without a final answer.
+    copilot.nextHistory = [
+      copilotEvent("user.message", { content: "Long task", clientTurnId: deliveryId }),
+    ];
     sdk.exit();
     expect(events).toContainEqual(
       expect.objectContaining({ type: "turn-completed", botId: "chief", status: "interrupted" }),
     );
-    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "interrupted");
-    // Nothing waited for the restart: no new runtime, and its reconciliation has not run.
-    expect(copilot.sdks).toHaveLength(1);
     expect(events).toContainEqual(
       expect.objectContaining({
         type: "conversation",
@@ -2021,11 +2031,260 @@ describe.sequential("AgentService with GitHub Copilot", () => {
         }),
       }),
     );
+    // The delivery is not settled before the history is read, and is no longer shown as working.
+    expect(service.listQueue("chief").deliveries[0]).toMatchObject({
+      status: "running",
+      awaitingRecovery: true,
+    });
+    expect(events).toContainEqual({
+      type: "queue-changed",
+      snapshot: expect.objectContaining({
+        deliveries: [expect.objectContaining({ id: deliveryId, awaitingRecovery: true })],
+      }),
+    });
+    expect(results).toEqual([]);
+    expect(copilot.sdks).toHaveLength(1);
 
     releaseRestart();
-    await waitFor(() => copilot.sdks.length === 2 && service?.getStatus().phase === "ready");
+    await waitFor(() => results.length === 1);
+    expect(results[0]).toMatchObject({
+      botId: "chief",
+      mailboxMessageId: messageId,
+      idempotencyKey: "routine.r.died",
+      terminal: "interrupted",
+      text: null,
+    });
+    expect(service.listQueue("chief").deliveries[0]).toMatchObject({ status: "interrupted" });
+    expect(service.listQueue("chief").deliveries[0]).not.toHaveProperty("awaitingRecovery");
     const sent = copilot.sdks.flatMap((candidate) => candidate.sessions.flatMap((s) => s.sent));
     expect(sent.filter((options) => options.prompt.includes("Long task"))).toHaveLength(1);
+  });
+
+  it("recovers as completed, with its reply, a turn the runtime finished just before it died", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      copilot.options,
+    );
+    const results: TurnResult[] = [];
+    service.setTurnResultListener((result) => {
+      results.push(result);
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    const { messageId } = await service.enqueueRoutineMessage({
+      botId: "chief",
+      text: "Answer the routine",
+      idempotencyKey: "routine.r.finished",
+    });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
+    const deliveryId = service.listQueue("chief").deliveries[0]?.id;
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    await waitFor(() => (sdk.sessions.at(-1)?.sent.length ?? 0) > 0);
+
+    // The runtime wrote its final answer, then died before reporting the turn completed.
+    copilot.nextHistory = [
+      copilotEvent("user.message", { content: "Answer the routine", clientTurnId: deliveryId }),
+      copilotEvent("assistant.message", { messageId: "m", content: "The answer is 42." }),
+    ];
+    sdk.exit();
+
+    await waitFor(() => results.length === 1);
+    expect(results[0]).toMatchObject({
+      botId: "chief",
+      mailboxMessageId: messageId,
+      idempotencyKey: "routine.r.finished",
+      terminal: "completed",
+      text: "The answer is 42.",
+      replyMessageId: expect.any(String),
+    });
+    expect(service.listQueue("chief").deliveries[0]).toMatchObject({ status: "completed" });
+    const sent = copilot.sdks.flatMap((candidate) => candidate.sessions.flatMap((s) => s.sent));
+    expect(sent.filter((options) => options.prompt.includes("Answer the routine"))).toHaveLength(1);
+  });
+
+  it("blocks instead of staying in starting when every provider fails at the same moment", async () => {
+    const copilot = fakeCopilot();
+    let fail: () => void = () => undefined;
+    const failed = new Promise<void>((resolve) => {
+      fail = resolve;
+    });
+    const failing = (name: string): AgentProviderRuntime => ({
+      resolveCli: async () => {
+        await failed;
+        throw new CodexCliError(`${name} is not installed.`, "missing");
+      },
+      createClient: () => {
+        throw new Error("never created");
+      },
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: {
+        ...copilot.options.providers,
+        codex: failing("Codex"),
+        claude: failing("Claude"),
+      },
+    });
+    const initialized = service.initialize();
+    await waitFor(() => service?.getStatus().phase === "starting");
+    fail();
+    await initialized;
+    expect(service.getStatus()).toMatchObject({
+      phase: "blocked",
+      capabilities: { chat: "unavailable" },
+      message: expect.stringMatching(
+        /Codex is not installed\..*Claude is not installed\.|Claude is not installed\..*Codex is not installed\./,
+      ),
+    });
+  });
+
+  it("keeps chat unavailable while the only other provider is still connecting", async () => {
+    let releaseModels: () => void = () => undefined;
+    const modelsReleased = new Promise<void>((resolve) => {
+      releaseModels = resolve;
+    });
+    let readingModels = false;
+    const claude = fakeClaudeRuntime();
+    const claudeRuntime = claude.runtime as AgentProviderRuntime;
+    const slowClaude: AgentProviderRuntime = {
+      ...claudeRuntime,
+      createClient: (cli, timeoutMs, report) => {
+        const client = claudeRuntime.createClient(cli, timeoutMs, report);
+        const request = client.request.bind(client);
+        client.request = (async (method: string, ...rest: unknown[]) => {
+          if (method === "model/list") {
+            readingModels = true;
+            await modelsReleased;
+          }
+          return (request as (...args: unknown[]) => Promise<unknown>)(method, ...rest);
+        }) as typeof client.request;
+        return client;
+      },
+    };
+    let failCodex: () => void = () => undefined;
+    const codexFails = new Promise<void>((resolve) => {
+      failCodex = resolve;
+    });
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "claude", {
+      providers: {
+        ...fakeCopilot().options.providers,
+        claude: slowClaude,
+        codex: {
+          resolveCli: async () => {
+            await codexFails;
+            throw new CodexCliError("Codex is not installed.", "missing");
+          },
+          createClient: () => {
+            throw new Error("never created");
+          },
+        },
+      },
+    });
+    const initialized = service.initialize();
+    await waitFor(() => readingModels);
+    failCodex();
+    await waitFor(() =>
+      service
+        ?.getStatus()
+        .providers?.some((provider) => provider.id === "codex" && provider.state !== "checking"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(service.getStatus()).toMatchObject({
+      phase: "starting",
+      capabilities: { chat: "unavailable" },
+    });
+
+    releaseModels();
+    await initialized;
+    expect(service.getStatus()).toMatchObject({ phase: "ready", capabilities: { chat: "ready" } });
+  });
+
+  it("counts restarts per provider, so one provider's crash never uses another's attempts", async () => {
+    const copilot = fakeCopilot();
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: {
+        ...copilot.options.providers,
+        claude: claude.runtime,
+        codex: {
+          resolveCli: async () => {
+            throw new CodexCliError("Codex is not installed.", "missing");
+          },
+          createClient: () => {
+            throw new Error("never created");
+          },
+        },
+      },
+    });
+    await service.initialize();
+    expect(service.getStatus().phase).toBe("ready");
+
+    claude.client?.emit("exit", new Error("Claude exited"));
+    // Copilot is still ready.
+    expect(service.getStatus()).toMatchObject({ phase: "ready", capabilities: { chat: "ready" } });
+    (copilot.sdks[0] as FakeCopilotSdk).exit();
+    expect(service.getStatus()).toMatchObject({
+      phase: "restarting",
+      message: expect.stringContaining("Retrying (1/3)"),
+    });
+
+    await waitFor(() => service?.getStatus().phase === "ready");
+    await waitFor(() =>
+      ["claude", "copilot"].every((id) =>
+        service
+          ?.getStatus()
+          .providers?.some((provider) => provider.id === id && provider.state === "available"),
+      ),
+    );
+    expect(claude.clients).toHaveLength(2);
+    expect(copilot.sdks).toHaveLength(2);
+  });
+
+  it("drops computer use when Codex exits while another provider stays ready", async () => {
+    const claude = fakeClaudeRuntime();
+    const realCodex = process.env.OPENBOT_CODEX_PATH as string;
+    const codexClients: CodexAppServerClient[] = [];
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      () => ({ screenRecording: true, accessibility: true }),
+      30_000,
+      "codex",
+      {
+        providers: {
+          ...fakeCopilot().options.providers,
+          claude: claude.runtime,
+          codex: {
+            resolveCli: async () => ({ executable: realCodex, version: "0.144.1" }),
+            createClient: (cli, timeoutMs) => {
+              const client = new CodexAppServerClient(cli.executable, timeoutMs);
+              codexClients.push(client);
+              return client;
+            },
+          },
+        },
+      },
+    );
+    await service.initialize();
+    expect(service.getStatus().capabilities).toMatchObject({ chat: "ready", computerUse: "ready" });
+
+    codexClients[0]?.emit("exit", new Error("Codex exited"));
+    expect(service.getStatus()).toMatchObject({
+      phase: "ready",
+      capabilities: { chat: "ready", computerUse: "unavailable" },
+    });
   });
 
   it("resumes an agent's queue after its provider dies mid-turn and restarts", async () => {

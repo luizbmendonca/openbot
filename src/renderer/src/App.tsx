@@ -644,7 +644,9 @@ export function App() {
         Boolean(turns[bot.id]) ||
         Boolean(
           queueSnapshots[bot.id]?.deliveries.some(
-            (delivery) => delivery.status === "starting" || delivery.status === "running",
+            (delivery) =>
+              (delivery.status === "starting" || delivery.status === "running") &&
+              !delivery.awaitingRecovery,
           ),
         );
       if (isWorking) states[bot.id] = { kind: "working" };

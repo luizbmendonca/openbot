@@ -303,7 +303,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #preferredProvider: AgentProvider;
   #initialized = false;
   #stopping = false;
-  #restartAttempts = 0;
+  /** Restarts since each provider last connected; one provider's success never resets another's. */
+  readonly #restartAttempts = new Map<AgentProvider, number>();
+  /**
+   * Deliveries whose runtime exited mid-turn. Their turn has ended in the conversation; the
+   * restarted runtime's reconciliation settles how the delivery ended, from its history.
+   */
+  readonly #awaitingRecovery = new Set<string>();
   readonly #restartTimers = new Map<AgentProvider, NodeJS.Timeout>();
   #models = structuredClone(FALLBACK_MODELS);
   #turnResultListener: TurnResultListener | null = null;
@@ -626,6 +632,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#initialized = false;
     for (const timer of this.#restartTimers.values()) clearTimeout(timer);
     this.#restartTimers.clear();
+    this.#awaitingRecovery.clear();
     this.#clearCompactionRuntime();
     this.#pendingPrompts.clear();
     const turnAssociations = [...this.#turnAssociations.values()];
@@ -708,7 +715,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   listQueue(botId: string): QueueSnapshot {
-    return this.#mailbox.listQueue(botId);
+    const queue = this.#mailbox.listQueue(botId);
+    if (this.#awaitingRecovery.size === 0) return queue;
+    return {
+      ...queue,
+      deliveries: queue.deliveries.map((delivery) =>
+        this.#awaitingRecovery.has(delivery.id)
+          ? { ...delivery, awaitingRecovery: true }
+          : delivery,
+      ),
+    };
   }
 
   async cancelQueuedMessage(botId: string, deliveryId: string): Promise<void> {
@@ -859,6 +875,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (pending) return pending;
     const start = this.#connectProvider(provider, phase).finally(() => {
       if (this.#providerStarts.get(provider) === start) this.#providerStarts.delete(provider);
+      this.#settlePhase();
     });
     this.#providerStarts.set(provider, start);
     return start;
@@ -867,6 +884,41 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** Whether another provider than `provider` is still connecting. */
   #otherProviderStarting(provider: AgentProvider): boolean {
     return [...this.#providerStarts.keys()].some((candidate) => candidate !== provider);
+  }
+
+  /** Whether a provider is connected and done connecting, so chat can use it. */
+  #hasReadyProvider(): boolean {
+    return [...this.#clients.keys()].some(
+      (provider) =>
+        this.#status.providers?.find((candidate) => candidate.id === provider)?.state ===
+        "available",
+    );
+  }
+
+  /**
+   * Settles the service's phase once no provider is still connecting. Providers that fail in the
+   * same burst each see the other still connecting; whoever finishes last must not leave the
+   * service "starting" for ever.
+   */
+  #settlePhase(): void {
+    if (this.#stopping || this.#providerStarts.size > 0) return;
+    const { phase } = this.#status;
+    if (phase !== "starting" && phase !== "restarting") return;
+    if (this.#hasReadyProvider()) {
+      this.#setReady(this.#status.providers);
+      for (const bot of this.#store.list()) this.#scheduleDrain(bot.id);
+      return;
+    }
+    // A provider that is about to restart reports its own outcome.
+    if (this.#clients.size > 0 || this.#restartTimers.size > 0) return;
+    this.#setStatus({
+      phase: "blocked",
+      cliVersion: null,
+      auth: { kind: "unknown" },
+      capabilities: { ...this.#status.capabilities, chat: "unavailable" },
+      message:
+        [...this.#startFailures.values()].join(" ") || `No agent CLI is available in ${APP_NAME}.`,
+    });
   }
 
   #setProviderStatus(provider: AgentProvider, patch: Omit<AgentProviderStatus, "id">): void {
@@ -975,7 +1027,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           : "unavailable";
     // The client may have exited, or the service stopped, while its catalog was read.
     if (this.#clients.get(provider) !== client || this.#stopping) return;
-    this.#restartAttempts = 0;
+    this.#restartAttempts.delete(provider);
     const account = this.#accounts.get(provider);
     const providerStatuses = updateProviderStatus(this.#status.providers, provider, {
       state: "available",
@@ -1018,7 +1070,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   ): Promise<void> {
     this.#startFailures.set(provider, message);
     if (this.#clients.size > 0) {
-      this.#setReady(this.#status.providers);
+      // Chat is ready only once a provider is; one still connecting reports ready itself.
+      if (this.#hasReadyProvider()) this.#setReady(this.#status.providers);
       await this.#settleProviderDeliveries(provider, hadClients);
       return;
     }
@@ -1089,9 +1142,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       version: this.#cli.get(client.provider)?.version ?? null,
       message: error.message,
     });
-    const anotherProviderIsReady = this.#clients.size > 0;
+    // Computer use runs through Codex only.
+    const capabilities =
+      client.provider === "codex"
+        ? { ...this.#status.capabilities, computerUse: "unavailable" as const }
+        : this.#status.capabilities;
+    this.#setStatus({ providers, capabilities });
+    const anotherProviderIsReady = this.#hasReadyProvider();
+    const attempts = this.#restartAttempts.get(client.provider) ?? 0;
 
-    if (this.#restartAttempts >= 3) {
+    if (attempts >= 3) {
       this.#setStatus(
         anotherProviderIsReady
           ? {
@@ -1110,8 +1170,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       return;
     }
 
-    const delayMs = 500 * 2 ** this.#restartAttempts;
-    this.#restartAttempts += 1;
+    const delayMs = 500 * 2 ** attempts;
+    this.#restartAttempts.set(client.provider, attempts + 1);
     this.#setStatus(
       anotherProviderIsReady
         ? {
@@ -1124,7 +1184,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             phase: "restarting",
             providers,
             capabilities: { ...this.#status.capabilities, chat: "unavailable" },
-            message: `${providerLabel(client.provider)} stopped. Retrying (${this.#restartAttempts}/3)…`,
+            message: `${providerLabel(client.provider)} stopped. Retrying (${attempts + 1}/3)…`,
           },
     );
     this.#restartTimers.set(
@@ -1661,7 +1721,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (!includes(owner)) continue;
       // Settled meanwhile, by its turn's completion or by another provider's reconciliation.
       const current = this.#mailbox.getDelivery(delivery.id)?.delivery.status;
-      if (current !== "starting" && current !== "running") continue;
+      if (current !== "starting" && current !== "running") {
+        this.#awaitingRecovery.delete(delivery.id);
+        continue;
+      }
       let terminal: "completed" | "failed" | "interrupted" = "interrupted";
       let reason = "Bastion restarted before this delivery reached a confirmed terminal state.";
       let turnId = delivery.turnId;
@@ -1720,6 +1783,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   ): Promise<boolean> {
     const before = this.#mailbox.getDelivery(deliveryId)?.delivery.status;
     await this.#mailbox.markTerminal(deliveryId, terminal, error);
+    this.#awaitingRecovery.delete(deliveryId);
     return before === "starting" || before === "running";
   }
 
@@ -1784,7 +1848,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #emitQueue(botId: string): void {
-    this.#emit({ type: "queue-changed", snapshot: this.#mailbox.listQueue(botId) });
+    this.#emit({ type: "queue-changed", snapshot: this.listQueue(botId) });
     const affectedBots = new Set([botId, ...this.#mailbox.senderBotIdsForRecipient(botId)]);
     for (const affectedBotId of affectedBots) {
       const snapshot = this.#snapshots.get(affectedBotId);
@@ -2130,9 +2194,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const session of this.#browser.getControlState().sessions) {
       if (ownsThread(session.threadId)) this.#browser.endControl(session.threadId, session.turnId);
     }
-    // The dead client will never complete its turns: they end now, as interrupted, keeping what
-    // they streamed, before any restart. Their deliveries become terminal, so an already-sent
-    // action is never re-run; a delivery whose turn had not started yet is left to reconciliation.
+    // The dead client will never complete its turns: they end now in the conversation, keeping
+    // what they streamed as stopped. Their deliveries are left for the restarted runtime's
+    // reconciliation, which reads the history: a turn that finished before the runtime died is
+    // recovered as completed, and routines and email are told how each one ended. Nothing already
+    // sent is run again. Meanwhile they are shown as awaiting recovery, not as working.
+    const affectedBots = new Set<string>();
+    for (const context of this.#mailbox.unresolvedDeliveries()) {
+      const bot = this.#store
+        .list()
+        .find((candidate) => candidate.id === context.delivery.recipientBotId);
+      if (!bot || providerForBot(bot) !== provider) continue;
+      this.#awaitingRecovery.add(context.delivery.id);
+      affectedBots.add(bot.id);
+    }
     for (const snapshot of this.#snapshots.values()) {
       const turnId = snapshot.activeTurnId;
       if (!turnId) continue;
@@ -2152,32 +2227,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           status: "interrupted",
         });
       }
-      this.#emitQueue(snapshot.botId);
-      this.#emitConversation(snapshot);
-      const settled = this.#interruptDeadTurn(snapshot, turnId, provider).catch((error) =>
-        this.#emitError("turn_completion_failed", error, snapshot.botId),
-      );
-      this.#turnCompletions.add(settled);
-      void settled.finally(() => this.#turnCompletions.delete(settled));
+      affectedBots.add(snapshot.botId);
     }
-  }
-
-  async #interruptDeadTurn(
-    snapshot: ConversationSnapshot,
-    turnId: string,
-    provider: AgentProvider,
-  ): Promise<void> {
-    await this.#turnAssociations.get(turnId)?.catch(() => undefined);
-    const delivery = this.#mailbox.findDeliveryByTurn(turnId);
-    if (!delivery) return;
-    await this.#mailbox.markTerminal(
-      delivery.delivery.id,
-      "interrupted",
-      `${providerLabel(provider)} stopped during this turn.`,
-    );
-    this.#syncDeliveryMessage(snapshot, delivery.delivery.id);
-    this.#emitQueue(snapshot.botId);
-    this.#emitConversation(snapshot);
+    // Emits each agent's queue and conversation.
+    for (const botId of affectedBots) this.#emitQueue(botId);
   }
 
   #clearCompactionRuntime(): void {
