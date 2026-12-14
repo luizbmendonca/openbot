@@ -1,0 +1,634 @@
+import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js";
+import type {
+  AgentStatus,
+  ConnectionPreviewItem,
+  ConnectionSetupSnapshot,
+  ConnectionState,
+  ConnectionTool,
+  McpConnection,
+} from "../../../shared/ipc";
+
+interface ConnectionsPanelProps {
+  agentStatus: AgentStatus;
+  connections: McpConnection[];
+  setup: ConnectionSetupSnapshot | null;
+  onConnectionsChange: (connections: McpConnection[]) => void;
+  onSetupChange: (setup: ConnectionSetupSnapshot | null) => void;
+  onClose: () => void;
+}
+
+// No access control yet: every agent can call every linked tool, so writing tools are only labeled.
+const WRITE_TOOLS_NOTE = "Every agent can call these tools, including the ones that write.";
+
+const TOOL_LIST_LIMIT = 30;
+
+function toolList(tools: readonly ConnectionTool[]): string {
+  const names = tools
+    .slice(0, TOOL_LIST_LIMIT)
+    .map((tool) => (tool.writes ? `${tool.name} (writes)` : tool.name))
+    .join(", ");
+  const more = tools.length - TOOL_LIST_LIMIT;
+  return more > 0 ? `${names} and ${more} more` : names;
+}
+
+function originLabel(server: string, app: { name: string } | null | undefined): string {
+  return app ? `Codex · ${server} · only ${app.name}` : `Codex · ${server}`;
+}
+
+function hasWriteTools(tools: readonly ConnectionTool[]): boolean {
+  return tools.some((tool) => tool.writes);
+}
+
+function testArguments(args: Record<string, unknown>): string {
+  return Object.keys(args).length ? JSON.stringify(args) : "None";
+}
+
+function toolCount(tools: readonly ConnectionTool[]): string {
+  const writes = tools.filter((tool) => tool.writes).length;
+  const count = `${tools.length} tool${tools.length === 1 ? "" : "s"}`;
+  return writes ? `${count} (${writes} write${writes === 1 ? "" : "s"})` : count;
+}
+
+const NO_TEST_READ = "No read-only tool without required inputs; ask the assistant to pick one.";
+
+function testReadLabel(item: ConnectionPreviewItem): string {
+  if (!item.testRead) return "None";
+  const picked = item.testReadSource === "bastion" ? " · picked by Bastion" : "";
+  return `${item.testRead.tool} ${testArguments(item.testRead.arguments)}${picked}`;
+}
+
+/** The test reads Bastion tries after the first one fails with a tool error. */
+function fallbackLabel(item: ConnectionPreviewItem): string {
+  return (item.testCandidates ?? [])
+    .slice(1)
+    .map((candidate) => candidate.tool)
+    .join(", ");
+}
+
+function itemHint(item: ConnectionPreviewItem): string {
+  if (item.needsSignIn) return "Needs sign-in at origin";
+  if (!item.testRead) return `No test read: it will be saved as Unavailable. ${NO_TEST_READ}`;
+  return "Ready to test";
+}
+
+const STATE_LABELS: Record<ConnectionState, string> = {
+  testing: "Testing…",
+  available: "Available",
+  "needs-origin-auth": "Needs sign-in at origin",
+  unavailable: "Unavailable",
+};
+
+export function ConnectionsPanel(props: ConnectionsPanelProps) {
+  const [error, setError] = createSignal("");
+  const [starting, setStarting] = createSignal(false);
+  const [draft, setDraft] = createSignal("");
+  const [sending, setSending] = createSignal(false);
+  const [saving, setSaving] = createSignal(false);
+  const [saveError, setSaveError] = createSignal("");
+  // The connections the user just saved, looked up live so the note follows their test reads.
+  const [savedBatch, setSavedBatch] = createSignal<{ ids: string[]; single: boolean } | null>(null);
+  // Preview items the user checked or unchecked, per proposal; the others follow defaultSelected.
+  const [choices, setChoices] = createSignal<Map<string, boolean>>(new Map());
+  const [dismissedProposal, setDismissedProposal] = createSignal<string | null>(null);
+  const [retesting, setRetesting] = createSignal<string | null>(null);
+
+  const codexBlocker = createMemo(() => {
+    const codex = props.agentStatus.providers?.find((provider) => provider.id === "codex");
+    if (codex?.state === "available") return null;
+    return codex?.message
+      ? `Configure needs Codex: ${codex.message}`
+      : "Configure needs Codex installed and signed in.";
+  });
+  const chatOpen = () => props.setup?.open === true;
+  const savedConnections = createMemo(() => {
+    const batch = savedBatch();
+    if (!batch) return null;
+    const connections = batch.ids
+      .map((id) => props.connections.find((candidate) => candidate.id === id))
+      .filter((connection): connection is McpConnection => Boolean(connection));
+    return connections.length ? { single: batch.single, connections } : null;
+  });
+  // The current proposal is always shown; only the one the user cancelled or saved is hidden, and
+  // any newer proposal replaces it.
+  const preview = () => {
+    const current = props.setup?.preview ?? null;
+    return current && current.proposalId !== dismissedProposal() ? current : null;
+  };
+  let previewCard: HTMLElement | undefined;
+  createEffect(
+    on(
+      () => preview()?.proposalId,
+      (proposalId) => {
+        if (!proposalId) return;
+        setSaveError("");
+        setChoices(new Map<string, boolean>());
+        // A long chat can push the card below the fold; bring each new one into view.
+        queueMicrotask(() => previewCard?.scrollIntoView?.({ block: "nearest" }));
+      },
+    ),
+  );
+
+  onMount(() => {
+    window.openbot.connections
+      .list()
+      .then(props.onConnectionsChange)
+      .catch((cause) => setError(errorMessage(cause, "Bastion could not load connections.")));
+  });
+
+  async function configure(): Promise<void> {
+    if (starting() || codexBlocker()) return;
+    setStarting(true);
+    setError("");
+    setSavedBatch(null);
+    try {
+      props.onSetupChange(await window.openbot.connections.startSetup());
+    } catch (cause) {
+      setError(errorMessage(cause, "Bastion could not open the setup assistant."));
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function send(): Promise<void> {
+    const text = draft().trim();
+    if (!text || sending() || props.setup?.busy) return;
+    setSending(true);
+    setError("");
+    try {
+      props.onSetupChange(await window.openbot.connections.sendSetupMessage(text));
+      setDraft("");
+    } catch (cause) {
+      setError(errorMessage(cause, "Bastion could not send your message."));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  const isChecked = (item: ConnectionPreviewItem) =>
+    choices().get(item.itemId) ?? item.defaultSelected;
+
+  // A single proposal has no checkbox: Save saves its one item, risky or not.
+  const selectedItems = () => {
+    const items = preview()?.items ?? [];
+    return items.length === 1 ? items : items.filter(isChecked);
+  };
+
+  function toggleItem(itemId: string, checked: boolean): void {
+    const next = new Map(choices());
+    next.set(itemId, checked);
+    setChoices(next);
+  }
+
+  async function save(): Promise<void> {
+    const current = preview();
+    if (!current || saving()) return;
+    const single = current.items.length === 1;
+    const selected = selectedItems();
+    if (!selected.length) return;
+    setSaving(true);
+    setSaveError("");
+    setSavedBatch(null);
+    try {
+      const saved = single
+        ? await window.openbot.connections.confirmProposal(current.proposalId)
+        : await window.openbot.connections.confirmProposal(
+            current.proposalId,
+            selected.map((item) => item.itemId),
+          );
+      setSavedBatch({ ids: saved.map((connection) => connection.id), single });
+      setDismissedProposal(current.proposalId);
+      // Test reads land through connections-changed; merge what Save returned meanwhile.
+      const byId = new Map(props.connections.map((connection) => [connection.id, connection]));
+      for (const connection of saved) {
+        const known = byId.get(connection.id);
+        // A test result that already arrived is newer than the "testing" record Save returned.
+        if (!known || known.state === "testing" || connection.state !== "testing") {
+          byId.set(connection.id, connection);
+        }
+      }
+      props.onConnectionsChange([...byId.values()]);
+    } catch (cause) {
+      setSaveError(errorMessage(cause, "Bastion could not save this connection."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function retest(connectionId: string): Promise<void> {
+    if (retesting()) return;
+    setRetesting(connectionId);
+    setError("");
+    try {
+      await window.openbot.connections.test(connectionId);
+    } catch (cause) {
+      setError(errorMessage(cause, "Bastion could not test this connection."));
+    } finally {
+      setRetesting(null);
+    }
+  }
+
+  async function closeChat(): Promise<void> {
+    setDraft("");
+    setSaveError("");
+    props.onSetupChange(null);
+    await window.openbot.connections.closeSetup().catch(() => undefined);
+  }
+
+  async function closePanel(): Promise<void> {
+    if (props.setup?.open) await closeChat();
+    props.onClose();
+  }
+
+  return (
+    <main class="initial-setup-screen">
+      <section
+        class="initial-setup connections-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="connections-title"
+      >
+        <header class="initial-setup-header">
+          <p class="initial-setup-eyebrow">Bastion</p>
+          <h1 id="connections-title">Connections</h1>
+          <p class="initial-setup-intro">
+            MCP servers already signed in on another app, available to every agent. The origin app
+            keeps the sign-in; Bastion stores only a link.
+          </p>
+        </header>
+
+        <Show
+          when={chatOpen()}
+          fallback={
+            <section class="connections-list" aria-label="Linked connections">
+              <Show
+                when={props.connections.length}
+                fallback={<p class="connections-empty">No connections yet.</p>}
+              >
+                <ul>
+                  <For each={props.connections}>
+                    {(connection) => (
+                      <li class="connection-row">
+                        <span class="connection-copy">
+                          <strong>{connection.name}</strong>
+                          <small>
+                            Origin:{" "}
+                            {originLabel(connection.reference.server, connection.reference.app)}
+                          </small>
+                          <Show when={connection.tools.length}>
+                            <small class="connection-tools">
+                              Tools: {toolList(connection.tools)}
+                            </small>
+                          </Show>
+                          <Show when={hasWriteTools(connection.tools)}>
+                            <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
+                          </Show>
+                          <Show when={connection.reason}>
+                            {(reason) => <small class="connection-reason">{reason()}</small>}
+                          </Show>
+                        </span>
+                        <span class={`connection-state connection-state-${connection.state}`}>
+                          {STATE_LABELS[connection.state]}
+                        </span>
+                        <button
+                          type="button"
+                          class="mac-permission-action"
+                          aria-label={`Retest ${connection.name}`}
+                          disabled={retesting() !== null}
+                          onClick={() => void retest(connection.id)}
+                        >
+                          {retesting() === connection.id ? "Testing…" : "Retest"}
+                        </button>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+              <SavedNote saved={savedConnections()} />
+              <Show when={codexBlocker()}>
+                {(reason) => <p class="connections-note">{reason()}</p>}
+              </Show>
+            </section>
+          }
+        >
+          <section class="connections-chat" aria-label="Setup assistant">
+            <ol class="connections-messages" aria-live="polite">
+              <Show when={!props.setup?.messages.length}>
+                <li class="connections-message connections-message-assistant">
+                  Tell me which MCP you want to use, for example “use the documents MCP from Codex”.
+                </li>
+              </Show>
+              <For each={props.setup?.messages ?? []}>
+                {(message) => (
+                  <li class={`connections-message connections-message-${message.role}`}>
+                    {message.text}
+                  </li>
+                )}
+              </For>
+              <Show when={props.setup?.busy}>
+                <li class="connections-message connections-message-assistant">Working…</li>
+              </Show>
+            </ol>
+
+            <Show when={preview()}>
+              {(current) => (
+                <section
+                  ref={previewCard}
+                  class="connection-preview"
+                  aria-label="Connection preview"
+                >
+                  <Show
+                    when={current().items.length === 1 ? current().items[0] : null}
+                    fallback={
+                      <>
+                        <h2>{current().items.length} connections from Codex</h2>
+                        <p class="connections-note">How Bastion reaches them: {current().via}</p>
+                        <ul class="connection-preview-items">
+                          <For each={current().items}>
+                            {(item) => (
+                              <li class="connection-preview-item">
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked(item)}
+                                    disabled={saving()}
+                                    onChange={(event) =>
+                                      toggleItem(item.itemId, event.currentTarget.checked)
+                                    }
+                                  />
+                                  <strong>{item.name}</strong>
+                                </label>
+                                <Show when={item.risk}>
+                                  {(risk) => (
+                                    <small class="connection-risk">
+                                      Risky: {risk()}. Unchecked by default.
+                                    </small>
+                                  )}
+                                </Show>
+                                <small>Origin: {originLabel(item.server, item.app)}</small>
+                                <small>Test read: {testReadLabel(item)}</small>
+                                <Show when={fallbackLabel(item)}>
+                                  {(fallbacks) => <small>If it fails, then: {fallbacks()}</small>}
+                                </Show>
+                                <small class="connection-tools">
+                                  Tools: {toolCount(item.tools)}
+                                </small>
+                                <small class="connection-reason">{itemHint(item)}</small>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                        <Show when={current().items.some((item) => hasWriteTools(item.tools))}>
+                          <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
+                        </Show>
+                      </>
+                    }
+                  >
+                    {(item) => (
+                      <>
+                        <h2>{item().name}</h2>
+                        <dl>
+                          <dt>Origin</dt>
+                          <dd>{originLabel(item().server, item().app)}</dd>
+                          <dt>How Bastion reaches it</dt>
+                          <dd>{current().via}</dd>
+                          <dt>Test read</dt>
+                          <dd>
+                            {item().testRead?.tool ?? "None"}
+                            <Show when={item().testReadSource === "bastion"}>
+                              {" "}
+                              (picked by Bastion)
+                            </Show>
+                          </dd>
+                          <Show when={fallbackLabel(item())}>
+                            {(fallbacks) => (
+                              <>
+                                <dt>If it fails, then</dt>
+                                <dd>{fallbacks()}</dd>
+                              </>
+                            )}
+                          </Show>
+                          <dt>Test arguments</dt>
+                          <dd>
+                            <code>{testArguments(item().testRead?.arguments ?? {})}</code>
+                          </dd>
+                          <dt>Tools</dt>
+                          <dd>
+                            {toolList(item().tools) || "None listed"}
+                            <Show when={hasWriteTools(item().tools)}>
+                              <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
+                            </Show>
+                          </dd>
+                          <Show when={item().risk}>
+                            {(risk) => (
+                              <>
+                                <dt>Risk</dt>
+                                <dd class="connection-risk">{risk()}</dd>
+                              </>
+                            )}
+                          </Show>
+                          <Show when={item().needsSignIn || !item().testRead}>
+                            <dt>Status</dt>
+                            <dd>{itemHint(item())}</dd>
+                          </Show>
+                        </dl>
+                      </>
+                    )}
+                  </Show>
+                  <Show when={current().rejected.length}>
+                    <div class="connection-preview-rejected">
+                      <p>Not included:</p>
+                      <ul>
+                        <For each={current().rejected}>
+                          {(item) => (
+                            <li>
+                              {item.name}: {item.reason}
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </div>
+                  </Show>
+                  <Show when={saveError()}>
+                    <p class="initial-setup-error" role="alert">
+                      {saveError()}
+                    </p>
+                  </Show>
+                  <div class="initial-setup-actions">
+                    <button
+                      type="button"
+                      class="initial-setup-secondary"
+                      disabled={saving()}
+                      onClick={() => setDismissedProposal(current().proposalId)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      class="initial-setup-save"
+                      disabled={saving() || selectedItems().length === 0}
+                      onClick={() => void save()}
+                    >
+                      {saving()
+                        ? "Saving…"
+                        : current().items.length === 1
+                          ? "Save"
+                          : `Save ${selectedItems().length} connection${selectedItems().length === 1 ? "" : "s"}`}
+                    </button>
+                  </div>
+                </section>
+              )}
+            </Show>
+
+            <SavedNote saved={savedConnections()} />
+            <Show when={!preview() && saveError()}>
+              <p class="initial-setup-error" role="alert">
+                {saveError()}
+              </p>
+            </Show>
+            <Show when={props.setup?.error}>
+              {(message) => (
+                <p class="initial-setup-error" role="alert">
+                  {message()}
+                </p>
+              )}
+            </Show>
+
+            <form
+              class="connections-composer"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void send();
+              }}
+            >
+              <textarea
+                aria-label="Message the setup assistant"
+                value={draft()}
+                rows={2}
+                onInput={(event) => setDraft(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    void send();
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                class="initial-setup-save"
+                disabled={!draft().trim() || sending() || props.setup?.busy === true}
+              >
+                Send
+              </button>
+            </form>
+          </section>
+        </Show>
+
+        <Show when={error()}>
+          <p class="initial-setup-error" role="alert">
+            {error()}
+          </p>
+        </Show>
+
+        <div class="initial-setup-actions">
+          <Show
+            when={chatOpen()}
+            fallback={
+              <>
+                <button
+                  type="button"
+                  class="initial-setup-secondary"
+                  onClick={() => void closePanel()}
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  class="initial-setup-save"
+                  disabled={starting() || codexBlocker() !== null}
+                  onClick={() => void configure()}
+                >
+                  {starting() ? "Opening…" : "Configure"}
+                </button>
+              </>
+            }
+          >
+            <button type="button" class="initial-setup-secondary" onClick={() => void closeChat()}>
+              Back to connections
+            </button>
+          </Show>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function SavedNote(props: { saved: { single: boolean; connections: McpConnection[] } | null }) {
+  return (
+    <Show when={props.saved}>
+      {(saved) => (
+        <Show
+          when={saved().single ? saved().connections[0] : null}
+          fallback={<BatchNote connections={saved().connections} />}
+        >
+          {(connection) => <SingleNote connection={connection()} />}
+        </Show>
+      )}
+    </Show>
+  );
+}
+
+function SingleNote(props: { connection: McpConnection }) {
+  const name = () => props.connection.name;
+  return (
+    <p class="connections-note" role="status">
+      <Show
+        when={props.connection.state !== "testing"}
+        fallback={<>Saved {name()}. Testing the connection…</>}
+      >
+        <Show
+          when={props.connection.state === "available"}
+          fallback={
+            <Show
+              when={
+                props.connection.failure !== "invalid-arguments" &&
+                props.connection.failure !== "no-test-read"
+              }
+              fallback={
+                <>
+                  Saved {name()}, but the test read did not succeed. {props.connection.reason ?? ""}
+                </>
+              }
+            >
+              Saved {name()}, but the test read did not succeed:{" "}
+              {STATE_LABELS[props.connection.state]}. {props.connection.reason ?? ""} Fix it at the
+              origin, then use Retest.
+            </Show>
+          }
+        >
+          Saved {name()}. The test read succeeded and it is available to every agent. Agents with an
+          open conversation may need a new or resumed conversation to see it.
+        </Show>
+      </Show>
+    </p>
+  );
+}
+
+function BatchNote(props: { connections: McpConnection[] }) {
+  const count = (state: ConnectionState) =>
+    props.connections.filter((connection) => connection.state === state).length;
+  return (
+    <p class="connections-note" role="status">
+      {props.connections.length} saved: {count("available")} available, {count("needs-origin-auth")}{" "}
+      need sign-in, {count("unavailable")} unavailable
+      <Show when={count("testing")}>{(testing) => <>, {testing()} testing…</>}</Show>.
+      <Show when={count("available")}>
+        {" "}
+        Agents with an open conversation may need a new or resumed conversation to see them.
+      </Show>
+    </p>
+  );
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}

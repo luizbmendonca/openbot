@@ -12,6 +12,11 @@ guarde a credencial.
   encontrar e ligar MCPs. Ela não precisa explicar o que é MCP.
 - Ao pedido "quero usar o MCP X do Codex", o assistente lista o que o Codex instalado oferece e
   identifica o servidor pedido, ou diz que não encontrou e por quê.
+- Ao pedido "traz todos os MCPs do Codex", o assistente propõe de uma vez tudo o que o Codex libera,
+  numa prévia única com um item por MCP. Quando um servidor do Codex agrupa vários apps (como
+  `codex_apps`), cada app vira um item e uma conexão própria. A pessoa pode desmarcar itens, confirma
+  uma vez, e cada conexão faz a sua leitura de teste e ganha o seu estado. (Incluído em 13/12/2026 a
+  pedido do owner; estava no pedido original e ficou fora da definição.)
 - Antes de salvar, a pessoa vê uma prévia: nome, origem (Codex), ferramentas e a forma como o
   Bastion vai chegar até ela. Nenhum valor secreto aparece.
 - Valores secretos da origem nunca são enviados ao modelo do assistente nem gravados no histórico da

@@ -33,6 +33,12 @@ export const IPC_CHANNELS = {
   agentInterrupt: "agent:interrupt",
   agentRespondToPrompt: "agent:respond-to-prompt",
   agentEvent: "agent:event",
+  connectionsList: "connections:list",
+  connectionsTest: "connections:test",
+  connectionsStartSetup: "connections:start-setup",
+  connectionsSendSetupMessage: "connections:send-setup-message",
+  connectionsConfirmProposal: "connections:confirm-proposal",
+  connectionsCloseSetup: "connections:close-setup",
   browserOpen: "browser:open",
   browserActivate: "browser:activate",
   browserClose: "browser:close",
@@ -485,7 +491,72 @@ export type AgentEvent =
     }
   | { type: "browser-changed"; tabs: BrowserTab[]; activeTabId: string | null }
   | { type: "browser-control-changed"; state: BrowserControlState }
+  | { type: "connections-changed"; connections: McpConnection[] }
+  | { type: "connection-setup"; session: ConnectionSetupSnapshot }
   | { type: "error"; botId?: string; code: string; message: string };
+
+/** Where a connection's MCP server is configured and authenticated. Only Codex in phase 01. */
+export type ConnectionOrigin = "codex";
+
+export type ConnectionState = "testing" | "available" | "needs-origin-auth" | "unavailable";
+
+export type ConnectionFailure =
+  | "transport"
+  | "incompatible"
+  | "authorization"
+  | "tool-error"
+  | "not-found"
+  /** The test read's arguments were rejected: Bastion's proposal needs fixing, not the origin. */
+  | "invalid-arguments"
+  /** The connection was saved without a read-only test read, so it can never become available. */
+  | "no-test-read";
+
+export interface ConnectionTool {
+  name: string;
+  description: string;
+  /** Set when the server's MCP annotations say the tool writes or deletes data. */
+  writes?: boolean;
+  /** The tool's input schema, masked and size-capped. */
+  inputSchema?: Record<string, unknown>;
+}
+
+/**
+ * One app of a server that bundles several (Codex Apps). A connection scoped to it sees and
+ * calls only that app's tools.
+ */
+export interface ConnectionAppScope {
+  id: string;
+  name: string;
+}
+
+export interface ConnectionTestRead {
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
+/**
+ * A link to an MCP server that stays configured and authenticated in its origin app. Bastion
+ * stores only this reference: never tokens, headers or environment values.
+ */
+export interface McpConnection {
+  id: string;
+  name: string;
+  origin: ConnectionOrigin;
+  reference: { kind: "origin-app-server"; server: string; app?: ConnectionAppScope };
+  tools: ConnectionTool[];
+  /** Null when no read-only tool could be chosen: the connection stays unavailable. */
+  testRead: ConnectionTestRead | null;
+  /**
+   * Test reads to try in order (at most 3, the first is testRead); the first that succeeds
+   * becomes testRead. Absent in records saved before Bastion picked test reads itself.
+   */
+  testCandidates?: ConnectionTestRead[];
+  state: ConnectionState;
+  failure: ConnectionFailure | null;
+  reason: string | null;
+  createdAt: string;
+  testedAt: string | null;
+}
 
 export interface BrowserTab {
   id: string;
@@ -590,6 +661,74 @@ export interface MaintenanceDesktopApi {
   exportDiagnostics: () => Promise<ExportResult>;
 }
 
+/** One connection the user can save from a preview. Never contains secret values. */
+export interface ConnectionPreviewItem {
+  itemId: string;
+  name: string;
+  server: string;
+  /** Set when the connection covers only one app of a server that bundles several. */
+  app: ConnectionAppScope | null;
+  tools: ConnectionTool[];
+  /** Null when no read-only tool with valid arguments was found: it is saved as unavailable. */
+  testRead: ConnectionTestRead | null;
+  /** Test reads to try in order (at most 3, the first is testRead). */
+  testCandidates: ConnectionTestRead[];
+  /** Who chose testRead: the assistant (its choice was valid) or Bastion. */
+  testReadSource: "assistant" | "bastion" | null;
+  /** Codex reports that the server needs sign-in at the origin. */
+  needsSignIn: boolean;
+  /** Whether a batch preview starts with this item checked: false for risky items. */
+  defaultSelected: boolean;
+  /** Why the item is risky (for example "Payments or finance"); absent when it is not. */
+  risk?: string;
+}
+
+/** What the assistant proposed that Bastion refused to put in the preview, and why. */
+export interface ConnectionPreviewRejection {
+  name: string;
+  reason: string;
+}
+
+/**
+ * What the user confirms before Bastion saves connections: one item for a single proposal, or
+ * several when the user asked for every MCP of the origin. Never contains secret values.
+ */
+export interface ConnectionPreview {
+  proposalId: string;
+  origin: ConnectionOrigin;
+  via: string;
+  items: ConnectionPreviewItem[];
+  rejected: ConnectionPreviewRejection[];
+}
+
+export interface ConnectionSetupMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  status: "streaming" | "completed" | "failed";
+}
+
+export interface ConnectionSetupSnapshot {
+  open: boolean;
+  busy: boolean;
+  messages: ConnectionSetupMessage[];
+  preview: ConnectionPreview | null;
+  error: string | null;
+}
+
+export interface ConnectionsDesktopApi {
+  list: () => Promise<McpConnection[]>;
+  test: (connectionId: string) => Promise<McpConnection>;
+  startSetup: () => Promise<ConnectionSetupSnapshot>;
+  sendSetupMessage: (text: string) => Promise<ConnectionSetupSnapshot>;
+  /**
+   * Saves the selected items of the current preview (all when itemIds is omitted) and returns them
+   * in the "testing" state; each test read then lands through connections-changed.
+   */
+  confirmProposal: (proposalId: string, itemIds?: string[]) => Promise<McpConnection[]>;
+  closeSetup: () => Promise<void>;
+}
+
 export interface OpenBotDesktopApi {
   getAppInfo: () => Promise<AppInfo>;
   getSetupState: () => Promise<AppSetupState>;
@@ -599,6 +738,7 @@ export interface OpenBotDesktopApi {
   openExternal: (destination: ExternalDestination) => Promise<void>;
   openUrl: (url: string) => Promise<void>;
   agent: AgentDesktopApi;
+  connections: ConnectionsDesktopApi;
   browser: BrowserDesktopApi;
   update: UpdateDesktopApi;
   maintenance: MaintenanceDesktopApi;

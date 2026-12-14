@@ -14,13 +14,16 @@ import type {
   BotSummary,
   BrowserControlState,
   BrowserTab,
+  ConnectionSetupSnapshot,
   ConversationMessage,
   ConversationSnapshot,
+  McpConnection,
   QueueSnapshot,
   UpdateBotInput,
   UpdateStatus,
 } from "../../shared/ipc";
 import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
+import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
 import { InitialSetup } from "./components/InitialSetup";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
@@ -129,6 +132,9 @@ export function App() {
   const [setupState, setSetupState] = createSignal<AppSetupState | null>(null);
   const [setupLoaded, setSetupLoaded] = createSignal(false);
   const [permissionsOpen, setPermissionsOpen] = createSignal(false);
+  const [connectionsOpen, setConnectionsOpen] = createSignal(false);
+  const [connections, setConnections] = createSignal<McpConnection[]>([]);
+  const [connectionSetup, setConnectionSetup] = createSignal<ConnectionSetupSnapshot | null>(null);
   const pendingConversationSnapshots = new Map<string, ConversationSnapshot>();
   const recentReplyTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let conversationFrame: number | undefined;
@@ -251,6 +257,12 @@ export function App() {
         return;
       case "prompt":
         setPendingPrompts((current) => ({ ...current, [event.botId]: event }));
+        return;
+      case "connections-changed":
+        setConnections(event.connections);
+        return;
+      case "connection-setup":
+        setConnectionSetup(event.session.open ? event.session : null);
         return;
       case "error":
         if (event.botId) appendUiError(event.botId, event.message, "Error");
@@ -665,6 +677,7 @@ export function App() {
               onUpdateAction={runUpdateAction}
               onOpenExternal={(destination) => window.openbot.openExternal(destination)}
               onOpenPermissions={() => setPermissionsOpen(true)}
+              onOpenConnections={() => setConnectionsOpen(true)}
               onCollapse={() => setSidebarCollapsed(true)}
             />
             <PanelResizer
@@ -713,6 +726,16 @@ export function App() {
             onOpenAgentSetup={() => window.openbot.openExternal("agent-setup")}
             onStop={stopActiveTurn}
           />
+          <Show when={connectionsOpen()}>
+            <ConnectionsPanel
+              agentStatus={agentStatus()}
+              connections={connections()}
+              setup={connectionSetup()}
+              onConnectionsChange={setConnections}
+              onSetupChange={setConnectionSetup}
+              onClose={() => setConnectionsOpen(false)}
+            />
+          </Show>
           <Show when={permissionsOpen()}>
             <InitialSetup
               reviewing

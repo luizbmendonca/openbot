@@ -28,6 +28,7 @@ interface SidebarProps {
   onUpdateAction: () => Promise<void>;
   onOpenExternal: (destination: ExternalDestination) => Promise<void>;
   onOpenPermissions: () => void;
+  onOpenConnections: () => void;
   onCollapse: () => void;
 }
 
@@ -178,6 +179,16 @@ function PermissionsIcon() {
     <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
       <path d="M10 2.9 15.5 5v4.6c0 3.6-2.2 6.3-5.5 7.5-3.3-1.2-5.5-3.9-5.5-7.5V5L10 2.9Z" />
       <path d="m7.6 9.9 1.5 1.5 3.3-3.4" />
+    </svg>
+  );
+}
+
+function ConnectionsIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
+      <path d="M8.2 11.8 11.8 8.2" />
+      <path d="M9.4 6.2 10.8 4.8a3 3 0 0 1 4.3 4.3l-1.4 1.4" />
+      <path d="M10.6 13.8 9.2 15.2a3 3 0 0 1-4.3-4.3l1.4-1.4" />
     </svg>
   );
 }
@@ -519,6 +530,18 @@ export function Sidebar(props: SidebarProps) {
             >
               <PermissionsIcon />
               <span>Providers &amp; permissions</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              class="account-menu-row"
+              onClick={() => {
+                setAccountMenuOpen(false);
+                props.onOpenConnections();
+              }}
+            >
+              <ConnectionsIcon />
+              <span>Connections</span>
             </button>
             <div class="account-menu-separator" />
             <button

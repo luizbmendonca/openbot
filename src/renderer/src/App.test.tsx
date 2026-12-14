@@ -235,6 +235,20 @@ describe("OpenBot connected desktop shell", () => {
             return () => undefined;
           }),
         },
+        connections: {
+          list: vi.fn().mockResolvedValue([]),
+          test: vi.fn(),
+          startSetup: vi.fn().mockResolvedValue({
+            open: true,
+            busy: false,
+            messages: [],
+            preview: null,
+            error: null,
+          }),
+          sendSetupMessage: vi.fn(),
+          confirmProposal: vi.fn(),
+          closeSetup: vi.fn().mockResolvedValue(undefined),
+        },
         maintenance: {
           exportData: vi.fn().mockResolvedValue({ saved: true }),
           exportDiagnostics: vi.fn().mockResolvedValue({ saved: true }),
@@ -362,6 +376,38 @@ describe("OpenBot connected desktop shell", () => {
     expect(
       screen.queryByRole("dialog", { name: "Providers & permissions" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("opens Connections from the account menu next to providers and permissions", async () => {
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+    const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
+    expect(items.indexOf("Connections")).toBe(items.indexOf("Providers & permissions") + 1);
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Connections" }));
+
+    expect(await screen.findByRole("dialog", { name: "Connections" })).toBeInTheDocument();
+    expect(screen.getByText("No connections yet.")).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Configure" }));
+    expect(
+      await screen.findByRole("textbox", { name: "Message the setup assistant" }),
+    ).toBeInTheDocument();
+    emitAgentEvent?.({
+      type: "connection-setup",
+      session: {
+        open: true,
+        busy: false,
+        messages: [{ id: "m1", role: "assistant", text: "Which MCP?", status: "completed" }],
+        preview: null,
+        error: null,
+      },
+    });
+    expect(await screen.findByText("Which MCP?")).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Back to connections" }));
+    expect(window.openbot.connections.closeSetup).toHaveBeenCalledOnce();
+    await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Connections" })).not.toBeInTheDocument();
   });
 
   it("opens the create-agent picker for a new user with no agents", async () => {
