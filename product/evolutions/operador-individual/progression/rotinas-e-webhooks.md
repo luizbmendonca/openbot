@@ -31,10 +31,31 @@ disparo produz uma única entrega.
   mesmo identificador de evento devolve a ocorrência que já existe.
 - A pessoa vê as rotinas, as ocorrências e o estado de cada uma.
 
+## Ajustes do owner (14/12/2026)
+
+Depois da primeira entrega, o owner pediu para amadurecer o agendador. São `[DECIDED]`:
+
+- **Agenda por intervalo e por dias da semana.** Além do horário diário, a rotina pode rodar a cada
+  N minutos (por exemplo, de 30 em 30), com janela de horário opcional, e o horário diário pode
+  valer só em dias escolhidos. A pessoa não escreve sintaxe de cron.
+- **Perguntar ao reabrir.** Quando o app fica fechado e disparos não rodam, ao reabrir a pessoa vê
+  quantos ficaram para trás e em que período, e escolhe rodar agora ou deixar. Rodar agora gera um
+  único disparo, o mais recente, e não um por horário perdido. Essa é a política padrão; pular e
+  rodar o mais recente sem perguntar continuam disponíveis.
+- **Webhook com conteúdo.** O evento assinado pode trazer um texto, que entra no pedido daquele
+  disparo marcado como dado do evento, separado do pedido fixo da rotina.
+- **Data de fim.** A rotina pode ter uma data de fim. Depois dela, não há novos disparos por agenda
+  nem por webhook. Veio do plano reordenado em 14/12/2026.
+
 ## Como o owner exercita
 
 Cria uma rotina diária para um agente de teste, dispara à mão, reinicia o app no meio e confere
 uma única entrega na conversa. Reenvia o mesmo evento duas vezes e confere o mesmo.
+
+Com os ajustes: cria uma rotina de 30 em 30 minutos, fecha o app por algumas horas, reabre e vê a
+pergunta sobre os disparos perdidos. Manda um evento com texto pelo webhook e vê o texto no pedido.
+Põe uma data de fim e confere que nada dispara depois dela. Tudo com o agente respondendo de
+verdade.
 
 ## Base acumulada
 
@@ -48,7 +69,7 @@ duas fases correm em paralelo por decisão do owner em 14/12/2026.
   aquela versão.
 - Envio por conector (fase 04).
 - Passos de clique no navegador e arquivos como entrada da rotina, que existiam no piloto.
-- Agenda que não seja diária (semanal, cron).
+- Sintaxe de cron escrita pela pessoa.
 
 ## Direção e decisões aplicáveis
 
