@@ -577,6 +577,42 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#pendingPrompts.delete(input.requestId);
   }
 
+  /**
+   * Queues a routine's request for an existing agent, once per idempotency key. Never creates
+   * the agent and never starts a provider: the queue drains when the agent's provider is ready.
+   */
+  async enqueueRoutineMessage(input: {
+    botId: string;
+    text: string;
+    idempotencyKey: string;
+  }): Promise<{ messageId: string }> {
+    const bot = this.#store.list().find((candidate) => candidate.id === input.botId);
+    if (!bot) throw new Error("The routine's agent no longer exists.");
+    const receipt = await this.#mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: [bot.id],
+      text: input.text,
+      idempotencyKey: input.idempotencyKey,
+    });
+    // The message is queued: a failure to refresh the views must not report it as failed.
+    try {
+      const snapshot = this.#ensureSnapshot(bot.id, bot.threadId);
+      this.#syncMailboxMessages(snapshot);
+      await this.#store.updatePreview(bot.id, input.text);
+      this.#emit({ type: "bots-changed", bots: this.#store.list() });
+      this.#emitConversation(snapshot);
+      this.#emitQueue(bot.id);
+    } catch (error) {
+      console.error("Routine message queued, but the agent view did not refresh:", error);
+    }
+    try {
+      this.#scheduleDrain(bot.id);
+    } catch (error) {
+      console.error("Routine message queued, but its delivery was not scheduled:", error);
+    }
+    return { messageId: receipt.messageId };
+  }
+
   async #connect(
     phase: "starting" | "restarting",
     requestedProviders: readonly AgentProvider[],
@@ -1071,11 +1107,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     )
       return;
     this.#drainingBots.add(botId);
+    // Only re-schedule after this pass did work. Turn completion and compaction completion
+    // schedule their own drain; re-scheduling after an early return would spin on microtasks.
+    let attempted = false;
     try {
       const snapshot = this.#snapshots.get(botId);
       if (snapshot?.activeTurnId) return;
       const context = this.#mailbox.nextQueued(botId);
       if (!context) return;
+      attempted = true;
       const bot = this.#store.list().find((candidate) => candidate.id === botId);
       if (bot?.threadId && this.#reserveContextCompaction(botId, bot.threadId)) {
         await this.#requestContextCompaction(botId, bot.threadId);
@@ -1084,7 +1124,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       await this.#startDelivery(context);
     } finally {
       this.#drainingBots.delete(botId);
-      if (this.#mailbox.nextQueued(botId)) this.#scheduleDrain(botId);
+      if (attempted && this.#mailbox.nextQueued(botId)) this.#scheduleDrain(botId);
     }
   }
 

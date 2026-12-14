@@ -5018,3 +5018,91 @@ textarea {
     transition-duration: 0.01ms;
   }
 }
+
+.routine-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.routine-row-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.routine-heading,
+.routine-webhook h2 {
+  margin: 0 0 8px;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.routine-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 22px;
+}
+
+.routine-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.routine-form label.routine-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.routine-form input:not([type="checkbox"]),
+.routine-form select,
+.routine-form textarea {
+  border: 1px solid var(--openbot-line);
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: #101010;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+
+.routine-schedule {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.routine-webhook {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--openbot-line);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.routine-webhook textarea {
+  align-self: stretch;
+}
+
+.routine-endpoint,
+.routine-request {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.routine-state-delivered {
+  color: #8dc29c;
+}
+
+.routine-state-awaiting-approval,
+.routine-state-uncertain {
+  color: #e7c27a;
+}
+
+.routine-state-failed {
+  color: #ff8278;
+}

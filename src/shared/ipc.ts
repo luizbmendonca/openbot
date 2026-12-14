@@ -1,3 +1,5 @@
+import type { Occurrence, Routine, RoutineBoard, RoutineDraft } from "./routines";
+
 export const IPC_CHANNELS = {
   getAppInfo: "app:get-info",
   getSetupState: "app:get-setup-state",
@@ -45,6 +47,14 @@ export const IPC_CHANNELS = {
   browserListTabs: "browser:list-tabs",
   browserGetControlState: "browser:get-control-state",
   browserSetVisible: "browser:set-visible",
+  routinesBoard: "routines:board",
+  routinesSave: "routines:save",
+  routinesDelete: "routines:delete",
+  routinesFire: "routines:fire",
+  routinesApprove: "routines:approve",
+  routinesReject: "routines:reject",
+  routinesReconcile: "routines:reconcile",
+  routinesConfigureWebhook: "routines:configure-webhook",
 } as const;
 
 export type DesktopPlatform = "darwin" | "win32" | "linux";
@@ -493,7 +503,8 @@ export type AgentEvent =
   | { type: "browser-control-changed"; state: BrowserControlState }
   | { type: "connections-changed"; connections: McpConnection[] }
   | { type: "connection-setup"; session: ConnectionSetupSnapshot }
-  | { type: "error"; botId?: string; code: string; message: string };
+  | { type: "error"; botId?: string; code: string; message: string }
+  | { type: "routines-changed"; board: RoutineBoard };
 
 /** Where a connection's MCP server is configured and authenticated. Only Codex in phase 01. */
 export type ConnectionOrigin = "codex";
@@ -729,6 +740,28 @@ export interface ConnectionsDesktopApi {
   closeSetup: () => Promise<void>;
 }
 
+export interface RoutineSaveInput {
+  /** Null creates a routine. */
+  id: string | null;
+  /** The version being edited; 0 for a new routine. */
+  expectedVersion: number;
+  draft: RoutineDraft;
+}
+
+export interface RoutinesDesktopApi {
+  board: () => Promise<RoutineBoard>;
+  save: (input: RoutineSaveInput) => Promise<Routine>;
+  delete: (routineId: string) => Promise<void>;
+  /** requestId makes a repeated click return the same occurrence. */
+  fire: (routineId: string, requestId: string) => Promise<Occurrence>;
+  /** sha256 is the digest the user reviewed: the occurrence's version, agent and request. */
+  approve: (occurrenceId: string, sha256: string) => Promise<Occurrence>;
+  reject: (occurrenceId: string) => Promise<Occurrence>;
+  reconcile: (occurrenceId: string) => Promise<Occurrence>;
+  /** A null key turns the webhook off for this routine. */
+  configureWebhook: (routineId: string, publicKeyPem: string | null) => Promise<Routine>;
+}
+
 export interface OpenBotDesktopApi {
   getAppInfo: () => Promise<AppInfo>;
   getSetupState: () => Promise<AppSetupState>;
@@ -742,4 +775,5 @@ export interface OpenBotDesktopApi {
   browser: BrowserDesktopApi;
   update: UpdateDesktopApi;
   maintenance: MaintenanceDesktopApi;
+  routines: RoutinesDesktopApi;
 }

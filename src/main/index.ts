@@ -20,6 +20,8 @@ import { AgentService } from "../backend/agent-service";
 import { BotStore } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
 import { MailboxStore } from "../backend/mailbox-store";
+import { RoutineService } from "../backend/routine-service";
+import { RoutineStore } from "../backend/routine-store";
 import { APP_NAME } from "../shared/branding";
 import {
   type AgentEvent,
@@ -42,6 +44,7 @@ import {
   type SendMessageInput,
   type SetQueuePausedInput,
 } from "../shared/ipc";
+import type { RoutineDraft } from "../shared/routines";
 import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
 import { exportDiagnostics, exportOpenBotData } from "./maintenance-service";
@@ -77,6 +80,7 @@ let mainWindow: BrowserWindow | null = null;
 let browserHost: BrowserHost | null = null;
 let agentService: AgentService | null = null;
 let mailboxStore: MailboxStore | null = null;
+let routineService: RoutineService | null = null;
 let updateService: UpdateService | null = null;
 let isQuitting = false;
 let shutdownStarted = false;
@@ -406,6 +410,16 @@ if (!hasSingleInstanceLock) {
         setupState.preferredProvider ?? "codex",
       );
       const service = agentService;
+      const mailbox = mailboxStore;
+      const routineStore = new RoutineStore(app.getPath("userData"));
+      await routineStore.load();
+      routineService = new RoutineService(routineStore, {
+        botExists: (botId) => service.listBots().some((bot) => bot.id === botId),
+        enqueue: (input) => service.enqueueRoutineMessage(input),
+        findDelivered: (key) => mailbox.findByIdempotencyKey(key),
+      });
+      const routines = routineService;
+      routines.onChanged((board) => forwardAgentEvent({ type: "routines-changed", board }));
       const { autoUpdater } = electronUpdater;
       updateService = new UpdateService(autoUpdater, {
         currentVersion: app.getVersion(),
@@ -416,17 +430,31 @@ if (!hasSingleInstanceLock) {
         beforeInstall: prepareForShutdown,
       });
       service.on("event", forwardAgentEvent);
+      service.on("event", (event) => {
+        if (event.type !== "bots-changed") return;
+        routines.handleBotsChanged(event.bots).catch((error) => {
+          console.error("Unable to apply agent changes to routines:", error);
+        });
+      });
       updateService.on("status", forwardUpdateStatus);
       updateService.start();
       const agentInitialization = new AgentInitializationGate(() => service.initialize());
       registerIpcHandlers(service, mailboxStore, browserHost, updateService, setupFile, () =>
         agentInitialization.start(),
       );
+      registerRoutineHandlers(routines);
       configureApplicationMenu(service, updateService);
       await loadRenderer(mainWindow);
-      void agentInitialization.start().catch((error) => {
-        console.error("Unable to initialize the local agent backend:", error);
-      });
+      void agentInitialization
+        .start()
+        .catch((error) => {
+          console.error("Unable to initialize the local agent backend:", error);
+        })
+        // Routines start once the agents settled: deliveries queue even without a provider.
+        .finally(() => {
+          if (shutdownStarted) return;
+          routines.start().catch((error) => console.error("Unable to start routines:", error));
+        });
 
       app.on("activate", () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -522,7 +550,44 @@ async function prepareForShutdown(): Promise<void> {
   isQuitting = true;
   updateService?.stop();
   await (browserHost?.destroy() ?? Promise.resolve());
+  await (routineService?.stop() ?? Promise.resolve());
   await (agentService?.stop() ?? Promise.resolve());
+}
+
+function registerRoutineHandlers(routines: RoutineService): void {
+  handleTrusted(IPC_CHANNELS.routinesBoard, () => routines.board());
+  handleTrusted(IPC_CHANNELS.routinesSave, (input: unknown) => {
+    if (!isObject(input) || !isObject(input.draft)) throw new Error("Invalid routine.");
+    const id = input.id === null ? null : requireString(input.id, "id");
+    if (typeof input.expectedVersion !== "number" || !Number.isInteger(input.expectedVersion)) {
+      throw new Error("Invalid routine version.");
+    }
+    return routines.save(id, input.expectedVersion, input.draft as unknown as RoutineDraft);
+  });
+  handleTrusted(IPC_CHANNELS.routinesDelete, (routineId: unknown) =>
+    routines.delete(requireString(routineId, "routineId")),
+  );
+  handleTrusted(IPC_CHANNELS.routinesFire, (routineId: unknown, requestId: unknown) =>
+    routines.fire(requireString(routineId, "routineId"), requireString(requestId, "requestId")),
+  );
+  handleTrusted(IPC_CHANNELS.routinesApprove, (occurrenceId: unknown, sha256: unknown) =>
+    routines.approve(requireString(occurrenceId, "occurrenceId"), requireString(sha256, "sha256")),
+  );
+  handleTrusted(IPC_CHANNELS.routinesReject, (occurrenceId: unknown) =>
+    routines.reject(requireString(occurrenceId, "occurrenceId")),
+  );
+  handleTrusted(IPC_CHANNELS.routinesReconcile, (occurrenceId: unknown) =>
+    routines.reconcile(requireString(occurrenceId, "occurrenceId")),
+  );
+  handleTrusted(
+    IPC_CHANNELS.routinesConfigureWebhook,
+    (routineId: unknown, publicKeyPem: unknown) => {
+      if (publicKeyPem !== null && typeof publicKeyPem !== "string") {
+        throw new Error("Invalid public key.");
+      }
+      return routines.configureWebhook(requireString(routineId, "routineId"), publicKeyPem);
+    },
+  );
 }
 
 function requireString(value: unknown, field: string): string {

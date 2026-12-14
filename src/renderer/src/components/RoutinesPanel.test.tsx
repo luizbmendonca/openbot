@@ -1,0 +1,204 @@
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Occurrence, Routine, RoutineBoard } from "../../../shared/routines";
+import { RoutinesPanel } from "./RoutinesPanel";
+
+const BOTS = [
+  { id: "chief", name: "Chief" },
+  { id: "sales", name: "Sales" },
+];
+
+const ROUTINE: Routine = {
+  id: "11111111-1111-4111-8111-111111111111",
+  name: "Supplier summary",
+  botId: "chief",
+  text: "Summarize ROUTINE-SYNTH-27",
+  schedule: null,
+  requiresApproval: false,
+  version: 1,
+  checkedAt: 0,
+  webhookKey: null,
+  createdAt: "2026-12-14T12:00:00.000Z",
+  updatedAt: "2026-12-14T12:00:00.000Z",
+};
+
+function occurrence(patch: Partial<Occurrence>): Occurrence {
+  return {
+    id: "22222222-2222-4222-8222-222222222222",
+    routineId: ROUTINE.id,
+    identity: "manual.33333333-3333-4333-8333-333333333333",
+    trigger: "manual",
+    version: 1,
+    botId: "chief",
+    text: ROUTINE.text,
+    sha256: "digest-synth",
+    state: "delivered",
+    messageId: "message-synth",
+    detail: null,
+    createdAt: "2026-12-14T12:00:00.000Z",
+    updatedAt: "2026-12-14T12:00:00.000Z",
+    ...patch,
+  };
+}
+
+function board(routines: Routine[], occurrences: Occurrence[] = []): RoutineBoard {
+  return { routines, occurrences, webhook: { origin: null, error: null } };
+}
+
+let current: RoutineBoard = board([]);
+
+function renderPanel(initial: RoutineBoard | null = null) {
+  const onClose = vi.fn();
+  render(() => {
+    const [value, setValue] = createSignal<RoutineBoard | null>(initial);
+    return <RoutinesPanel bots={BOTS} board={value()} onBoardChange={setValue} onClose={onClose} />;
+  });
+  return { onClose };
+}
+
+beforeEach(() => {
+  current = board([]);
+  Object.defineProperty(window, "openbot", {
+    configurable: true,
+    value: {
+      routines: {
+        board: vi.fn(async () => current),
+        save: vi.fn(async () => {
+          current = board([ROUTINE]);
+          return ROUTINE;
+        }),
+        delete: vi.fn(async () => undefined),
+        fire: vi.fn(async () => {
+          const fired = occurrence({});
+          current = board([ROUTINE], [fired]);
+          return fired;
+        }),
+        approve: vi.fn(async () => occurrence({ state: "delivered" })),
+        reject: vi.fn(async () => occurrence({ state: "cancelled" })),
+        reconcile: vi.fn(async () => occurrence({ state: "delivered" })),
+        configureWebhook: vi.fn(async () => ROUTINE),
+      },
+    },
+  });
+});
+
+describe("RoutinesPanel", () => {
+  it("creates a routine for an agent and fires it once", async () => {
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "New routine" }));
+    const form = screen.getByRole("form", { name: "New routine" });
+    await fireEvent.input(within(form).getByLabelText("Name"), {
+      target: { value: "Supplier summary" },
+    });
+    await fireEvent.change(within(form).getByLabelText("Agent"), { target: { value: "sales" } });
+    await fireEvent.input(within(form).getByLabelText("Request"), {
+      target: { value: "Summarize ROUTINE-SYNTH-27" },
+    });
+    await fireEvent.click(within(form).getByLabelText("Run daily"));
+    expect(within(form).getByLabelText("Time zone")).toHaveValue(
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
+    );
+    await fireEvent.input(within(form).getByLabelText("Time zone"), {
+      target: { value: "America/Sao_Paulo" },
+    });
+    await fireEvent.click(within(form).getByRole("button", { name: "Save routine" }));
+
+    await waitFor(() =>
+      expect(window.openbot.routines.save).toHaveBeenCalledWith({
+        id: null,
+        expectedVersion: 0,
+        draft: {
+          name: "Supplier summary",
+          botId: "sales",
+          text: "Summarize ROUTINE-SYNTH-27",
+          schedule: { time: "09:00", zone: "America/Sao_Paulo", missed: "latest" },
+          requiresApproval: false,
+        },
+      }),
+    );
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Fire Supplier summary now" }));
+    await waitFor(() => expect(window.openbot.routines.fire).toHaveBeenCalledTimes(1));
+    const [routineId, requestId] = vi.mocked(window.openbot.routines.fire).mock.calls[0];
+    expect(routineId).toBe(ROUTINE.id);
+    expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
+    const occurrences = await screen.findByRole("region", { name: "Occurrences" });
+    expect(within(occurrences).getByText("Delivered")).toBeInTheDocument();
+  });
+
+  it("shows an error from the backend", async () => {
+    vi.mocked(window.openbot.routines.fire).mockRejectedValueOnce(
+      new Error("The routine's agent no longer exists. Choose another agent."),
+    );
+    current = board([ROUTINE]);
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Fire Supplier summary now" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("no longer exists");
+  });
+
+  it("shows an uncertain delivery with its reason and reconciles it", async () => {
+    current = board(
+      [ROUTINE],
+      [
+        occurrence({
+          state: "uncertain",
+          messageId: null,
+          detail: "App restarted during delivery; reconcile.",
+        }),
+      ],
+    );
+    renderPanel();
+    const occurrences = await screen.findByRole("region", { name: "Occurrences" });
+    expect(within(occurrences).getByText("Uncertain")).toBeInTheDocument();
+    expect(within(occurrences).getByText(/App restarted during delivery/)).toBeInTheDocument();
+    current = board([ROUTINE], [occurrence({ state: "delivered" })]);
+    await fireEvent.click(within(occurrences).getByRole("button", { name: "Reconcile" }));
+    expect(window.openbot.routines.reconcile).toHaveBeenCalledWith(
+      "22222222-2222-4222-8222-222222222222",
+    );
+    await waitFor(() => expect(screen.getByText("Delivered")).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Reconcile" })).not.toBeInTheDocument();
+  });
+
+  it("shows the exact request and agent before approving", async () => {
+    const waiting = occurrence({
+      state: "awaiting-approval",
+      messageId: null,
+      botId: "sales",
+      text: "Send the ROUTINE-SYNTH-31 report",
+    });
+    current = board([{ ...ROUTINE, requiresApproval: true }], [waiting]);
+    renderPanel();
+    const occurrences = await screen.findByRole("region", { name: "Occurrences" });
+    expect(within(occurrences).getByText("Awaiting approval")).toBeInTheDocument();
+    expect(within(occurrences).getByText("Agent: Sales")).toBeInTheDocument();
+    expect(
+      within(occurrences).getByText("Request: Send the ROUTINE-SYNTH-31 report"),
+    ).toBeInTheDocument();
+    await fireEvent.click(within(occurrences).getByRole("button", { name: "Approve" }));
+    expect(window.openbot.routines.approve).toHaveBeenCalledWith(waiting.id, "digest-synth");
+  });
+
+  it("turns on the webhook with a pasted key and shows the endpoint", async () => {
+    current = board([ROUTINE]);
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Supplier summary" }));
+    const webhook = screen.getByRole("region", { name: "Webhook" });
+    await fireEvent.input(within(webhook).getByLabelText("Webhook public key"), {
+      target: { value: "-----BEGIN PUBLIC KEY-----\nSYNTH\n-----END PUBLIC KEY-----" },
+    });
+    current = {
+      ...board([{ ...ROUTINE, webhookKey: "pem" }]),
+      webhook: { origin: "http://127.0.0.1:41234", error: null },
+    };
+    await fireEvent.click(within(webhook).getByRole("button", { name: "Turn on webhook" }));
+    expect(window.openbot.routines.configureWebhook).toHaveBeenCalledWith(
+      ROUTINE.id,
+      "-----BEGIN PUBLIC KEY-----\nSYNTH\n-----END PUBLIC KEY-----",
+    );
+    expect(
+      await screen.findByText(`http://127.0.0.1:41234/routines/${ROUTINE.id}`),
+    ).toBeInTheDocument();
+  });
+});

@@ -133,6 +133,19 @@ const openbotApi: OpenBotDesktopApi = {
     exportData: () => ipcRenderer.invoke(IPC_CHANNELS.maintenanceExportData),
     exportDiagnostics: () => ipcRenderer.invoke(IPC_CHANNELS.maintenanceExportDiagnostics),
   },
+  routines: {
+    board: () => ipcRenderer.invoke(IPC_CHANNELS.routinesBoard),
+    save: (input) => ipcRenderer.invoke(IPC_CHANNELS.routinesSave, input),
+    delete: (routineId) => ipcRenderer.invoke(IPC_CHANNELS.routinesDelete, routineId),
+    fire: (routineId, requestId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.routinesFire, routineId, requestId),
+    approve: (occurrenceId, sha256) =>
+      ipcRenderer.invoke(IPC_CHANNELS.routinesApprove, occurrenceId, sha256),
+    reject: (occurrenceId) => ipcRenderer.invoke(IPC_CHANNELS.routinesReject, occurrenceId),
+    reconcile: (occurrenceId) => ipcRenderer.invoke(IPC_CHANNELS.routinesReconcile, occurrenceId),
+    configureWebhook: (routineId, publicKeyPem) =>
+      ipcRenderer.invoke(IPC_CHANNELS.routinesConfigureWebhook, routineId, publicKeyPem),
+  },
 };
 
 contextBridge.exposeInMainWorld("openbot", openbotApi);

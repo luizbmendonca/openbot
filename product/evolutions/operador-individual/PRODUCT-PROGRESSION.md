@@ -15,6 +15,9 @@ updated_at: "2026-12-14T01:40:00Z"
 > Em 14/12/2026 o owner decidiu desenvolver as fases 01 e 02 em paralelo, cada uma numa tarefa
 > própria. A fase 02 também fica `ready_for_development`, com a `main` como base. O próximo alvo
 > continua sendo a fase 01; a fase 02 é a segunda tarefa em paralelo.
+>
+> Em 14/12/2026 a fase 02 foi implementada, testada e validada de forma independente. A linha
+> continua `ready_for_development` porque a fase 01 ainda está em desenvolvimento.
 
 ## Base da mudança
 
@@ -27,7 +30,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
 | 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | ready_for_development |
-| 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | ready_for_development |
+| 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | delivered |
 | 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | planned |
 | 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O agente manda o resultado para o e-mail da pessoa, com aprovação e sem envio duplicado. | planned |
 | 05 | [Autorizações, prazos e recibos](progression/autorizacoes-prazos-e-recibos.md) | A pessoa autoriza com prazo, define a guarda de uma informação e vê o recibo. O app confere na hora da ação. | planned |
