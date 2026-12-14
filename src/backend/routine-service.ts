@@ -8,7 +8,7 @@ import {
   type RoutineDraft,
 } from "../shared/routines";
 import { isRecord } from "./protocol";
-import { lastDailyOccurrence } from "./routine-schedule";
+import { dueSlots, normalizeSchedule } from "./routine-schedule";
 import type { RoutineState, RoutineStore } from "./routine-store";
 import { RoutineWebhookServer, WEBHOOK_MAX_BYTES, WebhookError } from "./routine-webhook";
 
@@ -31,7 +31,7 @@ export interface RoutinePort {
 
 export interface RoutineServiceOptions {
   clock?: () => number;
-  /** How often start() evaluates daily schedules. */
+  /** How often start() evaluates schedules. */
   tickMs?: number;
 }
 
@@ -211,7 +211,7 @@ export class RoutineService {
   }
 
   /**
-   * Materializes the latest due daily occurrence of each scheduled routine, at most once. Only a
+   * Materializes the latest due scheduled occurrence of each scheduled routine, at most once. Only a
    * tick that created an occurrence is written: the persisted checkedAt may lag, which is safe
    * because an occurrence identity is created once.
    */
@@ -251,14 +251,9 @@ export class RoutineService {
       schedule.missed === "skip"
         ? Math.max(routine.checkedAt, this.#openedAt - 1)
         : routine.checkedAt;
-    const due = lastDailyOccurrence(schedule, from, now);
+    const due = dueSlots(schedule, from, now).latest;
     if (!due) return null;
-    const { occurrence, created } = this.#materialize(
-      state,
-      routine,
-      "schedule",
-      `daily.${schedule.zone}.${due.identity}`,
-    );
+    const { occurrence, created } = this.#materialize(state, routine, "schedule", due.identity);
     return created && occurrence.state === "delivering" ? occurrence : null;
   }
 
@@ -622,24 +617,10 @@ export class RoutineService {
     }
     if (!this.#port.botExists(input.botId)) throw new Error("Unknown agent.");
     const text = requiredText(input.text, MAX_TEXT, "request text");
-    let schedule: RoutineDraft["schedule"] = null;
-    if (input.schedule !== null && input.schedule !== undefined) {
-      const { time, zone, missed } = input.schedule;
-      if (
-        typeof time !== "string" ||
-        !/^([01]\d|2[0-3]):[0-5]\d$/.test(time) ||
-        (missed !== "skip" && missed !== "latest")
-      ) {
-        throw new Error("Invalid daily schedule.");
-      }
-      const cleanZone = requiredText(zone, 100, "time zone");
-      try {
-        new Intl.DateTimeFormat("en", { timeZone: cleanZone });
-      } catch {
-        throw new Error("Unknown time zone.");
-      }
-      schedule = { time, zone: cleanZone, missed };
-    }
+    const schedule =
+      input.schedule === null || input.schedule === undefined
+        ? null
+        : normalizeSchedule(input.schedule);
     if (typeof input.requiresApproval !== "boolean") throw new Error("Invalid approval setting.");
     // Absent means off, so a caller from before e-mail results existed keeps working.
     const emailResult = input.emailResult ?? false;

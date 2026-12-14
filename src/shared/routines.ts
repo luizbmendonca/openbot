@@ -1,13 +1,39 @@
 /** What a routine does when nobody was there to run it at the scheduled minute. */
 export type MissedRunPolicy = "skip" | "latest";
 
-export interface RoutineSchedule {
+/** Days of the week as Date.getDay(): 0 = Sunday … 6 = Saturday. Absent or empty: every day. */
+export type Weekdays = number[];
+
+/** Once a day at a local wall time, optionally on chosen weekdays only. */
+export interface DailySchedule {
+  kind: "daily";
   /** Local wall time, "HH:mm". */
   time: string;
   /** IANA time zone, for example "America/Sao_Paulo". */
   zone: string;
+  days?: Weekdays;
   missed: MissedRunPolicy;
 }
+
+/**
+ * Every N minutes, aligned to local midnight (a slot is a local minute of day divisible by N),
+ * optionally inside a daily window and on chosen weekdays only.
+ */
+export interface IntervalSchedule {
+  kind: "interval";
+  /** Whole minutes, 5 to 1440. */
+  everyMinutes: number;
+  zone: string;
+  /**
+   * Local "HH:mm" window, end exclusive. When end is earlier than start the window crosses
+   * midnight; a slot belongs to the weekday of its own local date.
+   */
+  window?: { start: string; end: string };
+  days?: Weekdays;
+  missed: MissedRunPolicy;
+}
+
+export type RoutineSchedule = DailySchedule | IntervalSchedule;
 
 /** What the user edits: a fixed request delivered to one agent's conversation. */
 export interface RoutineDraft {
@@ -25,7 +51,7 @@ export interface Routine extends RoutineDraft {
   id: string;
   /** Bumped on every save; an occurrence keeps the version that produced it. */
   version: number;
-  /** Epoch milliseconds up to which the daily schedule was evaluated. */
+  /** Epoch milliseconds up to which the schedule was evaluated. */
   checkedAt: number;
   /** SPKI PEM Ed25519 public key that signs webhook events; null when the webhook is off. */
   webhookKey: string | null;
@@ -49,7 +75,10 @@ export type OccurrenceState =
 export interface Occurrence {
   id: string;
   routineId: string;
-  /** Unique per routine: manual.<requestId>, daily.<zone>.<YYYY-MM-DD HH:mm> or webhook.<eventId>. */
+  /**
+   * Unique per routine: manual.<requestId>, daily.<zone>.<YYYY-MM-DD HH:mm>,
+   * interval.<zone>.<YYYY-MM-DD HH:mm> or webhook.<eventId>.
+   */
   identity: string;
   trigger: OccurrenceTrigger;
   /** The routine version, agent and request snapshotted when the occurrence was created. */

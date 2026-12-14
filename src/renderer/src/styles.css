@@ -5074,6 +5074,23 @@ textarea {
   gap: 10px;
 }
 
+.routine-days {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: 4px 12px;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.routine-days legend {
+  margin-bottom: 4px;
+  padding: 0;
+}
+
 .routine-webhook {
   display: flex;
   flex-direction: column;

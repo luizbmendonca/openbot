@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type {
+  MissedRunPolicy,
   Occurrence,
   OccurrenceState,
   OccurrenceTrigger,
@@ -35,6 +36,7 @@ const OCCURRENCE_STATES: readonly OccurrenceState[] = [
   "failed",
   "cancelled",
 ];
+const MISSED_POLICIES: readonly MissedRunPolicy[] = ["skip", "latest"];
 const TRIGGERS: readonly OccurrenceTrigger[] = ["manual", "schedule", "webhook"];
 
 function emptyState(): RoutineState {
@@ -109,7 +111,13 @@ export class RoutineStore {
       }
       const state = structuredClone(parsed);
       // Routines and occurrences stored before e-mail results existed never send one.
-      for (const routine of state.routines) routine.emailResult ??= false;
+      for (const routine of state.routines) {
+        routine.emailResult ??= false;
+        // Schedules stored before intervals existed are daily, with the same missed policy.
+        if (routine.schedule && routine.schedule.kind === undefined) {
+          (routine.schedule as { kind: string }).kind = "daily";
+        }
+      }
       for (const occurrence of state.occurrences) occurrence.emailResult ??= false;
       return state;
     } catch (error) {
@@ -146,12 +154,33 @@ function isStoredState(value: unknown): value is RoutineState {
   );
 }
 
-function isSchedule(value: unknown): value is RoutineSchedule {
+function isDays(value: unknown): boolean {
   return (
-    isRecord(value) &&
-    typeof value.time === "string" &&
-    typeof value.zone === "string" &&
-    (value.missed === "skip" || value.missed === "latest")
+    value === undefined ||
+    (Array.isArray(value) && value.every((day) => Number.isInteger(day) && day >= 0 && day <= 6))
+  );
+}
+
+/** A stored schedule; one without kind is the daily shape stored before intervals existed. */
+function isSchedule(value: unknown): value is RoutineSchedule {
+  if (
+    !isRecord(value) ||
+    typeof value.zone !== "string" ||
+    !MISSED_POLICIES.includes(value.missed as MissedRunPolicy) ||
+    !isDays(value.days)
+  ) {
+    return false;
+  }
+  if (value.kind === undefined || value.kind === "daily") return typeof value.time === "string";
+  return (
+    value.kind === "interval" &&
+    typeof value.everyMinutes === "number" &&
+    Number.isInteger(value.everyMinutes) &&
+    value.everyMinutes > 0 &&
+    (value.window === undefined ||
+      (isRecord(value.window) &&
+        typeof value.window.start === "string" &&
+        typeof value.window.end === "string"))
   );
 }
 

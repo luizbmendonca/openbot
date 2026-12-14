@@ -6,6 +6,7 @@ import type {
   Routine,
   RoutineBoard,
   RoutineDraft,
+  RoutineSchedule,
 } from "../../../shared/routines";
 
 interface RoutineAgent {
@@ -31,8 +32,14 @@ interface Form {
   name: string;
   botId: string;
   text: string;
-  daily: boolean;
+  scheduleKind: "none" | RoutineSchedule["kind"];
   time: string;
+  everyMinutes: string;
+  windowOn: boolean;
+  windowStart: string;
+  windowEnd: string;
+  /** Chosen weekdays, 0 = Sunday; none chosen means every day. */
+  days: number[];
   zone: string;
   missed: MissedRunPolicy;
   requiresApproval: boolean;
@@ -50,9 +57,34 @@ const STATE_LABELS: Record<OccurrenceState, string> = {
 
 const TRIGGER_LABELS: Record<Occurrence["trigger"], string> = {
   manual: "Manual",
-  schedule: "Daily schedule",
+  schedule: "Schedule",
   webhook: "Webhook",
 };
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+const MISSED_LABELS: Record<MissedRunPolicy, string> = {
+  latest: "run the latest",
+  skip: "skip",
+};
+
+function describeDays(days: number[] | undefined): string {
+  return days?.length ? ` on ${days.map((day) => WEEKDAYS[day]).join(", ")}` : "";
+}
+
+/** One line for the routine list, for example "Every 30 min, 08:00–18:00 on Mon, Tue (UTC)". */
+export function describeSchedule(schedule: RoutineSchedule | null): string {
+  if (!schedule) return "No schedule";
+  const when =
+    schedule.kind === "daily"
+      ? `Daily at ${schedule.time}`
+      : `Every ${schedule.everyMinutes} min${
+          schedule.window ? `, ${schedule.window.start}–${schedule.window.end}` : ""
+        }`;
+  return `${when}${describeDays(schedule.days)} (${schedule.zone}) · missed: ${
+    MISSED_LABELS[schedule.missed]
+  }`;
+}
 
 function localZone(): string {
   try {
@@ -69,8 +101,13 @@ function emptyForm(botId: string): Form {
     name: "",
     botId,
     text: "",
-    daily: false,
+    scheduleKind: "none",
     time: "09:00",
+    everyMinutes: "30",
+    windowOn: false,
+    windowStart: "08:00",
+    windowEnd: "18:00",
+    days: [],
     zone: localZone(),
     missed: "latest",
     requiresApproval: false,
@@ -79,15 +116,21 @@ function emptyForm(botId: string): Form {
 }
 
 function formFor(routine: Routine): Form {
+  const schedule = routine.schedule;
   return {
     id: routine.id,
     version: routine.version,
     name: routine.name,
     botId: routine.ownerDeleted ? "" : routine.botId,
     text: routine.text,
-    daily: routine.schedule !== null,
-    time: routine.schedule?.time ?? "09:00",
-    zone: routine.schedule?.zone ?? localZone(),
+    scheduleKind: schedule?.kind ?? "none",
+    time: schedule?.kind === "daily" ? schedule.time : "09:00",
+    everyMinutes: schedule?.kind === "interval" ? String(schedule.everyMinutes) : "30",
+    windowOn: schedule?.kind === "interval" && schedule.window !== undefined,
+    windowStart: (schedule?.kind === "interval" && schedule.window?.start) || "08:00",
+    windowEnd: (schedule?.kind === "interval" && schedule.window?.end) || "18:00",
+    days: schedule?.days ?? [],
+    zone: schedule?.zone ?? localZone(),
     missed: routine.schedule?.missed ?? "latest",
     requiresApproval: routine.requiresApproval,
     emailResult: routine.emailResult,
@@ -99,10 +142,29 @@ function draftOf(form: Form): RoutineDraft {
     name: form.name,
     botId: form.botId,
     text: form.text,
-    schedule: form.daily ? { time: form.time, zone: form.zone.trim(), missed: form.missed } : null,
+    schedule: scheduleOf(form),
     requiresApproval: form.requiresApproval,
     emailResult: form.emailResult,
   };
+}
+
+function scheduleOf(form: Form): RoutineSchedule | null {
+  const zone = form.zone.trim();
+  const days = form.days.length ? { days: [...form.days].sort((a, b) => a - b) } : {};
+  if (form.scheduleKind === "daily") {
+    return { kind: "daily", time: form.time, zone, ...days, missed: form.missed };
+  }
+  if (form.scheduleKind === "interval") {
+    return {
+      kind: "interval",
+      everyMinutes: Number(form.everyMinutes),
+      zone,
+      ...(form.windowOn ? { window: { start: form.windowStart, end: form.windowEnd } } : {}),
+      ...days,
+      missed: form.missed,
+    };
+  }
+  return null;
 }
 
 export function RoutinesPanel(props: RoutinesPanelProps) {
@@ -211,7 +273,7 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
           <h1 id="routines-title">Routines</h1>
           <p class="initial-setup-intro">
             A fixed request for one agent. Each run delivers it once to the agent's conversation, by
-            hand, daily, or from a signed webhook. Routines run only while Bastion is open.
+            hand, on a schedule, or from a signed webhook. Routines run only while Bastion is open.
           </p>
         </header>
 
@@ -234,11 +296,7 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                             {routine.ownerDeleted ? "Deleted agent" : agentName(routine.botId)}
                           </small>
                           <small>
-                            {routine.schedule
-                              ? `Daily at ${routine.schedule.time} (${routine.schedule.zone}) · missed: ${
-                                  routine.schedule.missed === "latest" ? "run the latest" : "skip"
-                                }`
-                              : "No schedule"}
+                            {describeSchedule(routine.schedule)}
                             {routine.requiresApproval ? " · requires approval" : ""}
                             {routine.emailResult ? " · result by e-mail" : ""}
                             {routine.webhookKey ? " · webhook on" : ""}
@@ -327,24 +385,91 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                   onInput={(event) => update({ text: event.currentTarget.value })}
                 />
               </label>
-              <label class="routine-check">
-                <input
-                  type="checkbox"
-                  checked={current().daily}
-                  onChange={(event) => update({ daily: event.currentTarget.checked })}
-                />
-                <span>Run daily</span>
+              <label>
+                <span>Schedule</span>
+                <select
+                  value={current().scheduleKind}
+                  onChange={(event) =>
+                    update({ scheduleKind: event.currentTarget.value as Form["scheduleKind"] })
+                  }
+                >
+                  <option value="none">No schedule</option>
+                  <option value="daily">Daily at a time</option>
+                  <option value="interval">Every few minutes</option>
+                </select>
               </label>
-              <Show when={current().daily}>
+              <Show when={current().scheduleKind !== "none"}>
                 <div class="routine-schedule">
-                  <label>
-                    <span>Time</span>
-                    <input
-                      type="time"
-                      value={current().time}
-                      onInput={(event) => update({ time: event.currentTarget.value })}
-                    />
-                  </label>
+                  <Show when={current().scheduleKind === "daily"}>
+                    <label>
+                      <span>Time</span>
+                      <input
+                        type="time"
+                        value={current().time}
+                        onInput={(event) => update({ time: event.currentTarget.value })}
+                      />
+                    </label>
+                  </Show>
+                  <Show when={current().scheduleKind === "interval"}>
+                    <label>
+                      <span>Every (minutes)</span>
+                      <input
+                        type="number"
+                        min="5"
+                        max="1440"
+                        step="1"
+                        value={current().everyMinutes}
+                        onInput={(event) => update({ everyMinutes: event.currentTarget.value })}
+                      />
+                    </label>
+                    <label class="routine-check">
+                      <input
+                        type="checkbox"
+                        checked={current().windowOn}
+                        onChange={(event) => update({ windowOn: event.currentTarget.checked })}
+                      />
+                      <span>Only between</span>
+                    </label>
+                    <Show when={current().windowOn}>
+                      <label>
+                        <span>From</span>
+                        <input
+                          type="time"
+                          value={current().windowStart}
+                          onInput={(event) => update({ windowStart: event.currentTarget.value })}
+                        />
+                      </label>
+                      <label>
+                        <span>Until (not included)</span>
+                        <input
+                          type="time"
+                          value={current().windowEnd}
+                          onInput={(event) => update({ windowEnd: event.currentTarget.value })}
+                        />
+                      </label>
+                    </Show>
+                  </Show>
+                  <fieldset class="routine-days">
+                    <legend>Days (none chosen: every day)</legend>
+                    <For each={WEEKDAYS}>
+                      {(label, day) => (
+                        <label class="routine-check">
+                          <input
+                            type="checkbox"
+                            checked={current().days.includes(day())}
+                            onChange={(event) =>
+                              update({
+                                days: event.currentTarget.checked
+                                  ? [...current().days, day()]
+                                  : current().days.filter((value) => value !== day()),
+                              })
+                            }
+                          />
+                          <span>{label}</span>
+                        </label>
+                      )}
+                    </For>
+                  </fieldset>
                   <label>
                     <span>Time zone</span>
                     <input

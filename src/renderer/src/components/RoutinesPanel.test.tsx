@@ -108,7 +108,9 @@ describe("RoutinesPanel", () => {
     await fireEvent.input(within(form).getByLabelText("Request"), {
       target: { value: "Summarize ROUTINE-SYNTH-27" },
     });
-    await fireEvent.click(within(form).getByLabelText("Run daily"));
+    await fireEvent.change(within(form).getByLabelText("Schedule"), {
+      target: { value: "daily" },
+    });
     expect(within(form).getByLabelText("Time zone")).toHaveValue(
       Intl.DateTimeFormat().resolvedOptions().timeZone,
     );
@@ -125,7 +127,7 @@ describe("RoutinesPanel", () => {
           name: "Supplier summary",
           botId: "sales",
           text: "Summarize ROUTINE-SYNTH-27",
-          schedule: { time: "09:00", zone: "America/Sao_Paulo", missed: "latest" },
+          schedule: { kind: "daily", time: "09:00", zone: "America/Sao_Paulo", missed: "latest" },
           requiresApproval: false,
           emailResult: false,
         },
@@ -139,6 +141,55 @@ describe("RoutinesPanel", () => {
     expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
     const occurrences = await screen.findByRole("region", { name: "Occurrences" });
     expect(within(occurrences).getByText("Delivered")).toBeInTheDocument();
+  });
+
+  it("saves an interval with a window and weekdays, and describes it", async () => {
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "New routine" }));
+    const form = screen.getByRole("form", { name: "New routine" });
+    await fireEvent.input(within(form).getByLabelText("Name"), { target: { value: "Inbox" } });
+    await fireEvent.input(within(form).getByLabelText("Request"), {
+      target: { value: "Check ROUTINE-SYNTH-40" },
+    });
+    await fireEvent.change(within(form).getByLabelText("Schedule"), {
+      target: { value: "interval" },
+    });
+    await fireEvent.input(within(form).getByLabelText("Every (minutes)"), {
+      target: { value: "30" },
+    });
+    await fireEvent.click(within(form).getByLabelText("Only between"));
+    await fireEvent.input(within(form).getByLabelText("From"), { target: { value: "08:00" } });
+    await fireEvent.input(within(form).getByLabelText("Until (not included)"), {
+      target: { value: "18:00" },
+    });
+    await fireEvent.click(within(form).getByLabelText("Fri"));
+    await fireEvent.click(within(form).getByLabelText("Mon"));
+    await fireEvent.input(within(form).getByLabelText("Time zone"), { target: { value: "UTC" } });
+    const schedule = {
+      kind: "interval" as const,
+      everyMinutes: 30,
+      zone: "UTC",
+      window: { start: "08:00", end: "18:00" },
+      days: [1, 5],
+      missed: "latest" as const,
+    };
+    vi.mocked(window.openbot.routines.save).mockImplementationOnce(async () => {
+      const saved = { ...ROUTINE, name: "Inbox", schedule };
+      current = board([saved]);
+      return saved;
+    });
+    await fireEvent.click(within(form).getByRole("button", { name: "Save routine" }));
+    await waitFor(() =>
+      expect(window.openbot.routines.save).toHaveBeenCalledWith({
+        id: null,
+        expectedVersion: 0,
+        draft: expect.objectContaining({ schedule }),
+      }),
+    );
+    const routines = await screen.findByRole("region", { name: "Routines" });
+    expect(
+      await within(routines).findByText(/Every 30 min, 08:00–18:00 on Mon, Fri \(UTC\)/),
+    ).toBeInTheDocument();
   });
 
   it("shows an error from the backend", async () => {

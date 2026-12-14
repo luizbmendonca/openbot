@@ -161,13 +161,13 @@ describe("RoutineService manual fire", () => {
     await expect(
       service.save(null, 0, {
         ...DRAFT,
-        schedule: { time: "25:00", zone: "UTC", missed: "latest" },
+        schedule: { kind: "daily" as const, time: "25:00", zone: "UTC", missed: "latest" },
       }),
     ).rejects.toThrow("Invalid daily schedule");
     await expect(
       service.save(null, 0, {
         ...DRAFT,
-        schedule: { time: "09:00", zone: "Mars/Olympus", missed: "latest" },
+        schedule: { kind: "daily" as const, time: "09:00", zone: "Mars/Olympus", missed: "latest" },
       }),
     ).rejects.toThrow("time zone");
     expect(service.board().routines).toEqual([]);
@@ -296,7 +296,12 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-14T11:58:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { time: "09:00", zone: "America/Sao_Paulo", missed: "latest" },
+      schedule: {
+        kind: "daily" as const,
+        time: "09:00",
+        zone: "America/Sao_Paulo",
+        missed: "latest",
+      },
     });
     await at("2026-12-14T11:59:30Z");
     await service.tick();
@@ -321,7 +326,12 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2027-03-13T12:00:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { time: "02:30", zone: "America/New_York", missed: "latest" },
+      schedule: {
+        kind: "daily" as const,
+        time: "02:30",
+        zone: "America/New_York",
+        missed: "latest",
+      },
     });
     for (const instant of [
       "2027-03-14T06:30:00Z",
@@ -341,7 +351,12 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-10-31T00:00:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { time: "01:30", zone: "America/New_York", missed: "latest" },
+      schedule: {
+        kind: "daily" as const,
+        time: "01:30",
+        zone: "America/New_York",
+        missed: "latest",
+      },
     });
     await at("2026-11-01T05:30:10Z");
     await service.tick();
@@ -355,7 +370,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:59:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
     });
     await reopenAt("2026-12-13T09:05:00Z");
     await service.start();
@@ -368,7 +383,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:59:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { time: "09:00", zone: "UTC", missed: "skip" },
+      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "skip" },
     });
     await reopenAt("2026-12-10T09:00:13Z");
     await service.tick();
@@ -382,7 +397,10 @@ describe("RoutineService daily schedule", () => {
 
   it("keeps the occurrence already due when the routine is edited, then runs the new version", async () => {
     await reopenAt("2026-12-10T08:59:40Z");
-    const before = { ...DRAFT, schedule: { time: "09:00", zone: "UTC", missed: "skip" as const } };
+    const before = {
+      ...DRAFT,
+      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "skip" as const },
+    };
     const routine = await service.save(null, 0, before);
     await at("2026-12-10T09:00:10Z");
     await service.save(routine.id, 1, { ...before, text: "New request" });
@@ -407,7 +425,7 @@ describe("RoutineService daily schedule", () => {
     const routine = await service.save(null, 0, {
       ...DRAFT,
       requiresApproval: true,
-      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
     });
     const waiting = await service.fire(routine.id, randomUUID());
     expect(waiting.state).toBe("awaiting-approval");
@@ -416,7 +434,7 @@ describe("RoutineService daily schedule", () => {
     await service.handleBotsChanged([{ id: "sales" }]);
     expect(service.board().routines[0]).toMatchObject({
       ownerDeleted: true,
-      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
     });
     expect(service.board().occurrences[0]).toMatchObject({
       state: "cancelled",
@@ -436,7 +454,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:00:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
     });
     mailbox.bots.delete("chief");
     await reopenAt("2026-12-10T09:00:30Z");
@@ -449,7 +467,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:00:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { time: "09:00", zone: "UTC", missed: "skip" },
+      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "skip" },
     });
     await at("2026-12-10T08:59:59.500Z");
     await service.tick();
@@ -463,7 +481,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:00:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { time: "09:00", zone: "UTC", missed: "skip" },
+      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "skip" },
     });
     await service.stop();
     now = Date.parse("2026-12-10T08:59:30Z");
@@ -480,7 +498,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:00:00Z");
     const routine = await service.save(null, 0, {
       ...DRAFT,
-      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
     });
     mailbox.bots.delete("chief");
     await service.handleBotsChanged([{ id: "sales" }]);
@@ -489,9 +507,12 @@ describe("RoutineService daily schedule", () => {
     const saved = await service.save(routine.id, 1, {
       ...DRAFT,
       botId: "sales",
-      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
     });
-    expect(saved).toMatchObject({ checkedAt: now, schedule: { time: "09:00" } });
+    expect(saved).toMatchObject({
+      checkedAt: now,
+      schedule: { kind: "daily" as const, time: "09:00" },
+    });
     expect(saved.ownerDeleted).toBeUndefined();
     await service.tick();
     expect(identities()).toEqual([]);
@@ -505,7 +526,7 @@ describe("RoutineService daily schedule", () => {
     await reopenAt("2026-12-10T08:00:00Z");
     await service.save(null, 0, {
       ...DRAFT,
-      schedule: { time: "09:00", zone: "UTC", missed: "latest" },
+      schedule: { kind: "daily" as const, time: "09:00", zone: "UTC", missed: "latest" },
     });
     const path = join(root, "routines.json");
     const before = await readFile(path, "utf8");
@@ -515,6 +536,117 @@ describe("RoutineService daily schedule", () => {
     await at("2026-12-10T09:00:10Z");
     await service.tick();
     expect(await readFile(path, "utf8")).not.toBe(before);
+    expect(identities()).toEqual(["daily.UTC.2026-12-10 09:00"]);
+  });
+});
+
+describe("RoutineService interval and weekdays", () => {
+  const identities = () =>
+    service
+      .board()
+      .occurrences.map((item) => item.identity)
+      .reverse();
+
+  async function reopenAt(instant: string): Promise<void> {
+    await service.stop();
+    now = Date.parse(instant);
+    service = await open();
+  }
+
+  /** Ticks every 20 seconds over [start, end). */
+  async function tickThrough(start: string, end: string, stepMs = 20_000): Promise<void> {
+    for (let instant = Date.parse(start); instant < Date.parse(end); instant += stepMs) {
+      now = instant;
+      await service.tick();
+      await service.tick();
+    }
+  }
+
+  it("runs every 30 minutes at :00 and :30, once each", async () => {
+    await reopenAt("2026-12-14T09:50:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { kind: "interval", everyMinutes: 30, zone: "UTC", missed: "latest" },
+    });
+    await tickThrough("2026-12-14T09:50:00Z", "2026-12-14T11:05:00Z");
+    expect(identities()).toEqual([
+      "interval.UTC.2026-12-14 10:00",
+      "interval.UTC.2026-12-14 10:30",
+      "interval.UTC.2026-12-14 11:00",
+    ]);
+    expect(service.board().occurrences.every((item) => item.trigger === "schedule")).toBe(true);
+    expect(mailbox.enqueues).toBe(3);
+    expect(mailbox.messages.size).toBe(3);
+  });
+
+  it("runs only inside the window, end excluded", async () => {
+    await reopenAt("2026-12-14T07:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: {
+        kind: "interval",
+        everyMinutes: 60,
+        zone: "America/Sao_Paulo",
+        window: { start: "05:00", end: "07:00" },
+        missed: "latest",
+      },
+    });
+    // 04:00 to 08:30 in São Paulo, ticking every 5 minutes.
+    await tickThrough("2026-12-14T07:00:00Z", "2026-12-14T11:30:00Z", 300_000);
+    expect(identities()).toEqual([
+      "interval.America/Sao_Paulo.2026-12-14 05:00",
+      "interval.America/Sao_Paulo.2026-12-14 06:00",
+    ]);
+  });
+
+  it("runs a daily schedule only on the chosen weekdays", async () => {
+    // Saturday 12 Dec 2026.
+    await reopenAt("2026-12-12T08:00:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { kind: "daily", time: "09:00", zone: "UTC", days: [1, 3], missed: "latest" },
+    });
+    for (const day of ["12", "13", "14", "15", "16"]) {
+      now = Date.parse(`2026-12-${day}T09:00:30Z`);
+      await service.tick();
+      await service.tick();
+    }
+    expect(identities()).toEqual(["daily.UTC.2026-12-14 09:00", "daily.UTC.2026-12-16 09:00"]);
+    expect(mailbox.enqueues).toBe(2);
+  });
+
+  it("runs the interval slots of a DST backward day once per local time", async () => {
+    await reopenAt("2026-11-01T04:40:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { kind: "interval", everyMinutes: 30, zone: "America/New_York", missed: "latest" },
+    });
+    await tickThrough("2026-11-01T04:40:00Z", "2026-11-01T07:10:00Z", 60_000);
+    expect(identities()).toEqual([
+      "interval.America/New_York.2026-11-01 01:00",
+      "interval.America/New_York.2026-11-01 01:30",
+      "interval.America/New_York.2026-11-01 02:00",
+    ]);
+  });
+
+  it("loads a daily schedule stored before intervals existed and keeps running it", async () => {
+    await reopenAt("2026-12-10T08:00:00Z");
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { kind: "daily", time: "09:00", zone: "UTC", missed: "skip" },
+    });
+    await service.stop();
+    const path = join(root, "routines.json");
+    const stored = JSON.parse(await readFile(path, "utf8"));
+    delete stored.routines[0].schedule.kind;
+    await writeFile(path, JSON.stringify(stored));
+    service = await open();
+    expect(service.board().routines[0]).toMatchObject({
+      id: routine.id,
+      schedule: { kind: "daily", time: "09:00", zone: "UTC", missed: "skip" },
+    });
+    now = Date.parse("2026-12-10T09:00:20Z");
+    await service.tick();
     expect(identities()).toEqual(["daily.UTC.2026-12-10 09:00"]);
   });
 });
