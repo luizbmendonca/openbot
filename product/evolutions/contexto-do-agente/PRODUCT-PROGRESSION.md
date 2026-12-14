@@ -32,7 +32,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | --- | --- | --- |
 | Criação guiada com nome, propósito e modelo | DECIDED | [01](progression/criacao-guiada-e-prompt.md) |
 | Agente faz até três perguntas na criação | DECIDED | [01](progression/criacao-guiada-e-prompt.md) |
-| Prompt inicial proposto e salvo só com confirmação | OPEN (quem escreve) | [01](progression/criacao-guiada-e-prompt.md) |
+| Prompt inicial proposto pelo agente e salvo só com confirmação | DECIDED | [01](progression/criacao-guiada-e-prompt.md) |
 | Aba Context ao lado de Subagents, com o prompt editável | DECIDED | [01](progression/criacao-guiada-e-prompt.md) |
 | Description de hoje vira o prompt, sem perda | ASSUMED | [01](progression/criacao-guiada-e-prompt.md) |
 | Notas e arquivos de contexto por agente | DECIDED | [02](progression/notas-e-arquivos.md) |

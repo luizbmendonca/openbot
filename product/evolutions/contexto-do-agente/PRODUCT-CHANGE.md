@@ -161,8 +161,9 @@ notas e arquivos de contexto por agente, e ajuste do prompt conversando com o ag
 - `[ASSUMED]` O prompt inicial cabe em cerca de 8.000 caracteres (hoje a descrição tem 2.000). Notas
   e arquivos têm limite de tamanho e quantidade por agente, definido no desenvolvimento e mostrado
   na aba.
-- `[OPEN]` Quem escreve o prompt na criação: o agente propõe depois das perguntas (recomendado), a
-  pessoa preenche um formulário, ou o agente entrevista do zero sem formulário. Decisão do owner.
+- `[DECIDED]` Na criação, o agente pergunta e propõe o prompt: a pessoa dá nome e propósito, o
+  agente faz até três perguntas e propõe o texto, e ela edita e salva. Dá para pular e escrever
+  sozinha. Escolhido pelo owner em 14/12/2026, contra um formulário simples e uma entrevista do zero.
 - `[OPEN]` Se o agente pode sugerir uma nota nova ("quer que eu guarde isto no contexto?") durante o
   trabalho, para a pessoa aprovar. Isso fica perto da issue #27 e por isso não entra no mapa até o
   owner decidir.
@@ -171,4 +172,5 @@ notas e arquivos de contexto por agente, e ajuste do prompt conversando com o ag
 
 Em 14/12/2026 o owner pediu o shaping desta evolução para construir depois: criação de agente
 guiada e uma aba de contexto ao lado da lista de subagentes, com o prompt inicial editável e
-espaço para informações e arquivos.
+espaço para informações e arquivos. No mesmo dia decidiu que, na criação, o agente pergunta e
+propõe o prompt, e a pessoa revisa antes de salvar.

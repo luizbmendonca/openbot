@@ -49,7 +49,7 @@ se já estiver na `main`; se não, a aba Context abre sozinha no painel direito.
 ## Direção e decisões aplicáveis
 
 [PRODUCT-CHANGE.md](../PRODUCT-CHANGE.md), em especial [Contexto não é
-memória](../PRODUCT-CHANGE.md#contexto-não-é-memória). Ponto aberto para o owner: quem escreve o
-prompt na criação. Referência no código atual: `createAgent` e `completeOnboarding` em
+memória](../PRODUCT-CHANGE.md#contexto-não-é-memória). O owner decidiu em 14/12/2026 que o agente
+pergunta e propõe o prompt. Referência no código atual: `createAgent` e `completeOnboarding` em
 `src/renderer/src/App.tsx`, o roteiro em `Conversation.tsx` e `developerInstructions` em
 `src/backend/agent-service.ts`.
