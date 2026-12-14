@@ -4,11 +4,13 @@
 //
 // It launches out/main through Electron with a fresh userData folder, a scripted stand-in for
 // `codex app-server` (scripts/e2e/fake-codex.cjs) and a local HTTP server with four fictitious
-// supplier pages, then plays the owner's scenario in the visible UI: ask for a comparison, check
-// the route, the single result card, sources, quotes, the contradiction and the invented quote;
-// open the child session; revoke a page and ask again; cancel a run whose child answers late;
-// kill the app during a run and relaunch it; approve, from the conversation itself, a page the
-// child asks for mid-run.
+// supplier pages, then plays the owner's scenario in the visible UI: ask for a comparison and
+// check the route; follow the child session in the agent's Subagents sidebar while it runs (its
+// chat, tool steps, the browser step) and once it is done; read the single result card with its
+// sources, quotes, the contradiction, the invented quote and page D, which the child found through
+// a link and cited without reading (the app reads it on submit); revoke a page from the child pane
+// and ask again; cancel a run whose child answers late; kill the app during a run and relaunch
+// it. Nothing asks the person for an approval.
 //
 // Needs Playwright (`npm i -g playwright` or a local install). On a headless Linux host the
 // script re-runs itself under `xvfb-run`. As root, Electron runs as `nobody` (its renderer does
@@ -38,6 +40,7 @@ interface Locator {
   click(options?: { timeout?: number }): Promise<void>;
   count(): Promise<number>;
   first(): Locator;
+  last(): Locator;
   nth(index: number): Locator;
   filter(options: { hasText?: string | RegExp; has?: Locator }): Locator;
   getByRole(role: string, options?: { name?: string | RegExp; exact?: boolean }): Locator;
@@ -45,6 +48,8 @@ interface Locator {
   getByText(text: string | RegExp, options?: { exact?: boolean }): Locator;
   locator(selector: string): Locator;
   innerText(): Promise<string>;
+  textContent(): Promise<string | null>;
+  getAttribute(name: string): Promise<string | null>;
   isVisible(): Promise<boolean>;
   scrollIntoViewIfNeeded(): Promise<void>;
   selectOption(value: string): Promise<unknown>;
@@ -80,10 +85,10 @@ interface RunView {
   childThreadId: string | null;
   childTurnId: string | null;
   deliveredMessageId: string | null;
-  pages: Array<{ url: string; state: string; capturePath?: string }>;
+  question: string;
+  pages: Array<{ url: string; state: string; origin: string; capturePath?: string }>;
   findings: Array<{ claim: string; url: string; quote: string; verified: boolean }>;
   pending: string[];
-  transcript: Array<{ kind: string; text: string }>;
 }
 interface BoardView {
   runs: RunView[];
@@ -210,7 +215,7 @@ writeFileSync(
   join(userData, "openbot-setup-v2.json"),
   `${JSON.stringify({ version: 2, preferredProvider: "codex", completedAt: new Date().toISOString() })}\n`,
 );
-setChild("script");
+setControl("script", "open");
 writeFileSync(codexLog, "");
 if (isRoot) {
   chmodSync(root, 0o755);
@@ -244,8 +249,9 @@ const screenshotDir = (() => {
 })();
 const screenshots: string[] = [];
 
-function setChild(mode: "script" | "hold" | "request"): void {
-  writeFileSync(controlPath, JSON.stringify({ child: mode }));
+/** What the fake child does next: the full script or "hold"; a closed gate holds its submit. */
+function setControl(child: "script" | "hold", gate: "open" | "closed"): void {
+  writeFileSync(controlPath, JSON.stringify({ child, gate }));
   if (isRoot) chownSync(controlPath, NOBODY, NOBODY);
 }
 
@@ -299,6 +305,12 @@ async function board(page: Page): Promise<BoardView> {
 
 async function shot(page: Page, name: string): Promise<void> {
   const path = join(screenshotDir, name);
+  // A side panel slides in: wait for its transition to end so the layout is final.
+  await waitUntil("the layout to settle", () =>
+    page.evaluate(() =>
+      document.getAnimations().every((animation) => !(animation instanceof CSSTransition)),
+    ),
+  );
   await page.screenshot({ path });
   screenshots.push(path);
   process.stdout.write(`screenshot ${path}\n`);
@@ -311,30 +323,76 @@ async function sendMessage(page: Page, botName: string, text: string): Promise<v
   await page.getByRole("button", { name: "Send message" }).click();
 }
 
-async function openResearchPanel(page: Page): Promise<Locator> {
-  await page.getByRole("button", { name: "Open account menu" }).click();
-  await page.getByRole("menuitem", { name: "Research" }).click();
-  const dialog = page.getByRole("dialog", { name: "Research" });
-  await dialog.waitFor();
-  return dialog;
+function subagentsToggle(page: Page): Locator {
+  return page.getByTestId("subagents-toggle");
 }
 
-async function closeResearchPanel(page: Page): Promise<void> {
-  const dialog = page.getByRole("dialog", { name: "Research" });
-  await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  await dialog.waitFor({ state: "hidden" });
+function subagentsPanel(page: Page): Locator {
+  return page.getByTestId("subagents-panel");
 }
+
+async function openSubagents(page: Page): Promise<Locator> {
+  const toggle = subagentsToggle(page);
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  const panel = subagentsPanel(page);
+  await panel.waitFor();
+  return panel;
+}
+
+async function closeSubagents(page: Page): Promise<void> {
+  const toggle = subagentsToggle(page);
+  if ((await toggle.getAttribute("aria-expanded")) === "true") await toggle.click();
+  await waitUntil(
+    "the Subagents panel to close",
+    async () => (await toggle.getAttribute("aria-expanded")) !== "true",
+  );
+}
+
+function runRow(page: Page, runId: string): Locator {
+  return subagentsPanel(page).locator(`[data-testid="subagent-row"][data-run-id="${runId}"]`);
+}
+
+function childPane(page: Page, runId: string): Locator {
+  return page.locator(`[data-testid="child-session-pane"][data-run-id="${runId}"]`);
+}
+
+/** Opens the child chat of a run from the sidebar list. */
+async function openChild(page: Page, runId: string): Promise<Locator> {
+  const pane = childPane(page, runId);
+  if ((await pane.count()) && (await pane.isVisible())) return pane;
+  await openSubagents(page);
+  const back = subagentsPanel(page).getByRole("button", { name: "Back to subagents" });
+  if (await back.count()) await back.click();
+  await runRow(page, runId).click();
+  await pane.waitFor();
+  return pane;
+}
+
+/** Opens every collapsed "Thinking" group of the child chat so its steps are visible. */
+async function expandSteps(pane: Locator): Promise<void> {
+  await pane.evaluate((element) => {
+    for (const details of element.querySelectorAll("details")) details.open = true;
+  });
+}
+
+async function toolSteps(pane: Locator): Promise<string> {
+  const steps = pane.getByTestId("tool-step");
+  const texts: string[] = [];
+  for (let index = 0; index < (await steps.count()); index += 1) {
+    texts.push((await steps.nth(index).textContent()) ?? "");
+  }
+  return texts.join("\n");
+}
+
+// Result cards of the main conversation, not the copy inside a child chat in the sidebar.
+const MAIN = ':not([data-testid="subagents-panel"] *)';
 
 function cards(page: Page): Locator {
-  return page.getByRole("article", { name: "Research result" });
+  return page.locator(`[data-testid="research-result-card"]${MAIN}`);
 }
 
 function cardFor(page: Page, runId: string): Locator {
-  return page.locator(`[data-testid="research-result-card"][data-run-id="${runId}"]`);
-}
-
-function runRow(dialog: Locator, runId: string): Locator {
-  return dialog.locator(`[data-testid="research-run"][data-research-run="${runId}"]`);
+  return page.locator(`[data-testid="research-result-card"][data-run-id="${runId}"]${MAIN}`);
 }
 
 async function newRun(page: Page, known: Set<string>, label: string): Promise<RunView> {
@@ -349,12 +407,36 @@ async function runById(page: Page, runId: string): Promise<RunView | undefined> 
   return (await board(page)).runs.find((run) => run.id === runId);
 }
 
+/** Nothing on screen asks the person to approve anything. */
+async function asksForApproval(page: Page): Promise<boolean> {
+  const text = await page.evaluate(() => document.body.innerText);
+  return /approv|aprova/i.test(text);
+}
+
+function codexMessages(): Array<{ id?: unknown; method?: string; result?: unknown }> {
+  return readFileSync(codexLog, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { id?: unknown; method?: string; result?: unknown });
+}
+
+/** Fails as soon as a result card for the run shows up within the window. */
+async function noCardFor(page: Page, runId: string, windowMs: number): Promise<boolean> {
+  const deadline = Date.now() + windowMs;
+  while (Date.now() < deadline) {
+    if ((await cardFor(page, runId).count()) > 0) return false;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return (await cardFor(page, runId).count()) === 0;
+}
+
 const COMPARE = (urls: string[]) => `Compare these suppliers: ${urls.join(" ")}`;
+const QUESTION = "Compare the CX-40 box offers of the three suppliers";
 const knownRuns = new Set<string>();
 let app: ElectronApplication | null = null;
 
 try {
-  // --- 1-3: ask for the comparison and read the result. ---
+  // --- 1: ask for the comparison; follow the child in the Subagents sidebar while it runs. ---
   let launched = await launch();
   app = launched.app;
   let page = launched.page;
@@ -375,13 +457,101 @@ try {
   // The onboarding message gets its "Ok." before the research request goes out.
   await page.getByText("Ok.", { exact: true }).first().waitFor({ timeout: 20_000 });
 
+  // The child stops before its submit until the gate opens: the running state can be seen.
+  setControl("script", "closed");
   await sendMessage(page, bot.name, COMPARE([PAGE_A, PAGE_B, PAGE_C]));
   const first = await newRun(page, knownRuns, "the first research run");
-  await cardFor(page, first.id).waitFor({ timeout: 30_000 });
-  const firstRun = (await runById(page, first.id)) as RunView;
-
   const routeMessage = page.getByText(/Route I chose: temporary helper \(ephemeral\) — because/);
+  await routeMessage.first().waitFor({ timeout: 20_000 });
   check(await routeMessage.first().isVisible(), "the agent's chosen route is visible in its reply");
+  await waitUntil("the child to reach its submit", async () => {
+    const run = await runById(page, first.id);
+    return (
+      run?.status === "running" && run.pages.some((item) => item.url === PAGE_A && item.capturePath)
+    );
+  });
+  await waitUntil(
+    "the Subagents toggle to count one running child",
+    async () =>
+      (await subagentsToggle(page).getAttribute("data-running")) === "1" &&
+      (await page.getByTestId("subagents-running-count").innerText()).trim() === "1",
+  );
+  check(true, "the Subagents toggle shows one running child");
+  await openSubagents(page);
+  const firstRow = runRow(page, first.id);
+  await firstRow.waitFor();
+  check(
+    (await firstRow.getAttribute("data-status")) === "running" &&
+      (await firstRow.getByTestId("subagent-status").innerText()).trim() === "running",
+    "the sidebar row of the child is running",
+  );
+  check(
+    (await subagentsPanel(page)
+      .getByRole("button", { name: `Open subagent ${QUESTION}` })
+      .count()) === 1,
+    "the row is named after the delegated question",
+  );
+  await shot(page, "08-barra-lateral-subagentes.png");
+
+  // --- 2: the child chat, live and then done. ---
+  let pane = await openChild(page, first.id);
+  const childLog = pane.getByRole("log", { name: "Child session" });
+  await pane.getByRole("status", { name: "Subagent is working" }).waitFor();
+  await waitUntil("the child's tool steps", async () => {
+    await expandSteps(pane);
+    const steps = await toolSteps(pane);
+    return steps.includes("openbot_research.capture_page") ? steps : undefined;
+  });
+  const liveSteps = await toolSteps(pane);
+  const liveText = await childLog.innerText();
+  check(
+    liveText.includes(QUESTION) &&
+      liveText.includes("Opening the supplier pages and following their links."),
+    "the child chat shows the question and the child's own text",
+  );
+  check(
+    liveSteps.includes(`openbot_browser.open ${PAGE_A}`) &&
+      liveSteps.includes("openbot_browser.snapshot") &&
+      liveSteps.includes(`openbot_research.read_page ${PAGE_B}`) &&
+      liveSteps.includes(`openbot_research.capture_page ${PAGE_A}`),
+    "the child chat shows its tool steps, the browser steps included",
+  );
+  check(fetchesOf(PAGE_D) === 0, "page D, only linked from A, was not fetched before the submit");
+  await pane
+    .getByTestId("tool-step")
+    .last()
+    .evaluate((element) => element.scrollIntoView({ block: "end" }));
+  await shot(page, "09-chat-filho-ao-vivo.png");
+
+  setControl("script", "open");
+  await cardFor(page, first.id).waitFor({ timeout: 30_000 });
+  await pane.getByRole("status", { name: "Subagent is working" }).waitFor({ state: "hidden" });
+  await childLog.getByTestId("research-result-card").waitFor({ timeout: 10_000 });
+  await childLog
+    .getByText("Result submitted to the agent that asked.", { exact: true })
+    .waitFor({ timeout: 10_000 });
+  await expandSteps(pane);
+  check(
+    (await toolSteps(pane)).includes("openbot_research.submit_result"),
+    "the finished child chat shows the submit step and the result",
+  );
+  check(
+    (await pane.getByTestId("subagent-status").first().innerText()).trim() === "partial",
+    "the child pane shows the run as partial",
+  );
+  await childLog
+    .getByText("Result submitted to the agent that asked.", { exact: true })
+    .evaluate((element) => element.scrollIntoView({ block: "end" }));
+  await shot(page, "10-chat-filho-concluido.png");
+
+  // --- 3: the result card in the main conversation. ---
+  const firstRun = (await runById(page, first.id)) as RunView;
+  const pageD = firstRun.pages.find((item) => item.url === PAGE_D);
+  check(
+    pageD?.origin === "cited" && pageD.state === "available" && fetchesOf(PAGE_D) > 0,
+    `the app fetched page D when the result arrived (D requests: ${fetchesOf(PAGE_D)})`,
+  );
+  await closeSubagents(page);
   const card = cardFor(page, first.id);
   check(
     (await card.getByTestId("research-route").innerText()).includes(
@@ -397,14 +567,14 @@ try {
     "status is partial (an invented quote stays pending)",
   );
   const findings = card.getByTestId("research-finding");
-  check((await findings.count()) === 4, "four findings are listed");
+  check((await findings.count()) === 5, "five findings are listed");
   for (const [url, quote] of [
     [PAGE_A, "A caixa modelo CX-40 custa R$ 4,80 por unidade"],
     [PAGE_B, "A caixa modelo CX-40 sai por R$ 3,90 a unidade"],
     [PAGE_C, "A mesma caixa modelo CX-40 sai por R$ 5,10 a unidade"],
+    [PAGE_D, "A caixa modelo CX-40 custa R$ 4,20 por unidade na Delta"],
   ] as const) {
-    const item = findings.filter({ hasText: quote });
-    const text = await item.first().innerText();
+    const text = await findings.filter({ hasText: quote }).first().innerText();
     check(
       text.includes(`Source: ${url}`) && !text.includes("not supported"),
       `verified finding shows its source and quote (${new URL(url).pathname})`,
@@ -432,50 +602,34 @@ try {
     capture && existsSync(capture) && statSync(capture).size > 100,
     "the capture of page A exists on disk",
   );
-  check(
-    (await card.getByRole("button", { name: `Open capture of ${PAGE_A}` }).count()) > 0,
-    "the card offers the capture of page A",
-  );
-  // The person's message on top: the route reply and the card header follow below it.
+  check(!(await asksForApproval(page)), "nothing on screen asks for an approval");
   await page
     .getByText(/^Compare these suppliers:/)
     .first()
     .evaluate((element) => element.scrollIntoView({ block: "start" }));
-  await page.waitForTimeout(300);
-  await shot(page, "01-rota-e-resultado-com-fontes.png");
+  await card.getByRole("region", { name: "Findings" }).scrollIntoViewIfNeeded();
+  await shot(page, "11-resultado-com-fontes.png");
 
-  // Child session in the panel.
+  // --- 4: revoke B from the child pane, then ask again. ---
   await card.getByRole("button", { name: "Open research" }).click();
-  let dialog = page.getByRole("dialog", { name: "Research" });
-  await dialog.waitFor();
-  const row = runRow(dialog, first.id);
-  const transcript = row.getByTestId("research-transcript");
-  if (!(await transcript.isVisible())) {
-    await row.getByRole("button", { name: /^Child session of / }).click();
-  }
-  const transcriptText = await transcript.innerText();
-  check(
-    transcriptText.includes("read_page") &&
-      transcriptText.includes("capture_page") &&
-      transcriptText.includes("Reading the three authorized supplier pages"),
-    "the child session transcript opens in the panel",
-  );
-  await transcript.scrollIntoViewIfNeeded();
-  await shot(page, "02-sessao-filha-no-painel.png");
-
-  // --- 4: revoke B, then ask again. ---
-  await row.getByRole("button", { name: `Revoke ${PAGE_B}` }).click();
+  pane = childPane(page, first.id);
+  await pane.waitFor();
+  const pagesRegion = pane.getByTestId("subagent-pages");
+  await pagesRegion.getByRole("button", { name: `Revoke ${PAGE_B}` }).click();
   await waitUntil("B revoked", async () =>
     (await board(page)).revocations[bot.id]?.includes(PAGE_B),
   );
-  await closeResearchPanel(page);
+  await waitUntil("B's page row to show it revoked", async () => {
+    const rows = pagesRegion.getByTestId("subagent-page").filter({ hasText: PAGE_B });
+    return (await rows.first().getAttribute("data-page-state")) === "revoked";
+  });
+  check(true, "the child pane shows page B revoked");
+  await closeSubagents(page);
   const betaFinding = cardFor(page, first.id)
     .getByTestId("research-finding")
     .filter({ hasText: "A caixa modelo CX-40 sai por R$ 3,90 a unidade" });
   await betaFinding.getByTestId("research-unsupported").waitFor({ timeout: 10_000 });
-  check(true, "after revoking B, its finding shows not supported");
-  await betaFinding.scrollIntoViewIfNeeded();
-  await shot(page, "03-pagina-b-revogada-nao-sustentado.png");
+  check(true, "after revoking B, its old finding shows not supported");
 
   const bFetchesBefore = fetchesOf(PAGE_B);
   const aFetchesBefore = fetchesOf(PAGE_A);
@@ -484,89 +638,101 @@ try {
   await cardFor(page, second.id).waitFor({ timeout: 30_000 });
   const secondRun = (await runById(page, second.id)) as RunView;
   check(
-    secondRun.pages.find((item) => item.url === PAGE_B)?.state === "pending_approval",
-    "in the new run B waits for approval instead of being authorized",
-  );
-  const secondPending = await cardFor(page, second.id)
-    .getByRole("region", { name: "Pending" })
-    .innerText();
-  check(
-    secondPending.includes(`Page waiting for approval: ${PAGE_B}`) &&
-      secondPending.includes("Finding without a verified quote: Beta sells the CX-40 box"),
-    "B's finding moved to Pending in the new result",
-  );
-  check(
     fetchesOf(PAGE_B) === bFetchesBefore && fetchesOf(PAGE_A) > aFetchesBefore,
     `B was not fetched in the second run (B requests ${bFetchesBefore} -> ${fetchesOf(PAGE_B)})`,
   );
+  check(
+    secondRun.findings.find((finding) => finding.url === PAGE_B)?.verified === false &&
+      secondRun.pending.includes(`Page revoked: ${PAGE_B}`) &&
+      secondRun.pending.some((item) =>
+        item.startsWith("Finding without a verified quote: Beta sells the CX-40 box"),
+      ),
+    "in the new run B is refused: its finding is not supported and listed as pending",
+  );
+  const secondCard = cardFor(page, second.id);
+  const secondBeta = secondCard
+    .getByTestId("research-finding")
+    .filter({ hasText: "A caixa modelo CX-40 sai por R$ 3,90 a unidade" });
+  check(
+    (await secondBeta.getByTestId("research-unsupported").count()) === 1 &&
+      (await secondCard.getByRole("region", { name: "Pending" }).innerText()).includes(
+        `Page revoked: ${PAGE_B}`,
+      ),
+    "the new result card shows B not supported and pending",
+  );
   check((await cards(page).count()) === 2, "one new result card for the second run");
-  await cardFor(page, second.id).scrollIntoViewIfNeeded();
-  await shot(page, "04-nova-pesquisa-b-pendente.png");
+  pane = await openChild(page, second.id);
+  await expandSteps(pane);
+  check(
+    (await toolSteps(pane)).includes(`openbot_research.read_page ${PAGE_B} (failed)`),
+    "the child chat shows the read of B refused",
+  );
+  await closeSubagents(page);
+  await secondCard
+    .getByRole("region", { name: "Pending" })
+    .evaluate((element) => element.scrollIntoView({ block: "end" }));
+  await shot(page, "12-pagina-revogada.png");
 
   // --- 5: cancel a run whose child is stalled and answers late. ---
-  setChild("hold");
+  setControl("hold", "open");
   await sendMessage(page, bot.name, COMPARE([PAGE_A, PAGE_C]));
   const third = await newRun(page, knownRuns, "the cancelled research run");
+  pane = await openChild(page, third.id);
   await waitUntil("the stalled child to read page A", async () => {
     const run = await runById(page, third.id);
+    await expandSteps(pane);
     return (
       run?.status === "running" &&
       run.childTurnId &&
-      run.transcript.some((entry) => entry.text.includes("read_page"))
+      (await toolSteps(pane)).includes(`openbot_research.read_page ${PAGE_A}`)
     );
   });
-  dialog = await openResearchPanel(page);
-  await runRow(dialog, third.id)
-    .getByRole("button", { name: /^Cancel research / })
-    .click();
-  await waitUntil("the late submit to be answered", async () =>
-    readFileSync(codexLog, "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { id?: unknown; method?: string; result?: unknown })
-      .find((message) => String(message.id).startsWith("late-submit-") && !message.method),
+  await pane.getByRole("button", { name: "Cancel research" }).click();
+  const lateAnswer = await waitUntil("the late submit to be answered", async () =>
+    codexMessages().find(
+      (message) => String(message.id).startsWith("late-submit-") && !message.method,
+    ),
   );
-  await page.waitForTimeout(5_000);
-  const cancelled = (await runById(page, third.id)) as RunView;
-  const lateAnswer = readFileSync(codexLog, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as { id?: unknown; method?: string; result?: unknown })
-    .find((message) => String(message.id).startsWith("late-submit-") && !message.method);
   check(
-    JSON.stringify(lateAnswer?.result).includes("no longer active"),
+    JSON.stringify(lateAnswer.result).includes("no longer active"),
     "the child's late submit is refused",
   );
+  await waitUntil(
+    "the child pane to show the run cancelled",
+    async () =>
+      (await pane.getByTestId("subagent-status").first().innerText()).trim() === "cancelled",
+  );
+  check(true, "the child pane shows the run as cancelled");
+  await shot(page, "13-pesquisa-cancelada.png");
+  check(await noCardFor(page, third.id, 10_000), "no result card arrived within 10 s");
+  const cancelled = (await runById(page, third.id)) as RunView;
   check(
-    cancelled.status === "cancelled" && cancelled.deliveredMessageId === null,
+    cancelled.status === "cancelled" &&
+      cancelled.deliveredMessageId === null &&
+      (await cards(page).count()) === 2,
     "the run is cancelled and delivered nothing",
   );
-  check(
-    (await runRow(dialog, third.id).getByTestId("research-status").innerText()).trim() ===
-      "cancelled",
-    "the panel shows the run as cancelled",
-  );
-  await shot(page, "05-pesquisa-cancelada.png");
-  await closeResearchPanel(page);
-  check(
-    (await cards(page).count()) === 2 && (await cardFor(page, third.id).count()) === 0,
-    "no result card arrived within 5 s after cancelling",
-  );
+  await closeSubagents(page);
 
   // --- 6: kill the app during a run, then relaunch with the same userData. ---
   await sendMessage(page, bot.name, COMPARE([PAGE_A, PAGE_C]));
   const fourth = await newRun(page, knownRuns, "the run interrupted by the restart");
-  await waitUntil("the fourth child to start", async () => {
+  const savedChat = join(userData, "research", fourth.id, "conversation.json");
+  await waitUntil("the fourth child chat to be saved with its first step", async () => {
     const run = await runById(page, fourth.id);
-    return run?.status === "running" && run.childTurnId;
+    return (
+      run?.status === "running" &&
+      run.childTurnId &&
+      existsSync(savedChat) &&
+      readFileSync(savedChat, "utf8").includes("read_page")
+    );
   });
   const killed = app.process();
   const exited = new Promise((resolve) => killed.once("exit", resolve));
   killed.kill("SIGKILL");
   await exited;
   app = null;
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
-  setChild("script");
+  setControl("script", "open");
 
   launched = await launch();
   app = launched.app;
@@ -579,15 +745,12 @@ try {
     interrupted?.status === "interrupted" && interrupted.deliveredMessageId === null,
     "the run killed mid-way is interrupted and delivered nothing",
   );
-  await page.waitForTimeout(3_000);
-  check(
-    (await cards(page).count()) === 2 && (await cardFor(page, fourth.id).count()) === 0,
-    "no result card was added after the relaunch",
-  );
+  check(await noCardFor(page, fourth.id, 3_000), "no result card was added after the relaunch");
+  check((await cards(page).count()) === 2, "the conversation still has its two result cards");
   const kept = afterRestart.runs.find((run) => run.id === first.id);
   check(
     afterRestart.runs.length === 4 &&
-      kept?.findings.filter((finding) => finding.verified).length === 3 &&
+      kept?.findings.filter((finding) => finding.verified).length === 4 &&
       kept.pages.find((item) => item.url === PAGE_A)?.capturePath,
     "earlier runs, sources, quotes and the capture are still there",
   );
@@ -600,63 +763,36 @@ try {
       .count()) === 1,
     "after the restart B's old finding is still not supported",
   );
-  dialog = await openResearchPanel(page);
+  await openSubagents(page);
+  await runRow(page, fourth.id).waitFor();
+  const statuses: Record<string, string | null> = {};
+  for (const run of [first, second, third, fourth]) {
+    statuses[run.id] = await runRow(page, run.id).getAttribute("data-status");
+  }
   check(
-    (await runRow(dialog, fourth.id).getByTestId("research-status").innerText()).trim() ===
-      "interrupted",
-    "the panel shows the killed run as interrupted",
+    statuses[first.id] === "partial" &&
+      statuses[second.id] === "partial" &&
+      statuses[third.id] === "cancelled" &&
+      statuses[fourth.id] === "interrupted",
+    `the sidebar lists the four runs with their states (${Object.values(statuses).join(", ")})`,
   );
+  check(!(await asksForApproval(page)), "after the restart nothing asks for an approval");
+  await shot(page, "14-apos-reinicio.png");
+  pane = await openChild(page, fourth.id);
+  const restoredLog = pane.getByRole("log", { name: "Child session" });
+  await restoredLog.getByText(QUESTION).first().waitFor({ timeout: 10_000 });
+  await expandSteps(pane);
   check(
-    (await dialog.getByTestId("research-run").count()) === 4,
-    "the panel still lists all four runs",
+    (await toolSteps(pane)).includes(`openbot_research.read_page ${PAGE_A}`) &&
+      (await pane.getByRole("status", { name: "Subagent is working" }).count()) === 0,
+    "the interrupted child's chat is still readable after the restart",
   );
-  await shot(page, "06-reinicio-interrompida-dados-mantidos.png");
-  await closeResearchPanel(page);
-
-  // --- 7: the child asks for a fourth page mid-run; the person approves it in the conversation. ---
-  setChild("request");
-  await sendMessage(page, bot.name, COMPARE([PAGE_A]));
-  const fifth = await newRun(page, knownRuns, "the run that asks for page D");
-  const notice = page.getByRole("region", { name: "Research approval" });
-  await notice.waitFor({ timeout: 20_000 });
-  const asking = (await runById(page, fifth.id)) as RunView;
-  const noticeText = await notice.innerText();
+  pane = await openChild(page, first.id);
+  await expandSteps(pane);
   check(
-    asking.status === "running" &&
-      asking.pages.some((item) => item.url === PAGE_D && item.state === "pending_approval") &&
-      noticeText.includes(PAGE_D) &&
-      noticeText.includes("Reason: Delta is a fourth supplier of the same CX-40 box"),
-    "the conversation shows the child's request for page D with its reason",
+    (await toolSteps(pane)).includes(`openbot_browser.open ${PAGE_A}`),
+    "the first child's chat is still readable after the restart",
   );
-  check(fetchesOf(PAGE_D) === 0, "page D is not fetched before the person approves it");
-  check(
-    (await notice.getByRole("button", { name: "Open research" }).count()) === 1,
-    "the notice offers Open research",
-  );
-  await notice.scrollIntoViewIfNeeded();
-  await shot(page, "07-aprovacao-na-conversa.png");
-  const turnBeforeApproval = asking.childTurnId;
-  await notice.getByRole("button", { name: `Approve ${PAGE_D}` }).click();
-  await notice.waitFor({ state: "hidden", timeout: 10_000 });
-  check(true, "the notice goes away once the page is approved");
-  await cardFor(page, fifth.id).waitFor({ timeout: 30_000 });
-  const approved = (await runById(page, fifth.id)) as RunView;
-  check(
-    approved.status === "completed" &&
-      approved.childTurnId === turnBeforeApproval &&
-      approved.pages.find((item) => item.url === PAGE_D)?.state === "authorized" &&
-      fetchesOf(PAGE_D) > 0,
-    "the child read page D in the same turn after the approval",
-  );
-  const deltaFinding = cardFor(page, fifth.id)
-    .getByTestId("research-finding")
-    .filter({ hasText: "A caixa modelo CX-40 custa R$ 4,20 por unidade na Delta" });
-  const deltaText = await deltaFinding.first().innerText();
-  check(
-    deltaText.includes(`Source: ${PAGE_D}`) && !deltaText.includes("not supported"),
-    "the result cites page D with a verified quote",
-  );
-  setChild("script");
 } catch (error) {
   failures.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
 } finally {
@@ -692,7 +828,7 @@ if (missing.length) {
 }
 process.stdout.write(
   `\n${results.length} checks passed. Screenshots in ${screenshotDir}: ${readdirSync(screenshotDir)
-    .filter((name) => /^0\d-.*\.png$/.test(name))
+    .filter((name) => /^\d\d-.*\.png$/.test(name))
     .join(", ")}\n`,
 );
 rmSync(root, { recursive: true, force: true });

@@ -2,10 +2,11 @@
 // A scripted stand-in for `codex app-server`, used only by scripts/research-e2e.ts.
 // It speaks the JSON-RPC lines Bastion uses and plays two parts:
 // - the parent agent: a person's message with supplier URLs makes it call openbot.research;
-// - the research child: it reads the authorized pages, captures one and submits a result,
-//   or (control file "hold") reads one page and waits until it is interrupted, then submits late,
-//   or (control file "request") reads page A, then a fourth page (D) nobody suggested, and
-//   submits a result that cites it.
+// - the research child: it opens page A in the app's browser, finds page D through a link on A,
+//   reads A, B and C with read_page, captures A and submits a result that also cites D (never read:
+//   the app must fetch it when the result arrives); or (control file child "hold") reads page A
+//   and waits until it is interrupted, then submits late. With control gate "closed" the child
+//   waits before submitting until the gate is "open".
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
 // OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
 const fs = require("node:fs");
@@ -78,31 +79,33 @@ const RESULT = {
   pending: [],
 };
 
+const DELTA_QUOTE = "A caixa modelo CX-40 custa R$ 4,20 por unidade na Delta";
+
+// A step is a call; `arguments` may depend on what earlier calls returned (ctx).
 const CHILD_SCRIPT = [
+  { namespace: "openbot_browser", tool: "open", arguments: { url: PAGE.a } },
+  { namespace: "openbot_browser", tool: "snapshot", arguments: (ctx) => ({ tabId: ctx.tabId }) },
   { tool: "read_page", arguments: { url: PAGE.a } },
   { tool: "read_page", arguments: { url: PAGE.b } },
   { tool: "read_page", arguments: { url: PAGE.c } },
   { tool: "capture_page", arguments: { url: PAGE.a } },
-  { tool: "submit_result", arguments: RESULT },
-];
-const REQUEST_SCRIPT = [
-  { tool: "read_page", arguments: { url: PAGE.a } },
-  { tool: "read_page", arguments: { url: PAGE.d } },
   {
     tool: "submit_result",
-    arguments: {
-      summary: "Delta is cheaper than Alfa for the CX-40 box.",
-      findings: [
-        RESULT.findings[0],
-        {
-          claim: "Delta sells the CX-40 box for R$ 4,20",
-          url: PAGE.d,
-          quote: "A caixa modelo CX-40 custa R$ 4,20 por unidade na Delta",
-        },
-      ],
-      contradictions: [],
-      pending: [],
-    },
+    gate: true,
+    arguments: (ctx) => ({
+      ...RESULT,
+      findings: ctx.linkedPage
+        ? [
+            ...RESULT.findings,
+            // Found through the link on A and never read: the app reads it on submit.
+            {
+              claim: "Delta sells the CX-40 box for R$ 4,20",
+              url: ctx.linkedPage,
+              quote: DELTA_QUOTE,
+            },
+          ]
+        : RESULT.findings,
+    }),
   },
 ];
 const HOLD_SCRIPT = [{ tool: "read_page", arguments: { url: PAGE.a } }];
@@ -137,8 +140,13 @@ function childMode() {
   }
 }
 
-function agentMessage(threadId, turnId, text) {
-  const item = { type: "agentMessage", id: `message-${turnId}`, text, phase: "final_answer" };
+function agentMessage(threadId, turnId, text, suffix = "") {
+  const item = {
+    type: "agentMessage",
+    id: `message-${turnId}${suffix}`,
+    text,
+    phase: "final_answer",
+  };
   write({
     method: "item/agentMessage/delta",
     params: { threadId, turnId, itemId: item.id, delta: text },
@@ -160,12 +168,21 @@ function completeParentTurn(threadId, turnId, text) {
   });
 }
 
+function gateClosed() {
+  try {
+    return JSON.parse(fs.readFileSync(controlPath, "utf8")).gate === "closed";
+  } catch {
+    return false;
+  }
+}
+
 function nextChildCall(turnId, index) {
   const turn = researchTurns.get(turnId);
   if (!turn || turn.done) return;
   if (index >= turn.calls.length) {
     if (turn.mode === "hold") return;
     turn.done = true;
+    agentMessage(turn.threadId, turnId, "Result submitted to the agent that asked.", "final");
     write({
       method: "turn/completed",
       params: { threadId: turn.threadId, turn: { id: turnId, status: "completed" } },
@@ -173,6 +190,10 @@ function nextChildCall(turnId, index) {
     return;
   }
   const call = turn.calls[index];
+  if (call.gate && gateClosed()) {
+    setTimeout(() => nextChildCall(turnId, index), 100);
+    return;
+  }
   setTimeout(() => {
     if (turn.done) return;
     write({
@@ -182,12 +203,30 @@ function nextChildCall(turnId, index) {
         threadId: turn.threadId,
         turnId,
         callId: `child-${turnId}-${index}`,
-        namespace: "openbot_research",
+        namespace: call.namespace || "openbot_research",
         tool: call.tool,
-        arguments: call.arguments,
+        arguments: typeof call.arguments === "function" ? call.arguments(turn.ctx) : call.arguments,
       },
     });
   }, 150);
+}
+
+/** Keeps what the child needs from a tool answer: the tab it opened and the link it found. */
+function childToolAnswered(turnId, index, result) {
+  const turn = researchTurns.get(turnId);
+  const call = turn?.calls[index];
+  if (call?.namespace !== "openbot_browser") return;
+  const text = result?.contentItems?.[0]?.text || "";
+  if (call.tool === "open") {
+    try {
+      turn.ctx.tabId = JSON.parse(text).tab.id;
+    } catch {
+      turn.ctx.tabId = "";
+    }
+  }
+  if (call.tool === "snapshot" && text.includes("fornecedor-d")) {
+    turn.ctx.linkedPage = PAGE.d;
+  }
 }
 
 function startResearchTurn(message) {
@@ -197,12 +236,13 @@ function startResearchTurn(message) {
   researchTurns.set(turnId, {
     threadId,
     mode,
-    calls: mode === "hold" ? HOLD_SCRIPT : mode === "request" ? REQUEST_SCRIPT : CHILD_SCRIPT,
+    calls: mode === "hold" ? HOLD_SCRIPT : CHILD_SCRIPT,
+    ctx: {},
     done: false,
   });
   write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
   write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
-  agentMessage(threadId, turnId, "Reading the three authorized supplier pages one by one.");
+  agentMessage(threadId, turnId, "Opening the supplier pages and following their links.");
   nextChildCall(turnId, 0);
 }
 
@@ -291,7 +331,10 @@ function handle(message) {
       return;
     }
     const match = typeof id === "string" ? /^child-call-(.+)-(\d+)$/.exec(id) : null;
-    if (match) nextChildCall(match[1], Number(match[2]) + 1);
+    if (match) {
+      childToolAnswered(match[1], Number(match[2]), message.result);
+      nextChildCall(match[1], Number(match[2]) + 1);
+    }
     return;
   }
   switch (method) {
