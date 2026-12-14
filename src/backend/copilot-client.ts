@@ -334,7 +334,8 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       await sdk.listModels();
     } catch (error) {
       if (isConnectionClosed(error)) throw error;
-      if (isCopilotNoAccess(error)) throw new CopilotAccessError(login);
+      const reason = copilotNoAccessReason(error);
+      if (reason) throw new CopilotAccessError(login, reason);
     }
   }
 
@@ -860,38 +861,86 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
   }
 }
 
-/** The GitHub account is signed in but has no Copilot entitlement. */
+/** Why the Copilot service refused a signed-in account. */
+export type CopilotNoAccessReason = "entitlement" | "policy" | "token";
+
+/** The GitHub account is signed in but may not use Copilot. */
 export class CopilotAccessError extends CodexCliError {
-  constructor(readonly login: string | null) {
-    super(copilotNoAccessMessage(login), "invalid");
+  constructor(
+    readonly login: string | null,
+    readonly reason: CopilotNoAccessReason = "entitlement",
+  ) {
+    super(copilotNoAccessMessage(login, reason), "invalid");
     this.name = "CopilotAccessError";
   }
 }
 
-export function copilotNoAccessMessage(login: string | null): string {
+export function copilotNoAccessMessage(
+  login: string | null,
+  reason: CopilotNoAccessReason = "entitlement",
+): string {
   const account = login
     ? `Your GitHub account (@${login.replace(/^@/, "")})`
     : "Your GitHub account";
+  if (reason === "policy") {
+    return `${account} cannot use Copilot here: an enterprise or organization policy must allow it. Ask your organization admin to enable Copilot for your account.`;
+  }
+  if (reason === "token") {
+    return "The GitHub token Copilot is using does not have the Copilot Requests permission. Sign in again with `copilot login`, or use a token with that permission.";
+  }
   return `${account} has no Copilot access. Turn on Copilot Free or a plan at github.com/settings/copilot.`;
 }
 
-const NO_ACCESS_WORDING =
-  /not authorized to use this Copilot feature|\bno_access\b|\b(?:HTTP|status(?:\s*code)?)\W{0,3}403\b|\b403\W{0,3}Forbidden\b/i;
+/**
+ * Sign-in guidance. The managed runtime has no `copilot` command of its own; it accepts the
+ * login saved by an installed Copilot CLI or by the GitHub CLI (`gh`).
+ */
+export function copilotSignInMessage(source: CopilotCliInfo["source"]): string {
+  if (source === "managed") {
+    return `Sign in to GitHub Copilot: install the Copilot CLI (npm i -g @github/copilot, brew install copilot-cli or winget install GitHub.Copilot) and run \`copilot login\`, or sign in with \`gh auth login\`; then choose Copilot again. ${APP_NAME} keeps using its own compatible runtime.`;
+  }
+  return "Run `copilot login` to use GitHub Copilot.";
+}
+
+const POLICY_WORDING =
+  /requires an enterprise or organi[sz]ation policy|enterprise or organi[sz]ation policy to be enabled/i;
+const TOKEN_WORDING = /(?:access )?token does not have Copilot Requests/i;
+const NO_ACCESS_WORDING = new RegExp(
+  [
+    "not authorized to use (?:this )?Copilot",
+    "not licensed to use Copilot",
+    "Copilot Pro trials? (?:have|has) been (?:temporarily )?paused",
+    "does not have Copilot Requests",
+    "\\bno_access\\b",
+    "list(?:ing)? models:?\\s*403\\b",
+  ].join("|"),
+  "i",
+);
+/** A 403 the runtime attributes to Copilot by name (a host such as githubcopilot.com is not). */
+const COPILOT_403 = /\b403\b[^\n]*\bcopilot\b|\bcopilot\b[^\n]*\b403\b/i;
 
 /**
- * The Copilot service refused the account (HTTP 403, `no_access`). A transport, DNS, timeout or
- * server failure never counts: those say nothing about the entitlement.
+ * Why the Copilot service refused the account, or null. Only Copilot's own refusal counts: a
+ * transport, DNS, timeout or server failure, or a bare `403 Forbidden` from a proxy, says nothing
+ * about the entitlement.
  */
-export function isCopilotNoAccess(error: unknown): boolean {
-  if (isConnectionClosed(error)) return false;
+export function copilotNoAccessReason(error: unknown): CopilotNoAccessReason | null {
+  if (isConnectionClosed(error)) return null;
   const message = error instanceof Error ? error.message : String(error);
-  if (NO_ACCESS_WORDING.test(message)) return true;
   const data =
     isRecord(error) || error instanceof Error ? (error as { data?: unknown }).data : null;
-  if (!isRecord(data)) return false;
-  const status = data.status ?? data.statusCode;
-  if (status === 403) return true;
-  return typeof data.message === "string" && NO_ACCESS_WORDING.test(data.message);
+  const detail = isRecord(data) && typeof data.message === "string" ? data.message : "";
+  const status = isRecord(data) ? (data.status ?? data.statusCode) : undefined;
+  const text = `${message}\n${detail}`;
+  if (POLICY_WORDING.test(text)) return "policy";
+  if (TOKEN_WORDING.test(text)) return "token";
+  if (NO_ACCESS_WORDING.test(text) || COPILOT_403.test(text)) return "entitlement";
+  if (status === 403 && /\bcopilot\b/i.test(text)) return "entitlement";
+  return null;
+}
+
+export function isCopilotNoAccess(error: unknown): boolean {
+  return copilotNoAccessReason(error) !== null;
 }
 
 export function copilotToolName(namespace: string | null, tool: string): string {

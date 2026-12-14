@@ -1656,6 +1656,63 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     expect((await service.readConversation("scout")).activeTurnId).toBe("claude-turn-2");
   });
 
+  it("tells a signed-out person on the managed Copilot runtime how to sign in without a copilot command", async () => {
+    const copilot = fakeCopilot({
+      configure: (sdk) => {
+        sdk.auth = { isAuthenticated: false, statusMessage: "Not logged in" };
+      },
+    });
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("Missing Copilot runtime.");
+    const allowRetry = vi.fn();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: {
+        ...copilot.options.providers,
+        copilot: {
+          ...runtime,
+          resolveCli: async () => ({
+            executable: join(root, "copilot-runtime"),
+            version: "1.0.112",
+            source: "managed",
+          }),
+          allowRetry,
+        },
+      },
+    });
+    const status = await service.checkProvider("copilot");
+    expect(allowRetry).toHaveBeenCalledTimes(1);
+    expect(status).toMatchObject({ state: "sign-in-required" });
+    expect(status.message).toBe(
+      "Sign in to GitHub Copilot: install the Copilot CLI (npm i -g @github/copilot, brew install copilot-cli or winget install GitHub.Copilot) and run `copilot login`, or sign in with `gh auth login`; then choose Copilot again. Bastion keeps using its own compatible runtime.",
+    );
+  });
+
+  it("never starts a provider runtime while stopping", async () => {
+    const resolveCli = vi.fn(async () => ({
+      executable: join(root, "copilot"),
+      version: "1.0.112",
+    }));
+    const cancel = vi.fn();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: {
+        copilot: {
+          resolveCli,
+          createClient: () => {
+            throw new Error("not used");
+          },
+          probe: async () => ({ version: null, message: null }),
+          cancel,
+        },
+      },
+    });
+    await service.stop();
+    expect(cancel).toHaveBeenCalled();
+    await expect(service.ensureProvider("copilot")).rejects.toThrow("while Bastion stops");
+    expect(resolveCli).not.toHaveBeenCalled();
+  });
+
   it("keeps another provider's ask-user prompt when one provider's runtime exits", async () => {
     const copilot = fakeCopilot({ healthCheckIntervalMs: 20 });
     const claude = fakeClaudeRuntime();

@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { appendFile, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -11,9 +11,11 @@ import { CopilotAgentClient } from "./copilot-client";
 import {
   COPILOT_RUNTIME_CLI_VERSION,
   COPILOT_RUNTIME_PACKAGES,
+  COPILOT_RUNTIME_RETRY_COOLDOWN_MS,
   COPILOT_RUNTIME_VERSION,
   CopilotRuntimeInstaller,
   CopilotRuntimeResolver,
+  copilotRuntimePlatform,
   type FetchLike,
 } from "./copilot-runtime";
 import { FakeCopilotSdk } from "./testing/copilot-sdk-fake";
@@ -33,6 +35,7 @@ describe("pinned Copilot runtime table", () => {
     const sdk = JSON.parse(
       await readFile(join("node_modules", "@github", "copilot-sdk", "package.json"), "utf8"),
     ) as { version: string; copilotCliVersion: string };
+    const lock = await readFile("bun.lock", "utf8");
     expect(COPILOT_RUNTIME_VERSION).toBe(sdk.version);
     expect(COPILOT_RUNTIME_CLI_VERSION).toBe(sdk.copilotCliVersion);
     for (const [platform, pinned] of Object.entries(COPILOT_RUNTIME_PACKAGES)) {
@@ -40,7 +43,27 @@ describe("pinned Copilot runtime table", () => {
         `https://registry.npmjs.org/@github/copilot-sdk-${platform}/-/copilot-sdk-${platform}-${sdk.version}.tgz`,
       );
       expect(pinned.integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/u);
+      // The same hashes bun.lock records for the SDK's platform packages.
+      expect(lock).toMatch(
+        new RegExp(
+          `"@github/copilot-sdk-${platform}@${sdk.version}"[^\\n]*"${escapeRegExp(pinned.integrity)}"`,
+          "u",
+        ),
+      );
     }
+    expect(Object.keys(COPILOT_RUNTIME_PACKAGES)).toHaveLength(8);
+  });
+
+  it("maps musl Linux to its own runtime and detects the C library only when used", () => {
+    expect(copilotRuntimePlatform("linux", "x64", true)).toBe("linuxmusl-x64");
+    expect(copilotRuntimePlatform("linux", "arm64", false)).toBe("linux-arm64");
+    expect(copilotRuntimePlatform("win32", "ia32", false)).toBeNull();
+    expect(copilotRuntimePlatform("freebsd", "x64", false)).toBeNull();
+    const getReport = vi.spyOn(process.report, "getReport");
+    const installer = new CopilotRuntimeInstaller({ rootDirectory: join(root, "runtime") });
+    expect(getReport).not.toHaveBeenCalled();
+    void installer.supported;
+    getReport.mockRestore();
   });
 });
 
@@ -111,19 +134,75 @@ describe("CopilotRuntimeInstaller", () => {
     expect(await readdir(root)).toEqual(["runtime"]);
   });
 
-  it("reports an offline download clearly and retries on the next ensure", async () => {
+  it("reports an offline download, keeps reporting it without downloading again, and retries when asked or later", async () => {
     const archive = runtimeArchive();
     const online = fakeFetch(archive);
     let offline = true;
-    const installer = installerFor(archive, async (url, init) => {
-      if (offline) throw new TypeError("fetch failed");
-      return online.fetch(url, init);
-    });
-
-    await expect(installer.ensure()).rejects.toThrow(
-      "Could not download the Copilot runtime (fetch failed). Check your internet connection",
+    let attempts = 0;
+    let now = 1_000_000;
+    const installer = installerFor(
+      archive,
+      async (url, init) => {
+        attempts += 1;
+        if (offline) throw new TypeError("fetch failed");
+        return online.fetch(url, init);
+      },
+      () => now,
     );
+
+    const message =
+      "Could not download the Copilot runtime (fetch failed). Check your internet connection";
+    await expect(installer.ensure()).rejects.toThrow(message);
+    // Ordinary use within the cooldown reports the same failure without another 85 MB download.
+    await expect(installer.ensure()).rejects.toThrow(message);
+    expect(attempts).toBe(1);
+    now += COPILOT_RUNTIME_RETRY_COOLDOWN_MS;
+    await expect(installer.ensure()).rejects.toThrow(message);
+    expect(attempts).toBe(2);
+
+    // Choosing Copilot again retries at once.
     offline = false;
+    installer.allowRetry();
+    await expect(installer.ensure()).resolves.toMatchObject({ source: "managed" });
+    expect(attempts).toBe(3);
+  });
+
+  it("releases the response body of a refused download", async () => {
+    const archive = runtimeArchive();
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    const installer = installerFor(archive, async () => new Response(body, { status: 503 }));
+    await expect(installer.ensure()).rejects.toThrow("(HTTP 503)");
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it("rejects a duplicate archive entry as a corrupt archive", async () => {
+    const archive = runtimeArchive({}, [{ name: "package/builtin/a.txt", content: "again" }]);
+    const installer = installerFor(archive, fakeFetch(archive).fetch);
+    await expect(installer.ensure()).rejects.toThrow(
+      "The Copilot runtime archive was rejected: duplicate entry package/builtin/a.txt.",
+    );
+  });
+
+  it("treats an install whose files changed size as not installed", async () => {
+    const archive = runtimeArchive();
+    const { fetch, calls } = fakeFetch(archive);
+    const installer = installerFor(archive, fetch);
+    await installer.ensure();
+    await appendFile(join(root, "runtime", "1.0.34-linux-x64", "builtin", "a.txt"), "!");
+    await expect(installer.installed()).resolves.toBeNull();
+    await expect(installer.ensure()).resolves.toMatchObject({ source: "managed" });
+    expect(calls()).toBe(2);
+  });
+
+  it("starts no download after cancel() until resume()", async () => {
+    const archive = runtimeArchive();
+    const { fetch, calls } = fakeFetch(archive);
+    const installer = installerFor(archive, fetch);
+    installer.cancel();
+    await expect(installer.ensure()).rejects.toThrow("cancelled");
+    expect(calls()).toBe(0);
+    installer.resume();
     await expect(installer.ensure()).resolves.toMatchObject({ source: "managed" });
   });
 
@@ -203,9 +282,21 @@ describe("CopilotRuntimeResolver", () => {
     expect(client.cli).toMatchObject({ source: "managed", version: "1.0.112" });
     expect(started).toEqual(["/usr/local/bin/copilot", client.cli.executable]);
     expect(calls()).toBe(1);
-    // The incompatible CLI is skipped from then on.
+    // The incompatible CLI is skipped from then on, also after a relaunch.
     await expect(resolver.resolve()).resolves.toMatchObject({ source: "managed" });
     await client.stop();
+    const relaunched = resolverFor(installerFor(archive, fetch), async () => ({
+      executable: "/usr/local/bin/copilot",
+      version: "1.0.125",
+    }));
+    await expect(relaunched.resolve()).resolves.toMatchObject({ source: "managed" });
+    // An updated CLI is tried again.
+    const updated = resolverFor(installerFor(archive, fetch), async () => ({
+      executable: "/usr/local/bin/copilot",
+      version: "1.0.126",
+    }));
+    await expect(updated.resolve()).resolves.toMatchObject({ source: "installed" });
+    expect(calls()).toBe(1);
   });
 
   it("never downloads in place of an explicit OPENBOT_COPILOT_PATH", async () => {
@@ -274,11 +365,20 @@ function fakeFetch(archive: Buffer): { fetch: FetchLike; calls: () => number } {
   return { fetch, calls: () => fetch.mock.calls.length };
 }
 
-function installerFor(expectedArchive: Buffer, fetch: FetchLike): CopilotRuntimeInstaller {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function installerFor(
+  expectedArchive: Buffer,
+  fetch: FetchLike,
+  now?: () => number,
+): CopilotRuntimeInstaller {
   const integrity = `sha512-${createHash("sha512").update(expectedArchive).digest("base64")}`;
   return new CopilotRuntimeInstaller({
     rootDirectory: join(root, "runtime"),
     fetch,
+    now,
     platform: "linux-x64",
     packages: {
       ...COPILOT_RUNTIME_PACKAGES,

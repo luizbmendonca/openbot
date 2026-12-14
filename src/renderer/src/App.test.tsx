@@ -923,6 +923,51 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.queryByRole("heading", { name: "Chief" })).not.toBeInTheDocument();
   });
 
+  it("tells the person Copilot may download its runtime and shows the download progress", async () => {
+    vi.mocked(window.openbot.getSetupState).mockResolvedValueOnce({
+      completed: false,
+      preferredProvider: null,
+    });
+    const status = copilotStatus();
+    status.providers = status.providers?.map((provider) =>
+      provider.id === "copilot"
+        ? {
+            id: "copilot",
+            state: "not-started",
+            version: null,
+            message:
+              "Bastion downloads the Copilot runtime (85 MB) the first time you use Copilot.",
+          }
+        : provider,
+    );
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce(status);
+    render(() => <App />);
+
+    const providers = await screen.findByRole("radiogroup", { name: "Default provider" });
+    await fireEvent.click(within(providers).getByRole("radio", { name: /GitHub Copilot/ }));
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "GitHub Copilot is not verified yet. Bastion checks it when you continue. Bastion downloads the Copilot runtime (85 MB) the first time you use Copilot.",
+    );
+
+    const progress = structuredClone(status);
+    progress.providers = progress.providers?.map((provider) =>
+      provider.id === "copilot"
+        ? {
+            id: "copilot",
+            state: "checking",
+            version: null,
+            message: "Downloading the Copilot runtime (85 MB)… 40%",
+          }
+        : provider,
+    );
+    emitAgentEvent?.({ type: "status", status: progress });
+    await waitFor(() =>
+      expect(screen.getByRole("note")).toHaveTextContent(
+        "Downloading the Copilot runtime (85 MB)… 40%",
+      ),
+    );
+  });
+
   it("shows a stored Copilot model that is missing from the catalog by its id", async () => {
     vi.mocked(window.openbot.agent.listBots).mockResolvedValueOnce([
       { ...BOTS[0], model: "copilot:gpt-9-preview" },

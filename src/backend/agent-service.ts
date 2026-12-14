@@ -55,8 +55,8 @@ import {
   snapshotFromThread,
   sortConversationMessages,
 } from "./conversation-snapshots";
-import { CopilotAgentClient } from "./copilot-client";
-import { CopilotRuntimeInstaller, CopilotRuntimeResolver } from "./copilot-runtime";
+import { CopilotAgentClient, copilotSignInMessage } from "./copilot-client";
+import { CopilotRuntimeInstaller, CopilotRuntimeResolver, type FetchLike } from "./copilot-runtime";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import {
   type AccountRateLimitResult,
@@ -200,10 +200,16 @@ export interface AgentProviderRuntime {
   probe?: () => Promise<{ version: string | null; message: string | null }>;
   /** Stops work in flight, such as a download, when the service stops. */
   cancel?: () => void;
+  /** The service started again after cancel(). */
+  resume?: () => void;
+  /** The person chose this provider again: retry a failed install without waiting. */
+  allowRetry?: () => void;
 }
 
 export interface AgentServiceOptions {
   providers?: Partial<Record<AgentProvider, AgentProviderRuntime>>;
+  /** Downloads the Copilot runtime; the app passes Electron's net.fetch so proxies apply. */
+  copilotFetch?: FetchLike;
 }
 
 const DEFAULT_PROVIDER_RUNTIMES: Record<Exclude<AgentProvider, "copilot">, AgentProviderRuntime> = {
@@ -218,10 +224,11 @@ const DEFAULT_PROVIDER_RUNTIMES: Record<Exclude<AgentProvider, "copilot">, Agent
 };
 
 /** Copilot: the installed CLI when compatible, else the pinned runtime downloaded on first use. */
-function copilotProviderRuntime(userDataPath: string): AgentProviderRuntime {
+function copilotProviderRuntime(userDataPath: string, fetch?: FetchLike): AgentProviderRuntime {
   const resolver = new CopilotRuntimeResolver({
     installer: new CopilotRuntimeInstaller({
       rootDirectory: join(userDataPath, "copilot-runtime"),
+      fetch,
     }),
   });
   return {
@@ -232,6 +239,8 @@ function copilotProviderRuntime(userDataPath: string): AgentProviderRuntime {
       }),
     probe: () => resolver.probe(),
     cancel: () => resolver.cancel(),
+    resume: () => resolver.resume(),
+    allowRetry: () => resolver.allowRetry(),
   };
 }
 
@@ -284,7 +293,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     super();
     this.#providerRuntimes = {
       ...DEFAULT_PROVIDER_RUNTIMES,
-      copilot: copilotProviderRuntime(store.userDataPath),
+      copilot: copilotProviderRuntime(store.userDataPath, options.copilotFetch),
       ...options.providers,
     };
     this.#store = store;
@@ -390,6 +399,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async updateBot(input: UpdateBotInput): Promise<BotSummary> {
     const previous = this.#store.list().find((bot) => bot.id === input.botId);
     if (input.model && previous && providerOfModel(input.model) !== providerForBot(previous)) {
+      this.#providerRuntimes[providerOfModel(input.model)].allowRetry?.();
       await this.ensureProvider(providerOfModel(input.model));
     }
     const profileChanged =
@@ -440,6 +450,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async initialize(): Promise<void> {
     this.#stopping = false;
+    for (const runtime of Object.values(this.#providerRuntimes)) runtime.resume?.();
     await Promise.all([
       this.#store.initialize(),
       this.#mailbox.initialize(),
@@ -482,6 +493,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async setPreferredProvider(provider: AgentProvider): Promise<void> {
     this.#preferredProvider = provider;
     if (!this.#initialized) return;
+    this.#providerRuntimes[provider].allowRetry?.();
     await this.ensureProvider(provider).catch(() => undefined);
     const account = this.#accounts.get(provider);
     if (!this.#clients.has(provider) || !account) return;
@@ -493,6 +505,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   /** Connects a provider if needed and reports whether it can actually run agents. */
   async checkProvider(provider: AgentProvider): Promise<AgentProviderStatus> {
+    this.#providerRuntimes[provider].allowRetry?.();
     await this.ensureProvider(provider).catch(() => undefined);
     return structuredClone(
       this.#status.providers?.find((candidate) => candidate.id === provider) ?? {
@@ -506,6 +519,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async ensureProvider(provider: AgentProvider): Promise<void> {
     if (this.#clients.has(provider)) return;
+    // Quitting: never start a runtime, or its download, again.
+    if (this.#stopping)
+      throw new Error(`${providerLabel(provider)} is not available while ${APP_NAME} stops.`);
     let start = this.#providerStarts.get(provider);
     if (!start) {
       start = this.#connect("starting", [provider]).finally(() => {
@@ -800,7 +816,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           refreshToken: false,
         });
         if (!account.account) {
-          const message = `Run \`${AGENT_PROVIDERS[provider].signInCommand}\` to use ${providerLabel(provider)}.`;
+          const message =
+            provider === "copilot"
+              ? copilotSignInMessage((cli as CopilotCliInfo).source)
+              : `Run \`${AGENT_PROVIDERS[provider].signInCommand}\` to use ${providerLabel(provider)}.`;
           setProviderStatus(providerStatuses, provider, {
             state: "sign-in-required",
             version: cli.version,

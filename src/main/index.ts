@@ -9,6 +9,7 @@ import {
   dialog,
   Menu,
   Notification,
+  net,
   type OpenDialogOptions,
   protocol,
   session,
@@ -417,6 +418,8 @@ if (!hasSingleInstanceLock) {
         readComputerUsePrerequisites,
         30_000,
         setupState.preferredProvider ?? "codex",
+        // Electron's network stack honours system and corporate proxy settings.
+        { copilotFetch: (url, init) => net.fetch(url, init) },
       );
       const service = agentService;
       const mailbox = mailboxStore;

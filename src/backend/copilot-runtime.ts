@@ -33,7 +33,9 @@ export type CopilotRuntimePlatform =
   | "win32-x64"
   | "win32-arm64"
   | "linux-x64"
-  | "linux-arm64";
+  | "linux-arm64"
+  | "linuxmusl-x64"
+  | "linuxmusl-arm64";
 
 export interface CopilotRuntimePackage {
   url: string;
@@ -74,6 +76,14 @@ export const COPILOT_RUNTIME_PACKAGES: Readonly<
     "linux-arm64",
     "sha512-T1UWVZLQ/6yQIoXvLEepNqLi+15+BxBkkyQW4BbN1n+WJ6SMcUJFVBOVIXXbDFhG7e+xLL2ITzRBS/oRZH06Xw==",
   ),
+  "linuxmusl-x64": runtimePackage(
+    "linuxmusl-x64",
+    "sha512-Ahe0w7JkW40cWtVd1BD2O4AsWzVB2yQw9dcgTuE5hHv1esLNHzun2BKr+kU+ueSFr/tRbJR8EF6UbtGcaYSbmA==",
+  ),
+  "linuxmusl-arm64": runtimePackage(
+    "linuxmusl-arm64",
+    "sha512-l5U3Z2/vzPXaKLbmiP0b2iX5Y29lfL+ZhCfHQyaZu/jW2otlF8TjhHedFiSDC2u1fQVfiIRM+L5vpcboLP0/yA==",
+  ),
 };
 
 const MARKER_FILE = "bastion-runtime.json";
@@ -81,6 +91,9 @@ const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES = 1024 * 1024 * 1024;
 const MAX_ENTRIES = 10_000;
 const STALE_TEMP_MS = 60 * 60 * 1000;
+/** A failed install is not retried on every use: only after this, or when the person asks. */
+export const COPILOT_RUNTIME_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
+const INCOMPATIBLE_FILE = "incompatible-cli.json";
 
 export type FetchLike = (url: string, init: { signal: AbortSignal }) => Promise<Response>;
 export type RuntimeReporter = (message: string) => void;
@@ -91,8 +104,8 @@ export function copilotRuntimePlatform(
   musl: boolean = isMusl(platform),
 ): CopilotRuntimePlatform | null {
   if (arch !== "x64" && arch !== "arm64") return null;
-  if (platform === "linux" && musl) return null;
-  if (platform !== "darwin" && platform !== "win32" && platform !== "linux") return null;
+  if (platform === "linux") return musl ? `linuxmusl-${arch}` : `linux-${arch}`;
+  if (platform !== "darwin" && platform !== "win32") return null;
   return `${platform}-${arch}`;
 }
 
@@ -105,9 +118,12 @@ function isMusl(platform: NodeJS.Platform): boolean {
 export interface CopilotRuntimeInstallerOptions {
   /** Where runtimes are installed, normally `<userData>/copilot-runtime`. */
   rootDirectory: string;
+  /** Electron's net.fetch in the app, so system and corporate proxies apply. */
   fetch?: FetchLike;
+  /** Detected on first use when omitted, never at construction. */
   platform?: CopilotRuntimePlatform | null;
   packages?: Readonly<Record<CopilotRuntimePlatform, CopilotRuntimePackage>>;
+  now?: () => number;
 }
 
 /**
@@ -118,52 +134,79 @@ export interface CopilotRuntimeInstallerOptions {
 export class CopilotRuntimeInstaller {
   readonly #root: string;
   readonly #fetch: FetchLike;
-  readonly #platform: CopilotRuntimePlatform | null;
+  #platform: CopilotRuntimePlatform | null | undefined;
   readonly #packages: Readonly<Record<CopilotRuntimePlatform, CopilotRuntimePackage>>;
+  readonly #now: () => number;
   #install: Promise<CopilotCliInfo> | null = null;
   #abort: AbortController | null = null;
   #cancelled = false;
+  #failure: { error: CodexCliError; at: number } | null = null;
 
   constructor(options: CopilotRuntimeInstallerOptions) {
     this.#root = options.rootDirectory;
     this.#fetch = options.fetch ?? ((url, init) => fetch(url, init));
-    this.#platform = options.platform === undefined ? copilotRuntimePlatform() : options.platform;
+    this.#platform = options.platform;
     this.#packages = options.packages ?? COPILOT_RUNTIME_PACKAGES;
+    this.#now = options.now ?? Date.now;
+  }
+
+  get rootDirectory(): string {
+    return this.#root;
+  }
+
+  get #resolvedPlatform(): CopilotRuntimePlatform | null {
+    if (this.#platform === undefined) this.#platform = copilotRuntimePlatform();
+    return this.#platform;
   }
 
   get supported(): boolean {
-    return this.#platform !== null;
+    return this.#resolvedPlatform !== null;
   }
 
   get installDirectory(): string | null {
-    return this.#platform ? join(this.#root, `${COPILOT_RUNTIME_VERSION}-${this.#platform}`) : null;
+    const platform = this.#resolvedPlatform;
+    return platform ? join(this.#root, `${COPILOT_RUNTIME_VERSION}-${platform}`) : null;
   }
 
   /** The installed runtime, or null; never downloads. */
   async installed(): Promise<CopilotCliInfo | null> {
-    const platform = this.#platform;
+    const platform = this.#resolvedPlatform;
     const directory = this.installDirectory;
     if (!platform || !directory) return null;
     return verifyInstall(directory, platform, this.#packages[platform].integrity);
   }
 
-  /** Returns the installed runtime, downloading it once; concurrent calls share one download. */
+  /**
+   * Returns the installed runtime, downloading it once; concurrent calls share one download. A
+   * failed install is reported again without downloading until the cooldown passes or
+   * `allowRetry()` is called (the person chose Copilot again).
+   */
   ensure(report: RuntimeReporter = () => undefined): Promise<CopilotCliInfo> {
-    this.#cancelled = false;
+    if (this.#cancelled) return Promise.reject(cancelledError());
     this.#install ??= this.#ensure(report).finally(() => {
       this.#install = null;
     });
     return this.#install;
   }
 
-  /** Stops a download in flight (the app is quitting); a later ensure() starts over. */
+  /** The person chose Copilot again: a failed install may be retried at once. */
+  allowRetry(): void {
+    this.#failure = null;
+  }
+
+  /** Stops a download in flight (the app is quitting); no download starts until resume(). */
   cancel(): void {
     this.#cancelled = true;
     this.#abort?.abort();
   }
 
+  /** The app started again after cancel(). */
+  resume(): void {
+    this.#cancelled = false;
+  }
+
   async #ensure(report: RuntimeReporter): Promise<CopilotCliInfo> {
-    const platform = this.#platform;
+    const platform = this.#resolvedPlatform;
     const directory = this.installDirectory;
     if (!platform || !directory) {
       throw new CodexCliError(
@@ -173,9 +216,32 @@ export class CopilotRuntimeInstaller {
     }
     const pinned = this.#packages[platform];
     const existing = await verifyInstall(directory, platform, pinned.integrity);
-    if (existing) return existing;
+    if (existing) {
+      this.#failure = null;
+      return existing;
+    }
     if (this.#cancelled) throw cancelledError();
+    const failure = this.#failure;
+    if (failure && this.#now() - failure.at < COPILOT_RUNTIME_RETRY_COOLDOWN_MS) {
+      throw failure.error;
+    }
+    try {
+      const installed = await this.#download(platform, directory, report);
+      this.#failure = null;
+      return installed;
+    } catch (error) {
+      const failed = installError(error, this.#cancelled);
+      if (!this.#cancelled) this.#failure = { error: failed, at: this.#now() };
+      throw failed;
+    }
+  }
 
+  async #download(
+    platform: CopilotRuntimePlatform,
+    directory: string,
+    report: RuntimeReporter,
+  ): Promise<CopilotCliInfo> {
+    const pinned = this.#packages[platform];
     const abort = new AbortController();
     this.#abort = abort;
     await mkdir(this.#root, { recursive: true });
@@ -196,9 +262,10 @@ export class CopilotRuntimeInstaller {
       await requireFile(executable);
       await requireFile(join(staging, "prebuilds", platform, "runtime.node"));
       if (!platform.startsWith("win32")) await chmod(executable, 0o755);
+      const files = await listFiles(staging);
       await writeFile(
         join(staging, MARKER_FILE),
-        `${JSON.stringify({ version: COPILOT_RUNTIME_VERSION, platform, integrity: pinned.integrity })}\n`,
+        `${JSON.stringify({ version: COPILOT_RUNTIME_VERSION, platform, integrity: pinned.integrity, files })}\n`,
       );
       if (abort.signal.aborted) throw cancelledError();
       await rm(directory, { recursive: true, force: true });
@@ -245,11 +312,24 @@ async function verifyInstall(
     if (
       marker.version !== COPILOT_RUNTIME_VERSION ||
       marker.platform !== platform ||
-      marker.integrity !== integrity
+      marker.integrity !== integrity ||
+      !isRecord(marker.files)
     ) {
       return null;
     }
+    const files = marker.files;
     const executable = join(directory, ...runtimeExecutable(platform));
+    const required = [runtimeExecutable(platform), ["prebuilds", platform, "runtime.node"]];
+    if (required.some((path) => typeof files[path.join("/")] !== "number")) return null;
+    // Every extracted file must still be there at its installed size.
+    const sizes = await Promise.all(
+      Object.entries(files).map(async ([path, size]) => {
+        if (typeof size !== "number" || path.split("/").includes("..")) return false;
+        const info = await stat(join(directory, ...path.split("/")));
+        return info.isFile() && info.size === size;
+      }),
+    );
+    if (sizes.includes(false)) return null;
     await requireFile(executable);
     await requireFile(join(directory, "prebuilds", platform, "runtime.node"));
     if (!platform.startsWith("win32")) {
@@ -260,6 +340,24 @@ async function verifyInstall(
   } catch {
     return null;
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Every regular file under `root`, by its `/`-separated relative path, with its size. */
+async function listFiles(root: string): Promise<Record<string, number>> {
+  const files: Record<string, number> = {};
+  const walk = async (directory: string, prefix: string[]): Promise<void> => {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) await walk(path, [...prefix, entry.name]);
+      else if (entry.isFile()) files[[...prefix, entry.name].join("/")] = (await stat(path)).size;
+    }
+  };
+  await walk(root, []);
+  return files;
 }
 
 async function requireFile(path: string): Promise<void> {
@@ -303,6 +401,7 @@ function cancelledError(): CodexCliError {
 
 function installError(error: unknown, aborted: boolean): CodexCliError {
   if (aborted) return cancelledError();
+  if (error instanceof CodexCliError) return error;
   if (error instanceof CopilotRuntimeIntegrityError) {
     return new CodexCliError(
       "The downloaded Copilot runtime failed its integrity check and was discarded. Choose Copilot again to retry.",
@@ -334,12 +433,17 @@ async function downloadVerified(
   }
   const [algorithm, expected] = splitIntegrity(pinned.integrity);
   const response = await fetchImpl(pinned.url, { signal });
+  const refuse = async (message: string): Promise<never> => {
+    // Release the connection instead of leaving the unread body open.
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(message);
+  };
   if (response.url && new URL(response.url).protocol !== "https:") {
-    throw new Error("The Copilot runtime download left HTTPS.");
+    await refuse("The Copilot runtime download left HTTPS.");
   }
-  if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok || !response.body) await refuse(`HTTP ${response.status}`);
   const total = Number(response.headers.get("content-length")) || 0;
-  if (total > MAX_DOWNLOAD_BYTES) throw new Error("download is larger than expected");
+  if (total > MAX_DOWNLOAD_BYTES) await refuse("download is larger than expected");
 
   const hash = createHash(algorithm);
   const file = await open(destination, "wx", 0o600);
@@ -434,7 +538,14 @@ export async function extractTarGz(
       if (!target) throw new CopilotRuntimeArchiveError(`invalid file entry ${name}.`);
       await mkdir(resolve(target, ".."), { recursive: true });
       const mode = readOctal(header, 100, 8);
-      const file = await open(target, "wx", mode & 0o111 ? 0o755 : 0o644);
+      const file = await open(target, "wx", mode & 0o111 ? 0o755 : 0o644).catch(
+        (error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+            throw new CopilotRuntimeArchiveError(`duplicate entry ${name}.`);
+          }
+          throw error;
+        },
+      );
       try {
         for await (const chunk of reader.stream(size)) await file.write(chunk);
       } finally {
@@ -586,6 +697,11 @@ export interface CopilotRuntimeResolverOptions {
   resolveInstalled?: () => Promise<CopilotCliInfo>;
   /** An explicit CLI path (OPENBOT_COPILOT_PATH) is used as is, never replaced by a download. */
   explicitPath?: () => string | undefined;
+  /**
+   * Where installed CLIs that failed the protocol handshake are remembered across launches;
+   * defaults to a file in the installer's root.
+   */
+  incompatibleFile?: string;
 }
 
 /**
@@ -596,20 +712,67 @@ export class CopilotRuntimeResolver {
   readonly #installer: CopilotRuntimeInstaller;
   readonly #resolveInstalled: () => Promise<CopilotCliInfo>;
   readonly #explicitPath: () => string | undefined;
-  /** An installed CLI that failed the protocol handshake this session; skipped until it changes. */
-  #incompatible: string | null = null;
+  readonly #incompatibleFile: string;
+  /**
+   * Installed CLIs (by path and version) that failed the protocol handshake; skipped, even after a
+   * relaunch, until the CLI is updated or moved.
+   */
+  #incompatible: Promise<Set<string>> | null = null;
 
   constructor(options: CopilotRuntimeResolverOptions) {
     this.#installer = options.installer;
     this.#resolveInstalled = options.resolveInstalled ?? resolveCopilotCli;
     this.#explicitPath = options.explicitPath ?? (() => process.env.OPENBOT_COPILOT_PATH?.trim());
+    this.#incompatibleFile =
+      options.incompatibleFile ?? join(options.installer.rootDirectory, INCOMPATIBLE_FILE);
+  }
+
+  #incompatibleClis(): Promise<Set<string>> {
+    this.#incompatible ??= readFile(this.#incompatibleFile, "utf8")
+      .then((text) => {
+        const parsed = JSON.parse(text) as { clis?: unknown };
+        return new Set(
+          (Array.isArray(parsed.clis) ? parsed.clis : []).filter(
+            (key): key is string => typeof key === "string",
+          ),
+        );
+      })
+      .catch(() => new Set<string>());
+    return this.#incompatible;
+  }
+
+  async #isIncompatible(cli: CopilotCliInfo): Promise<boolean> {
+    return (await this.#incompatibleClis()).has(cliKey(cli));
+  }
+
+  async #rememberIncompatible(cli: CopilotCliInfo): Promise<void> {
+    const clis = await this.#incompatibleClis();
+    if (clis.has(cliKey(cli))) return;
+    clis.add(cliKey(cli));
+    try {
+      await mkdir(resolve(this.#incompatibleFile, ".."), { recursive: true });
+      const temporary = `${this.#incompatibleFile}.${randomUUID()}.tmp`;
+      await writeFile(temporary, `${JSON.stringify({ clis: [...clis] })}\n`);
+      await rename(temporary, this.#incompatibleFile);
+    } catch {
+      // Remembered for this session only.
+    }
+  }
+
+  /** The person chose Copilot again: retry a failed runtime install at once. */
+  allowRetry(): void {
+    this.#installer.allowRetry();
+  }
+
+  resume(): void {
+    this.#installer.resume();
   }
 
   async resolve(report?: RuntimeReporter): Promise<CopilotCliInfo> {
     if (this.#explicitPath()) return this.#resolveInstalled();
     try {
       const installed = await this.#resolveInstalled();
-      if (cliKey(installed) !== this.#incompatible) return { ...installed, source: "installed" };
+      if (!(await this.#isIncompatible(installed))) return { ...installed, source: "installed" };
     } catch (error) {
       if (!(error instanceof CodexCliError)) throw error;
       // Missing, too old or not startable: the managed runtime replaces it.
@@ -623,7 +786,7 @@ export class CopilotRuntimeResolver {
     report?: RuntimeReporter,
   ): Promise<CopilotCliInfo | null> {
     if (cli.source !== "installed" || this.#explicitPath()) return null;
-    this.#incompatible = cliKey(cli);
+    await this.#rememberIncompatible(cli);
     return this.#installer.ensure(report);
   }
 
@@ -635,7 +798,7 @@ export class CopilotRuntimeResolver {
     let installedError: unknown = null;
     try {
       const installed = await this.#resolveInstalled();
-      if (cliKey(installed) !== this.#incompatible) {
+      if (!(await this.#isIncompatible(installed))) {
         return { version: installed.version, message: null };
       }
     } catch (error) {

@@ -86,9 +86,15 @@ export function InitialSetup(props: InitialSetupProps) {
   const verificationNote = createMemo(() => {
     const option = selectedOption();
     if (!option || !VERIFIED_ON_SAVE.has(option.id) || option.state === "available") return null;
+    // While Copilot is checking, its message is the progress, such as the runtime download.
+    if (option.state === "checking" && option.message) {
+      return { text: option.message, unverified: true };
+    }
     if (option.state === "not-started" || option.state === "checking") {
+      // Before Continue, say when choosing it downloads a runtime (the probe's message).
+      const download = option.state === "not-started" && option.message ? ` ${option.message}` : "";
       return {
-        text: `${option.name} is not verified yet. ${APP_NAME} checks it when you continue.`,
+        text: `${option.name} is not verified yet. ${APP_NAME} checks it when you continue.${download}`,
         unverified: true,
       };
     }

@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   CopilotAccessError,
   CopilotAgentClient,
+  copilotNoAccessReason,
   copilotPremiumUsage,
+  copilotSignInMessage,
   isConnectionClosed,
   isCopilotNoAccess,
 } from "./copilot-client";
@@ -71,20 +73,68 @@ describe("CopilotAgentClient", () => {
       "HTTP 503 Service Unavailable",
       "HTTP 502 while listing models",
       "Connection is closed.",
+      // A proxy's bare refusal says nothing about the Copilot entitlement.
+      "403 Forbidden",
+      "Request failed with status code 403",
+      "Request to https://api.githubcopilot.com failed: 403 Forbidden",
     ]) {
       expect(isCopilotNoAccess(rpcError(-32603, message)), message).toBe(false);
     }
     for (const message of [
       "HTTP 403: not authorized to use this Copilot feature",
       "copilot_internal access no_access",
-      "Request failed with status code 403",
-      "403 Forbidden",
+      "Failed to list models: 403",
+      "list models: 403 Forbidden",
+      "You are not licensed to use Copilot.",
+      "Copilot Pro trials have been temporarily paused.",
+      "Copilot request failed with status code 403",
     ]) {
-      expect(isCopilotNoAccess(rpcError(-32603, message)), message).toBe(true);
+      expect(copilotNoAccessReason(rpcError(-32603, message)), message).toBe("entitlement");
     }
     expect(
+      copilotNoAccessReason(
+        rpcError(-32603, "Personal Access Token does not have Copilot Requests permission"),
+      ),
+    ).toBe("token");
+    expect(
+      copilotNoAccessReason(
+        rpcError(
+          -32603,
+          "You are not authorized to use this Copilot feature, it requires an enterprise or organization policy to be enabled.",
+        ),
+      ),
+    ).toBe("policy");
+    expect(
       isCopilotNoAccess(Object.assign(new Error("Request failed"), { data: { status: 403 } })),
+    ).toBe(false);
+    expect(
+      isCopilotNoAccess(
+        Object.assign(new Error("Request failed"), {
+          data: { status: 403, message: "Copilot is disabled for this account" },
+        }),
+      ),
     ).toBe(true);
+  });
+
+  it("points an account blocked by an organization policy to its admin", async () => {
+    const { client, sdk } = await createHarness();
+    sdk.listModelsError = rpcError(
+      -32603,
+      "Failed to list models: 403 You are not authorized to use this Copilot feature, it requires an enterprise or organization policy to be enabled.",
+    );
+    const read = client.request("account/read", {});
+    await expect(read).rejects.toMatchObject({ name: "CopilotAccessError", reason: "policy" });
+    await expect(read).rejects.toThrow(
+      "Your GitHub account (@octocat) cannot use Copilot here: an enterprise or organization policy must allow it. Ask your organization admin to enable Copilot for your account.",
+    );
+  });
+
+  it("explains sign-in for the managed runtime, which has no copilot command", () => {
+    expect(copilotSignInMessage("installed")).toBe("Run `copilot login` to use GitHub Copilot.");
+    expect(copilotSignInMessage("managed")).toContain("or sign in with `gh auth login`");
+    expect(copilotSignInMessage("managed")).toContain(
+      "Bastion keeps using its own compatible runtime.",
+    );
   });
 
   it("qualifies model ids, drops disabled models and keeps reasoning only where supported", async () => {
