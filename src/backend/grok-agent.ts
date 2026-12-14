@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { GROK_MODEL_PREFIX } from "../shared/providers";
 import type { AcpAccount, AcpAgentProfile, AcpAuthContext } from "./acp-client";
@@ -58,10 +59,11 @@ export async function readGrokAccount(
 
 /**
  * A refusal of a signed-in account, in Grok Build's words: no plan for Grok Build, used-up free
- * usage or credits, or a sign-in an administrator blocked.
+ * usage or credits, or a sign-in an administrator blocked. Anchored to the account: a tool's
+ * own limit or a file it may not read is not a refused account.
  */
 const NO_ACCESS_WORDING =
-  /usage limit|SuperGrok (?:subscription )?required|free-usage-exhausted|out of credits|spending limit|Login is blocked by your administrator|not available (?:on|for) (?:the free|your)|account (?:has been )?(?:disabled|suspended|banned)|PERMISSION_DENIED/i;
+  /(?:reached|hit|exceeded|over) (?:your|the) [\w ]{0,40}usage limit|SuperGrok (?:subscription )?required|free-usage-exhausted|out of credits|over your spending limit|Login is blocked by your administrator|not available (?:on|for) (?:the free (?:tier|plan)|your (?:plan|account|subscription|team))|account (?:has been )?(?:disabled|suspended|banned)|(?<!FS_)PERMISSION_DENIED/i;
 
 /** The refusal in the person's words, with the provider's own text; null for other errors. */
 export function grokNoAccessMessage(error: string, account: AcpAccount | null): string | null {
@@ -115,6 +117,10 @@ export async function readGrokMcpServerNames(
   runInspect: GrokInspectRunner = runGrokInspect,
 ): Promise<string[]> {
   const report = await runInspect(cli, cwd);
+  return grokMcpServerNamesFrom(report);
+}
+
+function grokMcpServerNamesFrom(report: unknown): string[] {
   const servers = isRecord(report) && Array.isArray(report.mcpServers) ? report.mcpServers : [];
   const names = new Set<string>();
   for (const server of servers) {
@@ -142,9 +148,14 @@ export function grokMemoryRefusal(
     "Grok tried to save a memory outside this conversation. Bastion agents keep memory only in their own Grok session, so the change was refused.";
   const id = typeof toolCall.toolCallId === "string" ? toolCall.toolCallId : "";
   const title = typeof toolCall.title === "string" ? toolCall.title : "";
-  if (/^(?:save_memory|memory_write|remember)\b/.test(id) || /\bsave_memory\b/.test(title)) {
+  if (
+    /^(?:save_memory|memory_write|remember)\b/.test(id) ||
+    /\b(?:save_memory|memory_write)\b|^remember\b/i.test(title)
+  ) {
     return refusal;
   }
+  // Known gap: a shell command that writes there reports no locations, so it is not seen here;
+  // Grok Build runs with GROK_MEMORY=0, which keeps its own memory off.
   if (toolCall.kind === "read" || toolCall.kind === "search") return null;
   const directory = resolve(home);
   const locations = Array.isArray(toolCall.locations) ? toolCall.locations : [];
@@ -157,13 +168,22 @@ export function grokMemoryRefusal(
 
 /**
  * Grok Build answers session/load for a session it has no files for with -32603 "Path not found."
- * and `data.code: "FS_NOT_FOUND"` (seen on 1.0.112).
+ * and `data.code: "FS_NOT_FOUND"` (seen on 1.0.112). The same answer for a missing working folder
+ * is not a lost session: unless the error names the session, the folder must exist, so a removed
+ * folder surfaces as itself instead of silently starting a new session.
  */
-export function isGrokMissingSession(error: { message: string; data?: unknown }): boolean {
-  return (
+export function isGrokMissingSession(
+  error: { message: string; data?: unknown },
+  context: { cwd: string },
+  folderExists: (path: string) => boolean = existsSync,
+): boolean {
+  const notFound =
     (isRecord(error.data) && error.data.code === "FS_NOT_FOUND") ||
-    /^Path not found\.?$/i.test(error.message.trim())
-  );
+    /^Path not found\.?$/i.test(error.message.trim());
+  if (!notFound) return false;
+  const text = `${error.message}\n${isRecord(error.data) ? JSON.stringify(error.data) : ""}`;
+  if (/session/i.test(text)) return true;
+  return folderExists(context.cwd);
 }
 
 /** Cross-session memory off for the process (Grok Build's `GROK_MEMORY=0`). */
@@ -197,10 +217,22 @@ export const GROK_ACP_PROFILE: AcpAgentProfile = {
 };
 
 /** The profile with the MCP names read through this CLI (it runs `grok inspect`). */
-export function grokAcpProfile(cli: AcpCliInfo): AcpAgentProfile {
+export function grokAcpProfile(
+  cli: AcpCliInfo,
+  runInspect: GrokInspectRunner = runGrokInspect,
+): AcpAgentProfile {
+  // `grok inspect` takes up to 15 s: each folder is read once for the life of this CLI's profile.
+  const names = new Map<string, Promise<string[]>>();
   return {
     ...GROK_ACP_PROFILE,
-    configuredMcpServerNames: (cwd) => readGrokMcpServerNames(cli, cwd),
+    configuredMcpServerNames: (cwd) => {
+      let read = names.get(cwd);
+      if (!read) {
+        read = readGrokMcpServerNames(cli, cwd, runInspect);
+        names.set(cwd, read);
+      }
+      return read;
+    },
   };
 }
 

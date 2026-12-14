@@ -114,7 +114,7 @@ export interface AcpAgentProfile {
    * The agent's answer to session/load for a session it does not have, when it is not ACP's
    * -32002 or a known wording.
    */
-  isMissingSession?: (error: AcpRequestError) => boolean;
+  isMissingSession?: (error: AcpRequestError, context: { cwd: string }) => boolean;
   /**
    * MCP server names the person already configured for the agent in this folder. Bastion's own
    * server takes another name rather than replace theirs.
@@ -321,6 +321,12 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
 
   get running(): boolean {
     return this.#running;
+  }
+
+  /** Whether any thread of this process has a turn in flight. */
+  get hasActiveTurn(): boolean {
+    for (const runtime of this.#threads.values()) if (runtime.activeTurn) return true;
+    return false;
   }
 
   /** What the agent reported in initialize; null before it connected. */
@@ -666,7 +672,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     try {
       await this.#loadRuntime(threadId, config);
     } catch (error) {
-      if (!isMissingSession(error, this.#profile)) throw error;
+      if (!isMissingSession(error, this.#profile, config.cwd)) throw error;
       await this.#replaceLostSession(threadId, config);
     }
   }
@@ -1509,15 +1515,6 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     });
   }
 
-  /**
-   * Stops serving because the person asked to check the account again: reported as an exit, so
-   * the provider restarts (a new CLI process reads its sign-in afresh) and turns in flight
-   * recover as after any exit, never resent.
-   */
-  reconnect(reason: string): void {
-    this.#fail(new Error(reason));
-  }
-
   #fail(error: Error): void {
     if (!this.#running) return;
     this.#running = false;
@@ -1558,16 +1555,23 @@ export const ACP_ACCOUNT_ACCEPTED = "acp/account/accepted";
  * The agent needs the person to sign in (ACP's -32000 "Authentication required"). The agent's
  * own words are kept in the message whenever they say more than that.
  */
+const SIGN_IN_DETAIL_LIMIT = 300;
+
 export class AcpSignInError extends CodexCliError {
   constructor(
     readonly agentLabel: string,
     signInMessage: string,
     readonly detail: string,
   ) {
-    const said = detail
+    const full = detail
       .trim()
       .replace(/^authentication required[.:]?\s*/i, "")
       .replace(/[.\s]+$/, "");
+    // The agent's own words, capped: a long reply (a stack, an HTML page) never floods the status.
+    const said =
+      full.length > SIGN_IN_DETAIL_LIMIT
+        ? `${full.slice(0, SIGN_IN_DETAIL_LIMIT).trimEnd()}…`
+        : full;
     super(
       said
         ? `Authentication required: ${agentLabel} said "${said}". ${signInMessage}`
@@ -1720,9 +1724,9 @@ export function unwrapJsonMessage(text: string): string {
  * The agent has no session by that id: ACP's -32002 (resource not found, as Antigravity CLI
  * answers), Gemini CLI's wordings, and Bastion's own.
  */
-function isMissingSession(error: unknown, profile: AcpAgentProfile): boolean {
+function isMissingSession(error: unknown, profile: AcpAgentProfile, cwd: string): boolean {
   if (error instanceof AcpRequestError && error.code === RESOURCE_NOT_FOUND) return true;
-  if (error instanceof AcpRequestError && profile.isMissingSession?.(error)) return true;
+  if (error instanceof AcpRequestError && profile.isMissingSession?.(error, { cwd })) return true;
   const message = error instanceof Error ? error.message : String(error);
   const details =
     error instanceof AcpRequestError &&

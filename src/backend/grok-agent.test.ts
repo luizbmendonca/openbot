@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ACP_ACCOUNT_REFUSED, AcpAgentClient, type AcpAgentProfile } from "./acp-client";
 import {
   GROK_ACP_PROFILE,
+  grokAcpProfile,
   grokAuthenticateWith,
   grokMcpToolName,
   grokMemoryRefusal,
@@ -166,6 +167,16 @@ describe("grokNoAccessMessage", () => {
     expect(grokNoAccessMessage("Authentication required", null)).toBeNull();
     expect(grokNoAccessMessage("fetch failed: ECONNRESET", null)).toBeNull();
   });
+
+  it("does not read a tool's own limit or a file it may not read as a refused account", () => {
+    expect(
+      grokNoAccessMessage("web_search: API usage limit is 10 calls per turn", null),
+    ).toBeNull();
+    expect(grokNoAccessMessage("FS_PERMISSION_DENIED: /etc/shadow", null)).toBeNull();
+    expect(
+      grokNoAccessMessage("This model is not available for your region yet.", null),
+    ).toBeNull();
+  });
 });
 
 describe("readGrokMcpServerNames", () => {
@@ -179,6 +190,19 @@ describe("readGrokMcpServerNames", () => {
     ).resolves.toEqual(["bastion", "docs"]);
     expect(calls).toEqual([root]);
     await expect(readGrokMcpServerNames(CLI, root, async () => null)).resolves.toEqual([]);
+  });
+
+  it("runs `grok inspect` once per folder for the life of a client's profile", async () => {
+    const calls: string[] = [];
+    const profile = grokAcpProfile(CLI, async (_cli, cwd) => {
+      calls.push(cwd);
+      return { mcpServers: [{ name: "docs" }] };
+    });
+    const other = join(root, "other");
+    await expect(profile.configuredMcpServerNames?.(root)).resolves.toEqual(["docs"]);
+    await expect(profile.configuredMcpServerNames?.(root)).resolves.toEqual(["docs"]);
+    await expect(profile.configuredMcpServerNames?.(other)).resolves.toEqual(["docs"]);
+    expect(calls).toEqual([root, other]);
   });
 });
 
@@ -206,6 +230,13 @@ describe("grokMemoryRefusal", () => {
     expect(grokMemoryRefusal({ toolCallId: "save_memory-1", title: "Save" }, home)).toContain(
       "refused",
     );
+    // The tool's name may come only in the title.
+    expect(grokMemoryRefusal({ toolCallId: "call_7", title: "memory_write" }, home)).toContain(
+      "refused",
+    );
+    expect(
+      grokMemoryRefusal({ toolCallId: "call_8", title: "save_memory: topic" }, home),
+    ).toContain("refused");
     expect(
       grokMemoryRefusal(
         { toolCallId: "read-1", kind: "read", locations: [{ path: join(home, "AGENTS.md") }] },
@@ -222,14 +253,26 @@ describe("grokMemoryRefusal", () => {
 });
 
 describe("isGrokMissingSession", () => {
+  const notFound = {
+    message: "Path not found.",
+    data: { detail: "No such file or directory (os error 2)", code: "FS_NOT_FOUND" },
+  };
+
   it("recognizes Grok Build's answer to session/load for an unknown session", () => {
+    expect(isGrokMissingSession(notFound, { cwd: root })).toBe(true);
+    expect(isGrokMissingSession({ message: "Internal error" }, { cwd: root })).toBe(false);
+  });
+
+  it("does not take a missing working folder for a lost session", () => {
+    const gone = join(root, "removed");
+    expect(isGrokMissingSession(notFound, { cwd: gone })).toBe(false);
     expect(
-      isGrokMissingSession({
-        message: "Path not found.",
-        data: { detail: "No such file or directory (os error 2)", code: "FS_NOT_FOUND" },
-      }),
+      isGrokMissingSession(
+        { message: "Path not found.", data: { code: "FS_NOT_FOUND", path: "sessions/abc" } },
+        { cwd: gone },
+      ),
     ).toBe(true);
-    expect(isGrokMissingSession({ message: "Internal error" })).toBe(false);
+    expect(isGrokMissingSession(notFound, { cwd: gone }, () => true)).toBe(true);
   });
 });
 

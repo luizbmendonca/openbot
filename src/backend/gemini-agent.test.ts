@@ -105,6 +105,21 @@ describe("geminiNoAccessMessage", () => {
     expect(geminiNoAccessMessage("fetch failed: ECONNRESET", null)).toBeNull();
     expect(geminiNoAccessMessage("403 Forbidden from proxy", null)).toBeNull();
   });
+
+  it("does not read a retired model or a disabled API of a tool as a refused account", () => {
+    expect(
+      geminiNoAccessMessage("Model gemini-2.5-pro is no longer supported. Choose another.", null),
+    ).toBeNull();
+    expect(
+      geminiNoAccessMessage("MCP server docs: the Drive service has been disabled.", null),
+    ).toBeNull();
+    expect(geminiNoAccessMessage("Gemini API has been disabled in this project.", null)).toContain(
+      "Gemini refused",
+    );
+    expect(
+      geminiNoAccessMessage("The service has been disabled for this account.", null),
+    ).toContain("Gemini refused");
+  });
 });
 
 describe("readAntigravityMcpServerNames", () => {

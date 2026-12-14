@@ -1165,9 +1165,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const connected = this.#clients.get(provider);
     if (connected instanceof AcpAgentClient && this.#refusedProviders.has(provider)) {
       // The person asks to check a refused account again: a new CLI process reads its sign-in.
-      connected.reconnect(`Reconnecting ${providerLabel(provider)} to check the account again.`);
+      // One process serves every agent on the provider, so while any of them is answering it is
+      // left running and the refusal stays shown; a completed turn reports the account accepted.
+      if (this.#providerHasRunningTurn(provider, connected)) return this.#providerStatus(provider);
+      this.#retireQuietly(connected);
     }
     await this.ensureProvider(provider).catch(() => undefined);
+    return this.#providerStatus(provider);
+  }
+
+  #providerStatus(provider: AgentProvider): AgentProviderStatus {
     return structuredClone(
       this.#status.providers?.find((candidate) => candidate.id === provider) ?? {
         id: provider,
@@ -1176,6 +1183,30 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         message: `${providerLabel(provider)} is not ready.`,
       },
     );
+  }
+
+  #providerHasRunningTurn(provider: AgentProvider, client: AcpAgentClient): boolean {
+    if (client.hasActiveTurn) return true;
+    for (const snapshot of this.#snapshots.values()) {
+      if (!snapshot.activeTurnId) continue;
+      const bot = this.#store.list().find((candidate) => candidate.id === snapshot.botId);
+      if (bot && providerForBot(bot) === provider) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Stops a refused provider's idle CLI so the next start reads its sign-in afresh. Asked for by
+   * the person, it is not a crash: no exit is reported and no restart attempt is counted.
+   */
+  #retireQuietly(client: AcpAgentClient): void {
+    const provider = client.provider;
+    this.#retiredClients.add(client);
+    this.#clients.delete(provider);
+    this.#refusedProviders.delete(provider);
+    this.#research?.handleClientExit(client);
+    this.#clearProviderRuntime(client);
+    void client.stop().catch(() => undefined);
   }
 
   /**

@@ -110,10 +110,11 @@ export async function readAntigravityAccount(
  * The provider's refusal of a signed-in account. Gemini CLI 0.73 answers a personal account with
  * "This client is no longer supported for Gemini Code Assist for individuals. To continue using
  * Gemini, please migrate to the Antigravity suite of products."; Antigravity may refuse an
- * account without the plan or entitlement it needs.
+ * account without the plan or entitlement it needs. Anchored to the account: a retired model
+ * ("Model … is no longer supported") or a disabled MCP or other API is not a refused account.
  */
 const NO_ACCESS_WORDING =
-  /no longer supported|migrate to the Antigravity|replaced by Antigravity|not eligible|not (?:authorized|permitted) to use|PERMISSION_DENIED|Gemini Code Assist .*(?:not|no longer) (?:available|enabled)|service has been disabled|account (?:has been )?(?:disabled|suspended)|violation of (?:the )?terms of service/i;
+  /no longer supported for Gemini Code Assist|migrate to the Antigravity|replaced by Antigravity|not eligible|not (?:authorized|permitted) to use|PERMISSION_DENIED|Gemini Code Assist .*(?:not|no longer) (?:available|enabled)|(?:Cloud|Gemini|Generative Language) API has been disabled|service has been disabled for (?:this|your) account|account (?:has been )?(?:disabled|suspended)|violation of (?:the )?terms of service/i;
 
 /** The refusal in the person's words, with the provider's own text; null for other errors. */
 export function geminiNoAccessMessage(error: string, account: AcpAccount | null): string | null {
@@ -170,6 +171,7 @@ export function geminiMemoryRefusal(
   const refusal =
     "Gemini tried to save a memory outside this conversation. Bastion agents keep memory only in their own Gemini session, so the change was refused.";
   if (/^save_memory\b/.test(id) || /\bsave_memory\b/.test(title)) return refusal;
+  // Known gap: a shell command that writes there reports no locations, so it is not seen here.
   if (toolCall.kind === "read" || toolCall.kind === "search") return null;
   const directory = resolve(antigravityDirectory(home));
   const brain = join(directory, "antigravity-cli", "brain");

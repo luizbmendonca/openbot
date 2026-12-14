@@ -89,7 +89,7 @@ export const BACKUP_INCLUDES = [
 
 export const BACKUP_EXCLUDES = [
   "Gmail app password: enter it again after a restore",
-  "Full conversation history kept by the provider CLIs (~/.codex, ~/.claude) and their sign-ins",
+  "Full conversation history kept by the provider CLIs (~/.codex, ~/.claude, Copilot, ~/.gemini, ~/.grok) and their sign-ins",
   "Browser cookies, sign-ins and cache",
   "Browser downloads (~/OpenBot/Downloads)",
   "Automatic copies (backups/), node_modules and .git folders",

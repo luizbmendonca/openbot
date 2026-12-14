@@ -199,6 +199,17 @@ describe("AcpAgentClient", () => {
     );
   });
 
+  it("caps the agent's own words in a sign-in error", () => {
+    const error = new AcpSignInError(
+      "Gemini",
+      "Sign in.",
+      `Authentication required: ${"x".repeat(5_000)}`,
+    );
+    expect(error.message).toContain(`"${"x".repeat(300)}…"`);
+    expect(error.message).not.toContain("x".repeat(301));
+    expect(error.message.length).toBeLessThan(400);
+  });
+
   it("shows a signed-in account's refusal in the provider's words until a turn completes", async () => {
     const h = await harness();
     const retired =

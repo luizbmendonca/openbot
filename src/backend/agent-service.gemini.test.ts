@@ -273,11 +273,16 @@ describe.sequential("AgentService with Gemini", () => {
       }),
     );
 
-    // Checking again starts a new CLI process, which reads its sign-in afresh.
+    // Checking again starts a new CLI process, which reads its sign-in afresh. The person asked
+    // for it: it is not reported as a crash.
     refuse = false;
     await expect(service.checkProvider("gemini")).resolves.toMatchObject({ state: "available" });
     expect(gemini.clients).toHaveLength(2);
     expect(gemini.clients[0].running).toBe(false);
+    expect(events.some((event) => event.type === "error" && event.code === "gemini_exited")).toBe(
+      false,
+    );
+    expect(service.getStatus().phase).toBe("ready");
 
     // A completed turn after a refusal also restores it.
     refuse = true;
@@ -286,6 +291,65 @@ describe.sequential("AgentService with Gemini", () => {
     refuse = false;
     await service.sendMessage({ botId: "chief", text: "Once more" });
     await waitFor(() => gemStatus()?.state === "available");
+  });
+
+  it("keeps a refused Gemini running while another agent's turn is answering", async () => {
+    const gemini = fakeGemini();
+    const retired =
+      "This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products.";
+    let refuse = true;
+    let started = false;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    gemini.agent.onPrompt = async (context) => {
+      if (refuse) throw new RequestError(-32000, retired);
+      started = true;
+      await held;
+      await context.update(textChunk("Hello"));
+      return "end_turn";
+    };
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "gemini",
+      gemini.options,
+    );
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    const gemStatus = () => service?.getStatus().providers?.find((p) => p.id === "gemini");
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "gemini:auto" });
+    await store.getOrCreate("writer");
+    await service.updateBot({ botId: "writer", model: "gemini:auto" });
+    await service.sendMessage({ botId: "chief", text: "Hi" });
+    await waitFor(() => gemStatus()?.state === "error");
+
+    refuse = false;
+    await service.sendMessage({ botId: "writer", text: "Draft it" });
+    await waitFor(() => started);
+    // The process serves the answering agent too: it is not cut, and the refusal stays shown.
+    await expect(service.checkProvider("gemini")).resolves.toMatchObject({
+      state: "error",
+      message: expect.stringContaining(retired),
+    });
+    expect(gemini.clients).toHaveLength(1);
+    expect(gemini.clients[0].running).toBe(true);
+    expect(events.some((event) => event.type === "error" && event.code === "gemini_exited")).toBe(
+      false,
+    );
+
+    release();
+    await waitFor(() => service?.listQueue("writer").deliveries[0]?.status === "completed");
+    await waitFor(() => gemStatus()?.state === "available");
+    const conversation = await service.readConversation("writer");
+    expect(conversation.messages.at(-1)).toMatchObject({ author: "assistant", text: "Hello" });
   });
 
   it("delegates research from a Gemini agent to a Gemini research child", async () => {
