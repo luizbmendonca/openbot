@@ -1918,7 +1918,7 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.click(within(picker).getByRole("tab", { name: /^GitHub Copilot:/ }));
     expect(within(picker).getByText("1.0.112 (Copilot CLI) · @octocat")).toBeInTheDocument();
     expect(within(picker).getByRole("note")).toHaveTextContent(
-      "Switching to GitHub Copilot starts a new conversation without this agent's history.",
+      "Switching to GitHub Copilot keeps this conversation; GitHub Copilot receives what it has not seen.",
     );
     expect(within(picker).getByRole("option", { name: "Auto, default" })).toBeEnabled();
     expect(within(picker).getByRole("option", { name: "GPT-4.1, included" })).toBeEnabled();

@@ -25,7 +25,7 @@ interface ProviderModelPickerProps {
   label?: string;
   disabled?: boolean;
   disabledReason?: string;
-  /** Warn that a model of another provider starts without this agent's history. */
+  /** Tell that a model of another provider continues this conversation and gets what it missed. */
   warnOnProviderSwitch?: boolean;
   onChange: (model: AgentModelId) => void;
   /** The agent's fallback model; the picker offers it only when onFallbackChange is set. */
@@ -356,8 +356,8 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
             </Show>
             <Show when={switchesProvider() && !railProblem()}>
               <p class="provider-model-switch-warning" role="note">
-                Switching to {providerName(railProvider())} starts a new conversation without this
-                agent's history.
+                Switching to {providerName(railProvider())} keeps this conversation;{" "}
+                {providerName(railProvider())} receives what it has not seen.
               </p>
             </Show>
             <Show when={autoOnly() && !railProblem()}>
