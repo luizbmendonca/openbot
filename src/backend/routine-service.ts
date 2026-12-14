@@ -79,7 +79,22 @@ const MAX_SLOTS_PER_TICK = 5;
 function scheduleTiming(schedule: Routine["schedule"]): string {
   if (!schedule) return "";
   const { missed: _missed, ...timing } = schedule;
-  return JSON.stringify(timing, Object.keys(timing).sort());
+  return stableJson(timing);
+}
+
+/**
+ * JSON with object keys sorted at every depth. A key-list replacer would also filter nested
+ * objects by the top-level keys and drop fields such as window.start and window.end.
+ */
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
 }
 
 /** Whether a routine's end date has passed: nothing but a manual fire creates occurrences. */

@@ -1124,6 +1124,18 @@ describe("RoutineService missed runs with ask", () => {
     expect(mailbox.enqueues).toBe(0);
   });
 
+  it("clears the prompt when only the window changes", async () => {
+    const windowed = { ...EVERY_30, window: { start: "08:00", end: "18:00" } };
+    const routine = await missedWhileClosed({ schedule: windowed });
+    expect(service.board().routines[0].missed?.count).toBeGreaterThan(0);
+    const retimed = await service.save(routine.id, 1, {
+      ...DRAFT,
+      schedule: { ...windowed, window: { start: "09:00", end: "18:00" } },
+    });
+    expect(retimed.missed).toBeUndefined();
+    expect(mailbox.enqueues).toBe(0);
+  });
+
   it("makes ask the policy of a schedule saved without one", async () => {
     const { missed: _missed, ...withoutPolicy } = EVERY_30;
     const routine = await service.save(null, 0, {
