@@ -1005,6 +1005,35 @@ describe("CopilotAgentClient generateOnce", () => {
     expect(sdk.sessions[1]?.aborted).toBe(1);
     expect(sdk.deleted).toHaveLength(2);
   });
+
+  it("rejects an already aborted request without an unhandled rejection", async () => {
+    const { client, sdk } = await createHarness();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    // A slow session creation leaves the early rejection waiting across a macrotask.
+    const createSession = sdk.createSession.bind(sdk);
+    sdk.createSession = async (config) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return createSession(config);
+    };
+    try {
+      const controller = new AbortController();
+      controller.abort();
+      const aborted = client.generateOnce({
+        model: "copilot:auto",
+        system: "s",
+        prompt: "p",
+        cwd: "/",
+        signal: controller.signal,
+      });
+      const outcome = expect(aborted).rejects.toThrow("stopped");
+      await outcome;
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });
 
 async function createHarness() {

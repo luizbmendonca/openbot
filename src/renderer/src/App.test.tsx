@@ -2963,6 +2963,36 @@ describe("OpenBot connected desktop shell", () => {
     );
   });
 
+  it("reopens the agent panel from the header on the Subagents tab", async () => {
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    const panel = await openContextTab();
+    expect(within(panel).getByRole("tab", { name: "Context" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Closing from the header and opening again lands on Subagents, not the last tab.
+    await fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+    expect(screen.queryByRole("complementary", { name: "Subagents" })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+    const reopened = screen.getByRole("complementary", { name: "Subagents" });
+    expect(within(reopened).getByRole("tab", { name: "Subagents" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // The same holds after closing from the panel itself.
+    await fireEvent.click(within(reopened).getByRole("tab", { name: "Context" }));
+    await fireEvent.click(within(reopened).getByRole("button", { name: "Close subagents" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+    expect(
+      within(screen.getByRole("complementary", { name: "Subagents" })).getByRole("tab", {
+        name: "Subagents",
+      }),
+    ).toHaveAttribute("aria-selected", "true");
+  });
+
   it("persists settings and opens managed attachment actions", async () => {
     render(() => <App />);
     await fireEvent.click(await screen.findByRole("button", { name: "View agent settings" }));

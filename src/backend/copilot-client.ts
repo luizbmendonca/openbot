@@ -289,6 +289,9 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     const answered = new Promise<void>((resolve, reject) => {
       settle = { resolve, reject };
     });
+    // A rejection can land before `await answered` (an aborted signal, an error while the session
+    // is still being created); it is still raised there, so this only silences the early warning.
+    answered.catch(() => {});
     const onEvent = (event: SessionEvent) => {
       if ("agentId" in event && event.agentId) return;
       if (event.type === "assistant.message" && !event.data.parentToolCallId) {

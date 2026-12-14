@@ -46,6 +46,7 @@ interface Locator {
   getByRole(role: string, options?: { name?: string | RegExp; exact?: boolean }): Locator;
   getByTestId(id: string): Locator;
   getByText(text: string | RegExp, options?: { exact?: boolean }): Locator;
+  getByLabel(text: string | RegExp, options?: { exact?: boolean }): Locator;
   locator(selector: string): Locator;
   innerText(): Promise<string>;
   textContent(): Promise<string | null>;
@@ -54,6 +55,7 @@ interface Locator {
   scrollIntoViewIfNeeded(): Promise<void>;
   selectOption(value: string): Promise<unknown>;
   waitFor(options?: { state?: string; timeout?: number }): Promise<void>;
+  fill(value: string): Promise<void>;
   evaluate(fn: (element: HTMLElement) => void): Promise<void>;
 }
 interface Page extends Locator {
@@ -442,20 +444,24 @@ try {
   let page = launched.page;
 
   await page.getByRole("option", { name: "Create new agent" }).click();
-  await page.getByRole("button", { name: /^Onboarding model/ }).click();
+  const creation = page.getByRole("article", { name: "Create agent" });
+  await creation.getByRole("button", { name: /^Onboarding model/ }).click();
   await page
     .getByRole("dialog", { name: "Choose agent model" })
     .getByRole("option", { name: /^Luna/ })
     .click();
-  await page.getByText("Research & writing", { exact: true }).click();
+  await creation.getByLabel("New agent name").fill("Pesquisador");
+  await creation.getByLabel("What it's for").fill("Research & writing");
+  await creation.getByRole("button", { name: "Continue" }).click();
+  await creation.getByRole("button", { name: "Write it myself" }).click();
+  await creation.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("article", { name: "Create agent" }).waitFor({ state: "detached" });
   const bot = await waitUntil("the test agent", async () => {
     const bots = await page.evaluate(() =>
       (window as unknown as OpenbotWindow).openbot.agent.listBots(),
     );
-    return bots.length === 1 ? bots[0] : undefined;
+    return bots.length === 1 && bots[0].name === "Pesquisador" ? bots[0] : undefined;
   });
-  // The onboarding message gets its "Ok." before the research request goes out.
-  await page.getByText("Ok.", { exact: true }).first().waitFor({ timeout: 20_000 });
 
   // The child stops before its submit until the gate opens: the running state can be seen.
   setControl("script", "closed");

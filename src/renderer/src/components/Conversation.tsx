@@ -350,7 +350,7 @@ export function Conversation(props: ConversationProps) {
   });
   const screenOpen = () => activeRightPanel() === "browser";
   const settingsOpen = () => activeRightPanel() === "settings";
-  // The Subagents button opens one panel with two tabs; it reopens on the tab last used.
+  // The Subagents button opens one panel with two tabs; opening it from the header shows Subagents.
   const [agentPanelTab, setAgentPanelTab] = createSignal<AgentPanelTabId>("subagents");
   const subagentsOpen = () => activeRightPanel() === "subagents";
   const runningSubagents = createMemo(
@@ -859,6 +859,16 @@ export function Conversation(props: ConversationProps) {
     setActiveRightPanel("subagents");
   }
 
+  /** The header's Subagents button: opening the panel always lands on the Subagents tab. */
+  function toggleAgentPanel() {
+    if (subagentsOpen()) {
+      setActiveRightPanel("none");
+      return;
+    }
+    setAgentPanelTab("subagents");
+    setActiveRightPanel("subagents");
+  }
+
   function showBrowserTab(tabId: string) {
     props.onActivateBrowserTab(tabId);
     setActiveRightPanel("browser");
@@ -1015,7 +1025,7 @@ export function Conversation(props: ConversationProps) {
                     aria-controls="subagents-side-panel"
                     data-testid="subagents-toggle"
                     data-running={runningSubagents()}
-                    onClick={() => setActiveRightPanel(subagentsOpen() ? "none" : "subagents")}
+                    onClick={toggleAgentPanel}
                   >
                     <SubagentsIcon />
                     <Show when={runningSubagents() > 0}>
