@@ -4,6 +4,7 @@ import {
   RESEARCH_STATUS_LABELS,
   type ResearchBoard,
   type ResearchRun,
+  type ResearchStatus,
   resultSections,
   type SupportedFinding,
   UNSUPPORTED_LABEL,
@@ -23,6 +24,32 @@ export function plainResearchText(text: string): string {
 /** Revoked URLs for the agent that asked for the run. */
 export function revokedFor(board: ResearchBoard | null | undefined, botId: string): string[] {
   return board?.revocations[botId] ?? [];
+}
+
+/**
+ * A subagent's state as its row shows it. "waiting" is for a child that waits for the person;
+ * no research state uses it yet, but anything that waits for the person belongs on the row.
+ */
+export type SubagentStatus = ResearchStatus | "waiting";
+
+export const SUBAGENT_STATUS_LABELS: Record<SubagentStatus, string> = {
+  ...RESEARCH_STATUS_LABELS,
+  waiting: "waiting for you",
+};
+
+export function SubagentStatusChip(props: { status: SubagentStatus }) {
+  return (
+    <span
+      class={`subagent-status subagent-status-${props.status}`}
+      data-testid="subagent-status"
+      data-status={props.status}
+    >
+      <Show when={props.status === "running"}>
+        <span class="subagent-status-dot" aria-hidden="true" />
+      </Show>
+      {SUBAGENT_STATUS_LABELS[props.status]}
+    </span>
+  );
 }
 
 export function ResearchStatusBadge(props: { run: ResearchRun }) {
@@ -180,7 +207,8 @@ export function ResearchResultCard(props: {
   board: ResearchBoard | null | undefined;
   fallback: string;
   agentName?: (botId: string) => string;
-  onOpenResearch: (runId: string) => void;
+  /** Shows "Open research" (the run in the subagents panel); left out inside that panel. */
+  onOpenResearch?: (runId: string) => void;
 }) {
   const run = () => props.board?.runs.find((candidate) => candidate.id === props.runId);
   const openPage = (url: string) => void window.openbot.research.openPage(url).catch(() => {});
@@ -214,15 +242,19 @@ export function ResearchResultCard(props: {
             onOpenPage={openPage}
             onOpenCapture={openCapture}
           />
-          <div class="research-card-actions">
-            <button
-              type="button"
-              class="mac-permission-action"
-              onClick={() => props.onOpenResearch(current().id)}
-            >
-              Open research
-            </button>
-          </div>
+          <Show when={props.onOpenResearch}>
+            {(open) => (
+              <div class="research-card-actions">
+                <button
+                  type="button"
+                  class="mac-permission-action"
+                  onClick={() => open()(current().id)}
+                >
+                  Open research
+                </button>
+              </div>
+            )}
+          </Show>
         </article>
       )}
     </Show>

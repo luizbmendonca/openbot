@@ -15,7 +15,6 @@ import type {
   BrowserControlState,
   BrowserTab,
   ConnectionSetupSnapshot,
-  ConversationMessage,
   ConversationSnapshot,
   McpConnection,
   QueueSnapshot,
@@ -29,10 +28,17 @@ import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
 import { InitialSetup } from "./components/InitialSetup";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
-import { ResearchPanel } from "./components/ResearchPanel";
 import { RoutinesPanel } from "./components/RoutinesPanel";
 import { Sidebar, type SidebarAgentState } from "./components/Sidebar";
-import { accentForAvatarColor, accentForBot, type BotMessage, type BotProfile } from "./data";
+import {
+  accentForAvatarColor,
+  accentForBot,
+  type BotMessage,
+  type BotProfile,
+  formatTime,
+  toBotMessages,
+} from "./data";
+import { createResearchConversationStore } from "./research-conversations";
 
 const FALLBACK_STATUS: AgentStatus = {
   phase: "starting",
@@ -141,8 +147,7 @@ export function App() {
   const [connectionSetup, setConnectionSetup] = createSignal<ConnectionSetupSnapshot | null>(null);
   const [routinesOpen, setRoutinesOpen] = createSignal(false);
   const [routineBoard, setRoutineBoard] = createSignal<RoutineBoard | null>(null);
-  const [researchOpen, setResearchOpen] = createSignal(false);
-  const [researchFocusRunId, setResearchFocusRunId] = createSignal<string | null>(null);
+  const researchConversations = createResearchConversationStore();
   const [researchBoard, setResearchBoard] = createSignal<ResearchBoard | null>(null);
   const pendingConversationSnapshots = new Map<string, ConversationSnapshot>();
   const recentReplyTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -195,7 +200,7 @@ export function App() {
           setAgentStatus((current) => ({ ...current, message: String(error) }));
         }),
     ]);
-    // Research result cards render from the live board, so load it before any panel opens.
+    // Research result cards and the subagents panel render from the live board.
     void window.openbot.research
       ?.board()
       .then(setResearchBoard)
@@ -283,6 +288,10 @@ export function App() {
         return;
       case "research-changed":
         setResearchBoard(event.board);
+        return;
+      case "research-conversation-changed":
+      case "research-conversation-delta":
+        researchConversations.handleEvent(event);
         return;
       case "error":
         if (event.botId) appendUiError(event.botId, event.message, "Error");
@@ -443,11 +452,6 @@ export function App() {
 
   function closeBrowserTab(tabId: string) {
     void window.openbot.browser.close(tabId);
-  }
-
-  function openResearch(runId: string | null) {
-    setResearchFocusRunId(runId);
-    setResearchOpen(true);
   }
 
   async function updateBot(botId: string, updates: Omit<UpdateBotInput, "botId">) {
@@ -704,7 +708,6 @@ export function App() {
               onOpenPermissions={() => setPermissionsOpen(true)}
               onOpenConnections={() => setConnectionsOpen(true)}
               onOpenRoutines={() => setRoutinesOpen(true)}
-              onOpenResearch={() => openResearch(null)}
               onCollapse={() => setSidebarCollapsed(true)}
             />
             <PanelResizer
@@ -743,7 +746,8 @@ export function App() {
             onSelectAgent={selectBot}
             onUpdateBot={updateBot}
             researchBoard={researchBoard()}
-            onOpenResearch={openResearch}
+            researchConversations={researchConversations}
+            onResearchBoardChange={setResearchBoard}
             onSendMessage={sendMessage}
             onCompleteOnboarding={completeOnboarding}
             onAnswerPrompt={answerPrompt}
@@ -771,19 +775,6 @@ export function App() {
               board={routineBoard()}
               onBoardChange={setRoutineBoard}
               onClose={() => setRoutinesOpen(false)}
-            />
-          </Show>
-          <Show when={researchOpen()}>
-            <ResearchPanel
-              bots={botList().map((bot) => ({ id: bot.id, name: bot.name }))}
-              board={researchBoard()}
-              botId={activeBot()?.id}
-              focusRunId={researchFocusRunId()}
-              onBoardChange={setResearchBoard}
-              onClose={() => {
-                setResearchOpen(false);
-                setResearchFocusRunId(null);
-              }}
             />
           </Show>
           <Show when={permissionsOpen()}>
@@ -826,71 +817,6 @@ function toBotProfile(stored: BotSummary): BotProfile {
   };
 }
 
-function toBotMessage(message: ConversationMessage): BotMessage {
-  const exchangeSenderId = message.senderBotId ?? message.exchange?.senderBotId;
-  return {
-    id: message.id,
-    turnId: message.turnId,
-    author: message.author === "user" ? "you" : "bot",
-    body: message.text,
-    time: formatTime(message.createdAt),
-    streaming: message.status === "streaming",
-    itemType: message.itemType,
-    kind: message.exchange ? "exchange" : "text",
-    senderBotId: exchangeSenderId,
-    replyToMessageId: message.replyToMessageId,
-    attachments: message.attachments,
-    exchange: message.exchange,
-    reaction: message.reaction,
-    researchRunId: message.researchRunId,
-    status: message.exchange
-      ? undefined
-      : message.delivery?.status === "queued"
-        ? `Queued #${message.delivery.position}`
-        : message.delivery?.status === "cancelled"
-          ? "Cancelled"
-          : message.status === "failed"
-            ? "Failed"
-            : message.status === "interrupted"
-              ? "Stopped"
-              : undefined,
-  };
-}
-
-function toBotMessages(messages: ConversationMessage[]): BotMessage[] {
-  const result: BotMessage[] = [];
-  const thinkingByTurn = new Map<string, BotMessage>();
-  for (const message of messages) {
-    if (message.author !== "assistant" || message.itemType !== "commentary") {
-      result.push(toBotMessage(message));
-      continue;
-    }
-
-    const key = message.turnId ?? message.id;
-    const existing = thinkingByTurn.get(key);
-    if (existing) {
-      if (message.text.trim()) existing.items = [...(existing.items ?? []), message.text];
-      existing.streaming = existing.streaming || message.status === "streaming";
-      continue;
-    }
-
-    const thinking: BotMessage = {
-      id: `thinking:${key}`,
-      turnId: message.turnId,
-      author: "bot",
-      body: "",
-      time: formatTime(message.createdAt),
-      streaming: message.status === "streaming",
-      itemType: "commentary",
-      kind: "thinking",
-      items: message.text.trim() ? [message.text] : [],
-    };
-    thinkingByTurn.set(key, thinking);
-    result.push(thinking);
-  }
-  return result;
-}
-
 function cleanPreview(preview: string): string {
   const cleaned = preview
     .replace(/\binbox\s+at\s+zero\b[:,]?\s*/gi, "")
@@ -916,7 +842,8 @@ function botMessagesEqual(left: BotMessage, right: BotMessage): boolean {
     left.researchRunId === right.researchRunId &&
     JSON.stringify(left.attachments) === JSON.stringify(right.attachments) &&
     JSON.stringify(left.exchange) === JSON.stringify(right.exchange) &&
-    JSON.stringify(left.items) === JSON.stringify(right.items)
+    JSON.stringify(left.items) === JSON.stringify(right.items) &&
+    JSON.stringify(left.itemKinds) === JSON.stringify(right.itemKinds)
   );
 }
 
@@ -941,12 +868,6 @@ function retainThinkingMessages(previous: BotMessage[], next: BotMessage[]): Bot
     nextIds.add(thinking.id);
   }
   return result;
-}
-
-function formatTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "now";
-  return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(date);
 }
 
 function withoutBot<T>(values: Record<string, T>, botId: string): Record<string, T> {

@@ -2043,7 +2043,7 @@ describe("OpenBot connected desktop shell", () => {
     expect(toggle).toHaveAttribute("aria-checked", "true");
   });
 
-  it("renders a research result from the live board and opens the research panel", async () => {
+  it("renders a research result from the live board and opens its subagent beside the chat", async () => {
     const page = "https://fornecedor-a.example/precos";
     const run = {
       id: "run-synth",
@@ -2066,7 +2066,21 @@ describe("OpenBot connected desktop shell", () => {
     };
     const research = {
       board: vi.fn().mockResolvedValue({ runs: [run], revocations: {} }),
-      conversation: vi.fn(),
+      conversation: vi.fn().mockResolvedValue({
+        botId: "chief",
+        threadId: "child-thread",
+        activeTurnId: null,
+        revision: 1,
+        messages: [
+          {
+            id: "run-synth:request",
+            author: "user",
+            text: "Pergunta para o filho",
+            createdAt: "2026-12-14T12:00:00.000Z",
+            status: "completed",
+          },
+        ],
+      }),
       revoke: vi.fn(),
       cancel: vi.fn(),
       openCapture: vi.fn(),
@@ -2110,9 +2124,28 @@ describe("OpenBot connected desktop shell", () => {
     });
     expect(await within(card).findByText("not supported")).toBeInTheDocument();
 
+    // No subagent is running yet: no badge on the Subagents toggle.
+    const toggle = screen.getByRole("button", { name: "Subagents" });
+    expect(screen.queryByTestId("subagents-running-count")).not.toBeInTheDocument();
+
     await fireEvent.click(within(card).getByRole("button", { name: "Open research" }));
-    const panel = await screen.findByRole("dialog", { name: "Research" });
-    expect(within(panel).getByText("Compare os fornecedores SYNTH")).toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const panel = await screen.findByRole("complementary", { name: "Subagents" });
+    const pane = within(panel).getByTestId("child-session-pane");
+    expect(pane).toHaveAttribute("data-run-id", "run-synth");
+    await waitFor(() => expect(research.conversation).toHaveBeenCalledWith("run-synth"));
+    expect(await within(pane).findByText("Pergunta para o filho")).toBeInTheDocument();
+
+    // The child chat follows the research conversation events the app receives.
+    emitAgentEvent?.({
+      type: "research-conversation-delta",
+      runId: "run-synth",
+      messageId: "child-agent",
+      delta: "Resposta ao vivo",
+      createdAt: "2026-12-14T12:00:02.000Z",
+      revision: 2,
+    });
+    expect(await within(pane).findByText("Resposta ao vivo")).toBeInTheDocument();
 
     emitAgentEvent?.({
       type: "research-changed",
@@ -2121,14 +2154,25 @@ describe("OpenBot connected desktop shell", () => {
         revocations: { chief: [page] },
       },
     });
-    expect(await within(panel).findByText("Segunda pesquisa")).toBeInTheDocument();
-    expect(within(panel).getByText("running")).toBeInTheDocument();
-    await fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog", { name: "Research" })).not.toBeInTheDocument();
+    expect(await screen.findByTestId("subagents-running-count")).toHaveTextContent("1");
 
+    await fireEvent.click(within(pane).getByRole("button", { name: "Back to subagents" }));
+    const rows = within(panel).getAllByTestId("subagent-row");
+    expect(rows.map((row) => row.getAttribute("data-run-id"))).toEqual(["run-next", "run-synth"]);
+    expect(within(rows[0] as HTMLElement).getByTestId("subagent-status")).toHaveTextContent(
+      "running",
+    );
+
+    await fireEvent.click(within(panel).getByRole("button", { name: "Close subagents" }));
+    expect(screen.queryByRole("complementary", { name: "Subagents" })).not.toBeInTheDocument();
+    await fireEvent.click(toggle);
+    expect(await screen.findByRole("complementary", { name: "Subagents" })).toBeInTheDocument();
+
+    // Research lives with the agent now: no Research dialog, menu item or approval UI.
     await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Research" }));
-    expect(await screen.findByRole("dialog", { name: "Research" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Research" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Research" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/approv/i)).not.toBeInTheDocument();
   });
 
   it("confirms and persistently deletes a bot from its context menu", async () => {

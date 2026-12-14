@@ -7,6 +7,7 @@ import {
   BOT_AVATAR_SHAPES,
   type BotAvatarColor,
   type BotAvatarShape,
+  type ConversationMessage,
   type MessageReaction,
 } from "../../shared/ipc";
 
@@ -35,6 +36,8 @@ export interface BotMessage {
   exchange?: AgentExchangeSummary;
   reaction?: MessageReaction | null;
   items?: string[];
+  /** Per entry of `items`: a thinking note or a tool step (research child chats show tools). */
+  itemKinds?: Array<"thinking" | "tool">;
   /** Set on a delegated research result (itemType "research-result"). */
   researchRunId?: string;
 }
@@ -80,4 +83,97 @@ export function accentForBot(id: string): BotAccent {
   let hash = 0;
   for (const character of id) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
   return accents[hash % accents.length] ?? "neutral";
+}
+
+export function formatTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "now";
+  return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(date);
+}
+
+export function toBotMessage(message: ConversationMessage): BotMessage {
+  const exchangeSenderId = message.senderBotId ?? message.exchange?.senderBotId;
+  return {
+    id: message.id,
+    turnId: message.turnId,
+    author: message.author === "user" ? "you" : "bot",
+    body: message.text,
+    time: formatTime(message.createdAt),
+    streaming: message.status === "streaming",
+    itemType: message.itemType,
+    kind: message.exchange ? "exchange" : "text",
+    senderBotId: exchangeSenderId,
+    replyToMessageId: message.replyToMessageId,
+    attachments: message.attachments,
+    exchange: message.exchange,
+    reaction: message.reaction,
+    researchRunId: message.researchRunId,
+    status: message.exchange
+      ? undefined
+      : message.delivery?.status === "queued"
+        ? `Queued #${message.delivery.position}`
+        : message.delivery?.status === "cancelled"
+          ? "Cancelled"
+          : message.status === "failed"
+            ? "Failed"
+            : message.status === "interrupted"
+              ? "Stopped"
+              : undefined,
+  };
+}
+
+/** Assistant steps folded into one "Thinking" disclosure: commentary notes and tool calls. */
+function isStepMessage(message: ConversationMessage): boolean {
+  return (
+    message.author === "assistant" &&
+    (message.itemType === "commentary" || message.itemType === "tool")
+  );
+}
+
+/**
+ * Conversation messages as rendered: the assistant's commentary and tool steps of a turn are
+ * grouped into one Thinking entry (steps without a turn group with the steps right before them).
+ */
+export function toBotMessages(messages: ConversationMessage[]): BotMessage[] {
+  const result: BotMessage[] = [];
+  const thinkingByTurn = new Map<string, BotMessage>();
+  for (const message of messages) {
+    if (!isStepMessage(message)) {
+      result.push(toBotMessage(message));
+      continue;
+    }
+
+    const kind = message.itemType === "tool" ? ("tool" as const) : ("thinking" as const);
+    const previous = result.at(-1);
+    const existing = message.turnId
+      ? thinkingByTurn.get(message.turnId)
+      : previous?.kind === "thinking" && !previous.turnId
+        ? previous
+        : undefined;
+    if (existing) {
+      if (message.text.trim()) {
+        existing.items = [...(existing.items ?? []), message.text];
+        existing.itemKinds = [...(existing.itemKinds ?? []), kind];
+      }
+      existing.streaming = existing.streaming || message.status === "streaming";
+      continue;
+    }
+
+    const key = message.turnId ?? message.id;
+    const thinking: BotMessage = {
+      id: `thinking:${key}`,
+      turnId: message.turnId,
+      author: "bot",
+      body: "",
+      time: formatTime(message.createdAt),
+      streaming: message.status === "streaming",
+      itemType: "commentary",
+      kind: "thinking",
+      items: message.text.trim() ? [message.text] : [],
+      itemKinds: message.text.trim() ? [kind] : [],
+    };
+    if (message.turnId) thinkingByTurn.set(message.turnId, thinking);
+    result.push(thinking);
+  }
+  return result;
 }

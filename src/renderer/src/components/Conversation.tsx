@@ -16,22 +16,23 @@ import type {
   QueueSnapshot,
   UpdateBotInput,
 } from "../../../shared/ipc";
-import {
-  DEFAULT_AVATAR_SHAPE,
-  MESSAGE_REACTIONS,
-  MORE_MESSAGE_REACTIONS,
-} from "../../../shared/ipc";
+import { DEFAULT_AVATAR_SHAPE } from "../../../shared/ipc";
 import type { ResearchBoard } from "../../../shared/research";
 import { AVATAR_SHAPE_NAMES } from "../avatar-art";
 import type { BotMessage, BotProfile } from "../data";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "../data";
+import {
+  createResearchConversationStore,
+  type ResearchConversationStore,
+} from "../research-conversations";
 import { AgentAvatar } from "./AgentAvatar";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
 import { ChoiceCard, PromptCard } from "./ConversationPrompts";
+import { fileBadge, formatFileSize, MessageList, PlusIcon } from "./MessageList";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
 import { ProviderModelPicker } from "./ProviderModelPicker";
-import { ResearchResultCard } from "./ResearchResult";
 import { SidebarToggleIcon } from "./Sidebar";
+import { SubagentsPanel } from "./SubagentsPanel";
 
 interface ConversationProps {
   agentStatus: AgentStatus;
@@ -55,9 +56,11 @@ interface ConversationProps {
   onCreateAgent: () => void;
   onSelectAgent: (botId: string) => void;
   onUpdateBot: (botId: string, updates: Omit<UpdateBotInput, "botId">) => Promise<void>;
-  /** Live research board; research result messages render from it. */
+  /** Live research board; research result messages and the subagents panel render from it. */
   researchBoard?: ResearchBoard | null;
-  onOpenResearch?: (runId: string) => void;
+  /** Live child chats of the research runs (the app keeps them current from agent events). */
+  researchConversations?: ResearchConversationStore;
+  onResearchBoardChange?: (board: ResearchBoard) => void;
   onSendMessage: (
     body: string,
     attachmentDraftIds: string[],
@@ -91,7 +94,7 @@ interface MediaPreview {
   error: string | null;
 }
 
-type RightPanelMode = "none" | "browser" | "settings";
+type RightPanelMode = "none" | "browser" | "settings" | "subagents";
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [], replyToMessageId: null };
 const ONBOARDING_CHOICES = [
@@ -108,6 +111,10 @@ const BROWSER_PANEL_STORAGE_KEY = "openbot:browser-panel-width";
 const BROWSER_PANEL_DEFAULT = 380;
 const BROWSER_PANEL_MIN = 220;
 const BROWSER_PANEL_MAX = 1600;
+const SUBAGENTS_PANEL_STORAGE_KEY = "openbot:subagents-panel-width";
+const SUBAGENTS_PANEL_DEFAULT = 380;
+const SUBAGENTS_PANEL_MIN = 260;
+const SUBAGENTS_PANEL_MAX = 1600;
 const CONVERSATION_PANEL_MIN = 96;
 
 const BROWSER_ACTION_LABELS: Record<BrowserControlAction, string> = {
@@ -164,77 +171,11 @@ function BackIcon() {
   );
 }
 
-function PlusIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20" class="size-[14px] fill-none stroke-current">
-      <path d="M10 4v12M4 10h12" stroke-width="1.3" stroke-linecap="round" />
-    </svg>
-  );
-}
-
-function LinkIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" class="message-link-fallback">
-      <path
-        d="M6.6 9.4 9.4 6.6M5.2 10.8l-1 .9a2.2 2.2 0 0 1-3.1-3.1l2.1-2.1a2.2 2.2 0 0 1 3.1 0M10.8 5.2l1-.9a2.2 2.2 0 1 1 3.1 3.1l-2.1 2.1a2.2 2.2 0 0 1-3.1 0"
-        fill="none"
-        stroke="currentColor"
-        stroke-linecap="round"
-        stroke-width="1.3"
-      />
-    </svg>
-  );
-}
-
 function FileIcon() {
   return (
     <svg aria-hidden="true" viewBox="0 0 20 20" class="file-icon fill-none stroke-current">
       <path d="M5 2.5h6l4 4V17.5H5z" stroke-width="1.2" stroke-linejoin="round" />
       <path d="M11 2.5v4h4M7.5 11h5M7.5 14h5" stroke-width="1.2" stroke-linecap="round" />
-    </svg>
-  );
-}
-
-function ReactionIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20">
-      <circle cx="10" cy="10" r="7.25" />
-      <path d="M7.25 8h.01M12.75 8h.01M6.9 11.5c.85 1.25 1.88 1.85 3.1 1.85s2.25-.6 3.1-1.85" />
-    </svg>
-  );
-}
-
-function ReplyIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20">
-      <path d="m8.25 5-4.5 4.1 4.5 4.1V10c4.1 0 6.45 1.35 8 4.35-.25-5.2-2.9-7.65-8-7.65z" />
-    </svg>
-  );
-}
-
-function MoreIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20">
-      <circle cx="5" cy="10" r="1" />
-      <circle cx="10" cy="10" r="1" />
-      <circle cx="15" cy="10" r="1" />
-    </svg>
-  );
-}
-
-function CopyIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20">
-      <rect x="6.5" y="6.5" width="9" height="9" rx="1.5" />
-      <path d="M13 6.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v6.5A1.5 1.5 0 0 0 5 13h1.5" />
-    </svg>
-  );
-}
-
-function CheckIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20">
-      <path d="m4.5 10.5 3.25 3.25L15.5 6" />
     </svg>
   );
 }
@@ -294,467 +235,6 @@ function BrowserReloadIcon() {
   );
 }
 
-function AttachmentCards(props: {
-  attachments: AttachmentSummary[];
-  onPreview: (attachment: AttachmentSummary) => void;
-  onAction: (attachment: AttachmentSummary, action: "open" | "reveal") => void;
-}) {
-  return (
-    <div class="message-attachments">
-      <For each={props.attachments}>
-        {(attachment) => (
-          <div class="message-attachment">
-            <button
-              type="button"
-              class="attachment-preview-button"
-              disabled={attachment.previewKind === "none"}
-              aria-label={`Preview ${attachment.name}`}
-              onClick={() => props.onPreview(attachment)}
-            >
-              <Show
-                when={attachment.previewKind === "image"}
-                fallback={<span class="file-type-badge">{fileBadge(attachment)}</span>}
-              >
-                <img src={attachment.previewUrl ?? ""} alt="" />
-              </Show>
-              <span>
-                <strong>{attachment.name}</strong>
-                <small>{formatFileSize(attachment.size)}</small>
-              </span>
-            </button>
-            <div class="attachment-actions">
-              <button type="button" onClick={() => props.onAction(attachment, "open")}>
-                Open
-              </button>
-              <button type="button" onClick={() => props.onAction(attachment, "reveal")}>
-                Finder
-              </button>
-            </div>
-          </div>
-        )}
-      </For>
-    </div>
-  );
-}
-
-function ExchangeAgentAvatar(props: { bot: BotProfile | undefined }) {
-  return <AgentAvatar bot={props.bot} class="exchange-agent-avatar" />;
-}
-
-function ExchangeSystemRow(props: {
-  message: BotMessage;
-  bots: BotProfile[];
-  onSelectAgent: (botId: string) => void;
-}) {
-  const [agentsOpen, setAgentsOpen] = createSignal(false);
-  const exchange = () => props.message.exchange;
-  const recipients = () => exchange()?.recipientBotIds ?? [];
-  const sender = () => {
-    const senderId = exchange()?.senderBotId;
-    return props.bots.find((bot) => bot.id === senderId);
-  };
-  const singleRecipient = () => {
-    const recipientId = recipients()[0];
-    return recipientId ? props.bots.find((bot) => bot.id === recipientId) : undefined;
-  };
-  const agentCountLabel = () => `${recipients().length} agents`;
-
-  return (
-    <div class="exchange-system-row">
-      <Show
-        when={exchange()?.direction === "outgoing"}
-        fallback={
-          <>
-            <span class="exchange-system-label">Message from</span>
-            <button
-              type="button"
-              class="exchange-agent-trigger exchange-agent-trigger-incoming"
-              aria-label={`Open exchange with ${sender()?.name ?? exchange()?.senderBotId ?? "agent"}`}
-              onClick={() => {
-                const senderId = exchange()?.senderBotId;
-                if (senderId) props.onSelectAgent(senderId);
-              }}
-            >
-              <ExchangeAgentAvatar bot={sender()} />
-              <span>{sender()?.name ?? exchange()?.senderBotId ?? "Agent"}</span>
-            </button>
-          </>
-        }
-      >
-        <span class="exchange-system-label">Messaged</span>
-        <Show
-          when={recipients().length === 1}
-          fallback={
-            <div class="exchange-agent-picker">
-              <button
-                type="button"
-                class="exchange-agent-trigger exchange-agent-trigger-outgoing"
-                aria-haspopup="menu"
-                aria-expanded={agentsOpen()}
-                aria-label={`${agentCountLabel()}, show list`}
-                onClick={() => setAgentsOpen((open) => !open)}
-              >
-                <span class="exchange-avatar-stack" aria-hidden="true">
-                  <For each={recipients().slice(0, 3)}>
-                    {(recipientId) => (
-                      <ExchangeAgentAvatar bot={props.bots.find((bot) => bot.id === recipientId)} />
-                    )}
-                  </For>
-                </span>
-                <span>{agentCountLabel()}</span>
-              </button>
-              <Show when={agentsOpen()}>
-                <div class="exchange-agent-menu" role="menu">
-                  <For each={recipients()}>
-                    {(recipientId) => {
-                      const recipient = () => props.bots.find((bot) => bot.id === recipientId);
-                      return (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          class="exchange-agent-menu-item"
-                          onClick={() => {
-                            setAgentsOpen(false);
-                            props.onSelectAgent(recipientId);
-                          }}
-                        >
-                          <ExchangeAgentAvatar bot={recipient()} />
-                          <span>{recipient()?.name ?? recipientId}</span>
-                        </button>
-                      );
-                    }}
-                  </For>
-                </div>
-              </Show>
-            </div>
-          }
-        >
-          <button
-            type="button"
-            class="exchange-agent-trigger exchange-agent-trigger-single"
-            aria-label={`Open exchange with ${singleRecipient()?.name ?? recipients()[0] ?? "agent"}`}
-            title={singleRecipient()?.name ?? recipients()[0] ?? "Agent"}
-            onClick={() => {
-              const recipientId = recipients()[0];
-              if (recipientId) props.onSelectAgent(recipientId);
-            }}
-          >
-            <ExchangeAgentAvatar bot={singleRecipient()} />
-            <span>{singleRecipient()?.name ?? recipients()[0] ?? "Agent"}</span>
-          </button>
-        </Show>
-      </Show>
-      <time dateTime={props.message.time}>{props.message.time}</time>
-    </div>
-  );
-}
-
-function MessageBody(props: {
-  message: BotMessage;
-  referencedMessage?: BotMessage;
-  bots: BotProfile[];
-  researchBoard?: ResearchBoard | null;
-  onOpenResearch?: (runId: string) => void;
-  onSelectAgent: (botId: string) => void;
-  onOpenLink: (url: string) => void;
-  onPreview: (attachment: AttachmentSummary) => void;
-  onAttachmentAction: (attachment: AttachmentSummary, action: "open" | "reveal") => void;
-}) {
-  return (
-    <>
-      <Show when={props.referencedMessage}>
-        {(referenced) => (
-          <div class="message-reply-context">
-            <span>{referenced().author === "you" ? "You" : "Agent"}</span>
-            <p>{referenced().body || "Attachment"}</p>
-          </div>
-        )}
-      </Show>
-      <Show
-        when={props.message.itemType === "research-result" && props.message.researchRunId}
-        fallback={
-          <Show when={props.message.body}>
-            <p class="message-copy">
-              <RichMessageText
-                body={props.message.body}
-                bots={props.bots}
-                onSelectAgent={props.onSelectAgent}
-                onOpenLink={props.onOpenLink}
-              />
-            </p>
-          </Show>
-        }
-      >
-        {(runId) => (
-          <ResearchResultCard
-            runId={runId()}
-            board={props.researchBoard}
-            fallback={props.message.body}
-            agentName={(botId) =>
-              props.bots.find((bot) => bot.id === botId)?.name ?? "Removed agent"
-            }
-            onOpenResearch={(id) => props.onOpenResearch?.(id)}
-          />
-        )}
-      </Show>
-      <Show when={props.message.status}>
-        <div class="message-status">
-          <span />
-          {props.message.status}
-        </div>
-      </Show>
-      <Show when={props.message.attachments?.length}>
-        <AttachmentCards
-          attachments={props.message.attachments ?? []}
-          onPreview={props.onPreview}
-          onAction={props.onAttachmentAction}
-        />
-      </Show>
-    </>
-  );
-}
-
-function MessageActions(props: {
-  message: BotMessage;
-  pickerOpen: boolean;
-  moreOpen: boolean;
-  expandedEmoji: boolean;
-  copied: boolean;
-  onTogglePicker: () => void;
-  onToggleMore: () => void;
-  onExpandEmoji: () => void;
-  onReact: (emoji: MessageReaction | null) => void;
-  onReply: () => void;
-  onCopy: () => void;
-}) {
-  return (
-    <div
-      class="message-actions"
-      classList={{ "message-actions-open": props.pickerOpen || props.moreOpen }}
-      role="toolbar"
-      aria-label={`${props.message.author === "you" ? "User" : "Agent"} message actions`}
-    >
-      <div class="message-action-popover-anchor">
-        <button
-          type="button"
-          class="message-action-button"
-          aria-label="Add reaction"
-          aria-expanded={props.pickerOpen}
-          onClick={props.onTogglePicker}
-        >
-          <ReactionIcon />
-        </button>
-        <Show when={props.pickerOpen}>
-          <div class="reaction-picker" role="menu" aria-label="Choose a reaction">
-            <div class="reaction-picker-row">
-              <For each={MESSAGE_REACTIONS}>
-                {(emoji) => (
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={props.message.reaction === emoji}
-                    aria-label={`React with ${emoji}`}
-                    onClick={() => props.onReact(props.message.reaction === emoji ? null : emoji)}
-                  >
-                    {emoji}
-                  </button>
-                )}
-              </For>
-              <button
-                type="button"
-                class="reaction-more-button"
-                aria-label="More emoji"
-                aria-expanded={props.expandedEmoji}
-                onClick={props.onExpandEmoji}
-              >
-                <PlusIcon />
-              </button>
-            </div>
-            <Show when={props.expandedEmoji}>
-              <div class="reaction-picker-row reaction-picker-more">
-                <For each={MORE_MESSAGE_REACTIONS}>
-                  {(emoji) => (
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={props.message.reaction === emoji}
-                      aria-label={`React with ${emoji}`}
-                      onClick={() => props.onReact(props.message.reaction === emoji ? null : emoji)}
-                    >
-                      {emoji}
-                    </button>
-                  )}
-                </For>
-              </div>
-            </Show>
-          </div>
-        </Show>
-      </div>
-      <button
-        type="button"
-        class="message-action-button"
-        aria-label={`Reply to ${props.message.author === "you" ? "User" : "Agent"} message`}
-        onClick={props.onReply}
-      >
-        <ReplyIcon />
-      </button>
-      <div class="message-action-popover-anchor">
-        <button
-          type="button"
-          class="message-action-button"
-          aria-label="More message actions"
-          aria-expanded={props.moreOpen}
-          onClick={props.onToggleMore}
-        >
-          <MoreIcon />
-        </button>
-        <Show when={props.moreOpen}>
-          <div class="message-more-menu" role="menu">
-            <button type="button" role="menuitem" onClick={props.onCopy}>
-              {props.copied ? <CheckIcon /> : <CopyIcon />}
-              <span>{props.copied ? "Copied" : "Copy"}</span>
-            </button>
-          </div>
-        </Show>
-      </div>
-    </div>
-  );
-}
-
-function RichMessageText(props: {
-  body: string;
-  bots: BotProfile[];
-  onSelectAgent: (botId: string) => void;
-  onOpenLink: (url: string) => void;
-}) {
-  const parts = createMemo(() => richMessageParts(props.body, props.bots));
-  return (
-    <For each={parts()}>
-      {(part) => {
-        if (part.url) {
-          return (
-            <a
-              class="message-link"
-              href={part.url}
-              title={part.url}
-              onClick={(event) => {
-                event.preventDefault();
-                props.onOpenLink(part.url ?? "");
-              }}
-            >
-              <span class="message-link-icon" aria-hidden="true">
-                <LinkIcon />
-                <img
-                  src={faviconUrl(part.url)}
-                  alt=""
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  onError={(event) => event.currentTarget.remove()}
-                />
-              </span>
-              {part.text}
-            </a>
-          );
-        }
-        if (part.bot) {
-          return (
-            <button
-              type="button"
-              class="message-agent-tag"
-              aria-label={`Open agent ${part.bot.name}`}
-              onClick={() => props.onSelectAgent(part.bot?.id ?? "")}
-            >
-              <AgentAvatar bot={part.bot} />
-              <span>{part.bot.name}</span>
-            </button>
-          );
-        }
-        return part.text;
-      }}
-    </For>
-  );
-}
-
-interface RichMessagePart {
-  text: string;
-  bot?: BotProfile;
-  url?: string;
-}
-
-function richMessageParts(body: string, bots: BotProfile[]): RichMessagePart[] {
-  const parts: RichMessagePart[] = [];
-  for (const part of linkedMessageParts(body)) {
-    if (part.url) parts.push(part);
-    else parts.push(...taggedMessageParts(part.text, bots));
-  }
-  return parts;
-}
-
-function linkedMessageParts(body: string): RichMessagePart[] {
-  const expression = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+)/giu;
-  const parts: RichMessagePart[] = [];
-  let cursor = 0;
-  for (const match of body.matchAll(expression)) {
-    const index = match.index ?? 0;
-    if (index > cursor) parts.push({ text: body.slice(cursor, index) });
-    const markdownUrl = match[2];
-    const rawUrl = match[3];
-    const rawLink = markdownUrl ?? rawUrl ?? "";
-    const cleanLink = rawLink.replace(/[.,!?;:]+$/u, "");
-    const url = safeBrowserUrl(cleanLink);
-    if (!url) {
-      parts.push({ text: match[0] });
-    } else {
-      parts.push({ text: match[1] ?? cleanLink, url });
-      const trailingText = rawLink.slice(cleanLink.length);
-      if (trailingText) parts.push({ text: trailingText });
-    }
-    cursor = index + match[0].length;
-  }
-  if (cursor < body.length) parts.push({ text: body.slice(cursor) });
-  return parts.length > 0 ? parts : [{ text: body }];
-}
-
-function safeBrowserUrl(value: string): string | null {
-  try {
-    const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : null;
-  } catch {
-    return null;
-  }
-}
-
-function faviconUrl(value: string): string {
-  return `${new URL(value).origin}/favicon.ico`;
-}
-
-function taggedMessageParts(body: string, bots: BotProfile[]) {
-  const orderedBots = [...bots].sort((left, right) => right.name.length - left.name.length);
-  if (orderedBots.length === 0) return [{ text: body, bot: undefined }];
-  const botsByName = new Map(orderedBots.map((bot) => [bot.name.toLocaleLowerCase(), bot]));
-  const expression = new RegExp(
-    `@(${orderedBots.map((bot) => escapeExpression(bot.name)).join("|")})(?=$|[\\s.,!?;:()\\[\\]{}])`,
-    "giu",
-  );
-  const parts: Array<{ text: string; bot: BotProfile | undefined }> = [];
-  let cursor = 0;
-  for (const match of body.matchAll(expression)) {
-    const index = match.index ?? 0;
-    if (index > cursor) parts.push({ text: body.slice(cursor, index), bot: undefined });
-    const name = match[1] ?? "";
-    const bot = botsByName.get(name.toLocaleLowerCase());
-    parts.push({ text: match[0], bot });
-    cursor = index + match[0].length;
-  }
-  if (cursor < body.length) parts.push({ text: body.slice(cursor), bot: undefined });
-  return parts.length > 0 ? parts : [{ text: body, bot: undefined }];
-}
-
-function escapeExpression(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function AgentActivityIndicator(props: {
   bot: BotProfile | undefined;
   state: "Queued" | "Working" | null;
@@ -782,38 +262,6 @@ function AgentActivityIndicator(props: {
   );
 }
 
-function ThinkingDisclosure(props: { message: BotMessage }) {
-  const stepCount = () => props.message.items?.length ?? 0;
-  return (
-    <article class="thinking-entry">
-      <details class="thinking-disclosure">
-        <summary aria-label="Show thinking details">
-          <span class="thinking-mark" aria-hidden="true">
-            <ThinkingIcon />
-          </span>
-          <span>Thinking</span>
-          <Show when={props.message.streaming}>
-            <span class="thinking-live-dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-          </Show>
-          <Show when={!props.message.streaming && stepCount() > 1}>
-            <small>{stepCount()} steps</small>
-          </Show>
-          <span class="thinking-chevron" aria-hidden="true">
-            <ChevronIcon />
-          </span>
-        </summary>
-        <div class="thinking-details">
-          <For each={props.message.items ?? []}>{(item) => <p>{item}</p>}</For>
-        </div>
-      </details>
-    </article>
-  );
-}
-
 export function Conversation(props: ConversationProps) {
   const agentReady = () => props.agentStatus.phase === "ready";
   const [drafts, setDrafts] = createSignal<Record<string, ComposerDraft>>({});
@@ -824,6 +272,10 @@ export function Conversation(props: ConversationProps) {
   const [submitting, setSubmitting] = createSignal(false);
   const [dropActive, setDropActive] = createSignal(false);
   const [rightPanels, setRightPanels] = createSignal<Record<string, RightPanelMode>>({});
+  const [selectedSubagentRuns, setSelectedSubagentRuns] = createSignal<
+    Record<string, string | null>
+  >({});
+  const researchConversations = props.researchConversations ?? createResearchConversationStore();
   const [settingsName, setSettingsName] = createSignal("");
   const [settingsTitle, setSettingsTitle] = createSignal("");
   const [settingsDescription, setSettingsDescription] = createSignal("");
@@ -843,16 +295,20 @@ export function Conversation(props: ConversationProps) {
   const [mediaPreview, setMediaPreview] = createSignal<MediaPreview | null>(null);
   const [pickerQuery, setPickerQuery] = createSignal("");
   const [activePickerOption, setActivePickerOption] = createSignal(0);
-  const [openReactionMessageId, setOpenReactionMessageId] = createSignal<string | null>(null);
-  const [openMoreMessageId, setOpenMoreMessageId] = createSignal<string | null>(null);
-  const [expandedEmojiMessageId, setExpandedEmojiMessageId] = createSignal<string | null>(null);
-  const [copiedMessageId, setCopiedMessageId] = createSignal<string | null>(null);
   const [settingsPanelWidth, setSettingsPanelWidth] = createSignal(
     readPanelWidth(
       SETTINGS_PANEL_STORAGE_KEY,
       SETTINGS_PANEL_DEFAULT,
       SETTINGS_PANEL_MIN,
       SETTINGS_PANEL_MAX,
+    ),
+  );
+  const [subagentsPanelWidth, setSubagentsPanelWidth] = createSignal(
+    readPanelWidth(
+      SUBAGENTS_PANEL_STORAGE_KEY,
+      SUBAGENTS_PANEL_DEFAULT,
+      SUBAGENTS_PANEL_MIN,
+      SUBAGENTS_PANEL_MAX,
     ),
   );
   const [browserPanelWidth, setBrowserPanelWidth] = createSignal(
@@ -901,6 +357,17 @@ export function Conversation(props: ConversationProps) {
   });
   const screenOpen = () => activeRightPanel() === "browser";
   const settingsOpen = () => activeRightPanel() === "settings";
+  const subagentsOpen = () => activeRightPanel() === "subagents";
+  const runningSubagents = createMemo(
+    () =>
+      (props.researchBoard?.runs ?? []).filter(
+        (run) => run.botId === props.bot?.id && run.status === "running",
+      ).length,
+  );
+  const selectedSubagentRun = () => {
+    const botId = props.bot?.id;
+    return botId ? (selectedSubagentRuns()[botId] ?? null) : null;
+  };
   const browserTabs = createMemo(() => {
     const bot = props.bot;
     if (!bot) return [];
@@ -1098,22 +565,12 @@ export function Conversation(props: ConversationProps) {
     });
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      setOpenReactionMessageId(null);
-      setOpenMoreMessageId(null);
-      setExpandedEmojiMessageId(null);
       hideBrowserPanel();
       setMediaPreview(null);
       setAvatarPickerOpen(false);
       props.onCloseAgentPicker();
     };
-    const closeMessageMenus = (event: MouseEvent) => {
-      if ((event.target as Element | null)?.closest(".message-actions")) return;
-      setOpenReactionMessageId(null);
-      setOpenMoreMessageId(null);
-      setExpandedEmojiMessageId(null);
-    };
     window.addEventListener("keydown", closeOnEscape);
-    window.addEventListener("pointerdown", closeMessageMenus);
     const scrollResizeObserver = new ResizeObserver(() => updateScrollFade());
     if (scrollElement) scrollResizeObserver.observe(scrollElement);
     requestAnimationFrame(() => updateScrollFade());
@@ -1121,7 +578,6 @@ export function Conversation(props: ConversationProps) {
       scrollResizeObserver.disconnect();
       unsubscribeImport();
       window.removeEventListener("keydown", closeOnEscape);
-      window.removeEventListener("pointerdown", closeMessageMenus);
     });
   });
 
@@ -1391,44 +847,15 @@ export function Conversation(props: ConversationProps) {
 
   function replyToMessage(message: BotMessage) {
     updateCurrentDraft({ replyToMessageId: message.id });
-    setOpenReactionMessageId(null);
-    setOpenMoreMessageId(null);
   }
 
   async function reactToMessage(message: BotMessage, emoji: MessageReaction | null) {
     const botId = props.bot?.id;
     if (!botId) return;
-    setOpenReactionMessageId(null);
-    setExpandedEmojiMessageId(null);
     try {
       await window.openbot.agent.setMessageReaction({ botId, messageId: message.id, emoji });
     } catch (error) {
       setComposerError(error instanceof Error ? error.message : String(error));
-    }
-  }
-
-  async function copyMessage(message: BotMessage) {
-    const text = message.body;
-    if (!text) return;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const input = document.createElement("textarea");
-        input.value = text;
-        input.style.position = "fixed";
-        input.style.opacity = "0";
-        document.body.append(input);
-        input.select();
-        document.execCommand("copy");
-        input.remove();
-      }
-      setCopiedMessageId(message.id);
-      window.setTimeout(() => {
-        if (copiedMessageId() === message.id) setCopiedMessageId(null);
-      }, 1_400);
-    } catch (error) {
-      setComposerError(error instanceof Error ? error.message : "Could not copy the message.");
     }
   }
 
@@ -1472,6 +899,23 @@ export function Conversation(props: ConversationProps) {
   function hideBrowserPanel() {
     setActiveRightPanel("none");
     void window.openbot.browser.setVisible({ visible: false });
+  }
+
+  function selectSubagentRun(runId: string | null) {
+    const botId = props.bot?.id;
+    if (!botId) return;
+    setSelectedSubagentRuns((current) => ({ ...current, [botId]: runId }));
+  }
+
+  /** "Open research" on a result: the subagents panel, on that run's child session. */
+  function openResearchRun(runId: string) {
+    selectSubagentRun(runId);
+    setActiveRightPanel("subagents");
+  }
+
+  function showBrowserTab(tabId: string) {
+    props.onActivateBrowserTab(tabId);
+    setActiveRightPanel("browser");
   }
 
   function setActiveRightPanel(mode: RightPanelMode) {
@@ -1543,8 +987,9 @@ export function Conversation(props: ConversationProps) {
       classList={{
         "conversation-drop-active": dropActive(),
         "browser-panel-active": screenOpen(),
+        "subagents-panel-active": subagentsOpen(),
       }}
-      style={`--settings-panel-width: ${settingsPanelWidth()}px; --browser-panel-width: ${browserPanelWidth()}px`}
+      style={`--settings-panel-width: ${settingsPanelWidth()}px; --browser-panel-width: ${browserPanelWidth()}px; --subagents-panel-width: ${subagentsPanelWidth()}px`}
       onDragEnter={(event) => {
         if (event.dataTransfer?.types.includes("Files")) setDropActive(true);
       }}
@@ -1609,6 +1054,34 @@ export function Conversation(props: ConversationProps) {
                     }
                     onChange={(model) => void selectAndConfirmModel(model)}
                   />
+                </Show>
+                <Show when={props.bot}>
+                  <button
+                    type="button"
+                    class="header-panel-toggle subagents-button"
+                    aria-label="Subagents"
+                    title={
+                      runningSubagents() > 0
+                        ? `Subagents (${runningSubagents()} running)`
+                        : "Subagents"
+                    }
+                    aria-expanded={subagentsOpen()}
+                    aria-controls="subagents-side-panel"
+                    data-testid="subagents-toggle"
+                    data-running={runningSubagents()}
+                    onClick={() => setActiveRightPanel(subagentsOpen() ? "none" : "subagents")}
+                  >
+                    <SubagentsIcon />
+                    <Show when={runningSubagents() > 0}>
+                      <span
+                        class="subagents-badge"
+                        data-testid="subagents-running-count"
+                        aria-hidden="true"
+                      >
+                        {runningSubagents()}
+                      </span>
+                    </Show>
+                  </button>
                 </Show>
                 <button
                   type="button"
@@ -1782,124 +1255,20 @@ export function Conversation(props: ConversationProps) {
               </Show>
             </article>
           </Show>
-          <For each={props.messages}>
-            {(message) => {
-              const animateEntrance = message.animate === true && markMessageSeen(message.id);
-              return (
-                <Show
-                  when={message.exchange}
-                  fallback={
-                    <Show
-                      when={message.kind === "thinking"}
-                      fallback={
-                        <article
-                          class="message-entry"
-                          classList={{
-                            "message-entry-animated": animateEntrance,
-                            "message-entry-user": message.author === "you",
-                            "message-entry-bot": message.author === "bot",
-                          }}
-                        >
-                          <div class="message-shell">
-                            <div
-                              class={message.author === "you" ? "user-bubble" : "bot-bubble"}
-                              classList={{ "bot-bubble-streaming": message.streaming === true }}
-                            >
-                              <MessageBody
-                                message={message}
-                                referencedMessage={props.messages.find(
-                                  (candidate) => candidate.id === message.replyToMessageId,
-                                )}
-                                bots={props.bots}
-                                researchBoard={props.researchBoard}
-                                onOpenResearch={props.onOpenResearch}
-                                onSelectAgent={props.onSelectAgent}
-                                onOpenLink={(url) => void openMessageLink(url)}
-                                onPreview={(attachment) => void previewAttachment(attachment)}
-                                onAttachmentAction={attachmentAction}
-                              />
-                            </div>
-                            <MessageActions
-                              message={message}
-                              pickerOpen={openReactionMessageId() === message.id}
-                              moreOpen={openMoreMessageId() === message.id}
-                              expandedEmoji={expandedEmojiMessageId() === message.id}
-                              copied={copiedMessageId() === message.id}
-                              onTogglePicker={() => {
-                                setOpenReactionMessageId((current) =>
-                                  current === message.id ? null : message.id,
-                                );
-                                setOpenMoreMessageId(null);
-                                setExpandedEmojiMessageId(null);
-                              }}
-                              onToggleMore={() => {
-                                setOpenMoreMessageId((current) =>
-                                  current === message.id ? null : message.id,
-                                );
-                                setOpenReactionMessageId(null);
-                                setExpandedEmojiMessageId(null);
-                              }}
-                              onExpandEmoji={() =>
-                                setExpandedEmojiMessageId((current) =>
-                                  current === message.id ? null : message.id,
-                                )
-                              }
-                              onReact={(emoji) => void reactToMessage(message, emoji)}
-                              onReply={() => replyToMessage(message)}
-                              onCopy={() => void copyMessage(message)}
-                            />
-                          </div>
-                          <Show when={message.reaction}>
-                            {(reaction) => (
-                              <button
-                                type="button"
-                                class="message-reaction-pill"
-                                aria-label={`Remove reaction ${reaction()}`}
-                                onClick={() => void reactToMessage(message, null)}
-                              >
-                                {reaction()}
-                              </button>
-                            )}
-                          </Show>
-                        </article>
-                      }
-                    >
-                      <div classList={{ "thinking-entry-animated": animateEntrance }}>
-                        <ThinkingDisclosure message={message} />
-                      </div>
-                    </Show>
-                  }
-                >
-                  {(exchange) => (
-                    <article
-                      class="exchange-message-entry"
-                      classList={{ "exchange-message-entry-animated": animateEntrance }}
-                    >
-                      <ExchangeSystemRow
-                        message={message}
-                        bots={props.bots}
-                        onSelectAgent={props.onSelectAgent}
-                      />
-                      <Show
-                        when={
-                          exchange().direction === "incoming" &&
-                          (message.attachments?.length ?? 0) > 0
-                        }
-                      >
-                        <div class="exchange-agent-attachments">
-                          <AttachmentCards
-                            attachments={message.attachments ?? []}
-                            onPreview={(attachment) => void previewAttachment(attachment)}
-                            onAction={attachmentAction}
-                          />
-                        </div>
-                      </Show>
-                    </article>
-                  )}
-                </Show>
-              );
-            }}
-          </For>
+          <MessageList
+            messages={props.messages}
+            bots={props.bots}
+            researchBoard={props.researchBoard}
+            onOpenResearch={openResearchRun}
+            onSelectAgent={props.onSelectAgent}
+            onOpenLink={(url) => void openMessageLink(url)}
+            onPreview={(attachment) => void previewAttachment(attachment)}
+            onAttachmentAction={attachmentAction}
+            markSeen={markMessageSeen}
+            onReact={(message, emoji) => void reactToMessage(message, emoji)}
+            onReply={replyToMessage}
+            onError={setComposerError}
+          />
           <AgentActivityIndicator bot={props.bot} state={agentActivity()} />
           <Show when={props.prompt}>
             {(prompt) => (
@@ -2256,6 +1625,54 @@ export function Conversation(props: ConversationProps) {
         </aside>
       </Show>
 
+      <Show when={subagentsOpen() && props.bot}>
+        {(bot) => (
+          <aside
+            id="subagents-side-panel"
+            class="subagents-panel"
+            aria-label="Subagents"
+            data-testid="subagents-panel"
+          >
+            <PanelResizer
+              class="right-panel-resizer"
+              label="Resize right panel"
+              controls="subagents-side-panel"
+              direction="right"
+              value={subagentsPanelWidth()}
+              defaultValue={SUBAGENTS_PANEL_DEFAULT}
+              min={SUBAGENTS_PANEL_MIN}
+              max={() =>
+                Math.min(
+                  SUBAGENTS_PANEL_MAX,
+                  Math.max(
+                    SUBAGENTS_PANEL_MIN,
+                    (conversationPanel?.clientWidth || window.innerWidth) - CONVERSATION_PANEL_MIN,
+                  ),
+                )
+              }
+              onResize={setSubagentsPanelWidth}
+              onResizeEnd={(value) => savePanelWidth(SUBAGENTS_PANEL_STORAGE_KEY, value)}
+            />
+            <SubagentsPanel
+              botId={bot().id}
+              bots={props.bots}
+              board={props.researchBoard}
+              conversations={researchConversations}
+              selectedRunId={selectedSubagentRun()}
+              browserTabs={props.browserTabs}
+              onSelectRun={selectSubagentRun}
+              onClose={() => setActiveRightPanel("none")}
+              onShowBrowserTab={showBrowserTab}
+              onSelectAgent={props.onSelectAgent}
+              onOpenLink={(url) => void openMessageLink(url)}
+              onPreview={(attachment) => void previewAttachment(attachment)}
+              onAttachmentAction={attachmentAction}
+              onBoardChange={props.onResearchBoardChange}
+            />
+          </aside>
+        )}
+      </Show>
+
       <Show when={settingsOpen() && props.bot}>
         <aside id="settings-side-panel" class="agent-settings-panel" aria-label="Agent settings">
           <PanelResizer
@@ -2482,36 +1899,18 @@ export function Conversation(props: ConversationProps) {
   );
 }
 
+function SubagentsIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" class="size-[14px] fill-none stroke-current">
+      <rect x="3" y="3" width="6" height="5" rx="1.2" stroke-width="1.3" />
+      <path d="M6 8v6.5h5M6 11h5" stroke-width="1.3" stroke-linecap="round" />
+      <rect x="11" y="9" width="6" height="4" rx="1.2" stroke-width="1.3" />
+      <rect x="11" y="13" width="6" height="4" rx="1.2" stroke-width="1.3" />
+    </svg>
+  );
+}
+
 function reasoningLabel(effort: AgentReasoningEffort): string {
   if (effort === "xhigh") return "Extra high";
   return `${effort.slice(0, 1).toUpperCase()}${effort.slice(1)}`;
-}
-
-function ThinkingIcon() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M8 1.75a4.65 4.65 0 0 0-2.85 8.33c.47.36.73.78.78 1.17h4.14c.05-.39.31-.81.78-1.17A4.65 4.65 0 0 0 8 1.75Z" />
-      <path d="M6.3 13h3.4M6.9 14.5h2.2" />
-    </svg>
-  );
-}
-
-function ChevronIcon() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="m5.75 6.5 2.25 2.25 2.25-2.25" />
-    </svg>
-  );
-}
-
-function fileBadge(attachment: AttachmentSummary): string {
-  if (attachment.previewKind === "pdf") return "PDF";
-  if (attachment.previewKind === "text") return "TXT";
-  return attachment.name.split(".").at(-1)?.slice(0, 4).toUpperCase() || "FILE";
-}
-
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
