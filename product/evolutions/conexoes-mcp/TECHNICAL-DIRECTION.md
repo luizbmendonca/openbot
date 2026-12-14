@@ -2,7 +2,7 @@
 schema_version: "technical-direction/1"
 product_id: "bastion"
 execution_policy: "advisory_non_blocking"
-updated_at: "2026-12-13T20:30:00Z"
+updated_at: "2026-12-14T01:45:00Z"
 ---
 
 # Technical Direction — Conexões MCP de um operador
@@ -64,7 +64,8 @@ recomendação. Nenhuma recomendação, estudo ou incerteza aqui bloqueia o dese
 
 ### Conexão direta
 
-- **Necessidade:** conectar um servidor quando nenhuma origem permite ligar.
+- **Necessidade:** conectar um servidor direto no Bastion, como caminho normal de cadastro ou
+  quando nenhuma origem permite ligar.
 - **Invariante:** valores secretos de outros programas não são importados.
 - **Direção recomendada:** `stdio` ou Streamable HTTP. Para HTTP, o OAuth 2.1 do servidor, com
   registro de cliente por Client ID Metadata Documents e Dynamic Client Registration só como
@@ -76,7 +77,17 @@ recomendação. Nenhuma recomendação, estudo ou incerteza aqui bloqueia o dese
 
 ### Lista de conexões e origem
 
-- **Necessidade:** a pessoa vê de onde vem cada ferramenta e em que estado ela está.
+- **Necessidade:** a pessoa vê num lugar só de onde vem cada ferramenta e em que estado ela está:
+  o que está ligado, o que está disponível nas origens e ainda não foi ligado, o que foi
+  configurado direto no Bastion e, só para consulta, os MCPs configurados direto no Claude.
+- **Direção recomendada para o grupo "disponíveis nas origens":** reaproveitar a mesma consulta
+  que o assistente usa (por exemplo `mcpServerStatus/list` no Codex, com um item por app quando o
+  servidor agrupa vários) e os mesmos critérios da fase 01: internos da origem não são oferecidos,
+  apps de risco vêm desmarcados em "ligar todos", e o Bastion escolhe a leitura de teste. Ligar pela
+  tela e ligar pelo assistente produzem a mesma conexão.
+- **Direção recomendada para a consulta dos MCPs nativos do Claude:** ler a lista que o runtime
+  Claude já expõe (`settingSources`) sem gravar nada nem mostrar valores secretos. Os servidores
+  da configuração do Codex aparecem só uma vez, em "disponíveis nas origens".
 - **Invariante:** duas ferramentas com o mesmo nome em origens diferentes continuam distinguíveis.
 - **Direção recomendada:** cada conexão tem um ID estável que junta origem, servidor, forma de
   referência e estado. Uma ferramenta é identificada pelo par conexão + nome. Toda conexão ligada é

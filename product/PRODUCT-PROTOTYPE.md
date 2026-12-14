@@ -103,7 +103,7 @@ compartilhando agentes, canais e aprovações. Cada parte evolui como um pacote 
 | --- | --- | --- |
 | `operador-individual` (Parte 1) | Uma pessoa, memória contínua por conversa, delegação a auxiliares, novos provedores, rotinas e distribuição do app. | Em desenvolvimento na linha `codex/operador-individual`. O pacote será migrado para este formato depois das PRs #5 e #8. |
 | `aprendizado-de-skills` (Etapa 2A) | O Bastion reconhece um procedimento ensinado, propõe uma skill e a reaplica em tarefas novas. | Definição em PR. Depende da Parte 1. |
-| `conexoes-mcp` (Parte 2) | Um assistente de configuração liga ao Bastion conexões MCP que a pessoa já autorizou em outros apps ou numa ferramenta corporativa, sem copiar credenciais, e cadastra servidores novos. | Definição em PR. Sem dependência; desenvolvimento em paralelo à Parte 1. |
+| `conexoes-mcp` (Parte 2) | Um assistente de configuração liga ao Bastion conexões MCP que a pessoa já autorizou em outros apps ou numa ferramenta corporativa, sem copiar credenciais, e cadastra servidores novos. | Fase 01 entregue (PR #25). Próxima: fase 02. Sem dependência. |
 | `colaboracao-multipessoa` (Parte 3) | Uma segunda pessoa entra no mesmo trabalho com identidade e autoridade próprias. | Definição em PR. Depende das Partes 1 e 2. |
 
 - `[EXCLUDED]` Hospedagem de dados de trabalho em nuvem do Bastion. Conversas, arquivos e dados da

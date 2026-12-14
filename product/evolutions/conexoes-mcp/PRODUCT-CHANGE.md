@@ -2,7 +2,7 @@
 schema_version: "product-change/1"
 product_id: "bastion"
 evolution_id: "conexoes-mcp"
-updated_at: "2026-12-13T20:30:00Z"
+updated_at: "2026-12-14T01:45:00Z"
 ---
 
 # Product Change — Conexões MCP de um operador
@@ -12,7 +12,9 @@ updated_at: "2026-12-13T20:30:00Z"
 > assistente de configuração encontra essa origem, mostra o que vai ligar e, com a confirmação
 > dela, cria uma conexão que **aponta para a origem** em vez de copiar credenciais. Quem renova o
 > login e as permissões continua sendo a origem. Todos os agentes podem usar as conexões ligadas.
-> Recomendação: começar o desenvolvimento pela fase 01 enquanto esta definição é revisada.
+> Conexões é o lugar central: mostra o que está ligado, o que está disponível nas origens para
+> ligar (um ou todos) e o que foi cadastrado direto no Bastion, que é um caminho normal de cadastro.
+> A fase 01 (Codex, um ou todos) está entregue; a próxima é a fase 02.
 
 Migrado do [plano da Parte 2](https://github.com/luizbmendonca/openbot/blob/2942ba840/docs/evolucoes/conexoes-mcp/PLANO-MCP.md)
 de 10/12/2026 e simplificado pelo owner em 13/12/2026 (ver [Decisão do owner](#decisão-do-owner)).
@@ -45,6 +47,12 @@ ser desenvolvida em paralelo à evolução `operador-individual` (Parte 1).
   para resolver esse problema, de forma genérica: Codex, outro app ou uma ferramenta corporativa
   que já libera e renova autenticações de vários MCPs.
 - `[DECIDED]` O Codex é a primeira origem.
+- `[DECIDED]` **Conexões é o lugar central** para ver e cuidar de tudo o que os agentes podem
+  usar por MCP, em três grupos: o que está **ligado ao Bastion**, o que está **disponível nas
+  origens** e ainda não foi ligado (com "ligar" por item e "ligar todos"), e o que foi
+  **configurado direto no Bastion**. Decidido pelo owner em 13–14/12/2026.
+- `[DECIDED]` Configurar um MCP direto no Bastion, com login próprio do servidor, é um caminho
+  normal de cadastro, não só o plano B de quando ligar a uma origem não é possível.
 - `[DECIDED]` Sem controle de acesso por agente nesta evolução. Toda conexão ligada fica disponível
   para todos os agentes. O controle fica registrado como desejo futuro na
   [issue #23](https://github.com/luizbmendonca/openbot/issues/23).
@@ -72,16 +80,29 @@ ligação, e um agente qualquer lê um documento sintético por ele, sem novo lo
    disponível para todos os agentes.
 5. O Bastion testa uma leitura e só então mostra a conexão como **disponível**. Os outros estados
    são **precisa conectar na origem** e **indisponível**, cada um com o motivo.
-6. Quando a origem não permite ligar, o assistente oferece conectar o servidor direto (com o login
+6. Quando a origem não permite ligar, o assistente também oferece conectar o servidor direto (com o login
    do próprio servidor) ou explica a limitação.
-7. Remover uma conexão do Bastion tira só a ligação. O acesso na origem continua como estava, e a
+7. A tela de Conexões mostra tudo num lugar só, em três grupos: **ligados ao Bastion**,
+   **disponíveis nas origens** (cada um com "ligar", e "ligar todos" por origem) e **configurados
+   direto no Bastion**. `[INFERRED]` A pessoa também vê, só para consulta, os MCPs configurados
+   direto no Claude, que só os agentes Claude usam. Os servidores da configuração do Codex já
+   aparecem em "disponíveis nas origens", então não se repetem aí.
+8. A pessoa pode cadastrar um MCP direto no Bastion pelo mesmo assistente, mesmo quando ele não
+   vem de nenhuma origem.
+9. Remover uma conexão do Bastion tira só a ligação. O acesso na origem continua como estava, e a
    pessoa vê essa diferença.
 
 ## Escopo e limites
 
 Dentro: assistente de configuração conversacional, ligação por referência com Codex, com outros
-programas e com ferramentas corporativas, conexão direta quando ligar não for possível, lista de
-conexões com origem e estado, e remover a ligação.
+programas e com ferramentas corporativas, ligar um ou todos os MCPs de uma origem, conexão direta
+como caminho normal de cadastro, a tela central de Conexões com os três grupos e a consulta aos
+MCPs nativos do Claude, lista com origem e estado, e remover a ligação.
+
+- `[INFERRED]` Os MCPs configurados direto no Claude aparecem só para consulta, como leitura do
+  pedido do owner de "ver tudo num lugar só". O Bastion não os edita nem os desliga, e eles
+  continuam disponíveis só para os agentes Claude, como na base. Os do Codex já estão em
+  "disponíveis nas origens". A confirmar com o owner.
 
 - `[EXCLUDED]` Controle de quais agentes ou tarefas usam cada ferramenta, retirada de concessão e
   aviso de envio externo por modelos locais. Desejo futuro na
@@ -142,6 +163,11 @@ Direção técnica: [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md).
 - `[OPEN]` Qual ferramenta corporativa o owner usa primeiro. Não muda o desenho genérico.
 
 ## Decisão do owner
+
+Em 13–14/12/2026, depois de usar a fase 01, o owner pediu: trazer todos os MCPs de uma origem de
+uma vez (entrou na fase 01 antes do merge), um lugar central para ver tudo o que os agentes podem
+usar, e cadastrar MCPs direto no Bastion como caminho normal. Os dois últimos entram nas fases 02 e
+03.
 
 Em 13/12/2026, o owner disse que a Parte 2 está pronta para desenvolvimento. No mesmo dia,
 simplificou a mudança: sem controle de acesso por agente (que virou a issue #23), configuração por
