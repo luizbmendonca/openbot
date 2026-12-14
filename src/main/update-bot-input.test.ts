@@ -25,6 +25,16 @@ describe("parseUpdateBot", () => {
     });
   });
 
+  it("accepts the research opt-in as a boolean only", () => {
+    expect(parseUpdateBot({ botId: "chief", acceptsResearch: true })).toEqual({
+      botId: "chief",
+      acceptsResearch: true,
+    });
+    expect(() => parseUpdateBot({ botId: "chief", acceptsResearch: "yes" })).toThrow(
+      "Invalid acceptsResearch.",
+    );
+  });
+
   it("rejects unknown shapes, colors and malformed requests", () => {
     expect(() => parseUpdateBot({ botId: "chief", avatarShape: "star" })).toThrow(
       "Invalid avatar shape.",

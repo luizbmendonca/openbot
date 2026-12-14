@@ -81,6 +81,11 @@ export class CodexAppServerClient extends EventEmitter<ClientEvents> {
       if (diagnostic) this.emit("diagnostic", redactDiagnostic(diagnostic));
     });
 
+    // A dead provider closes the pipe before "exit" fires; without this listener a pending or
+    // later write raises an uncaught EPIPE in the Electron main process.
+    child.stdin.on("error", (error) => {
+      this.#fail(new Error(`Codex App Server stdin failed: ${error.message}`), child);
+    });
     child.once("error", (error) => this.#fail(error, child));
     child.once("exit", (code, signal) => {
       const suffix = signal ? `signal ${signal}` : `code ${code ?? "unknown"}`;

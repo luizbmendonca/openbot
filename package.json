@@ -48,6 +48,8 @@
     "test": "vitest run",
     "test:backend": "vitest run src/backend",
     "test:browser": "bun scripts/browser-smoke.ts",
+    "test:research-reader": "bun scripts/research-reader-smoke.ts",
+    "test:research-e2e": "node --experimental-strip-types scripts/research-e2e.ts",
     "test:codex": "bun scripts/codex-doctor.ts --strict",
     "test:filesystem": "bun scripts/filesystem-smoke.ts",
     "test:imagegen": "bun scripts/filesystem-smoke.ts --imagegen",
@@ -70,6 +72,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.228",
+    "@github/copilot-sdk": "1.0.34",
     "electron-updater": "6.8.9",
     "imapflow": "2.12.4",
     "nodemailer": "10.6.7",

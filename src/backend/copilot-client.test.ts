@@ -1,0 +1,985 @@
+// @vitest-environment node
+
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CopilotClient, RuntimeConnection, type SessionConfig } from "@github/copilot-sdk";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS,
+  CopilotAccessError,
+  CopilotAgentClient,
+  copilotNoAccessReason,
+  copilotPremiumUsage,
+  copilotSignInMessage,
+  copilotUsage,
+  isConnectionClosed,
+  isCopilotNoAccess,
+} from "./copilot-client";
+import type { AppServerNotification, AppServerRequest } from "./protocol";
+import {
+  copilotEvent as event,
+  FakeCopilotSdk as FakeSdk,
+  type FakeCopilotSession as FakeSession,
+} from "./testing/copilot-sdk-fake";
+
+/** The protocol version the bundled SDK speaks; the fake runtime below reports it. */
+const SDK_PROTOCOL_VERSION = 3;
+const CLI = { executable: "/usr/local/bin/copilot", version: "1.0.112" };
+const clients: CopilotAgentClient[] = [];
+
+afterEach(async () => {
+  await Promise.all(clients.splice(0).map((client) => client.stop()));
+});
+
+describe("CopilotAgentClient", () => {
+  it("reads the signed-in account and reports a signed-out CLI", async () => {
+    const { client, sdk } = await createHarness();
+    await expect(client.request("account/read", {})).resolves.toEqual({
+      account: {
+        type: "copilot",
+        email: null,
+        login: "octocat",
+        host: "https://github.com",
+        authType: "user",
+        planType: null,
+      },
+      requiresOpenaiAuth: false,
+    });
+
+    sdk.auth = { isAuthenticated: false, statusMessage: "Not logged in" };
+    await expect(client.request("account/read", {})).resolves.toEqual({
+      account: null,
+      requiresOpenaiAuth: false,
+    });
+  });
+
+  it("refuses a signed-in account without Copilot access, naming the account", async () => {
+    const { client, sdk } = await createHarness();
+    sdk.listModelsError = rpcError(
+      -32603,
+      'Failed to list models: 403 {"message":"You are not authorized to use this Copilot feature."}',
+    );
+    const read = client.request("account/read", {});
+    await expect(read).rejects.toBeInstanceOf(CopilotAccessError);
+    await expect(read).rejects.toThrow(
+      "Your GitHub account (@octocat) has no Copilot access. Turn on Copilot Free or a plan at github.com/settings/copilot.",
+    );
+    expect(client.running).toBe(true);
+  });
+
+  it("does not mistake a network failure for missing Copilot access", async () => {
+    const { client, sdk } = await createHarness();
+    sdk.listModelsError = rpcError(-32603, "fetch failed: getaddrinfo ENOTFOUND api.github.com");
+    await expect(client.request("account/read", {})).resolves.toMatchObject({
+      account: { type: "copilot", login: "octocat" },
+    });
+    for (const message of [
+      "fetch failed: read ECONNRESET",
+      "Request timed out after 30000ms",
+      "HTTP 503 Service Unavailable",
+      "HTTP 502 while listing models",
+      "Connection is closed.",
+      // A proxy's bare refusal says nothing about the Copilot entitlement.
+      "403 Forbidden",
+      "Request failed with status code 403",
+      "Request to https://api.githubcopilot.com failed: 403 Forbidden",
+      "copilot-proxy.corp.example: 403 Forbidden",
+      "403 Forbidden from copilot-proxy",
+      "Copilot request failed with status code 403",
+    ]) {
+      expect(isCopilotNoAccess(rpcError(-32603, message)), message).toBe(false);
+    }
+    for (const message of [
+      "HTTP 403: not authorized to use this Copilot feature",
+      "copilot_internal access no_access",
+      "Failed to list models: 403",
+      "list models: 403 Forbidden",
+      "You are not licensed to use Copilot.",
+      "Copilot Pro trials have been temporarily paused.",
+    ]) {
+      expect(copilotNoAccessReason(rpcError(-32603, message)), message).toBe("entitlement");
+    }
+    expect(
+      copilotNoAccessReason(
+        rpcError(-32603, "Personal Access Token does not have Copilot Requests permission"),
+      ),
+    ).toBe("token");
+    expect(
+      copilotNoAccessReason(
+        rpcError(
+          -32603,
+          "You are not authorized to use this Copilot feature, it requires an enterprise or organization policy to be enabled.",
+        ),
+      ),
+    ).toBe("policy");
+    expect(
+      isCopilotNoAccess(Object.assign(new Error("Request failed"), { data: { status: 403 } })),
+    ).toBe(false);
+    expect(
+      isCopilotNoAccess(
+        Object.assign(new Error("Request failed"), {
+          data: { status: 403, message: "Copilot is disabled for this account" },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isCopilotNoAccess(
+        Object.assign(new Error("Request failed"), {
+          data: { status: 403, message: "Forbidden by copilot-proxy" },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("points an account blocked by an organization policy to its admin", async () => {
+    const { client, sdk } = await createHarness();
+    sdk.listModelsError = rpcError(
+      -32603,
+      "Failed to list models: 403 You are not authorized to use this Copilot feature, it requires an enterprise or organization policy to be enabled.",
+    );
+    const read = client.request("account/read", {});
+    await expect(read).rejects.toMatchObject({ name: "CopilotAccessError", reason: "policy" });
+    await expect(read).rejects.toThrow(
+      "Your GitHub account (@octocat) cannot use Copilot here: an enterprise or organization policy must allow it. Ask your organization admin to enable Copilot for your account.",
+    );
+  });
+
+  it("explains sign-in for the managed runtime, which has no copilot command", () => {
+    expect(copilotSignInMessage("installed")).toBe("Run `copilot login` to use GitHub Copilot.");
+    expect(copilotSignInMessage("managed")).toContain("or sign in with `gh auth login`");
+    expect(copilotSignInMessage("managed")).toContain(
+      "Bastion keeps using its own compatible runtime.",
+    );
+  });
+
+  it("qualifies model ids, drops disabled models and keeps reasoning only where supported", async () => {
+    const { client } = await createHarness();
+    const response = await client.request<{ data: Array<Record<string, unknown>> }>(
+      "model/list",
+      {},
+    );
+    expect(response.data).toEqual([
+      {
+        model: "copilot:gpt-5.4",
+        displayName: "GPT-5.4",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: [
+          { reasoningEffort: "low" },
+          { reasoningEffort: "medium" },
+          { reasoningEffort: "high" },
+        ],
+        billingMultiplier: 1,
+      },
+      {
+        model: "copilot:claude-sonnet-4.6",
+        displayName: "Claude Sonnet 4.6",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: [{ reasoningEffort: "medium" }],
+        billingMultiplier: 1,
+      },
+    ]);
+  });
+
+  it("creates a native session with Bastion tools, instructions and no Copilot Memory", async () => {
+    const { client, sdk } = await createHarness();
+    await client.request("model/list", {});
+    const { thread } = await client.request<{ thread: { id: string } }>("thread/start", {
+      cwd: "/work/agent",
+      runtimeWorkspaceRoots: ["/work/agent", "/work/shared"],
+      model: "copilot:gpt-5.4",
+      effort: "high",
+      developerInstructions: "Use openbot.send_message to reply.",
+      dynamicTools: DYNAMIC_TOOLS,
+    });
+
+    const config = sdk.created[0] as SessionConfig;
+    expect(config).toMatchObject({
+      sessionId: thread.id,
+      model: "gpt-5.4",
+      reasoningEffort: "high",
+      workingDirectory: "/work/agent",
+      additionalDirectories: ["/work/shared"],
+      streaming: true,
+      memory: { enabled: false },
+      systemMessage: { mode: "append" },
+    });
+    expect(String(config.systemMessage?.content)).toContain("Use openbot.send_message to reply.");
+    expect(String(config.systemMessage?.content)).toContain("openbot__send_message");
+    expect(config.tools?.map((tool) => tool.name)).toEqual([
+      "openbot_browser__open",
+      "openbot__send_message",
+      "bastion_connections__list_connections",
+    ]);
+    expect(config.tools?.every((tool) => tool.skipPermission)).toBe(true);
+    expect(config.tools?.[0]?.parameters).toEqual(DYNAMIC_TOOLS[0].tools[0].inputSchema);
+    await expect(
+      Promise.resolve(config.onPermissionRequest?.({ kind: "shell" } as never, { sessionId: "x" })),
+    ).resolves.toEqual({ kind: "approve-once" });
+  });
+
+  it("starts a research child without sub-agents and deletes its session once its turn ends", async () => {
+    const { client, sdk, notifications } = await createHarness();
+    await client.request("model/list", {});
+    const { thread } = await client.request<{ thread: { id: string } }>("thread/start", {
+      cwd: "/work/agent",
+      model: "copilot:gpt-5.4",
+      developerInstructions: "",
+      ephemeral: true,
+      toolProfile: "research-child",
+      dynamicTools: [
+        {
+          type: "namespace",
+          name: "openbot_research",
+          tools: [{ name: "read_page", description: "Read", inputSchema: { type: "object" } }],
+        },
+      ],
+    });
+    const config = sdk.created[0] as SessionConfig;
+    expect(config).toMatchObject({
+      sessionId: thread.id,
+      excludedTools: [...COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS],
+      includedBuiltinAgents: [],
+      customAgents: [],
+    });
+    expect(config.tools?.map((tool) => tool.name)).toEqual(["openbot_research__read_page"]);
+
+    await client.request("turn/start", {
+      threadId: thread.id,
+      clientUserMessageId: "t1",
+      input: [],
+    });
+    sdk.sessions[0]?.emit(event("session.idle", {}));
+    expect(turnStatuses(notifications)).toEqual([["t1", "completed"]]);
+    await waitFor(() => sdk.deleted.length === 1);
+    expect(sdk.deleted).toEqual([thread.id]);
+    expect(sdk.sessions[0]?.disconnected).toBe(true);
+  });
+
+  it("keeps an agent's session and its sub-agents", async () => {
+    const { client, sdk, session, threadId } = await startedThread();
+    const config = sdk.created[0] as SessionConfig;
+    expect(config).not.toHaveProperty("excludedTools");
+    expect(config).not.toHaveProperty("includedBuiltinAgents");
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    session().emit(event("session.idle", {}));
+    await client.request("turn/start", { threadId, clientUserMessageId: "t2", input: [] });
+    expect(sdk.deleted).toEqual([]);
+    expect(session().disconnected).toBe(false);
+  });
+
+  it("does not send reasoning effort to a model without reasoning support", async () => {
+    const { client, sdk } = await createHarness();
+    await client.request("model/list", {});
+    await client.request("thread/start", {
+      cwd: "/work/agent",
+      model: "copilot:claude-sonnet-4.6",
+      effort: "high",
+    });
+    expect(sdk.created[0]).toMatchObject({ model: "claude-sonnet-4.6" });
+    expect(sdk.created[0]).not.toHaveProperty("reasoningEffort");
+  });
+
+  it("streams deltas, reconciles the final message and completes on idle", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    const turnId = "delivery-1";
+    await client.request("turn/start", {
+      threadId,
+      clientUserMessageId: turnId,
+      input: [{ type: "text", text: "Hello" }],
+    });
+    expect(session().sent[0]).toMatchObject({
+      prompt: "Hello",
+      clientTurnId: turnId,
+      mode: "enqueue",
+    });
+
+    session().emit(event("assistant.message_delta", { messageId: "m1", deltaContent: "Hi" }));
+    session().emit(
+      event("assistant.message_delta", { messageId: "c1", deltaContent: "child" }, "sub-agent"),
+    );
+    session().emit(event("assistant.message", { messageId: "m1", content: "Hi there" }));
+    session().emit(event("assistant.message", { messageId: "m2", content: "Done." }));
+    session().emit(event("session.idle", {}));
+
+    const deltas = notifications
+      .filter((item) => item.method === "item/agentMessage/delta")
+      .map((item) => (item.params as { delta: string }).delta);
+    expect(deltas.join("")).toBe("Hi there\n\nDone.");
+    expect(notifications).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          method: "turn/started",
+          params: { threadId, turn: { id: turnId, status: "inProgress" } },
+        }),
+        expect.objectContaining({
+          method: "item/completed",
+          params: expect.objectContaining({
+            item: { id: `${turnId}:assistant`, type: "agentMessage", text: "Hi there\n\nDone." },
+          }),
+        }),
+        expect.objectContaining({
+          method: "turn/completed",
+          params: { threadId, turn: { id: turnId, status: "completed" } },
+        }),
+        expect.objectContaining({ method: "account/rateLimits/updated" }),
+      ]),
+    );
+  });
+
+  it("reports interrupted and failed turns", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    await client.request("turn/interrupt", { threadId, turnId: "t1" });
+    expect(session().aborted).toBe(1);
+    session().emit(event("abort", { reason: "user_initiated" }));
+    session().emit(event("session.idle", { aborted: true }));
+
+    await client.request("turn/start", { threadId, clientUserMessageId: "t2", input: [] });
+    session().emit(event("session.error", { errorType: "model", message: "Rate limited" }));
+    session().emit(event("session.idle", {}));
+
+    expect(turnStatuses(notifications)).toEqual([
+      ["t1", "interrupted"],
+      ["t2", "failed"],
+    ]);
+    expect(notifications).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          method: "error",
+          params: { threadId, turnId: "t2", message: "Rate limited" },
+        }),
+      ]),
+    );
+  });
+
+  it("never lets a late idle from a failed turn complete the next turn", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    session().emit(
+      event("session.error", {
+        errorType: "model",
+        message: "Rate limited",
+        originatingMessageId: "message-1",
+      }),
+    );
+
+    session().consumeOnSend = false;
+    await client.request("turn/start", { threadId, clientUserMessageId: "t2", input: [] });
+    // t1's idle arrives after t2 was sent but before the runtime consumed t2's prompt.
+    session().emit(event("session.idle", {}));
+    // An error for t1 must not fail t2 either.
+    session().emit(
+      event("session.error", {
+        errorType: "model",
+        message: "late",
+        originatingMessageId: "message-1",
+      }),
+    );
+    expect(turnStatuses(notifications)).toEqual([["t1", "failed"]]);
+
+    session().emit(
+      event("user.message", { content: "", messageId: "message-2", clientTurnId: "t2" }),
+    );
+    session().emit(event("assistant.message", { messageId: "m2", content: "Second answer" }));
+    session().emit(event("session.idle", {}));
+    expect(turnStatuses(notifications)).toEqual([
+      ["t1", "failed"],
+      ["t2", "completed"],
+    ]);
+    expect(notifications).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          method: "item/completed",
+          params: expect.objectContaining({
+            turnId: "t2",
+            item: { id: "t2:assistant", type: "agentMessage", text: "Second answer" },
+          }),
+        }),
+      ]),
+    );
+  });
+
+  it("fails a turn on an unattributed error only after its prompt was consumed", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    session().consumeOnSend = false;
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    // Before the runtime consumed t1's prompt, an error naming no message is not t1's.
+    session().emit(event("session.error", { errorType: "model", message: "earlier work" }));
+    expect(turnStatuses(notifications)).toEqual([]);
+
+    session().emit(
+      event("user.message", { content: "", messageId: "message-1", clientTurnId: "t1" }),
+    );
+    session().emit(event("session.error", { errorType: "model", message: "Rate limited" }));
+    expect(turnStatuses(notifications)).toEqual([["t1", "failed"]]);
+    expect(notifications).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          method: "error",
+          params: { threadId, turnId: "t1", message: "Rate limited" },
+        }),
+      ]),
+    );
+  });
+
+  it("interrupts a turn whose prompt the runtime never consumed", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    session().consumeOnSend = false;
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    await client.request("turn/interrupt", { threadId, turnId: "t1" });
+    expect(turnStatuses(notifications)).toEqual([["t1", "interrupted"]]);
+  });
+
+  it("recognizes closed and disposed JSON-RPC connections", () => {
+    for (const message of [
+      "Connection is closed.",
+      "Pending response rejected since connection got disposed",
+      "Connection got disposed.",
+      "Connection was disposed",
+      "CLI server exited unexpectedly with code 1",
+      "Client not connected",
+      "Session is disconnected",
+    ]) {
+      expect(isConnectionClosed(new Error(message)), message).toBe(true);
+    }
+    expect(isConnectionClosed(rpcError(1, "Connection is closed."))).toBe(true);
+    expect(isConnectionClosed(rpcError(2, "Connection is disposed."))).toBe(true);
+    expect(isConnectionClosed(rpcError(-32097, "Pending response rejected"))).toBe(true);
+    expect(isConnectionClosed(rpcError(-32099, "write EPIPE"))).toBe(true);
+    expect(isConnectionClosed(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))).toBe(
+      true,
+    );
+    expect(isConnectionClosed(Object.assign(new Error("read"), { code: "ECONNRESET" }))).toBe(true);
+  });
+
+  it("never treats an upstream network failure the CLI reports as a dead runtime", () => {
+    for (const message of [
+      "Rate limited",
+      "request to https://api.githubcopilot.com failed: read ECONNRESET",
+      "write EPIPE",
+      "Upstream connection lost",
+      "connection terminated by peer",
+    ]) {
+      expect(isConnectionClosed(new Error(message)), message).toBe(false);
+      expect(isConnectionClosed(rpcError(-32603, message)), message).toBe(false);
+    }
+    // A server error that merely quotes the local wording keeps its own JSON-RPC code.
+    expect(isConnectionClosed(rpcError(-32603, "Connection is closed."))).toBe(false);
+    expect(isConnectionClosed(Object.assign(new Error("x"), { code: "ENOTFOUND" }))).toBe(false);
+  });
+
+  it("keeps running when model/list fails upstream, and exits when the connection is disposed", async () => {
+    const { client, sdk } = await createHarness();
+    const exits: Error[] = [];
+    client.on("exit", (error) => exits.push(error));
+
+    sdk.listModelsError = rpcError(-32603, "fetch failed: read ECONNRESET (connection lost)");
+    await expect(client.request("model/list", {})).rejects.toThrow("ECONNRESET");
+    expect(exits).toEqual([]);
+    expect(client.running).toBe(true);
+
+    sdk.listModelsError = rpcError(2, "Connection is disposed.");
+    await expect(client.request("model/list", {})).rejects.toThrow("disposed");
+    expect(exits.map((error) => error.message)).toEqual(["Connection is disposed."]);
+    expect(client.running).toBe(false);
+  });
+
+  it("switches models inside the native session", async () => {
+    const { client, session, threadId } = await startedThread();
+    await client.request("turn/start", {
+      threadId,
+      model: "copilot:claude-sonnet-4.6",
+      effort: "medium",
+      clientUserMessageId: "t1",
+      input: [],
+    });
+    expect(session().models).toEqual([["claude-sonnet-4.6", undefined]]);
+  });
+
+  it("runs on automatic selection when the plan lists no models or not the stored one", async () => {
+    // Copilot Free: the catalog is empty, chat works with "auto".
+    const free = await createHarness();
+    free.sdk.models = [];
+    await expect(free.client.request("model/list", {})).resolves.toEqual({ data: [] });
+    await free.client.request("thread/start", {
+      cwd: "/w",
+      model: "copilot:gpt-5.4",
+      effort: "high",
+      dynamicTools: [],
+    });
+    expect(free.sdk.created[0]).toMatchObject({ model: "auto" });
+    expect(free.sdk.created[0]).not.toHaveProperty("reasoningEffort");
+
+    // A paid plan whose catalog no longer offers the stored model.
+    const { client, session, threadId } = await startedThread();
+    await client.request("turn/start", {
+      threadId,
+      model: "copilot:gpt-9-preview",
+      clientUserMessageId: "t1",
+      input: [],
+    });
+    expect(session().models).toEqual([["auto", undefined]]);
+  });
+
+  it("exits as soon as the runtime process dies, without waiting for a ping", async () => {
+    const { client, sdk, notifications, session, threadId } = await startedThread();
+    const exits: Error[] = [];
+    client.once("exit", (error) => exits.push(error));
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    session().emit(event("assistant.message_delta", { messageId: "m", deltaContent: "Half" }));
+
+    sdk.exit();
+    expect(exits.map((error) => error.message)).toEqual([
+      "The Copilot runtime exited unexpectedly (signal SIGKILL).",
+    ]);
+    expect(client.running).toBe(false);
+    // The turn is left for AgentService to settle from the session history, never resent.
+    expect(turnStatuses(notifications)).toEqual([]);
+    expect(session().sent).toHaveLength(1);
+  });
+
+  it("can watch the SDK's spawned runtime process, which the SDK keeps private", async () => {
+    // defaultCopilotClientFactory reads this field to notice a crash at once; an SDK bump that
+    // renames it or stores something else there must fail here rather than silently fall back to
+    // the slow ping.
+    const directory = await mkdtemp(join(tmpdir(), "openbot-copilot-guard-"));
+    const runtime = join(directory, "fake-runtime.js");
+    // A minimal stdio runtime: answers every JSON-RPC request with the SDK's protocol version.
+    await writeFile(
+      runtime,
+      `let buffer = Buffer.alloc(0);
+process.stdin.on("data", (chunk) => {
+  buffer = Buffer.concat([buffer, chunk]);
+  for (;;) {
+    const end = buffer.indexOf("\\r\\n\\r\\n");
+    if (end === -1) return;
+    const length = Number(/Content-Length: (\\d+)/i.exec(buffer.subarray(0, end).toString())[1]);
+    if (buffer.length < end + 4 + length) return;
+    const message = JSON.parse(buffer.subarray(end + 4, end + 4 + length).toString());
+    buffer = buffer.subarray(end + 4 + length);
+    if (message.id === undefined) continue;
+    const body = JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: ${SDK_PROTOCOL_VERSION} } });
+    process.stdout.write("Content-Length: " + Buffer.byteLength(body) + "\\r\\n\\r\\n" + body);
+  }
+});
+`,
+    );
+    const client = new CopilotClient({
+      connection: RuntimeConnection.forStdio({ path: runtime }),
+      useLoggedInUser: true,
+      workingDirectory: directory,
+    });
+    try {
+      await client.start();
+      const child = (client as unknown as { cliProcess?: unknown }).cliProcess as
+        | { pid?: unknown; on?: unknown }
+        | null
+        | undefined;
+      expect(typeof child?.pid).toBe("number");
+      expect(typeof child?.on).toBe("function");
+    } finally {
+      await client.forceStop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores the exit of a runtime it stopped itself", async () => {
+    const { client, sdk } = await createHarness();
+    const exits: Error[] = [];
+    client.on("exit", (error) => exits.push(error));
+    await client.stop();
+    sdk.exit();
+    expect(exits).toEqual([]);
+  });
+
+  it("routes Bastion tool calls and returns text, images and failures", async () => {
+    const { client, sdk, requests, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    const tools = (sdk.created[0] as SessionConfig).tools ?? [];
+    const invocation = { sessionId: threadId, toolCallId: "c", toolName: "x", arguments: {} };
+
+    const browser = tools.find((tool) => tool.name === "openbot_browser__open");
+    const pending = browser?.handler?.({ url: "https://example.com" }, invocation);
+    await waitFor(() => requests.length === 1);
+    expect(requests[0]).toMatchObject({
+      method: "item/tool/call",
+      params: {
+        threadId,
+        turnId: "t1",
+        namespace: "openbot_browser",
+        tool: "open",
+        arguments: { url: "https://example.com" },
+      },
+    });
+    client.respond(requests[0].id, {
+      success: true,
+      contentItems: [
+        { type: "inputText", text: "Opened" },
+        { type: "inputImage", imageUrl: "data:image/png;base64,AAAA" },
+      ],
+    });
+    await expect(pending).resolves.toEqual({
+      textResultForLlm: "Opened",
+      binaryResultsForLlm: [{ type: "image", mimeType: "image/png", data: "AAAA" }],
+      resultType: "success",
+    });
+
+    const send = tools.find((tool) => tool.name === "openbot__send_message");
+    const failed = send?.handler?.({ recipientBotIds: ["x"], text: "hi" }, invocation);
+    await waitFor(() => requests.length === 2);
+    client.respondError(requests[1].id, { code: -32603, message: "Unknown Bastion agent: x" });
+    await expect(failed).resolves.toMatchObject({
+      resultType: "failure",
+      textResultForLlm: "Unknown Bastion agent: x",
+    });
+
+    const list = tools.find((tool) => tool.name === "bastion_connections__list_connections");
+    const unsuccessful = list?.handler?.({}, invocation);
+    await waitFor(() => requests.length === 3);
+    client.respond(requests[2].id, {
+      success: false,
+      contentItems: [{ type: "inputText", text: "No connections" }],
+    });
+    await expect(unsuccessful).resolves.toMatchObject({
+      resultType: "failure",
+      textResultForLlm: "No connections",
+    });
+  });
+
+  it("asks the user through the Bastion prompt", async () => {
+    const { client, sdk, requests, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    const ask = (sdk.created[0] as SessionConfig).onUserInputRequest;
+    const answer = ask?.(
+      { question: "Which branch?", choices: ["main", "dev"], requestId: "ask-1" },
+      { sessionId: threadId },
+    );
+    await waitFor(() => requests.length === 1);
+    expect(requests[0]).toMatchObject({
+      method: "item/tool/requestUserInput",
+      params: {
+        threadId,
+        turnId: "t1",
+        itemId: "ask-1",
+        questions: [
+          {
+            id: "question-0",
+            header: "Question",
+            question: "Which branch?",
+            options: [
+              { label: "main", description: "" },
+              { label: "dev", description: "" },
+            ],
+          },
+        ],
+      },
+    });
+    client.respond(requests[0].id, { answers: { "question-0": { answers: ["dev"] } } });
+    await expect(answer).resolves.toEqual({ answer: "dev", wasFreeform: false });
+  });
+
+  it("resumes without continuing pending work and reads history by client turn id", async () => {
+    const { client, sdk } = await createHarness();
+    sdk.history = [
+      event("session.start", {}),
+      event("user.message", { content: "First", clientTurnId: "delivery-1" }),
+      event("assistant.message", {
+        messageId: "m1",
+        content: "",
+        toolRequests: [{ toolCallId: "x", name: "bash" }],
+      }),
+      event("assistant.message", { messageId: "c", content: "child", parentToolCallId: "x" }),
+      event("assistant.message", { messageId: "m2", content: "Answer one" }),
+      event("user.message", { content: "Second", clientTurnId: "delivery-2" }),
+      event("abort", { reason: "user_initiated" }),
+      event("user.message", { content: "Third", clientTurnId: "delivery-3" }),
+      event("assistant.message", {
+        messageId: "m3",
+        content: "Working",
+        toolRequests: [{ toolCallId: "y", name: "bash" }],
+      }),
+    ];
+
+    await client.request("thread/resume", {
+      threadId: "session-1",
+      cwd: "/work/agent",
+      dynamicTools: DYNAMIC_TOOLS,
+    });
+    expect(sdk.resumed[0]).toMatchObject({
+      id: "session-1",
+      config: { continuePendingWork: false, memory: { enabled: false } },
+    });
+
+    const read = await client.request<{
+      thread: { turns: Array<{ id: string; status: string; items: unknown[] }> };
+    }>("thread/read", { threadId: "session-1" });
+    expect(read.thread.turns).toEqual([
+      {
+        id: "delivery-1",
+        status: "completed",
+        items: [
+          {
+            id: "delivery-1",
+            type: "userMessage",
+            clientId: "delivery-1",
+            content: [{ type: "text", text: "First" }],
+          },
+          { id: "delivery-1:assistant", type: "agentMessage", text: "Answer one" },
+        ],
+      },
+      expect.objectContaining({ id: "delivery-2", status: "interrupted" }),
+      expect.objectContaining({ id: "delivery-3", status: "interrupted" }),
+    ]);
+  });
+
+  it("opens a stored session read-only to read it before any resume", async () => {
+    const { client, sdk } = await createHarness();
+    sdk.history = [
+      event("user.message", { content: "Hi", clientTurnId: "d1" }),
+      event("assistant.message", { messageId: "m1", content: "Hello" }),
+    ];
+    const read = await client.request<{ thread: { turns: Array<{ status: string }> } }>(
+      "thread/read",
+      { threadId: "stored" },
+    );
+    expect(read.thread.turns).toMatchObject([{ status: "completed" }]);
+    expect(sdk.resumed[0]?.config).toMatchObject({
+      continuePendingWork: false,
+      suppressResumeEvent: true,
+    });
+    expect(sdk.resumed[0]?.config).not.toHaveProperty("tools");
+
+    await client.request("thread/resume", { threadId: "stored", cwd: "/w", dynamicTools: [] });
+    expect(sdk.sessions[0]?.disconnected).toBe(true);
+    expect(sdk.resumed).toHaveLength(2);
+    expect(sdk.resumed[1]?.config).not.toHaveProperty("suppressResumeEvent");
+  });
+
+  it("reports premium usage, unlimited entitlements and unavailable quota", async () => {
+    const { client, sdk } = await createHarness();
+    await expect(client.request("account/usage/read", {})).resolves.toEqual({
+      limits: [
+        {
+          id: "copilot-premium",
+          provider: "copilot",
+          state: "reported",
+          unit: "requests",
+          used: 120,
+          entitled: 300,
+          primary: { usedPercent: 40, windowDurationMins: null, resetsAt: 1_798_761_600 },
+          secondary: null,
+        },
+      ],
+    });
+
+    expect(
+      copilotPremiumUsage({
+        isUnlimitedEntitlement: true,
+        entitlementRequests: 0,
+        usedRequests: 12,
+        remainingPercentage: 100,
+      }),
+    ).toMatchObject({ state: "reported", entitled: null, used: 12, primary: null });
+
+    sdk.quotaError = new Error("quota endpoint unavailable");
+    await expect(client.request("account/usage/read", {})).resolves.toEqual({
+      limits: [
+        {
+          id: "copilot-premium",
+          provider: "copilot",
+          state: "unavailable",
+          primary: null,
+          secondary: null,
+        },
+      ],
+    });
+  });
+
+  it("shows the chat quota on a plan without premium requests", async () => {
+    const free = {
+      isUnlimitedEntitlement: false,
+      entitlementRequests: 0,
+      usedRequests: 0,
+      remainingPercentage: 0,
+      resetDate: "2027-01-01T00:00:00Z",
+    };
+    const chat = {
+      isUnlimitedEntitlement: false,
+      entitlementRequests: 2_000,
+      usedRequests: 8,
+      remainingPercentage: 99.6,
+      resetDate: "2027-01-01T00:00:00Z",
+    };
+    const { client, sdk } = await createHarness();
+    sdk.quota = { premium_interactions: free, chat };
+    await expect(client.request("account/usage/read", {})).resolves.toEqual({
+      limits: [
+        {
+          id: "copilot-chat",
+          provider: "copilot",
+          state: "reported",
+          unit: "requests",
+          used: 8,
+          entitled: 2_000,
+          primary: { usedPercent: 100 - 99.6, windowDurationMins: null, resetsAt: 1_798_761_600 },
+          secondary: null,
+        },
+      ],
+    });
+    // No chat quota either: a reported entitlement of zero, never "0% left" of something.
+    expect(copilotUsage({ premium_interactions: free })).toMatchObject({
+      id: "copilot-premium",
+      state: "reported",
+      entitled: 0,
+    });
+    // A plan with premium requests keeps showing them.
+    expect(
+      copilotUsage({
+        premium_interactions: { ...free, entitlementRequests: 300, remainingPercentage: 60 },
+        chat,
+      }),
+    ).toMatchObject({ id: "copilot-premium", entitled: 300 });
+    // Unlimited premium requests are not "zero".
+    expect(
+      copilotUsage({
+        premium_interactions: { ...free, isUnlimitedEntitlement: true, entitlementRequests: -1 },
+        chat,
+      }),
+    ).toMatchObject({ id: "copilot-premium", entitled: null });
+    expect(copilotUsage({})).toMatchObject({ id: "copilot-premium", state: "unavailable" });
+  });
+
+  it("exits when the runtime connection closes", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    const exits: Error[] = [];
+    client.once("exit", (error) => exits.push(error));
+    session().sendError = new Error("Connection is closed.");
+
+    await expect(
+      client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] }),
+    ).rejects.toThrow("Connection is closed.");
+    expect(exits.map((error) => error.message)).toEqual(["Connection is closed."]);
+    expect(client.running).toBe(false);
+    expect(turnStatuses(notifications)).toEqual([["t1", "failed"]]);
+  });
+
+  it("reports a CLI that speaks an older SDK protocol as outdated", async () => {
+    const sdk = new FakeSdk();
+    sdk.startError = new Error(
+      "SDK protocol version mismatch: SDK supports versions 3-4, but server reports version 2. Please update your SDK or server to ensure compatibility.",
+    );
+    const client = new CopilotAgentClient(CLI, () => sdk, { healthCheckIntervalMs: 0 });
+    clients.push(client);
+    client.start();
+    await expect(client.request("initialize", {})).rejects.toMatchObject({
+      name: "CodexCliError",
+      code: "outdated",
+      message: expect.stringContaining("copilot update"),
+    });
+  });
+
+  it("reports a CLI that speaks a newer SDK protocol as needing a Bastion update", async () => {
+    const sdk = new FakeSdk();
+    sdk.startError = new Error(
+      "SDK protocol version mismatch: SDK supports versions 3-3, but server reports version 4. Please update your SDK or server to ensure compatibility.",
+    );
+    const client = new CopilotAgentClient({ ...CLI, version: "1.2.0" }, () => sdk, {
+      healthCheckIntervalMs: 0,
+    });
+    clients.push(client);
+    client.start();
+    const error = await client.request("initialize", {}).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      name: "CodexCliError",
+      code: "outdated",
+      message: expect.stringContaining("Copilot CLI 1.2.0 is newer than this Bastion version"),
+    });
+    expect((error as Error).message).not.toContain("copilot update");
+  });
+
+  it("exits when the health check cannot reach the runtime", async () => {
+    const sdk = new FakeSdk();
+    const client = new CopilotAgentClient(CLI, () => sdk, { healthCheckIntervalMs: 5 });
+    clients.push(client);
+    client.start();
+    await client.request("initialize", {});
+    const exited = new Promise<Error>((resolve) => client.once("exit", resolve));
+    sdk.pingError = new Error("CLI server exited unexpectedly with code 1");
+    await expect(exited).resolves.toMatchObject({
+      message: "CLI server exited unexpectedly with code 1",
+    });
+  });
+});
+
+const DYNAMIC_TOOLS = [
+  {
+    type: "namespace",
+    name: "openbot_browser",
+    tools: [
+      {
+        type: "function",
+        name: "open",
+        description: "Open a URL.",
+        inputSchema: { type: "object", properties: { url: { type: "string" } } },
+      },
+    ],
+  },
+  {
+    type: "namespace",
+    name: "openbot",
+    tools: [{ type: "function", name: "send_message", inputSchema: { type: "object" } }],
+  },
+  {
+    type: "namespace",
+    name: "bastion_connections",
+    tools: [{ type: "function", name: "list_connections", inputSchema: { type: "object" } }],
+  },
+];
+
+function rpcError(code: number, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
+async function createHarness() {
+  const sdk = new FakeSdk();
+  const client = new CopilotAgentClient(CLI, () => sdk, { healthCheckIntervalMs: 0 });
+  clients.push(client);
+  const notifications: AppServerNotification[] = [];
+  const requests: AppServerRequest[] = [];
+  client.on("notification", (notification) => notifications.push(notification));
+  client.on("request", (request) => requests.push(request));
+  client.start();
+  await client.request("initialize", {});
+  return { client, sdk, notifications, requests };
+}
+
+async function startedThread() {
+  const harness = await createHarness();
+  await harness.client.request("model/list", {});
+  const { thread } = await harness.client.request<{ thread: { id: string } }>("thread/start", {
+    cwd: "/work/agent",
+    model: "copilot:gpt-5.4",
+    effort: "medium",
+    developerInstructions: "",
+    dynamicTools: DYNAMIC_TOOLS,
+  });
+  return { ...harness, threadId: thread.id, session: () => harness.sdk.sessions[0] as FakeSession };
+}
+
+function turnStatuses(notifications: AppServerNotification[]): Array<[string, string]> {
+  return notifications
+    .filter((item) => item.method === "turn/completed")
+    .map((item) => {
+      const turn = (item.params as { turn: { id: string; status: string } }).turn;
+      return [turn.id, turn.status];
+    });
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 1_000): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error("Timed out waiting for condition.");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}

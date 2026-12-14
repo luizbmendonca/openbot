@@ -1,27 +1,34 @@
 // @vitest-environment node
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CodexCliError,
+  copilotSpawnEnv,
+  isSpawnableCopilotCandidate,
+  isWindowsNpmShellShim,
   parseClaudeVersion,
   parseCodexVersion,
+  parseCopilotVersion,
   resolveClaudeCli,
   resolveCodexCli,
+  resolveCopilotCli,
   windowsFallbackPaths,
 } from "./cli";
 
 const originalAppData = process.env.APPDATA;
 const originalLocalAppData = process.env.LOCALAPPDATA;
 const originalPath = process.env.PATH;
+const originalCopilotPath = process.env.OPENBOT_COPILOT_PATH;
 const temporaryPaths: string[] = [];
 
 afterEach(async () => {
   restoreEnvironment("APPDATA", originalAppData);
   restoreEnvironment("LOCALAPPDATA", originalLocalAppData);
   restoreEnvironment("PATH", originalPath);
+  restoreEnvironment("OPENBOT_COPILOT_PATH", originalCopilotPath);
   await Promise.all(temporaryPaths.splice(0).map((path) => rm(path, { recursive: true })));
 });
 
@@ -45,6 +52,128 @@ describe("Claude CLI version parsing", () => {
   });
 });
 
+describe("Copilot CLI", () => {
+  it("reads the installed CLI version format", () => {
+    expect(parseCopilotVersion("GitHub Copilot CLI 1.0.112.\nRun 'copilot update'")).toBe(
+      "1.0.112",
+    );
+    expect(() => parseCopilotVersion("Copilot development build")).toThrow(CodexCliError);
+  });
+
+  it.runIf(process.platform !== "win32")("resolves the configured executable", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
+    temporaryPaths.push(root);
+    const executable = join(root, "copilot");
+    await writeFile(executable, "#!/bin/sh\necho 'GitHub Copilot CLI 1.0.112.'\n");
+    await chmod(executable, 0o755);
+    process.env.OPENBOT_COPILOT_PATH = executable;
+
+    await expect(resolveCopilotCli()).resolves.toEqual({ executable, version: "1.0.112" });
+  });
+
+  it.runIf(process.platform !== "win32")("reports an outdated CLI", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
+    temporaryPaths.push(root);
+    const executable = join(root, "copilot");
+    await writeFile(executable, "#!/bin/sh\necho 'GitHub Copilot CLI 1.0.111.'\n");
+    await chmod(executable, 0o755);
+    process.env.OPENBOT_COPILOT_PATH = executable;
+
+    // 1.0.112 is the CLI paired with the bundled SDK; anything older is outdated.
+    await expect(resolveCopilotCli()).rejects.toMatchObject({ code: "outdated" });
+  });
+
+  it("only accepts candidates the SDK can start without a shell or Electron", () => {
+    expect(isSpawnableCopilotCandidate("/usr/local/bin/copilot")).toBe(true);
+    expect(isSpawnableCopilotCandidate("C:\\Links\\copilot.exe")).toBe(true);
+    for (const path of [
+      "C:\\Users\\Jane\\AppData\\Roaming\\npm\\copilot.cmd",
+      "C:\\tools\\copilot.BAT",
+      "C:\\tools\\copilot.ps1",
+      "/opt/copilot/index.js",
+      "/opt/copilot/index.mjs",
+    ]) {
+      expect(isSpawnableCopilotCandidate(path), path).toBe(false);
+    }
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "reports an npm command shim as not installed with an install hint",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
+      temporaryPaths.push(root);
+      const shim = join(root, "copilot.cmd");
+      await writeFile(shim, "@echo 1.0.112\n");
+      await chmod(shim, 0o755);
+      process.env.OPENBOT_COPILOT_PATH = shim;
+
+      await expect(resolveCopilotCli()).rejects.toMatchObject({
+        code: "missing",
+        message: expect.stringContaining("winget install GitHub.Copilot"),
+      });
+    },
+  );
+
+  it("skips npm's extensionless Windows shell shim next to its .cmd shim", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
+    temporaryPaths.push(root);
+    const shim = join(root, "copilot");
+    await writeFile(shim, "#!/bin/sh\n");
+    await expect(isWindowsNpmShellShim(shim, "win32")).resolves.toBe(false);
+    await writeFile(`${shim}.cmd`, "@echo off\n");
+    await expect(isWindowsNpmShellShim(shim, "win32")).resolves.toBe(true);
+    await expect(isWindowsNpmShellShim(`${shim}.cmd`, "win32")).resolves.toBe(false);
+    await expect(isWindowsNpmShellShim(shim, "linux")).resolves.toBe(false);
+
+    const ps1Only = join(root, "other");
+    await writeFile(`${ps1Only}.ps1`, "\n");
+    await expect(isWindowsNpmShellShim(ps1Only, "win32")).resolves.toBe(true);
+  });
+
+  it.runIf(process.platform === "win32")(
+    "reports npm's shell shims as not installed with the winget hint",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
+      temporaryPaths.push(root);
+      const shim = join(root, "copilot");
+      await writeFile(shim, "#!/bin/sh\n");
+      await writeFile(`${shim}.cmd`, "@echo 1.0.112\n");
+      process.env.OPENBOT_COPILOT_PATH = shim;
+      await expect(resolveCopilotCli()).rejects.toMatchObject({
+        code: "missing",
+        message: expect.stringContaining("winget install GitHub.Copilot"),
+      });
+    },
+  );
+
+  it("reports a missing CLI and never resolves to a JavaScript entry point", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
+    temporaryPaths.push(root);
+    const script = join(root, "index.js");
+    await writeFile(script, "console.log('1.0.112')\n");
+    await chmod(script, 0o755);
+
+    process.env.OPENBOT_COPILOT_PATH = join(root, "missing-copilot");
+    await expect(resolveCopilotCli()).rejects.toMatchObject({ code: "missing" });
+    process.env.OPENBOT_COPILOT_PATH = script;
+    await expect(resolveCopilotCli()).rejects.toMatchObject({ code: "missing" });
+  });
+
+  it("puts the CLI directory first on PATH so its node shim can start", () => {
+    const env = copilotSpawnEnv(join("/opt", "tools", "bin", "copilot"), {
+      PATH: ["/usr/bin", "/bin"].join(delimiter),
+      HOME: "/home/test",
+    });
+    expect(env.PATH).toBe([join("/opt", "tools", "bin"), "/usr/bin", "/bin"].join(delimiter));
+    expect(env.HOME).toBe("/home/test");
+  });
+
+  it("keeps the Copilot CLI from updating itself", () => {
+    const env = copilotSpawnEnv("/opt/copilot", { PATH: "/usr/bin", COPILOT_AUTO_UPDATE: "true" });
+    expect(env.COPILOT_AUTO_UPDATE).toBe("false");
+  });
+});
+
 describe("Windows CLI fallback paths", () => {
   it("includes current installer paths", () => {
     const environment = {
@@ -60,6 +189,12 @@ describe("Windows CLI fallback paths", () => {
         "C:\\Users\\Jane Doe\\AppData\\Local\\Microsoft\\WinGet\\Links\\claude.exe",
         "C:\\Users\\Jane Doe\\.local\\bin\\claude.exe",
         "C:\\Users\\Jane Doe\\AppData\\Roaming\\npm\\claude.cmd",
+      ]),
+    );
+    expect(windowsFallbackPaths("copilot", "C:\\Users\\Jane Doe", environment)).toEqual(
+      expect.arrayContaining([
+        "C:\\Users\\Jane Doe\\AppData\\Local\\Microsoft\\WinGet\\Links\\copilot.exe",
+        "C:\\Users\\Jane Doe\\AppData\\Roaming\\npm\\copilot.cmd",
       ]),
     );
   });

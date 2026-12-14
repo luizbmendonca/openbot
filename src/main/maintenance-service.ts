@@ -199,5 +199,6 @@ function toBackupBot(
     avatarShape: bot.avatarShape,
     avatarColor: bot.avatarColor,
     ...(bot.instructionsUpdatedAt ? { instructionsUpdatedAt: bot.instructionsUpdatedAt } : {}),
+    acceptsResearch: bot.acceptsResearch,
   };
 }

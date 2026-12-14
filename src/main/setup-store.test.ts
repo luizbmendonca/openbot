@@ -40,6 +40,24 @@ describe("setup store", () => {
       preferredProvider: "claude",
     });
   });
+
+  it("persists GitHub Copilot and rejects unknown providers", async () => {
+    const root = await temporaryRoot();
+    const path = join(root, "openbot-setup-v2.json");
+    await writeSetupState(path, "copilot");
+    await expect(readSetupState(path)).resolves.toEqual({
+      completed: true,
+      preferredProvider: "copilot",
+    });
+    await writeFile(
+      path,
+      '{"version":2,"preferredProvider":"gemini","completedAt":"2026-01-01T00:00:00.000Z"}\n',
+    );
+    await expect(readSetupState(path)).resolves.toEqual({
+      completed: false,
+      preferredProvider: null,
+    });
+  });
 });
 
 async function temporaryRoot(): Promise<string> {

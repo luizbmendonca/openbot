@@ -58,6 +58,25 @@ describe("CodexAppServerClient", () => {
       echoed: "after restart",
     });
   });
+
+  it("fails cleanly instead of throwing EPIPE when the provider pipe closes", async () => {
+    const client = createClient(await createFakeCodex(), 5_000);
+    const exits: Error[] = [];
+    client.on("exit", (error) => exits.push(error));
+    client.start();
+    await expect(client.request("test/close-stdin", {})).resolves.toEqual({ closed: true });
+
+    for (let attempt = 0; attempt < 50 && exits.length === 0; attempt += 1) {
+      if (client.running) client.respond(attempt, { ok: true });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    expect(exits).toHaveLength(1);
+    expect(exits[0]?.message).toMatch(/EPIPE|stdin/i);
+    expect(client.running).toBe(false);
+    expect(() => client.respond(99, {})).toThrow("not running");
+    await expect(client.request("test/echo", { text: "x" })).rejects.toThrow("not running");
+  });
 });
 
 function createClient(executable: string, timeout: number): CodexAppServerClient {
@@ -91,6 +110,11 @@ process.stdin.on("data", (chunk) => {
         process.stdout.write(JSON.stringify({ method: "test/notification", params: {} }) + "\\n");
       } else if (message.method === "test/error") {
         process.stdout.write(JSON.stringify({ id: message.id, error: { code: 412, message: "Fake RPC failure" } }) + "\\n");
+      } else if (message.method === "test/close-stdin") {
+        process.stdin.destroy();
+        try { require("node:fs").closeSync(0); } catch {}
+        setInterval(() => {}, 1_000);
+        process.stdout.write(JSON.stringify({ id: message.id, result: { closed: true } }) + "\\n");
       } else if (message.method === "test/partial-exit") {
         process.stdout.write('{"id":');
         process.exit(9);

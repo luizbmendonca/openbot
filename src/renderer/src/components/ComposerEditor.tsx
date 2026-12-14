@@ -292,6 +292,7 @@ function renderEditorValue(editor: HTMLDivElement, value: string, bots: BotProfi
           accent: "neutral",
           avatarShape: "cercle",
           avatarColor: "gray",
+          acceptsResearch: false,
           time: "",
           preview: "",
         },

@@ -22,12 +22,12 @@ import {
   DEFAULT_AVATAR_SHAPE,
   isAgentModel,
   isAvatarColor,
-  isClaudeModel,
   isReasoningEffort,
   normalizeAvatarShape,
   type SaveAgentSetupStepInput,
   type UpdateBotInput,
 } from "../shared/ipc";
+import { providerOfModel } from "../shared/providers";
 import { isRecord } from "./protocol";
 
 type StoredBot = BotSummary;
@@ -125,7 +125,8 @@ export class BotStore {
     }
     if (input.notifications !== undefined) bot.notifications = input.notifications;
     if (input.model !== undefined) {
-      if (isClaudeModel(input.model) !== isClaudeModel(bot.model)) {
+      // A thread is the provider's native session: another provider cannot continue it.
+      if (providerOfModel(input.model) !== providerOfModel(bot.model)) {
         // A new provider starts a new conversation: the update lines of the old one go with it.
         bot.threadId = null;
         delete bot.instructionUpdates;
@@ -135,6 +136,7 @@ export class BotStore {
     if (input.reasoningEffort !== undefined) bot.reasoningEffort = input.reasoningEffort;
     if (input.avatarShape !== undefined) bot.avatarShape = input.avatarShape;
     if (input.avatarColor !== undefined) bot.avatarColor = input.avatarColor;
+    if (input.acceptsResearch !== undefined) bot.acceptsResearch = input.acceptsResearch;
     bot.updatedAt = new Date().toISOString();
     await this.#persist();
     return { ...bot };
@@ -357,6 +359,7 @@ export class BotStore {
       updatedAt: null,
       avatarShape: defaultAvatarShape(id),
       avatarColor: "auto",
+      acceptsResearch: false,
     };
   }
 
@@ -406,19 +409,22 @@ function isStoredBot(value: unknown): value is StoredBot {
     typeof value.preview === "string" &&
     (typeof value.updatedAt === "string" || value.updatedAt === null) &&
     normalizeAvatarShape(value.avatarShape) !== null &&
-    isAvatarColor(value.avatarColor)
+    isAvatarColor(value.avatarColor) &&
+    (value.acceptsResearch === undefined || typeof value.acceptsResearch === "boolean")
   );
 }
 
 /**
  * Reads agents saved before the Bastion avatars: legacy shapes map to their Bastion shape. The
- * stored color is never rewritten; only new agents start with `auto`.
+ * stored color is never rewritten; only new agents start with `auto`. Agents saved before
+ * delegated research do not accept research.
  */
 function migrateStoredBot(bot: StoredBot): StoredBot {
   const storedShape: unknown = bot.avatarShape;
   const migrated: StoredBot = {
     ...bot,
     avatarShape: normalizeAvatarShape(storedShape) ?? DEFAULT_AVATAR_SHAPE,
+    acceptsResearch: bot.acceptsResearch === true,
   };
   // Fields added after version 1 are optional: a malformed value is dropped, never fatal.
   const updatedAt: unknown = bot.instructionsUpdatedAt;
