@@ -3628,6 +3628,182 @@ describe.sequential("AgentService fallback model", () => {
     expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
   });
 
+  /**
+   * Chief runs on Copilot with a fallback; its "Long task" reply calls send_message to Scout and
+   * then fails with the given Copilot error. Claude is the fake fallback provider.
+   */
+  async function failCopilotReply(
+    options: { error?: string; fallbackModel?: string; pauseWithAgentMessage?: boolean } = {},
+  ) {
+    const copilot = fakeCopilot();
+    const claude = fakeClaudeRuntime();
+    const claudeRuntime = claude.runtime as AgentProviderRuntime;
+    const control = { failClaude: false };
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: {
+        ...copilot.options.providers,
+        claude: {
+          ...claudeRuntime,
+          resolveCli: async (report) => {
+            if (control.failClaude) throw new Error("Claude could not start.");
+            return claudeRuntime.resolveCli(report);
+          },
+        },
+      },
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await store.getOrCreate("scout", "Scout");
+    await service.updateBot({
+      botId: "chief",
+      model: "copilot:gpt-5.4",
+      fallbackModel: (options.fallbackModel ?? "claude-opus-5") as never,
+    });
+    await service.sendMessage({ botId: "chief", text: "Long task" });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
+    const deliveryId = service.listQueue("chief").deliveries[0]?.id as string;
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    await waitFor(() => (sdk.sessions.at(-1)?.sent.length ?? 0) > 0);
+    const session = sdk.sessions.at(-1);
+    session?.emit(copilotEvent("user.message", { content: "Long", clientTurnId: deliveryId }));
+    const config = sdk.created[0] as SessionConfig;
+    const sendTool = config.tools?.find((tool) => tool.name === "openbot__send_message");
+    await sendTool?.handler?.(
+      { recipientBotIds: ["scout"], text: "Please check the numbers" },
+      { sessionId: "s", toolCallId: "call-1", toolName: "openbot__send_message", arguments: {} },
+    );
+    let agentMessageId: string | null = null;
+    if (options.pauseWithAgentMessage) {
+      // Queued before the failure, held by a paused queue.
+      await service.setQueuePaused("chief", true);
+      const receipt = await mailbox.enqueue({
+        sender: { kind: "bot", botId: "scout" },
+        recipientBotIds: ["chief"],
+        text: "Numbers from Scout",
+      });
+      agentMessageId = receipt.deliveries[0]?.id ?? null;
+    }
+    session?.emit(
+      copilotEvent("session.error", {
+        errorType: "quota",
+        message: options.error ?? "You have reached your premium request quota.",
+      }),
+    );
+    await waitFor(
+      () =>
+        service?.listQueue("chief").deliveries.find((delivery) => delivery.id === deliveryId)
+          ?.status === "failed",
+    );
+    return { service, copilot, claude, control, deliveryId, session, agentMessageId };
+  }
+
+  it("keeps the resend offer when the fallback provider fails to start, and resends exactly once", async () => {
+    const { service, claude, control, deliveryId } = await failCopilotReply();
+    await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
+    await service.switchToFallback("chief");
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "resend",
+      uncertain: { deliveryId },
+    });
+
+    // Claude's runtime dies and cannot start again: the resend fails and keeps its offer.
+    control.failClaude = true;
+    claude.client?.emit("exit", new Error("Claude exited"));
+    await expect(service.resendAfterFallback("chief", deliveryId)).rejects.toThrow();
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "resend",
+      uncertain: { deliveryId },
+    });
+    expect(claude.turns).toHaveLength(0);
+
+    control.failClaude = false;
+    // Two clicks at once: only one resend is queued.
+    const results = await Promise.allSettled([
+      service.resendAfterFallback("chief", deliveryId),
+      service.resendAfterFallback("chief", deliveryId),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    await waitFor(() => claude.turns.length === 1);
+    expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
+    await expect(service.resendAfterFallback("chief", deliveryId)).rejects.toThrow(
+      "can no longer be sent again",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(claude.turns).toHaveLength(1);
+  });
+
+  it("keeps the offer when a message queued before the failure starts, until the person writes", async () => {
+    const { service, claude, deliveryId, agentMessageId } = await failCopilotReply({
+      pauseWithAgentMessage: true,
+    });
+    await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
+    await service.switchToFallback("chief");
+    await service.setQueuePaused("chief", false);
+    // Scout's message, queued before the failure, runs on the fallback.
+    await waitFor(() => claude.turns.length === 1);
+    expect(
+      service.listQueue("chief").deliveries.find((delivery) => delivery.id === agentMessageId)
+        ?.status,
+    ).toBe("running");
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "resend",
+      uncertain: { deliveryId },
+    });
+
+    // Only the person's new message supersedes the offer.
+    await service.sendMessage({ botId: "chief", text: "Never mind" });
+    expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
+  });
+
+  it("keeps a failure that reached the provider, with its journal, over a later unsent one", async () => {
+    const { service, session, deliveryId, agentMessageId } = await failCopilotReply({
+      pauseWithAgentMessage: true,
+    });
+    await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
+    // Scout's queued message then fails before it reaches Copilot.
+    if (session) session.sendError = new Error("Copilot refused the message.");
+    await service.setQueuePaused("chief", false);
+    await waitFor(
+      () =>
+        service.listQueue("chief").deliveries.find((delivery) => delivery.id === agentMessageId)
+          ?.status === "failed",
+    );
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "switch",
+      reason: "You have reached your premium request quota.",
+      uncertain: {
+        deliveryId,
+        sent: true,
+        toolCalls: [{ tool: "send_message", label: "Message to Scout" }],
+      },
+    });
+  });
+
+  it("offers no switch when a reply fails for a reason other than the provider", async () => {
+    const { service } = await failCopilotReply({
+      error: "The reply stream ended unexpectedly.",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
+    await expect(service.switchToFallback("chief")).rejects.toThrow("change its model instead");
+  });
+
+  it("asks for a fallback on another provider when the chosen one is on the failed provider", async () => {
+    const { service } = await failCopilotReply({ fallbackModel: "copilot:auto" });
+    await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
+    expect(service.listQueue("chief").fallbackOffer).toMatchObject({
+      kind: "switch",
+      provider: "copilot",
+      fallbackModel: null,
+      fallbackOnFailedProvider: true,
+    });
+    await expect(service.switchToFallback("chief")).rejects.toThrow(
+      "on a provider other than GitHub Copilot",
+    );
+    expect(service.listBots().find((bot) => bot.id === "chief")?.model).toBe("copilot:gpt-5.4");
+  });
+
   it("offers nothing to an agent whose provider works", async () => {
     const { store, mailbox } = stores();
     service = new AgentService(store, mailbox, fakeBrowser());

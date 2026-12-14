@@ -19,7 +19,7 @@ import type {
   UpdateBotInput,
 } from "../../../shared/ipc";
 import { DEFAULT_AVATAR_SHAPE } from "../../../shared/ipc";
-import { providerLabel, unqualifyModel } from "../../../shared/providers";
+import { providerLabel, providerOfModel, unqualifyModel } from "../../../shared/providers";
 import type { ResearchBoard } from "../../../shared/research";
 import { AVATAR_SHAPE_NAMES } from "../avatar-art";
 import type { BotMessage, BotProfile } from "../data";
@@ -268,6 +268,11 @@ function FallbackOfferNotice(props: {
     const name = props.modelOptions.find((option) => option.id === model)?.name;
     return name?.trim() || unqualifyModel(model);
   };
+  /** A same-provider switch keeps the session; only another provider starts without history. */
+  const switchesProvider = () => {
+    const model = props.offer.fallbackModel;
+    return model !== null && providerOfModel(model) !== props.offer.provider;
+  };
   const run = async (action: () => Promise<void>) => {
     if (busy()) return;
     setBusy(true);
@@ -283,6 +288,11 @@ function FallbackOfferNotice(props: {
         <>
           <Show when={uncertain().text}>
             <blockquote>{uncertain().text}</blockquote>
+          </Show>
+          <Show when={props.offer.kind === "resend" && uncertain().fromRoutine}>
+            <p class="fallback-offer-note">
+              The routine will not send its result; run the routine again if you need it.
+            </p>
           </Show>
           <p class="fallback-offer-note">
             {uncertain().sent
@@ -334,8 +344,10 @@ function FallbackOfferNotice(props: {
           fallback={
             <>
               <p>
-                <strong>{provider()} is unavailable.</strong> Choose a fallback model in the model
-                picker so you can switch this agent when its provider fails.
+                <strong>{provider()} is unavailable.</strong>{" "}
+                {props.offer.fallbackOnFailedProvider
+                  ? `This agent's fallback model is also on ${provider()}. Choose a fallback on another provider in the model picker so you can switch this agent.`
+                  : "Choose a fallback model in the model picker so you can switch this agent when its provider fails."}
               </p>
               <p class="fallback-offer-reason">{props.offer.reason}</p>
               {uncertainDetails()}
@@ -352,8 +364,11 @@ function FallbackOfferNotice(props: {
               <p>
                 <strong>
                   {provider()} is unavailable. Switch this agent to {name()}?
-                </strong>{" "}
-                It starts without this conversation's history.
+                </strong>
+                <Show when={switchesProvider()}>
+                  {" "}
+                  It starts without this conversation's history.
+                </Show>
               </p>
               <p class="fallback-offer-reason">{props.offer.reason}</p>
               {uncertainDetails()}

@@ -374,7 +374,9 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                       onFallbackChange()(next ? (next as AgentModelId) : null);
                     }}
                   >
-                    <option value="">None</option>
+                    <option value="" selected={!props.fallbackModel}>
+                      None
+                    </option>
                     <For each={PROVIDERS}>
                       {(provider) => (
                         <Show
@@ -389,7 +391,10 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                               )}
                             >
                               {(option) => (
-                                <option value={option.id}>
+                                <option
+                                  value={option.id}
+                                  selected={option.id === props.fallbackModel}
+                                >
                                   {`${providerName(provider)} · ${displayModelName(option.name, option.id)}`}
                                 </option>
                               )}

@@ -6,6 +6,7 @@ import type {
   AttachmentImportEvent,
   BotSummary,
   ConversationSnapshot,
+  FallbackOffer,
   UpdateStatus,
 } from "../../shared/ipc";
 import { App } from "./App";
@@ -1051,6 +1052,96 @@ describe("OpenBot connected desktop shell", () => {
     expect(within(offer).queryByRole("button", { name: /Switch to/ })).toBeNull();
     await fireEvent.click(within(offer).getByRole("button", { name: "Not now" }));
     expect(window.openbot.agent.dismissFallbackOffer).toHaveBeenCalledWith("chief");
+  });
+
+  it("shows the stored fallback model as selected when the picker opens", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([
+      { ...BOTS[0], fallbackModel: "claude-opus-5" },
+      ...BOTS.slice(1),
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
+    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    const fallback = within(picker).getByRole("combobox", { name: "Fallback model" });
+    expect(fallback).toHaveValue("claude-opus-5");
+    expect(
+      (within(fallback).getByRole("option", { name: /Claude Opus 5$/ }) as HTMLOptionElement)
+        .selected,
+    ).toBe(true);
+  });
+
+  it("asks for a fallback on another provider when the chosen one is on the failed provider", async () => {
+    vi.mocked(window.openbot.agent.listQueue).mockImplementation(async (botId) => ({
+      botId,
+      paused: false,
+      deliveries: [],
+      fallbackOffer: {
+        kind: "switch",
+        provider: "codex",
+        reason: "You've hit your usage limit.",
+        fallbackModel: null,
+        fallbackOnFailedProvider: true,
+        settling: false,
+        uncertain: null,
+      },
+    }));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    const offer = await screen.findByRole("region", { name: "Fallback model" });
+    expect(offer).toHaveTextContent("fallback model is also on Codex");
+    expect(offer).toHaveTextContent("Choose a fallback on another provider");
+    expect(within(offer).queryByRole("button", { name: /Switch to/ })).toBeNull();
+  });
+
+  it("warns about history only for another provider, and says a routine gets no result", async () => {
+    let offer = {
+      kind: "switch" as const,
+      provider: "codex" as const,
+      reason: "Codex is unavailable.",
+      fallbackModel: "gpt-5.6-sol" as const,
+      settling: false,
+      uncertain: null,
+    } as FallbackOffer;
+    vi.mocked(window.openbot.agent.listQueue).mockImplementation(async (botId) => ({
+      botId,
+      paused: false,
+      deliveries: [],
+      fallbackOffer: offer,
+    }));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    const region = await screen.findByRole("region", { name: "Fallback model" });
+    expect(region).toHaveTextContent("Switch this agent to Sol?");
+    expect(region).not.toHaveTextContent("without this conversation's history");
+
+    offer = {
+      kind: "resend",
+      provider: "codex",
+      reason: "Codex is unavailable.",
+      fallbackModel: "claude-opus-5",
+      settling: false,
+      uncertain: {
+        deliveryId: "delivery-routine",
+        text: "Daily digest",
+        sent: true,
+        resendable: true,
+        fromRoutine: true,
+        toolCalls: [],
+      },
+    };
+    emitAgentEvent?.({
+      type: "queue-changed",
+      snapshot: { botId: "chief", paused: false, deliveries: [], fallbackOffer: offer },
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Fallback model" })).toHaveTextContent(
+        "The routine will not send its result; run the routine again if you need it.",
+      ),
+    );
   });
 
   it("ends the model onboarding once a conversation that looked empty loads", async () => {

@@ -60,7 +60,7 @@ import {
   snapshotFromThread,
   sortConversationMessages,
 } from "./conversation-snapshots";
-import { CopilotAgentClient, copilotSignInMessage } from "./copilot-client";
+import { CopilotAgentClient, copilotSignInMessage, isCopilotNoAccess } from "./copilot-client";
 import { CopilotRuntimeInstaller, CopilotRuntimeResolver, type FetchLike } from "./copilot-runtime";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import {
@@ -133,10 +133,16 @@ interface ThreadContextBudget {
   lastCompactedTokens: number | null;
 }
 
-/** What a provider failure cut off for one agent, until its next delivery, a switch or a dismissal. */
+/**
+ * What a provider failure cut off for one agent, until the person sends it a new message, a switch
+ * or a dismissal.
+ */
 interface ProviderFailure {
   provider: AgentProvider;
-  /** "turn": the provider failed a reply although it still runs (a quota or entitlement error). */
+  /**
+   * "turn": the provider failed a reply with a provider-level error (quota, rate limit with no
+   * retry, entitlement or access, authentication, an unavailable model) although it still runs.
+   */
   kind: "provider" | "turn";
   reason: string;
   deliveryId: string | null;
@@ -151,6 +157,56 @@ interface ResendOffer {
   deliveryId: string;
   model: AgentModelId;
   sent: boolean;
+  /** A resend of it is being queued: a second click does nothing until it settles. */
+  inFlight: boolean;
+}
+
+/** The provider's error for a turn, read when the turn ends failed. */
+interface TurnError {
+  botId: string;
+  message: string;
+  /** The provider itself refused: the switch to a fallback can help. */
+  providerLevel: boolean;
+}
+
+/** Codex `codexErrorInfo` values that say the provider, not the request, refused the turn. */
+const PROVIDER_LEVEL_ERROR_INFO = new Set(["usageLimitExceeded", "unauthorized"]);
+
+/** Wording of a provider-level refusal: quota, rate limit, access, sign-in or an unavailable model. */
+const PROVIDER_LEVEL_ERROR_WORDING = new RegExp(
+  [
+    "quota",
+    "usage[ _-]?limit",
+    "rate[ _-]?limit",
+    "too many requests",
+    "\\b429\\b",
+    "insufficient[ _](?:credits?|balance|funds|quota)",
+    "credit balance",
+    "billing",
+    "payment required",
+    "entitle",
+    "\\bno[ _]access\\b",
+    "(?:does not|do not|doesn't|don't) have access",
+    "not (?:authorized|permitted|allowed) to use",
+    "unauthori[sz]ed",
+    "authenticat",
+    "\\b401\\b",
+    "invalid (?:api[ _-]?key|token|credentials)",
+    "(?:log|sign)[ _-]?in (?:again|required)",
+    "not (?:logged|signed) in",
+    "token (?:has )?expired",
+    "model[^.\\n]{0,80}(?:not found|unavailable|not available|not supported|does not exist|not enabled|deprecated|retired)",
+    "model_not_found",
+    "(?:unsupported|unknown|invalid) model",
+  ].join("|"),
+  "i",
+);
+
+/** A turn error that a fallback on another provider can help with. */
+function isProviderLevelError(message: string, errorInfo: unknown = null): boolean {
+  const info = isRecord(errorInfo) ? Object.keys(errorInfo)[0] : errorInfo;
+  if (typeof info === "string" && PROVIDER_LEVEL_ERROR_INFO.has(info)) return true;
+  return PROVIDER_LEVEL_ERROR_WORDING.test(message) || isCopilotNoAccess(new Error(message));
 }
 
 /** Provider states in which an agent of that provider cannot run, once no restart is pending. */
@@ -382,8 +438,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #dismissedOffers = new Set<string>();
   /** In-flight journal: Bastion tools with external effects each turn called, by turn id. */
   readonly #toolJournal = new Map<string, UncertainToolCall[]>();
-  /** The provider's error message for a turn, read when the turn ends failed. */
-  readonly #turnErrors = new Map<string, string>();
+  /** The provider's error for a turn, by turn id, read and removed when the turn ends. */
+  readonly #turnErrors = new Map<string, TurnError>();
   readonly #offerSignatures = new Map<string, string>();
   #offerRefreshScheduled = false;
 
@@ -606,8 +662,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (offer?.kind !== "switch") {
       throw new Error("This agent's provider is working; change its model instead.");
     }
-    const fallback = bot.fallbackModel;
-    if (!fallback) throw new Error("Choose a fallback model for this agent first.");
+    const fallback = offer.fallbackModel;
+    if (!fallback) {
+      throw new Error(
+        offer.fallbackOnFailedProvider
+          ? `Choose a fallback model for this agent on a provider other than ${providerLabel(offer.provider)} first.`
+          : "Choose a fallback model for this agent first.",
+      );
+    }
     if (this.#snapshots.get(botId)?.activeTurnId && this.#clientForBot(bot)) {
       throw new Error("Stop the current reply before switching models.");
     }
@@ -633,6 +695,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         deliveryId: failure.deliveryId,
         model: updated.model,
         sent: failure.sent,
+        inFlight: false,
       });
     }
     this.#emitQueue(botId);
@@ -647,6 +710,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const context = this.#mailbox.getDelivery(deliveryId);
     if (
       !offer ||
+      offer.inFlight ||
       !bot ||
       offer.deliveryId !== deliveryId ||
       offer.model !== bot.model ||
@@ -656,12 +720,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     ) {
       throw new Error("This message can no longer be sent again.");
     }
-    this.#resendOffers.delete(botId);
-    return this.#enqueueUserMessage(bot, {
-      text: context.delivery.text,
-      sourcePaths: context.managedAttachments.map((attachment) => attachment.path),
-      replyToMessageId: context.delivery.replyToMessageId,
-    });
+    // Exactly once: a second click waits for this one, and only a queued resend uses the offer up.
+    offer.inFlight = true;
+    try {
+      const receipt = await this.#enqueueUserMessage(bot, {
+        text: context.delivery.text,
+        sourcePaths: context.managedAttachments.map((attachment) => attachment.path),
+        replyToMessageId: context.delivery.replyToMessageId,
+      });
+      if (this.#resendOffers.get(botId) === offer) this.#resendOffers.delete(botId);
+      this.#emitQueue(botId);
+      return receipt;
+    } finally {
+      offer.inFlight = false;
+    }
   }
 
   /** Hides an agent's fallback offer until its provider fails again or reconnects. */
@@ -705,6 +777,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#resendOffers.delete(botId);
     this.#dismissedOffers.delete(botId);
     this.#offerSignatures.delete(botId);
+    for (const [turnId, turnError] of this.#turnErrors) {
+      if (turnError.botId === botId) this.#turnErrors.delete(turnId);
+    }
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
   }
 
@@ -919,17 +994,23 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const provider = providerForBot(bot);
     const failure = this.#providerFailures.get(bot.id);
     const current = failure?.provider === provider ? failure : undefined;
+    // Only a provider-level failure offers the switch: an unusable provider, or a reply the
+    // provider itself refused (recorded as "turn" only when provider-level).
     if (!this.#providerUnusable(provider) && current?.kind !== "turn") return null;
     const status = this.#status.providers?.find((candidate) => candidate.id === provider);
     const reason =
       (current?.kind === "turn" ? current.reason : status?.message) ??
       current?.reason ??
       `${providerLabel(provider)} is unavailable.`;
+    // A fallback on the failed provider would fail the same way: ask for another provider's.
+    const fallback = bot.fallbackModel ?? null;
+    const fallbackOnFailedProvider = fallback !== null && providerOfModel(fallback) === provider;
     return {
       kind: "switch",
       provider,
       reason,
-      fallbackModel: bot.fallbackModel ?? null,
+      fallbackModel: fallbackOnFailedProvider ? null : fallback,
+      ...(fallbackOnFailedProvider ? { fallbackOnFailedProvider: true } : {}),
       settling: this.#mailbox
         .listQueue(bot.id)
         .deliveries.some((delivery) => this.#isAwaitingRecovery(delivery)),
@@ -958,6 +1039,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       text: delivery.text,
       sent,
       resendable: delivery.sender.kind === "user",
+      // A routine's message carries its idempotency key; the person's own messages carry none.
+      ...(delivery.sender.kind === "user" && this.#mailbox.idempotencyKeyFor(delivery.messageId)
+        ? { fromRoutine: true }
+        : {}),
       toolCalls: structuredClone(toolCalls),
     };
   }
@@ -970,8 +1055,32 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #recordFailure(botId: string, failure: ProviderFailure): void {
-    this.#providerFailures.set(botId, failure);
+    const earlier = this.#providerFailures.get(botId);
+    // A message that never reached the provider must not hide one that reached it and may have
+    // partly run: that one, with its journal, stays what the offer warns about.
+    const keepEarlier =
+      earlier?.sent === true &&
+      !failure.sent &&
+      earlier.provider === failure.provider &&
+      earlier.deliveryId !== failure.deliveryId;
+    if (!keepEarlier) this.#providerFailures.set(botId, failure);
     this.#dismissedOffers.delete(botId);
+  }
+
+  /** Records a failed reply, only when the provider itself refused it (see TurnError). */
+  #recordTurnFailure(
+    owner: BotSummary,
+    deliveryId: string,
+    turnError: Pick<TurnError, "message" | "providerLevel"> | undefined,
+  ): void {
+    if (!turnError?.providerLevel) return;
+    this.#recordFailure(owner.id, {
+      provider: providerForBot(owner),
+      kind: "turn",
+      reason: turnError.message,
+      deliveryId,
+      sent: true,
+    });
   }
 
   /**
@@ -1012,10 +1121,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     calls.push(entry);
     this.#toolJournal.delete(params.turnId);
     this.#toolJournal.set(params.turnId, calls);
-    while (this.#toolJournal.size > TOOL_JOURNAL_LIMIT) {
-      const oldest = this.#toolJournal.keys().next().value;
-      if (oldest === undefined) break;
-      this.#toolJournal.delete(oldest);
+    if (this.#toolJournal.size > TOOL_JOURNAL_LIMIT) {
+      // The journal of a delivery an offer still warns about is never evicted.
+      const kept = new Set<string>();
+      for (const record of [...this.#providerFailures.values(), ...this.#resendOffers.values()]) {
+        if (!record.deliveryId) continue;
+        kept.add(record.deliveryId);
+        const turnId = this.#mailbox.getDelivery(record.deliveryId)?.delivery.turnId;
+        if (turnId) kept.add(turnId);
+      }
+      for (const key of this.#toolJournal.keys()) {
+        if (this.#toolJournal.size <= TOOL_JOURNAL_LIMIT) break;
+        if (!kept.has(key) && key !== params.turnId) this.#toolJournal.delete(key);
+      }
     }
     return entry;
   }
@@ -1145,11 +1263,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async sendMessage(input: SendMessageInput): Promise<QueuedMessageReceipt> {
     const bot = await this.#store.getOrCreate(input.botId);
-    return this.#enqueueUserMessage(bot, {
+    const receipt = await this.#enqueueUserMessage(bot, {
       text: input.text,
       draftIds: input.attachmentDraftIds ?? [],
       replyToMessageId: input.replyToMessageId ?? null,
     });
+    // The person's new message supersedes what an earlier failure cut off. Nothing else does:
+    // agent, routine and research messages, and messages queued before the failure, keep it.
+    const hadFailure = this.#providerFailures.delete(bot.id);
+    if (this.#resendOffers.delete(bot.id) || hadFailure) this.#emitQueue(bot.id);
+    return receipt;
   }
 
   async #enqueueUserMessage(
@@ -2083,9 +2206,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#emitQueue(delivery.recipientBotId);
       // The recipient may not exist yet: getOrCreate creates it.
       if (!stillStarting(false)) return;
-      // A new delivery supersedes what an earlier failure cut off.
-      this.#providerFailures.delete(delivery.recipientBotId);
-      this.#resendOffers.delete(delivery.recipientBotId);
       const bot = await this.#store.getOrCreate(delivery.recipientBotId);
       await this.ensureProvider(providerForBot(bot));
       if (!stillStarting()) return;
@@ -2366,13 +2486,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       );
       if (ended && recovered && turnId)
         this.#showRecoveredTurn(recovered.bot, recovered.snapshot, turnId);
-      if (ended && owner && terminal !== "completed") {
+      if (ended && owner && terminal === "interrupted") {
         this.#recordFailure(owner.id, {
           provider: providerForBot(owner),
-          kind: terminal === "failed" ? "turn" : "provider",
+          kind: "provider",
           reason,
           deliveryId: delivery.id,
           sent: true,
+        });
+      } else if (ended && owner && terminal === "failed") {
+        this.#recordTurnFailure(owner, delivery.id, {
+          message: reason,
+          providerLevel: isProviderLevelError(reason),
         });
       }
       this.#emitQueue(delivery.recipientBotId);
@@ -2588,9 +2713,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const turnId = getString(turn, "id");
         if (!turnId) return;
         const status = getString(turn, "status") ?? "completed";
-        const turnError = getString(getRecord(turn, "error"), "message");
-        if (turnError) this.#turnErrors.set(turnId, turnError);
+        const error = getRecord(turn, "error");
+        const turnError = getString(error, "message");
+        if (turnError) {
+          this.#turnErrors.set(turnId, {
+            botId,
+            message: turnError,
+            providerLevel: isProviderLevelError(turnError, error?.codexErrorInfo),
+          });
+        }
         if (this.#contextBudgets.get(threadId)?.compactionTurnId === turnId) {
+          this.#turnErrors.delete(turnId);
           this.#finishContextCompaction(botId, threadId, status);
           return;
         }
@@ -2630,8 +2763,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const message = getString(params, "message") ?? notification.method;
         if (notification.method === "warning" && isNonActionableCodexWarning(message)) return;
         const errorTurnId = getString(params, "turnId");
-        if (notification.method === "error" && botId && errorTurnId) {
-          this.#turnErrors.set(errorTurnId, message);
+        // An error the provider still retries is not how the turn ends.
+        if (
+          notification.method === "error" &&
+          botId &&
+          errorTurnId &&
+          !(isRecord(params) && params.willRetry === true)
+        ) {
+          const error = getRecord(params, "error");
+          const errorMessage = getString(error, "message") ?? message;
+          this.#turnErrors.set(errorTurnId, {
+            botId,
+            message: errorMessage,
+            providerLevel: isProviderLevelError(errorMessage, error?.codexErrorInfo),
+          });
         }
         this.#emitError(`agent_${notification.method}`, message, botId);
       }
@@ -2663,15 +2808,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         status === "failed" ? "failed" : status === "interrupted" ? "interrupted" : "completed";
       if (terminal === "failed") {
         const owner = this.#store.list().find((bot) => bot.id === botId);
-        if (owner) {
-          this.#recordFailure(botId, {
-            provider: providerForBot(owner),
-            kind: "turn",
-            reason: turnError ?? `${providerLabel(providerForBot(owner))} failed this reply.`,
-            deliveryId: delivery.delivery.id,
-            sent: true,
-          });
-        }
+        if (owner) this.#recordTurnFailure(owner, delivery.delivery.id, turnError);
       } else if (terminal === "completed") {
         this.#toolJournal.delete(turnId);
         this.#toolJournal.delete(delivery.delivery.id);

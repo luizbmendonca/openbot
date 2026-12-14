@@ -469,8 +469,13 @@ export interface FallbackOffer {
   /** The provider that failed. */
   provider: AgentProviderId;
   reason: string;
-  /** For "switch", the agent's fallback (null when none is chosen); for "resend", its new model. */
+  /**
+   * For "switch", the agent's fallback (null when none is chosen, or when it is on the failed
+   * provider); for "resend", its new model.
+   */
   fallbackModel: AgentModelId | null;
+  /** The chosen fallback is on the failed provider: the person should choose another provider's. */
+  fallbackOnFailedProvider?: boolean;
   /** A delivery of this agent still awaits recovery: the switch waits until it is settled. */
   settling: boolean;
   /** The message the failure cut off. It is never re-sent automatically. */
@@ -481,6 +486,8 @@ export interface FallbackOffer {
     sent: boolean;
     /** The person sent it, so they can send it again; another agent's or research's cannot. */
     resendable: boolean;
+    /** A routine sent it: a resend is the person's message, and the routine gets no result. */
+    fromRoutine?: boolean;
     toolCalls: UncertainToolCall[];
   } | null;
 }
