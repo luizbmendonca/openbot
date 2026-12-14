@@ -80,6 +80,7 @@ const openbotApi: OpenBotDesktopApi = {
     deleteBot: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentDeleteBot, botId),
     saveSetupStep: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentSaveSetupStep, input),
     confirmSetup: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentConfirmSetup, input),
+    draftSetup: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentDraftSetup, input),
     readConversation: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentReadConversation, botId),
     chooseAttachments: () => ipcRenderer.invoke(IPC_CHANNELS.agentChooseAttachments),
     onAttachmentImport: (listener) => {

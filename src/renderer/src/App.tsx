@@ -7,6 +7,7 @@ import type {
   AgentEvent,
   AgentModelOption,
   AgentProviderId,
+  AgentSetupDraftPhase,
   AgentStatus,
   AppInfo,
   AppSetupState,
@@ -517,10 +518,33 @@ export function App() {
     );
   }
 
-  async function chooseSetupWritingMode(botId: string, _mode: AgentWritingMode) {
-    // Both ways lead to the proposal for now: "help" will ask questions and draft with the model
-    // (stage "questions") once a drafter exists; until then it starts from the template.
-    applyStoredBot(await window.openbot.agent.saveSetupStep({ botId, stage: "review" }));
+  async function chooseSetupWritingMode(botId: string, mode: AgentWritingMode) {
+    // "Help me write it" moves to the questions stage, where the flow asks the agent's model for
+    // the questions; "Write it myself" goes straight to the template proposal.
+    applyStoredBot(
+      await window.openbot.agent.saveSetupStep({
+        botId,
+        stage: mode === "help" ? "questions" : "review",
+      }),
+    );
+  }
+
+  async function draftSetup(botId: string, phase: AgentSetupDraftPhase) {
+    applyStoredBot((await window.openbot.agent.draftSetup({ botId, phase })).bot);
+  }
+
+  async function answerSetupQuestions(botId: string, answers: Record<string, string[]>) {
+    // Saved so a resumed creation shows them again; they only reach the model in this draft.
+    applyStoredBot(
+      await window.openbot.agent.saveSetupStep({ botId, stage: "questions", answers }),
+    );
+    await draftSetup(botId, "prompt");
+  }
+
+  async function writeSetupPromptMyself(botId: string) {
+    applyStoredBot(
+      await window.openbot.agent.saveSetupStep({ botId, stage: "review", useTemplate: true }),
+    );
   }
 
   async function confirmSetup(botId: string, prompt: string) {
@@ -722,6 +746,9 @@ export function App() {
             onSaveSetupIdentity={saveSetupIdentity}
             onChooseSetupWritingMode={chooseSetupWritingMode}
             onConfirmSetup={confirmSetup}
+            onDraftSetup={draftSetup}
+            onAnswerSetupQuestions={answerSetupQuestions}
+            onWriteSetupPromptMyself={writeSetupPromptMyself}
             onAnswerPrompt={answerPrompt}
             onCancelQueuedMessage={cancelQueuedMessage}
             onResumeQueue={resumeQueue}

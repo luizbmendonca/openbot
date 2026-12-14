@@ -1,0 +1,298 @@
+// @vitest-environment node
+
+import { EventEmitter } from "node:events";
+import { describe, expect, it } from "vitest";
+import { templatePrompt } from "../shared/agent-setup";
+import { AGENT_INSTRUCTIONS_MAX_LENGTH } from "../shared/ipc";
+import type { AgentClient } from "./agent-client";
+import {
+  AGENT_SETUP_DRAFT_MARKER,
+  CodexSetupDrafter,
+  draftSetupPrompt,
+  draftSetupQuestions,
+  type OneShotRequest,
+  parseSetupPrompt,
+  parseSetupQuestions,
+  promptRequest,
+} from "./agent-setup-drafter";
+
+const IDENTITY = { name: "Revisor de contratos", purpose: "Revisa contratos de fornecedor" };
+const MODEL = { model: "gpt-5.6-luna", effort: "medium" };
+
+describe("parseSetupQuestions", () => {
+  it("reads the first JSON object around fences and text, and clamps it", () => {
+    const answer = [
+      "Here you go:",
+      "```json",
+      JSON.stringify({
+        questions: [
+          {
+            id: "scope",
+            header: "Which contracts exactly, in many words",
+            question: "Quais contratos?",
+            options: ["Fornecedor", { label: "Cliente", description: "Vendas" }, 3, ""],
+          },
+          { id: "scope", header: "Tom", question: "Qual tom?", options: [] },
+          { header: "", question: "  " },
+          { question: "Formato?", options: ["a", "b", "c", "d", "e"] },
+          { id: "extra", question: "Uma quarta pergunta?" },
+        ],
+      }),
+      "```",
+      "Anything else {not json}",
+    ].join("\n");
+    const questions = parseSetupQuestions(answer);
+    expect(questions).toHaveLength(3);
+    expect(questions[0]).toEqual({
+      id: "scope",
+      header: "Which contracts exactly, in many words",
+      question: "Quais contratos?",
+      isSecret: false,
+      options: [
+        { label: "Fornecedor", description: "" },
+        { label: "Cliente", description: "Vendas" },
+      ],
+    });
+    expect(questions[1]).toMatchObject({ id: "q2", header: "Tom", options: null });
+    expect(questions[2]).toMatchObject({ id: "q3", header: "Question 3", question: "Formato?" });
+    expect(questions[2]?.options).toHaveLength(4);
+    expect(new Set(questions.map((question) => question.id)).size).toBe(3);
+  });
+
+  it("clamps long fields and accepts no questions", () => {
+    const [question] = parseSetupQuestions(
+      JSON.stringify({ questions: [{ header: "h".repeat(100), question: "q".repeat(500) }] }),
+    );
+    expect(question?.header.length).toBeLessThanOrEqual(40);
+    expect(question?.question.length).toBeLessThanOrEqual(300);
+    expect(parseSetupQuestions('{"questions":[]}')).toEqual([]);
+  });
+
+  it("rejects an answer without a questions list", () => {
+    expect(() => parseSetupQuestions("I have no questions.")).toThrow();
+    expect(() => parseSetupQuestions('{"prompt":"x"}')).toThrow();
+  });
+});
+
+describe("parseSetupPrompt", () => {
+  it("reads and clamps the prompt", () => {
+    expect(parseSetupPrompt('Sure! {"prompt":"  Você é o revisor.  "}')).toBe("Você é o revisor.");
+    const long = parseSetupPrompt(JSON.stringify({ prompt: "x".repeat(9000) }));
+    expect(long).toHaveLength(AGENT_INSTRUCTIONS_MAX_LENGTH);
+  });
+
+  it("rejects an empty or missing prompt", () => {
+    expect(() => parseSetupPrompt('{"prompt":"   "}')).toThrow();
+    expect(() => parseSetupPrompt("no json")).toThrow();
+  });
+});
+
+describe("drafting with fallbacks", () => {
+  it("asks for questions in the person's language with the drafting instructions", async () => {
+    const requests: OneShotRequest[] = [];
+    const questions = await draftSetupQuestions(
+      async (request) => {
+        requests.push(request);
+        return '{"questions":[{"id":"q1","header":"Tom","question":"Qual tom?","options":[]}]}';
+      },
+      MODEL,
+      IDENTITY,
+    );
+    expect(questions).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ model: "gpt-5.6-luna", effort: "medium" });
+    expect(requests[0]?.system.startsWith(AGENT_SETUP_DRAFT_MARKER)).toBe(true);
+    expect(requests[0]?.system).toContain("language the person used");
+    expect(requests[0]?.prompt).toContain("Revisor de contratos");
+  });
+
+  it("gives no questions when the model fails, answers badly or times out", async () => {
+    expect(
+      await draftSetupQuestions(
+        async () => {
+          throw new Error("offline");
+        },
+        MODEL,
+        IDENTITY,
+      ),
+    ).toEqual([]);
+    expect(await draftSetupQuestions(async () => "not json", MODEL, IDENTITY)).toEqual([]);
+    let signal: AbortSignal | null = null;
+    const started = Date.now();
+    expect(
+      await draftSetupQuestions(
+        (request) => {
+          signal = request.signal;
+          return new Promise(() => undefined);
+        },
+        MODEL,
+        IDENTITY,
+        30,
+      ),
+    ).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect((signal as AbortSignal | null)?.aborted).toBe(true);
+  });
+
+  it("sends the answers only in the drafting request and marks skipped ones", async () => {
+    const questions = parseSetupQuestions(
+      '{"questions":[{"id":"a","question":"Quais contratos?"},{"id":"b","question":"Qual tom?"}]}',
+    );
+    const text = promptRequest({ ...IDENTITY, questions, answers: { a: ["Fornecedor"], b: [] } });
+    expect(text).toContain("Quais contratos? Fornecedor");
+    expect(text).toContain("Qual tom? (skipped)");
+    const drafted = await draftSetupPrompt(
+      async () => '{"prompt":"Você revisa contratos."}',
+      MODEL,
+      {
+        ...IDENTITY,
+        questions,
+        answers: { a: ["Fornecedor"] },
+      },
+    );
+    expect(drafted).toEqual({ prompt: "Você revisa contratos.", fallback: false });
+  });
+
+  it("falls back to the template when the prompt cannot be drafted in time", async () => {
+    const input = { ...IDENTITY, questions: [], answers: {} };
+    expect(await draftSetupPrompt(async () => '{"questions":[]}', MODEL, input)).toEqual({
+      prompt: templatePrompt(input),
+      fallback: true,
+    });
+    expect(await draftSetupPrompt(() => new Promise(() => undefined), MODEL, input, 20)).toEqual({
+      prompt: templatePrompt(input),
+      fallback: true,
+    });
+  });
+});
+
+describe("CodexSetupDrafter", () => {
+  it("runs one turn on an ephemeral, read-only thread with no tools", async () => {
+    const client = new FakeCodex();
+    const drafter = new CodexSetupDrafter({
+      declaredServers: async () => ["github", "bad name"],
+      cwd: "/tmp/shared",
+    });
+    client.onTurn = (threadId, turnId) => {
+      for (const notification of [
+        { method: "turn/started", params: { threadId, turn: { id: turnId } } },
+        {
+          method: "item/agentMessage/delta",
+          params: { threadId, turnId, itemId: "m", delta: '{"prompt":' },
+        },
+        {
+          method: "item/completed",
+          params: {
+            threadId,
+            turnId,
+            item: { id: "m", type: "agentMessage", text: '{"prompt":"Done."}' },
+          },
+        },
+        {
+          method: "turn/completed",
+          params: { threadId, turn: { id: turnId, status: "completed" } },
+        },
+      ]) {
+        expect(drafter.handleNotification(notification)).toBe(true);
+      }
+    };
+    const controller = new AbortController();
+    const text = await drafter.generate(client.asClient(), {
+      ...MODEL,
+      system: `${AGENT_SETUP_DRAFT_MARKER}\nDraft.`,
+      prompt: "Task: draft the prompt.",
+      signal: controller.signal,
+    });
+    expect(text).toBe('{"prompt":"Done."}');
+    const start = client.requests.find((request) => request.method === "thread/start");
+    expect(start?.params).toMatchObject({
+      model: "gpt-5.6-luna",
+      cwd: "/tmp/shared",
+      approvalPolicy: "never",
+      sandbox: "read-only",
+      ephemeral: true,
+      environments: [],
+      developerInstructions: expect.stringMatching(new RegExp(`^${AGENT_SETUP_DRAFT_MARKER}`)),
+      config: expect.objectContaining({
+        "features.plugins": false,
+        "features.apps": false,
+        "features.shell_tool": false,
+        "mcp_servers.github.enabled": false,
+      }),
+    });
+    expect(start?.params).not.toHaveProperty("dynamicTools");
+    expect(client.requests.filter((request) => request.method === "turn/start")).toEqual([
+      {
+        method: "turn/start",
+        params: expect.objectContaining({
+          threadId: "draft-1",
+          model: "gpt-5.6-luna",
+          effort: "medium",
+          input: [{ type: "text", text: "Task: draft the prompt." }],
+          sandboxPolicy: { type: "readOnly" },
+        }),
+      },
+    ]);
+    // Once finished, the thread's notifications are no longer diverted.
+    expect(
+      drafter.handleNotification({ method: "turn/started", params: { threadId: "draft-1" } }),
+    ).toBe(false);
+  });
+
+  it("interrupts the turn and rejects when the draft is stopped", async () => {
+    const client = new FakeCodex();
+    const drafter = new CodexSetupDrafter({ declaredServers: async () => null, cwd: "/tmp" });
+    const controller = new AbortController();
+    client.onTurn = () => setTimeout(() => controller.abort(), 5);
+    await expect(
+      drafter.generate(client.asClient(), {
+        ...MODEL,
+        system: AGENT_SETUP_DRAFT_MARKER,
+        prompt: "x",
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow("stopped");
+    expect(client.requests.at(-1)).toEqual({
+      method: "turn/interrupt",
+      params: { threadId: "draft-1", turnId: "turn-1" },
+    });
+  });
+
+  it("rejects a failed turn and a Codex exit", async () => {
+    const client = new FakeCodex();
+    const drafter = new CodexSetupDrafter({ declaredServers: async () => null, cwd: "/tmp" });
+    client.onTurn = (threadId, turnId) =>
+      drafter.handleNotification({
+        method: "turn/completed",
+        params: { threadId, turn: { id: turnId, status: "failed" } },
+      });
+    const request = { ...MODEL, system: "s", prompt: "p", signal: new AbortController().signal };
+    await expect(drafter.generate(client.asClient(), request)).rejects.toThrow("failed");
+    client.onTurn = () => setTimeout(() => drafter.handleClientExit(), 5);
+    await expect(drafter.generate(client.asClient(), request)).rejects.toThrow("Codex stopped");
+  });
+});
+
+class FakeCodex extends EventEmitter {
+  readonly provider = "codex" as const;
+  readonly running = true;
+  readonly requests: Array<{ method: string; params: unknown }> = [];
+  onTurn: (threadId: string, turnId: string) => void = () => undefined;
+  #threads = 0;
+  #turns = 0;
+
+  async request<T>(method: string, params: unknown): Promise<T> {
+    this.requests.push({ method, params });
+    if (method === "thread/start") return { thread: { id: `draft-${++this.#threads}` } } as T;
+    if (method === "turn/start") {
+      const turnId = `turn-${++this.#turns}`;
+      const threadId = (params as { threadId: string }).threadId;
+      queueMicrotask(() => this.onTurn(threadId, turnId));
+      return { turn: { id: turnId } } as T;
+    }
+    return {} as T;
+  }
+
+  asClient(): AgentClient {
+    return this as unknown as AgentClient;
+  }
+}

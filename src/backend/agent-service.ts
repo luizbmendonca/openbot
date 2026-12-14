@@ -16,6 +16,8 @@ import type {
   ConnectionSetupSnapshot,
   ConversationMessage,
   ConversationSnapshot,
+  DraftAgentSetupInput,
+  DraftAgentSetupResult,
   DraftAttachment,
   McpConnection,
   QueuedMessageReceipt,
@@ -28,6 +30,13 @@ import type {
 } from "../shared/ipc";
 import { INSTRUCTIONS_UPDATED_ITEM_TYPE, isClaudeModel, isReasoningEffort } from "../shared/ipc";
 import type { AgentClient, AgentProvider } from "./agent-client";
+import {
+  CodexSetupDrafter,
+  draftSetupPrompt,
+  draftSetupQuestions,
+  type OneShotGenerator,
+  type SetupDraftModel,
+} from "./agent-setup-drafter";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
 import type { BotStore } from "./bot-store";
 import { BROWSER_DYNAMIC_TOOLS, type BrowserHost, OPENBOT_BROWSER_NAMESPACE } from "./browser-host";
@@ -198,6 +207,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #browser: BrowserHost;
   readonly #connections: ConnectionsService;
   readonly #connectionSetup: ConnectionSetupSession;
+  readonly #setupDrafter: CodexSetupDrafter;
+  readonly #setupDrafts = new Map<string, Promise<DraftAgentSetupResult>>();
   readonly #computerUsePrerequisites: (() => ComputerUsePrerequisites) | null;
   readonly #requestTimeoutMs: number;
   readonly #snapshots = new Map<string, ConversationSnapshot>();
@@ -256,6 +267,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       model: () =>
         this.#models.find((model) => !isClaudeModel(model.id))?.id ?? DEFAULT_CODEX_MODEL,
       onChanged: (session) => this.#emit({ type: "connection-setup", session }),
+    });
+    this.#setupDrafter = new CodexSetupDrafter({
+      declaredServers: () => this.#connections.bridge.declaredServers(store.sharedRoot),
+      cwd: store.sharedRoot,
     });
     this.#browser.onChanged((tabs, activeTabId) => {
       this.#emit({ type: "browser-changed", tabs, activeTabId });
@@ -425,6 +440,87 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (bot.threadId) this.#loadedThreads.delete(bot.threadId);
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
     return bot;
+  }
+
+  /**
+   * Asks the agent's own provider and model for the setup questions or the initial prompt, once
+   * and with no tools, and stores the result in the agent's `setup` so closing the app resumes
+   * it. Nothing becomes the agent's prompt here. A draft that fails or times out falls back (no
+   * questions, or the template prompt); the answers are only sent in this request.
+   */
+  draftSetup(input: DraftAgentSetupInput): Promise<DraftAgentSetupResult> {
+    const key = `${input.botId}:${input.phase}`;
+    const running = this.#setupDrafts.get(key);
+    if (running) return running;
+    const task = this.#draftSetup(input).finally(() => {
+      if (this.#setupDrafts.get(key) === task) this.#setupDrafts.delete(key);
+    });
+    this.#setupDrafts.set(key, task);
+    return task;
+  }
+
+  async #draftSetup(input: DraftAgentSetupInput): Promise<DraftAgentSetupResult> {
+    const bot = this.#store.list().find((candidate) => candidate.id === input.botId);
+    if (!bot) throw new Error(`Unknown bot: ${input.botId}`);
+    const setup = bot.setup;
+    if (!setup) throw new Error("This agent is already set up.");
+    if (!setup.name || !setup.purpose)
+      throw new Error("Give the agent a name and a purpose first.");
+    const identity = { name: setup.name, purpose: setup.purpose };
+    const generate = this.#setupGenerator(bot);
+    const model = this.#setupDraftModel(bot);
+    if (input.phase === "questions") {
+      if (setup.stage !== "questions") throw new Error("This step is no longer current.");
+      const questions = setup.questions ?? (await draftSetupQuestions(generate, model, identity));
+      const saved = setup.questions
+        ? bot
+        : await this.#store.saveSetupDraft(bot.id, identity, { questions });
+      this.#emit({ type: "bots-changed", bots: this.#store.list() });
+      return { phase: "questions", bot: saved, questions: saved.setup?.questions ?? questions };
+    }
+    if (setup.stage === "review" && setup.proposal !== undefined) {
+      return {
+        phase: "prompt",
+        bot,
+        prompt: setup.proposal,
+        fallback: setup.proposalFallback === true,
+      };
+    }
+    if (setup.stage !== "questions") throw new Error("This step is no longer current.");
+    const drafted = await draftSetupPrompt(generate, model, {
+      ...identity,
+      questions: setup.questions ?? [],
+      answers: setup.answers ?? {},
+    });
+    const saved = await this.#store.saveSetupDraft(bot.id, identity, {
+      proposal: drafted.prompt,
+      fallback: drafted.fallback,
+    });
+    this.#emit({ type: "bots-changed", bots: this.#store.list() });
+    return { phase: "prompt", bot: saved, ...drafted };
+  }
+
+  /** A one-shot, tool-less generation on the agent's own provider. */
+  #setupGenerator(bot: BotSummary): OneShotGenerator {
+    const provider = providerForBot(bot);
+    return async (request) => {
+      if (!this.#clients.has(provider) && this.#initialized) await this.ensureProvider(provider);
+      const client = this.#clients.get(provider);
+      if (!client?.running) throw new Error(`${providerLabel(provider)} is not available.`);
+      if (client instanceof ClaudeAgentClient) {
+        return client.generateOnce({ ...request, cwd: this.#store.sharedRoot });
+      }
+      return this.#setupDrafter.generate(client, request);
+    };
+  }
+
+  /** The agent's model, with a moderate effort so a draft answers well within its time limit. */
+  #setupDraftModel(bot: BotSummary): SetupDraftModel {
+    const option = this.#models.find((model) => model.id === bot.model);
+    const effort = option?.supportedReasoningEfforts.includes("medium")
+      ? "medium"
+      : option?.defaultReasoningEffort;
+    return { model: bot.model, ...(effort ? { effort } : {}) };
   }
 
   async deleteBot(botId: string): Promise<void> {
@@ -854,6 +950,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (client.provider === "codex") {
       this.#connections.bridge.reset();
       this.#connectionSetup.handleClientExit(client);
+      this.#setupDrafter.handleClientExit();
     }
     void client.stop().catch(() => undefined);
     this.#loadedThreads.clear();
@@ -1564,6 +1661,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #handleNotification(notification: AppServerNotification): void {
     const params = notification.params;
     const threadId = getString(params, "threadId");
+    if (this.#setupDrafter.handleNotification(notification)) return;
     if (threadId && threadId === this.#connectionSetup.threadId) {
       this.#connectionSetup.handleNotification(notification);
       return;

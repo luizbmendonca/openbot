@@ -74,29 +74,80 @@ export function ChoiceCard(props: {
   );
 }
 
+/**
+ * The question card. With `allowSkip`, each question can be skipped: a skipped question is sent
+ * with no answer. `initialAnswers` fills the card again, for example when a step is resumed.
+ */
 export function PromptCard(props: {
   questions: AgentPromptQuestion[];
   onSubmit: (answers: Record<string, string[]>) => Promise<boolean>;
+  allowSkip?: boolean;
+  initialAnswers?: Record<string, string[]>;
+  submitLabel?: string;
 }) {
-  const [answers, setAnswers] = createSignal<Record<string, string>>({});
+  const [answers, setAnswers] = createSignal<Record<string, string>>(
+    Object.fromEntries(
+      Object.entries(props.initialAnswers ?? {}).map(([id, values]) => [id, values.join(", ")]),
+    ),
+  );
+  const [skipped, setSkipped] = createSignal<ReadonlySet<string>>(
+    new Set(
+      props.allowSkip
+        ? Object.entries(props.initialAnswers ?? {})
+            .filter(([, values]) => !values.some((value) => value.trim()))
+            .map(([id]) => id)
+        : [],
+    ),
+  );
   const [submitting, setSubmitting] = createSignal(false);
+  const isSkipped = (id: string) => skipped().has(id);
+  const toggleSkip = (id: string) =>
+    setSkipped((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const submit = async () => {
     if (submitting()) return;
     const result = Object.fromEntries(
-      props.questions.map((question) => [question.id, [answers()[question.id]?.trim() ?? ""]]),
+      props.questions.map((question) => [
+        question.id,
+        isSkipped(question.id) ? [] : [answers()[question.id]?.trim() ?? ""],
+      ]),
     );
-    if (Object.values(result).some((value) => !value[0])) return;
+    if (Object.values(result).some((value) => value.length > 0 && !value[0])) return;
     setSubmitting(true);
-    await props.onSubmit(result);
-    setSubmitting(false);
+    try {
+      await props.onSubmit(result);
+    } finally {
+      setSubmitting(false);
+    }
   };
   return (
     <section class="prompt-card" aria-label="Agent question">
       <For each={props.questions}>
         {(question) => (
-          <div class="prompt-question">
-            <strong>{question.question}</strong>
-            <Show when={question.options?.length}>
+          <div
+            class="prompt-question"
+            classList={{ "prompt-question-skipped": isSkipped(question.id) }}
+          >
+            <div class="prompt-question-heading">
+              <strong>{question.question}</strong>
+              <Show when={props.allowSkip}>
+                <button
+                  type="button"
+                  class="prompt-skip"
+                  aria-pressed={isSkipped(question.id)}
+                  aria-label={`${isSkipped(question.id) ? "Answer" : "Skip"} ${question.header}`}
+                  disabled={submitting()}
+                  onClick={() => toggleSkip(question.id)}
+                >
+                  {isSkipped(question.id) ? "Skipped" : "Skip"}
+                </button>
+              </Show>
+            </div>
+            <Show when={question.options?.length && !isSkipped(question.id)}>
               <div class="choice-options">
                 <For each={question.options ?? []}>
                   {(option) => (
@@ -106,30 +157,39 @@ export function PromptCard(props: {
                       classList={{
                         "choice-option-selected": answers()[question.id] === option.label,
                       }}
+                      disabled={submitting()}
                       onClick={() =>
                         setAnswers((current) => ({ ...current, [question.id]: option.label }))
                       }
                     >
                       <span>{option.label}</span>
-                      <small>{option.description}</small>
+                      <Show when={option.description}>
+                        <small>{option.description}</small>
+                      </Show>
                     </button>
                   )}
                 </For>
               </div>
             </Show>
-            <input
-              class="choice-input"
-              type={question.isSecret ? "password" : "text"}
-              value={answers()[question.id] ?? ""}
-              placeholder="Type your answer"
-              aria-label={question.header}
-              onInput={(event) =>
-                setAnswers((current) => ({ ...current, [question.id]: event.currentTarget.value }))
-              }
-              onKeyDown={(event) => {
-                if (event.key === "Enter") void submit();
-              }}
-            />
+            <Show when={!isSkipped(question.id)}>
+              <input
+                class="choice-input"
+                type={question.isSecret ? "password" : "text"}
+                value={answers()[question.id] ?? ""}
+                placeholder="Type your answer"
+                aria-label={question.header}
+                disabled={submitting()}
+                onInput={(event) =>
+                  setAnswers((current) => ({
+                    ...current,
+                    [question.id]: event.currentTarget.value,
+                  }))
+                }
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void submit();
+                }}
+              />
+            </Show>
           </div>
         )}
       </For>
@@ -139,7 +199,7 @@ export function PromptCard(props: {
         disabled={submitting()}
         onClick={() => void submit()}
       >
-        {submitting() ? "Sending…" : "Send answer"}
+        {submitting() ? "Sending…" : (props.submitLabel ?? "Send answer")}
       </button>
     </section>
   );
@@ -153,6 +213,8 @@ export function PromptProposalCard(props: {
   proposal: string;
   title?: string;
   hint?: string;
+  /** A quiet line under the heading, for example when the template stands in for a draft. */
+  note?: string;
   maxLength: number;
   onSave: (prompt: string) => Promise<boolean>;
   onWriteMyself?: () => void;
@@ -180,6 +242,7 @@ export function PromptProposalCard(props: {
           </span>
         </div>
       </div>
+      <Show when={props.note}>{(note) => <p class="prompt-proposal-note">{note()}</p>}</Show>
       <textarea
         class="prompt-proposal-editor"
         aria-label="Proposed prompt"

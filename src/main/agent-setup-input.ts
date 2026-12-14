@@ -4,6 +4,7 @@ import {
   AGENT_SETUP_STAGES,
   type AgentSetupStage,
   type ConfirmAgentSetupInput,
+  type DraftAgentSetupInput,
   type SaveAgentSetupStepInput,
 } from "../shared/ipc";
 
@@ -29,7 +30,21 @@ export function parseSaveSetupStep(value: unknown): SaveAgentSetupStepInput {
     result.purpose = boundedLine(value.purpose, "Purpose", AGENT_PURPOSE_MAX_LENGTH);
   }
   if (value.answers !== undefined) result.answers = parseAnswers(value.answers);
+  if (value.useTemplate !== undefined) {
+    if (value.useTemplate !== true) throw new Error("Invalid agent setup request.");
+    result.useTemplate = true;
+  }
   return result;
+}
+
+/** Validates an untrusted renderer request to draft the questions or the prompt of a new agent. */
+export function parseDraftSetup(value: unknown): DraftAgentSetupInput {
+  if (!isObject(value)) throw new Error("Invalid agent setup request.");
+  const botId = requireBotId(value.botId);
+  if (value.phase !== "questions" && value.phase !== "prompt") {
+    throw new Error("Invalid draft phase.");
+  }
+  return { botId, phase: value.phase };
 }
 
 /** Validates an untrusted renderer request to save the reviewed prompt of a new agent. */

@@ -1,5 +1,6 @@
 import { createEffect, createSignal, on, Show } from "solid-js";
 import { AGENT_INSTRUCTIONS_MAX_LENGTH } from "../../../shared/ipc";
+import { errorMessage } from "../errors";
 
 /** The agent's initial prompt: read it, see when it last changed, and edit it. */
 export function ContextTab(props: {
@@ -41,7 +42,7 @@ export function ContextTab(props: {
       await props.onSave(draft());
       setEditing(false);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not save the instructions.");
+      setError(errorMessage(cause, "Could not save the instructions."));
     } finally {
       setSaving(false);
     }

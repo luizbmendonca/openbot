@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { roleFromPurpose, templatePrompt } from "../../shared/agent-setup";
 import type {
   AgentEvent,
+  AgentPromptQuestion,
   AttachmentImportEvent,
   BotSummary,
   ConversationSnapshot,
@@ -53,6 +54,33 @@ async function waitForComposerReady(name = "Chief"): Promise<void> {
   );
 }
 
+const SETUP_QUESTIONS: AgentPromptQuestion[] = [
+  {
+    id: "scope",
+    header: "Which contracts",
+    question: "Which contracts does it review?",
+    isSecret: false,
+    options: [
+      { label: "Supplier contracts", description: "" },
+      { label: "Customer contracts", description: "" },
+    ],
+  },
+  {
+    id: "tone",
+    header: "Tone",
+    question: "What tone should it use?",
+    isSecret: false,
+    options: null,
+  },
+  {
+    id: "format",
+    header: "Format",
+    question: "How should it format its review?",
+    isSecret: false,
+    options: null,
+  },
+];
+
 const NEW_AGENT: BotSummary = {
   ...BOTS[1],
   id: "bot-new",
@@ -65,9 +93,12 @@ const NEW_AGENT: BotSummary = {
 };
 
 /** A fake backend for the guided creation that keeps the new agent's saved setup. */
-function useGuidedCreationBackend(initial: BotSummary = NEW_AGENT) {
+function useGuidedCreationBackend(
+  initial: BotSummary = NEW_AGENT,
+  draft: { questions?: AgentPromptQuestion[]; prompt?: string } = {},
+) {
   let bot: BotSummary = structuredClone(initial);
-  let created = false;
+  let created = initial.setup !== undefined && initial.setup.stage !== "model";
   const agent = window.openbot.agent;
   vi.mocked(agent.listBots).mockImplementation(async () => [
     ...(created ? [structuredClone(bot)] : []),
@@ -88,6 +119,13 @@ function useGuidedCreationBackend(initial: BotSummary = NEW_AGENT) {
     const setup = { ...(bot.setup as NonNullable<BotSummary["setup"]>) };
     if (input.name !== undefined) setup.name = input.name;
     if (input.purpose !== undefined) setup.purpose = input.purpose;
+    if (input.answers !== undefined) setup.answers = input.answers;
+    if (input.useTemplate) {
+      delete setup.questions;
+      delete setup.answers;
+      delete setup.proposal;
+      delete setup.proposalFallback;
+    }
     setup.stage = input.stage;
     if (input.stage === "review" && setup.proposal === undefined) {
       setup.proposal = templatePrompt({ name: setup.name ?? "", purpose: setup.purpose ?? "" });
@@ -99,6 +137,27 @@ function useGuidedCreationBackend(initial: BotSummary = NEW_AGENT) {
       setup,
     };
     return structuredClone(bot);
+  });
+  vi.mocked(agent.draftSetup).mockImplementation(async ({ phase }) => {
+    const setup = { ...(bot.setup as NonNullable<BotSummary["setup"]>) };
+    if (phase === "questions") {
+      setup.questions = draft.questions ?? [];
+      bot = { ...bot, setup };
+      return { phase, bot: structuredClone(bot), questions: setup.questions };
+    }
+    const fallback = draft.prompt === undefined;
+    setup.proposal =
+      draft.prompt ??
+      templatePrompt({
+        name: setup.name ?? "",
+        purpose: setup.purpose ?? "",
+        questions: setup.questions,
+        answers: setup.answers,
+      });
+    if (fallback) setup.proposalFallback = true;
+    setup.stage = "review";
+    bot = { ...bot, setup };
+    return { phase, bot: structuredClone(bot), prompt: setup.proposal, fallback };
   });
   vi.mocked(agent.confirmSetup).mockImplementation(async ({ prompt }) => {
     const { setup: _finished, ...rest } = bot;
@@ -229,6 +288,7 @@ describe("OpenBot connected desktop shell", () => {
           deleteBot: vi.fn().mockResolvedValue(undefined),
           saveSetupStep: vi.fn().mockRejectedValue(new Error("No setup in progress.")),
           confirmSetup: vi.fn().mockRejectedValue(new Error("No setup in progress.")),
+          draftSetup: vi.fn().mockRejectedValue(new Error("No setup in progress.")),
           readConversation: vi.fn().mockImplementation(async (botId) => ({
             botId,
             threadId: null,
@@ -827,6 +887,207 @@ describe("OpenBot connected desktop shell", () => {
     expect(window.openbot.agent.sendMessage).not.toHaveBeenCalled();
   });
 
+  it("asks the agent's questions, drafts the prompt and saves it only on Save", async () => {
+    useGuidedCreationBackend(NEW_AGENT, {
+      questions: SETUP_QUESTIONS,
+      prompt: "You are Contract reviewer. Review supplier contracts before signing.",
+    });
+    render(() => <App />);
+    await createAgentFromPicker();
+    await fireEvent.input(screen.getByRole("textbox", { name: "New agent name" }), {
+      target: { value: "Contract reviewer" },
+    });
+    await fireEvent.input(screen.getByRole("textbox", { name: "What it's for" }), {
+      target: { value: "Reviews supplier contracts before signing" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await fireEvent.click(await screen.findByRole("button", { name: /Help me write it/ }));
+
+    await waitFor(() =>
+      expect(window.openbot.agent.draftSetup).toHaveBeenCalledWith({
+        botId: "bot-new",
+        phase: "questions",
+      }),
+    );
+    expect(window.openbot.agent.saveSetupStep).toHaveBeenCalledWith({
+      botId: "bot-new",
+      stage: "questions",
+    });
+    await fireEvent.click(await screen.findByRole("button", { name: "Supplier contracts" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Tone" }), {
+      target: { value: "Formal" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Skip Format" }));
+    expect(screen.queryByRole("textbox", { name: "Format" })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenCalledWith({
+        botId: "bot-new",
+        stage: "questions",
+        answers: { scope: ["Supplier contracts"], tone: ["Formal"], format: [] },
+      }),
+    );
+    await waitFor(() =>
+      expect(window.openbot.agent.draftSetup).toHaveBeenLastCalledWith({
+        botId: "bot-new",
+        phase: "prompt",
+      }),
+    );
+    const editor = await screen.findByRole("textbox", { name: "Proposed prompt" });
+    expect(editor).toHaveValue(
+      "You are Contract reviewer. Review supplier contracts before signing.",
+    );
+    expect(screen.queryByText(/couldn't draft/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Write it myself" })).toBeInTheDocument();
+    expect(window.openbot.agent.confirmSetup).not.toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(window.openbot.agent.updateBot)
+        .mock.calls.some(([input]) => input.description !== undefined),
+    ).toBe(false);
+
+    await fireEvent.input(editor, {
+      target: {
+        value:
+          "You are Contract reviewer. Review supplier contracts before signing. Always point out the penalty clause.",
+      },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.confirmSetup).toHaveBeenCalledWith({
+        botId: "bot-new",
+        prompt:
+          "You are Contract reviewer. Review supplier contracts before signing. Always point out the penalty clause.",
+      }),
+    );
+    await waitForComposerReady("Contract reviewer");
+  });
+
+  it("switches a drafted proposal to the template with Write it myself", async () => {
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "review",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          questions: SETUP_QUESTIONS,
+          answers: { scope: ["Supplier contracts"] },
+          proposal: "A drafted prompt.",
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      {},
+    );
+    render(() => <App />);
+    expect(await screen.findByRole("textbox", { name: "Proposed prompt" })).toHaveValue(
+      "A drafted prompt.",
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Write it myself" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.saveSetupStep).toHaveBeenLastCalledWith({
+        botId: "bot-new",
+        stage: "review",
+        useTemplate: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "Proposed prompt" })).toHaveValue(
+        templatePrompt({
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+        }),
+      ),
+    );
+  });
+
+  it("resumes the guided creation at the questions stage with the stored questions", async () => {
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "questions",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          questions: SETUP_QUESTIONS,
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      { prompt: "Drafted after resume." },
+    );
+    render(() => <App />);
+    expect(await screen.findByRole("textbox", { name: "Tone" })).toBeInTheDocument();
+    expect(screen.getByText("Which contracts does it review?")).toBeInTheDocument();
+    expect(window.openbot.agent.draftSetup).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Skip Which contracts" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Skip Tone" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Skip Format" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("textbox", { name: "Proposed prompt" })).toHaveValue(
+      "Drafted after resume.",
+    );
+    expect(window.openbot.agent.draftSetup).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes straight to the template with a quiet note when drafting fails", async () => {
+    useGuidedCreationBackend(
+      {
+        ...NEW_AGENT,
+        name: "Contract reviewer",
+        role: "Reviews supplier contracts before signing",
+        setup: {
+          stage: "identity",
+          name: "Contract reviewer",
+          purpose: "Reviews supplier contracts before signing",
+          updatedAt: "2026-12-14T10:00:00.000Z",
+        },
+      },
+      {},
+    );
+    render(() => <App />);
+    await fireEvent.click(await screen.findByRole("button", { name: /Help me write it/ }));
+    const editor = await screen.findByRole("textbox", { name: "Proposed prompt" });
+    expect(editor).toHaveValue(
+      templatePrompt({
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+      }),
+    );
+    expect(screen.getByText(/couldn't draft this one/)).toBeInTheDocument();
+    expect(
+      vi.mocked(window.openbot.agent.draftSetup).mock.calls.map(([input]) => input.phase),
+    ).toEqual(["questions", "prompt"]);
+    expect(screen.queryByRole("region", { name: "Agent question" })).not.toBeInTheDocument();
+    expect(window.openbot.agent.confirmSetup).not.toHaveBeenCalled();
+  });
+
+  it("shows a setup save error without the IPC prefix", async () => {
+    useGuidedCreationBackend({
+      ...NEW_AGENT,
+      name: "Contract reviewer",
+      setup: {
+        stage: "review",
+        name: "Contract reviewer",
+        purpose: "Reviews supplier contracts before signing",
+        proposal: "A prompt.",
+        updatedAt: "2026-12-14T10:00:00.000Z",
+      },
+    });
+    vi.mocked(window.openbot.agent.confirmSetup).mockRejectedValueOnce(
+      new Error("Error invoking remote method 'agent:confirm-setup': Error: Disk is full."),
+    );
+    render(() => <App />);
+    await screen.findByRole("textbox", { name: "Proposed prompt" });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Disk is full\.$/);
+  });
+
   it("fills the purpose line from a focus shortcut", async () => {
     useGuidedCreationBackend();
     render(() => <App />);
@@ -867,7 +1128,7 @@ describe("OpenBot connected desktop shell", () => {
     expect(await screen.findByRole("heading", { name: "Contract reviewer" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "New agent" })).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "New agent name" })).not.toBeInTheDocument();
-    await fireEvent.click(await screen.findByRole("button", { name: /Help me write it/ }));
+    await fireEvent.click(await screen.findByRole("button", { name: /Write it myself/ }));
     await screen.findByRole("textbox", { name: "Proposed prompt" });
     second.unmount();
 

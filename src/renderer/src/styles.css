@@ -5424,6 +5424,46 @@ textarea {
   gap: 6px;
 }
 
+.prompt-proposal-note {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 11px;
+}
+
+.prompt-question-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prompt-question-heading > strong {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.prompt-skip {
+  flex: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 11px;
+}
+
+.prompt-skip[aria-pressed="true"] {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.prompt-question-skipped .prompt-question-heading > strong {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.onboarding-drafting {
+  color: rgba(255, 255, 255, 0.6);
+}
+
 .prompt-proposal-secondary {
   border: 0;
   background: transparent;

@@ -5,6 +5,7 @@ import type {
   AgentModelId,
   AgentModelOption,
   AgentReasoningEffort,
+  AgentSetupDraftPhase,
   AgentStatus,
   AttachmentSummary,
   BotAvatarColor,
@@ -66,6 +67,9 @@ interface ConversationProps {
   onSaveSetupIdentity: (botId: string, name: string, purpose: string) => Promise<void>;
   onChooseSetupWritingMode: (botId: string, mode: AgentWritingMode) => Promise<void>;
   onConfirmSetup: (botId: string, prompt: string) => Promise<void>;
+  onDraftSetup: (botId: string, phase: AgentSetupDraftPhase) => Promise<void>;
+  onAnswerSetupQuestions: (botId: string, answers: Record<string, string[]>) => Promise<void>;
+  onWriteSetupPromptMyself: (botId: string) => Promise<void>;
   onAnswerPrompt: (answers: Record<string, string[]>) => Promise<boolean>;
   onCancelQueuedMessage: (deliveryId: string) => void;
   onResumeQueue: () => void;
@@ -1692,6 +1696,9 @@ export function Conversation(props: ConversationProps) {
                       props.onSaveSetupIdentity(botId, name, purpose)
                     }
                     onChooseWritingMode={(mode) => props.onChooseSetupWritingMode(botId, mode)}
+                    onDraft={(phase) => props.onDraftSetup(botId, phase)}
+                    onAnswerQuestions={(answers) => props.onAnswerSetupQuestions(botId, answers)}
+                    onWriteMyself={() => props.onWriteSetupPromptMyself(botId)}
                     onSavePrompt={(prompt) => props.onConfirmSetup(botId, prompt)}
                   />
                 )}

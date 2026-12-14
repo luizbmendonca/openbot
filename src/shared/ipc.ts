@@ -25,6 +25,7 @@ export const IPC_CHANNELS = {
   agentDeleteBot: "agent:delete-bot",
   agentSaveSetupStep: "agent:save-setup-step",
   agentConfirmSetup: "agent:confirm-setup",
+  agentDraftSetup: "agent:draft-setup",
   agentReadConversation: "agent:read-conversation",
   agentSendMessage: "agent:send-message",
   agentSetMessageReaction: "agent:set-message-reaction",
@@ -219,6 +220,8 @@ export interface AgentSetupDraft {
   questions?: AgentPromptQuestion[];
   answers?: Record<string, string[]>;
   proposal?: string;
+  /** Set when the model could not draft the proposal and the template stands in for it. */
+  proposalFallback?: boolean;
   updatedAt: string;
 }
 
@@ -229,7 +232,27 @@ export interface SaveAgentSetupStepInput {
   name?: string;
   purpose?: string;
   answers?: Record<string, string[]>;
+  /** Drop the questions and any drafted proposal and start the proposal from the template. */
+  useTemplate?: boolean;
 }
+
+/** What the model is asked to draft while creating an agent. */
+export type AgentSetupDraftPhase = "questions" | "prompt";
+
+/** Asks the agent's own provider and model to draft the questions or the initial prompt. */
+export interface DraftAgentSetupInput {
+  botId: string;
+  phase: AgentSetupDraftPhase;
+}
+
+/**
+ * The drafted step, also stored in the agent's `setup` so closing the app resumes it. Drafting
+ * never fails the creation: no questions means going straight to the proposal, and a prompt the
+ * model could not write is replaced by the template (`fallback`).
+ */
+export type DraftAgentSetupResult =
+  | { phase: "questions"; bot: BotSummary; questions: AgentPromptQuestion[] }
+  | { phase: "prompt"; bot: BotSummary; prompt: string; fallback: boolean };
 
 /** Saves the reviewed prompt as the agent's initial prompt and finishes the guided creation. */
 export interface ConfirmAgentSetupInput {
@@ -692,6 +715,7 @@ export interface AgentDesktopApi {
   deleteBot: (botId: string) => Promise<void>;
   saveSetupStep: (input: SaveAgentSetupStepInput) => Promise<BotSummary>;
   confirmSetup: (input: ConfirmAgentSetupInput) => Promise<BotSummary>;
+  draftSetup: (input: DraftAgentSetupInput) => Promise<DraftAgentSetupResult>;
   readConversation: (botId: string) => Promise<ConversationSnapshot>;
   chooseAttachments: () => Promise<DraftAttachment[]>;
   onAttachmentImport: (listener: (event: AttachmentImportEvent) => void) => () => void;

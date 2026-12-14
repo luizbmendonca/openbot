@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { templatePrompt } from "../shared/agent-setup";
 import type { AgentEvent, ConnectionSetupSnapshot } from "../shared/ipc";
 import { AgentService, type TurnResult } from "./agent-service";
 import { BotStore } from "./bot-store";
@@ -48,6 +49,8 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_DYNAMIC_CALL;
   delete process.env.OPENBOT_FAKE_SETUP_TOOL;
   delete process.env.OPENBOT_FAKE_SETUP_PROPOSAL;
+  delete process.env.OPENBOT_FAKE_DRAFT_QUESTIONS;
+  delete process.env.OPENBOT_FAKE_DRAFT_PROMPT;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -281,6 +284,109 @@ describe.sequential("AgentService", () => {
         (message) => message.itemType === "instructionsUpdated",
       ),
     ).toEqual([]);
+  });
+
+  it("drafts the setup questions and prompt with the agent's model on a one-shot thread", async () => {
+    process.env.OPENBOT_FAKE_DRAFT_QUESTIONS = JSON.stringify({
+      questions: [
+        { id: "scope", header: "Contratos", question: "Quais contratos?", options: ["Fornecedor"] },
+        { id: "tone", header: "Tom", question: "Qual tom?", options: [] },
+        { id: "format", header: "Formato", question: "Qual formato?", options: [] },
+      ],
+    });
+    process.env.OPENBOT_FAKE_DRAFT_PROMPT =
+      'Aqui está: {"prompt":"Você é o Revisor de contratos. Sempre aponte a multa."}';
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    const created = await service.createBot();
+    await service.updateBot({ botId: created.id, model: "gpt-5.6-terra" });
+    await service.saveSetupStep({
+      botId: created.id,
+      stage: "identity",
+      name: "Revisor de contratos",
+      purpose: "Revisa contratos de fornecedor",
+    });
+    await service.saveSetupStep({ botId: created.id, stage: "questions" });
+
+    const asked = await service.draftSetup({ botId: created.id, phase: "questions" });
+    expect(asked.phase === "questions" && asked.questions.map((question) => question.id)).toEqual([
+      "scope",
+      "tone",
+      "format",
+    ]);
+    expect(asked.bot.setup).toMatchObject({ stage: "questions", questions: expect.any(Array) });
+    // Asking again (a resumed creation) reuses the stored questions.
+    await service.draftSetup({ botId: created.id, phase: "questions" });
+
+    await service.saveSetupStep({
+      botId: created.id,
+      stage: "questions",
+      answers: { scope: ["Fornecedor"], tone: ["Formal"], format: [] },
+    });
+    const drafted = await service.draftSetup({ botId: created.id, phase: "prompt" });
+    expect(drafted).toMatchObject({
+      phase: "prompt",
+      prompt: "Você é o Revisor de contratos. Sempre aponte a multa.",
+      fallback: false,
+    });
+    const bot = service.listBots().find((candidate) => candidate.id === created.id);
+    expect(bot?.setup).toMatchObject({
+      stage: "review",
+      proposal: "Você é o Revisor de contratos. Sempre aponte a multa.",
+    });
+    expect(bot?.description).toBe("");
+    expect(bot?.threadId).toBeNull();
+
+    const protocol = await protocolMessages();
+    const starts = protocol.filter((message) => message.method === "thread/start");
+    expect(starts).toHaveLength(2);
+    for (const start of starts) {
+      const params = start.params as Record<string, unknown>;
+      expect(params).toMatchObject({
+        model: "gpt-5.6-terra",
+        ephemeral: true,
+        sandbox: "read-only",
+        approvalPolicy: "never",
+        environments: [],
+        config: expect.objectContaining({ "features.plugins": false }),
+      });
+      expect(String(params.developerInstructions)).toMatch(/^BASTION_AGENT_SETUP_DRAFT/);
+      expect(params).not.toHaveProperty("dynamicTools");
+    }
+    const turns = protocol.filter((message) => message.method === "turn/start");
+    expect(turns).toHaveLength(2);
+    const promptTurn = JSON.stringify(turns[1]?.params);
+    expect(promptTurn).toContain("Quais contratos? Fornecedor");
+    expect(promptTurn).toContain("Qual formato? (skipped)");
+    expect(events.filter((event) => event.type === "error")).toEqual([]);
+  });
+
+  it("falls back to no questions and the template when the model answers badly", async () => {
+    process.env.OPENBOT_FAKE_DRAFT_QUESTIONS = "I would rather not.";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    const created = await service.createBot();
+    const identity = { name: "Scout", purpose: "Researches topics" };
+    await service.saveSetupStep({ botId: created.id, stage: "identity", ...identity });
+    await service.saveSetupStep({ botId: created.id, stage: "questions" });
+
+    expect(await service.draftSetup({ botId: created.id, phase: "questions" })).toMatchObject({
+      questions: [],
+    });
+    const drafted = await service.draftSetup({ botId: created.id, phase: "prompt" });
+    expect(drafted).toMatchObject({
+      phase: "prompt",
+      prompt: templatePrompt(identity),
+      fallback: true,
+    });
+    expect(service.listBots().find((bot) => bot.id === created.id)?.setup).toMatchObject({
+      stage: "review",
+      proposalFallback: true,
+    });
   });
 
   it("shows an edited prompt as one update line and sends it with the next turn", async () => {
@@ -1565,6 +1671,7 @@ const turns = new Map();
 let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
 const startedThreads = new Set();
 const setupThreads = new Set();
+const draftThreads = new Set();
 const setupTurns = new Map();
 const finishSetupTurn = (threadId, turnId, text) => {
   const item = { type: "agentMessage", id: "setup-message-" + turnId, text };
@@ -1596,6 +1703,7 @@ process.stdin.on("data", (chunk) => {
         const threadId = "thread-" + (++threadCounter);
         startedThreads.add(threadId);
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "bastion_setup")) setupThreads.add(threadId);
+        if (String(message.params.developerInstructions || "").startsWith("BASTION_AGENT_SETUP_DRAFT")) draftThreads.add(threadId);
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
       }
       if (message.method === "config/read") {
@@ -1650,7 +1758,20 @@ process.stdin.on("data", (chunk) => {
           finishSetupTurn(setup.threadId, turnId, "Review the preview card. You pasted Bearer sk-TEST-4444444444444444444444.");
         }
       }
-      if (message.method === "turn/start" && setupThreads.has(message.params.threadId)) {
+      if (message.method === "turn/start" && draftThreads.has(message.params.threadId)) {
+        const turnId = "draft-turn-" + (++turnCounter);
+        const threadId = message.params.threadId;
+        const asked = message.params.input.map((item) => item.text).join(" ");
+        const text = asked.startsWith("Task: ask questions.")
+          ? process.env.OPENBOT_FAKE_DRAFT_QUESTIONS || '{"questions":[]}'
+          : process.env.OPENBOT_FAKE_DRAFT_PROMPT || "not json";
+        write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+        write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+        const item = { type: "agentMessage", id: "draft-message-" + turnId, text };
+        write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: item.id, delta: text } });
+        write({ method: "item/completed", params: { threadId, turnId, item } });
+        write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+      } else if (message.method === "turn/start" && setupThreads.has(message.params.threadId)) {
         const turnId = "setup-turn-" + (++turnCounter);
         const threadId = message.params.threadId;
         setupTurns.set(turnId, { threadId });

@@ -12,6 +12,7 @@ import {
   AGENT_INSTRUCTIONS_MAX_LENGTH,
   AGENT_SETUP_STAGES,
   type AgentModelId,
+  type AgentPromptQuestion,
   type AgentReasoningEffort,
   type AgentSetupDraft,
   BOT_AVATAR_SHAPES,
@@ -124,7 +125,11 @@ export class BotStore {
     }
     if (input.notifications !== undefined) bot.notifications = input.notifications;
     if (input.model !== undefined) {
-      if (isClaudeModel(input.model) !== isClaudeModel(bot.model)) bot.threadId = null;
+      if (isClaudeModel(input.model) !== isClaudeModel(bot.model)) {
+        // A new provider starts a new conversation: the update lines of the old one go with it.
+        bot.threadId = null;
+        delete bot.instructionUpdates;
+      }
       bot.model = input.model;
     }
     if (input.reasoningEffort !== undefined) bot.reasoningEffort = input.reasoningEffort;
@@ -159,6 +164,14 @@ export class BotStore {
       delete setup.questions;
       delete setup.answers;
       delete setup.proposal;
+      delete setup.proposalFallback;
+    }
+    if (input.useTemplate) {
+      // "Write it myself": drop the questions and any drafted proposal, start from the template.
+      delete setup.questions;
+      delete setup.answers;
+      delete setup.proposal;
+      delete setup.proposalFallback;
     }
     if (input.stage !== "model" && (!setup.name || !setup.purpose)) {
       throw new Error("Give the agent a name and a purpose first.");
@@ -173,6 +186,46 @@ export class BotStore {
       });
     }
     setup.stage = input.stage;
+    setup.updatedAt = now;
+    bot.setup = setup;
+    bot.updatedAt = now;
+    await this.#persist();
+    return { ...bot };
+  }
+
+  /**
+   * Stores what the model drafted while creating the agent, so closing the app resumes it: the
+   * questions (stage `questions`) or the proposal (stage `review`). It applies only while the
+   * creation is still at the questions stage with the same identity the draft was made for;
+   * otherwise the person moved on and the draft is dropped.
+   */
+  async saveSetupDraft(
+    botId: string,
+    expected: { name: string; purpose: string },
+    draft: { questions: AgentPromptQuestion[] } | { proposal: string; fallback: boolean },
+  ): Promise<BotSummary> {
+    const bot = this.#requireBot(botId);
+    const current = bot.setup;
+    if (
+      current?.stage !== "questions" ||
+      current.name !== expected.name ||
+      current.purpose !== expected.purpose
+    ) {
+      return { ...bot };
+    }
+    const setup = { ...current };
+    const now = new Date().toISOString();
+    if ("questions" in draft) {
+      setup.questions = draft.questions;
+      delete setup.answers;
+      delete setup.proposal;
+      delete setup.proposalFallback;
+    } else {
+      setup.proposal = draft.proposal.trim().slice(0, AGENT_INSTRUCTIONS_MAX_LENGTH);
+      if (draft.fallback) setup.proposalFallback = true;
+      else delete setup.proposalFallback;
+      setup.stage = "review";
+    }
     setup.updatedAt = now;
     bot.setup = setup;
     bot.updatedAt = now;
@@ -388,6 +441,7 @@ function isSetupDraft(value: unknown): value is AgentSetupDraft {
     (value.name === undefined || typeof value.name === "string") &&
     (value.purpose === undefined || typeof value.purpose === "string") &&
     (value.proposal === undefined || typeof value.proposal === "string") &&
+    (value.proposalFallback === undefined || typeof value.proposalFallback === "boolean") &&
     (value.questions === undefined ||
       (Array.isArray(value.questions) && value.questions.every(isSetupQuestion))) &&
     (value.answers === undefined ||

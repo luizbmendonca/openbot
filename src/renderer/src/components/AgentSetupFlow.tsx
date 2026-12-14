@@ -1,4 +1,4 @@
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, Match, on, onMount, Show, Switch } from "solid-js";
 import {
   AGENT_NAME_MAX_LENGTH,
   AGENT_PURPOSE_MAX_LENGTH,
@@ -10,9 +10,11 @@ import {
   type AgentModelId,
   type AgentModelOption,
   type AgentSetupDraft,
+  type AgentSetupDraftPhase,
   type AgentStatus,
 } from "../../../shared/ipc";
-import { PromptProposalCard } from "./ConversationPrompts";
+import { errorMessage } from "../errors";
+import { PromptCard, PromptProposalCard } from "./ConversationPrompts";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
 /** How the person wants the initial prompt written: proposed for them, or by themselves. */
@@ -31,10 +33,18 @@ export function AgentSetupFlow(props: {
   onSelectModel: (model: AgentModelId) => void;
   onSaveIdentity: (name: string, purpose: string) => Promise<void>;
   onChooseWritingMode: (mode: AgentWritingMode) => Promise<void>;
+  /** Asks the agent's model for the questions or the prompt; the result arrives in `setup`. */
+  onDraft: (phase: AgentSetupDraftPhase) => Promise<void>;
+  /** Saves the answers (an empty list for a skipped question), then drafts the prompt. */
+  onAnswerQuestions: (answers: Record<string, string[]>) => Promise<void>;
+  /** Drops the drafted proposal and starts from the template. */
+  onWriteMyself: () => Promise<void>;
   onSavePrompt: (prompt: string) => Promise<void>;
 }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [drafting, setDrafting] = createSignal<AgentSetupDraftPhase | null>(null);
+  const [draftFailed, setDraftFailed] = createSignal(false);
   const identity = () =>
     props.setup.name && props.setup.purpose
       ? { name: props.setup.name, purpose: props.setup.purpose }
@@ -53,12 +63,40 @@ export function AgentSetupFlow(props: {
       await action();
       return true;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Something went wrong. Try again.");
+      setError(errorMessage(cause, "Something went wrong. Try again."));
       return false;
     } finally {
       setBusy(false);
     }
   }
+
+  async function draft(phase: AgentSetupDraftPhase, action: () => Promise<void>) {
+    if (busy()) return;
+    setDrafting(phase);
+    setDraftFailed(false);
+    const done = await run(action);
+    setDrafting(null);
+    if (!done) setDraftFailed(true);
+  }
+
+  // The questions stage drafts what it is missing: the questions first, then, with none to ask,
+  // the prompt. It runs again on resume, and only once until the person retries after a failure.
+  createEffect(
+    on(
+      () => [props.setup.stage, props.setup.questions, identity(), busy(), draftFailed()] as const,
+      ([stage, questions, given, isBusy, failed]) => {
+        if (stage !== "questions" || !given || isBusy || failed) return;
+        if (questions === undefined) void draft("questions", () => props.onDraft("questions"));
+        else if (questions.length === 0) void draft("prompt", () => props.onDraft("prompt"));
+      },
+    ),
+  );
+
+  const retryDraft = () => {
+    const phase = props.setup.questions === undefined ? "questions" : "prompt";
+    setDraftFailed(false);
+    void draft(phase, () => props.onDraft(phase));
+  };
 
   return (
     <article
@@ -94,9 +132,7 @@ export function AgentSetupFlow(props: {
                 I'm <strong>{given().name}</strong>. {given().purpose}
               </p>
             </div>
-            <Show
-              when={proposal()}
-              keyed
+            <Switch
               fallback={
                 <WritingModeStep
                   busy={busy()}
@@ -105,16 +141,78 @@ export function AgentSetupFlow(props: {
                 />
               }
             >
-              {(text) => (
-                <div class="onboarding-specialty-step message-entry-animated">
-                  <PromptProposalCard
-                    proposal={text}
-                    maxLength={AGENT_INSTRUCTIONS_MAX_LENGTH}
-                    onSave={(prompt) => run(() => props.onSavePrompt(prompt))}
-                  />
-                </div>
-              )}
-            </Show>
+              <Match when={proposal()} keyed>
+                {(text) => (
+                  <div class="onboarding-specialty-step message-entry-animated">
+                    <PromptProposalCard
+                      proposal={text}
+                      maxLength={AGENT_INSTRUCTIONS_MAX_LENGTH}
+                      note={
+                        props.setup.proposalFallback
+                          ? "I couldn't draft this one, so here is a starting point to edit."
+                          : undefined
+                      }
+                      onSave={(prompt) => run(() => props.onSavePrompt(prompt))}
+                      onWriteMyself={
+                        props.setup.questions !== undefined
+                          ? () => void run(() => props.onWriteMyself())
+                          : undefined
+                      }
+                    />
+                  </div>
+                )}
+              </Match>
+              <Match when={props.setup.stage === "questions"}>
+                <Show
+                  when={
+                    !drafting() && props.setup.questions?.length ? props.setup.questions : undefined
+                  }
+                  fallback={
+                    <Show
+                      when={draftFailed()}
+                      fallback={
+                        <div class="bot-bubble message-entry-animated onboarding-drafting">
+                          <p class="message-copy" role="status">
+                            {drafting() === "prompt" ||
+                            (props.setup.questions !== undefined && !drafting())
+                              ? "Writing a first draft of the instructions…"
+                              : "Thinking of a few questions…"}
+                          </p>
+                        </div>
+                      }
+                    >
+                      <div class="onboarding-specialty-step message-entry-animated">
+                        <button type="button" class="prompt-submit" onClick={retryDraft}>
+                          Try again
+                        </button>
+                      </div>
+                    </Show>
+                  }
+                >
+                  {(questions) => (
+                    <div class="onboarding-specialty-step message-entry-animated">
+                      <div class="bot-bubble">
+                        <p class="message-copy">
+                          A few questions to write better instructions. Answer or skip each one.
+                        </p>
+                      </div>
+                      <PromptCard
+                        questions={questions()}
+                        allowSkip
+                        initialAnswers={props.setup.answers}
+                        submitLabel="Continue"
+                        onSubmit={async (answers) => {
+                          setDrafting("prompt");
+                          const done = await run(() => props.onAnswerQuestions(answers));
+                          setDrafting(null);
+                          return done;
+                        }}
+                      />
+                    </div>
+                  )}
+                </Show>
+              </Match>
+            </Switch>
           </>
         )}
       </Show>

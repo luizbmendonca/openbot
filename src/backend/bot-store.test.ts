@@ -446,6 +446,84 @@ describe("BotStore", () => {
     expect(opus.threadId).toBe("claude-thread");
   });
 
+  it("drops the instruction update lines with the conversation on a provider switch", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const store = new BotStore(join(root, "user-data"), join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.setThreadId("chief", "codex-thread");
+    const edited = await store.updateBot({ botId: "chief", description: "Review contracts." });
+    expect(edited.instructionUpdates).toHaveLength(1);
+
+    // Same provider: the conversation and its lines stay.
+    const terra = await store.updateBot({ botId: "chief", model: "gpt-5.6-terra" });
+    expect(terra.instructionUpdates).toHaveLength(1);
+
+    const claude = await store.updateBot({ botId: "chief", model: "claude-sonnet-5" });
+    expect(claude.threadId).toBeNull();
+    expect(claude.instructionUpdates).toBeUndefined();
+    expect(claude.instructionsUpdatedAt).toBe(edited.instructionsUpdatedAt);
+  });
+
+  it("stores drafted questions and proposal only while the creation is at the questions stage", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    const bot = await store.createBot();
+    const identity = { name: "Contract reviewer", purpose: "Reviews supplier contracts" };
+    await store.saveSetupStep({ botId: bot.id, stage: "identity", ...identity });
+    const questions = [
+      { id: "tone", header: "Tone", question: "Which tone?", isSecret: false, options: null },
+    ];
+
+    // Not at the questions stage yet: a late draft is dropped.
+    expect((await store.saveSetupDraft(bot.id, identity, { questions })).setup).not.toHaveProperty(
+      "questions",
+    );
+
+    await store.saveSetupStep({ botId: bot.id, stage: "questions" });
+    const asked = await store.saveSetupDraft(bot.id, identity, { questions });
+    expect(asked.setup).toMatchObject({ stage: "questions", questions });
+    // A draft made for another identity is dropped.
+    await store.saveSetupDraft(
+      bot.id,
+      { ...identity, name: "Other" },
+      { proposal: "Stale.", fallback: false },
+    );
+    expect(store.find(bot.id)?.setup?.proposal).toBeUndefined();
+
+    await store.saveSetupStep({ botId: bot.id, stage: "questions", answers: { tone: ["Formal"] } });
+    const proposed = await store.saveSetupDraft(bot.id, identity, {
+      proposal: ` ${"p".repeat(9_000)} `,
+      fallback: true,
+    });
+    expect(proposed.setup).toMatchObject({
+      stage: "review",
+      answers: { tone: ["Formal"] },
+      proposalFallback: true,
+    });
+    expect(proposed.setup?.proposal).toHaveLength(8_000);
+    expect(proposed.description).toBe("");
+
+    const restored = new BotStore(userData, join(root, "home"));
+    await restored.initialize();
+    expect(restored.find(bot.id)?.setup).toMatchObject({ stage: "review", proposalFallback: true });
+
+    // "Write it myself" drops the questions, answers and drafted proposal for the template.
+    const mine = await restored.saveSetupStep({
+      botId: bot.id,
+      stage: "review",
+      useTemplate: true,
+    });
+    expect(mine.setup).toMatchObject({ stage: "review", proposal: templatePrompt(identity) });
+    expect(mine.setup).not.toHaveProperty("questions");
+    expect(mine.setup).not.toHaveProperty("answers");
+    expect(mine.setup).not.toHaveProperty("proposalFallback");
+  });
+
   it("deletes agents persistently without reseeding examples", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);

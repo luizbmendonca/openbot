@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { describe, expect, it } from "vitest";
-import { parseConfirmSetup, parseSaveSetupStep } from "./agent-setup-input";
+import { parseConfirmSetup, parseDraftSetup, parseSaveSetupStep } from "./agent-setup-input";
 
 describe("parseSaveSetupStep", () => {
   it("accepts a stage with a trimmed identity and answers", () => {
@@ -77,5 +77,39 @@ describe("parseConfirmSetup", () => {
     );
     expect(() => parseConfirmSetup({ botId: "", prompt: "Hi" })).toThrow("botId is required.");
     expect(() => parseConfirmSetup("prompt")).toThrow("Invalid agent setup request.");
+  });
+});
+
+describe("parseDraftSetup", () => {
+  it("accepts the two drafting phases", () => {
+    expect(parseDraftSetup({ botId: "bot-1", phase: "questions" })).toEqual({
+      botId: "bot-1",
+      phase: "questions",
+    });
+    expect(parseDraftSetup({ botId: "bot-1", phase: "prompt", extra: 1 })).toEqual({
+      botId: "bot-1",
+      phase: "prompt",
+    });
+  });
+
+  it("rejects malformed requests", () => {
+    expect(() => parseDraftSetup(null)).toThrow("Invalid agent setup request.");
+    expect(() => parseDraftSetup({ phase: "questions" })).toThrow("botId is required.");
+    expect(() => parseDraftSetup({ botId: "bot-1", phase: "answers" })).toThrow(
+      "Invalid draft phase.",
+    );
+  });
+});
+
+describe("parseSaveSetupStep useTemplate", () => {
+  it("accepts only true", () => {
+    expect(parseSaveSetupStep({ botId: "bot-1", stage: "review", useTemplate: true })).toEqual({
+      botId: "bot-1",
+      stage: "review",
+      useTemplate: true,
+    });
+    expect(() =>
+      parseSaveSetupStep({ botId: "bot-1", stage: "review", useTemplate: "yes" }),
+    ).toThrow("Invalid agent setup request.");
   });
 });
