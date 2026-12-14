@@ -56,6 +56,8 @@ export interface BotProfile {
   avatarColor: BotAvatarColor;
   /** Runs delegated research for other agents ("Accepts research from other agents"). */
   acceptsResearch: boolean;
+  /** Model offered, and used only after confirmation, when this agent's provider fails. */
+  fallbackModel?: AgentModelId | null;
   time: string;
   preview: string;
 }

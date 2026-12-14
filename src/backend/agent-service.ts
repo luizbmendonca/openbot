@@ -7,6 +7,7 @@ import type {
   AccountUsageLimit,
   AccountUsageWindow,
   AgentEvent,
+  AgentModelId,
   AgentModelOption,
   AgentPromptQuestion,
   AgentProviderStatus,
@@ -17,12 +18,14 @@ import type {
   ConversationMessage,
   ConversationSnapshot,
   DraftAttachment,
+  FallbackOffer,
   McpConnection,
   QueuedMessageReceipt,
   QueueSnapshot,
   RespondToPromptInput,
   SendMessageInput,
   SetMessageReactionInput,
+  UncertainToolCall,
   UpdateBotInput,
 } from "../shared/ipc";
 import { isAgentModel, isReasoningEffort } from "../shared/ipc";
@@ -129,6 +132,43 @@ interface ThreadContextBudget {
   compactionTurnId: string | null;
   lastCompactedTokens: number | null;
 }
+
+/** What a provider failure cut off for one agent, until its next delivery, a switch or a dismissal. */
+interface ProviderFailure {
+  provider: AgentProvider;
+  /** "turn": the provider failed a reply although it still runs (a quota or entitlement error). */
+  kind: "provider" | "turn";
+  reason: string;
+  deliveryId: string | null;
+  /** The delivery reached the provider, so it may already have had effects. */
+  sent: boolean;
+}
+
+/** After a confirmed switch: the cut-off message the person may send again on the new model. */
+interface ResendOffer {
+  provider: AgentProvider;
+  reason: string;
+  deliveryId: string;
+  model: AgentModelId;
+  sent: boolean;
+}
+
+/** Provider states in which an agent of that provider cannot run, once no restart is pending. */
+const UNUSABLE_PROVIDER_STATES = new Set([
+  "error",
+  "sign-in-required",
+  "not-installed",
+  "outdated",
+]);
+
+/** Bastion tools whose effects reach beyond the agent's own conversation. */
+const EXTERNAL_EFFECT_TOOLS = new Set([
+  "openbot.send_message",
+  "openbot.research",
+  `${BASTION_CONNECTIONS_NAMESPACE}.call_connection_tool`,
+]);
+/** Turns whose external tool calls the in-flight journal keeps at most. */
+const TOOL_JOURNAL_LIMIT = 200;
 
 const CONTEXT_COMPACTION_THRESHOLD = 0.8;
 const CONTEXT_COMPACTION_TIMEOUT_MS = 120_000;
@@ -334,6 +374,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #models = structuredClone(FALLBACK_MODELS);
   #research: ResearchBridge | null = null;
   #turnResultListener: TurnResultListener | null = null;
+  /** Per agent: what its provider's latest failure cut off. Never switches anything by itself. */
+  readonly #providerFailures = new Map<string, ProviderFailure>();
+  /** Per agent switched to its fallback: the cut-off message, sent again only explicitly. */
+  readonly #resendOffers = new Map<string, ResendOffer>();
+  /** Agents whose offer the person dismissed; cleared by a new failure or a reconnect. */
+  readonly #dismissedOffers = new Set<string>();
+  /** In-flight journal: Bastion tools with external effects each turn called, by turn id. */
+  readonly #toolJournal = new Map<string, UncertainToolCall[]>();
+  /** The provider's error message for a turn, read when the turn ends failed. */
+  readonly #turnErrors = new Map<string, string>();
+  readonly #offerSignatures = new Map<string, string>();
+  #offerRefreshScheduled = false;
 
   constructor(
     store: BotStore,
@@ -537,7 +589,87 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#loadedThreads.delete(bot.threadId);
     }
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
+    this.#refreshFallbackOffers();
     return bot;
+  }
+
+  /**
+   * Switches an agent whose provider failed to its fallback model. Only the person's confirmation
+   * calls this; Bastion never switches by itself. Before the switch, every delivery of the agent
+   * still awaiting recovery is settled, and nothing already sent is sent again: the cut-off
+   * message is only offered for an explicit resend on the new model.
+   */
+  async switchToFallback(botId: string): Promise<BotSummary> {
+    const bot = this.#store.list().find((candidate) => candidate.id === botId);
+    if (!bot) throw new Error(`Unknown bot: ${botId}`);
+    const offer = this.#fallbackOffer(bot);
+    if (offer?.kind !== "switch") {
+      throw new Error("This agent's provider is working; change its model instead.");
+    }
+    const fallback = bot.fallbackModel;
+    if (!fallback) throw new Error("Choose a fallback model for this agent first.");
+    if (this.#snapshots.get(botId)?.activeTurnId && this.#clientForBot(bot)) {
+      throw new Error("Stop the current reply before switching models.");
+    }
+    // Reconcile before any retry: what the failed runtime cut off ends here, without a resend.
+    await this.#settleAgentAwaitingRecovery(botId);
+    const failure = this.#providerFailures.get(botId);
+    const option = this.#models.find((candidate) => candidate.id === fallback);
+    const reasoningEffort =
+      option && !option.supportedReasoningEfforts.includes(bot.reasoningEffort)
+        ? option.defaultReasoningEffort
+        : undefined;
+    const updated = await this.updateBot({
+      botId,
+      model: fallback,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+    });
+    this.#providerFailures.delete(botId);
+    this.#dismissedOffers.delete(botId);
+    if (failure?.deliveryId) {
+      this.#resendOffers.set(botId, {
+        provider: offer.provider,
+        reason: offer.reason,
+        deliveryId: failure.deliveryId,
+        model: updated.model,
+        sent: failure.sent,
+      });
+    }
+    this.#emitQueue(botId);
+    this.#scheduleDrain(botId);
+    return updated;
+  }
+
+  /** Sends the message a provider failure cut off again, on the model the person switched to. */
+  async resendAfterFallback(botId: string, deliveryId: string): Promise<QueuedMessageReceipt> {
+    const offer = this.#resendOffers.get(botId);
+    const bot = this.#store.list().find((candidate) => candidate.id === botId);
+    const context = this.#mailbox.getDelivery(deliveryId);
+    if (
+      !offer ||
+      !bot ||
+      offer.deliveryId !== deliveryId ||
+      offer.model !== bot.model ||
+      !context ||
+      context.delivery.recipientBotId !== botId ||
+      context.delivery.sender.kind !== "user"
+    ) {
+      throw new Error("This message can no longer be sent again.");
+    }
+    this.#resendOffers.delete(botId);
+    return this.#enqueueUserMessage(bot, {
+      text: context.delivery.text,
+      sourcePaths: context.managedAttachments.map((attachment) => attachment.path),
+      replyToMessageId: context.delivery.replyToMessageId,
+    });
+  }
+
+  /** Hides an agent's fallback offer until its provider fails again or reconnects. */
+  async dismissFallbackOffer(botId: string): Promise<void> {
+    this.#resendOffers.delete(botId);
+    this.#providerFailures.delete(botId);
+    this.#dismissedOffers.add(botId);
+    this.#emitQueue(botId);
   }
 
   async deleteBot(botId: string): Promise<void> {
@@ -569,6 +701,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#clearCompactionTimer(bot.threadId);
     }
     this.#compactingBots.delete(botId);
+    this.#providerFailures.delete(botId);
+    this.#resendOffers.delete(botId);
+    this.#dismissedOffers.delete(botId);
+    this.#offerSignatures.delete(botId);
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
   }
 
@@ -748,12 +884,157 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   listQueue(botId: string): QueueSnapshot {
     const queue = this.#mailbox.listQueue(botId);
+    const bot = this.#store.list().find((candidate) => candidate.id === botId);
+    const fallbackOffer = bot ? this.#fallbackOffer(bot) : null;
     return {
       ...queue,
       deliveries: queue.deliveries.map((delivery) =>
         this.#isAwaitingRecovery(delivery) ? { ...delivery, awaitingRecovery: true } : delivery,
       ),
+      ...(fallbackOffer ? { fallbackOffer } : {}),
     };
+  }
+
+  /**
+   * What Bastion offers an agent whose provider failed: a switch to its fallback once the
+   * provider is unusable (no restart pending) or failed a reply, then, after a confirmed switch,
+   * an explicit resend of the message the failure cut off. Null when there is nothing to offer.
+   */
+  #fallbackOffer(bot: BotSummary): FallbackOffer | null {
+    const resend = this.#resendOffers.get(bot.id);
+    if (resend && resend.model === bot.model) {
+      const uncertain = this.#uncertainDelivery(resend.deliveryId, resend.sent);
+      if (uncertain?.resendable) {
+        return {
+          kind: "resend",
+          provider: resend.provider,
+          reason: resend.reason,
+          fallbackModel: bot.model,
+          settling: false,
+          uncertain,
+        };
+      }
+    }
+    if (this.#dismissedOffers.has(bot.id)) return null;
+    const provider = providerForBot(bot);
+    const failure = this.#providerFailures.get(bot.id);
+    const current = failure?.provider === provider ? failure : undefined;
+    if (!this.#providerUnusable(provider) && current?.kind !== "turn") return null;
+    const status = this.#status.providers?.find((candidate) => candidate.id === provider);
+    const reason =
+      (current?.kind === "turn" ? current.reason : status?.message) ??
+      current?.reason ??
+      `${providerLabel(provider)} is unavailable.`;
+    return {
+      kind: "switch",
+      provider,
+      reason,
+      fallbackModel: bot.fallbackModel ?? null,
+      settling: this.#mailbox
+        .listQueue(bot.id)
+        .deliveries.some((delivery) => this.#isAwaitingRecovery(delivery)),
+      uncertain: current?.deliveryId
+        ? this.#uncertainDelivery(current.deliveryId, current.sent)
+        : null,
+    };
+  }
+
+  /** A delivery a failure ended without completing it, with the external tools it called. */
+  #uncertainDelivery(deliveryId: string, sent: boolean): FallbackOffer["uncertain"] {
+    const context = this.#mailbox.getDelivery(deliveryId);
+    if (!context) return null;
+    const { delivery } = context;
+    if (delivery.status !== "interrupted" && delivery.status !== "failed") return null;
+    const toolCalls = sent
+      ? [
+          ...(this.#toolJournal.get(delivery.id) ?? []),
+          ...(delivery.turnId && delivery.turnId !== delivery.id
+            ? (this.#toolJournal.get(delivery.turnId) ?? [])
+            : []),
+        ]
+      : [];
+    return {
+      deliveryId: delivery.id,
+      text: delivery.text,
+      sent,
+      resendable: delivery.sender.kind === "user",
+      toolCalls: structuredClone(toolCalls),
+    };
+  }
+
+  /** The provider cannot run agents and no restart or connection attempt is pending. */
+  #providerUnusable(provider: AgentProvider): boolean {
+    if (this.#clients.has(provider) || this.#isStarting(provider)) return false;
+    const state = this.#status.providers?.find((candidate) => candidate.id === provider)?.state;
+    return state !== undefined && UNUSABLE_PROVIDER_STATES.has(state);
+  }
+
+  #recordFailure(botId: string, failure: ProviderFailure): void {
+    this.#providerFailures.set(botId, failure);
+    this.#dismissedOffers.delete(botId);
+  }
+
+  /**
+   * Tells each agent whose offer changed, through its queue snapshot. It runs once the current
+   * synchronous step is done, so a runtime exit that schedules its restart never flashes an offer.
+   */
+  #refreshFallbackOffers(): void {
+    if (this.#offerRefreshScheduled) return;
+    this.#offerRefreshScheduled = true;
+    queueMicrotask(() => {
+      this.#offerRefreshScheduled = false;
+      this.#emitChangedFallbackOffers();
+    });
+  }
+
+  #emitChangedFallbackOffers(): void {
+    if (!this.#initialized || this.#stopping) return;
+    for (const bot of this.#store.list()) {
+      const signature = JSON.stringify(this.#fallbackOffer(bot));
+      if ((this.#offerSignatures.get(bot.id) ?? "null") === signature) continue;
+      this.#emit({ type: "queue-changed", snapshot: this.listQueue(bot.id) });
+      this.#offerSignatures.set(bot.id, signature);
+    }
+  }
+
+  /** Records an external-effect Bastion tool call of a turn, before Bastion runs it. */
+  #journalToolCall(params: DynamicToolCallParams): UncertainToolCall | null {
+    if (!params.namespace || !EXTERNAL_EFFECT_TOOLS.has(`${params.namespace}.${params.tool}`)) {
+      return null;
+    }
+    const entry: UncertainToolCall = {
+      namespace: params.namespace,
+      tool: params.tool,
+      label: this.#toolCallLabel(params),
+      state: "sent",
+    };
+    const calls = this.#toolJournal.get(params.turnId) ?? [];
+    calls.push(entry);
+    this.#toolJournal.delete(params.turnId);
+    this.#toolJournal.set(params.turnId, calls);
+    while (this.#toolJournal.size > TOOL_JOURNAL_LIMIT) {
+      const oldest = this.#toolJournal.keys().next().value;
+      if (oldest === undefined) break;
+      this.#toolJournal.delete(oldest);
+    }
+    return entry;
+  }
+
+  /** Names what a tool call did without repeating its arguments' contents. */
+  #toolCallLabel(params: DynamicToolCallParams): string {
+    const args = isRecord(params.arguments) ? params.arguments : {};
+    if (params.tool === "send_message") {
+      const ids = Array.isArray(args.recipientBotIds)
+        ? args.recipientBotIds.filter((id): id is string => typeof id === "string")
+        : [];
+      const names = ids.map(
+        (id) => this.#store.list().find((candidate) => candidate.id === id)?.name ?? id,
+      );
+      return names.length ? `Message to ${names.join(", ")}` : "Message to another agent";
+    }
+    if (params.tool === "research") return "Delegated research";
+    const tool = typeof args.tool === "string" ? args.tool.slice(0, 80) : "a tool";
+    return `Connection tool ${tool}`;
   }
 
   /**
@@ -827,9 +1108,25 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** Records an interrupted delivery and reports it once; true only when this call ended it. */
   async #settleInterrupted(context: DeliveryContext, reason: string): Promise<boolean> {
     const ended = await this.#markTerminal(context.delivery.id, "interrupted", reason);
+    if (ended && (reason === PROVIDER_STOPPED_REASON || reason === APP_RESTARTED_REASON)) {
+      this.#recordProviderStop(context, reason);
+    }
     this.#emitQueue(context.delivery.recipientBotId);
     if (ended) this.#reportTurnResult(context, "interrupted", null);
     return ended;
+  }
+
+  /** A delivery its provider's runtime cut off: it may already have had effects. */
+  #recordProviderStop(context: DeliveryContext, reason: string): void {
+    const owner = this.#store.list().find((bot) => bot.id === context.delivery.recipientBotId);
+    if (!owner) return;
+    this.#recordFailure(owner.id, {
+      provider: providerForBot(owner),
+      kind: "provider",
+      reason,
+      deliveryId: context.delivery.id,
+      sent: true,
+    });
   }
 
   async cancelQueuedMessage(botId: string, deliveryId: string): Promise<void> {
@@ -848,13 +1145,27 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async sendMessage(input: SendMessageInput): Promise<QueuedMessageReceipt> {
     const bot = await this.#store.getOrCreate(input.botId);
+    return this.#enqueueUserMessage(bot, {
+      text: input.text,
+      draftIds: input.attachmentDraftIds ?? [],
+      replyToMessageId: input.replyToMessageId ?? null,
+    });
+  }
+
+  async #enqueueUserMessage(
+    bot: BotSummary,
+    input: {
+      text: string;
+      draftIds?: string[];
+      sourcePaths?: string[];
+      replyToMessageId: string | null;
+    },
+  ): Promise<QueuedMessageReceipt> {
     await this.ensureProvider(providerForBot(bot));
     const receipt = await this.#mailbox.enqueue({
       sender: { kind: "user" },
       recipientBotIds: [bot.id],
-      text: input.text,
-      draftIds: input.attachmentDraftIds ?? [],
-      replyToMessageId: input.replyToMessageId ?? null,
+      ...input,
     });
     const delivery = this.#mailbox.getDelivery(receipt.deliveries[0].id);
     if (!delivery) throw new Error("Unable to create queued message.");
@@ -1083,6 +1394,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const start = this.#connectProvider(provider, phase).finally(() => {
       if (this.#providerStarts.get(provider) === start) this.#providerStarts.delete(provider);
       this.#settlePhase();
+      this.#refreshFallbackOffers();
     });
     this.#providerStarts.set(provider, start);
     return start;
@@ -1225,6 +1537,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
 
     this.#startFailures.delete(provider);
+    for (const bot of this.#store.list()) {
+      if (providerForBot(bot) === provider) this.#dismissedOffers.delete(bot.id);
+    }
     await this.#refreshModelCatalog(provider);
     const computerUse =
       provider === "codex"
@@ -1522,12 +1837,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         case "item/tool/call": {
           if (!isDynamicToolCall(request.params)) throw new Error("Invalid dynamic tool request.");
+          // In-flight journal: recorded before it runs, confirmed once Bastion answered it.
+          const journaled = this.#journalToolCall(request.params);
           if (request.params.namespace === OPENBOT_BROWSER_NAMESPACE) {
             client.respond(request.id, await this.#browser.handleDynamicTool(request.params));
             return;
           }
           if (request.params.namespace === "openbot") {
-            client.respond(request.id, await this.#handleOpenBotTool(request.params));
+            const result = await this.#handleOpenBotTool(request.params);
+            if (journaled) journaled.state = "confirmed";
+            client.respond(request.id, result);
             return;
           }
           if (request.params.namespace === BASTION_SETUP_NAMESPACE) {
@@ -1535,7 +1854,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             return;
           }
           if (request.params.namespace === BASTION_CONNECTIONS_NAMESPACE) {
-            client.respond(request.id, await this.#connections.handleTool(request.params));
+            const result = await this.#connections.handleTool(request.params);
+            if (journaled) journaled.state = "confirmed";
+            client.respond(request.id, result);
             return;
           }
           throw new Error(`Unsupported dynamic tool namespace: ${request.params.namespace}`);
@@ -1762,6 +2083,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#emitQueue(delivery.recipientBotId);
       // The recipient may not exist yet: getOrCreate creates it.
       if (!stillStarting(false)) return;
+      // A new delivery supersedes what an earlier failure cut off.
+      this.#providerFailures.delete(delivery.recipientBotId);
+      this.#resendOffers.delete(delivery.recipientBotId);
       const bot = await this.#store.getOrCreate(delivery.recipientBotId);
       await this.ensureProvider(providerForBot(bot));
       if (!stillStarting()) return;
@@ -1892,6 +2216,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#emitQueue(delivery.recipientBotId);
       // Already ended by Stop or delete: that was its one result.
       if (!ended) return;
+      const owner = this.#store.list().find((bot) => bot.id === delivery.recipientBotId);
+      if (owner) {
+        // Never sent: the provider refused or could not take it.
+        this.#recordFailure(owner.id, {
+          provider: providerForBot(owner),
+          kind: "provider",
+          reason: error instanceof Error ? error.message : String(error),
+          deliveryId: delivery.id,
+          sent: false,
+        });
+        this.#emitQueue(owner.id);
+      }
       this.#emitError("delivery_start_failed", error, delivery.recipientBotId);
       this.#reportTurnResult(context, "failed", null);
       this.#scheduleDrain(delivery.recipientBotId);
@@ -2030,6 +2366,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       );
       if (ended && recovered && turnId)
         this.#showRecoveredTurn(recovered.bot, recovered.snapshot, turnId);
+      if (ended && owner && terminal !== "completed") {
+        this.#recordFailure(owner.id, {
+          provider: providerForBot(owner),
+          kind: terminal === "failed" ? "turn" : "provider",
+          reason,
+          deliveryId: delivery.id,
+          sent: true,
+        });
+      }
       this.#emitQueue(delivery.recipientBotId);
       if (ended) this.#reportTurnResult(context, terminal, reply, turnId);
     }
@@ -2132,7 +2477,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #emitQueue(botId: string): void {
-    this.#emit({ type: "queue-changed", snapshot: this.listQueue(botId) });
+    const queue = this.listQueue(botId);
+    this.#offerSignatures.set(botId, JSON.stringify(queue.fallbackOffer ?? null));
+    this.#emit({ type: "queue-changed", snapshot: queue });
     const affectedBots = new Set([botId, ...this.#mailbox.senderBotIdsForRecipient(botId)]);
     for (const affectedBotId of affectedBots) {
       const snapshot = this.#snapshots.get(affectedBotId);
@@ -2241,6 +2588,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const turnId = getString(turn, "id");
         if (!turnId) return;
         const status = getString(turn, "status") ?? "completed";
+        const turnError = getString(getRecord(turn, "error"), "message");
+        if (turnError) this.#turnErrors.set(turnId, turnError);
         if (this.#contextBudgets.get(threadId)?.compactionTurnId === turnId) {
           this.#finishContextCompaction(botId, threadId, status);
           return;
@@ -2280,6 +2629,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       case "warning": {
         const message = getString(params, "message") ?? notification.method;
         if (notification.method === "warning" && isNonActionableCodexWarning(message)) return;
+        const errorTurnId = getString(params, "turnId");
+        if (notification.method === "error" && botId && errorTurnId) {
+          this.#turnErrors.set(errorTurnId, message);
+        }
         this.#emitError(`agent_${notification.method}`, message, botId);
       }
     }
@@ -2303,9 +2656,26 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
     const delivery = this.#mailbox.findDeliveryByTurn(turnId);
     const latestAssistant = finalAssistantReply(snapshot.messages, turnId);
+    const turnError = this.#turnErrors.get(turnId);
+    this.#turnErrors.delete(turnId);
     if (delivery) {
       const terminal =
         status === "failed" ? "failed" : status === "interrupted" ? "interrupted" : "completed";
+      if (terminal === "failed") {
+        const owner = this.#store.list().find((bot) => bot.id === botId);
+        if (owner) {
+          this.#recordFailure(botId, {
+            provider: providerForBot(owner),
+            kind: "turn",
+            reason: turnError ?? `${providerLabel(providerForBot(owner))} failed this reply.`,
+            deliveryId: delivery.delivery.id,
+            sent: true,
+          });
+        }
+      } else if (terminal === "completed") {
+        this.#toolJournal.delete(turnId);
+        this.#toolJournal.delete(delivery.delivery.id);
+      }
       const ended = await this.#markTerminal(delivery.delivery.id, terminal);
       this.#syncDeliveryMessage(this.#ensureSnapshot(botId, threadId), delivery.delivery.id);
       this.#emitQueue(botId);
@@ -2687,6 +3057,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       capabilities: patch.capabilities ?? this.#status.capabilities,
     };
     this.#emit({ type: "status", status: this.getStatus() });
+    if (patch.providers) this.#refreshFallbackOffers();
   }
 
   #emitConversation(snapshot: ConversationSnapshot): void {

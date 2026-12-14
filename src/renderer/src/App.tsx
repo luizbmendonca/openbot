@@ -619,6 +619,28 @@ export function App() {
       .catch((error) => appendUiError(bot.id, error, "Resume failed"));
   }
 
+  async function switchToFallback(): Promise<void> {
+    const bot = activeBot();
+    if (!bot) return;
+    const stored = await window.openbot.agent.switchToFallback(bot.id);
+    const existing = botList().find((candidate) => candidate.id === bot.id);
+    if (existing) Object.assign(existing, toBotProfile(stored));
+  }
+
+  async function resendAfterFallback(deliveryId: string): Promise<void> {
+    const bot = activeBot();
+    if (!bot) return;
+    await window.openbot.agent.resendAfterFallback({ botId: bot.id, deliveryId });
+  }
+
+  function dismissFallbackOffer() {
+    const bot = activeBot();
+    if (!bot) return;
+    void window.openbot.agent
+      .dismissFallbackOffer(bot.id)
+      .catch((error) => appendUiError(bot.id, error, "Dismiss failed"));
+  }
+
   function stopActiveTurn() {
     const bot = activeBot();
     if (!bot) return;
@@ -798,6 +820,9 @@ export function App() {
             onAnswerPrompt={answerPrompt}
             onCancelQueuedMessage={cancelQueuedMessage}
             onResumeQueue={resumeQueue}
+            onSwitchToFallback={switchToFallback}
+            onResendAfterFallback={resendAfterFallback}
+            onDismissFallbackOffer={dismissFallbackOffer}
             onActivateBrowserTab={activateBrowserTab}
             onCloseBrowserTab={closeBrowserTab}
             onToggleLeftSidebar={() => setSidebarCollapsed(false)}
@@ -888,6 +913,7 @@ function toBotProfile(stored: BotSummary): BotProfile {
     avatarShape: normalizeAvatarShape(stored.avatarShape) ?? DEFAULT_AVATAR_SHAPE,
     avatarColor: stored.avatarColor ?? "auto",
     acceptsResearch: stored.acceptsResearch === true,
+    fallbackModel: stored.fallbackModel ?? null,
     time: stored.updatedAt ? formatTime(stored.updatedAt) : "now",
     preview: cleanPreview(stored.preview),
   };

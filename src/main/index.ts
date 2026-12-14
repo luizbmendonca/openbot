@@ -267,6 +267,19 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.agentRespondToPrompt, (input: unknown) =>
     service.respondToPrompt(parsePromptResponse(input)),
   );
+  handleTrusted(IPC_CHANNELS.agentSwitchToFallback, (botId: unknown) =>
+    service.switchToFallback(requireString(botId, "botId")),
+  );
+  handleTrusted(IPC_CHANNELS.agentResendAfterFallback, (input: unknown) => {
+    if (!isObject(input)) throw new Error("Invalid resend request.");
+    return service.resendAfterFallback(
+      requireString(input.botId, "botId"),
+      requireString(input.deliveryId, "deliveryId"),
+    );
+  });
+  handleTrusted(IPC_CHANNELS.agentDismissFallbackOffer, (botId: unknown) =>
+    service.dismissFallbackOffer(requireString(botId, "botId")),
+  );
 
   handleTrusted(IPC_CHANNELS.connectionsList, () => service.listConnections());
   handleTrusted(IPC_CHANNELS.connectionsTest, (connectionId: unknown) =>

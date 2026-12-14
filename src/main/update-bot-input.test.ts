@@ -35,6 +35,20 @@ describe("parseUpdateBot", () => {
     );
   });
 
+  it("accepts a known fallback model or null, and nothing else", () => {
+    expect(parseUpdateBot({ botId: "chief", fallbackModel: "copilot:gpt-5.4" })).toEqual({
+      botId: "chief",
+      fallbackModel: "copilot:gpt-5.4",
+    });
+    expect(parseUpdateBot({ botId: "chief", fallbackModel: null })).toEqual({
+      botId: "chief",
+      fallbackModel: null,
+    });
+    expect(() => parseUpdateBot({ botId: "chief", fallbackModel: "gpt-0" })).toThrow(
+      "Invalid fallback model.",
+    );
+  });
+
   it("rejects unknown shapes, colors and malformed requests", () => {
     expect(() => parseUpdateBot({ botId: "chief", avatarShape: "star" })).toThrow(
       "Invalid avatar shape.",

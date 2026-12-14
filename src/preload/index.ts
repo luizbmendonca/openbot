@@ -95,6 +95,11 @@ const openbotApi: OpenBotDesktopApi = {
     setQueuePaused: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentSetQueuePaused, input),
     interrupt: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentInterrupt, input),
     respondToPrompt: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentRespondToPrompt, input),
+    switchToFallback: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentSwitchToFallback, botId),
+    resendAfterFallback: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentResendAfterFallback, input),
+    dismissFallbackOffer: (botId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentDismissFallbackOffer, botId),
     onEvent: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, payload: AgentEvent) => listener(payload);
       ipcRenderer.on(IPC_CHANNELS.agentEvent, handler);

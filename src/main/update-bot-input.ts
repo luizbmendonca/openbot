@@ -32,6 +32,12 @@ export function parseUpdateBot(value: unknown): UpdateBotInput {
     if (!isAgentModel(value.model)) throw new Error("Invalid agent model.");
     result.model = value.model;
   }
+  if (value.fallbackModel !== undefined) {
+    if (value.fallbackModel !== null && !isAgentModel(value.fallbackModel)) {
+      throw new Error("Invalid fallback model.");
+    }
+    result.fallbackModel = value.fallbackModel;
+  }
   if (value.reasoningEffort !== undefined) {
     if (!isReasoningEffort(value.reasoningEffort)) throw new Error("Invalid reasoning effort.");
     result.reasoningEffort = value.reasoningEffort;

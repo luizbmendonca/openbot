@@ -91,11 +91,20 @@ export class BotStore {
     if (input.role !== undefined) bot.role = input.role.trim().slice(0, 120);
     if (input.description !== undefined) bot.description = input.description.trim().slice(0, 2_000);
     if (input.notifications !== undefined) bot.notifications = input.notifications;
+    if (input.fallbackModel !== undefined && input.fallbackModel !== null) {
+      if (!isAgentModel(input.fallbackModel)) throw new Error("Invalid fallback model.");
+      if (input.fallbackModel === (input.model ?? bot.model)) {
+        throw new Error("The fallback model must differ from the agent's model.");
+      }
+    }
     if (input.model !== undefined) {
       // A thread is the provider's native session: another provider cannot continue it.
       if (providerOfModel(input.model) !== providerOfModel(bot.model)) bot.threadId = null;
+      // Switching to the fallback keeps the person's pair: the model it left becomes the fallback.
+      if (input.model === bot.fallbackModel) bot.fallbackModel = bot.model;
       bot.model = input.model;
     }
+    if (input.fallbackModel !== undefined) bot.fallbackModel = input.fallbackModel;
     if (input.reasoningEffort !== undefined) bot.reasoningEffort = input.reasoningEffort;
     if (input.avatarShape !== undefined) bot.avatarShape = input.avatarShape;
     if (input.avatarColor !== undefined) bot.avatarColor = input.avatarColor;
@@ -204,6 +213,7 @@ export class BotStore {
       avatarShape: defaultAvatarShape(id),
       avatarColor: "auto",
       acceptsResearch: false,
+      fallbackModel: null,
     };
   }
 
@@ -261,14 +271,18 @@ function isStoredBot(value: unknown): value is StoredBot {
 /**
  * Reads agents saved before the Bastion avatars: legacy shapes map to their Bastion shape. The
  * stored color is never rewritten; only new agents start with `auto`. Agents saved before
- * delegated research do not accept research.
+ * delegated research do not accept research. A fallback model this build does not know, or one
+ * equal to the agent's model, reads as none, so a newer build's choice never blocks loading.
  */
 function migrateStoredBot(bot: StoredBot): StoredBot {
   const storedShape: unknown = bot.avatarShape;
+  const storedFallback: unknown = bot.fallbackModel;
   return {
     ...bot,
     avatarShape: normalizeAvatarShape(storedShape) ?? DEFAULT_AVATAR_SHAPE,
     acceptsResearch: bot.acceptsResearch === true,
+    fallbackModel:
+      isAgentModel(storedFallback) && storedFallback !== bot.model ? storedFallback : null,
   };
 }
 

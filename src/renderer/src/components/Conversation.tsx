@@ -13,11 +13,13 @@ import type {
   BrowserControlState,
   BrowserTab,
   DraftAttachment,
+  FallbackOffer,
   MessageReaction,
   QueueSnapshot,
   UpdateBotInput,
 } from "../../../shared/ipc";
 import { DEFAULT_AVATAR_SHAPE } from "../../../shared/ipc";
+import { providerLabel, unqualifyModel } from "../../../shared/providers";
 import type { ResearchBoard } from "../../../shared/research";
 import { AVATAR_SHAPE_NAMES } from "../avatar-art";
 import type { BotMessage, BotProfile } from "../data";
@@ -78,6 +80,11 @@ interface ConversationProps {
   onAnswerPrompt: (answers: Record<string, string[]>) => Promise<boolean>;
   onCancelQueuedMessage: (deliveryId: string) => void;
   onResumeQueue: () => void;
+  /** Switches the agent to its fallback model; called only from the person's confirmation. */
+  onSwitchToFallback?: () => Promise<void>;
+  /** Sends the message a provider failure cut off again, on the new model. */
+  onResendAfterFallback?: (deliveryId: string) => Promise<void>;
+  onDismissFallbackOffer?: () => void;
   onActivateBrowserTab: (tabId: string) => void;
   onCloseBrowserTab: (tabId: string) => void;
   onToggleLeftSidebar: () => void;
@@ -239,6 +246,138 @@ function BrowserReloadIcon() {
       <path d="M15.5 7.5A6 6 0 1 0 16 11" stroke-width="1.3" stroke-linecap="round" />
       <path d="M15.5 4.5v3h-3" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
+  );
+}
+
+/**
+ * What Bastion offers when the agent's provider failed: a switch to the fallback model that
+ * happens only on the person's confirmation, then an explicit resend of the cut-off message.
+ */
+function FallbackOfferNotice(props: {
+  offer: FallbackOffer;
+  modelOptions: AgentModelOption[];
+  onSwitch: () => Promise<void>;
+  onResend: (deliveryId: string) => Promise<void>;
+  onDismiss: () => void;
+}) {
+  const [busy, setBusy] = createSignal(false);
+  const provider = () => providerLabel(props.offer.provider);
+  const fallbackName = () => {
+    const model = props.offer.fallbackModel;
+    if (!model) return null;
+    const name = props.modelOptions.find((option) => option.id === model)?.name;
+    return name?.trim() || unqualifyModel(model);
+  };
+  const run = async (action: () => Promise<void>) => {
+    if (busy()) return;
+    setBusy(true);
+    try {
+      await action();
+    } finally {
+      setBusy(false);
+    }
+  };
+  const uncertainDetails = () => (
+    <Show when={props.offer.uncertain}>
+      {(uncertain) => (
+        <>
+          <Show when={uncertain().text}>
+            <blockquote>{uncertain().text}</blockquote>
+          </Show>
+          <p class="fallback-offer-note">
+            {uncertain().sent
+              ? `This message may have partially run on ${provider()}. It is not sent again unless you choose to.`
+              : `This message did not reach ${provider()}. It is not sent again unless you choose to.`}
+          </p>
+          <Show when={uncertain().toolCalls.length > 0}>
+            <p>May have run:</p>
+            <ul aria-label="Actions that may have run">
+              <For each={uncertain().toolCalls}>{(call) => <li>{call.label}</li>}</For>
+            </ul>
+          </Show>
+        </>
+      )}
+    </Show>
+  );
+  return (
+    <section class="fallback-offer" aria-label="Fallback model">
+      <Show
+        when={props.offer.kind === "switch"}
+        fallback={
+          <>
+            <p>
+              <strong>Switched to {fallbackName()}.</strong> The interrupted message was not sent
+              again.
+            </p>
+            {uncertainDetails()}
+            <div class="fallback-offer-actions">
+              <button
+                type="button"
+                class="fallback-offer-primary"
+                disabled={busy()}
+                onClick={() => {
+                  const deliveryId = props.offer.uncertain?.deliveryId;
+                  if (deliveryId) void run(() => props.onResend(deliveryId));
+                }}
+              >
+                Send again on {fallbackName()}
+              </button>
+              <button type="button" disabled={busy()} onClick={props.onDismiss}>
+                Dismiss
+              </button>
+            </div>
+          </>
+        }
+      >
+        <Show
+          when={fallbackName()}
+          fallback={
+            <>
+              <p>
+                <strong>{provider()} is unavailable.</strong> Choose a fallback model in the model
+                picker so you can switch this agent when its provider fails.
+              </p>
+              <p class="fallback-offer-reason">{props.offer.reason}</p>
+              {uncertainDetails()}
+              <div class="fallback-offer-actions">
+                <button type="button" onClick={props.onDismiss}>
+                  Not now
+                </button>
+              </div>
+            </>
+          }
+        >
+          {(name) => (
+            <>
+              <p>
+                <strong>
+                  {provider()} is unavailable. Switch this agent to {name()}?
+                </strong>{" "}
+                It starts without this conversation's history.
+              </p>
+              <p class="fallback-offer-reason">{props.offer.reason}</p>
+              {uncertainDetails()}
+              <Show when={props.offer.settling}>
+                <p class="fallback-offer-note">Settling the interrupted reply first…</p>
+              </Show>
+              <div class="fallback-offer-actions">
+                <button
+                  type="button"
+                  class="fallback-offer-primary"
+                  disabled={busy() || props.offer.settling}
+                  onClick={() => void run(props.onSwitch)}
+                >
+                  Switch to {name()}
+                </button>
+                <button type="button" disabled={busy()} onClick={props.onDismiss}>
+                  Not now
+                </button>
+              </div>
+            </>
+          )}
+        </Show>
+      </Show>
+    </section>
   );
 }
 
@@ -1100,6 +1239,8 @@ export function Conversation(props: ConversationProps) {
                         : "Models are available after an agent CLI connects."
                     }
                     onChange={(model) => void selectAndConfirmModel(model)}
+                    fallbackModel={props.bot?.fallbackModel ?? null}
+                    onFallbackChange={(model) => void saveBotPatch({ fallbackModel: model })}
                   />
                 </Show>
                 <Show when={props.bot}>
@@ -1379,6 +1520,31 @@ export function Conversation(props: ConversationProps) {
                 <CloseIcon />
               </button>
             </div>
+          )}
+        </Show>
+        <Show when={props.queue?.fallbackOffer}>
+          {(offer) => (
+            <FallbackOfferNotice
+              offer={offer()}
+              modelOptions={props.modelOptions}
+              onSwitch={async () => {
+                setComposerError(null);
+                try {
+                  await props.onSwitchToFallback?.();
+                } catch (error) {
+                  setComposerError(error instanceof Error ? error.message : String(error));
+                }
+              }}
+              onResend={async (deliveryId) => {
+                setComposerError(null);
+                try {
+                  await props.onResendAfterFallback?.(deliveryId);
+                } catch (error) {
+                  setComposerError(error instanceof Error ? error.message : String(error));
+                }
+              }}
+              onDismiss={() => props.onDismissFallbackOffer?.()}
+            />
           )}
         </Show>
         <Show when={composerError()}>
@@ -1868,6 +2034,8 @@ export function Conversation(props: ConversationProps) {
                         : "Models are available after an agent CLI connects."
                     }
                     onChange={(model) => void selectAndConfirmModel(model)}
+                    fallbackModel={props.bot?.fallbackModel ?? null}
+                    onFallbackChange={(model) => void saveBotPatch({ fallbackModel: model })}
                   />
                   <Show when={selectedModel()} keyed>
                     {(model) => <p class="agent-settings-model-description">{model.description}</p>}
