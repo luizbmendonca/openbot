@@ -60,9 +60,16 @@ export interface RoutineDraft {
   requiresApproval: boolean;
   /** Send the agent's final reply to each occurrence by e-mail. Stored routines without it: false. */
   emailResult: boolean;
+  /**
+   * Epoch milliseconds (UTC) from which no schedule, missed-run or webhook occurrence is created;
+   * a manual fire still runs. Absent or null: never ends.
+   */
+  endsAt?: number | null;
 }
 
 export interface Routine extends RoutineDraft {
+  /** Stored routines without it: null. */
+  endsAt: number | null;
   id: string;
   /** Bumped on every save; an occurrence keeps the version that produced it. */
   version: number;

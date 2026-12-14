@@ -24,6 +24,7 @@ const ROUTINE: Routine = {
   schedule: null,
   requiresApproval: false,
   emailResult: false,
+  endsAt: null,
   version: 1,
   checkedAt: 0,
   webhookKey: null,
@@ -100,8 +101,8 @@ describe("RoutineStore", () => {
     expect(persisted.occurrences[0].state).toBe("uncertain");
   });
 
-  it("reads data stored before e-mail results existed as not sending them", async () => {
-    const { emailResult: _routineFlag, ...legacyRoutine } = ROUTINE;
+  it("reads data stored before e-mail results and end dates existed as defaults", async () => {
+    const { emailResult: _routineFlag, endsAt: _endsAt, ...legacyRoutine } = ROUTINE;
     const { emailResult: _occurrenceFlag, ...legacyOccurrence } = occurrence("delivered");
     await writeFile(
       join(root, "routines.json"),

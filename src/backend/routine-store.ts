@@ -113,6 +113,7 @@ export class RoutineStore {
       // Routines and occurrences stored before e-mail results existed never send one.
       for (const routine of state.routines) {
         routine.emailResult ??= false;
+        routine.endsAt ??= null;
         // Schedules stored before intervals existed are daily, with the same missed policy.
         if (routine.schedule && routine.schedule.kind === undefined) {
           (routine.schedule as { kind: string }).kind = "daily";
@@ -209,6 +210,7 @@ function isStoredRoutine(value: unknown): value is Routine {
     (value.webhookKey === null || typeof value.webhookKey === "string") &&
     (value.ownerDeleted === undefined || typeof value.ownerDeleted === "boolean") &&
     (value.missed === undefined || isMissedRuns(value.missed)) &&
+    (value.endsAt === undefined || value.endsAt === null || typeof value.endsAt === "number") &&
     typeof value.createdAt === "string" &&
     typeof value.updatedAt === "string"
   );

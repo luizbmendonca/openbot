@@ -58,6 +58,12 @@ const OWNER_DELETED_DETAIL = "The routine's agent was deleted.";
 const VERSION_CHANGED_DETAIL = "Routine changed; approve the new version.";
 const ROUTINE_DELETED_DETAIL = "The routine was deleted.";
 const STARTING_MESSAGE = "Routines are starting. Try again in a moment.";
+const ENDED_MESSAGE = "This routine has ended; it no longer runs on schedule or from events.";
+
+/** Whether a routine's end date has passed: nothing but a manual fire creates occurrences. */
+export function routineEnded(routine: Pick<Routine, "endsAt">, now: number): boolean {
+  return routine.endsAt !== null && routine.endsAt !== undefined && now >= routine.endsAt;
+}
 
 /**
  * What an approval binds to: the exact version, agent, request and whether the result is sent by
@@ -239,6 +245,10 @@ export class RoutineService {
         for (const routine of state.routines) {
           if (!routine.schedule || routine.ownerDeleted || now <= routine.checkedAt) continue;
           if (!this.#port.botExists(routine.botId)) continue;
+          if (routineEnded(routine, now) && routine.missed) {
+            delete routine.missed;
+            changed = true;
+          }
           const result = this.#collectDue(state, routine, now);
           if (result.deliver) due.push(result.deliver);
           if (result.changed) changed = true;
@@ -263,20 +273,22 @@ export class RoutineService {
   ): { deliver: Occurrence | null; changed: boolean } {
     const schedule = routine.schedule;
     if (!schedule || now <= routine.checkedAt) return { deliver: null, changed: false };
+    // A slot runs only before the end date; one that came due before it still runs late.
+    const until = routine.endsAt === null ? now : Math.min(now, routine.endsAt - 1);
     // Whatever came due since the app opened runs, however far apart the ticks are.
     const opened = this.#openedAt - 1;
     let changed = false;
-    if (schedule.missed === "ask" && routine.checkedAt < opened) {
+    if (schedule.missed === "ask" && routine.checkedAt < opened && !routineEnded(routine, now)) {
       changed = this.#recordMissed(
         state,
         routine,
-        dueSlots(schedule, routine.checkedAt, Math.min(now, opened)),
+        dueSlots(schedule, routine.checkedAt, Math.min(until, opened)),
       );
     }
     // "latest" runs the most recent slot even if it came due while the app was closed.
     const from =
       schedule.missed === "latest" ? routine.checkedAt : Math.max(routine.checkedAt, opened);
-    const due = dueSlots(schedule, from, now).latest;
+    const due = dueSlots(schedule, from, until).latest;
     if (!due) return { deliver: null, changed };
     const { occurrence, created } = this.#materialize(state, routine, "schedule", due.identity);
     return {
@@ -325,6 +337,7 @@ export class RoutineService {
         throw new Error("This routine has no missed run to run.");
       }
       this.#requireOwner(routine);
+      if (routineEnded(routine, this.#clock())) throw new Error(ENDED_MESSAGE);
       const result = this.#materialize(state, routine, "schedule", identity);
       delete routine.missed;
       return result;
@@ -539,13 +552,10 @@ export class RoutineService {
           created: false,
         };
       }
-      const result = this.#materialize(
-        state,
-        requireRoutine(state, id),
-        "webhook",
-        `webhook.${eventId}`,
-        eventText,
-      );
+      const routine = requireRoutine(state, id);
+      // A replay of an event accepted before the end date gets its receipt; a new one is refused.
+      if (routineEnded(routine, this.#clock())) throw new WebhookError(410, ENDED_MESSAGE);
+      const result = this.#materialize(state, routine, "webhook", `webhook.${eventId}`, eventText);
       state.webhookEvents[key] = { bodyHash, occurrenceId: result.occurrence.id };
       return result;
     });
@@ -716,7 +726,7 @@ export class RoutineService {
     }
   }
 
-  #validate(input: RoutineDraft): RoutineDraft {
+  #validate(input: RoutineDraft): RoutineDraft & { endsAt: number | null } {
     if (!input || typeof input !== "object") throw new Error("Invalid routine.");
     const name = requiredText(input.name, 120, "routine name");
     if (typeof input.botId !== "string" || !input.botId.trim()) {
@@ -724,6 +734,10 @@ export class RoutineService {
     }
     if (!this.#port.botExists(input.botId)) throw new Error("Unknown agent.");
     const text = requiredText(input.text, MAX_TEXT, "request text");
+    const endsAt = input.endsAt ?? null;
+    if (endsAt !== null && (!Number.isSafeInteger(endsAt) || endsAt <= 0)) {
+      throw new Error("Invalid end date.");
+    }
     const schedule =
       input.schedule === null || input.schedule === undefined
         ? null
@@ -739,6 +753,7 @@ export class RoutineService {
       schedule,
       requiresApproval: input.requiresApproval,
       emailResult,
+      endsAt,
     };
   }
 

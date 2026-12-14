@@ -788,6 +788,123 @@ describe("RoutineService missed runs with ask", () => {
   });
 });
 
+describe("RoutineService end date", () => {
+  const keys = generateKeyPairSync("ed25519");
+  const publicPem = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+  const identities = () =>
+    service
+      .board()
+      .occurrences.map((item) => item.identity)
+      .reverse();
+
+  async function reopenAt(instant: string): Promise<void> {
+    await service.stop();
+    now = Date.parse(instant);
+    service = await open();
+  }
+
+  function post(url: string, payload: Record<string, unknown>): Promise<Response> {
+    const body = JSON.stringify({ ...payload, routineId: url.split("/").at(-1) });
+    return fetch(url, {
+      method: "POST",
+      body,
+      headers: {
+        "x-openbot-signature": sign(null, Buffer.from(body), keys.privateKey).toString("hex"),
+      },
+    });
+  }
+
+  it("stops schedule occurrences at the end date and still allows a manual fire", async () => {
+    await reopenAt("2026-12-14T09:50:00Z");
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { kind: "interval", everyMinutes: 30, zone: "UTC", missed: "latest" },
+      endsAt: Date.parse("2026-12-14T10:30:00Z"),
+    });
+    expect(routine.endsAt).toBe(Date.parse("2026-12-14T10:30:00Z"));
+    for (const instant of [
+      "2026-12-14T10:00:10Z",
+      "2026-12-14T10:30:10Z",
+      "2026-12-14T12:00:10Z",
+    ]) {
+      now = Date.parse(instant);
+      await service.tick();
+    }
+    expect(identities()).toEqual(["interval.UTC.2026-12-14 10:00"]);
+    const manual = await service.fire(routine.id, randomUUID());
+    expect(manual.state).toBe("delivered");
+    expect(mailbox.enqueues).toBe(2);
+  });
+
+  it("runs a slot that came due before the end date even with a late tick", async () => {
+    await reopenAt("2026-12-14T09:50:00Z");
+    await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { kind: "daily", time: "10:00", zone: "UTC", missed: "skip" },
+      endsAt: Date.parse("2026-12-14T10:00:30Z"),
+    });
+    now = Date.parse("2026-12-14T10:02:00Z");
+    await service.tick();
+    expect(identities()).toEqual(["daily.UTC.2026-12-14 10:00"]);
+  });
+
+  it("does not ask about or run missed runs after the end date", async () => {
+    await reopenAt("2026-12-14T08:10:00Z");
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      schedule: { kind: "interval", everyMinutes: 30, zone: "UTC", missed: "ask" },
+      endsAt: Date.parse("2026-12-14T12:00:00Z"),
+    });
+    await reopenAt("2026-12-14T11:05:00Z");
+    expect(service.board().routines[0].missed).toMatchObject({ count: 6 });
+    now = Date.parse("2026-12-14T12:00:00Z");
+    await expect(service.runMissed(routine.id, "interval.UTC.2026-12-14 11:00")).rejects.toThrow(
+      "has ended",
+    );
+    await service.tick();
+    expect(service.board().routines[0].missed).toBeUndefined();
+    // 11:30 came due while open and before the end: it runs, late. Nothing after 12:00 does.
+    expect(identities()).toEqual(["interval.UTC.2026-12-14 11:30"]);
+    // Closed past the end: no prompt at all.
+    await reopenAt("2026-12-14T15:05:00Z");
+    expect(service.board().routines[0].missed).toBeUndefined();
+    now = Date.parse("2026-12-14T16:00:10Z");
+    await service.tick();
+    expect(identities()).toEqual(["interval.UTC.2026-12-14 11:30"]);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("refuses new webhook events after the end date with 410 and replays an earlier one", async () => {
+    const routine = await service.save(null, 0, {
+      ...DRAFT,
+      endsAt: Date.parse("2026-12-14T13:00:00Z"),
+    });
+    await service.configureWebhook(routine.id, publicPem);
+    const url = `${service.board().webhook.origin}/routines/${routine.id}`;
+    const early = { id: randomUUID() };
+    const receipt = await (await post(url, early)).json();
+    expect(receipt.state).toBe("delivered");
+    now = Date.parse("2026-12-14T13:00:00Z");
+    const late = await post(url, { id: randomUUID() });
+    expect(late.status).toBe(410);
+    expect((await late.json()).error).toMatch(/has ended/);
+    expect(await (await post(url, early)).json()).toEqual(receipt);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("bumps the version when the end date is edited and refuses an invalid one", async () => {
+    const routine = await service.save(null, 0, DRAFT);
+    expect(routine.endsAt).toBeNull();
+    const edited = await service.save(routine.id, 1, { ...DRAFT, endsAt: now + 60_000 });
+    expect(edited).toMatchObject({ version: 2, endsAt: now + 60_000 });
+    const cleared = await service.save(routine.id, 2, { ...DRAFT, endsAt: null });
+    expect(cleared).toMatchObject({ version: 3, endsAt: null });
+    await expect(service.save(routine.id, 3, { ...DRAFT, endsAt: Number.NaN })).rejects.toThrow(
+      "Invalid end date",
+    );
+  });
+});
+
 describe("RoutineService before start", () => {
   it("refuses to deliver and keeps the webhook closed until start", async () => {
     await service.stop();

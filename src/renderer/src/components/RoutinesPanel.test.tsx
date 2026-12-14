@@ -17,6 +17,7 @@ const ROUTINE: Routine = {
   schedule: null,
   requiresApproval: false,
   emailResult: false,
+  endsAt: null,
   version: 1,
   checkedAt: 0,
   webhookKey: null,
@@ -142,6 +143,7 @@ describe("RoutinesPanel", () => {
           schedule: { kind: "daily", time: "09:00", zone: "America/Sao_Paulo", missed: "ask" },
           requiresApproval: false,
           emailResult: false,
+          endsAt: null,
         },
       }),
     );
@@ -242,6 +244,41 @@ describe("RoutinesPanel", () => {
       expect(screen.queryByRole("region", { name: "Missed runs" })).not.toBeInTheDocument(),
     );
     expect(window.openbot.routines.runMissed).not.toHaveBeenCalled();
+  });
+
+  it("saves an end date in local time and shows when the routine ends or ended", async () => {
+    const future = Date.parse("2099-01-02T03:04:00Z");
+    current = board([
+      { ...ROUTINE, endsAt: future },
+      { ...ROUTINE, id: "55555555-5555-4555-8555-555555555555", name: "Old", endsAt: 1_000 },
+    ]);
+    renderPanel();
+    const routines = await screen.findByRole("region", { name: "Routines" });
+    expect(
+      await within(routines).findByText(`Ends ${new Date(future).toLocaleString()}`),
+    ).toBeInTheDocument();
+    expect(within(routines).getByText("Ended")).toBeInTheDocument();
+    // An ended routine can still be fired by hand.
+    expect(within(routines).getByRole("button", { name: "Fire Old now" })).toBeEnabled();
+
+    await fireEvent.click(within(routines).getByRole("button", { name: "Edit Supplier summary" }));
+    const form = screen.getByRole("form", { name: "Edit routine" });
+    const ends = within(form).getByLabelText("Ends (optional)");
+    const local = new Date(future);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    expect(ends).toHaveValue(
+      `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())}T${pad(local.getHours())}:${pad(local.getMinutes())}`,
+    );
+    await fireEvent.input(ends, { target: { value: "2099-06-01T08:30" } });
+    expect(within(form).getByText(/no longer runs on schedule or from the/)).toBeVisible();
+    await fireEvent.click(within(form).getByRole("button", { name: "Save routine" }));
+    await waitFor(() =>
+      expect(window.openbot.routines.save).toHaveBeenCalledWith({
+        id: ROUTINE.id,
+        expectedVersion: 1,
+        draft: expect.objectContaining({ endsAt: new Date(2099, 5, 1, 8, 30).getTime() }),
+      }),
+    );
   });
 
   it("shows an error from the backend", async () => {

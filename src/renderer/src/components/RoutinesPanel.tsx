@@ -44,6 +44,8 @@ interface Form {
   missed: MissedRunPolicy;
   requiresApproval: boolean;
   emailResult: boolean;
+  /** Local "YYYY-MM-DDTHH:mm" from a datetime-local input; empty: never ends. */
+  endsAt: string;
 }
 
 const STATE_LABELS: Record<OccurrenceState, string> = {
@@ -87,6 +89,21 @@ export function describeSchedule(schedule: RoutineSchedule | null): string {
   }`;
 }
 
+/** An epoch as a datetime-local value in this computer's time zone. */
+function localDateTime(stamp: number): string {
+  const date = new Date(stamp);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
+}
+
+/** "Ended" once the end date passed, "Ends <date>" before it, nothing without one. */
+export function describeEnd(endsAt: number | null, now = Date.now()): string {
+  if (endsAt === null) return "";
+  return endsAt <= now ? "Ended" : `Ends ${new Date(endsAt).toLocaleString()}`;
+}
+
 function localZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -113,6 +130,7 @@ function emptyForm(botId: string): Form {
     missed: "ask",
     requiresApproval: false,
     emailResult: false,
+    endsAt: "",
   };
 }
 
@@ -135,6 +153,7 @@ function formFor(routine: Routine): Form {
     missed: routine.schedule?.missed ?? "ask",
     requiresApproval: routine.requiresApproval,
     emailResult: routine.emailResult,
+    endsAt: routine.endsAt === null ? "" : localDateTime(routine.endsAt),
   };
 }
 
@@ -146,6 +165,8 @@ function draftOf(form: Form): RoutineDraft {
     schedule: scheduleOf(form),
     requiresApproval: form.requiresApproval,
     emailResult: form.emailResult,
+    // A datetime-local value without a zone is read as local time.
+    endsAt: form.endsAt ? new Date(form.endsAt).getTime() : null,
   };
 }
 
@@ -359,6 +380,9 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                             {routine.emailResult ? " · result by e-mail" : ""}
                             {routine.webhookKey ? " · webhook on" : ""}
                           </small>
+                          <Show when={describeEnd(routine.endsAt)}>
+                            {(end) => <small class="routine-end">{end()}</small>}
+                          </Show>
                           <Show when={routine.ownerDeleted}>
                             <small class="connection-reason">
                               Its agent was deleted, so it no longer runs. Edit it to choose another
@@ -549,6 +573,20 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
                     </select>
                   </label>
                 </div>
+              </Show>
+              <label>
+                <span>Ends (optional)</span>
+                <input
+                  type="datetime-local"
+                  value={current().endsAt}
+                  onInput={(event) => update({ endsAt: event.currentTarget.value })}
+                />
+              </label>
+              <Show when={current().endsAt}>
+                <p class="connections-note">
+                  After this date and time, the routine no longer runs on schedule or from the
+                  webhook. You can still fire it by hand.
+                </p>
               </Show>
               <label class="routine-check">
                 <input
