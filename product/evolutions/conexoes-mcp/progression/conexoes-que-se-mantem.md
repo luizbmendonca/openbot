@@ -35,7 +35,7 @@ configurou direto no Claude aparecem no grupo de consulta.
 
 ## Base acumulada
 
-As fases 01, 02A, 02B e 02C.
+As fases 01, 02A, 02A2, 02B e 02C.
 
 ## Fora desta fase
 

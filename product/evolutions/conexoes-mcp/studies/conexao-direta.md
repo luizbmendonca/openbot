@@ -1,7 +1,8 @@
 # Estudo · Como cadastrar um MCP direto no Bastion
 
 > **Leia quando:** for entregar a conexão direta das fases
-> [02A](../progression/qualquer-endereco-ou-comando.md) e
+> [02A](../progression/qualquer-endereco-ou-comando.md),
+> [02A2](../progression/mcp-interno-ou-caseiro.md) e
 > [02B](../progression/servicos-com-app-proprio-e-catalogo.md). É material de apoio, não
 > decide escopo nem ordem. Escrito em 14/12/2026 a pedido do owner, antes de qualquer código.
 
@@ -141,4 +142,7 @@ Em 14/12/2026 o owner aprovou o plano que adota a opção A, aceita o cliente cr
 Google e deixa o cliente embutido (opção C) fora. A fase 02 foi dividida: a conexão direta por
 endereço ou comando é a [fase 02A](../progression/qualquer-endereco-ou-comando.md), e os serviços
 com app próprio, como o Google, são a [fase 02B](../progression/servicos-com-app-proprio-e-catalogo.md).
-Continua em aberto onde publicar o metadata document e a página de retorno do Bastion.
+Ainda em 14/12/2026 o owner decidiu publicar o metadata document e a página de retorno do Bastion em
+`bastion.oddworks.space`, e pediu para liberar também um MCP interno ou caseiro dele. Isso virou a
+fase [MCP interno ou caseiro](../progression/mcp-interno-ou-caseiro.md). O owner escolheu
+colocá-la entre a 02A e a 02B, com o login com um cliente informado pela pessoa.
