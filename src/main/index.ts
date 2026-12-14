@@ -435,13 +435,18 @@ if (!hasSingleInstanceLock) {
       const publicationStore = new PublicationStore(app.getPath("userData"));
       await publicationStore.load();
       const mailEndpoints = gmailEndpoints();
+      const allowBasicSecret = process.env.OPENBOT_ALLOW_BASIC_SECRET === "1";
+      // Without a keyring Linux reports no encryption at all unless plain-text mode is opted into;
+      // only end-to-end runs do that, and the vault then reports "basic".
+      if (allowBasicSecret && process.platform === "linux")
+        safeStorage.setUsePlainTextEncryption(true);
       // The app password stays in main: encrypted by the OS keychain at rest, never sent over IPC.
       publicationService = new PublicationService(publicationStore, {
         vault: safeStorageVault(safeStorage, process.platform),
         smtp: new GmailSmtp(mailEndpoints.smtp),
         sentMailbox: (account, secret) => new ImapSentMailbox(mailEndpoints.imap, account, secret),
         replies: conversationReplies(service),
-        allowBasicSecret: process.env.OPENBOT_ALLOW_BASIC_SECRET === "1",
+        allowBasicSecret,
       });
       const publication = publicationService;
       publication.onChanged((board) => forwardAgentEvent({ type: "email-changed", board }));
