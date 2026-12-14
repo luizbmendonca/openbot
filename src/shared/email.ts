@@ -113,8 +113,11 @@ export interface EmailDesktopApi {
   disconnect: () => Promise<EmailBoard>;
   previewConversationSend: (botId: string, messageId: string) => Promise<ConversationSendPreview>;
   sendConversation: (input: ConversationSendInput) => Promise<EmailSend>;
-  /** Binds a waiting send to the connected account after the person reviewed its text. */
-  confirm: (sendId: string, sha256: string) => Promise<EmailSend>;
+  /**
+   * Binds a waiting send to the connected account after the person reviewed its text and its
+   * destination `to` (the proposedTo shown); refused if that is no longer the proposed account.
+   */
+  confirm: (sendId: string, sha256: string, to: string) => Promise<EmailSend>;
   retry: (sendId: string) => Promise<EmailSend>;
   reconcile: (sendId: string) => Promise<EmailSend>;
   /** Only after a Gmail lookup found nothing: the person says it did not arrive, send again. */

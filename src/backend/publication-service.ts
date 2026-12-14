@@ -54,6 +54,11 @@ export interface RoutineSendInput {
 const ACCOUNT = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 const MAX_TEXT = 200_000;
 const NO_CONNECTOR = "Connect a Gmail account first.";
+const WAITING_CONNECTOR = "Waiting for a connected Gmail account.";
+/** Receipts whose Gmail id is looked up per run, least recently looked up first. */
+const MAX_RECEIPT_LOOKUPS = 20;
+/** A receipt whose Gmail id was looked up this recently is not looked up again by a run. */
+const RECEIPT_LOOKUP_INTERVAL_MS = 60 * 60 * 1000;
 const NOT_A_REPLY = "Only a completed reply from the agent can be sent by email.";
 const UNREADABLE_SECRET =
   "Not sent: Bastion can't read the saved app password. Disconnect and connect Gmail again.";
@@ -128,6 +133,10 @@ export class PublicationService {
   readonly #listeners = new Set<(board: EmailBoard) => void>();
   readonly #inFlight = new Set<Promise<unknown>>();
   #stopped = false;
+  #fillingReceipts = false;
+  #refillReceipts = false;
+  /** When each receipt's Gmail id was last looked up by #fillReceipts (clock ms, this session). */
+  readonly #receiptLookedUpAt = new Map<string, number>();
 
   constructor(store: PublicationStore, options: PublicationServiceOptions) {
     this.#store = store;
@@ -220,6 +229,20 @@ export class PublicationService {
     const verifiedAt = this.#now();
     await this.#store.update((state) => {
       state.connector = { account, secretCipher, vaultKind: kind, verifiedAt };
+      // A confirmation proposed another account: the account it was for goes as approved; any
+      // other account is proposed instead, so the review matches what is connected now.
+      for (const send of state.sends) {
+        if (send.state !== "waiting" || send.waitingFor !== "confirmation") continue;
+        if (send.account === null || send.account === account) {
+          send.waitingFor = "connector";
+          send.proposedTo = null;
+          send.detail = WAITING_CONNECTOR;
+        } else {
+          send.proposedTo = account;
+          send.detail = confirmationDetail(send.account, account);
+        }
+        send.updatedAt = this.#now();
+      }
     });
     this.#emit();
     // What was waiting for an account goes now; what was uncertain is checked.
@@ -233,15 +256,57 @@ export class PublicationService {
     return this.board();
   }
 
-  /** Looks up the Gmail id of sent receipts of the connected account that have none (fill-in only). */
+  /**
+   * Looks up the Gmail id of sent receipts of the connected account that have none (fill-in
+   * only): one IMAP lookup at a time, at most MAX_RECEIPT_LOOKUPS per run. Receipts looked up
+   * within RECEIPT_LOOKUP_INTERVAL_MS are skipped; never looked up first, then least recently, then
+   * the most recent send, so older receipts are not starved by the same unfound ones.
+   */
   #fillReceipts(): void {
-    const account = this.#store.state.connector?.account;
-    if (!account) return;
-    for (const send of this.#store.state.sends) {
-      if (send.state === "sent" && send.receipt?.gmailId === null && send.account === account) {
-        this.#background(this.reconcile(send.id));
-      }
+    if (this.#fillingReceipts) {
+      this.#refillReceipts = true;
+      return;
     }
+    this.#fillingReceipts = true;
+    this.#background(
+      (async () => {
+        try {
+          do {
+            this.#refillReceipts = false;
+            const account = this.#store.state.connector?.account;
+            if (!account || this.#stopped) return;
+            const now = this.#clock();
+            const lookedUpAt = (id: string): number => this.#receiptLookedUpAt.get(id) ?? -Infinity;
+            const ids = this.#store.state.sends
+              .filter(
+                (send) =>
+                  send.state === "sent" &&
+                  send.receipt?.gmailId === null &&
+                  send.account === account &&
+                  now - lookedUpAt(send.id) >= RECEIPT_LOOKUP_INTERVAL_MS,
+              )
+              .sort(
+                (left, right) =>
+                  lookedUpAt(left.id) - lookedUpAt(right.id) ||
+                  (right.receipt?.acceptedAt ?? "").localeCompare(left.receipt?.acceptedAt ?? ""),
+              )
+              .slice(0, MAX_RECEIPT_LOOKUPS)
+              .map((send) => send.id);
+            for (const id of ids) {
+              if (this.#stopped || this.#store.state.connector?.account !== account) break;
+              this.#receiptLookedUpAt.set(id, this.#clock());
+              try {
+                await this.reconcile(id);
+              } catch (error) {
+                this.#log(`Unable to look up a sent email in Gmail: ${messageOf(error)}`);
+              }
+            }
+          } while (this.#refillReceipts);
+        } finally {
+          this.#fillingReceipts = false;
+        }
+      })(),
+    );
   }
 
   /** Forgets the credential. Sends stay as they are; nothing is dispatched until a reconnect. */
@@ -369,11 +434,25 @@ export class PublicationService {
       const send = requireSend(state, current.id);
       if (send.state !== "waiting" || send.waitingFor !== "reply") return false;
       send.replyMessageId = reply.replyMessageId;
+      send.updatedAt = this.#now();
+      // The person already emailed this reply by hand: the routine doesn't email it again.
+      const byHand = state.sends.some(
+        (item) =>
+          item.kind === "conversation" &&
+          item.botId === send.botId &&
+          item.replyMessageId === reply.replyMessageId &&
+          item.state !== "cancelled",
+      );
+      if (byHand) {
+        send.state = "cancelled";
+        send.waitingFor = null;
+        send.detail = "Already emailed by hand.";
+        return false;
+      }
       send.text = reply.text;
       send.textSha256 = textDigest(reply.text);
       send.waitingFor = "connector";
-      send.detail = "Waiting for a connected Gmail account.";
-      send.updatedAt = this.#now();
+      send.detail = WAITING_CONNECTOR;
       return true;
     });
     this.#emit();
@@ -407,8 +486,13 @@ export class PublicationService {
     return result;
   }
 
-  /** The person reviewed the text and accepts sending from the connected account. */
-  async confirm(sendId: string, sha256: string): Promise<EmailSend> {
+  /**
+   * The person reviewed the text and the destination `to` and accepts sending from the connected
+   * account. A review of another address than the one proposed now (the account changed since the
+   * card was shown) sends nothing.
+   */
+  async confirm(sendId: string, sha256: string, to: string): Promise<EmailSend> {
+    const reviewed = typeof to === "string" ? to.trim().toLowerCase() : "";
     const sent = await this.#dispatch((state, connector) => {
       const send = requireSend(state, sendId);
       if (send.state !== "waiting" || send.waitingFor !== "confirmation") {
@@ -420,6 +504,11 @@ export class PublicationService {
       if (send.proposedTo !== null && send.proposedTo !== connector.account) {
         throw new Error(
           `Gmail is now connected as ${connector.account}, not ${send.proposedTo}. Review it again.`,
+        );
+      }
+      if (reviewed !== send.proposedTo || reviewed !== connector.account) {
+        throw new Error(
+          `This send now goes to ${send.proposedTo ?? connector.account}, not ${reviewed || "the address you reviewed"}. Review it again.`,
         );
       }
       send.account = connector.account;
@@ -557,7 +646,7 @@ export class PublicationService {
       send.state = "waiting";
       send.waitingFor = "confirmation";
       send.proposedTo = connected;
-      send.detail = `This send was for ${send.account}; Gmail is now connected as ${connected}. Review it to send to ${connected}.`;
+      send.detail = confirmationDetail(send.account, connected);
       send.updatedAt = this.#now();
       return structuredClone(send);
     });
@@ -743,6 +832,10 @@ function newSend(key: string, source: EmailSendSource, botId: string, stamp: str
     createdAt: stamp,
     updatedAt: stamp,
   };
+}
+
+function confirmationDetail(account: string | null, connected: string): string {
+  return `This send was for ${account}; Gmail is now connected as ${connected}. Review it to send to ${connected}.`;
 }
 
 function isWaitingConnector(send: EmailSend): boolean {

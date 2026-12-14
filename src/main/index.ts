@@ -665,8 +665,12 @@ function registerEmailHandlers(publication: PublicationService): void {
       requireString(input.to, "to"),
     );
   });
-  handleTrusted(IPC_CHANNELS.emailConfirm, (sendId: unknown, sha256: unknown) =>
-    publication.confirm(requireString(sendId, "sendId"), requireString(sha256, "sha256")),
+  handleTrusted(IPC_CHANNELS.emailConfirm, (sendId: unknown, sha256: unknown, to: unknown) =>
+    publication.confirm(
+      requireString(sendId, "sendId"),
+      requireString(sha256, "sha256"),
+      requireString(to, "to"),
+    ),
   );
   handleTrusted(IPC_CHANNELS.emailRetry, (sendId: unknown) =>
     publication.retry(requireString(sendId, "sendId")),

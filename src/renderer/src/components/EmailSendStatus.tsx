@@ -146,17 +146,21 @@ export function EmailSendStatus(props: EmailSendStatusProps) {
               when={
                 props.send.state === "waiting" &&
                 props.send.waitingFor === "confirmation" &&
-                props.send.textSha256
+                props.send.textSha256 &&
+                props.send.proposedTo
+                  ? { sha256: props.send.textSha256, to: props.send.proposedTo }
+                  : null
               }
             >
-              {(sha256) => (
+              {(review) => (
                 <button
                   type="button"
                   class="mac-permission-action"
                   disabled={busy()}
                   onClick={() =>
                     void act(
-                      () => window.openbot.email.confirm(props.send.id, sha256()),
+                      () =>
+                        window.openbot.email.confirm(props.send.id, review().sha256, review().to),
                       "Bastion could not send this email.",
                     )
                   }

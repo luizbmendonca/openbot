@@ -530,6 +530,8 @@ describe("PublicationService review findings", () => {
       if (state.sends[0].receipt) state.sends[0].receipt.gmailId = null;
     });
     second.mailbox.matches = [];
+    // A receipt looked up within the last hour is not looked up again.
+    second.clock.now += 60 * 60 * 1000;
     await second.service.disconnect();
     await second.service.connect({ account: ACCOUNT, appPassword: SECRET });
     await second.service.idle();
@@ -538,10 +540,128 @@ describe("PublicationService review findings", () => {
       receipt: { gmailId: null },
     });
     second.mailbox.matches = [match("4243", sent.rfcMessageId as string)];
+    second.clock.now += 60 * 60 * 1000;
     await second.service.connect({ account: ACCOUNT, appPassword: SECRET });
     await second.service.idle();
     expect(second.service.send(sent.id)?.receipt?.gmailId).toBe("4243");
     expect(second.smtp.sends).toHaveLength(0);
+  });
+
+  it("looks up missing Gmail ids one at a time, at most 20 of the most recent per run", async () => {
+    const first = await setup();
+    await first.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    const sent = await first.service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
+    await first.store.update((state) => {
+      const template = state.sends[0];
+      state.sends = Array.from({ length: 25 }, (_, index) => {
+        const copy = structuredClone(template);
+        copy.id = `send-${index}`;
+        copy.key = `conversation:bot-1:m-${index}`;
+        copy.rfcMessageId = `<m-${index}@bastion>`;
+        copy.receipt = {
+          account: ACCOUNT,
+          to: ACCOUNT,
+          acceptedAt: `2026-12-14T08:00:${String(index).padStart(2, "0")}.000Z`,
+          gmailId: null,
+        };
+        return copy;
+      });
+    });
+    expect(sent.receipt?.gmailId).toBeNull();
+    let open = 0;
+    let most = 0;
+    const looked: string[] = [];
+    const second = await setup({
+      sentMailbox: () => ({
+        verify: async () => undefined,
+        findByMessageId: async (messageId: string) => {
+          open += 1;
+          most = Math.max(most, open);
+          looked.push(messageId);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          open -= 1;
+          return [];
+        },
+      }),
+    });
+    await second.service.start();
+    await second.service.idle();
+    expect(most).toBe(1);
+    expect(looked).toHaveLength(20);
+    expect(looked[0]).toBe("<m-24@bastion>");
+    expect(looked).not.toContain("<m-4@bastion>");
+    expect(second.smtp.sends).toHaveLength(0);
+  });
+
+  it("does not starve older receipts: the next run looks up the ones not looked up yet", async () => {
+    const first = await setup();
+    await first.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    await first.service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
+    await first.store.update((state) => {
+      const template = state.sends[0];
+      state.sends = Array.from({ length: 30 }, (_, index) => {
+        const copy = structuredClone(template);
+        copy.id = `send-${index}`;
+        copy.key = `conversation:bot-1:m-${index}`;
+        copy.rfcMessageId = `<m-${index}@bastion>`;
+        copy.receipt = {
+          account: ACCOUNT,
+          to: ACCOUNT,
+          acceptedAt: `2026-12-14T08:00:${String(index).padStart(2, "0")}.000Z`,
+          gmailId: null,
+        };
+        return copy;
+      });
+    });
+    const second = await setup();
+    await second.service.start();
+    await second.service.idle();
+    expect(second.mailbox.lookups).toHaveLength(20);
+    // A second run (a reconnect) looks up the 10 left, not the same 20 again.
+    await second.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    await second.service.idle();
+    const looked = second.mailbox.lookups.map((lookup) => lookup.messageId);
+    expect(looked).toHaveLength(30);
+    expect(new Set(looked).size).toBe(30);
+    expect(looked.slice(20)).toContain("<m-0@bastion>");
+    // Within the hour, nothing is looked up again; after it, the least recently looked up first.
+    await second.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    await second.service.idle();
+    expect(second.mailbox.lookups).toHaveLength(30);
+    second.clock.now += 60 * 60 * 1000;
+    await second.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    await second.service.idle();
+    expect(second.mailbox.lookups).toHaveLength(50);
+    expect(second.mailbox.lookups[30].messageId).toBe("<m-29@bastion>");
+    expect(second.smtp.sends).toHaveLength(0);
+  });
+
+  it("does not email again by its routine a reply already emailed by hand", async () => {
+    const { service, smtp } = await setup();
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    const routineSend = await service.createRoutineSend({
+      routineId: "r-1",
+      routineName: "Resumo diário",
+      occurrenceId: "o-1",
+      trigger: "manual",
+      identity: "manual.1",
+      botId: "bot-1",
+      mailboxMessageId: "mailbox-1",
+    });
+    const preview = await service.previewConversationSend("bot-1", "msg-1");
+    const byHand = await service.sendConversation("bot-1", "msg-1", preview.sha256, ACCOUNT);
+    expect(byHand).toMatchObject({ kind: "conversation", state: "sent" });
+    const routineResult = await service.replyReady(routineSend.key, {
+      replyMessageId: "msg-1",
+      text: REPLY,
+    });
+    await service.idle();
+    expect(routineResult).toMatchObject({
+      state: "cancelled",
+      waitingFor: null,
+      detail: "Already emailed by hand.",
+    });
+    expect(smtp.sends).toHaveLength(1);
   });
 });
 
@@ -656,10 +776,102 @@ describe("PublicationService routine sends", () => {
       proposedTo: OTHER,
     });
     expect(smtp.sends).toHaveLength(0);
-    await expect(service.confirm(waiting.id, textDigest("other"))).rejects.toThrow(/changed/);
-    const confirmed = await service.confirm(waiting.id, textDigest(REPLY));
+    await expect(service.confirm(waiting.id, textDigest("other"), OTHER)).rejects.toThrow(
+      /changed/,
+    );
+    const confirmed = await service.confirm(waiting.id, textDigest(REPLY), OTHER);
     expect(confirmed).toMatchObject({ state: "sent", account: OTHER, to: OTHER, proposedTo: null });
     expect(smtp.sends[0]).toMatchObject({ account: OTHER, to: OTHER });
+  });
+
+  it("follows a reconnect while a confirmation is pending", async () => {
+    const THIRD = "third@gmail.com";
+    const { service, smtp } = await setup();
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    const waiting = await service.createRoutineSend(routine);
+    await service.disconnect();
+    await service.replyReady(waiting.key, { replyMessageId: "m-9", text: REPLY });
+    await service.connect({ account: OTHER, appPassword: SECRET });
+    await service.idle();
+    expect(service.send(waiting.id)).toMatchObject({
+      waitingFor: "confirmation",
+      proposedTo: OTHER,
+    });
+
+    // Another account: the proposal and its detail follow what is connected now.
+    await service.connect({ account: THIRD, appPassword: SECRET });
+    await service.idle();
+    const proposed = service.send(waiting.id);
+    expect(proposed).toMatchObject({
+      state: "waiting",
+      waitingFor: "confirmation",
+      account: ACCOUNT,
+      proposedTo: THIRD,
+    });
+    expect(proposed?.detail).toContain(`connected as ${THIRD}`);
+    expect(smtp.sends).toHaveLength(0);
+    // The card the person reviewed said "To: second": it can't send to third.
+    await expect(service.confirm(waiting.id, textDigest(REPLY), OTHER)).rejects.toThrow(
+      /goes to third@gmail\.com.*Review it again/,
+    );
+    expect(service.send(waiting.id)).toMatchObject({
+      state: "waiting",
+      waitingFor: "confirmation",
+      proposedTo: THIRD,
+    });
+    expect(smtp.sends).toHaveLength(0);
+    const confirmed = await service.confirm(waiting.id, textDigest(REPLY), THIRD);
+    expect(confirmed).toMatchObject({ state: "sent", account: THIRD, to: THIRD });
+    expect(smtp.sends).toEqual([expect.objectContaining({ account: THIRD, to: THIRD })]);
+  });
+
+  it("resumes a failed send retried under another account once its own account is back", async () => {
+    const { service, smtp } = await setup();
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    smtp.outcomes = ["not-sent"];
+    const failed = await service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
+    expect(failed).toMatchObject({ state: "failed", account: ACCOUNT, attempts: 1 });
+    await service.disconnect();
+    await service.connect({ account: OTHER, appPassword: SECRET });
+    // Retrying under another account asks for a confirmation and sends nothing.
+    expect(await service.retry(failed.id)).toMatchObject({
+      state: "waiting",
+      waitingFor: "confirmation",
+      proposedTo: OTHER,
+    });
+    expect(smtp.sends).toHaveLength(1);
+    // Accepted behavior: reconnecting its original account sends it there without asking again.
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    await service.idle();
+    expect(service.send(failed.id)).toMatchObject({
+      state: "sent",
+      account: ACCOUNT,
+      to: ACCOUNT,
+      proposedTo: null,
+      attempts: 2,
+    });
+    expect(smtp.sends.map((send) => send.account)).toEqual([ACCOUNT, ACCOUNT]);
+  });
+
+  it("sends a pending confirmation without asking once its own account is back", async () => {
+    const { service, smtp } = await setup();
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    const waiting = await service.createRoutineSend(routine);
+    await service.disconnect();
+    await service.replyReady(waiting.key, { replyMessageId: "m-9", text: REPLY });
+    await service.connect({ account: OTHER, appPassword: SECRET });
+    await service.idle();
+    expect(service.send(waiting.id)?.waitingFor).toBe("confirmation");
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    await service.idle();
+    expect(service.send(waiting.id)).toMatchObject({
+      state: "sent",
+      account: ACCOUNT,
+      to: ACCOUNT,
+      proposedTo: null,
+      attempts: 1,
+    });
+    expect(smtp.sends).toEqual([expect.objectContaining({ account: ACCOUNT, to: ACCOUNT })]);
   });
 
   it("cancels a send whose reply has no text, or whose turn failed", async () => {

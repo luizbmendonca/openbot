@@ -199,6 +199,7 @@ describe("EmailSendStatus", () => {
             state: "waiting",
             waitingFor: "confirmation",
             receipt: null,
+            proposedTo: "new@gmail.com",
           })}
         />
       </>
@@ -206,7 +207,29 @@ describe("EmailSendStatus", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(window.openbot.email.retry).toHaveBeenCalledWith("failed");
     await fireEvent.click(screen.getByRole("button", { name: "Send from the connected account" }));
-    expect(window.openbot.email.confirm).toHaveBeenCalledWith("confirm", "digest-1");
+    expect(window.openbot.email.confirm).toHaveBeenCalledWith(
+      "confirm",
+      "digest-1",
+      "new@gmail.com",
+    );
+  });
+
+  it("confirms the proposed destination it displays, not the old account", async () => {
+    render(() => (
+      <EmailSendStatus
+        send={emailSend({
+          id: "stale",
+          state: "waiting",
+          waitingFor: "confirmation",
+          receipt: null,
+          proposedTo: "b@gmail.com",
+        })}
+      />
+    ));
+    expect(screen.getByText(`To: b@gmail.com (was ${ACCOUNT})`)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Send from the connected account" }));
+    expect(window.openbot.email.confirm).toHaveBeenCalledWith("stale", "digest-1", "b@gmail.com");
+    expect(window.openbot.email.confirm).not.toHaveBeenCalledWith("stale", "digest-1", ACCOUNT);
   });
 
   it("shows the connected account, not the old one, as the destination awaiting confirmation", () => {
