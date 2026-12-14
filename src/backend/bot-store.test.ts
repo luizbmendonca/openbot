@@ -357,6 +357,45 @@ describe("BotStore", () => {
     );
   });
 
+  it("keeps a valid stored conversation break and drops a malformed one instead of refusing the state", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    const valid = {
+      at: "2026-12-14T10:00:00.000Z",
+      fromModel: "copilot:gpt-5.4",
+      toModel: "claude-opus-5",
+      carriedDeliveryIds: ["delivery-1"],
+    };
+    const malformed: Record<string, unknown> = {
+      "bad-time": { ...valid, at: "not a time" },
+      "no-time": { ...valid, at: undefined },
+      "bad-from": { ...valid, fromModel: "gemini:future-model" },
+      "bad-to": { ...valid, toModel: 42 },
+      "bad-ids": { ...valid, carriedDeliveryIds: ["delivery-1", 7] },
+      "no-ids": { ...valid, carriedDeliveryIds: "delivery-1" },
+      "not-a-record": "2026-12-14T10:00:00.000Z",
+    };
+    for (const id of ["valid", ...Object.keys(malformed)]) await store.getOrCreate(id);
+    await store.setConversationBreak("valid", valid as never);
+    await store.flush();
+    const statePath = join(userData, "bots.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    for (const bot of state.bots) {
+      if (bot.id in malformed) bot.conversationBreak = malformed[bot.id];
+    }
+    await writeFile(statePath, JSON.stringify(state));
+
+    const reopened = new BotStore(userData, join(root, "home"));
+    await reopened.initialize();
+    const breaks = new Map(reopened.list().map((bot) => [bot.id, bot.conversationBreak]));
+    expect(breaks.get("valid")).toEqual(valid);
+    for (const id of Object.keys(malformed)) expect(breaks.get(id)).toBeUndefined();
+    expect(reopened.list()).toHaveLength(Object.keys(malformed).length + 1);
+  });
+
   it("deletes agents persistently without reseeding examples", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);

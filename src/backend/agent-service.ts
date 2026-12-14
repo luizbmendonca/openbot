@@ -54,6 +54,8 @@ import {
 } from "./connections/connections-service";
 import { BASTION_SETUP_NAMESPACE, ConnectionSetupSession } from "./connections/setup-session";
 import {
+  CONVERSATION_BREAK_ID_PREFIX,
+  isConversationBreakNote,
   keepStoppedReplies,
   mergeConversationSnapshots,
   newAssistantMessage,
@@ -669,17 +671,33 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#threadToBot.delete(previous.threadId);
         this.#loadedThreads.delete(previous.threadId);
       }
-      if (previous.threadId || this.#mailbox.conversationMessages(bot.id).length > 0) {
+      const messages = this.#mailbox.conversationMessages(bot.id);
+      if (previous.threadId || messages.length > 0) {
+        const earlierBreak = previous.conversationBreak;
+        const earlierStart = earlierBreak ? Date.parse(earlierBreak.at) : Number.NaN;
+        const earlierCarried = new Set(earlierBreak?.carriedDeliveryIds ?? []);
+        // Nothing was said since the last change: the history still stays where that one left it.
+        const unchangedSinceBreak =
+          earlierBreak &&
+          !previous.threadId &&
+          messages.every(
+            (message) =>
+              Date.parse(message.createdAt) < earlierStart || earlierCarried.has(message.id),
+          );
+        const waiting = (status: string) => ["queued", "starting", "running"].includes(status);
         bot = await this.#store.setConversationBreak(bot.id, {
           at: new Date().toISOString(),
-          fromModel: previous.model,
+          fromModel: unchangedSinceBreak ? earlierBreak.fromModel : previous.model,
           toModel: bot.model,
-          carriedDeliveryIds: this.#mailbox
-            .listQueue(bot.id)
-            .deliveries.filter((delivery) =>
-              ["queued", "starting", "running"].includes(delivery.status),
+          // Deliveries to this agent and messages it sent to others that are still waiting.
+          carriedDeliveryIds: messages
+            .filter((message) =>
+              message.delivery
+                ? waiting(message.delivery.status)
+                : message.exchange?.direction === "outgoing" &&
+                  message.exchange.deliveries.some((delivery) => waiting(delivery.status)),
             )
-            .map((delivery) => delivery.id),
+            .map((message) => message.id),
         });
       }
       this.#resetConversation(bot.id);
@@ -2473,7 +2491,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       await this.#mailbox.markRunning(delivery.id, response.turn.id);
       // A conversation read during the awaits may have replaced the snapshot taken above.
       const current = this.#ensureSnapshot(bot.id, threadId);
-      current.activeTurnId = response.turn.id;
+      // The runtime may have died while the turn was recorded: its exit already ended the turn on
+      // screen, and its delivery awaits recovery. A dead turn must not own the conversation again,
+      // or the recovered reply would never replace its stopped one.
+      if (this.#clients.get(client.provider) === client) current.activeTurnId = response.turn.id;
       this.#syncDeliveryMessage(current, delivery.id);
       this.#emitQueue(bot.id);
       this.#emitConversation(current);
@@ -2767,7 +2788,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       conversationBreak.toModel;
     const earlier = providerLabel(providerOfModel(conversationBreak.fromModel));
     return {
-      id: `conversation-break-${conversationBreak.at}`,
+      id: `${CONVERSATION_BREAK_ID_PREFIX}${conversationBreak.at}`,
       author: "system",
       source: "system",
       text: `Switched to ${model}. New conversation; earlier history stays with ${earlier}.`,
@@ -2790,7 +2811,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (conversationBreak) {
       const note = this.#conversationBreakNote(conversationBreak);
       snapshot.messages = snapshot.messages.filter(
-        (message) => !message.id.startsWith("conversation-break-") || message.id === note.id,
+        (message) => !isConversationBreakNote(message) || message.id === note.id,
       );
       if (!snapshot.messages.some((message) => message.id === note.id)) {
         snapshot.messages.push(note);

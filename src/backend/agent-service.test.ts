@@ -3773,10 +3773,12 @@ describe.sequential("AgentService fallback model", () => {
     const switched = conversationEvents().at(-1);
     expect(switched?.revision).toBeGreaterThan(before.revision);
     expect(switched?.threadId).toBeNull();
+    // The message the agent sent Scout still waits for Scout, so it stays, after the note.
     expect(switched?.messages.map((message) => message.text)).toEqual([
       expect.stringMatching(
         /^Switched to .+\. New conversation; earlier history stays with GitHub Copilot\.$/,
       ),
+      "Please check the numbers",
     ]);
     expect(switched?.messages[0]).toMatchObject({ author: "system", itemType: "notice" });
 
@@ -3810,6 +3812,7 @@ describe.sequential("AgentService fallback model", () => {
     expect(live?.threadId).toBe(claude.threadId);
     expect(texts(live)).toEqual([
       expect.stringMatching(/^Switched to /),
+      "Please check the numbers",
       "Reply with exactly: LUNA AFTER SWITCH OK",
       "LUNA AFTER SWITCH OK",
     ]);
@@ -3841,6 +3844,7 @@ describe.sequential("AgentService fallback model", () => {
     const changed = await service.readConversation("chief");
     expect(changed.messages.map((message) => message.text)).toEqual([
       expect.stringMatching(/earlier history stays with GitHub Copilot\.$/),
+      "Please check the numbers",
     ]);
 
     const fresh = await service.createBot();
@@ -3849,6 +3853,140 @@ describe.sequential("AgentService fallback model", () => {
       service.listBots().find((bot) => bot.id === fresh.id)?.conversationBreak,
     ).toBeUndefined();
     expect((await service.readConversation(fresh.id)).messages).toEqual([]);
+  });
+
+  /** A service with Copilot and Claude, and the agents "chief" and "sales". */
+  async function twoProviders() {
+    const copilot = fakeCopilot();
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      providers: { ...copilot.options.providers, claude: claude.runtime },
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await store.getOrCreate("sales", "Sales");
+    return { service, copilot, claude };
+  }
+
+  it("carries deliveries queued, starting or running at a provider change, after its note", async () => {
+    const { service, copilot, claude } = await twoProviders();
+    const status = (botId: string, id: string) =>
+      service.listQueue(botId).deliveries.find((delivery) => delivery.id === id)?.status;
+    const texts = (snapshot: ConversationSnapshot) =>
+      snapshot.messages.map((message) => message.text);
+
+    // Sales runs a Copilot turn.
+    await service.updateBot({ botId: "sales", model: "copilot:gpt-5.4" });
+    const running = (await service.sendMessage({ botId: "sales", text: "Running one" }))
+      .deliveries[0]?.id as string;
+    await waitFor(() => status("sales", running) === "running");
+    await waitFor(() => (copilot.sdks[0]?.sessions.at(-1)?.sent.length ?? 0) > 0);
+
+    // Chief's Claude turn is starting, and another message waits behind it.
+    let releaseStart: () => void = () => undefined;
+    claude.turnStartGate = new Promise<void>((resolve) => {
+      releaseStart = resolve;
+    });
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const starting = (await service.sendMessage({ botId: "chief", text: "Starting one" }))
+      .deliveries[0]?.id as string;
+    await waitFor(() => claude.turns.length === 1);
+    expect(status("chief", starting)).toBe("starting");
+    const queued = (await service.sendMessage({ botId: "chief", text: "Queued one" })).deliveries[0]
+      ?.id as string;
+    expect(status("chief", queued)).toBe("queued");
+
+    await service.updateBot({ botId: "sales", model: "claude-opus-5" });
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+
+    const breakOf = (botId: string) =>
+      service.listBots().find((bot) => bot.id === botId)?.conversationBreak;
+    expect(breakOf("sales")?.carriedDeliveryIds).toEqual([running]);
+    expect(breakOf("chief")?.carriedDeliveryIds).toEqual([starting, queued]);
+    // They were sent before the change, yet the new conversation starts at its note.
+    expect(texts(await service.readConversation("sales"))).toEqual([
+      expect.stringMatching(/^Switched to .+ earlier history stays with GitHub Copilot\.$/),
+      "Running one",
+    ]);
+    expect(texts(await service.readConversation("chief"))).toEqual([
+      expect.stringMatching(/^Switched to .+ earlier history stays with Claude\.$/),
+      "Starting one",
+      "Queued one",
+    ]);
+    releaseStart();
+  });
+
+  it("keeps the new conversation when a read of the old thread finishes after the change", async () => {
+    const { service, claude } = await twoProviders();
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const deliveryId = (await service.sendMessage({ botId: "chief", text: "Old question" }))
+      .deliveries[0]?.id as string;
+    await waitFor(() => claude.turns.length === 1);
+    const reply = { id: "reply-1", type: "agentMessage", text: "Old answer" };
+    claude.client?.emit("notification", {
+      method: "item/completed",
+      params: { threadId: claude.threadId, turnId: "claude-turn-1", item: reply },
+    });
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: "claude-turn-1", status: "completed" } },
+    });
+    await waitFor(
+      () =>
+        service.listQueue("chief").deliveries.find((d) => d.id === deliveryId)?.status ===
+        "completed",
+    );
+    claude.readTurns = [
+      {
+        id: "claude-turn-1",
+        status: "completed",
+        items: [
+          {
+            id: "user-1",
+            type: "userMessage",
+            clientId: deliveryId,
+            content: [{ type: "text", text: "Old question" }],
+          },
+          reply,
+        ],
+      },
+    ];
+
+    // The person reloads; the old thread is still being read when the provider changes.
+    claude.reads = 0;
+    let releaseRead: () => void = () => undefined;
+    claude.readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const reading = service.readConversation("chief");
+    await waitFor(() => claude.reads === 1);
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    releaseRead();
+    const read = await reading;
+
+    const note = expect.stringMatching(/^Switched to .+ earlier history stays with Claude\.$/);
+    expect(read.threadId).toBeNull();
+    expect(read.messages.map((message) => message.text)).toEqual([note]);
+    const later = await service.readConversation("chief");
+    expect(later.threadId).toBeNull();
+    expect(later.messages.map((message) => message.text)).toEqual([note]);
+  });
+
+  it("names where the history stays when the agent switches back before anything new was said", async () => {
+    const { service } = await failCopilotReply();
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    const bot = service.listBots().find((candidate) => candidate.id === "chief");
+    expect(bot?.conversationBreak).toMatchObject({
+      fromModel: "copilot:gpt-5.4",
+      toModel: "copilot:gpt-5.4",
+    });
+    const back = await service.readConversation("chief");
+    expect(back.messages.map((message) => message.text)).toEqual([
+      expect.stringMatching(/^Switched to .+ earlier history stays with GitHub Copilot\.$/),
+      "Please check the numbers",
+    ]);
   });
 
   it("keeps a failure that reached the provider, with its journal, over a later unsent one", async () => {
@@ -4178,6 +4316,10 @@ function fakeClaudeRuntime() {
     responses: [] as Array<{ id: unknown; result: unknown }>,
     /** When set, turn/start is recorded but answers only once this settles. */
     turnStartGate: null as Promise<void> | null,
+    /** When set, thread/read answers only once this settles. */
+    readGate: null as Promise<void> | null,
+    /** The thread/read requests received. */
+    reads: 0,
     runtime: null as unknown as NonNullable<AgentServiceOptions["providers"]>["claude"],
   };
   state.runtime = {
@@ -4201,8 +4343,12 @@ function fakeClaudeRuntime() {
             case "thread/start":
             case "thread/resume":
               return { thread: { id: state.threadId } };
-            case "thread/read":
-              return { thread: { id: state.threadId, turns: state.readTurns } };
+            case "thread/read": {
+              const thread = { id: state.threadId, turns: state.readTurns };
+              state.reads += 1;
+              if (state.readGate) await state.readGate;
+              return { thread };
+            }
             case "turn/start": {
               const id = `claude-turn-${state.turns.length + 1}`;
               state.turns.push(id);
