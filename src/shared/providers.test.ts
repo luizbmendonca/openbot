@@ -11,6 +11,7 @@ import {
   isLazyProvider,
   providerInstallCommand,
   providerOfModel,
+  providerUpdateCommand,
   qualifyCopilotModel,
   qualifyGeminiModel,
   qualifyGrokModel,
@@ -120,5 +121,11 @@ describe("agent providers", () => {
     expect(providerInstallCommand("grok", "linux")).toBe(
       "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
     );
+  });
+
+  it("updates an outdated CLI with the install command, except where the update differs", () => {
+    expect(providerUpdateCommand("copilot", "win32")).toBe("winget upgrade GitHub.Copilot");
+    expect(providerUpdateCommand("copilot", "darwin")).toBe("npm install -g @github/copilot");
+    expect(providerUpdateCommand("codex", "win32")).toBe("npm install -g @openai/codex");
   });
 });

@@ -227,7 +227,7 @@ export class CopilotRuntimeInstaller {
     const directory = this.installDirectory;
     if (!platform || !directory) {
       throw new CodexCliError(
-        "GitHub Copilot CLI was not found, and Bastion has no Copilot runtime for this computer. Install the Copilot CLI, run `copilot login`, then restart Bastion.",
+        "GitHub Copilot CLI was not found, and Bastion has no Copilot runtime for this computer. Install the Copilot CLI, run `copilot login`, then check again in Providers.",
         "missing",
       );
     }

@@ -12,8 +12,8 @@ import {
   AGENT_PROVIDERS,
   type AgentProviderDefinition,
   BETA_PROVIDER_NOTE,
-  isLazyProvider,
   providerInstallCommand,
+  providerUpdateCommand,
 } from "../../../shared/providers";
 import { errorMessage } from "../errors";
 import {
@@ -36,6 +36,9 @@ interface ProvidersPanelProps {
   onClose: () => void;
 }
 
+/** Where a provider's card is listed. */
+type ProviderSection = "connected" | "not-checked" | "add";
+
 interface ProviderEntry {
   id: AgentProviderId;
   definition: AgentProviderDefinition;
@@ -48,8 +51,16 @@ const FOCUS_CHECK_INTERVAL_MS = 5_000;
 
 const COPY_FEEDBACK_MS = 1_400;
 
+function sectionOf(state: AgentProviderState): ProviderSection {
+  if (state === "available") return "connected";
+  // Installed or not, Bastion has not looked at these yet: it checks them when an agent uses one.
+  if (state === "not-started" || state === "checking") return "not-checked";
+  return "add";
+}
+
 /**
- * Every agent provider: the connected ones, and the others with the exact steps to connect them.
+ * Every agent provider: the connected ones, the ones not checked yet this session, and the others
+ * with the exact steps to connect them.
  * Each section is a list of provider cards, so other kinds of provider can get their own section.
  */
 export function ProvidersPanel(props: ProvidersPanelProps) {
@@ -57,11 +68,17 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
   const [checking, setChecking] = createSignal<ReadonlySet<AgentProviderId>>(new Set());
   const [cardErrors, setCardErrors] = createSignal<Partial<Record<AgentProviderId, string>>>({});
   const [savingDefault, setSavingDefault] = createSignal<AgentProviderId | null>(null);
+  // While the person checks a provider, its card stays in the section it was in.
+  const [heldSections, setHeldSections] = createSignal<
+    Partial<Record<AgentProviderId, ProviderSection>>
+  >({});
   const [copied, setCopied] = createSignal<string | null>(null);
+  const [copyErrors, setCopyErrors] = createSignal<Record<string, string>>({});
   const [notice, setNotice] = createSignal("");
   const [error, setError] = createSignal("");
   let dialog: HTMLElement | undefined;
-  let lastFocusCheck = 0;
+  /** When window focus last checked each provider. */
+  const lastFocusChecks = new Map<AgentProviderId, number>();
 
   const entries = createMemo<ProviderEntry[]>(() =>
     AGENT_PROVIDER_IDS.map((id) => {
@@ -74,17 +91,20 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
       };
     }),
   );
+  const sectionOfEntry = (entry: ProviderEntry): ProviderSection => {
+    const held = heldSections()[entry.id];
+    return held && entry.state === "checking" ? held : sectionOf(entry.state);
+  };
   // Ids, not entries, so a status update keeps each card (and its focus) in place.
-  const connected = createMemo(() =>
-    entries()
-      .filter((entry) => entry.state === "available")
-      .map((entry) => entry.id),
-  );
-  const notConnected = createMemo(() =>
-    entries()
-      .filter((entry) => entry.state !== "available")
-      .map((entry) => entry.id),
-  );
+  const idsIn = (section: ProviderSection) =>
+    createMemo(() =>
+      entries()
+        .filter((entry) => sectionOfEntry(entry) === section)
+        .map((entry) => entry.id),
+    );
+  const connected = idsIn("connected");
+  const notChecked = idsIn("not-checked");
+  const toAdd = idsIn("add");
   const entryOf = (id: AgentProviderId) =>
     entries().find((entry) => entry.id === id) as ProviderEntry;
   const stateOf = (id: AgentProviderId) => entryOf(id).state;
@@ -99,6 +119,8 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
   async function check(id: AgentProviderId): Promise<void> {
     if (checking().has(id)) return;
     setChecking(new Set([...checking(), id]));
+    const section = sectionOf(stateOf(id));
+    setHeldSections((current) => ({ ...current, [id]: section }));
     setCardErrors((current) => ({ ...current, [id]: undefined }));
     setNotice("");
     try {
@@ -118,6 +140,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
       const next = new Set(checking());
       next.delete(id);
       setChecking(next);
+      setHeldSections((current) => ({ ...current, [id]: undefined }));
     }
   }
 
@@ -139,36 +162,51 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
   async function copy(key: string, text: string): Promise<void> {
     try {
       await writeClipboard(text);
+      setCopyErrors((current) => {
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
       setCopied(key);
       window.setTimeout(() => {
         if (copied() === key) setCopied(null);
       }, COPY_FEEDBACK_MS);
-    } catch (cause) {
-      setError(errorMessage(cause, `${APP_NAME} could not copy the command.`));
+    } catch {
+      if (copied() === key) setCopied(null);
+      setCopyErrors((current) => ({
+        ...current,
+        [key]: `${APP_NAME} could not copy the command. Select it and copy it yourself.`,
+      }));
     }
   }
 
   onMount(() => {
     dialog?.focus();
-    // Back from a terminal: check the providers whose steps are open, once per focus burst.
+    // Back from a terminal: check the providers whose steps are open, each once per focus burst.
     const handleFocus = () => {
       const now = Date.now();
-      if (now - lastFocusCheck < FOCUS_CHECK_INTERVAL_MS) return;
-      const targets = [...expanded()].filter(
-        (id) => stateOf(id) !== "available" && stateOf(id) !== "checking" && !checking().has(id),
-      );
-      if (!targets.length) return;
-      lastFocusCheck = now;
-      for (const id of targets) void check(id);
+      for (const id of expanded()) {
+        if (stateOf(id) === "available" || stateOf(id) === "checking" || checking().has(id)) {
+          continue;
+        }
+        if (now - (lastFocusChecks.get(id) ?? 0) < FOCUS_CHECK_INTERVAL_MS) continue;
+        lastFocusChecks.set(id, now);
+        void check(id);
+      }
     };
+    // Escape closes this panel only: caught first, it never reaches the window's other handlers
+    // (the conversation's browser panel, the sidebar's menus).
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") props.onClose();
+      if (event.key !== "Escape") return;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      props.onClose();
     };
     window.addEventListener("focus", handleFocus);
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
     onCleanup(() => {
       window.removeEventListener("focus", handleFocus);
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keydown", handleKeyDown, { capture: true });
     });
   });
 
@@ -179,6 +217,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
     const entry = () => entryOf(id);
     const label = AGENT_PROVIDERS[id].label;
     const isConnected = () => entry().state === "available";
+    const notCheckedYet = () => sectionOfEntry(entry()) === "not-checked";
     const isDefault = () => props.preferredProvider === id;
     const open = () => !isConnected() && expanded().has(id);
     const busy = () => checking().has(id) || entry().state === "checking";
@@ -192,23 +231,22 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
         .filter(Boolean)
         .join(" · ");
     };
-    const lazyNote = () =>
-      entry().state === "not-started" && isLazyProvider(id)
-        ? `${APP_NAME} checks ${label} when you choose it. Use Check again to check it now.`
-        : null;
     const steps = () => {
       const definition = entry().definition;
+      const outdated = entry().state === "outdated";
       return [
         {
           key: `${id}-install`,
-          title: `${entry().state === "outdated" ? "Update" : "Install"} ${definition.runtimeLabel} in ${terminal()}`,
-          command: providerInstallCommand(id, props.platform),
-          copyLabel: `Copy ${label} install command`,
+          title: `${outdated ? "Update" : "Install"} ${definition.runtimeLabel} in ${terminal()}`,
+          command: outdated
+            ? providerUpdateCommand(id, props.platform)
+            : providerInstallCommand(id, props.platform),
+          copyLabel: `Copy ${label} ${outdated ? "update" : "install"} command`,
           note: null as string | null,
         },
         {
           key: `${id}-sign-in`,
-          title: definition.signInNote ? `Run it and sign in` : "Sign in",
+          title: "Sign in",
           command: definition.signInCommand,
           copyLabel: `Copy ${label} sign-in command`,
           note: definition.signInNote ?? null,
@@ -220,13 +258,19 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
       <button
         type="button"
         class="provider-card-action"
-        aria-label={`Check ${label} again`}
+        classList={{ "provider-card-connect": notCheckedYet() }}
+        aria-label={notCheckedYet() ? `Check ${label} now` : `Check ${label} again`}
         disabled={busy()}
         onClick={() => void check(id)}
       >
-        {busy() ? "Checking…" : "Check again"}
+        {busy() ? "Checking…" : notCheckedYet() ? "Check now" : "Check again"}
       </button>
     );
+    const statusLabel = () => {
+      if (isConnected()) return "Connected";
+      if (entry().state === "not-started") return "Not checked";
+      return providerStatusLabel(entry().state);
+    };
 
     return (
       <li
@@ -255,13 +299,15 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
             <Show when={!isConnected() && entry().status?.message}>
               {(message) => <small class="provider-card-message">{message()}</small>}
             </Show>
-            <Show when={lazyNote()}>
-              {(note) => <small class="provider-card-message">{note()}</small>}
+            <Show when={notCheckedYet()}>
+              <small class="provider-card-message">
+                {APP_NAME} checks {label} when an agent uses it.
+              </small>
             </Show>
           </span>
           <span class={`provider-picker-status provider-picker-status-${entry().state}`}>
             <i aria-hidden="true" />
-            {isConnected() ? "Connected" : providerStatusLabel(entry().state)}
+            {statusLabel()}
           </span>
         </div>
 
@@ -284,7 +330,20 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
           >
             <span class="provider-default-marker">Default for new agents</span>
           </Show>
-          <Show when={!isConnected()}>
+          <Show when={notCheckedYet()}>
+            <Show when={!open()}>{checkButton()}</Show>
+            <button
+              type="button"
+              class="provider-card-action provider-card-secondary"
+              aria-expanded={open()}
+              aria-controls={`provider-${id}-steps`}
+              aria-label={open() ? `Hide how to connect ${label}` : `How to connect ${label}`}
+              onClick={() => toggle(id)}
+            >
+              {open() ? "Hide steps" : "How to connect"}
+            </button>
+          </Show>
+          <Show when={!isConnected() && !notCheckedYet()}>
             <button
               type="button"
               class="provider-card-action provider-card-connect"
@@ -322,6 +381,13 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
                   </span>
                   <Show when={step.note}>
                     {(note) => <small class="provider-connect-step-note">{note()}</small>}
+                  </Show>
+                  <Show when={copyErrors()[step.key]}>
+                    {(message) => (
+                      <p class="initial-setup-error" role="alert">
+                        {message()}
+                      </p>
+                    )}
                   </Show>
                 </li>
               )}
@@ -381,14 +447,29 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
           </Show>
         </section>
 
+        <Show when={notChecked().length}>
+          <section class="providers-section" aria-labelledby="providers-not-checked-title">
+            <h2 id="providers-not-checked-title">Not checked yet</h2>
+            <ul class="provider-card-list">
+              <For each={notChecked()}>{(id) => <ProviderCard id={id} />}</For>
+            </ul>
+          </section>
+        </Show>
+
         <section class="providers-section" aria-labelledby="providers-add-title">
           <h2 id="providers-add-title">Add a provider</h2>
           <Show
-            when={notConnected().length}
-            fallback={<p class="connections-empty">Every provider is connected.</p>}
+            when={toAdd().length}
+            fallback={
+              <p class="connections-empty">
+                {notChecked().length
+                  ? "Every other provider is connected or not checked yet."
+                  : "Every provider is connected."}
+              </p>
+            }
           >
             <ul class="provider-card-list">
-              <For each={notConnected()}>{(id) => <ProviderCard id={id} />}</For>
+              <For each={toAdd()}>{(id) => <ProviderCard id={id} />}</For>
             </ul>
           </Show>
         </section>
@@ -418,6 +499,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
   );
 }
 
+/** Copies text, or throws when neither the Clipboard API nor the copy command could. */
 async function writeClipboard(text: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(text);
@@ -428,7 +510,10 @@ async function writeClipboard(text: string): Promise<void> {
   input.style.position = "fixed";
   input.style.opacity = "0";
   document.body.append(input);
-  input.select();
-  document.execCommand("copy");
-  input.remove();
+  try {
+    input.select();
+    if (!document.execCommand("copy")) throw new Error("The copy command was refused.");
+  } finally {
+    input.remove();
+  }
 }

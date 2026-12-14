@@ -238,11 +238,13 @@ function RestoreIcon() {
   );
 }
 
-function PermissionsIcon() {
+/** A chip: the AI providers agents run on. */
+function ProvidersIcon() {
   return (
     <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
-      <path d="M10 2.9 15.5 5v4.6c0 3.6-2.2 6.3-5.5 7.5-3.3-1.2-5.5-3.9-5.5-7.5V5L10 2.9Z" />
-      <path d="m7.6 9.9 1.5 1.5 3.3-3.4" />
+      <rect x="5.5" y="5.5" width="9" height="9" rx="1.5" />
+      <path d="M8.5 8.5h3v3h-3z" />
+      <path d="M8 3v2.5M12 3v2.5M8 14.5V17M12 14.5V17M3 8h2.5M3 12h2.5M14.5 8H17M14.5 12H17" />
     </svg>
   );
 }
@@ -662,7 +664,7 @@ export function Sidebar(props: SidebarProps) {
                 props.onOpenProviders();
               }}
             >
-              <PermissionsIcon />
+              <ProvidersIcon />
               <span>Providers</span>
             </button>
             <button

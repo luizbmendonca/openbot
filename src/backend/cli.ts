@@ -120,7 +120,7 @@ export async function resolveCodexCli(): Promise<CodexCliInfo> {
   }
 
   throw new CodexCliError(
-    `Codex CLI was not found. Install it with \`${providerInstallCommand("codex", process.platform)}\`, run \`codex login\`, then restart Bastion.`,
+    `Codex CLI was not found. Install it with \`${providerInstallCommand("codex", process.platform)}\`, run \`codex login\`, then check again in Providers.`,
     "missing",
   );
 }
@@ -149,7 +149,7 @@ export async function resolveClaudeCli(): Promise<ClaudeCliInfo> {
   }
 
   throw new CodexCliError(
-    `Claude CLI was not found. Install Claude Code with \`${providerInstallCommand("claude", process.platform)}\`, run \`claude auth login\`, then restart Bastion.`,
+    `Claude CLI was not found. Install Claude Code with \`${providerInstallCommand("claude", process.platform)}\`, run \`claude auth login\`, then check again in Providers.`,
     "missing",
   );
 }
@@ -187,7 +187,7 @@ export async function resolveCopilotCli(lookup: CopilotCliLookup = {}): Promise<
         known ?? parseCopilotVersion(await readCliVersion(candidate, copilotSpawnEnv(candidate)));
       if (!isAtLeast(version, MINIMUM_COPILOT_VERSION)) {
         throw new CodexCliError(
-          `Copilot CLI ${version} is too old. Run \`copilot update\` and restart Bastion.`,
+          `Copilot CLI ${version} is too old. Run \`copilot update\`, then check again in Providers.`,
           "outdated",
         );
       }
@@ -212,12 +212,12 @@ export async function resolveCopilotCli(lookup: CopilotCliLookup = {}): Promise<
 
   if (shellOnly) {
     throw new CodexCliError(
-      `Bastion cannot start the npm script install of GitHub Copilot CLI. Install it with \`${providerInstallCommand("copilot", "win32")}\`, run \`copilot login\`, then restart Bastion.`,
+      `Bastion cannot start the npm script install of GitHub Copilot CLI. Install it with \`${providerInstallCommand("copilot", "win32")}\`, run \`copilot login\`, then check again in Providers.`,
       "missing",
     );
   }
   throw new CodexCliError(
-    `GitHub Copilot CLI was not found. Install it with \`${providerInstallCommand("copilot", process.platform)}\`, run \`copilot login\`, then restart Bastion.`,
+    `GitHub Copilot CLI was not found. Install it with \`${providerInstallCommand("copilot", process.platform)}\`, run \`copilot login\`, then check again in Providers.`,
     "missing",
   );
 }

@@ -12,6 +12,7 @@ import {
   AGENT_PROVIDERS,
   LAZY_AGENT_PROVIDERS,
 } from "../../../shared/providers";
+import { errorMessage } from "../errors";
 import {
   capabilitySummary,
   fallbackProviderState,
@@ -121,7 +122,7 @@ export function InitialSetup(props: InitialSetupProps) {
     try {
       await props.onRetryProvider?.(option.id);
     } catch (cause) {
-      setError(ipcErrorMessage(errorMessage(cause, `${APP_NAME} could not retry ${option.name}.`)));
+      setError(errorMessage(cause, `${APP_NAME} could not retry ${option.name}.`));
     } finally {
       setRetrying(false);
     }
@@ -135,7 +136,7 @@ export function InitialSetup(props: InitialSetupProps) {
     try {
       await props.onSave(provider);
     } catch (cause) {
-      setError(ipcErrorMessage(errorMessage(cause, `${APP_NAME} could not save your provider.`)));
+      setError(errorMessage(cause, `${APP_NAME} could not save your provider.`));
       setSaving(false);
     }
   }
@@ -230,13 +231,4 @@ export function InitialSetup(props: InitialSetupProps) {
 
 function providerName(provider: AgentProviderId | null): string {
   return AGENT_PROVIDERS[provider ?? "codex"].label;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error ? error.message : fallback;
-}
-
-/** Electron prefixes errors thrown in the main process; show the person only the reason. */
-function ipcErrorMessage(message: string): string {
-  return message.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "");
 }

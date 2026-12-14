@@ -518,6 +518,11 @@ textarea {
   background: #fff;
 }
 
+.provider-card-secondary {
+  border-color: transparent;
+  background: transparent;
+}
+
 .provider-default-marker {
   border-radius: 999px;
   padding: 3px 9px;

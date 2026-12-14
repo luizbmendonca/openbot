@@ -16,13 +16,12 @@ export interface AgentProviderDefinition {
   runtimeLabel: string;
   /** Command the user runs to sign in to the provider's CLI. */
   signInCommand: string;
-  /**
-   * How signing in works when the CLI has no sign-in command of its own and asks on its first run;
-   * the screen shows it next to signInCommand instead of presenting that as a login command.
-   */
+  /** A short note the screen shows under signInCommand, such as another way to sign in. */
   signInNote?: string;
-  /** Command that installs (or updates) the provider's CLI, per platform family. */
+  /** Command that installs the provider's CLI, per platform family. */
   installCommands: ProviderInstallCommands;
+  /** Command that updates an outdated CLI, where it differs from the install command. */
+  updateCommands?: Partial<ProviderInstallCommands>;
   /** Model new agents of this provider start with; null when the catalog decides. */
   defaultModel: AgentModelId | null;
   capabilities: AgentProviderCapabilities;
@@ -97,6 +96,8 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
       unix: "npm install -g @github/copilot",
       windows: "winget install GitHub.Copilot",
     },
+    // winget only updates an installed package with `upgrade`; npm reinstalls the latest.
+    updateCommands: { windows: "winget upgrade GitHub.Copilot" },
     defaultModel: "copilot:auto",
     capabilities: {
       workspaceTools: true,
@@ -113,9 +114,9 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
     label: "Gemini",
     // Google ended Gemini CLI for personal accounts; Antigravity CLI (`agy acp`) serves Gemini.
     runtimeLabel: "Antigravity CLI",
-    signInCommand: "agy",
-    signInNote:
-      "Antigravity CLI has no separate sign-in command: run it and sign in with your Google account when it asks.",
+    // https://antigravity.google/docs/cli/acp.md: `agy acp --login` for a personal Google account.
+    signInCommand: "agy acp --login",
+    signInNote: "Or run `agy` and sign in with your Google account when it asks.",
     // https://antigravity.google/docs/getting-started?tab=cli
     installCommands: {
       unix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
@@ -247,4 +248,11 @@ export function providerLabel(provider: AgentProviderId): string {
 export function providerInstallCommand(provider: AgentProviderId, platform: string): string {
   const commands = AGENT_PROVIDERS[provider].installCommands;
   return platform === "win32" ? commands.windows : commands.unix;
+}
+
+/** The command that updates an outdated provider CLI on a platform (`process.platform` values). */
+export function providerUpdateCommand(provider: AgentProviderId, platform: string): string {
+  const commands = AGENT_PROVIDERS[provider].updateCommands;
+  const update = platform === "win32" ? commands?.windows : commands?.unix;
+  return update ?? providerInstallCommand(provider, platform);
 }
