@@ -6,7 +6,7 @@ import type {
   AgentProviderStatus,
   AgentStatus,
 } from "../../../shared/ipc";
-import { isClaudeModel } from "../../../shared/ipc";
+import { AGENT_PROVIDERS, providerOfModel, unqualifyModel } from "../../../shared/providers";
 
 interface ProviderModelPickerProps {
   value: AgentModelId;
@@ -17,14 +17,12 @@ interface ProviderModelPickerProps {
   label?: string;
   disabled?: boolean;
   disabledReason?: string;
+  /** Warn that a model of another provider starts without this agent's history. */
+  warnOnProviderSwitch?: boolean;
   onChange: (model: AgentModelId) => void;
 }
 
-const PROVIDERS: AgentProviderId[] = ["claude", "codex"];
-const DEFAULT_MODELS: Record<AgentProviderId, AgentModelId> = {
-  claude: "claude-opus-5",
-  codex: "gpt-5.6-luna",
-};
+const PROVIDERS: AgentProviderId[] = ["claude", "codex", "copilot"];
 
 export function ProviderModelPicker(props: ProviderModelPickerProps) {
   const [open, setOpen] = createSignal(false);
@@ -45,7 +43,11 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
   const railStatus = createMemo(() =>
     providerAvailability(props.agentStatus, props.modelOptions, railProvider()),
   );
-  const railAvailable = createMemo(() => railStatus().state === "available");
+  // A lazy provider that has not started yet connects when one of its models is chosen.
+  const railAvailable = createMemo(() => ["available", "not-started"].includes(railStatus().state));
+  const switchesProvider = createMemo(
+    () => props.warnOnProviderSwitch !== false && railProvider() !== activeProvider(),
+  );
 
   createEffect(() => {
     const provider = activeProvider();
@@ -212,6 +214,12 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
               <strong>{providerName(railProvider())}</strong>
               <span>{providerSummary(railProvider(), railStatus())}</span>
             </div>
+            <Show when={switchesProvider()}>
+              <p class="provider-model-switch-warning" role="note">
+                Switching to {providerName(railProvider())} starts a new conversation without this
+                agent's history.
+              </p>
+            </Show>
             <div
               class="provider-model-list"
               role="listbox"
@@ -232,8 +240,8 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                       class="provider-model-option"
                       classList={{ "provider-model-option-selected": selected() }}
                       aria-label={`${displayModelName(model.name, model.id)}${
-                        model.id === DEFAULT_MODELS[railProvider()] ? ", default" : ""
-                      }`}
+                        model.id === defaultModel(railProvider()) ? ", default" : ""
+                      }${multiplierLabel(model) ? `, ${multiplierLabel(model)}` : ""}`}
                       aria-selected={selected()}
                       disabled={!railAvailable()}
                       tabIndex={firstFocusable() ? 0 : -1}
@@ -256,8 +264,11 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
                     >
                       <span class="provider-model-option-name">
                         <span>{displayModelName(model.name, model.id)}</span>
-                        <Show when={model.id === DEFAULT_MODELS[railProvider()]}>
+                        <Show when={model.id === defaultModel(railProvider())}>
                           <small>default</small>
+                        </Show>
+                        <Show when={multiplierLabel(model)}>
+                          {(label) => <small class="provider-model-multiplier">{label()}</small>}
                         </Show>
                       </span>
                       <Show when={selected()}>
@@ -295,10 +306,13 @@ function providerAvailability(
 }
 
 function providerSummary(provider: AgentProviderId, status: AgentProviderStatus): string {
+  const runtime = AGENT_PROVIDERS[provider].runtimeLabel;
   if (status.state === "available") {
-    return status.version
-      ? `${status.version} (${provider === "claude" ? "Claude Code" : "Codex CLI"})`
-      : `${provider === "claude" ? "Claude Code" : "Codex CLI"} ready`;
+    const ready = status.version ? `${status.version} (${runtime})` : `${runtime} ready`;
+    return status.account ? `${ready} · ${status.account}` : ready;
+  }
+  if (status.state === "not-started" && !status.message) {
+    return `${runtime} connects when you choose a model`;
   }
   return status.message ?? providerStatusLabel(status.state);
 }
@@ -312,18 +326,51 @@ function providerStatusLabel(state: AgentProviderStatus["state"]): string {
 }
 
 function providerName(provider: AgentProviderId): string {
-  return provider === "claude" ? "Claude" : "Codex";
+  return AGENT_PROVIDERS[provider].label;
 }
 
 function providerForModel(model: AgentModelId): AgentProviderId {
-  return isClaudeModel(model) ? "claude" : "codex";
+  return providerOfModel(model);
 }
 
+function defaultModel(provider: AgentProviderId): AgentModelId | null {
+  return AGENT_PROVIDERS[provider].defaultModel;
+}
+
+/** Copilot bills models in premium requests; the multiplier is shown next to the model. */
+function multiplierLabel(model: AgentModelOption): string | null {
+  const multiplier = model.billingMultiplier;
+  if (typeof multiplier !== "number" || !Number.isFinite(multiplier)) return null;
+  return multiplier === 0 ? "included" : `${multiplier}×`;
+}
+
+/** A model missing from the catalog still shows its id, without the provider prefix. */
 function displayModelName(name: string | undefined, fallback: string): string {
-  return name?.replace(/^[\s:–—-]+/, "") || fallback;
+  return name?.replace(/^[\s:–—-]+/, "") || unqualifyModel(fallback);
 }
 
 function ProviderMark(props: { provider: AgentProviderId; large?: boolean }) {
+  return (
+    <Show when={props.provider !== "copilot"} fallback={<CopilotMark large={props.large} />}>
+      <OpenModelMark provider={props.provider} large={props.large} />
+    </Show>
+  );
+}
+
+function CopilotMark(props: { large?: boolean }) {
+  return (
+    <svg
+      class="provider-model-mark provider-model-mark-copilot"
+      classList={{ "provider-model-mark-large": props.large }}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path d="M12 3.5c-4.1 0-7.5 2.3-7.5 6.2v2.1c-1 .4-1.8 1.4-1.8 2.6v1.5c0 1.2.8 2.2 1.8 2.6 1.6 1.6 4.4 2.5 7.5 2.5s5.9-.9 7.5-2.5c1-.4 1.8-1.4 1.8-2.6v-1.5c0-1.2-.8-2.2-1.8-2.6V9.7c0-3.9-3.4-6.2-7.5-6.2Zm-3.6 5.1c1.4 0 2.4.9 2.4 2.3 0 1.5-1 2.5-2.4 2.5S6 12.4 6 10.9c0-1.4 1-2.3 2.4-2.3Zm7.2 0c1.4 0 2.4.9 2.4 2.3 0 1.5-1 2.5-2.4 2.5s-2.4-1-2.4-2.5c0-1.4 1-2.3 2.4-2.3ZM9.5 15.2h1.6v2.4H9.5v-2.4Zm3.4 0h1.6v2.4h-1.6v-2.4Z" />
+    </svg>
+  );
+}
+
+function OpenModelMark(props: { provider: AgentProviderId; large?: boolean }) {
   return (
     <Show
       when={props.provider === "claude"}

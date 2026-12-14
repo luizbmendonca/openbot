@@ -3,11 +3,13 @@ import { Portal } from "solid-js/web";
 import { APP_NAME } from "../../../shared/branding";
 import type {
   AccountUsage,
+  AccountUsageLimit,
   AgentStatus,
   AppInfo,
   ExternalDestination,
   UpdateStatus,
 } from "../../../shared/ipc";
+import { AGENT_PROVIDERS } from "../../../shared/providers";
 import type { BotProfile } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
 import { BastionMark } from "./BastionMark";
@@ -36,6 +38,28 @@ export type SidebarAgentState =
   | { kind: "working" }
   | { kind: "responded" }
   | { kind: "unread"; count: number };
+
+function providerUsageRow(limit: AccountUsageLimit): { label: string; value: string } {
+  const name = limit.provider ? AGENT_PROVIDERS[limit.provider].label : "Provider";
+  if (limit.state === "unavailable") {
+    return { label: `Usage not reported by ${name}`, value: "—" };
+  }
+  if (limit.unit === "requests") {
+    const label = `${name} premium requests`;
+    if (limit.entitled === null) {
+      return { label, value: limit.used == null ? "Unlimited" : `${limit.used} · unlimited` };
+    }
+    const remaining = limit.primary
+      ? Math.max(0, Math.round(100 - limit.primary.usedPercent))
+      : null;
+    return { label, value: remaining === null ? "—" : `${remaining}% left` };
+  }
+  const window = limit.secondary ?? limit.primary;
+  return {
+    label: `${name} usage`,
+    value: window ? `${Math.max(0, Math.round(100 - window.usedPercent))}% left` : "—",
+  };
+}
 
 function sidebarAgentStateLabel(state: SidebarAgentState): string {
   if (state.kind === "working") return "Thinking";
@@ -216,20 +240,32 @@ export function Sidebar(props: SidebarProps) {
   });
   const accountEmail = createMemo(() => {
     const auth = props.agentStatus.auth;
+    if (auth.kind === "copilot") return auth.login ? `@${auth.login}` : null;
     return auth.kind === "chatgpt" || auth.kind === "claude" ? auth.email : null;
   });
   const accountName = createMemo(() => accountEmail() ?? APP_NAME);
   const accountInitials = createMemo(() => {
-    const localPart = accountEmail()?.split("@")[0] ?? APP_NAME;
+    const localPart = accountEmail()?.replace(/^@/, "").split("@")[0] ?? APP_NAME;
     const parts = localPart.split(/[._\-\s]+/).filter(Boolean);
     return (
       parts.length > 1 ? `${parts[0]?.[0]}${parts[1]?.[0]}` : localPart.slice(0, 2)
     ).toUpperCase();
   });
+  const codexLimits = createMemo(
+    () =>
+      props.accountUsage?.limits.filter(
+        (limit) =>
+          (limit.provider ?? "codex") === "codex" && (limit.state ?? "reported") === "reported",
+      ) ?? [],
+  );
+  /** Rows for the other providers: reported usage, or an explicit "not reported", never 0. */
+  const providerUsageRows = createMemo(() =>
+    (props.accountUsage?.limits ?? [])
+      .filter((limit) => limit.provider && limit.provider !== "codex")
+      .map((limit) => ({ id: limit.id, ...providerUsageRow(limit) })),
+  );
   const weeklyUsage = createMemo(() => {
-    const limit =
-      props.accountUsage?.limits.find((candidate) => candidate.id === "codex") ??
-      props.accountUsage?.limits[0];
+    const limit = codexLimits().find((candidate) => candidate.id === "codex") ?? codexLimits()[0];
     if (!limit) return null;
     return (
       [limit.primary, limit.secondary].find((window) => window?.windowDurationMins === 10_080) ??
@@ -518,6 +554,21 @@ export function Sidebar(props: SidebarProps) {
               <span>{usageLoading() ? "Updating usage…" : "Weekly usage"}</span>
               <small>{weeklyUsageRemaining() === null ? "—" : `${weeklyUsageRemaining()}%`}</small>
             </button>
+            <For each={providerUsageRows()}>
+              {(row) => (
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="account-menu-row"
+                  onClick={() => void refreshUsage()}
+                  disabled={usageLoading() || props.agentStatus.phase !== "ready"}
+                >
+                  <UsageIcon />
+                  <span>{row.label}</span>
+                  <small>{row.value}</small>
+                </button>
+              )}
+            </For>
             <div class="account-menu-separator" />
             <button
               type="button"

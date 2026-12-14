@@ -1,0 +1,884 @@
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import {
+  CopilotClient,
+  type GetAuthStatusResponse,
+  type MessageOptions,
+  type ModelInfo,
+  type PermissionHandler,
+  type ResumeSessionConfig,
+  RuntimeConnection,
+  type SessionConfig,
+  type SessionEvent,
+  type Tool,
+  type ToolResultObject,
+} from "@github/copilot-sdk";
+import { APP_NAME } from "../shared/branding";
+import type { AccountUsageLimit } from "../shared/ipc";
+import { qualifyCopilotModel, unqualifyModel } from "../shared/providers";
+import type { AgentProvider } from "./agent-client";
+import { type CopilotCliInfo, copilotSpawnEnv } from "./cli";
+import {
+  type AppServerNotification,
+  type AppServerRequest,
+  getString,
+  isRecord,
+  type RequestId,
+  type RpcError,
+  type ThreadResponse,
+} from "./protocol";
+
+type ToolBinaryResult = NonNullable<ToolResultObject["binaryResultsForLlm"]>[number];
+type UserInputHandler = NonNullable<SessionConfig["onUserInputRequest"]>;
+
+/** Quota snapshot as `account.getQuota` reports it (experimental in the SDK). */
+export interface CopilotQuotaSnapshot {
+  isUnlimitedEntitlement: boolean;
+  entitlementRequests: number;
+  usedRequests: number;
+  remainingPercentage: number;
+  overage?: number;
+  resetDate?: string;
+}
+
+/** The part of a Copilot SDK session Bastion uses; tests supply a fake. */
+export interface CopilotSdkSession {
+  readonly sessionId: string;
+  send(options: MessageOptions): Promise<string>;
+  abort(): Promise<void>;
+  setModel(model: string, options?: { reasoningEffort?: string }): Promise<void>;
+  getEvents(): Promise<SessionEvent[]>;
+  disconnect(): Promise<void>;
+}
+
+/** The part of the Copilot SDK client Bastion uses; tests supply a fake. */
+export interface CopilotSdkClient {
+  start(): Promise<void>;
+  stop(): Promise<unknown>;
+  ping(): Promise<unknown>;
+  getAuthStatus(): Promise<GetAuthStatusResponse>;
+  listModels(): Promise<ModelInfo[]>;
+  getQuota(): Promise<Record<string, CopilotQuotaSnapshot | undefined>>;
+  createSession(config: SessionConfig): Promise<CopilotSdkSession>;
+  resumeSession(sessionId: string, config: ResumeSessionConfig): Promise<CopilotSdkSession>;
+}
+
+export type CopilotClientFactory = (cli: CopilotCliInfo) => CopilotSdkClient;
+
+export interface CopilotAgentClientOptions {
+  /** How often a live runtime is pinged so a dead CLI is noticed between turns. 0 disables. */
+  healthCheckIntervalMs?: number;
+}
+
+interface ClientEvents {
+  notification: [notification: AppServerNotification];
+  request: [request: AppServerRequest];
+  exit: [error: Error];
+  diagnostic: [message: string];
+}
+
+interface ThreadConfig {
+  cwd: string;
+  model?: string;
+  effort?: string;
+  developerInstructions: string;
+  additionalDirectories: string[];
+  dynamicTools: unknown[];
+}
+
+interface ActiveTurn {
+  id: string;
+  itemId: string;
+  text: string;
+  /** Complete root assistant messages of the turn, by message id, in arrival order. */
+  assistantMessages: Map<string, string>;
+  /** Message id of the streamed deltas; a new message id starts a new paragraph. */
+  streamingMessageId: string | null;
+}
+
+interface ThreadRuntime {
+  id: string;
+  /** Null when the session was opened only to read its history. */
+  config: ThreadConfig | null;
+  session: CopilotSdkSession;
+  activeTurn: ActiveTurn | null;
+}
+
+interface PendingServerRequest {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+}
+
+interface ToolRoute {
+  namespace: string | null;
+  tool: string;
+}
+
+/** Between assistant messages of one turn, so they never run together. */
+const TEXT_SEPARATOR = "\n\n";
+const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 15_000;
+const SUPPORTED_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+export const defaultCopilotClientFactory: CopilotClientFactory = (cli) => {
+  if (cli.executable.toLowerCase().endsWith(".js")) {
+    // The SDK would start a .js entry point with process.execPath, which is Electron itself.
+    throw new Error("Bastion needs the Copilot CLI executable, not a JavaScript entry point.");
+  }
+  const client = new CopilotClient({
+    connection: RuntimeConnection.forStdio({ path: cli.executable }),
+    useLoggedInUser: true,
+    logLevel: "error",
+    env: copilotSpawnEnv(cli.executable),
+    clientInfo: { applicationName: APP_NAME, integrationName: "bastion-agent" },
+  });
+  return {
+    start: () => client.start(),
+    stop: () => client.stop(),
+    ping: () => client.ping(),
+    getAuthStatus: () => client.getAuthStatus(),
+    listModels: () => client.listModels(),
+    getQuota: async () => (await client.rpc.account.getQuota({})).quotaSnapshots,
+    createSession: (config) => client.createSession(config),
+    resumeSession: (sessionId, config) => client.resumeSession(sessionId, config),
+  };
+};
+
+/**
+ * Adapts the GitHub Copilot SDK to the App Server contract AgentService speaks. Sessions are the
+ * provider's own: Bastion keeps only the session id, and Copilot Memory stays off.
+ */
+export class CopilotAgentClient extends EventEmitter<ClientEvents> {
+  readonly provider: AgentProvider = "copilot";
+  readonly #cli: CopilotCliInfo;
+  readonly #createClient: CopilotClientFactory;
+  readonly #healthCheckIntervalMs: number;
+  readonly #threads = new Map<string, ThreadRuntime>();
+  readonly #threadOpenings = new Map<string, Promise<ThreadRuntime>>();
+  readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
+  readonly #models = new Map<string, ModelInfo>();
+  #sdk: CopilotSdkClient | null = null;
+  #healthCheck: NodeJS.Timeout | null = null;
+  #running = false;
+
+  constructor(
+    cli: CopilotCliInfo,
+    createClient: CopilotClientFactory = defaultCopilotClientFactory,
+    options: CopilotAgentClientOptions = {},
+  ) {
+    super();
+    this.#cli = cli;
+    this.#createClient = createClient;
+    this.#healthCheckIntervalMs = options.healthCheckIntervalMs ?? DEFAULT_HEALTH_CHECK_INTERVAL_MS;
+  }
+
+  get running(): boolean {
+    return this.#running;
+  }
+
+  start(): void {
+    this.#running = true;
+  }
+
+  async stop(): Promise<void> {
+    this.#running = false;
+    this.#stopHealthCheck();
+    const sessions = [...this.#threads.values()].map((runtime) => runtime.session);
+    this.#threads.clear();
+    this.#threadOpenings.clear();
+    await Promise.allSettled(sessions.map((session) => session.disconnect()));
+    for (const pending of this.#pendingServerRequests.values()) {
+      pending.reject(new Error("Copilot session stopped."));
+    }
+    this.#pendingServerRequests.clear();
+    const sdk = this.#sdk;
+    this.#sdk = null;
+    if (sdk) await sdk.stop().catch(() => undefined);
+  }
+
+  async request<T>(method: string, params: unknown): Promise<T> {
+    if (!this.#running) throw new Error("GitHub Copilot is not running.");
+    try {
+      return (await this.#dispatch(method, params)) as T;
+    } catch (error) {
+      if (isConnectionClosed(error)) this.#fail(asError(error));
+      throw error;
+    }
+  }
+
+  notify(): void {
+    // The Copilot SDK has no initialized notification.
+  }
+
+  respond(id: RequestId, result: unknown): void {
+    const pending = this.#pendingServerRequests.get(id);
+    if (!pending) return;
+    this.#pendingServerRequests.delete(id);
+    pending.resolve(result);
+  }
+
+  respondError(id: RequestId, error: RpcError): void {
+    const pending = this.#pendingServerRequests.get(id);
+    if (!pending) return;
+    this.#pendingServerRequests.delete(id);
+    pending.reject(new Error(error.message));
+  }
+
+  async #dispatch(method: string, params: unknown): Promise<unknown> {
+    switch (method) {
+      case "initialize": {
+        const sdk = this.#createClient(this.#cli);
+        this.#sdk = sdk;
+        await sdk.start();
+        this.#startHealthCheck();
+        return {};
+      }
+      case "account/read":
+        return this.#readAccount();
+      case "account/rateLimits/read":
+        return { rateLimits: null, rateLimitsByLimitId: null };
+      case "account/usage/read":
+        return { limits: await this.#readUsage() };
+      case "model/list":
+        return { data: await this.#listModels() };
+      case "plugin/list":
+        return { marketplaces: [] };
+      case "thread/start": {
+        const threadId = randomUUID();
+        await this.#openThread(threadId, readThreadConfig(params), false);
+        return { thread: { id: threadId } };
+      }
+      case "thread/resume": {
+        const threadId = requiredString(params, "threadId");
+        await this.#openThread(threadId, readThreadConfig(params), true);
+        return { thread: { id: threadId } };
+      }
+      case "thread/read":
+        return this.#readThread(requiredString(params, "threadId"));
+      case "turn/start":
+        return this.#startTurn(params);
+      case "turn/interrupt": {
+        const runtime = this.#requireThread(requiredString(params, "threadId"));
+        await runtime.session.abort();
+        return {};
+      }
+      case "thread/compact/start":
+        // Copilot manages its own context compaction (infinite sessions).
+        return {};
+      default:
+        throw new Error(`Copilot adapter does not implement ${method}.`);
+    }
+  }
+
+  #requireSdk(): CopilotSdkClient {
+    if (!this.#sdk) throw new Error("GitHub Copilot is not initialized.");
+    return this.#sdk;
+  }
+
+  async #readAccount(): Promise<unknown> {
+    const status = await this.#requireSdk().getAuthStatus();
+    if (!status.isAuthenticated) return { account: null, requiresOpenaiAuth: false };
+    return {
+      account: {
+        type: "copilot",
+        email: null,
+        login: status.login ?? null,
+        host: status.host ?? null,
+        authType: status.authType ?? null,
+        planType: null,
+      },
+      requiresOpenaiAuth: false,
+    };
+  }
+
+  async #listModels(): Promise<unknown[]> {
+    const models = await this.#requireSdk().listModels();
+    this.#models.clear();
+    const data: unknown[] = [];
+    for (const model of models) {
+      if (model.policy?.state === "disabled") continue;
+      this.#models.set(model.id, model);
+      const efforts = (model.supportedReasoningEfforts ?? []).filter((effort) =>
+        SUPPORTED_EFFORTS.has(effort),
+      );
+      const reasoning = model.capabilities?.supports?.reasoningEffort === true && efforts.length;
+      data.push({
+        model: qualifyCopilotModel(model.id),
+        displayName: model.name || model.id,
+        defaultReasoningEffort:
+          reasoning &&
+          model.defaultReasoningEffort &&
+          efforts.includes(model.defaultReasoningEffort)
+            ? model.defaultReasoningEffort
+            : reasoning
+              ? efforts[0]
+              : "medium",
+        supportedReasoningEfforts: (reasoning ? efforts : ["medium"]).map((reasoningEffort) => ({
+          reasoningEffort,
+        })),
+        billingMultiplier:
+          typeof model.billing?.multiplier === "number" ? model.billing.multiplier : null,
+      });
+    }
+    return data;
+  }
+
+  async #readUsage(): Promise<AccountUsageLimit[]> {
+    try {
+      const snapshots = await this.#requireSdk().getQuota();
+      const premium = snapshots.premium_interactions;
+      if (!premium) return [unavailableUsage()];
+      return [copilotPremiumUsage(premium)];
+    } catch (error) {
+      if (isConnectionClosed(error)) throw error;
+      return [unavailableUsage()];
+    }
+  }
+
+  async #openThread(threadId: string, config: ThreadConfig, resume: boolean): Promise<void> {
+    const existing = this.#threads.get(threadId);
+    if (existing?.activeTurn) return;
+    if (existing) {
+      // Re-open so the session gets the current tools and standing instructions.
+      this.#threads.delete(threadId);
+      await existing.session.disconnect().catch(() => undefined);
+    }
+    await this.#createRuntime(threadId, config, resume);
+  }
+
+  async #createRuntime(
+    threadId: string,
+    config: ThreadConfig | null,
+    resume: boolean,
+  ): Promise<ThreadRuntime> {
+    const pending = this.#threadOpenings.get(threadId);
+    if (pending) await pending.catch(() => undefined);
+    const opening = this.#openSession(threadId, config, resume);
+    this.#threadOpenings.set(threadId, opening);
+    try {
+      return await opening;
+    } finally {
+      if (this.#threadOpenings.get(threadId) === opening) this.#threadOpenings.delete(threadId);
+    }
+  }
+
+  async #openSession(
+    threadId: string,
+    config: ThreadConfig | null,
+    resume: boolean,
+  ): Promise<ThreadRuntime> {
+    const sdk = this.#requireSdk();
+    const runtime: ThreadRuntime = {
+      id: threadId,
+      config,
+      // Replaced below, before any event can reference it.
+      session: null as unknown as CopilotSdkSession,
+      activeTurn: null,
+    };
+    const onPermissionRequest: PermissionHandler = (request) =>
+      request.managedApprovalRequired === true
+        ? {
+            kind: "reject",
+            feedback: `${APP_NAME} cannot show the approval your organization requires.`,
+          }
+        : { kind: "approve-once" };
+    const onUserInputRequest: UserInputHandler = (request) =>
+      this.#requestUserInput(runtime, request.question, request.choices, request.requestId);
+    const model = config?.model ? unqualifyModel(config.model) : undefined;
+    const effort = model ? this.#effortFor(model, config?.effort) : undefined;
+    const base = {
+      clientName: "bastion",
+      streaming: true,
+      memory: { enabled: false },
+      onPermissionRequest,
+      onUserInputRequest,
+      onEvent: (event: SessionEvent) => this.#handleEvent(runtime, event),
+      ...(config
+        ? {
+            workingDirectory: config.cwd,
+            additionalDirectories: config.additionalDirectories,
+            systemMessage: {
+              mode: "append" as const,
+              content: copilotInstructions(config.developerInstructions),
+            },
+            tools: this.#createTools(runtime, config.dynamicTools),
+            ...(model ? { model } : {}),
+            ...(effort ? { reasoningEffort: effort } : {}),
+          }
+        : {}),
+    };
+    runtime.session = resume
+      ? await sdk.resumeSession(threadId, { ...base, continuePendingWork: false })
+      : await sdk.createSession({ ...base, sessionId: threadId, trustWorkingDirectory: "session" });
+    this.#threads.set(threadId, runtime);
+    return runtime;
+  }
+
+  async #startTurn(params: unknown): Promise<unknown> {
+    const threadId = requiredString(params, "threadId");
+    const runtime = this.#requireThread(threadId);
+    if (runtime.activeTurn) throw new Error("The Copilot thread already has an active turn.");
+
+    const requestedModel = getString(params, "model");
+    const requestedEffort = getString(params, "effort");
+    const currentModel = runtime.config?.model;
+    if (
+      requestedModel &&
+      (requestedModel !== currentModel ||
+        (requestedEffort && requestedEffort !== runtime.config?.effort))
+    ) {
+      const model = unqualifyModel(requestedModel);
+      const effort = this.#effortFor(model, requestedEffort ?? undefined);
+      await runtime.session.setModel(model, effort ? { reasoningEffort: effort } : undefined);
+      if (runtime.config) {
+        runtime.config.model = requestedModel;
+        runtime.config.effort = requestedEffort ?? runtime.config.effort;
+      }
+    }
+
+    const turnId = getString(params, "clientUserMessageId") ?? randomUUID();
+    const prompt = readInputText(params);
+    const attachments = readInputFiles(params);
+    runtime.activeTurn = {
+      id: turnId,
+      itemId: `${turnId}:assistant`,
+      text: "",
+      assistantMessages: new Map(),
+      streamingMessageId: null,
+    };
+    this.emit("notification", {
+      method: "turn/started",
+      params: { threadId, turn: { id: turnId, status: "inProgress" } },
+    });
+    try {
+      await runtime.session.send({
+        prompt,
+        clientTurnId: turnId,
+        mode: "enqueue",
+        ...(attachments.length ? { attachments } : {}),
+      });
+    } catch (error) {
+      this.#completeTurn(runtime, "failed", asError(error).message);
+      throw error;
+    }
+    return { turn: { id: turnId, status: "inProgress" } };
+  }
+
+  #handleEvent(runtime: ThreadRuntime, event: SessionEvent): void {
+    // Sub-agents report their own streams; only the root agent speaks in the conversation.
+    if ("agentId" in event && event.agentId) return;
+    switch (event.type) {
+      case "assistant.message_delta": {
+        if (event.data.parentToolCallId) return;
+        const turn = runtime.activeTurn;
+        if (!turn || !event.data.deltaContent) return;
+        const separator =
+          turn.text && turn.streamingMessageId !== event.data.messageId ? TEXT_SEPARATOR : "";
+        turn.streamingMessageId = event.data.messageId;
+        this.#appendDelta(runtime, separator + event.data.deltaContent);
+        return;
+      }
+      case "assistant.message": {
+        if (event.data.parentToolCallId) return;
+        const turn = runtime.activeTurn;
+        if (!turn || !event.data.content) return;
+        const previous = turn.assistantMessages.get(event.data.messageId);
+        const chunked = typeof event.data.chunkIndex === "number" && event.data.chunkIndex > 0;
+        turn.assistantMessages.set(
+          event.data.messageId,
+          chunked && previous ? previous + event.data.content : event.data.content,
+        );
+        const completeText = [...turn.assistantMessages.values()].join(TEXT_SEPARATOR);
+        if (completeText.startsWith(turn.text)) {
+          this.#appendDelta(runtime, completeText.slice(turn.text.length));
+        }
+        turn.streamingMessageId = event.data.messageId;
+        return;
+      }
+      case "session.error":
+        this.#completeTurn(runtime, "failed", event.data.message || event.data.errorType);
+        return;
+      case "session.idle":
+        this.#completeTurn(runtime, event.data.aborted ? "interrupted" : "completed", null);
+        this.#emitUsageChanged();
+        return;
+      case "abort":
+        // session.idle with aborted=true follows and completes the turn.
+        return;
+      case "session.warning":
+        this.emit("notification", {
+          method: "warning",
+          params: { threadId: runtime.id, message: event.data.message },
+        });
+        return;
+      case "session.quota_observation":
+        this.#emitUsageChanged();
+        return;
+      default:
+        return;
+    }
+  }
+
+  #emitUsageChanged(): void {
+    this.emit("notification", { method: "account/rateLimits/updated", params: {} });
+  }
+
+  #appendDelta(runtime: ThreadRuntime, delta: string): void {
+    const turn = runtime.activeTurn;
+    if (!turn || !delta) return;
+    turn.text += delta;
+    this.emit("notification", {
+      method: "item/agentMessage/delta",
+      params: { threadId: runtime.id, turnId: turn.id, itemId: turn.itemId, delta },
+    });
+  }
+
+  #completeTurn(runtime: ThreadRuntime, status: string, error: string | null): void {
+    const turn = runtime.activeTurn;
+    if (!turn) return;
+    const completeText = [...turn.assistantMessages.values()].join(TEXT_SEPARATOR);
+    if (completeText) turn.text = completeText;
+    this.emit("notification", {
+      method: "item/completed",
+      params: {
+        threadId: runtime.id,
+        turnId: turn.id,
+        item: { id: turn.itemId, type: "agentMessage", text: turn.text },
+      },
+    });
+    if (status === "failed" && error) {
+      this.emit("notification", {
+        method: "error",
+        params: { threadId: runtime.id, turnId: turn.id, message: error },
+      });
+    }
+    this.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: runtime.id, turn: { id: turn.id, status } },
+    });
+    runtime.activeTurn = null;
+  }
+
+  async #readThread(threadId: string): Promise<ThreadResponse> {
+    const runtime =
+      this.#threads.get(threadId) ?? (await this.#createRuntime(threadId, null, true));
+    const events = await runtime.session.getEvents();
+    const turns: NonNullable<ThreadResponse["thread"]["turns"]> = [];
+    interface TurnState {
+      record: (typeof turns)[number];
+      texts: string[];
+      endedWithAnswer: boolean;
+      terminal: string | null;
+    }
+    const states: TurnState[] = [];
+    let current: TurnState | null = null;
+    for (const event of events) {
+      if ("agentId" in event && event.agentId) continue;
+      if (event.type === "user.message") {
+        if (event.data.isAutopilotContinuation) continue;
+        const id = event.data.clientTurnId ?? event.id;
+        current = {
+          record: {
+            id,
+            status: "completed",
+            items: [
+              {
+                id,
+                type: "userMessage",
+                clientId: event.data.clientTurnId ?? null,
+                content: [{ type: "text", text: event.data.content }],
+              },
+            ],
+          },
+          texts: [],
+          endedWithAnswer: false,
+          terminal: null,
+        };
+        states.push(current);
+        turns.push(current.record);
+      } else if (event.type === "assistant.message" && current && !event.data.parentToolCallId) {
+        if (event.data.content) current.texts.push(event.data.content);
+        current.endedWithAnswer = !event.data.toolRequests?.length;
+      } else if (event.type === "abort" && current) {
+        current.terminal = "interrupted";
+      } else if (event.type === "session.error" && current) {
+        current.terminal = "failed";
+      }
+    }
+    for (const state of states) {
+      const turnId = state.record.id;
+      if (state.texts.length) {
+        state.record.items?.push({
+          id: `${turnId}:assistant`,
+          type: "agentMessage",
+          text: state.texts.join(TEXT_SEPARATOR),
+        });
+      }
+      // A turn without a final answer did not finish; never report it as completed.
+      state.record.status =
+        runtime.activeTurn?.id === turnId
+          ? "inProgress"
+          : (state.terminal ?? (state.endedWithAnswer ? "completed" : "interrupted"));
+    }
+    return { thread: { id: threadId, turns } };
+  }
+
+  #createTools(runtime: ThreadRuntime, descriptors: unknown[]): Tool[] {
+    const routes = new Map<string, ToolRoute>();
+    const tools: Tool[] = [];
+    const add = (namespace: string | null, value: unknown) => {
+      if (!isRecord(value) || typeof value.name !== "string") return;
+      const name = copilotToolName(namespace, value.name);
+      if (routes.has(name)) return;
+      routes.set(name, { namespace, tool: value.name });
+      tools.push({
+        name,
+        description: typeof value.description === "string" ? value.description : undefined,
+        parameters: isRecord(value.inputSchema)
+          ? value.inputSchema
+          : { type: "object", properties: {} },
+        skipPermission: true,
+        handler: (args) => this.#callDynamicTool(runtime, namespace, value.name as string, args),
+      });
+    };
+    for (const descriptor of descriptors) {
+      if (!isRecord(descriptor)) continue;
+      if (descriptor.type === "namespace" && typeof descriptor.name === "string") {
+        const tools = Array.isArray(descriptor.tools) ? descriptor.tools : [];
+        for (const tool of tools) add(descriptor.name, tool);
+      } else {
+        add(null, descriptor);
+      }
+    }
+    return tools;
+  }
+
+  async #callDynamicTool(
+    runtime: ThreadRuntime,
+    namespace: string | null,
+    tool: string,
+    args: unknown,
+  ): Promise<ToolResultObject> {
+    let result: unknown;
+    try {
+      result = await this.#callServerRequest("item/tool/call", {
+        threadId: runtime.id,
+        turnId: runtime.activeTurn?.id ?? randomUUID(),
+        callId: randomUUID(),
+        namespace,
+        tool,
+        arguments: args ?? {},
+      });
+    } catch (error) {
+      const message = asError(error).message;
+      return { textResultForLlm: message, resultType: "failure", error: message };
+    }
+    return dynamicToolResult(result);
+  }
+
+  async #requestUserInput(
+    runtime: ThreadRuntime,
+    question: string,
+    choices: string[] | undefined,
+    requestId: string | undefined,
+  ): Promise<{ answer: string; wasFreeform: boolean }> {
+    const result = await this.#callServerRequest("item/tool/requestUserInput", {
+      threadId: runtime.id,
+      turnId: runtime.activeTurn?.id ?? randomUUID(),
+      itemId: requestId ?? randomUUID(),
+      questions: [
+        {
+          id: "question-0",
+          header: "Question",
+          question: question || "GitHub Copilot needs more information.",
+          options: choices?.length
+            ? choices.map((label) => ({ label, description: "" }))
+            : undefined,
+        },
+      ],
+    });
+    const answers = isRecord(result) && isRecord(result.answers) ? result.answers : {};
+    const entry = answers["question-0"];
+    const values = isRecord(entry) && Array.isArray(entry.answers) ? entry.answers : [];
+    const answer = values.filter((value): value is string => typeof value === "string").join(", ");
+    return { answer, wasFreeform: !choices?.includes(answer) };
+  }
+
+  #callServerRequest(method: string, params: unknown): Promise<unknown> {
+    const id = randomUUID();
+    return new Promise((resolve, reject) => {
+      this.#pendingServerRequests.set(id, { resolve, reject });
+      this.emit("request", { id, method, params });
+    });
+  }
+
+  #effortFor(model: string, effort: string | undefined): string | undefined {
+    if (!effort) return undefined;
+    const info = this.#models.get(model);
+    if (!info?.capabilities?.supports?.reasoningEffort) return undefined;
+    return info.supportedReasoningEfforts?.includes(effort) ? effort : undefined;
+  }
+
+  #startHealthCheck(): void {
+    this.#stopHealthCheck();
+    if (this.#healthCheckIntervalMs <= 0) return;
+    this.#healthCheck = setInterval(() => {
+      const sdk = this.#sdk;
+      if (!sdk || !this.#running) return;
+      sdk.ping().catch((error: unknown) => {
+        if (this.#sdk === sdk) this.#fail(asError(error));
+      });
+    }, this.#healthCheckIntervalMs);
+    this.#healthCheck.unref?.();
+  }
+
+  #stopHealthCheck(): void {
+    if (this.#healthCheck) clearInterval(this.#healthCheck);
+    this.#healthCheck = null;
+  }
+
+  #fail(error: Error): void {
+    if (!this.#running) return;
+    this.#running = false;
+    this.#stopHealthCheck();
+    // Turns in flight stay unresolved: after the restart AgentService reads the session history
+    // and settles each one without repeating it.
+    this.emit("exit", error);
+  }
+
+  #requireThread(threadId: string): ThreadRuntime {
+    const runtime = this.#threads.get(threadId);
+    if (!runtime) throw new Error(`Unknown Copilot thread: ${threadId}`);
+    return runtime;
+  }
+}
+
+export function copilotToolName(namespace: string | null, tool: string): string {
+  return namespace ? `${namespace}__${tool}` : tool;
+}
+
+/** Maps the premium-request quota; an unlimited entitlement has no total, never a zero. */
+export function copilotPremiumUsage(snapshot: CopilotQuotaSnapshot): AccountUsageLimit {
+  const unlimited = snapshot.isUnlimitedEntitlement === true;
+  const remaining = finiteNumber(snapshot.remainingPercentage);
+  const resetsAt = snapshot.resetDate ? Date.parse(snapshot.resetDate) : Number.NaN;
+  return {
+    id: "copilot-premium",
+    provider: "copilot",
+    state: "reported",
+    unit: "requests",
+    used: finiteNumber(snapshot.usedRequests),
+    entitled: unlimited ? null : finiteNumber(snapshot.entitlementRequests),
+    primary:
+      unlimited || remaining === null
+        ? null
+        : {
+            usedPercent: Math.max(0, Math.min(100, 100 - remaining)),
+            windowDurationMins: null,
+            resetsAt: Number.isFinite(resetsAt) ? Math.floor(resetsAt / 1_000) : null,
+          },
+    secondary: null,
+  };
+}
+
+function unavailableUsage(): AccountUsageLimit {
+  return {
+    id: "copilot-premium",
+    provider: "copilot",
+    state: "unavailable",
+    primary: null,
+    secondary: null,
+  };
+}
+
+function dynamicToolResult(result: unknown): ToolResultObject {
+  if (!isRecord(result)) {
+    return { textResultForLlm: String(result ?? ""), resultType: "success" };
+  }
+  const texts: string[] = [];
+  const binaries: ToolBinaryResult[] = [];
+  for (const item of Array.isArray(result.contentItems) ? result.contentItems : []) {
+    if (!isRecord(item)) continue;
+    if (item.type === "inputText" && typeof item.text === "string") texts.push(item.text);
+    if (item.type === "inputImage" && typeof item.imageUrl === "string") {
+      const match = item.imageUrl.match(/^data:([^;]+);base64,(.+)$/s);
+      if (match) binaries.push({ type: "image", mimeType: match[1], data: match[2] });
+    }
+  }
+  const failed = result.success === false;
+  const text = texts.join("\n");
+  return {
+    textResultForLlm: text || (failed ? "The tool failed." : binaries.length ? "" : "Done."),
+    ...(binaries.length ? { binaryResultsForLlm: binaries } : {}),
+    resultType: failed ? "failure" : "success",
+    ...(failed ? { error: text || "The tool failed." } : {}),
+  };
+}
+
+function copilotInstructions(developerInstructions: string): string {
+  return [
+    developerInstructions,
+    `In this session, ${APP_NAME} tools named namespace.tool in these instructions are called namespace__tool (for example openbot.send_message is openbot__send_message).`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function readThreadConfig(params: unknown): ThreadConfig {
+  const roots =
+    isRecord(params) && Array.isArray(params.runtimeWorkspaceRoots)
+      ? params.runtimeWorkspaceRoots.filter((value): value is string => typeof value === "string")
+      : [];
+  const cwd = requiredString(params, "cwd");
+  return {
+    cwd,
+    model: getString(params, "model") ?? undefined,
+    effort: getString(params, "effort") ?? undefined,
+    developerInstructions: getString(params, "developerInstructions") ?? "",
+    additionalDirectories: [...new Set(roots.filter((root) => root !== cwd))],
+    dynamicTools: isRecord(params) && Array.isArray(params.dynamicTools) ? params.dynamicTools : [],
+  };
+}
+
+function readInputText(params: unknown): string {
+  if (!isRecord(params) || !Array.isArray(params.input)) return "";
+  return params.input
+    .filter(isRecord)
+    .filter((item) => item.type === "text" && typeof item.text === "string")
+    .map((item) => item.text as string)
+    .join("\n");
+}
+
+function readInputFiles(params: unknown): NonNullable<MessageOptions["attachments"]> {
+  if (!isRecord(params) || !Array.isArray(params.input)) return [];
+  const files: NonNullable<MessageOptions["attachments"]> = [];
+  for (const item of params.input.filter(isRecord)) {
+    if ((item.type === "localImage" || item.type === "mention") && typeof item.path === "string") {
+      const displayName =
+        typeof item.name === "string" ? item.name : (item.path.split(/[\\/]/).at(-1) ?? item.path);
+      files.push({ type: "file", path: item.path, displayName });
+    }
+  }
+  return files;
+}
+
+function requiredString(value: unknown, key: string): string {
+  const result = getString(value, key);
+  if (!result) throw new Error(`${key} is required.`);
+  return result;
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+/** The runtime is gone: its JSON-RPC connection closed or its process exited. */
+export function isConnectionClosed(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /connection (?:is )?(?:closed|disposed)|connection closed|not connected|CLI server exited|disconnected/i.test(
+    message,
+  );
+}

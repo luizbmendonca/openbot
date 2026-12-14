@@ -1684,7 +1684,7 @@ export function Conversation(props: ConversationProps) {
                 </strong>
                 <p>
                   {props.agentStatus.message ??
-                    "Install and sign in to Codex CLI or Claude CLI, then restart Bastion."}
+                    "Install and sign in to Codex CLI, Claude CLI or GitHub Copilot CLI, then restart Bastion."}
                 </p>
               </div>
               <Show
@@ -1720,6 +1720,7 @@ export function Conversation(props: ConversationProps) {
               <div class="onboarding-model-picker">
                 <ProviderModelPicker
                   ariaLabel="Onboarding model"
+                  warnOnProviderSwitch={false}
                   value={settingsModel()}
                   agentStatus={props.agentStatus}
                   modelOptions={props.modelOptions}

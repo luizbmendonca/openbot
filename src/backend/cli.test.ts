@@ -1,27 +1,32 @@
 // @vitest-environment node
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CodexCliError,
+  copilotSpawnEnv,
   parseClaudeVersion,
   parseCodexVersion,
+  parseCopilotVersion,
   resolveClaudeCli,
   resolveCodexCli,
+  resolveCopilotCli,
   windowsFallbackPaths,
 } from "./cli";
 
 const originalAppData = process.env.APPDATA;
 const originalLocalAppData = process.env.LOCALAPPDATA;
 const originalPath = process.env.PATH;
+const originalCopilotPath = process.env.OPENBOT_COPILOT_PATH;
 const temporaryPaths: string[] = [];
 
 afterEach(async () => {
   restoreEnvironment("APPDATA", originalAppData);
   restoreEnvironment("LOCALAPPDATA", originalLocalAppData);
   restoreEnvironment("PATH", originalPath);
+  restoreEnvironment("OPENBOT_COPILOT_PATH", originalCopilotPath);
   await Promise.all(temporaryPaths.splice(0).map((path) => rm(path, { recursive: true })));
 });
 
@@ -45,6 +50,59 @@ describe("Claude CLI version parsing", () => {
   });
 });
 
+describe("Copilot CLI", () => {
+  it("reads the installed CLI version format", () => {
+    expect(parseCopilotVersion("GitHub Copilot CLI 1.0.112.\nRun 'copilot update'")).toBe(
+      "1.0.112",
+    );
+    expect(() => parseCopilotVersion("Copilot development build")).toThrow(CodexCliError);
+  });
+
+  it.runIf(process.platform !== "win32")("resolves the configured executable", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
+    temporaryPaths.push(root);
+    const executable = join(root, "copilot");
+    await writeFile(executable, "#!/bin/sh\necho 'GitHub Copilot CLI 1.0.112.'\n");
+    await chmod(executable, 0o755);
+    process.env.OPENBOT_COPILOT_PATH = executable;
+
+    await expect(resolveCopilotCli()).resolves.toEqual({ executable, version: "1.0.112" });
+  });
+
+  it.runIf(process.platform !== "win32")("reports an outdated CLI", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
+    temporaryPaths.push(root);
+    const executable = join(root, "copilot");
+    await writeFile(executable, "#!/bin/sh\necho '0.0.330'\n");
+    await chmod(executable, 0o755);
+    process.env.OPENBOT_COPILOT_PATH = executable;
+
+    await expect(resolveCopilotCli()).rejects.toMatchObject({ code: "outdated" });
+  });
+
+  it("reports a missing CLI and never resolves to a JavaScript entry point", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-cli-test-"));
+    temporaryPaths.push(root);
+    const script = join(root, "index.js");
+    await writeFile(script, "console.log('1.0.112')\n");
+    await chmod(script, 0o755);
+
+    process.env.OPENBOT_COPILOT_PATH = join(root, "missing-copilot");
+    await expect(resolveCopilotCli()).rejects.toMatchObject({ code: "missing" });
+    process.env.OPENBOT_COPILOT_PATH = script;
+    await expect(resolveCopilotCli()).rejects.toMatchObject({ code: "missing" });
+  });
+
+  it("puts the CLI directory first on PATH so its node shim can start", () => {
+    const env = copilotSpawnEnv(join("/opt", "tools", "bin", "copilot"), {
+      PATH: ["/usr/bin", "/bin"].join(delimiter),
+      HOME: "/home/test",
+    });
+    expect(env.PATH).toBe([join("/opt", "tools", "bin"), "/usr/bin", "/bin"].join(delimiter));
+    expect(env.HOME).toBe("/home/test");
+  });
+});
+
 describe("Windows CLI fallback paths", () => {
   it("includes current installer paths", () => {
     const environment = {
@@ -60,6 +118,12 @@ describe("Windows CLI fallback paths", () => {
         "C:\\Users\\Jane Doe\\AppData\\Local\\Microsoft\\WinGet\\Links\\claude.exe",
         "C:\\Users\\Jane Doe\\.local\\bin\\claude.exe",
         "C:\\Users\\Jane Doe\\AppData\\Roaming\\npm\\claude.cmd",
+      ]),
+    );
+    expect(windowsFallbackPaths("copilot", "C:\\Users\\Jane Doe", environment)).toEqual(
+      expect.arrayContaining([
+        "C:\\Users\\Jane Doe\\AppData\\Local\\Microsoft\\WinGet\\Links\\copilot.exe",
+        "C:\\Users\\Jane Doe\\AppData\\Roaming\\npm\\copilot.cmd",
       ]),
     );
   });

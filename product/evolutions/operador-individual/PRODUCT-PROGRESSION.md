@@ -1,8 +1,8 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "ready_for_development"
-updated_at: "2026-12-14T01:20:00Z"
+status: "in_development"
+updated_at: "2026-12-14T01:45:00Z"
 ---
 
 # Product Progression — Um operador que continua o trabalho
@@ -10,7 +10,9 @@ updated_at: "2026-12-14T01:20:00Z"
 > **Próximo alvo:** [Mais provedores](progression/mais-provedores.md)
 >
 > Em 13/12/2026 o owner ordenou as fases e escolheu começar por mais provedores. A linha e a fase
-> 01 ficam `ready_for_development`. Uma tarefa de Development executa uma fase por vez.
+> 01 ficaram `ready_for_development`. Em 14/12/2026 o Development começou a fase 01 pelo GitHub
+> Copilot como agente completo, escolha do owner (linha e fase `in_development`). Uma tarefa de
+> Development executa uma fase por vez.
 
 ## Base da mudança
 
@@ -22,7 +24,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | ready_for_development |
+| 01 | [Mais provedores](progression/mais-provedores.md) | GitHub Copilot, Gemini e Grok viram opções de provedor de um agente, com modelo de reserva e consumo visível. | in_development |
 | 02 | [Rotinas e webhooks](progression/rotinas-e-webhooks.md) | O agendador: o mesmo trabalho dispara à mão, por agenda ou por evento, com uma entrega por disparo. | planned |
 | 03 | [Pesquisa delegada com fontes](progression/pesquisa-delegada-com-fontes.md) | O agente abre uma sessão filha para pesquisar e a conversa recebe achados, fontes e lacunas. | planned |
 | 04 | [Publicação por conector pessoal](progression/publicacao-por-conector-pessoal.md) | O agente manda o resultado para o e-mail da pessoa, com aprovação e sem envio duplicado. | planned |

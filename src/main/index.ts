@@ -42,6 +42,7 @@ import {
   type SendMessageInput,
   type SetQueuePausedInput,
 } from "../shared/ipc";
+import { isAgentProviderId } from "../shared/providers";
 import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
 import { exportDiagnostics, exportOpenBotData } from "./maintenance-service";
@@ -494,7 +495,7 @@ async function requestMacPermission(permission: MacPermissionId): Promise<MacPer
 function parseProvider(input: unknown): AgentProviderId {
   if (!input || typeof input !== "object") throw new Error("Setup input is required.");
   const provider = Reflect.get(input, "preferredProvider");
-  if (provider !== "codex" && provider !== "claude") throw new Error("Unknown provider.");
+  if (!isAgentProviderId(provider)) throw new Error("Unknown provider.");
   return provider;
 }
 

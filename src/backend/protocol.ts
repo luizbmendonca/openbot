@@ -57,6 +57,9 @@ export interface AccountReadResult {
     type: string;
     email?: string | null;
     planType?: string | null;
+    /** GitHub login and host of a Copilot account. */
+    login?: string | null;
+    host?: string | null;
   };
   requiresOpenaiAuth: boolean;
 }

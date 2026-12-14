@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { APP_NAME } from "../../../shared/branding";
 import type {
+  AgentProviderCapabilities,
   AgentProviderId,
   AgentProviderState,
   AgentStatus,
@@ -9,6 +10,7 @@ import type {
   MacPermissionId,
   MacPermissionsState,
 } from "../../../shared/ipc";
+import { AGENT_PROVIDER_IDS, AGENT_PROVIDERS } from "../../../shared/providers";
 import { BastionMark } from "./BastionMark";
 import { ProviderPicker, type ProviderPickerOption } from "./ProviderPicker";
 
@@ -24,16 +26,7 @@ interface InitialSetupProps {
 const PROVIDERS: Array<{
   id: AgentProviderId;
   name: string;
-}> = [
-  {
-    id: "codex",
-    name: "Codex",
-  },
-  {
-    id: "claude",
-    name: "Claude",
-  },
-];
+}> = AGENT_PROVIDER_IDS.map((id) => ({ id, name: AGENT_PROVIDERS[id].label }));
 
 const PERMISSIONS: Array<{
   id: MacPermissionId;
@@ -72,7 +65,14 @@ export function InitialSetup(props: InitialSetupProps) {
         ...provider,
         state: status?.state ?? fallbackProviderState(props.agentStatus),
         message: status?.message,
-        email: status?.email,
+        // GitHub accounts are a login, not an email: say which account authorized Copilot.
+        email:
+          status?.account && status.account !== status.email
+            ? `Authorized by ${status.account}`
+            : status?.email,
+        detail: capabilitySummary(
+          status?.capabilities ?? AGENT_PROVIDERS[provider.id].capabilities,
+        ),
       };
     }),
   );
@@ -257,7 +257,18 @@ function permissionLabel(state: MacPermissionsState["screenRecording"]): string 
 }
 
 function providerName(provider: AgentProviderId | null): string {
-  return provider === "claude" ? "Claude" : "Codex";
+  return AGENT_PROVIDERS[provider ?? "codex"].label;
+}
+
+function capabilitySummary(capabilities: AgentProviderCapabilities): string {
+  return [
+    capabilities.workspaceTools ? "Files & commands" : null,
+    capabilities.bastionTools ? "Bastion tools" : null,
+    capabilities.askUser ? "Asks you" : null,
+    capabilities.usage === "reported" ? "Usage reported" : "Usage not reported",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function fallbackProviderState(status: AgentStatus): AgentProviderState {

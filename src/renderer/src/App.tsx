@@ -23,6 +23,7 @@ import type {
   UpdateStatus,
 } from "../../shared/ipc";
 import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
+import { AGENT_PROVIDER_IDS } from "../../shared/providers";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
 import { InitialSetup } from "./components/InitialSetup";
@@ -34,10 +35,12 @@ const FALLBACK_STATUS: AgentStatus = {
   phase: "starting",
   cliVersion: null,
   auth: { kind: "unknown" },
-  providers: [
-    { id: "codex", state: "not-started", version: null, message: null },
-    { id: "claude", state: "not-started", version: null, message: null },
-  ],
+  providers: AGENT_PROVIDER_IDS.map((id) => ({
+    id,
+    state: "not-started",
+    version: null,
+    message: null,
+  })),
   capabilities: { chat: "unavailable", browser: "unavailable", computerUse: "unavailable" },
   message: "Starting local agent CLIs…",
   fullAccess: true,

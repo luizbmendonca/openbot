@@ -10,11 +10,11 @@ import {
   DEFAULT_AVATAR_SHAPE,
   isAgentModel,
   isAvatarColor,
-  isClaudeModel,
   isReasoningEffort,
   normalizeAvatarShape,
   type UpdateBotInput,
 } from "../shared/ipc";
+import { providerOfModel } from "../shared/providers";
 import { isRecord } from "./protocol";
 
 type StoredBot = BotSummary;
@@ -92,7 +92,8 @@ export class BotStore {
     if (input.description !== undefined) bot.description = input.description.trim().slice(0, 2_000);
     if (input.notifications !== undefined) bot.notifications = input.notifications;
     if (input.model !== undefined) {
-      if (isClaudeModel(input.model) !== isClaudeModel(bot.model)) bot.threadId = null;
+      // A thread is the provider's native session: another provider cannot continue it.
+      if (providerOfModel(input.model) !== providerOfModel(bot.model)) bot.threadId = null;
       bot.model = input.model;
     }
     if (input.reasoningEffort !== undefined) bot.reasoningEffort = input.reasoningEffort;

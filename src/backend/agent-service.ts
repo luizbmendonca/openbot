@@ -23,7 +23,8 @@ import type {
   SetMessageReactionInput,
   UpdateBotInput,
 } from "../shared/ipc";
-import { isClaudeModel, isReasoningEffort } from "../shared/ipc";
+import { isAgentModel, isReasoningEffort } from "../shared/ipc";
+import { AGENT_PROVIDERS, providerOfModel } from "../shared/providers";
 import type { AgentClient, AgentProvider } from "./agent-client";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
 import type { BotStore } from "./bot-store";
@@ -33,8 +34,10 @@ import {
   type ClaudeCliInfo,
   CodexCliError,
   type CodexCliInfo,
+  type CopilotCliInfo,
   resolveClaudeCli,
   resolveCodexCli,
+  resolveCopilotCli,
 } from "./cli";
 import { CodexOriginBridge, OriginUnavailableError } from "./connections/codex-origin";
 import { ConnectionStore } from "./connections/connection-store";
@@ -52,6 +55,7 @@ import {
   snapshotFromThread,
   sortConversationMessages,
 } from "./conversation-snapshots";
+import { CopilotAgentClient } from "./copilot-client";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import {
   type AccountRateLimitResult,
@@ -103,6 +107,7 @@ const INITIAL_STATUS: AgentStatus = {
   providers: [
     { id: "codex", state: "not-started", version: null, message: null },
     { id: "claude", state: "not-started", version: null, message: null },
+    { id: "copilot", state: "not-started", version: null, message: null },
   ],
   capabilities: {
     chat: "unavailable",
@@ -158,6 +163,14 @@ const FALLBACK_MODELS: AgentModelOption[] = [
     defaultReasoningEffort: "high",
     supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
   },
+  {
+    // Copilot's own routing; listed before Copilot connects so choosing it connects Copilot.
+    id: "copilot:auto",
+    name: "Auto",
+    description: "GitHub Copilot picks the model for each request.",
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: ["medium"],
+  },
 ];
 
 interface ModelListResponse {
@@ -167,8 +180,36 @@ interface ModelListResponse {
     defaultReasoningEffort?: string;
     supportedReasoningEfforts?: Array<{ reasoningEffort?: string }>;
     hidden?: boolean;
+    billingMultiplier?: number | null;
   }>;
 }
+
+type ProviderCliInfo = CodexCliInfo | ClaudeCliInfo | CopilotCliInfo;
+
+/** Replaces how a provider's CLI is found and its client created; tests inject fakes. */
+export interface AgentProviderRuntime {
+  resolveCli: () => Promise<ProviderCliInfo>;
+  createClient: (cli: ProviderCliInfo, requestTimeoutMs: number) => AgentClient;
+}
+
+export interface AgentServiceOptions {
+  providers?: Partial<Record<AgentProvider, AgentProviderRuntime>>;
+}
+
+const DEFAULT_PROVIDER_RUNTIMES: Record<AgentProvider, AgentProviderRuntime> = {
+  codex: {
+    resolveCli: resolveCodexCli,
+    createClient: (cli, timeoutMs) => new CodexAppServerClient(cli.executable, timeoutMs),
+  },
+  claude: {
+    resolveCli: resolveClaudeCli,
+    createClient: (cli) => new ClaudeAgentClient(cli),
+  },
+  copilot: {
+    resolveCli: resolveCopilotCli,
+    createClient: (cli) => new CopilotAgentClient(cli),
+  },
+};
 
 export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #store: BotStore;
@@ -194,7 +235,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #compactionTimers = new Map<string, NodeJS.Timeout>();
   #status: AgentStatus = structuredClone(INITIAL_STATUS);
   readonly #clients = new Map<AgentProvider, AgentClient>();
-  readonly #cli = new Map<AgentProvider, CodexCliInfo | ClaudeCliInfo>();
+  readonly #cli = new Map<AgentProvider, ProviderCliInfo>();
+  readonly #providerRuntimes: Record<AgentProvider, AgentProviderRuntime>;
   readonly #accounts = new Map<AgentProvider, AccountReadResult["account"]>();
   readonly #providerStarts = new Map<AgentProvider, Promise<void>>();
   #preferredProvider: AgentProvider;
@@ -211,8 +253,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     computerUsePrerequisites: (() => ComputerUsePrerequisites) | null = null,
     requestTimeoutMs = 30_000,
     preferredProvider: AgentProvider = "codex",
+    options: AgentServiceOptions = {},
   ) {
     super();
+    this.#providerRuntimes = { ...DEFAULT_PROVIDER_RUNTIMES, ...options.providers };
     this.#store = store;
     this.#mailbox = mailbox;
     this.#browser = browser;
@@ -231,7 +275,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       connections: this.#connections,
       cwd: store.sharedRoot,
       model: () =>
-        this.#models.find((model) => !isClaudeModel(model.id))?.id ?? DEFAULT_CODEX_MODEL,
+        this.#models.find((model) => providerOfModel(model.id) === "codex")?.id ??
+        DEFAULT_CODEX_MODEL,
       onChanged: (session) => this.#emit({ type: "connection-setup", session }),
     });
     this.#browser.onChanged((tabs, activeTabId) => {
@@ -247,8 +292,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   async getUsage(): Promise<AccountUsage> {
-    const client = this.#clients.get("codex");
-    return client ? this.#refreshUsage(client) : { limits: [] };
+    return this.#refreshUsage();
   }
 
   listBots(): BotSummary[] {
@@ -293,11 +337,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async createBot(): Promise<BotSummary> {
     let bot = await this.#store.createBot();
-    if (this.#preferredProvider === "claude") {
+    if (this.#preferredProvider === "copilot") {
+      await this.ensureProvider("copilot").catch(() => undefined);
+    }
+    const model = this.#defaultModelFor(this.#preferredProvider);
+    if (model && model.id !== bot.model) {
       bot = await this.#store.updateBot({
         botId: bot.id,
-        model: "claude-opus-5",
-        reasoningEffort: "high",
+        model: model.id,
+        reasoningEffort: model.defaultReasoningEffort,
       });
     }
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
@@ -306,8 +354,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async updateBot(input: UpdateBotInput): Promise<BotSummary> {
     const previous = this.#store.list().find((bot) => bot.id === input.botId);
-    if (input.model && previous && providerForModel(input.model) !== providerForBot(previous)) {
-      await this.ensureProvider(providerForModel(input.model));
+    if (input.model && previous && providerOfModel(input.model) !== providerForBot(previous)) {
+      await this.ensureProvider(providerOfModel(input.model));
     }
     const profileChanged =
       input.name !== undefined ||
@@ -363,7 +411,34 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#connections.initialize(),
     ]);
     this.#initialized = true;
-    await this.#connect("starting", ["codex", "claude"]);
+    // Copilot connects lazily: only when it is preferred or a stored agent runs on it.
+    const copilotInUse =
+      this.#preferredProvider === "copilot" ||
+      this.#store.list().some((bot) => providerForBot(bot) === "copilot");
+    await this.#connect(
+      "starting",
+      copilotInUse ? ["codex", "claude", "copilot"] : ["codex", "claude"],
+    );
+    if (!copilotInUse) await this.#probeProvider("copilot");
+  }
+
+  /** Reports whether a lazy provider's CLI is installed, without starting its runtime. */
+  async #probeProvider(provider: AgentProvider): Promise<void> {
+    if (this.#clients.has(provider) || this.#providerStarts.has(provider)) return;
+    let patch: Omit<AgentProviderStatus, "id">;
+    try {
+      const cli = await this.#providerRuntimes[provider].resolveCli();
+      patch = { state: "not-started", version: cli.version, message: null };
+    } catch (error) {
+      patch = providerFailureStatus(error, null);
+    }
+    if (this.#clients.has(provider) || this.#providerStarts.has(provider) || this.#stopping) return;
+    this.#setStatus({
+      providers: updateProviderStatus(this.#status.providers, provider, {
+        ...patch,
+        capabilities: AGENT_PROVIDERS[provider].capabilities,
+      }),
+    });
   }
 
   async setPreferredProvider(provider: AgentProvider): Promise<void> {
@@ -374,10 +449,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (!this.#clients.has(provider) || !account) return;
     this.#setStatus({
       cliVersion: this.#cli.get(provider)?.version ?? null,
-      auth:
-        provider === "codex"
-          ? { kind: "chatgpt", email: account.email ?? null }
-          : { kind: "claude", email: account.email ?? null },
+      auth: authState(provider, account),
     });
   }
 
@@ -591,6 +663,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         version: this.#cli.get(provider)?.version ?? null,
         message: null,
         email: this.#accounts.get(provider)?.email ?? null,
+        account: accountName(this.#accounts.get(provider)),
+        capabilities: AGENT_PROVIDERS[provider].capabilities,
       });
     }
     this.#setStatus(
@@ -610,13 +684,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const provider of requestedProviders) {
       if (this.#clients.has(provider)) continue;
       let client: AgentClient | null = null;
-      let cli: CodexCliInfo | ClaudeCliInfo | null = null;
+      let cli: ProviderCliInfo | null = null;
       try {
-        cli = provider === "codex" ? await resolveCodexCli() : await resolveClaudeCli();
-        client =
-          provider === "codex"
-            ? new CodexAppServerClient(cli.executable, this.#requestTimeoutMs)
-            : new ClaudeAgentClient(cli);
+        const runtime = this.#providerRuntimes[provider];
+        cli = await runtime.resolveCli();
+        client = runtime.createClient(cli, this.#requestTimeoutMs);
         this.#bindClient(client);
         client.start();
         await client.request("initialize", {
@@ -628,15 +700,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           refreshToken: false,
         });
         if (!account.account) {
-          const message =
-            provider === "codex"
-              ? "Run `codex login` to use Codex."
-              : "Run `claude auth login` to use Claude.";
+          const message = `Run \`${AGENT_PROVIDERS[provider].signInCommand}\` to use ${providerLabel(provider)}.`;
           setProviderStatus(providerStatuses, provider, {
             state: "sign-in-required",
             version: cli.version,
             message,
             email: null,
+            account: null,
+            capabilities: AGENT_PROVIDERS[provider].capabilities,
           });
           failures.push(message);
           await client.stop().catch(() => undefined);
@@ -653,12 +724,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           version: cli.version,
           message: null,
           email: account.account.email ?? null,
+          account: accountName(account.account),
+          capabilities: AGENT_PROVIDERS[provider].capabilities,
         });
       } catch (error) {
         if (client) await client.stop().catch(() => undefined);
         const message = error instanceof Error ? error.message : String(error);
         failures.push(message);
-        setProviderStatus(providerStatuses, provider, providerFailureStatus(error, cli?.version));
+        setProviderStatus(providerStatuses, provider, {
+          ...providerFailureStatus(error, cli?.version),
+          capabilities: AGENT_PROVIDERS[provider].capabilities,
+        });
         if (!(error instanceof CodexCliError)) this.#emitError(`${provider}_start_failed`, error);
       }
     }
@@ -678,9 +754,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     await this.#refreshModelCatalog();
     const primaryProvider: AgentProvider = this.#clients.has(this.#preferredProvider)
       ? this.#preferredProvider
-      : this.#clients.has("codex")
-        ? "codex"
-        : "claude";
+      : ((["codex", "claude", "copilot"] as const).find((id) => this.#clients.has(id)) ?? "codex");
     const primaryAccount = this.#accounts.get(primaryProvider);
     const codexClient = this.#clients.get("codex");
     const computerUse = codexClient ? await this.#probeComputerUse(codexClient) : "unavailable";
@@ -688,16 +762,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#setStatus({
       phase: "ready",
       cliVersion: this.#cli.get(primaryProvider)?.version ?? null,
-      auth:
-        primaryProvider === "codex"
-          ? { kind: "chatgpt", email: primaryAccount?.email ?? null }
-          : { kind: "claude", email: primaryAccount?.email ?? null },
+      auth: authState(primaryProvider, primaryAccount ?? null),
       providers: providerStatuses,
       capabilities: { chat: "ready", browser: "ready", computerUse },
       message: null,
     });
-    if (codexClient) void this.#refreshUsage(codexClient).catch(() => undefined);
-    await this.#reconcileUnresolvedDeliveries();
+    void this.#refreshUsage().catch(() => undefined);
+    // A provider that connects later must not settle another provider's work in flight.
+    await this.#reconcileUnresolvedDeliveries(hadClients ? requestedProviders : null);
     for (const bot of this.#store.list()) this.#scheduleDrain(bot.id);
   }
 
@@ -1233,7 +1305,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             .map((item) => [item.model as string, item]),
         );
         for (const fallback of FALLBACK_MODELS) {
-          if (providerForModel(fallback.id) !== client.provider || !serverModels.has(fallback.id)) {
+          if (providerOfModel(fallback.id) !== client.provider || !serverModels.has(fallback.id)) {
             continue;
           }
           const server = serverModels.get(fallback.id);
@@ -1251,19 +1323,41 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
               : fallback.supportedReasoningEfforts,
           });
         }
+        if (client.provider === "copilot") discovered.push(...dynamicModels(response));
       } catch {
         discovered.push(
-          ...FALLBACK_MODELS.filter((model) => providerForModel(model.id) === client.provider),
+          ...FALLBACK_MODELS.filter((model) => providerOfModel(model.id) === client.provider),
         );
       }
     }
     const discoveredById = new Map(discovered.map((model) => [model.id, model]));
-    this.#models = FALLBACK_MODELS.map((fallback) => discoveredById.get(fallback.id) ?? fallback);
+    this.#models = [
+      ...FALLBACK_MODELS.map((fallback) => discoveredById.get(fallback.id) ?? fallback),
+      ...discovered.filter(
+        (model) =>
+          providerOfModel(model.id) === "copilot" &&
+          !FALLBACK_MODELS.some((fallback) => fallback.id === model.id),
+      ),
+    ];
   }
 
-  async #reconcileUnresolvedDeliveries(): Promise<void> {
+  /** Model new agents of a provider start with, when that provider has one. */
+  #defaultModelFor(provider: AgentProvider): AgentModelOption | null {
+    const configured = AGENT_PROVIDERS[provider].defaultModel;
+    return (
+      this.#models.find((model) => model.id === configured) ??
+      this.#models.find((model) => providerOfModel(model.id) === provider) ??
+      null
+    );
+  }
+
+  async #reconcileUnresolvedDeliveries(providers: readonly AgentProvider[] | null): Promise<void> {
     for (const context of this.#mailbox.unresolvedDeliveries()) {
       const { delivery } = context;
+      if (providers) {
+        const owner = this.#store.list().find((bot) => bot.id === delivery.recipientBotId);
+        if (!owner || !providers.includes(providerForBot(owner))) continue;
+      }
       let terminal: "completed" | "failed" | "interrupted" = "interrupted";
       let reason = "Bastion restarted before this delivery reached a confirmed terminal state.";
       try {
@@ -1291,7 +1385,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             reason = "Recovered completed delivery after restart.";
           } else if (turn?.status === "failed") {
             terminal = "failed";
-            reason = "The recovered Codex turn failed.";
+            reason = `The recovered ${providerLabel(client.provider)} turn failed.`;
           }
         }
       } catch {
@@ -1469,8 +1563,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         return;
       }
       case "account/rateLimits/updated": {
-        const client = this.#clients.get("codex");
-        if (client) void this.#refreshUsage(client).catch(() => undefined);
+        void this.#refreshUsage().catch(() => undefined);
         return;
       }
       case "error":
@@ -1805,12 +1898,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return client;
   }
 
-  async #refreshUsage(client: AgentClient): Promise<AccountUsage> {
-    const rateLimits = await client.request<AccountRateLimitsReadResult>(
-      "account/rateLimits/read",
-      undefined,
-    );
-    const usage = normalizeAccountUsage(rateLimits);
+  /** Usage of every connected provider; a provider that reports none is "unavailable", never 0. */
+  async #refreshUsage(): Promise<AccountUsage> {
+    const limits: AccountUsageLimit[] = [];
+    for (const provider of ["codex", "claude", "copilot"] as const) {
+      const client = this.#clients.get(provider);
+      if (!client) continue;
+      limits.push(...(await readProviderUsage(client)));
+    }
+    const usage: AccountUsage = { limits };
     this.#emit({ type: "usage-changed", usage: structuredClone(usage) });
     return structuredClone(usage);
   }
@@ -1851,6 +1947,33 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 }
 
+async function readProviderUsage(client: AgentClient): Promise<AccountUsageLimit[]> {
+  const unavailable: AccountUsageLimit = {
+    id: client.provider,
+    provider: client.provider,
+    state: "unavailable",
+    primary: null,
+    secondary: null,
+  };
+  if (AGENT_PROVIDERS[client.provider].capabilities.usage === "unavailable") return [unavailable];
+  try {
+    if (client.provider === "codex") {
+      const rateLimits = await client.request<AccountRateLimitsReadResult>(
+        "account/rateLimits/read",
+        undefined,
+      );
+      return normalizeAccountUsage(rateLimits).limits;
+    }
+    const response = await client.request<{ limits?: AccountUsageLimit[] }>(
+      "account/usage/read",
+      undefined,
+    );
+    return response.limits?.length ? response.limits : [unavailable];
+  } catch {
+    return [unavailable];
+  }
+}
+
 function normalizeAccountUsage(rateLimits: AccountRateLimitsReadResult | null): AccountUsage {
   const entries = rateLimits?.rateLimitsByLimitId
     ? Object.entries(rateLimits.rateLimitsByLimitId).filter(
@@ -1868,6 +1991,9 @@ function normalizeAccountUsage(rateLimits: AccountRateLimitsReadResult | null): 
 function normalizeAccountLimit(id: string, limit: AccountRateLimitResult): AccountUsageLimit {
   return {
     id: limit.limitId ?? id,
+    provider: "codex",
+    state: "reported",
+    unit: "percent",
     primary: normalizeUsageWindow(limit.primary),
     secondary: normalizeUsageWindow(limit.secondary),
   };
@@ -1977,16 +2103,67 @@ function cleanModelName(value: string | undefined, fallback: string): string {
   return value.replace(/^GPT-5\.6[\s:–—-]*/i, "").trim() || fallback;
 }
 
-function providerForModel(model: BotSummary["model"]): AgentProvider {
-  return isClaudeModel(model) ? "claude" : "codex";
-}
-
 function providerForBot(bot: BotSummary): AgentProvider {
-  return providerForModel(bot.model);
+  return providerOfModel(bot.model);
 }
 
 function providerLabel(provider: AgentProvider): string {
-  return provider === "claude" ? "Claude" : "Codex";
+  return AGENT_PROVIDERS[provider].label;
+}
+
+function authState(
+  provider: AgentProvider,
+  account: AccountReadResult["account"],
+): AgentStatus["auth"] {
+  if (provider === "copilot") {
+    return { kind: "copilot", login: account?.login ?? null, host: account?.host ?? null };
+  }
+  return provider === "codex"
+    ? { kind: "chatgpt", email: account?.email ?? null }
+    : { kind: "claude", email: account?.email ?? null };
+}
+
+/** The account that authorized a provider: its email, or `@login` for GitHub. */
+function accountName(account: AccountReadResult["account"] | undefined): string | null {
+  if (!account) return null;
+  if (account.login) return `@${account.login}`;
+  return account.email ?? null;
+}
+
+/** Catalog entries for a provider whose models are discovered at runtime (Copilot). */
+function dynamicModels(response: ModelListResponse): AgentModelOption[] {
+  const models: AgentModelOption[] = [];
+  for (const item of response.data) {
+    if (item.hidden || !item.model || !isAgentModel(item.model)) continue;
+    const efforts = (item.supportedReasoningEfforts ?? [])
+      .map((entry) => entry.reasoningEffort)
+      .filter(isReasoningEffort);
+    const supported: AgentModelOption["supportedReasoningEfforts"] = efforts.length
+      ? efforts
+      : ["medium"];
+    const multiplier =
+      typeof item.billingMultiplier === "number" && Number.isFinite(item.billingMultiplier)
+        ? item.billingMultiplier
+        : null;
+    models.push({
+      id: item.model,
+      name: item.displayName || item.model,
+      description:
+        multiplier === null
+          ? "GitHub Copilot model."
+          : multiplier === 0
+            ? "GitHub Copilot model included in your plan."
+            : `GitHub Copilot model · ${multiplier}× premium requests.`,
+      defaultReasoningEffort:
+        isReasoningEffort(item.defaultReasoningEffort) &&
+        supported.includes(item.defaultReasoningEffort)
+          ? item.defaultReasoningEffort
+          : supported[0],
+      supportedReasoningEfforts: supported,
+      billingMultiplier: multiplier,
+    });
+  }
+  return models;
 }
 
 function setProviderStatus(

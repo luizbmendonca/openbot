@@ -3,18 +3,22 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SessionConfig } from "@github/copilot-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentEvent, ConnectionSetupSnapshot } from "../shared/ipc";
-import { AgentService } from "./agent-service";
+import { AgentService, type AgentServiceOptions } from "./agent-service";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
+import { CopilotAgentClient } from "./copilot-client";
 import { MailboxStore } from "./mailbox-store";
+import { copilotEvent, FakeCopilotSdk } from "./testing/copilot-sdk-fake";
 
 let root: string;
 let logPath: string;
 let service: AgentService | null = null;
 const originalCodexPath = process.env.OPENBOT_CODEX_PATH;
 const originalClaudePath = process.env.OPENBOT_CLAUDE_PATH;
+const originalCopilotPath = process.env.OPENBOT_COPILOT_PATH;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "openbot-agent-test-"));
@@ -22,6 +26,7 @@ beforeEach(async () => {
   process.env.OPENBOT_FAKE_CODEX_LOG = logPath;
   process.env.OPENBOT_CODEX_PATH = await createFakeCodex(root);
   process.env.OPENBOT_CLAUDE_PATH = join(root, "missing-claude");
+  process.env.OPENBOT_COPILOT_PATH = join(root, "missing-copilot");
 });
 
 afterEach(async () => {
@@ -31,6 +36,8 @@ afterEach(async () => {
   else process.env.OPENBOT_CODEX_PATH = originalCodexPath;
   if (originalClaudePath === undefined) delete process.env.OPENBOT_CLAUDE_PATH;
   else process.env.OPENBOT_CLAUDE_PATH = originalClaudePath;
+  if (originalCopilotPath === undefined) delete process.env.OPENBOT_COPILOT_PATH;
+  else process.env.OPENBOT_COPILOT_PATH = originalCopilotPath;
   delete process.env.OPENBOT_FAKE_CODEX_LOG;
   delete process.env.OPENBOT_FAKE_AGENT_TOOL;
   delete process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS;
@@ -91,6 +98,7 @@ describe.sequential("AgentService", () => {
           email: "codex@example.com",
         },
         { id: "claude", state: "not-installed", version: null },
+        { id: "copilot", state: "not-installed", version: null },
       ],
       capabilities: { chat: "ready", browser: "ready", computerUse: "ready" },
     });
@@ -159,7 +167,10 @@ describe.sequential("AgentService", () => {
           state: "available",
           version: "2.1.231",
           email: "claude@example.com",
+          account: "claude@example.com",
+          capabilities: expect.objectContaining({ usage: "unavailable" }),
         },
+        { id: "copilot", state: "not-installed" },
       ],
     });
     await service.setPreferredProvider("codex");
@@ -1113,6 +1124,266 @@ async function seedConnection(state = "testing"): Promise<string> {
     }),
   );
   return id;
+}
+
+describe.sequential("AgentService with GitHub Copilot", () => {
+  it("does not start Copilot until an agent uses it, then reports its login and capabilities", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "codex",
+      copilot.options,
+    );
+    await service.initialize();
+
+    expect(copilot.sdks).toHaveLength(0);
+    expect(service.getStatus()).toMatchObject({
+      phase: "ready",
+      auth: { kind: "chatgpt" },
+    });
+    expect(service.getStatus().providers).toContainEqual(
+      expect.objectContaining({ id: "copilot", state: "not-started", version: "1.0.112" }),
+    );
+
+    await store.getOrCreate("chief");
+    await expect(
+      service.updateBot({ botId: "chief", model: "copilot:gpt-5.4", reasoningEffort: "high" }),
+    ).resolves.toMatchObject({ model: "copilot:gpt-5.4" });
+    expect(copilot.sdks).toHaveLength(1);
+    expect(service.getStatus().providers).toContainEqual(
+      expect.objectContaining({
+        id: "copilot",
+        state: "available",
+        account: "@octocat",
+        capabilities: expect.objectContaining({ bastionTools: true, usage: "reported" }),
+      }),
+    );
+    expect(service.listModels()).toContainEqual(
+      expect.objectContaining({ id: "copilot:gpt-5.4", billingMultiplier: 1 }),
+    );
+    expect(service.listModels().map((model) => model.id)).toContain("gpt-5.6-luna");
+  });
+
+  it("starts Copilot at launch when it is preferred and gives new agents a Copilot model", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      copilot.options,
+    );
+    await service.initialize();
+
+    expect(service.getStatus()).toMatchObject({
+      auth: { kind: "copilot", login: "octocat", host: "https://github.com" },
+      cliVersion: "1.0.112",
+    });
+    await expect(service.createBot()).resolves.toMatchObject({ model: "copilot:auto" });
+  });
+
+  it("runs a Copilot agent turn with Bastion tools and ask-user, and reports usage", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      copilot.options,
+    );
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({
+      botId: "chief",
+      model: "copilot:gpt-5.4",
+      reasoningEffort: "medium",
+    });
+
+    await service.sendMessage({ botId: "chief", text: "Plan the launch" });
+    const sdk = copilot.sdks[0] as FakeCopilotSdk;
+    await waitFor(() => (sdk.sessions[0]?.sent.length ?? 0) > 0);
+    const session = sdk.sessions[0];
+    const config = sdk.created[0] as SessionConfig;
+    const deliveryId = service.listQueue("chief").deliveries[0]?.id;
+    expect(session?.sent[0]).toMatchObject({ clientTurnId: deliveryId, mode: "enqueue" });
+    expect(config).toMatchObject({ model: "gpt-5.4", memory: { enabled: false } });
+    expect(config.tools?.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining([
+        "openbot_browser__open",
+        "openbot__list_agents",
+        "openbot__send_message",
+        "bastion_connections__call_connection_tool",
+      ]),
+    );
+
+    const invocation = { sessionId: "s", toolCallId: "c", toolName: "t", arguments: {} };
+    const listAgents = config.tools?.find((tool) => tool.name === "openbot__list_agents");
+    const agents = await listAgents?.handler?.({}, invocation);
+    expect(agents).toMatchObject({ resultType: "success" });
+    expect(JSON.stringify(agents)).toContain("chief");
+
+    const answer = config.onUserInputRequest?.(
+      { question: "Which market?", choices: ["BR", "US"] },
+      { sessionId: "s" },
+    );
+    await waitFor(() => events.some((event) => event.type === "prompt"));
+    const prompt = events.find((event) => event.type === "prompt");
+    if (prompt?.type !== "prompt") throw new Error("Missing prompt event.");
+    expect(prompt.questions[0]).toMatchObject({
+      question: "Which market?",
+      options: [
+        { label: "BR", description: "" },
+        { label: "US", description: "" },
+      ],
+    });
+    await service.respondToPrompt({
+      requestId: prompt.requestId,
+      answers: { "question-0": ["BR"] },
+    });
+    await expect(answer).resolves.toEqual({ answer: "BR", wasFreeform: false });
+
+    session?.emit(
+      copilotEvent("assistant.message_delta", { messageId: "m", deltaContent: "Done" }),
+    );
+    session?.emit(copilotEvent("assistant.message", { messageId: "m", content: "Done" }));
+    session?.emit(copilotEvent("session.idle", {}));
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "completed");
+
+    const usage = await service.getUsage();
+    expect(usage.limits).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "codex", provider: "codex", state: "reported" }),
+        expect.objectContaining({
+          id: "copilot-premium",
+          provider: "copilot",
+          state: "reported",
+          used: 120,
+          entitled: 300,
+        }),
+      ]),
+    );
+  });
+
+  it("continues a stored Copilot agent's native session after Bastion restarts", async () => {
+    const first = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", first.options);
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await store.setThreadId("chief", "copilot-session-1");
+    await service.stop();
+
+    const second = fakeCopilot();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "codex",
+      second.options,
+    );
+    await service.initialize();
+    // A stored agent runs on Copilot, so Copilot connects at launch even though Codex is preferred.
+    expect(second.sdks).toHaveLength(1);
+    await service.sendMessage({ botId: "chief", text: "Continue where we stopped" });
+    await waitFor(() => (second.sdks[0]?.sessions.at(-1)?.sent.length ?? 0) > 0);
+    expect(second.sdks[0]?.created).toHaveLength(0);
+    expect(second.sdks[0]?.resumed.at(-1)).toMatchObject({
+      id: "copilot-session-1",
+      config: { continuePendingWork: false, tools: expect.any(Array) },
+    });
+  });
+
+  it("settles a Copilot delivery from the session history after the runtime dies", async () => {
+    const copilot = fakeCopilot({ healthCheckIntervalMs: 20 });
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      copilot.options,
+    );
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await service.sendMessage({ botId: "chief", text: "Long task" });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
+    const deliveryId = service.listQueue("chief").deliveries[0]?.id;
+    const threadId = (await store.getOrCreate("chief")).threadId;
+
+    // The next runtime finds the turn without a final answer: it must not count as completed.
+    copilot.nextHistory = [
+      copilotEvent("user.message", { content: "Long task", clientTurnId: deliveryId }),
+      copilotEvent("assistant.message", {
+        messageId: "m",
+        content: "Starting",
+        toolRequests: [{ toolCallId: "x", name: "bash" }],
+      }),
+    ];
+    (copilot.sdks[0] as FakeCopilotSdk).pingError = new Error("Connection is closed.");
+
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "interrupted");
+    expect(copilot.sdks).toHaveLength(2);
+    expect(copilot.sdks[1]?.resumed[0]).toMatchObject({
+      id: threadId,
+      config: { continuePendingWork: false },
+    });
+    expect(service.getStatus().providers).toContainEqual(
+      expect.objectContaining({ id: "copilot", state: "available" }),
+    );
+    expect(service.getStatus().providers).toContainEqual(
+      expect.objectContaining({ id: "codex", state: "available" }),
+    );
+  });
+});
+
+function fakeCopilot(options: { healthCheckIntervalMs?: number } = {}): {
+  options: AgentServiceOptions;
+  sdks: FakeCopilotSdk[];
+  nextHistory: ReturnType<typeof copilotEvent>[];
+} {
+  const state = {
+    sdks: [] as FakeCopilotSdk[],
+    nextHistory: [] as ReturnType<typeof copilotEvent>[],
+    options: {} as AgentServiceOptions,
+  };
+  state.options = {
+    providers: {
+      copilot: {
+        resolveCli: async () => ({ executable: join(root, "copilot"), version: "1.0.112" }),
+        createClient: (cli) =>
+          new CopilotAgentClient(
+            cli,
+            () => {
+              const sdk = new FakeCopilotSdk();
+              sdk.history = state.nextHistory;
+              state.sdks.push(sdk);
+              return sdk;
+            },
+            { healthCheckIntervalMs: options.healthCheckIntervalMs ?? 0 },
+          ),
+      },
+    },
+  };
+  return state;
 }
 
 function stores(): { store: BotStore; mailbox: MailboxStore } {

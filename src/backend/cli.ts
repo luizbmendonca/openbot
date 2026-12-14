@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { homedir } from "node:os";
-import { extname, join, win32 } from "node:path";
+import { delimiter, dirname, extname, join, win32 } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -17,6 +17,14 @@ export interface ClaudeCliInfo {
   executable: string;
   version: string;
 }
+
+export interface CopilotCliInfo {
+  executable: string;
+  version: string;
+}
+
+/** Oldest Copilot CLI that speaks the protocol of the bundled @github/copilot-sdk. */
+const MINIMUM_COPILOT_VERSION = [1, 0, 0] as const;
 
 export class CodexCliError extends Error {
   constructor(
@@ -99,6 +107,80 @@ export async function resolveClaudeCli(): Promise<ClaudeCliInfo> {
   );
 }
 
+/**
+ * Finds the user's installed GitHub Copilot CLI. Bastion never runs the runtime bundled with the
+ * SDK and never resolves to a JavaScript entry point: the SDK would run it with Electron itself.
+ */
+export async function resolveCopilotCli(): Promise<CopilotCliInfo> {
+  const candidates = await collectCandidates("copilot", process.env.OPENBOT_COPILOT_PATH);
+  const failures: CodexCliError[] = [];
+
+  for (const candidate of candidates) {
+    if (extname(candidate).toLowerCase() === ".js") continue;
+    if (!(await isExecutable(candidate))) continue;
+
+    try {
+      const version = parseCopilotVersion(
+        await readCliVersion(candidate, copilotSpawnEnv(candidate)),
+      );
+      if (!isAtLeast(version, MINIMUM_COPILOT_VERSION)) {
+        throw new CodexCliError(
+          `Copilot CLI ${version} is too old. Run \`copilot update\` and restart Bastion.`,
+          "outdated",
+        );
+      }
+      return { executable: candidate, version };
+    } catch (error) {
+      failures.push(
+        error instanceof CodexCliError
+          ? error
+          : new CodexCliError("Copilot CLI was found but could not be started.", "invalid"),
+      );
+    }
+  }
+
+  const outdated = failures.find((failure) => failure.code === "outdated");
+  if (outdated) throw outdated;
+  if (failures.length > 0) {
+    throw new CodexCliError(
+      "Copilot CLI was found but could not be started. Run `copilot --version` in a new terminal.",
+      "invalid",
+    );
+  }
+
+  throw new CodexCliError(
+    "GitHub Copilot CLI was not found. Install it, run `copilot login`, then restart Bastion.",
+    "missing",
+  );
+}
+
+/**
+ * Environment for the Copilot CLI. npm installs it as a `#!/usr/bin/env node` script, and a packaged
+ * macOS app has a minimal PATH, so the CLI's own directory (where npm also put `node`) comes first.
+ */
+export function copilotSpawnEnv(
+  executable: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(environment)) {
+    if (typeof value === "string") env[key] = value;
+  }
+  const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+  const directory = dirname(executable);
+  const current = env[pathKey] ?? "";
+  if (directory && directory !== "." && !current.split(delimiter).includes(directory)) {
+    env[pathKey] = current ? `${directory}${delimiter}${current}` : directory;
+  }
+  return env;
+}
+
+export function parseCopilotVersion(output: string): string {
+  const match = output.match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!match) throw new CodexCliError("Unable to read the Copilot CLI version.", "invalid");
+  return `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}`;
+}
+
 export function parseCodexVersion(output: string): string {
   const match = output.match(/(?:codex-cli\s+)?(\d+)\.(\d+)\.(\d+)/i);
   if (!match) throw new CodexCliError("Unable to read the Codex CLI version.", "invalid");
@@ -112,16 +194,22 @@ export function parseClaudeVersion(output: string): string {
 }
 
 function isMinimumVersion(version: string): boolean {
+  return isAtLeast(version, MINIMUM_CODEX_VERSION);
+}
+
+function isAtLeast(version: string, minimum: readonly number[]): boolean {
   const parts = version.split(".").map(Number);
-  for (let index = 0; index < MINIMUM_CODEX_VERSION.length; index += 1) {
-    if (parts[index] > MINIMUM_CODEX_VERSION[index]) return true;
-    if (parts[index] < MINIMUM_CODEX_VERSION[index]) return false;
+  for (let index = 0; index < minimum.length; index += 1) {
+    if (parts[index] > minimum[index]) return true;
+    if (parts[index] < minimum[index]) return false;
   }
   return true;
 }
 
+type CliCommand = "codex" | "claude" | "copilot";
+
 async function collectCandidates(
-  command: "codex" | "claude",
+  command: CliCommand,
   configuredPath: string | undefined,
 ): Promise<string[]> {
   const candidates: string[] = [];
@@ -161,7 +249,7 @@ async function collectCandidates(
 }
 
 export function windowsFallbackPaths(
-  command: "codex" | "claude",
+  command: CliCommand,
   userHome = homedir(),
   environment: NodeJS.ProcessEnv = process.env,
 ): string[] {
@@ -172,8 +260,8 @@ export function windowsFallbackPaths(
   if (command === "codex" && localAppData) {
     paths.push(win32.join(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe"));
   }
-  if (command === "claude" && localAppData) {
-    paths.push(win32.join(localAppData, "Microsoft", "WinGet", "Links", "claude.exe"));
+  if ((command === "claude" || command === "copilot") && localAppData) {
+    paths.push(win32.join(localAppData, "Microsoft", "WinGet", "Links", `${command}.exe`));
   }
   if (appData) paths.push(win32.join(appData, "npm", `${command}.cmd`));
   paths.push(
@@ -191,14 +279,17 @@ export function windowsFallbackPaths(
   return paths;
 }
 
-function posixFallbackPaths(command: "codex" | "claude"): string[] {
+function posixFallbackPaths(command: CliCommand): string[] {
   const paths = [join(homedir(), ".local", "bin", command)];
   if (command === "claude") paths.push(join(homedir(), ".claude", "local", "claude"));
   paths.push(`/opt/homebrew/bin/${command}`, `/usr/local/bin/${command}`);
   return paths;
 }
 
-async function readCliVersion(candidate: string): Promise<string> {
+async function readCliVersion(
+  candidate: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string> {
   if (process.platform === "win32" && [".bat", ".cmd"].includes(extname(candidate).toLowerCase())) {
     const commandProcessor = process.env.ComSpec?.trim() || "cmd.exe";
     const escapedCandidate = candidate.replaceAll("%", "%%");
@@ -210,6 +301,7 @@ async function readCliVersion(candidate: string): Promise<string> {
         maxBuffer: 64 * 1024,
         windowsHide: true,
         windowsVerbatimArguments: true,
+        env,
       },
     );
     return stdout;
@@ -219,6 +311,7 @@ async function readCliVersion(candidate: string): Promise<string> {
     timeout: 5_000,
     maxBuffer: 64 * 1024,
     windowsHide: process.platform === "win32",
+    env,
   });
   return stdout;
 }

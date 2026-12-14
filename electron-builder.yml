@@ -22,6 +22,10 @@ files:
   - package.json
   - LICENSE
   - NOTICE
+  # Bastion runs the user's installed `copilot` CLI. The SDK's bundled runtime (~200 MB per
+  # platform) and koffi (only for its in-process transport) are never loaded, so they stay out.
+  - "!node_modules/@github/copilot-sdk-*/**"
+  - "!node_modules/koffi/**"
 extraResources:
   # Window icon on Windows and Linux; prepared by `bun run brand:prepare`.
   - from: build/bastion/renderer/icon.png

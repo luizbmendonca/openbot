@@ -1,0 +1,156 @@
+import type {
+  GetAuthStatusResponse,
+  MessageOptions,
+  ModelInfo,
+  ResumeSessionConfig,
+  SessionConfig,
+  SessionEvent,
+} from "@github/copilot-sdk";
+import type { CopilotQuotaSnapshot, CopilotSdkClient, CopilotSdkSession } from "../copilot-client";
+
+/** In-memory stand-in for the GitHub Copilot SDK; no CLI, account or network is involved. */
+export class FakeCopilotSession implements CopilotSdkSession {
+  readonly sent: MessageOptions[] = [];
+  readonly models: Array<[string, string | undefined]> = [];
+  aborted = 0;
+  disconnected = false;
+  sendError: Error | null = null;
+
+  constructor(
+    readonly sessionId: string,
+    private readonly onEvent: ((event: SessionEvent) => void) | undefined,
+    private readonly history: () => SessionEvent[],
+  ) {}
+
+  emit(event: SessionEvent): void {
+    this.onEvent?.(event);
+  }
+
+  async send(options: MessageOptions): Promise<string> {
+    if (this.sendError) throw this.sendError;
+    this.sent.push(options);
+    return `message-${this.sent.length}`;
+  }
+
+  async abort(): Promise<void> {
+    this.aborted += 1;
+  }
+
+  async setModel(model: string, options?: { reasoningEffort?: string }): Promise<void> {
+    this.models.push([model, options?.reasoningEffort]);
+  }
+
+  async getEvents(): Promise<SessionEvent[]> {
+    return this.history();
+  }
+
+  async disconnect(): Promise<void> {
+    this.disconnected = true;
+  }
+}
+
+export class FakeCopilotSdk implements CopilotSdkClient {
+  auth: GetAuthStatusResponse = {
+    isAuthenticated: true,
+    authType: "user",
+    host: "https://github.com",
+    login: "octocat",
+  };
+  readonly created: SessionConfig[] = [];
+  readonly resumed: Array<{ id: string; config: ResumeSessionConfig }> = [];
+  readonly sessions: FakeCopilotSession[] = [];
+  history: SessionEvent[] = [];
+  quotaError: Error | null = null;
+  pingError: Error | null = null;
+
+  async start(): Promise<void> {}
+  async stop(): Promise<unknown> {
+    return [];
+  }
+  async ping(): Promise<unknown> {
+    if (this.pingError) throw this.pingError;
+    return {};
+  }
+  async getAuthStatus(): Promise<GetAuthStatusResponse> {
+    return this.auth;
+  }
+  async listModels(): Promise<ModelInfo[]> {
+    return FAKE_COPILOT_MODELS;
+  }
+  async getQuota(): Promise<Record<string, CopilotQuotaSnapshot | undefined>> {
+    if (this.quotaError) throw this.quotaError;
+    return {
+      premium_interactions: {
+        isUnlimitedEntitlement: false,
+        entitlementRequests: 300,
+        usedRequests: 120,
+        remainingPercentage: 60,
+        overage: 0,
+        resetDate: "2027-01-01T00:00:00Z",
+      },
+    };
+  }
+  async createSession(config: SessionConfig): Promise<CopilotSdkSession> {
+    this.created.push(config);
+    return this.#session(config.sessionId ?? "generated", config.onEvent);
+  }
+  async resumeSession(id: string, config: ResumeSessionConfig): Promise<CopilotSdkSession> {
+    this.resumed.push({ id, config });
+    return this.#session(id, config.onEvent);
+  }
+  #session(id: string, onEvent: ((event: SessionEvent) => void) | undefined): FakeCopilotSession {
+    const session = new FakeCopilotSession(id, onEvent, () => this.history);
+    this.sessions.push(session);
+    return session;
+  }
+}
+
+export const FAKE_COPILOT_MODELS = [
+  {
+    id: "gpt-5.4",
+    name: "GPT-5.4",
+    capabilities: {
+      supports: { vision: true, reasoningEffort: true },
+      limits: { max_context_window_tokens: 200_000 },
+    },
+    policy: { state: "enabled", terms: "" },
+    billing: { multiplier: 1 },
+    supportedReasoningEfforts: ["low", "medium", "high"],
+    defaultReasoningEffort: "medium",
+  },
+  {
+    id: "claude-sonnet-4.6",
+    name: "Claude Sonnet 4.6",
+    capabilities: {
+      supports: { vision: true, reasoningEffort: false },
+      limits: { max_context_window_tokens: 200_000 },
+    },
+    billing: { multiplier: 1 },
+  },
+  {
+    id: "o9-preview",
+    name: "Disabled model",
+    capabilities: {
+      supports: { vision: false, reasoningEffort: false },
+      limits: { max_context_window_tokens: 1 },
+    },
+    policy: { state: "disabled", terms: "" },
+  },
+] as ModelInfo[];
+
+let eventCounter = 0;
+export function copilotEvent(
+  type: string,
+  data: Record<string, unknown>,
+  agentId?: string,
+): SessionEvent {
+  eventCounter += 1;
+  return {
+    id: `event-${eventCounter}`,
+    parentId: null,
+    timestamp: new Date(0).toISOString(),
+    type,
+    data,
+    ...(agentId ? { agentId } : {}),
+  } as unknown as SessionEvent;
+}
