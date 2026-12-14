@@ -30,7 +30,7 @@ plugin ou de uma ferramenta corporativa que já libera e renova autenticações.
   nem executa o plugin, e não traz as instruções e automações dele.
 - Um MCP configurado em outro programa com um valor secreto no arquivo não é copiado. O Bastion
   pede a credencial de novo no campo seguro e a conexão vira "configurada direto".
-- Quando não dá para ligar pela origem, o assistente oferece o cadastro direto das fases 02A e 02B.
+- Quando não dá para ligar pela origem, o assistente oferece o cadastro direto das fases 02A, 02A2 e 02B.
   Se nem isso for possível, ele explica a limitação.
 - Para conectores do ChatGPT e do claude.ai, o assistente diz se a ligação foi possível naquela
   conta. Cada origem tem resultado próprio.
@@ -46,7 +46,7 @@ ou explica por que não dá.
 
 ## Base acumulada
 
-As fases 01, 02A e 02B: assistente, prévia, ligação com o Codex, conexão direta por endereço,
+As fases 01, 02A, 02A2 e 02B: assistente, prévia, ligação com o Codex, conexão direta por endereço,
 comando ou catálogo, e os estados da conexão.
 
 ## Fora desta fase
