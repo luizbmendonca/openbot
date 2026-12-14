@@ -1,0 +1,580 @@
+/**
+ * Owner scenario of phase 01 of the `contexto-do-agente` evolution (guided creation and the
+ * agent's prompt), exercised in the real built Electron app with a fake Codex app-server. The
+ * fake drafts the questions and the prompt, keeps each thread's standing instructions (sent on
+ * thread/start and thread/resume) and answers a contract review that reflects them: it points
+ * out the penalty clause ("multa") only when the instructions ask for it. Nothing leaves the
+ * machine.
+ *
+ *   bun run test:context-e2e [screenshot-dir]                (builds, then runs this script)
+ *   xvfb-run -a bun scripts/agent-context-e2e.ts [dir]       (headless Linux, after a build)
+ *
+ * Screenshots go to out/agent-context-e2e unless a directory is given. The app enables
+ * Chromium's sandbox, which refuses root: run it as a regular user, or, as root, set
+ * OPENBOT_E2E_USER=<user> and the script reruns itself as that user under `xvfb-run -a`.
+ * Set OPENBOT_E2E_KEEP=1 to keep the temp profile.
+ *
+ * Steps: + → Create new agent → model → name and purpose; the app closes and reopens and the
+ * creation resumes at the same step with the real name; Help me write it → two questions
+ * answered, the third skipped → the proposal, one sentence changed, saved → a contract is
+ * reviewed without the penalty clause → Context → Edit, "Sempre aponte a cláusula de multa." →
+ * "Instructions updated" → the next contract review points the penalty clause out. A legacy
+ * agent (description, no conversation) gets no guided flow and shows its description in Context.
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { _electron, type ElectronApplication, type Page } from "playwright-core";
+
+const ROOT = resolve(import.meta.dirname, "..");
+const MAIN = join(ROOT, "out", "main", "index.js");
+const shotsDir = resolve(process.argv[2] ?? join(ROOT, "out", "agent-context-e2e"));
+
+const AGENT_NAME = "Revisor de contratos";
+const AGENT_PURPOSE = "Revisa contratos de fornecedor antes da assinatura";
+const LEGACY_ID = "legacy-compras";
+const LEGACY_NAME = "Assistente de compras";
+const LEGACY_DESCRIPTION =
+  "Você acompanha os pedidos de compra da empresa. Confira fornecedor, prazo de entrega e valor antes de aprovar qualquer pedido.";
+/** The sentence of the proposal the owner rewrites, and what replaces it. */
+const ORIGINAL_SENTENCE = "Responda em tópicos curtos.";
+const CHANGED_SENTENCE = "Responda em português, em no máximo cinco tópicos.";
+const PENALTY_RULE = "Sempre aponte a cláusula de multa.";
+const CONTRACT_1 =
+  "Contrato de fornecimento de embalagens: vigência de 12 meses, R$ 8.000 por mês, reajuste anual pelo IPCA, multa de 10% por rescisão antecipada.";
+const CONTRACT_2 =
+  "Contrato de manutenção predial: vigência de 24 meses, R$ 3.500 por mês, multa de 20% do saldo restante em caso de rescisão.";
+
+const appOutput: string[] = [];
+
+function log(line: string): void {
+  process.stdout.write(`context-e2e: ${line}\n`);
+}
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(`Assertion failed: ${message}`);
+}
+
+/**
+ * A Codex app-server. Drafting threads (marked by Bastion's setup instructions) answer with
+ * three questions, then a prompt built from the answers. Agent threads answer a contract review
+ * that follows the thread's current standing instructions. Threads, their instructions and
+ * turns are kept on disk, like real Codex, so they survive app restarts.
+ */
+async function writeFakeCodex(directory: string): Promise<string> {
+  const executable = join(directory, "codex");
+  await writeFile(
+    executable,
+    `#!/usr/bin/env node
+if (process.argv.includes("--version")) {
+  process.stdout.write("codex-cli 0.144.1\\n");
+  process.exit(0);
+}
+const fs = require("node:fs");
+const statePath = process.env.OPENBOT_E2E_CODEX_STATE;
+const state = fs.existsSync(statePath)
+  ? JSON.parse(fs.readFileSync(statePath, "utf8"))
+  : { counter: 0, instructions: {}, drafting: [], turns: [] };
+const save = () => fs.writeFileSync(statePath, JSON.stringify(state));
+const log = (entry) => fs.appendFileSync(statePath + ".log", JSON.stringify(entry) + "\\n");
+const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+const QUESTIONS = { questions: [
+  { id: "q1", header: "Para quem", question: "Para quem você revisa esses contratos?", options: ["Compras", "Jurídico", "Diretoria"] },
+  { id: "q2", header: "Tom", question: "Que tom as revisões devem ter?", options: ["Direto e objetivo", "Detalhado"] },
+  { id: "q3", header: "Valores", question: "Algum valor acima do qual eu devo pedir aprovação?", options: ["R$ 10.000", "R$ 50.000"] }
+] };
+function draftPrompt(request) {
+  const answers = {};
+  for (const line of request.split("\\n")) {
+    const match = /^- (.*\\?) (.*)$/.exec(line);
+    if (match && match[2] !== "(skipped)") answers[match[1]] = match[2];
+  }
+  const who = answers[QUESTIONS.questions[0].question];
+  const tone = answers[QUESTIONS.questions[1].question];
+  return [
+    "Você é o Revisor de contratos. Revise contratos de fornecedor antes da assinatura.",
+    who ? "Você trabalha para a equipe de " + who + "." : "",
+    "Em cada contrato, confira prazo, valor, reajuste e responsabilidades de cada parte.",
+    tone ? "Tom: " + tone.toLowerCase() + "." : "",
+    "Não invente cláusulas que não estão no texto.",
+    "Responda em tópicos curtos."
+  ].filter(Boolean).join("\\n");
+}
+function review(instructions) {
+  if (!/Revisor de contratos/.test(instructions)) return "Recebi o texto. (sem instruções de revisão)";
+  const head = "Revisão do contrato: prazo, valor e reajuste conferidos.";
+  return /multa/i.test(instructions)
+    ? head + " Cláusula de multa apontada: confira o percentual e quando ela se aplica antes de assinar."
+    : head + " Nada a apontar sobre responsabilidades (sem menção à multa).";
+}
+function finishTurn(threadId, turnId, items, text) {
+  write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+  setTimeout(() => {
+    const item = { type: "agentMessage", id: "message-" + turnId, text, phase: "final_answer" };
+    write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: item.id, delta: text } });
+    const turn = state.turns.find((candidate) => candidate.id === turnId);
+    if (turn) {
+      turn.status = "completed";
+      turn.items = [...items, item];
+      save();
+    }
+    write({ method: "item/completed", params: { threadId, turnId, item } });
+    write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+  }, 300);
+}
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let newline = buffer.indexOf("\\n");
+  while (newline >= 0) {
+    const line = buffer.slice(0, newline);
+    buffer = buffer.slice(newline + 1);
+    newline = buffer.indexOf("\\n");
+    if (!line) continue;
+    const message = JSON.parse(line);
+    if (!message.method || message.id === undefined) continue;
+    const params = message.params || {};
+    switch (message.method) {
+      case "account/read":
+        write({ id: message.id, result: { account: { type: "chatgpt", email: "codex@example.com" } } });
+        break;
+      case "account/rateLimits/read":
+        write({ id: message.id, result: { rateLimits: null, rateLimitsByLimitId: null } });
+        break;
+      case "model/list":
+        write({ id: message.id, result: { data: [
+          { model: "gpt-5.6-luna", displayName: "GPT-5.6 Luna", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
+          { model: "gpt-5.6-terra", displayName: "GPT-5.6 Terra", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }] }
+        ] } });
+        break;
+      case "plugin/list":
+        write({ id: message.id, result: { marketplaces: [] } });
+        break;
+      case "config/read":
+        write({ id: message.id, result: { config: {} } });
+        break;
+      case "mcpServerStatus/list":
+        write({ id: message.id, result: { data: [], nextCursor: null } });
+        break;
+      case "thread/start": {
+        const threadId = "thread-" + (++state.counter);
+        const instructions = String(params.developerInstructions || "");
+        if (instructions.startsWith("BASTION_AGENT_SETUP_DRAFT")) state.drafting.push(threadId);
+        else state.instructions[threadId] = instructions;
+        log({ method: "thread/start", threadId, model: params.model, drafting: state.drafting.includes(threadId), multa: /multa/i.test(instructions) });
+        save();
+        write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
+        break;
+      }
+      case "thread/resume":
+        if (typeof params.developerInstructions === "string") {
+          state.instructions[params.threadId] = params.developerInstructions;
+          log({ method: "thread/resume", threadId: params.threadId, multa: /multa/i.test(params.developerInstructions) });
+          save();
+        }
+        write({ id: message.id, result: { thread: { id: params.threadId, turns: [] } } });
+        break;
+      case "thread/unarchive":
+        write({ id: message.id, result: { thread: { id: params.threadId, turns: [] } } });
+        break;
+      case "thread/read":
+        write({ id: message.id, result: { thread: { id: params.threadId, turns: state.turns.filter((turn) => turn.threadId === params.threadId).map(({ threadId, ...turn }) => turn) } } });
+        break;
+      case "turn/start": {
+        const threadId = params.threadId;
+        const turnId = "turn-" + (++state.counter);
+        const asked = (params.input || []).map((item) => item.text || "").join(" ");
+        write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+        if (state.drafting.includes(threadId)) {
+          const text = asked.startsWith("Task: ask questions.")
+            ? JSON.stringify(QUESTIONS)
+            : JSON.stringify({ prompt: draftPrompt(asked) });
+          log({ method: "draft", threadId, task: asked.split("\\n")[0] });
+          finishTurn(threadId, turnId, [], text);
+          break;
+        }
+        const user = { type: "userMessage", id: "user-" + turnId, clientId: params.clientUserMessageId, content: params.input || [] };
+        state.turns.push({ threadId, id: turnId, status: "inProgress", items: [user] });
+        save();
+        const text = review(state.instructions[threadId] || "");
+        log({ method: "turn/start", threadId, reply: text });
+        finishTurn(threadId, turnId, [user], text);
+        break;
+      }
+      case "turn/interrupt":
+        write({ id: message.id, result: {} });
+        break;
+      default:
+        write({ id: message.id, result: {} });
+    }
+  }
+});
+`,
+  );
+  await chmod(executable, 0o755);
+  return executable;
+}
+
+interface Env {
+  root: string;
+  env: Record<string, string>;
+}
+
+async function launch(context: Env): Promise<{ app: ElectronApplication; page: Page }> {
+  const require = createRequire(import.meta.url);
+  const electron = require("electron") as unknown as string;
+  const app = await _electron.launch({
+    executablePath: electron,
+    args: ["--no-sandbox", "--password-store=basic", ROOT],
+    env: context.env,
+    cwd: context.root,
+    timeout: 60_000,
+  });
+  app.process().stdout?.on("data", (chunk) => appOutput.push(String(chunk)));
+  app.process().stderr?.on("data", (chunk) => appOutput.push(String(chunk)));
+  const page = await app.firstWindow();
+  await page.waitForLoadState("domcontentloaded");
+  await app
+    .evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      window?.setContentSize(1280, 800);
+    })
+    .catch(() => undefined);
+  await page.setViewportSize({ width: 1280, height: 800 }).catch(() => undefined);
+  return { app, page };
+}
+
+async function shot(page: Page, name: string): Promise<void> {
+  // Let entry animations settle so the capture shows the final state.
+  await page.waitForTimeout(450);
+  const path = join(shotsDir, name);
+  await page.screenshot({ path });
+  log(`screenshot ${path}`);
+}
+
+async function waitFor(
+  check: () => boolean | Promise<boolean>,
+  what: string,
+  timeout = 30_000,
+): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await new Promise((done) => setTimeout(done, 200));
+  }
+  throw new Error(`Timed out waiting for ${what}.`);
+}
+
+function selectAgent(page: Page, name: string) {
+  return page.locator("nav[aria-label='Bot list'] button.bot-row").filter({ hasText: name });
+}
+
+async function openContext(page: Page) {
+  const toggle = page.getByRole("button", { name: "Open agent panel" });
+  if (await toggle.count()) await toggle.click();
+  const panel = page.getByRole("complementary", { name: "Agent panel" });
+  await panel.getByRole("tab", { name: "Context" }).click();
+  const context = panel.getByRole("region", { name: "Context" });
+  await context.waitFor();
+  return context;
+}
+
+async function closePanel(page: Page): Promise<void> {
+  const close = page.getByRole("button", { name: "Close agent panel" });
+  if (await close.count()) await close.click();
+}
+
+async function sendMessage(page: Page, text: string): Promise<void> {
+  const composer = page.getByRole("textbox", { name: /^Message / });
+  await composer.click();
+  await page.keyboard.type(text);
+  await page.getByRole("button", { name: "Send message" }).click();
+}
+
+async function main(): Promise<void> {
+  assert(existsSync(MAIN), `${MAIN} is missing: run \`bun run build\` first.`);
+  await mkdir(shotsDir, { recursive: true });
+  const root = await mkdtemp(join(tmpdir(), "bastion-context-e2e-"));
+  const home = join(root, "home");
+  const config = join(root, "config");
+  const userData = join(config, "OpenBot Dev");
+  await mkdir(home, { recursive: true });
+  await mkdir(userData, { recursive: true });
+  await writeFile(
+    join(userData, "openbot-setup-v2.json"),
+    JSON.stringify({
+      version: 2,
+      preferredProvider: "codex",
+      completedAt: new Date().toISOString(),
+    }),
+  );
+  // An agent from before the guided creation: a description, no setup, no conversation yet.
+  const legacyWorkspace = join(home, "OpenBot", "Bots", LEGACY_ID);
+  await mkdir(legacyWorkspace, { recursive: true });
+  await writeFile(
+    join(userData, "bots.json"),
+    `${JSON.stringify(
+      {
+        version: 1,
+        examplesInitialized: true,
+        bots: [
+          {
+            id: LEGACY_ID,
+            name: LEGACY_NAME,
+            role: "Pedidos de compra",
+            description: LEGACY_DESCRIPTION,
+            notifications: true,
+            model: "gpt-5.6-luna",
+            reasoningEffort: "medium",
+            threadId: null,
+            workspacePath: legacyWorkspace,
+            preview: "No messages yet",
+            updatedAt: null,
+            avatarShape: "galet",
+            avatarColor: "auto",
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  const codex = await writeFakeCodex(root);
+  const codexState = join(root, "codex-state.json");
+  const context: Env = {
+    root,
+    env: {
+      ...(Object.fromEntries(
+        Object.entries(process.env).filter(([, value]) => value !== undefined),
+      ) as Record<string, string>),
+      ELECTRON_DISABLE_SANDBOX: "1",
+      HOME: home,
+      XDG_CONFIG_HOME: config,
+      LANG: "en_US.UTF-8",
+      TZ: "UTC",
+      OPENBOT_CODEX_PATH: codex,
+      OPENBOT_E2E_CODEX_STATE: codexState,
+      OPENBOT_ALLOW_BASIC_SECRET: "1",
+    },
+  };
+  let running: ElectronApplication | null = null;
+  const results: string[] = [];
+  try {
+    let { app, page } = await launch(context);
+    running = app;
+    await selectAgent(page, LEGACY_NAME).waitFor();
+
+    // 1. + → Create new agent → model → name and purpose.
+    await page.getByRole("button", { name: "New agent" }).click();
+    await page.getByRole("option", { name: "Create new agent" }).click();
+    const creation = page.getByRole("article", { name: "Create agent" });
+    await creation.getByLabel("New agent name").waitFor();
+    await creation.getByRole("button", { name: /^Onboarding model:/ }).click();
+    await page
+      .getByRole("dialog", { name: "Choose agent model" })
+      .getByRole("option", { name: /Terra/ })
+      .click();
+    await waitFor(
+      async () =>
+        /Terra/.test(
+          (await creation
+            .getByRole("button", { name: /^Onboarding model:/ })
+            .getAttribute("aria-label")) ?? "",
+        ),
+      "model chosen",
+    );
+    await creation.getByLabel("New agent name").fill(AGENT_NAME);
+    await creation.getByLabel("What it's for").fill(AGENT_PURPOSE);
+    await shot(page, "01-identidade-com-atalhos.png");
+    await creation.getByRole("button", { name: "Continue" }).click();
+    await creation.getByText(`How do you want to write ${AGENT_NAME}'s instructions?`).waitFor();
+    results.push("1 + → Create new agent → model → name and purpose: passed");
+
+    // 2. The app closes mid-creation and reopens at the same step, with the real name.
+    await app.close();
+    running = null;
+    ({ app, page } = await launch(context));
+    running = app;
+    await selectAgent(page, AGENT_NAME).waitFor();
+    assert(
+      (await selectAgent(page, "New agent").count()) === 0,
+      "no agent named 'New agent' after the restart",
+    );
+    await selectAgent(page, AGENT_NAME).click();
+    const resumed = page.getByRole("article", { name: "Create agent" });
+    await resumed.getByText(`How do you want to write ${AGENT_NAME}'s instructions?`).waitFor();
+    await resumed.getByText(AGENT_PURPOSE).first().waitFor();
+    await shot(page, "08-criacao-retomada-apos-reiniciar.png");
+    results.push("2 restart mid-creation → resumes at the writing step with the real name: passed");
+
+    // 3. Help me write it → two questions answered, the third skipped.
+    await resumed.getByRole("button", { name: "Help me write it" }).click();
+    const card = resumed.getByRole("region", { name: "Agent question" });
+    await card.getByText("Para quem você revisa esses contratos?").waitFor();
+    await card.getByRole("textbox", { name: "Para quem" }).fill("Compras e jurídico");
+    await card.getByRole("button", { name: "Direto e objetivo" }).click();
+    await card.getByRole("button", { name: "Skip Valores" }).click();
+    await card.getByRole("button", { name: "Answer Valores" }).waitFor();
+    await shot(page, "02-perguntas-com-pular.png");
+    await card.getByRole("button", { name: "Continue" }).click();
+
+    // 4. Read the proposal, change one sentence, save.
+    const proposal = resumed.getByRole("region", { name: "Proposed prompt" });
+    const editor = proposal.getByRole("textbox", { name: "Proposed prompt" });
+    await editor.waitFor();
+    const proposed = await editor.inputValue();
+    assert(proposed.includes("Revisor de contratos"), "proposal names the agent");
+    assert(proposed.includes("Compras e jurídico"), "proposal uses the first answer");
+    assert(proposed.includes("direto e objetivo"), "proposal uses the second answer");
+    assert(!/multa/i.test(proposed), "proposal does not mention the penalty clause");
+    assert(proposed.includes(ORIGINAL_SENTENCE), "proposal has the sentence the owner rewrites");
+    await editor.fill(proposed.replace(ORIGINAL_SENTENCE, CHANGED_SENTENCE));
+    await shot(page, "03-proposta-de-prompt.png");
+    await proposal.getByRole("button", { name: "Save" }).click();
+    await page.getByRole("article", { name: "Create agent" }).waitFor({ state: "detached" });
+    results.push("3 Help me write it → 2 answers + 1 skip → proposal edited and saved: passed");
+
+    // 5. A contract is reviewed following the prompt: no penalty clause.
+    const replies = page.locator("article.message-entry-bot");
+    await sendMessage(page, CONTRACT_1);
+    const firstReply = replies.filter({ hasText: "Revisão do contrato" });
+    await firstReply.first().waitFor();
+    const firstText = (await firstReply.first().innerText()).trim();
+    assert(
+      firstText.includes("sem menção à multa"),
+      `first review ignores the penalty: ${firstText}`,
+    );
+    await shot(page, "04-primeira-revisao-sem-multa.png");
+    results.push(`4 first contract → "${firstText}": passed`);
+
+    // 6. Context → Edit, append the penalty rule, save.
+    const contextTab = await openContext(page);
+    const saved = (await contextTab.locator(".context-tab-prompt").innerText()).trim();
+    assert(
+      saved.includes(CHANGED_SENTENCE),
+      "Context shows the saved prompt with the owner's sentence",
+    );
+    assert(!saved.includes(ORIGINAL_SENTENCE), "the rewritten sentence was replaced");
+    await contextTab.getByRole("button", { name: "Edit" }).click();
+    const contextEditor = contextTab.getByRole("textbox", { name: "Edit initial prompt" });
+    await contextEditor.press("Control+End");
+    await page.keyboard.type(`\n${PENALTY_RULE}`);
+    await shot(page, "05-context-editando-prompt.png");
+    await contextTab.getByRole("button", { name: "Save" }).click();
+    await contextTab.getByRole("button", { name: "Edit" }).waitFor();
+    assert(
+      (await contextTab.locator(".context-tab-prompt").innerText()).includes(PENALTY_RULE),
+      "Context shows the new rule",
+    );
+    const notice = page.getByRole("note").filter({ hasText: "Instructions updated" });
+    await notice.first().waitFor();
+    results.push('5 Context → Edit → Save → "Instructions updated": passed');
+
+    // 7. The next contract follows the updated prompt: the penalty clause is pointed out.
+    await sendMessage(page, CONTRACT_2);
+    const secondReply = replies.filter({ hasText: "Cláusula de multa apontada" });
+    await secondReply.first().waitFor();
+    const secondText = (await secondReply.first().innerText()).trim();
+    assert((await notice.count()) === 1, "one Instructions updated line");
+    await closePanel(page);
+    await shot(page, "06-instrucoes-atualizadas-e-multa.png");
+    results.push(`6 second contract → "${secondText}": passed`);
+
+    // 8. The legacy agent: no guided flow, its description is its prompt in Context.
+    await selectAgent(page, LEGACY_NAME).click();
+    await page.getByRole("textbox", { name: /^Message / }).waitFor();
+    assert(
+      (await page.getByRole("article", { name: "Create agent" }).count()) === 0,
+      "legacy agent has no guided flow",
+    );
+    const legacyContext = await openContext(page);
+    await legacyContext.getByText(LEGACY_DESCRIPTION).waitFor();
+    await shot(page, "07-agente-antigo-context.png");
+    results.push("7 legacy agent → no guided flow, description in Context: passed");
+
+    const codexLog = (await readFile(`${codexState}.log`, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const agentStart = codexLog.find((entry) => entry.method === "thread/start" && !entry.drafting);
+    assert(agentStart?.model === "gpt-5.6-terra", "the agent runs on the chosen model");
+    assert(
+      codexLog.some((entry) => entry.method === "thread/resume" && entry.multa === true),
+      "the edited prompt reached Codex on resume",
+    );
+    for (const line of results) log(line);
+    log(
+      `codex: ${codexLog.filter((entry) => entry.method === "draft").length} drafting turns, ${
+        codexLog.filter((entry) => entry.method === "turn/start").length
+      } agent turns, agent model ${String(agentStart?.model)}`,
+    );
+  } catch (error) {
+    if (appOutput.length) log(`app output:\n${appOutput.join("").slice(-4000)}`);
+    throw error;
+  } finally {
+    await running?.close().catch(() => undefined);
+    if (!process.env.OPENBOT_E2E_KEEP) await rm(root, { recursive: true, force: true });
+    else log(`kept ${root}`);
+  }
+}
+
+/**
+ * As root, reruns this script as OPENBOT_E2E_USER under `xvfb-run -a` (Chromium's sandbox
+ * refuses root), from a copy of the runtime that user can execute, then copies the screenshots.
+ */
+async function rerunAsUser(user: string): Promise<number> {
+  const scratch = await mkdtemp(join(tmpdir(), "bastion-context-e2e-runner-"));
+  const runtime = join(scratch, "bun");
+  const shots = join(scratch, "shots");
+  await copyFile(process.execPath, runtime);
+  await chmod(runtime, 0o755);
+  await mkdir(shots, { recursive: true });
+  spawnSync("chown", ["-R", user, scratch]);
+  await chmod(scratch, 0o755);
+  const run = spawnSync(
+    "runuser",
+    [
+      "-u",
+      user,
+      "--",
+      "env",
+      `PATH=${process.env.PATH ?? ""}`,
+      ...(process.env.OPENBOT_E2E_KEEP ? [`OPENBOT_E2E_KEEP=1`] : []),
+      "xvfb-run",
+      "-a",
+      runtime,
+      join(ROOT, "scripts", "agent-context-e2e.ts"),
+      shots,
+    ],
+    { stdio: "inherit", cwd: ROOT },
+  );
+  await mkdir(shotsDir, { recursive: true });
+  await cp(shots, shotsDir, { recursive: true });
+  await rm(scratch, { recursive: true, force: true });
+  return run.status ?? 1;
+}
+
+const runAs = process.env.OPENBOT_E2E_USER;
+if (process.getuid?.() === 0) {
+  if (!runAs) {
+    process.stderr.write(
+      "context-e2e: run as a regular user (Chromium's sandbox refuses root), or set OPENBOT_E2E_USER=<user>.\n",
+    );
+    process.exit(1);
+  }
+  void rerunAsUser(runAs).then((status) => process.exit(status));
+} else {
+  void main().then(
+    () => process.exit(0),
+    (error) => {
+      process.stderr.write(
+        `context-e2e failed: ${error instanceof Error ? error.stack : String(error)}\n`,
+      );
+      process.exit(1);
+    },
+  );
+}
