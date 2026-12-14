@@ -15,6 +15,7 @@ import type {
   AttachmentDataInput,
   BotSummary,
   ConnectionSetupSnapshot,
+  ConversationBreak,
   ConversationMessage,
   ConversationSnapshot,
   DraftAttachment,
@@ -660,11 +661,28 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       input.description !== undefined ||
       input.model !== undefined ||
       input.reasoningEffort !== undefined;
-    const bot = await this.#store.updateBot(input);
-    if (previous?.threadId && !bot.threadId) {
-      this.#threadToBot.delete(previous.threadId);
-      this.#loadedThreads.delete(previous.threadId);
-      this.#snapshots.delete(bot.id);
+    let bot = await this.#store.updateBot(input);
+    if (previous && providerForBot(previous) !== providerForBot(bot)) {
+      // The new provider starts its own conversation. The open one is replaced by it, with a note
+      // where it starts, live and after a reload alike.
+      if (previous.threadId) {
+        this.#threadToBot.delete(previous.threadId);
+        this.#loadedThreads.delete(previous.threadId);
+      }
+      if (previous.threadId || this.#mailbox.conversationMessages(bot.id).length > 0) {
+        bot = await this.#store.setConversationBreak(bot.id, {
+          at: new Date().toISOString(),
+          fromModel: previous.model,
+          toModel: bot.model,
+          carriedDeliveryIds: this.#mailbox
+            .listQueue(bot.id)
+            .deliveries.filter((delivery) =>
+              ["queued", "starting", "running"].includes(delivery.status),
+            )
+            .map((delivery) => delivery.id),
+        });
+      }
+      this.#resetConversation(bot.id);
     }
     if (profileChanged && bot.threadId) {
       // Re-resume before the next turn so App Server receives the updated standing instructions.
@@ -985,6 +1003,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       // A turn started while the thread was read: the live view owns the conversation now, and
       // replacing it with the read history would drop that active turn.
       if (live?.activeTurnId) return structuredClone(live);
+      // The provider changed while the thread was read: that thread is no longer this agent's.
+      if (
+        this.#store.list().find((candidate) => candidate.id === botId)?.threadId !== bot.threadId
+      ) {
+        const current = this.#ensureSnapshot(botId, null);
+        this.#syncMailboxMessages(current);
+        return structuredClone(current);
+      }
       const read = snapshotFromThread(botId, response.thread, (deliveryId) =>
         this.#mailbox.getDelivery(deliveryId),
       );
@@ -2716,9 +2742,63 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     };
   }
 
+  /**
+   * Starts an agent's conversation over after its provider changed. The snapshot keeps its
+   * revision so the renderer, which ignores older revisions, takes the new conversation.
+   */
+  #resetConversation(botId: string): void {
+    const previous = this.#snapshots.get(botId);
+    const snapshot: ConversationSnapshot = {
+      botId,
+      threadId: null,
+      activeTurnId: null,
+      revision: previous?.revision ?? 0,
+      messages: [],
+    };
+    this.#snapshots.set(botId, snapshot);
+    this.#syncMailboxMessages(snapshot);
+    this.#emitConversation(snapshot);
+  }
+
+  /** The note where a provider change started a new conversation, or null without one. */
+  #conversationBreakNote(conversationBreak: ConversationBreak): ConversationMessage {
+    const model =
+      this.#models.find((option) => option.id === conversationBreak.toModel)?.name ??
+      conversationBreak.toModel;
+    const earlier = providerLabel(providerOfModel(conversationBreak.fromModel));
+    return {
+      id: `conversation-break-${conversationBreak.at}`,
+      author: "system",
+      source: "system",
+      text: `Switched to ${model}. New conversation; earlier history stays with ${earlier}.`,
+      createdAt: conversationBreak.at,
+      status: "completed",
+      itemType: "notice",
+    };
+  }
+
   #syncMailboxMessages(snapshot: ConversationSnapshot): void {
+    const conversationBreak = this.#store
+      .list()
+      .find((bot) => bot.id === snapshot.botId)?.conversationBreak;
+    // Messages from before a provider change belong to the earlier conversation, except those
+    // still waiting at the change: the new provider answers them.
+    const startedAt = conversationBreak ? Date.parse(conversationBreak.at) : Number.NaN;
+    const carried = new Set(conversationBreak?.carriedDeliveryIds ?? []);
+    const earlier = (message: ConversationMessage) =>
+      Date.parse(message.createdAt) < startedAt && !carried.has(message.id);
+    if (conversationBreak) {
+      const note = this.#conversationBreakNote(conversationBreak);
+      snapshot.messages = snapshot.messages.filter(
+        (message) => !message.id.startsWith("conversation-break-") || message.id === note.id,
+      );
+      if (!snapshot.messages.some((message) => message.id === note.id)) {
+        snapshot.messages.push(note);
+      }
+    }
     const indexes = new Map(snapshot.messages.map((message, index) => [message.id, index]));
     for (const mailboxMessage of this.#mailbox.conversationMessages(snapshot.botId)) {
+      if (earlier(mailboxMessage)) continue;
       const index = indexes.get(mailboxMessage.id);
       if (index !== undefined) snapshot.messages[index] = mailboxMessage;
       else {

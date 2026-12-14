@@ -235,6 +235,19 @@ export interface BotSummary {
    * person's confirmation. Absent or null: no fallback chosen.
    */
   fallbackModel?: AgentModelId | null;
+  /**
+   * The latest provider change that started a new conversation. Messages from before it stay with
+   * the provider that answered them; the conversation shows a note where the new one starts.
+   */
+  conversationBreak?: ConversationBreak | null;
+}
+
+export interface ConversationBreak {
+  at: string;
+  fromModel: AgentModelId;
+  toModel: AgentModelId;
+  /** Deliveries still waiting at the change: the new conversation answers and shows them. */
+  carriedDeliveryIds: string[];
 }
 
 export const AGENT_MODELS = [

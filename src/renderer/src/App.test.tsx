@@ -2102,6 +2102,95 @@ describe("OpenBot connected desktop shell", () => {
     });
   });
 
+  it("replaces the open conversation live when the agent switches provider", async () => {
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    emitAgentEvent?.({
+      type: "conversation",
+      snapshot: {
+        botId: "chief",
+        threadId: "copilot-thread",
+        activeTurnId: null,
+        revision: 5,
+        messages: [
+          {
+            id: "copilot-question",
+            author: "user",
+            text: "Write the long essay",
+            createdAt: "2026-12-14T10:00:00.000Z",
+            status: "completed",
+          },
+          {
+            id: "copilot-essay",
+            author: "assistant",
+            text: "A partial essay that was cut off",
+            createdAt: "2026-12-14T10:00:01.000Z",
+            status: "interrupted",
+          },
+        ],
+      },
+    });
+    await screen.findByText("A partial essay that was cut off");
+
+    const note = {
+      id: "conversation-break-2026-12-14T10:05:00.000Z",
+      author: "system" as const,
+      source: "system" as const,
+      text: "Switched to Luna. New conversation; earlier history stays with GitHub Copilot.",
+      createdAt: "2026-12-14T10:05:00.000Z",
+      status: "completed" as const,
+      itemType: "notice",
+    };
+    emitAgentEvent?.({
+      type: "conversation",
+      snapshot: {
+        botId: "chief",
+        threadId: null,
+        activeTurnId: null,
+        revision: 6,
+        messages: [note],
+      },
+    });
+    await screen.findByText(note.text);
+    await waitFor(() =>
+      expect(screen.queryByText("A partial essay that was cut off")).not.toBeInTheDocument(),
+    );
+
+    emitAgentEvent?.({
+      type: "conversation",
+      snapshot: {
+        botId: "chief",
+        threadId: "codex-thread",
+        activeTurnId: null,
+        revision: 9,
+        messages: [
+          note,
+          {
+            id: "delivery-luna",
+            author: "user",
+            text: "Reply with exactly: LUNA AFTER SWITCH OK",
+            createdAt: "2026-12-14T10:06:00.000Z",
+            status: "completed",
+          },
+          {
+            id: "luna-reply",
+            author: "assistant",
+            text: "LUNA AFTER SWITCH OK",
+            createdAt: "2026-12-14T10:06:01.000Z",
+            status: "completed",
+          },
+        ],
+      },
+    });
+    expect(
+      await screen.findByText("LUNA AFTER SWITCH OK", { selector: ".message-copy" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(note.text).closest(".message-entry")).toHaveClass(
+      "message-entry-notice",
+    );
+    expect(screen.queryByText("Write the long essay")).not.toBeInTheDocument();
+  });
+
   it("replies to a message through the composer and keeps the reference in the queued input", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });

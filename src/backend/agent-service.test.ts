@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionConfig } from "@github/copilot-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentEvent, ConnectionSetupSnapshot } from "../shared/ipc";
+import type { AgentEvent, ConnectionSetupSnapshot, ConversationSnapshot } from "../shared/ipc";
 import {
   type AgentProviderRuntime,
   AgentService,
@@ -3756,6 +3756,101 @@ describe.sequential("AgentService fallback model", () => {
     expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
   });
 
+  it("replaces the open conversation with the fallback's new one, live and after a reload", async () => {
+    const { service, claude } = await failCopilotReply();
+    await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
+    const before = await service.readConversation("chief");
+    expect(before.messages.some((message) => message.text === "Long task")).toBe(true);
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    const conversationEvents = () =>
+      events.flatMap((event) =>
+        event.type === "conversation" && event.snapshot.botId === "chief" ? [event.snapshot] : [],
+      );
+
+    await service.switchToFallback("chief");
+    // The renderer ignores older revisions: the new conversation must come after the old one.
+    const switched = conversationEvents().at(-1);
+    expect(switched?.revision).toBeGreaterThan(before.revision);
+    expect(switched?.threadId).toBeNull();
+    expect(switched?.messages.map((message) => message.text)).toEqual([
+      expect.stringMatching(
+        /^Switched to .+\. New conversation; earlier history stays with GitHub Copilot\.$/,
+      ),
+    ]);
+    expect(switched?.messages[0]).toMatchObject({ author: "system", itemType: "notice" });
+
+    const receipt = await service.sendMessage({
+      botId: "chief",
+      text: "Reply with exactly: LUNA AFTER SWITCH OK",
+    });
+    const deliveryId = receipt.deliveries[0]?.id as string;
+    await waitFor(() => claude.turns.length === 1);
+    const reply = { id: "reply-1", type: "agentMessage", text: "LUNA AFTER SWITCH OK" };
+    claude.client?.emit("notification", {
+      method: "item/completed",
+      params: { threadId: claude.threadId, turnId: "claude-turn-1", item: reply },
+    });
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: "claude-turn-1", status: "completed" } },
+    });
+    await waitFor(
+      () =>
+        service.listQueue("chief").deliveries.find((d) => d.id === deliveryId)?.status ===
+        "completed",
+    );
+
+    // Live: every emitted snapshot is newer than the last, and the latest shows the reply.
+    const revisions = conversationEvents().map((snapshot) => snapshot.revision);
+    expect(revisions).toEqual([...revisions].sort((left, right) => left - right));
+    const live = conversationEvents().at(-1);
+    const texts = (snapshot: ConversationSnapshot | undefined) =>
+      snapshot?.messages.map((message) => message.text) ?? [];
+    expect(live?.threadId).toBe(claude.threadId);
+    expect(texts(live)).toEqual([
+      expect.stringMatching(/^Switched to /),
+      "Reply with exactly: LUNA AFTER SWITCH OK",
+      "LUNA AFTER SWITCH OK",
+    ]);
+
+    // After a reload the thread is read again: the same conversation, the note included.
+    claude.readTurns = [
+      {
+        id: "claude-turn-1",
+        status: "completed",
+        items: [
+          {
+            id: "user-1",
+            type: "userMessage",
+            clientId: deliveryId,
+            content: [{ type: "text", text: "Reply with exactly: LUNA AFTER SWITCH OK" }],
+          },
+          reply,
+        ],
+      },
+    ];
+    const reloaded = await service.readConversation("chief");
+    expect(texts(reloaded)).toEqual(texts(live));
+    expect(reloaded.revision).toBeGreaterThan(live?.revision ?? 0);
+  });
+
+  it("starts the same new conversation on a manual provider change, with no note for an empty agent", async () => {
+    const { service } = await failCopilotReply();
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const changed = await service.readConversation("chief");
+    expect(changed.messages.map((message) => message.text)).toEqual([
+      expect.stringMatching(/earlier history stays with GitHub Copilot\.$/),
+    ]);
+
+    const fresh = await service.createBot();
+    await service.updateBot({ botId: fresh.id, model: "claude-opus-5" });
+    expect(
+      service.listBots().find((bot) => bot.id === fresh.id)?.conversationBreak,
+    ).toBeUndefined();
+    expect((await service.readConversation(fresh.id)).messages).toEqual([]);
+  });
+
   it("keeps a failure that reached the provider, with its journal, over a later unsent one", async () => {
     const { service, session, deliveryId, agentMessageId } = await failCopilotReply({
       pauseWithAgentMessage: true,
@@ -4078,6 +4173,8 @@ function fakeClaudeRuntime() {
     client: null as (EventEmitter & AgentClientLike) | null,
     threadId: "claude-thread",
     turns: [] as string[],
+    /** The turns thread/read returns. */
+    readTurns: [] as unknown[],
     responses: [] as Array<{ id: unknown; result: unknown }>,
     /** When set, turn/start is recorded but answers only once this settles. */
     turnStartGate: null as Promise<void> | null,
@@ -4105,7 +4202,7 @@ function fakeClaudeRuntime() {
             case "thread/resume":
               return { thread: { id: state.threadId } };
             case "thread/read":
-              return { thread: { id: state.threadId, turns: [] } };
+              return { thread: { id: state.threadId, turns: state.readTurns } };
             case "turn/start": {
               const id = `claude-turn-${state.turns.length + 1}`;
               state.turns.push(id);

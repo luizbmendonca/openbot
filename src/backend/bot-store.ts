@@ -7,6 +7,7 @@ import {
   BOT_AVATAR_SHAPES,
   type BotAvatarShape,
   type BotSummary,
+  type ConversationBreak,
   DEFAULT_AVATAR_SHAPE,
   isAgentModel,
   isAvatarColor,
@@ -143,6 +144,20 @@ export class BotStore {
     await this.#persist();
   }
 
+  /** Records where a provider change started a new conversation for this agent. */
+  async setConversationBreak(
+    id: string,
+    conversationBreak: ConversationBreak,
+  ): Promise<BotSummary> {
+    const bot = this.#requireBot(id);
+    bot.conversationBreak = {
+      ...conversationBreak,
+      carriedDeliveryIds: [...conversationBreak.carriedDeliveryIds],
+    };
+    await this.#persist();
+    return { ...bot };
+  }
+
   async updatePreview(id: string, preview: string): Promise<void> {
     const bot = this.#requireBot(id);
     bot.preview = preview.slice(0, 180);
@@ -277,13 +292,29 @@ function isStoredBot(value: unknown): value is StoredBot {
 function migrateStoredBot(bot: StoredBot): StoredBot {
   const storedShape: unknown = bot.avatarShape;
   const storedFallback: unknown = bot.fallbackModel;
-  return {
+  const storedBreak: unknown = bot.conversationBreak;
+  const migrated: StoredBot = {
     ...bot,
     avatarShape: normalizeAvatarShape(storedShape) ?? DEFAULT_AVATAR_SHAPE,
     acceptsResearch: bot.acceptsResearch === true,
     fallbackModel:
       isAgentModel(storedFallback) && storedFallback !== bot.model ? storedFallback : null,
   };
+  // A break this build cannot read is dropped: the conversation then shows all of its messages.
+  if (!isConversationBreak(storedBreak)) delete migrated.conversationBreak;
+  return migrated;
+}
+
+function isConversationBreak(value: unknown): value is ConversationBreak {
+  return (
+    isRecord(value) &&
+    typeof value.at === "string" &&
+    !Number.isNaN(Date.parse(value.at)) &&
+    isAgentModel(value.fromModel) &&
+    isAgentModel(value.toModel) &&
+    Array.isArray(value.carriedDeliveryIds) &&
+    value.carriedDeliveryIds.every((id) => typeof id === "string")
+  );
 }
 
 function avatarIndex(id: string): number {
