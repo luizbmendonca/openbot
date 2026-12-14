@@ -1,11 +1,11 @@
 // @vitest-environment node
 
 import { EventEmitter } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionConfig } from "@github/copilot-sdk";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, ConnectionSetupSnapshot } from "../shared/ipc";
 import { AgentService, type AgentServiceOptions } from "./agent-service";
 import { BotStore } from "./bot-store";
@@ -1231,6 +1231,24 @@ async function seedConnection(state = "testing"): Promise<string> {
 }
 
 describe.sequential("AgentService with GitHub Copilot", () => {
+  it("never downloads the Copilot runtime at startup when Copilot is unused", async () => {
+    delete process.env.OPENBOT_COPILOT_PATH;
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const { store, mailbox } = stores();
+      service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex");
+      await service.initialize();
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(service.getStatus().providers).toContainEqual(
+        expect.objectContaining({ id: "copilot", state: "not-started" }),
+      );
+      await expect(access(join(root, "user-data", "copilot-runtime"))).rejects.toThrow();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("does not start Copilot until an agent uses it, then reports its login and capabilities", async () => {
     const copilot = fakeCopilot();
     const { store, mailbox } = stores();

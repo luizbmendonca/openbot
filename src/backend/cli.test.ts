@@ -167,6 +167,11 @@ describe("Copilot CLI", () => {
     expect(env.PATH).toBe([join("/opt", "tools", "bin"), "/usr/bin", "/bin"].join(delimiter));
     expect(env.HOME).toBe("/home/test");
   });
+
+  it("keeps the Copilot CLI from updating itself", () => {
+    const env = copilotSpawnEnv("/opt/copilot", { PATH: "/usr/bin", COPILOT_AUTO_UPDATE: "true" });
+    expect(env.COPILOT_AUTO_UPDATE).toBe("false");
+  });
 });
 
 describe("Windows CLI fallback paths", () => {

@@ -21,6 +21,8 @@ export interface ClaudeCliInfo {
 export interface CopilotCliInfo {
   executable: string;
   version: string;
+  /** The person's own CLI, or the runtime Bastion downloaded into its data folder. */
+  source?: "installed" | "managed";
 }
 
 /** The Copilot CLI paired with the bundled @github/copilot-sdk (its `copilotCliVersion`). */
@@ -136,8 +138,9 @@ export async function resolveClaudeCli(): Promise<ClaudeCliInfo> {
 }
 
 /**
- * Finds the user's installed GitHub Copilot CLI. Bastion never runs the runtime bundled with the
- * SDK and never resolves to a JavaScript entry point: the SDK would run it with Electron itself.
+ * Finds the user's installed GitHub Copilot CLI. It never resolves to a JavaScript entry point: the
+ * SDK would run it with Electron itself. When none is compatible, copilot-runtime.ts supplies the
+ * pinned runtime Bastion downloads.
  */
 export async function resolveCopilotCli(): Promise<CopilotCliInfo> {
   const candidates = await collectCandidates("copilot", process.env.OPENBOT_COPILOT_PATH);
@@ -195,6 +198,7 @@ export async function resolveCopilotCli(): Promise<CopilotCliInfo> {
 /**
  * Environment for the Copilot CLI. npm installs it as a `#!/usr/bin/env node` script, and a packaged
  * macOS app has a minimal PATH, so the CLI's own directory (where npm also put `node`) comes first.
+ * Auto-update stays off: a CLI that replaces itself mid-session can stop speaking the SDK protocol.
  */
 export function copilotSpawnEnv(
   executable: string,
@@ -210,6 +214,7 @@ export function copilotSpawnEnv(
   if (directory && directory !== "." && !current.split(delimiter).includes(directory)) {
     env[pathKey] = current ? `${directory}${delimiter}${current}` : directory;
   }
+  env.COPILOT_AUTO_UPDATE = "false";
   return env;
 }
 

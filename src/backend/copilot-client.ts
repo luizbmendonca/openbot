@@ -68,6 +68,11 @@ export type CopilotClientFactory = (cli: CopilotCliInfo) => CopilotSdkClient;
 export interface CopilotAgentClientOptions {
   /** How often a live runtime is pinged so a dead CLI is noticed between turns. 0 disables. */
   healthCheckIntervalMs?: number;
+  /**
+   * Supplies a compatible runtime when the installed CLI fails the SDK protocol handshake; null
+   * keeps the mismatch error.
+   */
+  replaceIncompatibleCli?: (cli: CopilotCliInfo) => Promise<CopilotCliInfo | null>;
 }
 
 interface ClientEvents {
@@ -155,7 +160,8 @@ export const defaultCopilotClientFactory: CopilotClientFactory = (cli) => {
  */
 export class CopilotAgentClient extends EventEmitter<ClientEvents> {
   readonly provider: AgentProvider = "copilot";
-  readonly #cli: CopilotCliInfo;
+  #cli: CopilotCliInfo;
+  readonly #replaceIncompatibleCli: CopilotAgentClientOptions["replaceIncompatibleCli"];
   readonly #createClient: CopilotClientFactory;
   readonly #healthCheckIntervalMs: number;
   readonly #threads = new Map<string, ThreadRuntime>();
@@ -175,6 +181,12 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     this.#cli = cli;
     this.#createClient = createClient;
     this.#healthCheckIntervalMs = options.healthCheckIntervalMs ?? DEFAULT_HEALTH_CHECK_INTERVAL_MS;
+    this.#replaceIncompatibleCli = options.replaceIncompatibleCli;
+  }
+
+  /** The runtime this client runs: the installed CLI, or its replacement after a mismatch. */
+  get cli(): CopilotCliInfo {
+    return this.#cli;
   }
 
   get running(): boolean {
@@ -232,12 +244,16 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
   async #dispatch(method: string, params: unknown): Promise<unknown> {
     switch (method) {
       case "initialize": {
-        const sdk = this.#createClient(this.#cli);
-        this.#sdk = sdk;
         try {
-          await sdk.start();
+          await this.#startSdk();
         } catch (error) {
-          throw protocolMismatchError(asError(error).message, this.#cli.version) ?? error;
+          const replacement =
+            error instanceof CodexCliError && error.code === "outdated"
+              ? await this.#replaceIncompatibleCli?.(this.#cli)
+              : null;
+          if (!replacement) throw error;
+          this.#cli = replacement;
+          await this.#startSdk();
         }
         this.#startHealthCheck();
         return {};
@@ -448,6 +464,21 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       : await sdk.createSession({ ...base, sessionId: threadId, trustWorkingDirectory: "session" });
     this.#threads.set(threadId, runtime);
     return runtime;
+  }
+
+  async #startSdk(): Promise<void> {
+    const sdk = this.#createClient(this.#cli);
+    this.#sdk = sdk;
+    try {
+      await sdk.start();
+    } catch (error) {
+      const mismatch = protocolMismatchError(asError(error).message, this.#cli.version);
+      if (mismatch) {
+        this.#sdk = null;
+        await sdk.stop().catch(() => undefined);
+      }
+      throw mismatch ?? error;
+    }
   }
 
   async #startTurn(params: unknown): Promise<unknown> {

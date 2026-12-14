@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { join } from "node:path";
 import { APP_NAME } from "../shared/branding";
 import type {
   AccountUsage,
@@ -37,7 +38,6 @@ import {
   type CopilotCliInfo,
   resolveClaudeCli,
   resolveCodexCli,
-  resolveCopilotCli,
 } from "./cli";
 import { CodexOriginBridge, OriginUnavailableError } from "./connections/codex-origin";
 import { ConnectionStore } from "./connections/connection-store";
@@ -56,6 +56,7 @@ import {
   sortConversationMessages,
 } from "./conversation-snapshots";
 import { CopilotAgentClient } from "./copilot-client";
+import { CopilotRuntimeInstaller, CopilotRuntimeResolver } from "./copilot-runtime";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import {
   type AccountRateLimitResult,
@@ -188,15 +189,24 @@ type ProviderCliInfo = CodexCliInfo | ClaudeCliInfo | CopilotCliInfo;
 
 /** Replaces how a provider's CLI is found and its client created; tests inject fakes. */
 export interface AgentProviderRuntime {
-  resolveCli: () => Promise<ProviderCliInfo>;
-  createClient: (cli: ProviderCliInfo, requestTimeoutMs: number) => AgentClient;
+  /** `report` shows progress (such as a runtime download) in the provider's status. */
+  resolveCli: (report?: (message: string) => void) => Promise<ProviderCliInfo>;
+  createClient: (
+    cli: ProviderCliInfo,
+    requestTimeoutMs: number,
+    report?: (message: string) => void,
+  ) => AgentClient;
+  /** Reports what is installed without installing anything; defaults to resolveCli. */
+  probe?: () => Promise<{ version: string | null; message: string | null }>;
+  /** Stops work in flight, such as a download, when the service stops. */
+  cancel?: () => void;
 }
 
 export interface AgentServiceOptions {
   providers?: Partial<Record<AgentProvider, AgentProviderRuntime>>;
 }
 
-const DEFAULT_PROVIDER_RUNTIMES: Record<AgentProvider, AgentProviderRuntime> = {
+const DEFAULT_PROVIDER_RUNTIMES: Record<Exclude<AgentProvider, "copilot">, AgentProviderRuntime> = {
   codex: {
     resolveCli: resolveCodexCli,
     createClient: (cli, timeoutMs) => new CodexAppServerClient(cli.executable, timeoutMs),
@@ -205,11 +215,25 @@ const DEFAULT_PROVIDER_RUNTIMES: Record<AgentProvider, AgentProviderRuntime> = {
     resolveCli: resolveClaudeCli,
     createClient: (cli) => new ClaudeAgentClient(cli),
   },
-  copilot: {
-    resolveCli: resolveCopilotCli,
-    createClient: (cli) => new CopilotAgentClient(cli),
-  },
 };
+
+/** Copilot: the installed CLI when compatible, else the pinned runtime downloaded on first use. */
+function copilotProviderRuntime(userDataPath: string): AgentProviderRuntime {
+  const resolver = new CopilotRuntimeResolver({
+    installer: new CopilotRuntimeInstaller({
+      rootDirectory: join(userDataPath, "copilot-runtime"),
+    }),
+  });
+  return {
+    resolveCli: (report) => resolver.resolve(report),
+    createClient: (cli, _timeoutMs, report) =>
+      new CopilotAgentClient(cli, undefined, {
+        replaceIncompatibleCli: (installed) => resolver.replaceIncompatible(installed, report),
+      }),
+    probe: () => resolver.probe(),
+    cancel: () => resolver.cancel(),
+  };
+}
 
 export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #store: BotStore;
@@ -258,7 +282,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     options: AgentServiceOptions = {},
   ) {
     super();
-    this.#providerRuntimes = { ...DEFAULT_PROVIDER_RUNTIMES, ...options.providers };
+    this.#providerRuntimes = {
+      ...DEFAULT_PROVIDER_RUNTIMES,
+      copilot: copilotProviderRuntime(store.userDataPath),
+      ...options.providers,
+    };
     this.#store = store;
     this.#mailbox = mailbox;
     this.#browser = browser;
@@ -434,8 +462,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (this.#clients.has(provider) || this.#providerStarts.has(provider)) return;
     let patch: Omit<AgentProviderStatus, "id">;
     try {
-      const cli = await this.#providerRuntimes[provider].resolveCli();
-      patch = { state: "not-started", version: cli.version, message: null };
+      const runtime = this.#providerRuntimes[provider];
+      const probed = runtime.probe
+        ? await runtime.probe()
+        : { version: (await runtime.resolveCli()).version, message: null };
+      patch = { state: "not-started", ...probed };
     } catch (error) {
       patch = providerFailureStatus(error, null);
     }
@@ -499,6 +530,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#turnAssociations.clear();
     this.#scheduledDrains.clear();
     this.#browser.clearControls();
+    for (const runtime of Object.values(this.#providerRuntimes)) runtime.cancel?.();
     const clients = [...this.#clients.values()];
     this.#clients.clear();
     await Promise.all(clients.map((client) => client.stop().catch(() => undefined)));
@@ -743,8 +775,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       let cli: ProviderCliInfo | null = null;
       try {
         const runtime = this.#providerRuntimes[provider];
-        cli = await runtime.resolveCli();
-        client = runtime.createClient(cli, this.#requestTimeoutMs);
+        const report = (message: string) => {
+          if (this.#stopping) return;
+          setProviderStatus(providerStatuses, provider, {
+            state: "checking",
+            version: null,
+            message,
+            capabilities: AGENT_PROVIDERS[provider].capabilities,
+          });
+          this.#setStatus({ providers: structuredClone(providerStatuses) });
+        };
+        cli = await runtime.resolveCli(report);
+        client = runtime.createClient(cli, this.#requestTimeoutMs, report);
         this.#bindClient(client);
         client.start();
         await client.request("initialize", {
@@ -752,6 +794,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           capabilities: { experimentalApi: true, mcpServerOpenaiFormElicitation: true },
         });
         client.notify("initialized");
+        // Copilot may have replaced an incompatible installed CLI with its managed runtime.
+        if (client instanceof CopilotAgentClient) cli = client.cli;
         const account = await client.request<AccountReadResult>("account/read", {
           refreshToken: false,
         });
