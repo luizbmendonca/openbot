@@ -4,7 +4,7 @@ import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, extname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
-import { providerInstallCommand } from "../shared/providers";
+import { providerInstallCommand, providerUpdateCommand } from "../shared/providers";
 
 const execFileAsync = promisify(execFile);
 const MINIMUM_CODEX_VERSION = [0, 144, 1] as const;
@@ -120,7 +120,7 @@ export async function resolveCodexCli(): Promise<CodexCliInfo> {
   }
 
   throw new CodexCliError(
-    `Codex CLI was not found. Install it with \`${providerInstallCommand("codex", process.platform)}\`, run \`codex login\`, then check again in Providers.`,
+    `Codex CLI was not found. Install it with \`${providerInstallCommand("codex", process.platform)}\`, run \`codex login\`, then check again.`,
     "missing",
   );
 }
@@ -149,7 +149,7 @@ export async function resolveClaudeCli(): Promise<ClaudeCliInfo> {
   }
 
   throw new CodexCliError(
-    `Claude CLI was not found. Install Claude Code with \`${providerInstallCommand("claude", process.platform)}\`, run \`claude auth login\`, then check again in Providers.`,
+    `Claude CLI was not found. Install Claude Code with \`${providerInstallCommand("claude", process.platform)}\`, run \`claude auth login\`, then check again.`,
     "missing",
   );
 }
@@ -187,7 +187,7 @@ export async function resolveCopilotCli(lookup: CopilotCliLookup = {}): Promise<
         known ?? parseCopilotVersion(await readCliVersion(candidate, copilotSpawnEnv(candidate)));
       if (!isAtLeast(version, MINIMUM_COPILOT_VERSION)) {
         throw new CodexCliError(
-          `Copilot CLI ${version} is too old. Run \`copilot update\`, then check again in Providers.`,
+          `Copilot CLI ${version} is too old. Update it with \`${providerUpdateCommand("copilot", process.platform)}\`, then check again.`,
           "outdated",
         );
       }
@@ -212,12 +212,12 @@ export async function resolveCopilotCli(lookup: CopilotCliLookup = {}): Promise<
 
   if (shellOnly) {
     throw new CodexCliError(
-      `Bastion cannot start the npm script install of GitHub Copilot CLI. Install it with \`${providerInstallCommand("copilot", "win32")}\`, run \`copilot login\`, then check again in Providers.`,
+      `Bastion cannot start the npm script install of GitHub Copilot CLI. Install it with \`${providerInstallCommand("copilot", "win32")}\`, run \`copilot login\`, then check again.`,
       "missing",
     );
   }
   throw new CodexCliError(
-    `GitHub Copilot CLI was not found. Install it with \`${providerInstallCommand("copilot", process.platform)}\`, run \`copilot login\`, then check again in Providers.`,
+    `GitHub Copilot CLI was not found. Install it with \`${providerInstallCommand("copilot", process.platform)}\`, run \`copilot login\`, then check again.`,
     "missing",
   );
 }
@@ -305,7 +305,7 @@ export async function resolveGrokCli(): Promise<AcpCliInfo> {
     );
   }
   throw new CodexCliError(
-    `Grok runs on xAI's Grok Build CLI, which was not found. Install it with \`${GROK_INSTALL_COMMAND}\`, run \`grok login\`, then choose Grok again.`,
+    `Grok runs on xAI's Grok Build CLI, which was not found. Install it with \`${GROK_INSTALL_COMMAND}\`, run \`grok login\`, then check again.`,
     "missing",
   );
 }

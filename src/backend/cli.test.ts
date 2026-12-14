@@ -89,7 +89,11 @@ describe("Copilot CLI", () => {
     process.env.OPENBOT_COPILOT_PATH = executable;
 
     // 1.0.112 is the CLI paired with the bundled SDK; anything older is outdated.
-    await expect(resolveCopilotCli()).rejects.toMatchObject({ code: "outdated" });
+    const outdated = resolveCopilotCli();
+    await expect(outdated).rejects.toMatchObject({ code: "outdated" });
+    await expect(outdated).rejects.toThrow(
+      "Copilot CLI 1.0.111 is too old. Update it with `npm install -g @github/copilot`, then check again.",
+    );
   });
 
   it("only accepts candidates the SDK can start without a shell or Electron", () => {

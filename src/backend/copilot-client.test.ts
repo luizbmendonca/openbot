@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotClient, RuntimeConnection, type SessionConfig } from "@github/copilot-sdk";
 import { afterEach, describe, expect, it } from "vitest";
+import { providerUpdateCommand } from "../shared/providers";
 import {
   COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS,
   CopilotAccessError,
@@ -875,7 +876,9 @@ process.stdin.on("data", (chunk) => {
     await expect(client.request("initialize", {})).rejects.toMatchObject({
       name: "CodexCliError",
       code: "outdated",
-      message: expect.stringContaining("copilot update"),
+      message: expect.stringContaining(
+        `Update it with \`${providerUpdateCommand("copilot", process.platform)}\``,
+      ),
     });
   });
 
@@ -895,7 +898,7 @@ process.stdin.on("data", (chunk) => {
       code: "outdated",
       message: expect.stringContaining("Copilot CLI 1.2.0 is newer than this Bastion version"),
     });
-    expect((error as Error).message).not.toContain("copilot update");
+    expect((error as Error).message).not.toContain("Update it with");
   });
 
   it("exits when the health check cannot reach the runtime", async () => {

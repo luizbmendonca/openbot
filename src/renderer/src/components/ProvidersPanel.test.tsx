@@ -407,6 +407,35 @@ describe("ProvidersPanel", () => {
     );
   });
 
+  it("says a provider not checked yet is being checked while its check runs", async () => {
+    let finish: () => void = () => undefined;
+    renderPanel({
+      retry: async (id, report) => {
+        report({ id, state: "checking", version: null, message: null });
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        report({ id, state: "available", version: "1.0.112", message: null });
+      },
+    });
+
+    await fireEvent.click(
+      within(card("Not checked yet", "GitHub Copilot")).getByRole("button", {
+        name: "Check GitHub Copilot now",
+      }),
+    );
+    await waitFor(() =>
+      expect(card("Not checked yet", "GitHub Copilot")).toHaveTextContent(
+        "Bastion is checking GitHub Copilot…",
+      ),
+    );
+    expect(card("Not checked yet", "GitHub Copilot")).not.toHaveTextContent(
+      "when an agent uses it",
+    );
+    finish();
+    await waitFor(() => expect(card("Connected", "GitHub Copilot")).toHaveTextContent("Connected"));
+  });
+
   it("checks each provider being connected when the window regains focus, once per burst", async () => {
     let now = 100_000;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);

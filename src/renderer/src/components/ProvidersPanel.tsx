@@ -301,7 +301,9 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
             </Show>
             <Show when={notCheckedYet()}>
               <small class="provider-card-message">
-                {APP_NAME} checks {label} when an agent uses it.
+                {busy()
+                  ? `${APP_NAME} is checking ${label}…`
+                  : `${APP_NAME} checks ${label} when an agent uses it.`}
               </small>
             </Show>
           </span>
