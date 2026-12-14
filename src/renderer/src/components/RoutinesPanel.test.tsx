@@ -160,4 +160,45 @@ describe("RoutinesPanel", () => {
     await waitFor(() => expect(screen.getByText("Delivered")).toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Reconcile" })).not.toBeInTheDocument();
   });
+
+  it("shows the exact request and agent before approving", async () => {
+    const waiting = occurrence({
+      state: "awaiting-approval",
+      messageId: null,
+      botId: "sales",
+      text: "Send the ROUTINE-SYNTH-31 report",
+    });
+    current = board([{ ...ROUTINE, requiresApproval: true }], [waiting]);
+    renderPanel();
+    const occurrences = await screen.findByRole("region", { name: "Occurrences" });
+    expect(within(occurrences).getByText("Awaiting approval")).toBeInTheDocument();
+    expect(within(occurrences).getByText("Agent: Sales")).toBeInTheDocument();
+    expect(
+      within(occurrences).getByText("Request: Send the ROUTINE-SYNTH-31 report"),
+    ).toBeInTheDocument();
+    await fireEvent.click(within(occurrences).getByRole("button", { name: "Approve" }));
+    expect(window.openbot.routines.approve).toHaveBeenCalledWith(waiting.id, "digest-synth");
+  });
+
+  it("turns on the webhook with a pasted key and shows the endpoint", async () => {
+    current = board([ROUTINE]);
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Supplier summary" }));
+    const webhook = screen.getByRole("region", { name: "Webhook" });
+    await fireEvent.input(within(webhook).getByLabelText("Webhook public key"), {
+      target: { value: "-----BEGIN PUBLIC KEY-----\nSYNTH\n-----END PUBLIC KEY-----" },
+    });
+    current = {
+      ...board([{ ...ROUTINE, webhookKey: "pem" }]),
+      webhook: { origin: "http://127.0.0.1:41234", error: null },
+    };
+    await fireEvent.click(within(webhook).getByRole("button", { name: "Turn on webhook" }));
+    expect(window.openbot.routines.configureWebhook).toHaveBeenCalledWith(
+      ROUTINE.id,
+      "-----BEGIN PUBLIC KEY-----\nSYNTH\n-----END PUBLIC KEY-----",
+    );
+    expect(
+      await screen.findByText(`http://127.0.0.1:41234/routines/${ROUTINE.id}`),
+    ).toBeInTheDocument();
+  });
 });

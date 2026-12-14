@@ -431,7 +431,10 @@ if (!hasSingleInstanceLock) {
       });
       service.on("event", forwardAgentEvent);
       service.on("event", (event) => {
-        if (event.type === "bots-changed") void routines.handleBotsChanged(event.bots);
+        if (event.type !== "bots-changed") return;
+        routines.handleBotsChanged(event.bots).catch((error) => {
+          console.error("Unable to apply agent changes to routines:", error);
+        });
       });
       updateService.on("status", forwardUpdateStatus);
       updateService.start();
@@ -449,7 +452,8 @@ if (!hasSingleInstanceLock) {
         })
         // Routines start once the agents settled: deliveries queue even without a provider.
         .finally(() => {
-          if (!shutdownStarted) void routines.start();
+          if (shutdownStarted) return;
+          routines.start().catch((error) => console.error("Unable to start routines:", error));
         });
 
       app.on("activate", () => {

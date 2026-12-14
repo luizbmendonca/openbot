@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoutineDraft } from "../shared/routines";
@@ -406,5 +406,162 @@ describe("RoutineService daily schedule", () => {
     await service.start();
     expect(service.board().routines[0]).toMatchObject({ ownerDeleted: true, schedule: null });
     expect(service.board().occurrences).toEqual([]);
+  });
+});
+
+describe("RoutineService approval", () => {
+  it("holds a routine that requires approval until the exact version is approved", async () => {
+    const routine = await service.save(null, 0, { ...DRAFT, requiresApproval: true });
+    const waiting = await service.fire(routine.id, randomUUID());
+    expect(waiting).toMatchObject({
+      state: "awaiting-approval",
+      sha256: routineDigest(1, "chief", DRAFT.text),
+    });
+    expect(mailbox.enqueues).toBe(0);
+
+    await expect(service.approve(waiting.id, routineDigest(1, "chief", "Other"))).rejects.toThrow(
+      "Review it again",
+    );
+    expect(service.board().occurrences[0].state).toBe("awaiting-approval");
+    expect(mailbox.enqueues).toBe(0);
+
+    const approved = await service.approve(waiting.id, waiting.sha256);
+    expect(approved.state).toBe("delivered");
+    expect(mailbox.enqueues).toBe(1);
+    await expect(service.approve(waiting.id, waiting.sha256)).rejects.toThrow(
+      "not waiting for approval",
+    );
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("cancels an approval for a routine edited after the request", async () => {
+    const routine = await service.save(null, 0, { ...DRAFT, requiresApproval: true });
+    const waiting = await service.fire(routine.id, randomUUID());
+    await service.save(routine.id, 1, { ...DRAFT, requiresApproval: true, text: "Changed" });
+
+    const result = await service.approve(waiting.id, waiting.sha256);
+    expect(result).toMatchObject({
+      state: "cancelled",
+      detail: "Routine changed; approve the new version.",
+    });
+    expect(mailbox.enqueues).toBe(0);
+    const next = await service.fire(routine.id, randomUUID());
+    expect(next).toMatchObject({ version: 2, text: "Changed", state: "awaiting-approval" });
+    expect((await service.approve(next.id, next.sha256)).state).toBe("delivered");
+  });
+
+  it("rejects a waiting occurrence without delivering", async () => {
+    const routine = await service.save(null, 0, { ...DRAFT, requiresApproval: true });
+    const waiting = await service.fire(routine.id, randomUUID());
+    expect((await service.reject(waiting.id)).state).toBe("cancelled");
+    expect(mailbox.enqueues).toBe(0);
+  });
+});
+
+describe("RoutineService webhook", () => {
+  const keys = generateKeyPairSync("ed25519");
+  const publicPem = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+
+  function post(url: string, payload: unknown, signature?: string): Promise<Response> {
+    const body = JSON.stringify(payload);
+    return fetch(url, {
+      method: "POST",
+      body,
+      headers: {
+        "x-openbot-signature":
+          signature ?? sign(null, Buffer.from(body), keys.privateKey).toString("hex"),
+      },
+    });
+  }
+
+  async function enabled() {
+    const routine = await service.save(null, 0, DRAFT);
+    await service.start();
+    expect(service.board().webhook.origin).toBeNull();
+    await service.configureWebhook(routine.id, publicPem);
+    const origin = service.board().webhook.origin;
+    expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    return { routine, url: `${origin}/routines/${routine.id}` };
+  }
+
+  it("listens on loopback only while a routine has a key", async () => {
+    const { routine, url } = await enabled();
+    const port = Number(new URL(url).port);
+    const external = Object.values(networkInterfaces())
+      .flat()
+      .find((address) => address && address.family === "IPv4" && !address.internal);
+    if (external) {
+      await expect(
+        fetch(`http://${external.address}:${port}/routines/${routine.id}`, { method: "POST" }),
+      ).rejects.toThrow();
+    }
+    await service.configureWebhook(routine.id, null);
+    expect(service.board().webhook.origin).toBeNull();
+    await expect(post(url, { id: randomUUID() })).rejects.toThrow();
+
+    // The port is kept for the next time the webhook opens.
+    await service.configureWebhook(routine.id, publicPem);
+    expect(service.board().webhook.origin).toBe(`http://127.0.0.1:${port}`);
+  });
+
+  it("refuses a bad signature and an invalid key", async () => {
+    const { routine, url } = await enabled();
+    expect((await post(url, { id: randomUUID() }, "0".repeat(128))).status).toBe(403);
+    expect((await post(url, { id: randomUUID() }, "not-hex")).status).toBe(403);
+    const other = generateKeyPairSync("ed25519");
+    const body = JSON.stringify({ id: randomUUID() });
+    const forged = sign(null, Buffer.from(body), other.privateKey).toString("hex");
+    expect((await post(url, JSON.parse(body), forged)).status).toBe(403);
+    await expect(service.configureWebhook(routine.id, "not a key")).rejects.toThrow("SPKI PEM");
+    const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    await expect(
+      service.configureWebhook(
+        routine.id,
+        rsa.publicKey.export({ type: "spki", format: "pem" }).toString(),
+      ),
+    ).rejects.toThrow("Ed25519");
+    expect(service.board().occurrences).toEqual([]);
+    expect(mailbox.enqueues).toBe(0);
+  });
+
+  it("returns the same occurrence for the same event and delivers it once", async () => {
+    const { routine, url } = await enabled();
+    const event = { id: randomUUID() };
+    const first = await post(url, event);
+    expect(first.status).toBe(200);
+    const receipt = await first.json();
+    expect(receipt).toMatchObject({ identity: `webhook.${event.id}`, state: "delivered" });
+    const again = await post(url, event);
+    expect(await again.json()).toEqual(receipt);
+    expect(service.board().occurrences).toHaveLength(1);
+    expect(service.board().occurrences[0]).toMatchObject({
+      routineId: routine.id,
+      trigger: "webhook",
+    });
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("refuses the same event id with a different body", async () => {
+    const { url } = await enabled();
+    const id = randomUUID();
+    expect((await post(url, { id })).status).toBe(200);
+    expect((await post(url, { id, extra: "changed" })).status).toBe(409);
+    expect((await post(url, { id: "not-a-uuid" })).status).toBe(400);
+    expect(mailbox.enqueues).toBe(1);
+  });
+
+  it("closes the webhook when the owner agent is deleted", async () => {
+    const { url } = await enabled();
+    mailbox.bots.delete("chief");
+    await service.handleBotsChanged([{ id: "sales" }]);
+    expect(service.board().webhook.origin).toBeNull();
+    expect(service.board().routines[0].webhookKey).toBeNull();
+    await expect(post(url, { id: randomUUID() })).rejects.toThrow();
+  });
+
+  it("closes the webhook on stop", async () => {
+    const { url } = await enabled();
+    await service.stop();
+    await expect(post(url, { id: randomUUID() })).rejects.toThrow();
   });
 });
