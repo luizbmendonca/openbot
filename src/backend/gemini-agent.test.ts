@@ -1,0 +1,69 @@
+// @vitest-environment node
+
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { geminiNoAccessMessage, readGeminiAccount } from "./gemini-agent";
+
+let home: string;
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "bastion-gemini-home-"));
+  await mkdir(join(home, ".gemini"));
+});
+
+afterEach(async () => {
+  await rm(home, { recursive: true, force: true });
+});
+
+describe("readGeminiAccount", () => {
+  it("names the Google account Gemini CLI signed in with, never reading its credentials", async () => {
+    await writeFile(
+      join(home, ".gemini", "settings.json"),
+      '{\n  // chosen by `gemini`\n  "security": { "auth": { "selectedType": "oauth-personal" } },\n}\n',
+    );
+    await writeFile(
+      join(home, ".gemini", "google_accounts.json"),
+      '{"active":"person@example.com","old":[]}',
+    );
+    await writeFile(join(home, ".gemini", "oauth_creds.json"), "not json: must not be read");
+    await expect(readGeminiAccount({ GEMINI_CLI_HOME: home })).resolves.toEqual({
+      email: "person@example.com",
+      label: "Google account",
+    });
+  });
+
+  it("reports a CLI with no sign-in as signed out, and an API key as signed in", async () => {
+    await expect(readGeminiAccount({ GEMINI_CLI_HOME: home })).resolves.toBeNull();
+    await expect(
+      readGeminiAccount({ GEMINI_CLI_HOME: home, GEMINI_API_KEY: "set" }),
+    ).resolves.toEqual({ email: null, label: "Gemini API key" });
+    await writeFile(
+      join(home, ".gemini", "settings.json"),
+      '{"security":{"auth":{"selectedType":"vertex-ai"}}}',
+    );
+    await expect(readGeminiAccount({ GEMINI_CLI_HOME: home })).resolves.toEqual({
+      email: null,
+      label: "Vertex AI",
+    });
+  });
+
+  it("leaves an unreadable settings file to the first session to decide", async () => {
+    await writeFile(join(home, ".gemini", "settings.json"), "{ not json");
+    await expect(readGeminiAccount({ GEMINI_CLI_HOME: home })).resolves.toBeUndefined();
+  });
+});
+
+describe("geminiNoAccessMessage", () => {
+  it("explains a refused account and ignores other errors", () => {
+    expect(
+      geminiNoAccessMessage("PERMISSION_DENIED: The caller does not have permission.", {
+        email: "person@example.com",
+        label: null,
+      }),
+    ).toContain("Your Google account (person@example.com) does not have access to Gemini CLI");
+    expect(geminiNoAccessMessage("fetch failed: ECONNRESET", null)).toBeNull();
+    expect(geminiNoAccessMessage("403 Forbidden from proxy", null)).toBeNull();
+  });
+});

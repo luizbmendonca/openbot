@@ -1,0 +1,337 @@
+// @vitest-environment node
+
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { AgentEvent } from "../shared/ipc";
+import { AcpAgentClient, type AcpAgentProfile } from "./acp-client";
+import { AgentService, type AgentServiceOptions } from "./agent-service";
+import { BotStore } from "./bot-store";
+import type { BrowserHost } from "./browser-host";
+import { GEMINI_ACP_PROFILE } from "./gemini-agent";
+import { MailboxStore } from "./mailbox-store";
+import { ResearchConversations } from "./research-conversations";
+import { ResearchService } from "./research-service";
+import { ResearchStore } from "./research-store";
+import { FakeAcpAgent, textChunk, toolCallUpdate } from "./testing/acp-agent-fake";
+
+let root: string;
+let service: AgentService | null = null;
+const saved = {
+  codex: process.env.OPENBOT_CODEX_PATH,
+  claude: process.env.OPENBOT_CLAUDE_PATH,
+  copilot: process.env.OPENBOT_COPILOT_PATH,
+  gemini: process.env.OPENBOT_GEMINI_PATH,
+};
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "bastion-gemini-service-"));
+  // Only Gemini can run: every other provider is missing.
+  process.env.OPENBOT_CODEX_PATH = join(root, "missing-codex");
+  process.env.OPENBOT_CLAUDE_PATH = join(root, "missing-claude");
+  process.env.OPENBOT_COPILOT_PATH = join(root, "missing-copilot");
+  process.env.OPENBOT_GEMINI_PATH = join(root, "missing-gemini");
+});
+
+afterEach(async () => {
+  await service?.stop();
+  service = null;
+  for (const [key, value] of Object.entries({
+    OPENBOT_CODEX_PATH: saved.codex,
+    OPENBOT_CLAUDE_PATH: saved.claude,
+    OPENBOT_COPILOT_PATH: saved.copilot,
+    OPENBOT_GEMINI_PATH: saved.gemini,
+  })) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  await rm(root, { recursive: true, force: true });
+});
+
+function fakeGemini(profile: Partial<AcpAgentProfile> = {}): {
+  agent: FakeAcpAgent;
+  clients: AcpAgentClient[];
+  options: AgentServiceOptions;
+} {
+  const agent = new FakeAcpAgent();
+  const clients: AcpAgentClient[] = [];
+  return {
+    agent,
+    clients,
+    options: {
+      providers: {
+        gemini: {
+          resolveCli: async () => ({
+            executable: join(root, "gemini"),
+            version: "0.73.0",
+            args: ["--acp"],
+          }),
+          createClient: (cli) => {
+            const client = new AcpAgentClient(
+              cli as { executable: string; version: string; args: string[] },
+              {
+                ...GEMINI_ACP_PROFILE,
+                readAccount: async () => ({ email: "person@example.com", label: "Google account" }),
+                ...profile,
+              },
+              { transportFactory: () => agent.transport(), stateDirectory: join(root, "acp") },
+            );
+            clients.push(client);
+            return client;
+          },
+        },
+      },
+    },
+  };
+}
+
+function stores(): { store: BotStore; mailbox: MailboxStore } {
+  const store = new BotStore(join(root, "user-data"), join(root, "home"));
+  return { store, mailbox: new MailboxStore(join(root, "user-data"), store.sharedRoot) };
+}
+
+function fakeBrowser(): BrowserHost {
+  return {
+    onChanged: () => () => undefined,
+    onControlChanged: () => () => undefined,
+    clearControls: () => undefined,
+    getControlState: () => ({ sessions: [] }),
+    endControl: () => undefined,
+    handleDynamicTool: async () => ({ success: true, contentItems: [] }),
+  } as unknown as BrowserHost;
+}
+
+async function waitFor(check: () => boolean | undefined): Promise<void> {
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("Timed out waiting for the fake Gemini agent.");
+}
+
+describe.sequential("AgentService with Gemini", () => {
+  it("reports Gemini as not installed, with how to install it, without starting anything", async () => {
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    expect(service.getStatus().providers).toContainEqual(
+      expect.objectContaining({
+        id: "gemini",
+        state: "not-installed",
+        message: expect.stringContaining("npm install -g @google/gemini-cli"),
+        capabilities: expect.objectContaining({ usage: "unavailable", bastionTools: true }),
+      }),
+    );
+  });
+
+  it("asks a signed-out person to sign in with Google and never runs agents on Gemini", async () => {
+    const gemini = fakeGemini({ readAccount: async () => null });
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "codex",
+      gemini.options,
+    );
+    await service.initialize();
+    await expect(service.checkProvider("gemini")).resolves.toMatchObject({
+      state: "sign-in-required",
+      message: "Run `gemini` in a terminal and sign in with Google, then choose Gemini again.",
+    });
+    expect(gemini.agent.requests.some((request) => request.method === "session/new")).toBe(false);
+  });
+
+  it("runs a Gemini agent turn with Bastion tools over MCP and ask-user", async () => {
+    const gemini = fakeGemini();
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "gemini",
+      gemini.options,
+    );
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    let listed: string[] = [];
+    let agents: unknown;
+    let answer: unknown;
+    gemini.agent.onPrompt = async (context) => {
+      listed = ((await context.listTools()) as { tools: Array<{ name: string }> }).tools.map(
+        (tool) => tool.name,
+      );
+      agents = await context.callTool("openbot__list_agents", {});
+      answer = await context.callTool("ask_user", {
+        question: "Which market?",
+        choices: ["BR", "US"],
+      });
+      await context.update(toolCallUpdate("t1"));
+      await context.update(textChunk("Done"));
+      return "end_turn";
+    };
+    await service.initialize();
+    expect(service.getStatus()).toMatchObject({
+      phase: "ready",
+      auth: { kind: "gemini", email: "person@example.com" },
+    });
+    expect(service.getStatus().providers).toContainEqual(
+      expect.objectContaining({
+        id: "gemini",
+        state: "available",
+        version: "0.73.0",
+        account: "person@example.com",
+      }),
+    );
+    expect(service.listModels().map((model) => model.id)).toEqual(
+      expect.arrayContaining(["gemini:auto"]),
+    );
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "gemini:auto" });
+    await service.sendMessage({ botId: "chief", text: "Plan the launch" });
+
+    await waitFor(() => events.some((event) => event.type === "prompt"));
+    const prompt = events.find((event) => event.type === "prompt");
+    if (prompt?.type !== "prompt") throw new Error("Missing prompt event.");
+    expect(prompt.questions[0]).toMatchObject({ question: "Which market?" });
+    await service.respondToPrompt({
+      requestId: prompt.requestId,
+      answers: { "question-0": ["BR"] },
+    });
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "completed");
+
+    expect(listed).toEqual(
+      expect.arrayContaining([
+        "openbot_browser__open",
+        "openbot__list_agents",
+        "openbot__send_message",
+        "bastion_connections__call_connection_tool",
+        "ask_user",
+      ]),
+    );
+    expect(JSON.stringify(agents)).toContain("chief");
+    expect(answer).toEqual({ content: [{ type: "text", text: "BR" }] });
+    const conversation = await service.readConversation("chief");
+    expect(conversation.messages.at(-1)).toMatchObject({ author: "assistant", text: "Done" });
+    await expect(service.getUsage()).resolves.toEqual({
+      limits: [expect.objectContaining({ provider: "gemini", state: "unavailable" })],
+    });
+  });
+
+  it("delegates research from a Gemini agent to a Gemini research child", async () => {
+    const PAGE = "https://fornecedor-a.example/precos";
+    const gemini = fakeGemini();
+    const { store, mailbox } = stores();
+    const agent = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "gemini", {
+      ...gemini.options,
+    });
+    service = agent;
+    const researchStore = new ResearchStore(join(root, "user-data"));
+    await researchStore.load();
+    const research = new ResearchService(researchStore, {
+      ...agent.researchPorts(),
+      readPage: async ({ url }) => ({ text: "Preço de R$ 12,00 por caixa.", title: url }),
+      capturePage: async ({ runId }) => ({ path: join(root, `${runId}.png`) }),
+    });
+    let childTools: string[] = [];
+    let receipt: unknown;
+    let parentSession: string | null = null;
+    gemini.agent.onPrompt = async (context) => {
+      parentSession ??= context.sessionId;
+      if (context.sessionId === parentSession) {
+        if (!context.text.includes("Pesquise")) return "end_turn";
+        receipt = await context.callTool("openbot__research", {
+          question: "Quanto custa a caixa?",
+          urls: [PAGE],
+          route: "ephemeral",
+          reason: "simples",
+        });
+        await context.update(textChunk("Delegated."));
+        return "end_turn";
+      }
+      // The research child.
+      childTools = ((await context.listTools()) as { tools: Array<{ name: string }> }).tools.map(
+        (tool) => tool.name,
+      );
+      await context.callTool("openbot_research__read_page", { url: PAGE });
+      await context.callTool("openbot_research__submit_result", {
+        summary: "A caixa custa R$ 12,00.",
+        findings: [{ claim: "Custa R$ 12,00", url: PAGE, quote: "Preço de R$ 12,00 por caixa" }],
+      });
+      await context.update(textChunk("CHILD-ONLY"));
+      return "end_turn";
+    };
+    try {
+      agent.attachResearch(research, new ResearchConversations(null, research, { throttleMs: 1 }));
+      await agent.initialize();
+      await store.getOrCreate("chief");
+      await agent.updateBot({ botId: "chief", model: "gemini:auto" });
+      await agent.sendMessage({ botId: "chief", text: `Pesquise o preço em ${PAGE}` });
+      await waitFor(() => Boolean(research.board().runs[0]?.deliveredMessageId));
+      expect(JSON.stringify(receipt)).toContain("running");
+      expect(research.board().runs[0]).toMatchObject({
+        status: "completed",
+        provider: "gemini",
+        model: "gemini:auto",
+      });
+      expect(childTools).toEqual(
+        expect.arrayContaining(["openbot_research__read_page", "openbot_research__submit_result"]),
+      );
+      expect(childTools).not.toContain("ask_user");
+      expect(childTools.some((name) => name.startsWith("openbot__"))).toBe(false);
+      // The ephemeral child session is closed; the agent keeps its own.
+      const childId = research.board().runs[0]?.childThreadId;
+      await waitFor(() =>
+        gemini.agent.requests.some(
+          (request) =>
+            request.method === "session/close" &&
+            (request.params as { sessionId: string }).sessionId === childId,
+        ),
+      );
+      const conversation = await agent.readConversation("chief");
+      expect(JSON.stringify(conversation)).not.toContain("CHILD-ONLY");
+    } finally {
+      await research.stop();
+    }
+  });
+
+  it("settles a delivery cut off by a dying Gemini CLI from the reloaded session, without resending it", async () => {
+    const gemini = fakeGemini();
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "gemini",
+      gemini.options,
+    );
+    gemini.agent.onPrompt = async (context) => {
+      await context.update(textChunk("Finished before the crash."));
+      // The answer is recorded, but the CLI dies before it reports the end of the turn.
+      return new Promise(() => undefined);
+    };
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "gemini:auto" });
+    await service.sendMessage({ botId: "chief", text: "Long task" });
+    await waitFor(() =>
+      gemini.agent.requests.some((request) => request.method === "session/prompt"),
+    );
+    gemini.agent.kill();
+    await waitFor(() => gemini.clients.length === 2 && gemini.clients[1]?.running);
+    await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "completed");
+    // Recovered from session/load; the prompt was never sent again.
+    expect(gemini.agent.requests.some((request) => request.method === "session/load")).toBe(true);
+    expect(
+      gemini.agent.requests.filter((request) => request.method === "session/prompt"),
+    ).toHaveLength(1);
+  });
+});

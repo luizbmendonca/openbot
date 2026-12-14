@@ -120,7 +120,7 @@ export type AgentPhase = "idle" | "starting" | "ready" | "restarting" | "blocked
 
 export type CapabilityState = "ready" | "setup-required" | "unavailable";
 
-export type AgentProviderId = "codex" | "claude" | "copilot";
+export type AgentProviderId = "codex" | "claude" | "copilot" | "gemini";
 export type AgentProviderState =
   | "not-started"
   | "checking"
@@ -177,7 +177,8 @@ export type AgentAuthState =
   | { kind: "unsupported"; accountType: string }
   | { kind: "chatgpt"; email: string | null }
   | { kind: "claude"; email: string | null }
-  | { kind: "copilot"; login: string | null; host: string | null };
+  | { kind: "copilot"; login: string | null; host: string | null }
+  | { kind: "gemini"; email: string | null };
 
 export interface AccountUsageWindow {
   usedPercent: number;
@@ -330,7 +331,11 @@ export const AGENT_MODELS = [
 export type StaticAgentModelId = (typeof AGENT_MODELS)[number];
 /** A GitHub Copilot model, discovered at runtime: `copilot:<sdk model id>`. */
 export type CopilotModelId = `copilot:${string}`;
-export type AgentModelId = StaticAgentModelId | CopilotModelId;
+/** A Gemini model, as the Gemini CLI names it: `gemini:<model id>` (`gemini:auto` routes). */
+export type GeminiModelId = `gemini:${string}`;
+export type AgentModelId = StaticAgentModelId | CopilotModelId | GeminiModelId;
+/** Same shape as providers.ts checks; kept here so this file's imports stay as they are. */
+const GEMINI_MODEL_ID_PATTERN = /^gemini:[A-Za-z0-9._-]{1,100}$/;
 
 export const AGENT_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type AgentReasoningEffort = (typeof AGENT_REASONING_EFFORTS)[number];
@@ -402,7 +407,8 @@ export type NamedBotAvatarColor = Exclude<BotAvatarColor, "auto">;
 export function isAgentModel(value: unknown): value is AgentModelId {
   return (
     (typeof value === "string" && AGENT_MODELS.includes(value as StaticAgentModelId)) ||
-    isCopilotModelId(value)
+    isCopilotModelId(value) ||
+    (typeof value === "string" && GEMINI_MODEL_ID_PATTERN.test(value))
   );
 }
 

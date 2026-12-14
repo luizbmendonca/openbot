@@ -7,14 +7,17 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   CodexCliError,
   copilotSpawnEnv,
+  geminiAcpArgs,
   isSpawnableCopilotCandidate,
   isWindowsNpmShellShim,
   parseClaudeVersion,
   parseCodexVersion,
   parseCopilotVersion,
+  parseGeminiVersion,
   resolveClaudeCli,
   resolveCodexCli,
   resolveCopilotCli,
+  resolveGeminiCli,
   windowsFallbackPaths,
 } from "./cli";
 
@@ -22,6 +25,7 @@ const originalAppData = process.env.APPDATA;
 const originalLocalAppData = process.env.LOCALAPPDATA;
 const originalPath = process.env.PATH;
 const originalCopilotPath = process.env.OPENBOT_COPILOT_PATH;
+const originalGeminiPath = process.env.OPENBOT_GEMINI_PATH;
 const temporaryPaths: string[] = [];
 
 afterEach(async () => {
@@ -29,6 +33,7 @@ afterEach(async () => {
   restoreEnvironment("LOCALAPPDATA", originalLocalAppData);
   restoreEnvironment("PATH", originalPath);
   restoreEnvironment("OPENBOT_COPILOT_PATH", originalCopilotPath);
+  restoreEnvironment("OPENBOT_GEMINI_PATH", originalGeminiPath);
   await Promise.all(temporaryPaths.splice(0).map((path) => rm(path, { recursive: true })));
 });
 
@@ -172,6 +177,40 @@ describe("Copilot CLI", () => {
     const env = copilotSpawnEnv("/opt/copilot", { PATH: "/usr/bin", COPILOT_AUTO_UPDATE: "true" });
     expect(env.COPILOT_AUTO_UPDATE).toBe("false");
   });
+});
+
+describe("Gemini CLI", () => {
+  it("reads its version and picks the ACP flag it understands", () => {
+    expect(parseGeminiVersion("0.73.0\n")).toBe("0.73.0");
+    expect(() => parseGeminiVersion("gemini")).toThrow(CodexCliError);
+    expect(geminiAcpArgs("0.73.0")).toEqual(["--acp"]);
+    expect(geminiAcpArgs("0.35.2")).toEqual(["--experimental-acp"]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "finds an installed CLI, refuses an old one and reports a missing one as not installed",
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), "bastion-gemini-cli-"));
+      temporaryPaths.push(directory);
+      const executable = join(directory, "gemini");
+      await writeFile(executable, "#!/bin/sh\necho 0.73.0\n");
+      await chmod(executable, 0o755);
+      process.env.OPENBOT_GEMINI_PATH = executable;
+      await expect(resolveGeminiCli()).resolves.toEqual({
+        executable,
+        version: "0.73.0",
+        args: ["--acp"],
+      });
+
+      await writeFile(executable, "#!/bin/sh\necho 0.20.0\n");
+      await expect(resolveGeminiCli()).rejects.toMatchObject({ code: "outdated" });
+
+      process.env.OPENBOT_GEMINI_PATH = join(directory, "missing");
+      const missing = resolveGeminiCli();
+      await expect(missing).rejects.toMatchObject({ code: "missing" });
+      await expect(missing).rejects.toThrow("npm install -g @google/gemini-cli");
+    },
+  );
 });
 
 describe("Windows CLI fallback paths", () => {

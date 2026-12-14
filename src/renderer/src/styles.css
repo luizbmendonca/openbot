@@ -3015,6 +3015,10 @@ textarea {
   fill: #f2f2f2;
 }
 
+.provider-model-mark-gemini {
+  fill: #8ab4f8;
+}
+
 .provider-model-chevron {
   width: 13px;
   height: 13px;

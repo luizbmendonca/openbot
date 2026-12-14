@@ -6,7 +6,12 @@ import type {
   AgentProviderStatus,
   AgentStatus,
 } from "../../../shared/ipc";
-import { AGENT_PROVIDERS, providerOfModel, unqualifyModel } from "../../../shared/providers";
+import {
+  AGENT_PROVIDERS,
+  isLazyProvider,
+  providerOfModel,
+  unqualifyModel,
+} from "../../../shared/providers";
 
 interface ProviderModelPickerProps {
   value: AgentModelId;
@@ -27,23 +32,31 @@ interface ProviderModelPickerProps {
   onRetryProvider?: (provider: AgentProviderId) => Promise<void>;
 }
 
-const PROVIDERS: AgentProviderId[] = ["claude", "codex", "copilot"];
+const PROVIDERS: AgentProviderId[] = ["claude", "codex", "copilot", "gemini"];
 const COPILOT_AUTO: AgentModelId = "copilot:auto";
+/** Each lazy provider's own model routing, offered whatever its catalog says. */
+const AUTO_MODELS: Partial<Record<AgentProviderId, AgentModelId>> = {
+  copilot: COPILOT_AUTO,
+  gemini: "gemini:auto",
+};
 
 /**
- * The model an agent actually runs on. A connected Copilot runs a stored model its catalog does
- * not offer (another plan's model, or any model on Copilot Free) on automatic selection.
+ * The model an agent actually runs on. A connected Copilot or Gemini runs a stored model its
+ * catalog does not offer (another plan's model, or any model on Copilot Free) on automatic
+ * selection.
  */
 export function effectiveModel(
   model: AgentModelId,
   modelOptions: AgentModelOption[],
   agentStatus: AgentStatus,
 ): AgentModelId {
-  if (providerOfModel(model) !== "copilot" || model === COPILOT_AUTO) return model;
-  const copilot = agentStatus.providers?.find((provider) => provider.id === "copilot");
-  if (copilot?.state !== "available") return model;
+  const provider = providerOfModel(model);
+  const auto = AUTO_MODELS[provider];
+  if (!auto || model === auto) return model;
+  const status = agentStatus.providers?.find((candidate) => candidate.id === provider);
+  if (status?.state !== "available") return model;
   if (modelOptions.some((option) => option.id === model)) return model;
-  return modelOptions.some((option) => option.id === COPILOT_AUTO) ? COPILOT_AUTO : model;
+  return modelOptions.some((option) => option.id === auto) ? auto : model;
 }
 
 export function ProviderModelPicker(props: ProviderModelPickerProps) {
@@ -89,7 +102,9 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
   // usable models: its rail shows why instead of a model list.
   const railProblem = createMemo(() => {
     const status = railStatus();
-    if (railProvider() !== "copilot" || railAvailable() || status.state === "checking") return null;
+    if (!isLazyProvider(railProvider()) || railAvailable() || status.state === "checking") {
+      return null;
+    }
     return status.message ?? `${providerName(railProvider())} is unavailable.`;
   });
   // Copilot Free offers no model list: only Copilot's automatic selection.
@@ -526,8 +541,23 @@ function displayModelName(name: string | undefined, fallback: string): string {
 function ProviderMark(props: { provider: AgentProviderId; large?: boolean }) {
   return (
     <Show when={props.provider !== "copilot"} fallback={<CopilotMark large={props.large} />}>
-      <OpenModelMark provider={props.provider} large={props.large} />
+      <Show when={props.provider !== "gemini"} fallback={<GeminiMark large={props.large} />}>
+        <OpenModelMark provider={props.provider} large={props.large} />
+      </Show>
     </Show>
+  );
+}
+
+function GeminiMark(props: { large?: boolean }) {
+  return (
+    <svg
+      class="provider-model-mark provider-model-mark-gemini"
+      classList={{ "provider-model-mark-large": props.large }}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path d="M12 2c.5 5.3 4.7 9.5 10 10-5.3.5-9.5 4.7-10 10-.5-5.3-4.7-9.5-10-10 5.3-.5 9.5-4.7 10-10Z" />
+    </svg>
   );
 }
 

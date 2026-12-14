@@ -3,6 +3,7 @@ import type {
   AgentProviderCapabilities,
   AgentProviderId,
   CopilotModelId,
+  GeminiModelId,
 } from "./ipc";
 
 /** Static facts about each agent provider. Its runtime state lives in AgentProviderStatus. */
@@ -23,6 +24,7 @@ export const AGENT_PROVIDER_IDS = [
   "codex",
   "claude",
   "copilot",
+  "gemini",
 ] as const satisfies readonly AgentProviderId[];
 
 export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> = {
@@ -74,10 +76,47 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
       usage: "reported",
     },
   },
+  gemini: {
+    id: "gemini",
+    label: "Gemini",
+    runtimeLabel: "Gemini CLI",
+    signInCommand: "gemini",
+    defaultModel: "gemini:auto",
+    capabilities: {
+      workspaceTools: true,
+      bastionTools: true,
+      askUser: true,
+      browser: true,
+      computerUse: false,
+      // Gemini CLI keeps each conversation and loads it again (ACP session/load).
+      nativeMemory: true,
+      usage: "unavailable",
+    },
+  },
 };
+
+/**
+ * Providers that connect only when used (preferred, or running a stored agent), with a retry
+ * cooldown after a failed start and a model catalog they discover at runtime.
+ */
+export const LAZY_AGENT_PROVIDERS = [
+  "copilot",
+  "gemini",
+] as const satisfies readonly AgentProviderId[];
+
+export function isLazyProvider(provider: AgentProviderId): boolean {
+  return (LAZY_AGENT_PROVIDERS as readonly string[]).includes(provider);
+}
 
 export const COPILOT_MODEL_PREFIX = "copilot:";
 const COPILOT_MODEL_PATTERN = /^copilot:[A-Za-z0-9._-]{1,100}$/;
+export const GEMINI_MODEL_PREFIX = "gemini:";
+const GEMINI_MODEL_PATTERN = /^gemini:[A-Za-z0-9._-]{1,100}$/;
+/** Prefixes of the providers whose model ids Bastion qualifies (`<prefix><provider model id>`). */
+const QUALIFIED_MODEL_PREFIXES: ReadonlyArray<[string, AgentProviderId]> = [
+  [COPILOT_MODEL_PREFIX, "copilot"],
+  [GEMINI_MODEL_PREFIX, "gemini"],
+];
 
 export function isAgentProviderId(value: unknown): value is AgentProviderId {
   return typeof value === "string" && (AGENT_PROVIDER_IDS as readonly string[]).includes(value);
@@ -87,9 +126,15 @@ export function isCopilotModelId(value: unknown): value is CopilotModelId {
   return typeof value === "string" && COPILOT_MODEL_PATTERN.test(value);
 }
 
-/** Which provider runs a model. Codex and Claude ids are unchanged; Copilot ids are prefixed. */
+export function isGeminiModelId(value: unknown): value is GeminiModelId {
+  return typeof value === "string" && GEMINI_MODEL_PATTERN.test(value);
+}
+
+/** Which provider runs a model. Codex and Claude ids are unchanged; Copilot and Gemini ids are prefixed. */
 export function providerOfModel(model: string): AgentProviderId {
-  if (model.startsWith(COPILOT_MODEL_PREFIX)) return "copilot";
+  for (const [prefix, provider] of QUALIFIED_MODEL_PREFIXES) {
+    if (model.startsWith(prefix)) return provider;
+  }
   if (model.startsWith("claude-")) return "claude";
   return "codex";
 }
@@ -99,9 +144,17 @@ export function qualifyCopilotModel(sdkModelId: string): CopilotModelId {
   return `${COPILOT_MODEL_PREFIX}${sdkModelId}`;
 }
 
-/** Model id as its provider knows it (strips the Copilot prefix). */
+/** Bastion model id for a model id an ACP agent reports, such as Gemini's. */
+export function qualifyGeminiModel(modelId: string): GeminiModelId {
+  return `${GEMINI_MODEL_PREFIX}${modelId}`;
+}
+
+/** Model id as its provider knows it (strips the Copilot or Gemini prefix). */
 export function unqualifyModel(model: string): string {
-  return model.startsWith(COPILOT_MODEL_PREFIX) ? model.slice(COPILOT_MODEL_PREFIX.length) : model;
+  for (const [prefix] of QUALIFIED_MODEL_PREFIXES) {
+    if (model.startsWith(prefix)) return model.slice(prefix.length);
+  }
+  return model;
 }
 
 export function providerLabel(provider: AgentProviderId): string {

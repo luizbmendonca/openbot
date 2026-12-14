@@ -25,6 +25,21 @@ export interface CopilotCliInfo {
   source?: "installed" | "managed";
 }
 
+/**
+ * An installed CLI that speaks the Agent Client Protocol (ACP) over stdio, such as Gemini CLI.
+ * `args` start it in ACP mode.
+ */
+export interface AcpCliInfo {
+  executable: string;
+  version: string;
+  args: string[];
+}
+
+/** Gemini CLI loads saved sessions over ACP (session/load) from this version on. */
+const MINIMUM_GEMINI_VERSION = [0, 30, 0] as const;
+/** `--acp` replaced `--experimental-acp` (still accepted, deprecated) by this version. */
+const GEMINI_STABLE_ACP_FLAG_VERSION = [0, 40, 0] as const;
+
 /** The Copilot CLI paired with the bundled @github/copilot-sdk (its `copilotCliVersion`). */
 const MINIMUM_COPILOT_VERSION = [1, 0, 112] as const;
 
@@ -206,11 +221,64 @@ export async function resolveCopilotCli(lookup: CopilotCliLookup = {}): Promise<
 }
 
 /**
- * Environment for the Copilot CLI. npm installs it as a `#!/usr/bin/env node` script, and a packaged
- * macOS app has a minimal PATH, so the CLI's own directory (where npm also put `node`) comes first.
- * Auto-update stays off: a CLI that replaces itself mid-session can stop speaking the SDK protocol.
+ * Finds the user's installed Gemini CLI (`npm i -g @google/gemini-cli` or `brew install
+ * gemini-cli`). Bastion never installs it: the person's own CLI and Google sign-in are used.
  */
-export function copilotSpawnEnv(
+export async function resolveGeminiCli(): Promise<AcpCliInfo> {
+  const candidates = await collectCandidates("gemini", process.env.OPENBOT_GEMINI_PATH);
+  const failures: CodexCliError[] = [];
+
+  for (const candidate of candidates) {
+    if (!(await isExecutable(candidate))) continue;
+    try {
+      const version = parseGeminiVersion(
+        await readCliVersion(candidate, nodeCliSpawnEnv(candidate), 15_000),
+      );
+      if (!isAtLeast(version, MINIMUM_GEMINI_VERSION)) {
+        throw new CodexCliError(
+          `Gemini CLI ${version} is too old. Run \`npm install -g @google/gemini-cli@latest\` and restart Bastion.`,
+          "outdated",
+        );
+      }
+      return { executable: candidate, version, args: geminiAcpArgs(version) };
+    } catch (error) {
+      failures.push(
+        error instanceof CodexCliError
+          ? error
+          : new CodexCliError("Gemini CLI was found but could not be started.", "invalid"),
+      );
+    }
+  }
+
+  const outdated = failures.find((failure) => failure.code === "outdated");
+  if (outdated) throw outdated;
+  if (failures.length > 0) {
+    throw new CodexCliError(
+      "Gemini CLI was found but could not be started. Run `gemini --version` in a new terminal.",
+      "invalid",
+    );
+  }
+  throw new CodexCliError(
+    "Gemini CLI was not found. Install it with `npm install -g @google/gemini-cli`, run `gemini` and sign in with Google, then choose Gemini again.",
+    "missing",
+  );
+}
+
+export function geminiAcpArgs(version: string): string[] {
+  return isAtLeast(version, GEMINI_STABLE_ACP_FLAG_VERSION) ? ["--acp"] : ["--experimental-acp"];
+}
+
+export function parseGeminiVersion(output: string): string {
+  const match = output.match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!match) throw new CodexCliError("Unable to read the Gemini CLI version.", "invalid");
+  return `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}`;
+}
+
+/**
+ * Environment for a CLI npm installed as a `#!/usr/bin/env node` script: a packaged macOS app has
+ * a minimal PATH, so the CLI's own directory (where npm also put `node`) comes first.
+ */
+export function nodeCliSpawnEnv(
   executable: string,
   environment: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
@@ -224,8 +292,19 @@ export function copilotSpawnEnv(
   if (directory && directory !== "." && !current.split(delimiter).includes(directory)) {
     env[pathKey] = current ? `${directory}${delimiter}${current}` : directory;
   }
-  env.COPILOT_AUTO_UPDATE = "false";
   return env;
+}
+
+/**
+ * Environment for the Copilot CLI. npm installs it as a `#!/usr/bin/env node` script, and a packaged
+ * macOS app has a minimal PATH, so the CLI's own directory (where npm also put `node`) comes first.
+ * Auto-update stays off: a CLI that replaces itself mid-session can stop speaking the SDK protocol.
+ */
+export function copilotSpawnEnv(
+  executable: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  return { ...nodeCliSpawnEnv(executable, environment), COPILOT_AUTO_UPDATE: "false" };
 }
 
 export function parseCopilotVersion(output: string): string {
@@ -259,7 +338,7 @@ function isAtLeast(version: string, minimum: readonly number[]): boolean {
   return true;
 }
 
-type CliCommand = "codex" | "claude" | "copilot";
+type CliCommand = "codex" | "claude" | "copilot" | "gemini";
 
 async function collectCandidates(
   command: CliCommand,
@@ -342,6 +421,7 @@ function posixFallbackPaths(command: CliCommand): string[] {
 async function readCliVersion(
   candidate: string,
   env: NodeJS.ProcessEnv = process.env,
+  timeoutMs = 5_000,
 ): Promise<string> {
   if (process.platform === "win32" && [".bat", ".cmd"].includes(extname(candidate).toLowerCase())) {
     const commandProcessor = process.env.ComSpec?.trim() || "cmd.exe";
@@ -350,7 +430,7 @@ async function readCliVersion(
       commandProcessor,
       ["/d", "/s", "/c", `""${escapedCandidate}" --version"`],
       {
-        timeout: 5_000,
+        timeout: timeoutMs,
         maxBuffer: 64 * 1024,
         windowsHide: true,
         windowsVerbatimArguments: true,
@@ -361,7 +441,7 @@ async function readCliVersion(
   }
 
   const { stdout } = await execFileAsync(candidate, ["--version"], {
-    timeout: 5_000,
+    timeout: timeoutMs,
     maxBuffer: 64 * 1024,
     windowsHide: process.platform === "win32",
     env,

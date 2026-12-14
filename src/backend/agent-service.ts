@@ -34,7 +34,14 @@ import type {
   UpdateBotInput,
 } from "../shared/ipc";
 import { INSTRUCTIONS_UPDATED_ITEM_TYPE, isAgentModel, isReasoningEffort } from "../shared/ipc";
-import { AGENT_PROVIDERS, providerOfModel } from "../shared/providers";
+import {
+  AGENT_PROVIDER_IDS,
+  AGENT_PROVIDERS,
+  isLazyProvider,
+  LAZY_AGENT_PROVIDERS,
+  providerOfModel,
+} from "../shared/providers";
+import { AcpAgentClient } from "./acp-client";
 import type { AgentClient, AgentProvider } from "./agent-client";
 import {
   CodexSetupDrafter,
@@ -48,12 +55,14 @@ import { answersKey, type BotStore } from "./bot-store";
 import { BROWSER_DYNAMIC_TOOLS, type BrowserHost, OPENBOT_BROWSER_NAMESPACE } from "./browser-host";
 import { ClaudeAgentClient } from "./claude-client";
 import {
+  type AcpCliInfo,
   type ClaudeCliInfo,
   CodexCliError,
   type CodexCliInfo,
   type CopilotCliInfo,
   resolveClaudeCli,
   resolveCodexCli,
+  resolveGeminiCli,
 } from "./cli";
 import { CodexOriginBridge, OriginUnavailableError } from "./connections/codex-origin";
 import { ConnectionStore } from "./connections/connection-store";
@@ -81,6 +90,7 @@ import {
   CopilotRuntimeResolver,
   type FetchLike,
 } from "./copilot-runtime";
+import { GEMINI_ACP_PROFILE } from "./gemini-agent";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import {
   type AccountRateLimitResult,
@@ -256,6 +266,7 @@ const INITIAL_STATUS: AgentStatus = {
     { id: "codex", state: "not-started", version: null, message: null },
     { id: "claude", state: "not-started", version: null, message: null },
     { id: "copilot", state: "not-started", version: null, message: null },
+    { id: "gemini", state: "not-started", version: null, message: null },
   ],
   capabilities: {
     chat: "unavailable",
@@ -328,6 +339,14 @@ const FALLBACK_MODELS: AgentModelOption[] = [
     defaultReasoningEffort: "medium",
     supportedReasoningEfforts: ["medium"],
   },
+  {
+    // Gemini CLI's own routing; listed before Gemini connects so choosing it connects Gemini.
+    id: "gemini:auto",
+    name: "Auto",
+    description: "Gemini CLI picks the model for each request.",
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: ["medium"],
+  },
 ];
 
 interface ModelListResponse {
@@ -338,10 +357,11 @@ interface ModelListResponse {
     supportedReasoningEfforts?: Array<{ reasoningEffort?: string }>;
     hidden?: boolean;
     billingMultiplier?: number | null;
+    description?: string;
   }>;
 }
 
-type ProviderCliInfo = CodexCliInfo | ClaudeCliInfo | CopilotCliInfo;
+type ProviderCliInfo = CodexCliInfo | ClaudeCliInfo | CopilotCliInfo | AcpCliInfo;
 
 /** Replaces how a provider's CLI is found and its client created; tests inject fakes. */
 export interface AgentProviderRuntime {
@@ -377,9 +397,12 @@ export interface AgentServiceOptions {
  * research start retries them until it passes, then one automatic retry runs if an agent uses
  * them. Codex and Claude keep their own behaviour.
  */
-const RETRY_COOLDOWN_PROVIDERS: ReadonlySet<AgentProvider> = new Set(["copilot"]);
+const RETRY_COOLDOWN_PROVIDERS: ReadonlySet<AgentProvider> = new Set(LAZY_AGENT_PROVIDERS);
 
-const DEFAULT_PROVIDER_RUNTIMES: Record<Exclude<AgentProvider, "copilot">, AgentProviderRuntime> = {
+const DEFAULT_PROVIDER_RUNTIMES: Record<
+  Exclude<AgentProvider, "copilot" | "gemini">,
+  AgentProviderRuntime
+> = {
   codex: {
     resolveCli: resolveCodexCli,
     createClient: (cli, timeoutMs) => new CodexAppServerClient(cli.executable, timeoutMs),
@@ -389,6 +412,20 @@ const DEFAULT_PROVIDER_RUNTIMES: Record<Exclude<AgentProvider, "copilot">, Agent
     createClient: (cli) => new ClaudeAgentClient(cli),
   },
 };
+
+/**
+ * Gemini: the person's installed and signed-in Gemini CLI, driven over ACP. Bastion keeps only a
+ * small per-session ledger of the turns it sent, in its data folder.
+ */
+function geminiProviderRuntime(userDataPath: string): AgentProviderRuntime {
+  return {
+    resolveCli: () => resolveGeminiCli(),
+    createClient: (cli) =>
+      new AcpAgentClient(cli as AcpCliInfo, GEMINI_ACP_PROFILE, {
+        stateDirectory: join(userDataPath, "acp-sessions", "gemini"),
+      }),
+  };
+}
 
 /** Copilot: the installed CLI when compatible, else the pinned runtime downloaded on first use. */
 function copilotProviderRuntime(userDataPath: string, fetch?: FetchLike): AgentProviderRuntime {
@@ -501,6 +538,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#providerRuntimes = {
       ...DEFAULT_PROVIDER_RUNTIMES,
       copilot: copilotProviderRuntime(store.userDataPath, options.copilotFetch),
+      gemini: geminiProviderRuntime(store.userDataPath),
       ...options.providers,
     };
     this.#store = store;
@@ -643,10 +681,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async createBot(): Promise<BotSummary> {
     let bot = await this.#store.createBot();
     let provider: AgentProvider | null = this.#preferredProvider;
-    if (provider === "copilot") {
-      await this.ensureProvider("copilot").catch(() => undefined);
-      // A Copilot that is not installed or signed in must not own new agents; use a ready one.
-      if (!this.#clients.has("copilot")) {
+    if (isLazyProvider(provider)) {
+      await this.ensureProvider(provider).catch(() => undefined);
+      // A lazy provider that is not installed or signed in must not own new agents; use a ready one.
+      if (!this.#clients.has(provider)) {
         provider = (["codex", "claude"] as const).find((id) => this.#clients.has(id)) ?? null;
       }
     }
@@ -662,6 +700,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return bot;
   }
 
+  #providerState(provider: AgentProvider): AgentProviderStatus["state"] | undefined {
+    return this.#status.providers?.find((candidate) => candidate.id === provider)?.state;
+  }
+
   async updateBot(input: UpdateBotInput): Promise<BotSummary> {
     const previous = this.#store.list().find((bot) => bot.id === input.botId);
     if (input.model && previous && providerOfModel(input.model) !== providerForBot(previous)) {
@@ -670,14 +712,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     } else if (
       input.model &&
       previous &&
-      providerOfModel(input.model) === "copilot" &&
-      !this.#clients.has("copilot") &&
-      this.#status.providers?.find((candidate) => candidate.id === "copilot")?.state === "error"
+      isLazyProvider(providerOfModel(input.model)) &&
+      !this.#clients.has(providerOfModel(input.model)) &&
+      this.#providerState(providerOfModel(input.model)) === "error"
     ) {
-      // Choosing a Copilot model again in a Copilot conversation is an explicit retry of a failed
-      // runtime install, even within its cooldown. The conversation keeps its model either way.
-      this.#providerRuntimes.copilot.allowRetry?.();
-      await this.ensureProvider("copilot").catch(() => undefined);
+      // Choosing a lazy provider's model again in its conversation is an explicit retry of a
+      // failed start, even within its cooldown. The conversation keeps its model either way.
+      const lazy = providerOfModel(input.model);
+      this.#providerRuntimes[lazy].allowRetry?.();
+      await this.ensureProvider(lazy).catch(() => undefined);
     }
     const profileChanged =
       input.name !== undefined ||
@@ -944,7 +987,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (!this.#clients.has(provider) && this.#initialized) await this.ensureProvider(provider);
       const client = this.#clients.get(provider);
       if (!client?.running) throw new Error(`${providerLabel(provider)} is not available.`);
-      if (client instanceof ClaudeAgentClient || client instanceof CopilotAgentClient) {
+      if (
+        client instanceof ClaudeAgentClient ||
+        client instanceof CopilotAgentClient ||
+        client instanceof AcpAgentClient
+      ) {
         return client.generateOnce({ ...request, cwd: this.#store.sharedRoot });
       }
       return this.#setupDrafter.generate(client, request);
@@ -1009,16 +1056,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#connections.initialize(),
     ]);
     this.#initialized = true;
-    // Copilot connects lazily: only when it is preferred or a stored agent runs on it.
-    const copilotInUse =
-      this.#preferredProvider === "copilot" ||
-      this.#store.list().some((bot) => providerForBot(bot) === "copilot");
+    // Copilot and Gemini connect lazily: only when preferred or a stored agent runs on them.
+    const inUse = (provider: AgentProvider) =>
+      this.#preferredProvider === provider ||
+      this.#store.list().some((bot) => providerForBot(bot) === provider);
+    const lazyInUse = LAZY_AGENT_PROVIDERS.filter(inUse);
     await Promise.all([
-      this.#connect(
-        "starting",
-        copilotInUse ? ["codex", "claude", "copilot"] : ["codex", "claude"],
+      this.#connect("starting", ["codex", "claude", ...lazyInUse]),
+      ...LAZY_AGENT_PROVIDERS.filter((provider) => !inUse(provider)).map((provider) =>
+        this.#probeProvider(provider),
       ),
-      copilotInUse ? undefined : this.#probeProvider("copilot"),
     ]);
   }
 
@@ -1169,7 +1216,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const read = snapshotFromThread(botId, response.thread, (deliveryId) =>
         this.#mailbox.getDelivery(deliveryId),
       );
-      const fromThread = providerForBot(bot) === "copilot" ? keepStoppedReplies(read, live) : read;
+      const fromThread = isLazyProvider(providerForBot(bot))
+        ? keepStoppedReplies(read, live)
+        : read;
       const snapshot =
         live && live.revision > revisionAtStart
           ? mergeConversationSnapshots(fromThread, live)
@@ -1180,9 +1229,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#threadToBot.set(bot.threadId, botId);
       return structuredClone(snapshot);
     } catch (error) {
-      // A Copilot session the runtime no longer has (such as after a reinstall) keeps the local
-      // conversation without an error card; its next turn resumes or recreates the session.
-      if (providerForBot(bot) !== "copilot" || !isMissingCopilotSession(error)) {
+      // A Copilot or Gemini session the runtime no longer has (such as after a reinstall) keeps the
+      // local conversation without an error card; its next turn resumes or recreates the session.
+      if (!isLazyProvider(providerForBot(bot)) || !isMissingCopilotSession(error)) {
         this.#emitError("thread_read_failed", error, botId);
       }
       const snapshot = this.#ensureSnapshot(botId, bot.threadId);
@@ -1896,7 +1945,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const message =
           provider === "copilot"
             ? copilotSignInMessage((cli as CopilotCliInfo).source)
-            : `Run \`${AGENT_PROVIDERS[provider].signInCommand}\` to use ${providerLabel(provider)}.`;
+            : provider === "gemini"
+              ? GEMINI_ACP_PROFILE.signInMessage
+              : `Run \`${AGENT_PROVIDERS[provider].signInCommand}\` to use ${providerLabel(provider)}.`;
         this.#setProviderStatus(provider, {
           state: "sign-in-required",
           version: cli.version,
@@ -1971,7 +2022,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   ): void {
     const primaryProvider: AgentProvider = this.#clients.has(this.#preferredProvider)
       ? this.#preferredProvider
-      : ((["codex", "claude", "copilot"] as const).find((id) => this.#clients.has(id)) ?? "codex");
+      : (AGENT_PROVIDER_IDS.find((id) => this.#clients.has(id)) ?? "codex");
     this.#setStatus({
       phase: "ready",
       cliVersion: this.#cli.get(primaryProvider)?.version ?? null,
@@ -2721,7 +2772,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           supportedReasoningEfforts: efforts.length ? efforts : fallback.supportedReasoningEfforts,
         });
       }
-      if (provider === "copilot") discovered.push(...dynamicModels(response));
+      if (isLazyProvider(provider)) {
+        discovered.push(
+          ...dynamicModels(provider, response).filter(
+            (model) => !discovered.some((known) => known.id === model.id),
+          ),
+        );
+      }
     } catch {
       discovered.push(...FALLBACK_MODELS.filter((model) => providerOfModel(model.id) === provider));
     }
@@ -2733,7 +2790,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...FALLBACK_MODELS.map((fallback) => discoveredById.get(fallback.id) ?? fallback),
       ...[...discoveredById.values()].filter(
         (model) =>
-          providerOfModel(model.id) === "copilot" &&
+          isLazyProvider(providerOfModel(model.id)) &&
           !FALLBACK_MODELS.some((fallback) => fallback.id === model.id),
       ),
     ];
@@ -2855,7 +2912,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           messages: live.messages.filter((message) => !ofRecoveredTurn(message)),
         }
       : undefined;
-    const snapshot = providerForBot(bot) === "copilot" ? keepStoppedReplies(read, others) : read;
+    const snapshot = isLazyProvider(providerForBot(bot)) ? keepStoppedReplies(read, others) : read;
     snapshot.revision = (live?.revision ?? 0) + 1;
     // The queue's emit that follows syncs and emits it.
     this.#snapshots.set(bot.id, snapshot);
@@ -3600,7 +3657,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** Usage of every connected provider; a provider that reports none is "unavailable", never 0. */
   async #refreshUsage(): Promise<AccountUsage> {
     const limits: AccountUsageLimit[] = [];
-    for (const provider of ["codex", "claude", "copilot"] as const) {
+    for (const provider of AGENT_PROVIDER_IDS) {
       const client = this.#clients.get(provider);
       if (!client) continue;
       limits.push(...(await readProviderUsage(client)));
@@ -3841,6 +3898,7 @@ function authState(
   if (provider === "copilot") {
     return { kind: "copilot", login: account?.login ?? null, host: account?.host ?? null };
   }
+  if (provider === "gemini") return { kind: "gemini", email: account?.email ?? null };
   return provider === "codex"
     ? { kind: "chatgpt", email: account?.email ?? null }
     : { kind: "claude", email: account?.email ?? null };
@@ -3850,11 +3908,12 @@ function authState(
 function accountName(account: AccountReadResult["account"] | undefined): string | null {
   if (!account) return null;
   if (account.login) return `@${account.login}`;
-  return account.email ?? null;
+  // Gemini signed in with a key or Vertex AI has no email: name how it is signed in.
+  return account.email ?? (account.type === "gemini" ? (account.planType ?? null) : null);
 }
 
-/** Catalog entries for a provider whose models are discovered at runtime (Copilot). */
-function dynamicModels(response: ModelListResponse): AgentModelOption[] {
+/** Catalog entries for a provider whose models are discovered at runtime (Copilot, Gemini). */
+function dynamicModels(provider: AgentProvider, response: ModelListResponse): AgentModelOption[] {
   const models: AgentModelOption[] = [];
   for (const item of response.data) {
     if (item.hidden || !item.model || !isAgentModel(item.model)) continue;
@@ -3872,11 +3931,13 @@ function dynamicModels(response: ModelListResponse): AgentModelOption[] {
       id: item.model,
       name: item.displayName || item.model,
       description:
-        multiplier === null
-          ? "GitHub Copilot model."
-          : multiplier === 0
-            ? "GitHub Copilot model included in your plan."
-            : `GitHub Copilot model · ${multiplier}× premium requests.`,
+        provider !== "copilot"
+          ? item.description || `${providerLabel(provider)} model.`
+          : multiplier === null
+            ? "GitHub Copilot model."
+            : multiplier === 0
+              ? "GitHub Copilot model included in your plan."
+              : `GitHub Copilot model · ${multiplier}× premium requests.`,
       defaultReasoningEffort:
         isReasoningEffort(item.defaultReasoningEffort) &&
         supported.includes(item.defaultReasoningEffort)
@@ -3926,10 +3987,13 @@ function providerFailureStatus(
   return { state: "error", version: version ?? null, message };
 }
 
-/** The Copilot runtime has no session by that id (it was reinstalled or its state was lost). */
+/**
+ * The Copilot runtime or Gemini CLI has no session by that id (it was reinstalled, its state was
+ * lost, or the session belongs to another project folder).
+ */
 function isMissingCopilotSession(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /session not found/i.test(message);
+  return /session not found|No previous sessions found|Invalid session identifier/i.test(message);
 }
 
 function isRequestTimeout(error: unknown, method: string): boolean {

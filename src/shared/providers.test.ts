@@ -5,8 +5,11 @@ import {
   AGENT_PROVIDERS,
   isAgentProviderId,
   isCopilotModelId,
+  isGeminiModelId,
+  isLazyProvider,
   providerOfModel,
   qualifyCopilotModel,
+  qualifyGeminiModel,
   unqualifyModel,
 } from "./providers";
 
@@ -16,6 +19,25 @@ describe("agent providers", () => {
     expect(providerOfModel("claude-opus-5")).toBe("claude");
     expect(providerOfModel("copilot:gpt-5.4")).toBe("copilot");
     expect(providerOfModel("copilot:claude-sonnet-4.6")).toBe("copilot");
+    expect(providerOfModel("gemini:auto")).toBe("gemini");
+    expect(providerOfModel("gemini:gemini-2.5-pro")).toBe("gemini");
+  });
+
+  it("qualifies Gemini model ids and accepts only well-formed ones", () => {
+    expect(qualifyGeminiModel("gemini-2.5-pro")).toBe("gemini:gemini-2.5-pro");
+    expect(unqualifyModel("gemini:gemini-2.5-pro")).toBe("gemini-2.5-pro");
+    expect(isGeminiModelId("gemini:auto")).toBe(true);
+    expect(isGeminiModelId("gemini:")).toBe(false);
+    expect(isGeminiModelId("gemini:../../etc")).toBe(false);
+    expect(isAgentModel("gemini:gemini-3-pro-preview")).toBe(true);
+    expect(isAgentModel("gemini:a b")).toBe(false);
+    expect(isLazyProvider("gemini")).toBe(true);
+    expect(isLazyProvider("codex")).toBe(false);
+    expect(AGENT_PROVIDERS.gemini).toMatchObject({
+      label: "Gemini",
+      defaultModel: "gemini:auto",
+      capabilities: { bastionTools: true, askUser: true, nativeMemory: true, usage: "unavailable" },
+    });
   });
 
   it("qualifies and unqualifies Copilot model ids", () => {
@@ -35,9 +57,10 @@ describe("agent providers", () => {
   });
 
   it("declares capabilities for every provider", () => {
-    expect(AGENT_PROVIDER_IDS).toEqual(["codex", "claude", "copilot"]);
+    expect(AGENT_PROVIDER_IDS).toEqual(["codex", "claude", "copilot", "gemini"]);
     expect(isAgentProviderId("copilot")).toBe(true);
-    expect(isAgentProviderId("gemini")).toBe(false);
+    expect(isAgentProviderId("gemini")).toBe(true);
+    expect(isAgentProviderId("grok")).toBe(false);
     expect(AGENT_PROVIDERS.copilot.capabilities).toMatchObject({
       workspaceTools: true,
       bastionTools: true,

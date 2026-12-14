@@ -1833,6 +1833,59 @@ describe("OpenBot connected desktop shell", () => {
     expect(trigger.querySelector(".provider-model-mark-copilot")).toBeInTheDocument();
   });
 
+  it("offers Gemini in the model picker with the Google account that authorized it", async () => {
+    const status = copilotStatus();
+    status.providers = [
+      ...(status.providers ?? []),
+      {
+        id: "gemini",
+        state: "available",
+        version: "0.73.0",
+        message: null,
+        email: "person@example.com",
+        account: "person@example.com",
+      },
+    ];
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce(status);
+    vi.mocked(window.openbot.agent.listModels).mockResolvedValueOnce([
+      ...(await window.openbot.agent.listModels()),
+      {
+        id: "gemini:auto",
+        name: "Auto",
+        description: "Gemini CLI picks the model for each request.",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["medium"],
+      },
+      {
+        id: "gemini:gemini-2.5-pro",
+        name: "Gemini 2.5 Pro",
+        description: "Gemini model.",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["medium"],
+      },
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
+    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    await fireEvent.click(within(picker).getByRole("tab", { name: /^Gemini:/ }));
+    expect(
+      within(picker).getByText("0.73.0 (Gemini CLI) · person@example.com"),
+    ).toBeInTheDocument();
+    expect(within(picker).getByRole("option", { name: "Auto, default" })).toBeEnabled();
+    await fireEvent.click(within(picker).getByRole("option", { name: "Gemini 2.5 Pro" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
+        botId: "chief",
+        model: "gemini:gemini-2.5-pro",
+        reasoningEffort: "medium",
+      }),
+    );
+    const trigger = await screen.findByRole("button", { name: "Agent model: Gemini 2.5 Pro" });
+    expect(trigger.querySelector(".provider-model-mark-gemini")).toBeInTheDocument();
+  });
+
   it("runs an existing Copilot Free agent on Auto without blocking its composer", async () => {
     vi.mocked(window.openbot.agent.getStatus).mockResolvedValue(copilotStatus());
     // Copilot Free lists no models: only automatic selection remains.
