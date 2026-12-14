@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  ConnectionAppScope,
   ConnectionPreview,
   ConnectionPreviewItem,
   ConnectionPreviewRejection,
@@ -25,6 +26,7 @@ import {
   compactSchema,
   findApp,
   isAggregator,
+  isCodexInternalServer,
   type OriginServer,
   scopedTools,
   toConnectionTool,
@@ -164,6 +166,8 @@ export const SETUP_INSTRUCTIONS = [
   "Some servers bundle many apps (for example `codex_apps`, which holds every ChatGPT app the user connected). For those, always link only the app the user asked for: pass it as `app` to propose_connection. Never propose a whole bundle server.",
   `When you find the server, call ${BASTION_SETUP_NAMESPACE}.propose_connection with its exact name, a read-only tool (for example one that lists, gets, reads or searches) and harmless test arguments. Build the test arguments from the tool's inputSchema with its exact property names and every required property; use ${BASTION_SETUP_NAMESPACE}.describe_tool when the schema is summarized.`,
   `When the user asks for every MCP (all, everything) from Codex, call ${BASTION_SETUP_NAMESPACE}.list_codex_mcp_servers, then call ${BASTION_SETUP_NAMESPACE}.propose_connections ONCE with one item per server, and one item per app of a server that bundles apps (never an item for the whole bundle). For each item pick a read-only tool with test arguments that are valid for its inputSchema (use describe_tool as needed). If no read-only tool with safe, valid arguments exists for an item, or the server needs sign-in and lists no tools, still include it without testTool.`,
+  "Servers that are part of Codex itself and run code or control the computer (for example node_repl, cua_repl, computer-use, codex_app) are never offered: do not propose them, and tell the user they are left out if they ask.",
+  "In a batch preview Bastion leaves risky items (payments or finance, device control, safety settings) unchecked; the user can still check them in the preview.",
   "If propose_connections reports rejected items, fix them and call it again with the full list (a new call replaces the preview), or tell the user which items were left out and why.",
   "Only after propose_connection or propose_connections returns success, tell the user to review and confirm the preview card. If it returns an error, fix the proposal and call it again, or explain the problem; never say a preview is ready when the call failed. Never claim that the connection is saved: only the user's confirmation in the UI saves it.",
   "If Codex reports that the server needs sign-in, tell the user to sign in from Codex (for example `codex mcp login <server>`); Bastion never asks for credentials.",
@@ -544,12 +548,22 @@ export class ConnectionSetupSession {
     const args = isRecord(value) ? value : {};
     const onlyServer = typeof args.server === "string" ? args.server.trim() : "";
     const onlyApp = typeof args.app === "string" ? args.app.trim() : "";
-    const all = await this.#options.bridge.listServers();
+    const listed = await this.#options.bridge.listServers();
+    const all = listed.filter((server) => !isCodexInternalServer(server));
+    const internal = listed.filter(isCodexInternalServer);
     const servers = onlyServer ? all.filter((server) => server.name === onlyServer) : all;
+    const internalAsked = onlyServer ? internal.find((server) => server.name === onlyServer) : null;
     const summary = {
       searched: `Codex App Server, ${all.length} MCP server${all.length === 1 ? "" : "s"}`,
-      ...(onlyServer && !servers.length
-        ? { error: redactText(`No server named "${onlyServer}". Servers: ${listNames(all)}.`) }
+      ...(internalAsked
+        ? { error: internalServerError(internalAsked) }
+        : onlyServer && !servers.length
+          ? { error: redactText(`No server named "${onlyServer}". Servers: ${listNames(all)}.`) }
+          : {}),
+      ...(internal.length
+        ? {
+            notOffered: `Internal to Codex (they run code or control the computer), never offered: ${listNames(internal)}.`,
+          }
         : {}),
       servers: servers.map((server) => {
         const base = redactSecrets({
@@ -584,12 +598,17 @@ export class ConnectionSetupSession {
     const args = isRecord(value) ? value : {};
     const serverName = typeof args.server === "string" ? args.server.trim() : "";
     const toolName = typeof args.tool === "string" ? args.tool.trim() : "";
-    const servers = await this.#options.bridge.listServers();
+    const listed = await this.#options.bridge.listServers();
+    const servers = listed.filter((server) => !isCodexInternalServer(server));
+    const internal = listed.find(
+      (candidate) => candidate.name === serverName && isCodexInternalServer(candidate),
+    );
+    if (internal) return textResult(false, internalServerError(internal));
     const server = servers.find((candidate) => candidate.name === serverName);
     if (!server) {
       return textResult(
         false,
-        `Codex has no MCP server named "${serverName}". Codex App Server lists: ${listNames(servers)}.`,
+        `Codex has no MCP server named "${redactText(serverName)}". Codex App Server lists: ${listNames(servers)}.`,
       );
     }
     const tool = server.tools.find((candidate) => candidate.name === toolName);
@@ -664,11 +683,15 @@ export class ConnectionSetupSession {
     this.#setPreview(items, rejected);
     const noTest = items.filter((item) => !item.testRead && !item.needsSignIn);
     const signIn = items.filter((item) => item.needsSignIn);
+    const unchecked = items.filter((item) => !item.defaultSelected);
     const lines = [
       `Preview shown with ${items.length} connection${items.length === 1 ? "" : "s"}; waiting for the user's confirmation in the UI. Nothing is saved until the user confirms.`,
       signIn.length ? `Need sign-in at Codex: ${signIn.map((item) => item.name).join(", ")}.` : "",
       noTest.length
         ? `No test read, so they will be saved as unavailable: ${noTest.map((item) => item.name).join(", ")}.`
+        : "",
+      unchecked.length
+        ? `Unchecked by default because they are risky (the user can still check them): ${unchecked.map((item) => `${item.name} (${item.risk})`).join(", ")}.`
         : "",
       rejected.length
         ? `Left out of the preview (fix them and call propose_connections again with the full list):\n${rejected.map((item) => `- ${item.name}: ${item.reason}`).join("\n")}`
@@ -763,10 +786,15 @@ function buildItem(
   // Error texts are Bastion's own wording; only the values they quote (from the model or the
   // server) are masked, so words such as "credentials" in the wording stay readable.
   const mask = redactText;
-  const server = servers.find((candidate) => candidate.name === serverName);
+  const internal = servers.find(
+    (candidate) => candidate.name === serverName && isCodexInternalServer(candidate),
+  );
+  if (internal) return { error: `${internalServerError(internal)} Nothing was saved.` };
+  const offered = servers.filter((candidate) => !isCodexInternalServer(candidate));
+  const server = offered.find((candidate) => candidate.name === serverName);
   if (!server) {
     return {
-      error: `Codex has no MCP server named "${mask(serverName)}". Codex App Server lists: ${listNames(servers)}. Nothing was saved.`,
+      error: `Codex has no MCP server named "${mask(serverName)}". Codex App Server lists: ${listNames(offered)}. Nothing was saved.`,
     };
   }
   const serverLabel = mask(server.name);
@@ -817,6 +845,7 @@ function buildItem(
     // Test arguments are functional values (ids, queries, limits): kept verbatim, never masked.
     testRead = { tool: testTool, arguments: structuredClone(testArguments) };
   }
+  const risk = itemRisk(server, app);
   // The app scope is an identifier Bastion matches on, so it is not pattern-masked.
   return {
     item: {
@@ -829,8 +858,89 @@ function buildItem(
       app: app ? { id: app.id, name: redactText(app.name) } : null,
       testRead,
       needsSignIn: server.needsSignIn,
+      defaultSelected: risk === null,
+      ...(risk ? { risk } : {}),
     },
   };
+}
+
+function internalServerError(server: OriginServer): string {
+  return `${redactText(server.name)} is part of Codex itself: it runs code or controls this computer, so Bastion does not offer it as a connection.`;
+}
+
+/**
+ * Keywords that make a preview item risky, so the batch preview leaves it unchecked (the user can
+ * still check it). Each keyword matches whole words of the server name, title, app id and app
+ * name (case-insensitive; snake_case, kebab-case and camelCase split into words), alone or with a
+ * plural "s"; a keyword with a space matches consecutive words. The first group that matches
+ * gives the reason shown next to the item.
+ */
+export const RISK_KEYWORDS: ReadonlyArray<{ reason: string; keywords: readonly string[] }> = [
+  {
+    reason: "Payments or finance",
+    keywords: [
+      "pay",
+      "payment",
+      "picpay",
+      "paypal",
+      "stripe",
+      "pix",
+      "bank",
+      "banking",
+      "invest",
+      "investment",
+      "wallet",
+      "card",
+      "finance",
+      "booking",
+      "crypto",
+      "broker",
+    ],
+  },
+  {
+    reason: "Runs code or controls the device",
+    keywords: ["repl", "shell", "terminal", "computer use", "browser use", "remote control"],
+  },
+  {
+    reason: "Changes safety settings",
+    keywords: ["safety settings", "parental", "parental controls"],
+  },
+];
+
+function words(value: string): string[] {
+  return value
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function hasKeyword(tokens: readonly string[], keyword: string): boolean {
+  const parts = keyword.split(" ");
+  const last = parts.length - 1;
+  for (let start = 0; start + last < tokens.length; start += 1) {
+    const match = parts.every((part, index) => {
+      const token = tokens[start + index];
+      return token === part || (index === last && token === `${part}s`);
+    });
+    if (match) return true;
+  }
+  return false;
+}
+
+/** Why a preview item is risky (see RISK_KEYWORDS), or null. */
+export function itemRisk(
+  server: Pick<OriginServer, "name" | "title">,
+  app: ConnectionAppScope | null,
+): string | null {
+  // Each source is split on its own, so a phrase never spans two of them.
+  const sources = (app ? [app.id, app.name] : [server.name, server.title ?? ""]).map(words);
+  for (const group of RISK_KEYWORDS) {
+    if (group.keywords.some((keyword) => sources.some((tokens) => hasKeyword(tokens, keyword)))) {
+      return group.reason;
+    }
+  }
+  return null;
 }
 
 function itemLabel(args: Record<string, unknown>): string {

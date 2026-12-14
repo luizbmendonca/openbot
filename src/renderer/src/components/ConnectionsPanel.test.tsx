@@ -48,6 +48,7 @@ const PREVIEW_SESSION: ConnectionSetupSnapshot = {
         tools: [{ name: "read_document", description: "Read a synthetic document" }],
         testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
         needsSignIn: false,
+        defaultSelected: true,
       },
     ],
     rejected: [],
@@ -327,6 +328,7 @@ describe("ConnectionsPanel", () => {
       tools: [{ name: "search", description: "Synthetic" }],
       testRead: { tool: "search", arguments: { query: "synthetic" } },
       needsSignIn: false,
+      defaultSelected: true,
       ...patch,
     });
     const items = [
@@ -450,6 +452,71 @@ describe("ConnectionsPanel", () => {
     expect(within(preview).getByRole("button", { name: "Save 0 connections" })).toBeDisabled();
     await fireEvent.click(within(preview).getByRole("checkbox", { name: "Other" }));
     expect(within(preview).getByRole("button", { name: "Save 1 connection" })).toBeEnabled();
+  });
+
+  it("leaves risky batch items unchecked with their reason, and lets the user check them", async () => {
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    const base = PREVIEW_SESSION.preview as Preview;
+    setSetup({
+      ...PREVIEW_SESSION,
+      preview: {
+        ...base,
+        proposalId: "proposal_risky",
+        items: [
+          base.items[0],
+          {
+            ...base.items[0],
+            itemId: "item_pay",
+            name: "Synthetic Pay",
+            defaultSelected: false,
+            risk: "Payments or finance",
+          },
+          {
+            ...base.items[0],
+            itemId: "item_safety",
+            name: "Safety Settings",
+            defaultSelected: false,
+            risk: "Changes safety settings",
+          },
+        ],
+      },
+    });
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(
+      within(preview).getByText("Risky: Payments or finance. Unchecked by default."),
+    ).toBeInTheDocument();
+    expect(
+      within(preview).getByText("Risky: Changes safety settings. Unchecked by default."),
+    ).toBeInTheDocument();
+    expect(within(preview).getByRole("checkbox", { name: "Docs" })).toBeChecked();
+    expect(within(preview).getByRole("checkbox", { name: "Synthetic Pay" })).not.toBeChecked();
+    expect(within(preview).getByRole("checkbox", { name: "Safety Settings" })).not.toBeChecked();
+    expect(within(preview).getByRole("button", { name: "Save 1 connection" })).toBeEnabled();
+
+    await fireEvent.click(within(preview).getByRole("checkbox", { name: "Synthetic Pay" }));
+    await fireEvent.click(within(preview).getByRole("button", { name: "Save 2 connections" }));
+
+    expect(window.openbot.connections.confirmProposal).toHaveBeenCalledWith("proposal_risky", [
+      "item_docs",
+      "item_pay",
+    ]);
+  });
+
+  it("saves a single risky proposal with Save and shows its risk", async () => {
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Configure" }));
+    setSetup({
+      ...PREVIEW_SESSION,
+      preview: singlePreview({ defaultSelected: false, risk: "Payments or finance" }),
+    });
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(within(preview).getByText("Payments or finance")).toBeInTheDocument();
+    expect(within(preview).queryByRole("checkbox")).not.toBeInTheDocument();
+    const save = within(preview).getByRole("button", { name: "Save" });
+    expect(save).toBeEnabled();
+    await fireEvent.click(save);
+    expect(window.openbot.connections.confirmProposal).toHaveBeenCalledWith("proposal_synthetic");
   });
 
   it("disables Configure with the reason when Codex is not ready", async () => {

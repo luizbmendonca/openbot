@@ -630,6 +630,10 @@ export interface ConnectionPreviewItem {
   testRead: ConnectionTestRead | null;
   /** Codex reports that the server needs sign-in at the origin. */
   needsSignIn: boolean;
+  /** Whether a batch preview starts with this item checked: false for risky items. */
+  defaultSelected: boolean;
+  /** Why the item is risky (for example "Payments or finance"); absent when it is not. */
+  risk?: string;
 }
 
 /** What the assistant proposed that Bastion refused to put in the preview, and why. */

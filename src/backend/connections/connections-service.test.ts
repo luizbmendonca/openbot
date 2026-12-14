@@ -96,7 +96,7 @@ describe("ConnectionsService agent tools", () => {
 });
 
 describe("ConnectionsService structured results", () => {
-  it("puts structuredContent in its own item, first when the text is only a generic ack", async () => {
+  it("returns only the structured JSON when the text is only a generic ack", async () => {
     const service = await createService([], undefined, {
       result: {
         content: [{ type: "text", text: "Action completed." }],
@@ -113,15 +113,47 @@ describe("ConnectionsService structured results", () => {
       success: true,
       contentItems: [
         { type: "inputText", text: '{"files":[{"id":"SYNTH-1","name":"Synthetic.txt"}]}' },
-        { type: "inputText", text: "Action completed." },
       ],
+    });
+    // The single item parses as JSON on its own.
+    expect(JSON.parse((read.contentItems[0] as { text: string }).text)).toEqual({
+      files: [{ id: "SYNTH-1", name: "Synthetic.txt" }],
     });
   });
 
-  it("keeps meaningful text first and the structured JSON as a separate item", async () => {
+  it.each([
+    "Action completed",
+    "  action COMPLETED.  ",
+    "Success",
+    "success.",
+    "OK",
+    "ok.",
+    "",
+    "   ",
+  ])("treats %j as a generic ack next to structured JSON", async (text) => {
     const service = await createService([], undefined, {
       result: {
-        content: [{ type: "text", text: "Found 1 synthetic file." }],
+        content: [
+          { type: "text", text },
+          { type: "text", text: "Done." },
+        ],
+        structuredContent: { items: ["SYNTH-2"] },
+      },
+    });
+    const saved = await service.save(DOCS);
+    const read = await service.handleTool(
+      toolCall("call_connection_tool", { connectionId: saved.id, tool: "read_document" }),
+    );
+    expect(read.contentItems).toEqual([{ type: "inputText", text: '{"items":["SYNTH-2"]}' }]);
+  });
+
+  it("puts the structured JSON first, then meaningful text", async () => {
+    const service = await createService([], undefined, {
+      result: {
+        content: [
+          { type: "text", text: "Found 1 synthetic file." },
+          { type: "text", text: "Action completed." },
+        ],
         structuredContent: { files: [{ id: "SYNTH-1" }] },
       },
     });
@@ -130,9 +162,21 @@ describe("ConnectionsService structured results", () => {
       toolCall("call_connection_tool", { connectionId: saved.id, tool: "read_document" }),
     );
     expect(read.contentItems).toEqual([
-      { type: "inputText", text: "Found 1 synthetic file." },
       { type: "inputText", text: '{"files":[{"id":"SYNTH-1"}]}' },
+      { type: "inputText", text: "Found 1 synthetic file." },
+      { type: "inputText", text: "Action completed." },
     ]);
+  });
+
+  it("keeps text-only results unchanged when there is no structured content", async () => {
+    const service = await createService([], undefined, {
+      result: { content: [{ type: "text", text: "Action completed." }] },
+    });
+    const saved = await service.save(DOCS);
+    const read = await service.handleTool(
+      toolCall("call_connection_tool", { connectionId: saved.id, tool: "read_document" }),
+    );
+    expect(read.contentItems).toEqual([{ type: "inputText", text: "Action completed." }]);
   });
 
   it("counts a structured-only test read as success", () => {

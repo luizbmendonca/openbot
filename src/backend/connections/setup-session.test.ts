@@ -9,7 +9,7 @@ import type { AgentClient } from "../agent-client";
 import { CodexOriginBridge } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
 import { ConnectionsService } from "./connections-service";
-import { ConnectionSetupSession, SETUP_CONFIG_OVERRIDES } from "./setup-session";
+import { ConnectionSetupSession, itemRisk, SETUP_CONFIG_OVERRIDES } from "./setup-session";
 
 const NOTION_PAGE_ID = "0123456789abcdef0123456789abcdef";
 
@@ -543,6 +543,163 @@ describe("ConnectionSetupSession batch proposals", () => {
     // The single tool still requires a test tool.
     const missing = await session.handleTool(propose({}));
     expect(missing.success).toBe(false);
+  });
+});
+
+describe("ConnectionSetupSession Codex-internal servers", () => {
+  const internalServers = () => [
+    { ...notionServer(), name: "node_repl" },
+    { ...notionServer(), name: "cua_repl", pluginId: "computer-use@openai-bundled" },
+    { ...notionServer(), name: "computer-use" },
+    { ...notionServer(), name: "codex_app", serverInfo: { name: "codex_app", title: "Codex App" } },
+    { ...notionServer(), name: "Browser_Use" },
+  ];
+
+  it("leaves them out of the list and names them as not offered", async () => {
+    const { session } = await createSession({
+      servers: [notionServer(), ...internalServers()],
+      declared: [],
+    });
+
+    const result = await session.handleTool(setupCall("list_codex_mcp_servers", {}));
+    const listed = JSON.parse(resultText(result));
+
+    expect(listed.servers.map((server: { name: string }) => server.name)).toEqual(["notion"]);
+    expect(listed.searched).toBe("Codex App Server, 1 MCP server");
+    expect(listed.notOffered).toContain(
+      "node_repl, cua_repl, computer-use, codex_app, Browser_Use",
+    );
+    const only = JSON.parse(
+      resultText(
+        await session.handleTool(setupCall("list_codex_mcp_servers", { server: "node_repl" })),
+      ),
+    );
+    expect(only.servers).toEqual([]);
+    expect(only.error).toContain("node_repl is part of Codex itself");
+  });
+
+  it("rejects them in a single proposal, a batch and describe_tool", async () => {
+    const { session, snapshots } = await createSession({
+      servers: [notionServer(), ...internalServers()],
+      declared: [],
+    });
+
+    const single = await session.handleTool(propose({ server: "cua_repl", testTool: "get_page" }));
+    expect(single.success).toBe(false);
+    expect(resultText(single)).toContain("cua_repl is part of Codex itself");
+    expect(snapshots.at(-1)?.preview).toBeNull();
+    expect(snapshots.at(-1)?.error).toContain("does not offer it as a connection");
+
+    const described = await session.handleTool(
+      setupCall("describe_tool", { server: "codex_app", tool: "get_page" }),
+    );
+    expect(described.success).toBe(false);
+    expect(resultText(described)).toContain("codex_app is part of Codex itself");
+
+    const batch = await session.handleTool(
+      setupCall("propose_connections", {
+        items: [
+          { server: "notion", testTool: "get_page" },
+          { server: "node_repl", testTool: "get_page" },
+          { server: "computer-use" },
+        ],
+      }),
+    );
+    expect(batch.success).toBe(true);
+    const preview = snapshots.at(-1)?.preview;
+    expect(preview?.items.map((item) => item.server)).toEqual(["notion"]);
+    expect(preview?.rejected).toEqual([
+      { name: "node_repl", reason: expect.stringContaining("node_repl is part of Codex itself") },
+      {
+        name: "computer-use",
+        reason: expect.stringContaining("computer-use is part of Codex itself"),
+      },
+    ]);
+  });
+});
+
+describe("ConnectionSetupSession risky items", () => {
+  it.each([
+    ["PicPay", "Payments or finance"],
+    ["Booking.com", "Payments or finance"],
+    ["Synthetic Bank", "Payments or finance"],
+    ["PayPal", "Payments or finance"],
+    ["Pix Payments", "Payments or finance"],
+    ["Investments", "Payments or finance"],
+    ["Card Wallet", "Payments or finance"],
+    ["Stripe", "Payments or finance"],
+    ["Safety Settings", "Changes safety settings"],
+    ["Computer Use REPL", "Runs code or controls the device"],
+    ["Google Drive", null],
+    ["Gmail", null],
+    ["GitHub", null],
+    ["Google Calendar", null],
+    ["Sites", null],
+    ["Plaud", null],
+    ["Pets", null],
+    ["Automations", null],
+    ["Hotline", null],
+    ["Plugin Creator", null],
+    ["Plugin Management", null],
+    ["Video Understanding", null],
+    ["Codex Document Control", null],
+    ["ChatGPT Space", null],
+    ["Display Settings", null],
+    ["Repay Notes", null],
+  ])("classifies the app %j", (name, risk) => {
+    expect(itemRisk({ name: "codex_apps", title: null }, { id: "connector_synthetic", name })).toBe(
+      risk,
+    );
+  });
+
+  it("also reads the app id and an ordinary server's name", () => {
+    expect(
+      itemRisk({ name: "codex_apps", title: null }, { id: "connector_safety_settings", name: "X" }),
+    ).toBe("Changes safety settings");
+    expect(itemRisk({ name: "stripe-mcp", title: null }, null)).toBe("Payments or finance");
+    expect(itemRisk({ name: "notion", title: "Notion (synthetic)" }, null)).toBeNull();
+  });
+
+  it("leaves risky items unchecked by default and still saves them when selected", async () => {
+    const servers = [appsServer(), notionServer()];
+    const { session, snapshots } = await createSession({ servers, declared: [] });
+
+    const result = await session.handleTool(
+      setupCall("propose_connections", {
+        items: [
+          { server: "codex_apps", app: "Google Drive", testTool: "google_drive_search" },
+          { server: "codex_apps", app: "Synthetic Pay" },
+          { server: "notion", testTool: "get_page" },
+        ],
+      }),
+    );
+
+    expect(resultText(result)).toContain(
+      "Unchecked by default because they are risky (the user can still check them): Synthetic Pay (Payments or finance).",
+    );
+    const preview = snapshots.at(-1)?.preview;
+    expect(
+      preview?.items.map((item) => [item.name, item.defaultSelected, item.risk ?? null]),
+    ).toEqual([
+      ["Google Drive", true, null],
+      ["Synthetic Pay", false, "Payments or finance"],
+      ["Notion (synthetic)", true, null],
+    ]);
+    expect(preview?.items[0]).not.toHaveProperty("risk");
+    const saved = await session.confirm(preview?.proposalId ?? "", [
+      preview?.items[1]?.itemId ?? "",
+    ]);
+    expect(saved.map((connection) => connection.name)).toEqual(["Synthetic Pay"]);
+    await session.testsSettled();
+  });
+
+  it("keeps a single proposal working, with its risk shown", async () => {
+    const { session, snapshots } = await createSession();
+    await session.handleTool(propose({ testTool: "get_page" }));
+    expect(snapshots.at(-1)?.preview?.items[0]).toMatchObject({ defaultSelected: true });
+    expect(snapshots.at(-1)?.preview?.items[0]).not.toHaveProperty("risk");
+    const saved = await confirmTested(session, snapshots.at(-1)?.preview?.proposalId ?? "");
+    expect(saved.state).toBe("available");
   });
 });
 

@@ -922,7 +922,9 @@ describe.sequential("AgentService connection setup assistant", () => {
       input: [{ type: "text", text: expect.stringContaining("My token is ••••") }],
     });
     const listResponse = requests.find((message) => message.id === "setup-list-setup-turn-1");
-    expect(JSON.stringify(listResponse?.result)).toContain("Codex App Server, 3 MCP servers");
+    // cua_repl is part of Codex itself: it is named as not offered, never listed.
+    expect(JSON.stringify(listResponse?.result)).toContain("Codex App Server, 2 MCP servers");
+    expect(JSON.stringify(listResponse?.result)).toContain("never offered: cua_repl.");
     expect(JSON.stringify(listResponse?.result)).toContain("read_document");
     const proposeResponse = requests.find((message) => message.id === "setup-propose-setup-turn-1");
     expect(proposeResponse?.result).toMatchObject({ success: true });
@@ -939,6 +941,7 @@ describe.sequential("AgentService connection setup assistant", () => {
           tools: [{ name: "read_document", description: expect.stringContaining("Reads docs.") }],
           testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
           needsSignIn: false,
+          defaultSelected: true,
         },
       ],
       rejected: [],

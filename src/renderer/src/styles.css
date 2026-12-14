@@ -553,6 +553,10 @@ textarea {
   padding-left: 24px;
 }
 
+.connection-risk {
+  color: #e0b25c;
+}
+
 .connection-preview-rejected {
   margin-top: 10px;
   color: var(--text-muted);

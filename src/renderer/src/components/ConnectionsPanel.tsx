@@ -73,8 +73,8 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   const [saveError, setSaveError] = createSignal("");
   // The connections the user just saved, looked up live so the note follows their test reads.
   const [savedBatch, setSavedBatch] = createSignal<{ ids: string[]; single: boolean } | null>(null);
-  // Preview items the user unchecked, per proposal; everything else is saved.
-  const [unchecked, setUnchecked] = createSignal<Set<string>>(new Set());
+  // Preview items the user checked or unchecked, per proposal; the others follow defaultSelected.
+  const [choices, setChoices] = createSignal<Map<string, boolean>>(new Map());
   const [dismissedProposal, setDismissedProposal] = createSignal<string | null>(null);
   const [retesting, setRetesting] = createSignal<string | null>(null);
 
@@ -107,7 +107,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
       (proposalId) => {
         if (!proposalId) return;
         setSaveError("");
-        setUnchecked(new Set<string>());
+        setChoices(new Map<string, boolean>());
         // A long chat can push the card below the fold; bring each new one into view.
         queueMicrotask(() => previewCard?.scrollIntoView?.({ block: "nearest" }));
       },
@@ -150,14 +150,19 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     }
   }
 
-  const selectedItems = () =>
-    (preview()?.items ?? []).filter((item) => !unchecked().has(item.itemId));
+  const isChecked = (item: ConnectionPreviewItem) =>
+    choices().get(item.itemId) ?? item.defaultSelected;
+
+  // A single proposal has no checkbox: Save saves its one item, risky or not.
+  const selectedItems = () => {
+    const items = preview()?.items ?? [];
+    return items.length === 1 ? items : items.filter(isChecked);
+  };
 
   function toggleItem(itemId: string, checked: boolean): void {
-    const next = new Set(unchecked());
-    if (checked) next.delete(itemId);
-    else next.add(itemId);
-    setUnchecked(next);
+    const next = new Map(choices());
+    next.set(itemId, checked);
+    setChoices(next);
   }
 
   async function save(): Promise<void> {
@@ -330,7 +335,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                                 <label>
                                   <input
                                     type="checkbox"
-                                    checked={!unchecked().has(item.itemId)}
+                                    checked={isChecked(item)}
                                     disabled={saving()}
                                     onChange={(event) =>
                                       toggleItem(item.itemId, event.currentTarget.checked)
@@ -338,6 +343,13 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                                   />
                                   <strong>{item.name}</strong>
                                 </label>
+                                <Show when={item.risk}>
+                                  {(risk) => (
+                                    <small class="connection-risk">
+                                      Risky: {risk()}. Unchecked by default.
+                                    </small>
+                                  )}
+                                </Show>
                                 <small>Origin: {originLabel(item.server, item.app)}</small>
                                 <small>
                                   Test read:{" "}
@@ -380,6 +392,14 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                               <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
                             </Show>
                           </dd>
+                          <Show when={item().risk}>
+                            {(risk) => (
+                              <>
+                                <dt>Risk</dt>
+                                <dd class="connection-risk">{risk()}</dd>
+                              </>
+                            )}
+                          </Show>
                           <Show when={item().needsSignIn || !item().testRead}>
                             <dt>Status</dt>
                             <dd>{itemHint(item())}</dd>

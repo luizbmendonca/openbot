@@ -272,9 +272,13 @@ function textResult(success: boolean, text: string): DynamicToolResult {
   return { success, contentItems: [{ type: "inputText", text }] };
 }
 
-/** A tool's filler text that carries no data, such as Codex Apps' "Action completed". */
+/**
+ * A tool's filler text that carries no data, such as Codex Apps' "Action completed": "Action
+ * completed", "Success", "OK", "Done" and the like, case-insensitive, with an optional period.
+ * An empty text counts too.
+ */
 const GENERIC_ACK =
-  /^(?:(?:the\s+)?(?:action|request|operation|call|tool\s+call)\s+)?(?:completed|succeeded|done|ok|success(?:ful)?)(?:\s+successfully)?[.!]?$/i;
+  /^(?:(?:the\s+)?(?:action|request|operation|call|tool\s+call)\s+)?(?:completed|succeeded|done|ok|okay|success(?:ful)?)?(?:\s+successfully)?[.!]?$/i;
 
 function callContentItems(result: McpCallResult): DynamicToolResult["contentItems"] {
   const items: DynamicToolResult["contentItems"] = [];
@@ -299,15 +303,16 @@ function callContentItems(result: McpCallResult): DynamicToolResult["contentItem
     }
   }
   // Codex Apps answers with a short text ("Action completed") and puts the data in
-  // structuredContent, so it is always forwarded, as its own item. When the only text is such a
-  // generic acknowledgement, the data comes first so the agent reads it before the filler.
+  // structuredContent. The data is always forwarded as its own first item, so an agent that
+  // parses the first item gets JSON. When every text is only a generic acknowledgement, the texts
+  // are dropped and the JSON is the whole answer (images and other items stay).
   if (result.structuredContent !== undefined) {
     const data = { type: "inputText" as const, text: JSON.stringify(result.structuredContent) };
-    const genericOnly =
-      items.length > 0 &&
-      items.every((item) => item.type === "inputText" && GENERIC_ACK.test(item.text.trim()));
-    if (genericOnly) items.unshift(data);
-    else items.push(data);
+    const isText = (item: DynamicToolResult["contentItems"][number]) => item.type === "inputText";
+    const genericOnly = items.every(
+      (item) => item.type !== "inputText" || GENERIC_ACK.test(item.text.trim()),
+    );
+    return [data, ...(genericOnly ? items.filter((item) => !isText(item)) : items)];
   }
   if (items.length === 0)
     items.push({ type: "inputText", text: "(The tool returned no content.)" });

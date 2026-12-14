@@ -282,6 +282,36 @@ function serverApps(tools: readonly OriginTool[]): OriginServer["apps"] {
 
 export const CODEX_APPS_SERVER = "codex_apps";
 
+/**
+ * MCP servers that belong to Codex itself and run code or control the computer (a JavaScript
+ * REPL, computer use, browser use, the Codex app's own controls). They are Codex's runtime, not
+ * apps the user linked, so Bastion never lists or offers them as connections. Matched on the
+ * server name and on the plugin that provides it (`computer-use@openai-bundled` provides
+ * `cua_repl`), case-insensitive, with `-` and `_` treated alike. An explicit list: a name-pattern
+ * guess could hide a user's own server.
+ */
+export const CODEX_INTERNAL_SERVERS: readonly string[] = [
+  "codex_app",
+  "node_repl",
+  "js_repl",
+  "cua_repl",
+  "computer_use",
+  "browser_use",
+];
+
+function internalKey(value: string): string {
+  return value.trim().toLowerCase().replace(/-/g, "_");
+}
+
+const INTERNAL_KEYS = new Set(CODEX_INTERNAL_SERVERS.map(internalKey));
+
+/** Whether a server is part of Codex's own runtime (see CODEX_INTERNAL_SERVERS). */
+export function isCodexInternalServer(server: Pick<OriginServer, "name" | "pluginId">): boolean {
+  if (INTERNAL_KEYS.has(internalKey(server.name))) return true;
+  const plugin = server.pluginId?.split("@")[0] ?? "";
+  return plugin !== "" && INTERNAL_KEYS.has(internalKey(plugin));
+}
+
 function hasConnectorMeta(meta: Record<string, unknown> | null): boolean {
   return typeof meta?.connector_id === "string" && !!meta.connector_id.trim();
 }
