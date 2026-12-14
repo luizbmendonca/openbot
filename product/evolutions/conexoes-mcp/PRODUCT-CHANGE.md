@@ -14,9 +14,10 @@ updated_at: "2026-12-14T14:20:00Z"
 > login e as permissões continua sendo a origem. Todos os agentes podem usar as conexões ligadas.
 > Conexões é o lugar central: mostra o que está ligado, o que está disponível nas origens para
 > ligar (um ou todos) e o que foi cadastrado direto no Bastion, que é um caminho normal de cadastro.
-> Direto no Bastion, **qualquer MCP conecta**: os serviços mais comuns por um catálogo que já sabe o
-> que cada um exige, e qualquer outro servidor por endereço ou comando.
-> A fase 01 (Codex, um ou todos) está entregue; a próxima é a fase 02A.
+> Direto no Bastion, a forma de conexão ou de login deixa de ser barreira: os serviços mais comuns
+> entram por um catálogo que já sabe o que cada um exige, e qualquer outro servidor por endereço ou
+> comando. A fase 01 (Codex, um ou todos) está entregue. O alvo atual está no
+> [mapa de fases](PRODUCT-PROGRESSION.md).
 
 Migrado do [plano da Parte 2](https://github.com/luizbmendonca/openbot/blob/2942ba840/docs/evolucoes/conexoes-mcp/PLANO-MCP.md)
 de 10/12/2026 e simplificado pelo owner em 13/12/2026 (ver [Decisão do owner](#decisão-do-owner)).
@@ -58,7 +59,9 @@ ser desenvolvida em paralelo à evolução `operador-individual` (Parte 1).
 - `[DECIDED]` Nenhum servidor MCP fica de fora por causa da forma como se conecta ou faz login. O
   cadastro direto cobre login no navegador, serviços que exigem um app criado pela pessoa, chave de
   acesso, servidor aberto e comando local. Decidido pelo owner em 14/12/2026, com o
-  [plano aprovado](#decisão-do-owner).
+  [plano aprovado](#decisão-do-owner). Duas exceções ficam fora do alcance do Bastion, e ele as
+  explica em vez de falhar em silêncio: o servidor que só aceita clientes aprovados pelo fornecedor,
+  e o que depende do endereço HTTPS do Bastion, [ainda em aberto](#decisões-suposições-e-pontos-abertos).
 - `[DECIDED]` Um **catálogo de serviços conhecidos**, de trabalho e pessoais, é atalho e não cerca:
   diz o que cada serviço exige e conduz a pessoa, e um servidor fora dele conecta pelo mesmo
   caminho, só com mais perguntas.
@@ -101,17 +104,25 @@ ligação, e um agente qualquer lê um documento sintético por ele, sem novo lo
    direto no Bastion**. `[INFERRED]` A pessoa também vê, só para consulta, os MCPs configurados
    direto no Claude, que só os agentes Claude usam. Os servidores da configuração do Codex já
    aparecem em "disponíveis nas origens", então não se repetem aí.
-8. A pessoa pode cadastrar um MCP direto no Bastion pelo mesmo assistente, mesmo quando ele não
-   vem de nenhuma origem. Ela escolhe um serviço no catálogo ou cola um endereço ou um comando.
+8. A pessoa pode cadastrar um MCP direto no Bastion pelo mesmo assistente ou por um "adicionar" na
+   tela, mesmo quando ele não vem de nenhuma origem. Ela escolhe um serviço no catálogo ou cola um
+   endereço ou um comando.
    - Pelo catálogo, o Bastion já sabe o que o serviço exige e mostra isso antes de ela começar.
    - Por endereço, o Bastion consulta o servidor e descobre se basta o login no navegador, se o
      serviço exige um app criado por ela, se precisa de uma chave, ou se é aberto.
    - Quando o serviço exige um app próprio, o assistente mostra o passo a passo e ela informa
      Client ID e secret num campo seguro.
    - Um comando local só roda depois que ela revisa o comando, o pacote e a versão.
-   - Em todos os casos valem a prévia, os itens de risco desmarcados e a leitura de teste.
+   - Em todos os casos valem a prévia e a leitura de teste. `[INFERRED]` A prévia de um servidor
+     direto destaca as ferramentas que escrevem ou apagam. Quando vários itens são propostos de uma
+     vez, os de risco vêm desmarcados, como na fase 01.
 9. Remover uma conexão do Bastion tira só a ligação. O acesso na origem continua como estava, e a
-   pessoa vê essa diferença.
+   pessoa vê essa diferença. Numa conexão direta, o Bastion apaga a credencial guardada e avisa que
+   o acesso concedido no serviço pode precisar ser revogado lá.
+10. Com o tempo, as conexões continuam cadastradas depois de reiniciar o app. Um login direto com
+    prazo avisa antes de vencer e, vencido, pede só um novo login. Quando as ferramentas de um
+    servidor mudam depois da prévia, a conexão pede nova revisão. Ferramentas de mesmo nome em
+    conexões diferentes aparecem com a origem.
 
 ## Escopo e limites
 
@@ -147,9 +158,11 @@ grupos e a consulta aos MCPs nativos do Claude, lista com origem e estado, e rem
 produto, mas esta evolução não o aplica às ferramentas MCP, assim como a base v0.1.11 também não
 aplica. Uma ferramenta ligada que escreve em outro sistema pode ser usada por qualquer agente sem
 confirmação. O owner aceitou isso para simplificar o lançamento. Com a conexão direta esse risco
-cresce (mandar mensagem no Slack, pedir reembolso na Stripe). O que esta evolução faz é manter os
-itens de risco desmarcados na prévia e preferir o endereço só de leitura quando o serviço oferece.
-O plano aprovado em 14/12/2026 põe a issue #23 logo depois da fase 02B.
+cresce (mandar mensagem no Slack, pedir reembolso na Stripe). A aceitação de 13/12/2026 foi dada
+antes da conexão direta, para as conexões ligadas pela origem. O que esta evolução faz é destacar
+na prévia as ferramentas que escrevem, manter desmarcados os itens de risco quando vários são
+propostos de uma vez e preferir o endereço só de leitura quando o serviço oferece. `[ASSUMED]` O
+plano recomenda tratar a issue #23 logo depois da fase 02B. A confirmar com o owner.
 
 ## Evidência e alternativas
 
@@ -165,7 +178,7 @@ O plano aprovado em 14/12/2026 põe a issue #23 logo depois da fase 02B.
   `stdio` e Streamable HTTP e define [autorização OAuth 2.1](https://modelcontextprotocol.io/specification/latest/basic/authorization)
   só para HTTP. Um servidor `stdio` recebe credenciais do ambiente, o que permite a uma ferramenta
   local (por exemplo, um gateway corporativo) cuidar da autenticação.
-- `[EVIDENCED]` Os serviços mais pedidos em empresa não aceitam registrar um cliente sozinho: a
+- `[EVIDENCED]` Vários serviços corporativos comuns não aceitam registrar um cliente sozinho: a
   pessoa ou o admin cria um app e informa Client ID e secret. Vale para o
   [Google Workspace](https://developers.google.com/workspace/guides/configure-mcp-servers?hl=en),
   o [Slack](https://docs.slack.dev/ai/slack-mcp-server.md) e o
@@ -211,8 +224,10 @@ Direção técnica: [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md).
 - `[OPEN]` Um endereço HTTPS do Bastion com duas páginas estáticas: a ficha pública do Bastion como
   cliente (alguns servidores, como o Home Assistant, só aceitam esse tipo de registro automático) e
   uma página de retorno para serviços que não aceitam retorno para o próprio computador. O plano
-  recomenda ter, a partir da fase 02B. Falta o owner dizer em que domínio. Sem isso, esses serviços
-  aparecem com a limitação explicada.
+  recomenda ter, a partir da fase 02B. Falta o owner confirmar e dizer em que domínio. Sem isso,
+  esses serviços aparecem com a limitação explicada. Não está confirmado se o Google e o Slack
+  aceitam retorno para o próprio computador; se um deles não aceitar, conectá-lo depende deste
+  endereço.
 - `[OPEN]` Pedir a entrada do Bastion na lista de clientes aprovados da Figma e publicar um app do
   Bastion no Marketplace do Slack. São ações do owner fora do Development e não bloqueiam nenhuma
   fase.
@@ -230,12 +245,18 @@ plano é o plano que eu quero") e pediu para seguir o fluxo. O plano traz: clien
 catálogo como dados, descoberta automática para o que está fora dele, plugins como origens, a
 divisão da fase 02 em 02A, 02B e 02C, e a primeira leva do catálogo (Google, Notion, GitHub, Linear,
 Slack, Atlassian, Stripe, Zapier, Home Assistant e arquivos locais; Microsoft 365 depois de conferir
-a documentação oficial).
+a documentação oficial; Home Assistant depende do endereço HTTPS em aberto). O plano também
+previne o login vencido sem aviso e a mudança de ferramentas depois da prévia.
+
+O plano listou sete decisões com uma recomendação em cada. A aprovação cobre a direção, a divisão
+das fases e a primeira leva. Ficam a confirmar com o owner, marcadas como `[OPEN]` ou `[ASSUMED]`
+neste documento: o endereço HTTPS do Bastion, a issue #23 logo depois da 02B, os programas de
+aprovação de fornecedores e a entrada de servidores comunitários no catálogo.
 
 Em 13–14/12/2026, depois de usar a fase 01, o owner pediu: trazer todos os MCPs de uma origem de
 uma vez (entrou na fase 01 antes do merge), um lugar central para ver tudo o que os agentes podem
-usar, e cadastrar MCPs direto no Bastion como caminho normal. Os dois últimos entram nas fases 02 e
-03.
+usar, e cadastrar MCPs direto no Bastion como caminho normal. Os dois últimos entraram nas fases 02
+e 03 (a 02 foi depois dividida em 02A, 02B e 02C).
 
 Em 13/12/2026, o owner disse que a Parte 2 está pronta para desenvolvimento. No mesmo dia,
 simplificou a mudança: sem controle de acesso por agente (que virou a issue #23), configuração por

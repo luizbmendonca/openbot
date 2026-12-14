@@ -48,6 +48,8 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 | Catálogo de serviços conhecidos, de trabalho e pessoais | DECIDED | [02B](progression/servicos-com-app-proprio-e-catalogo.md) |
 | Servidores comunitários no catálogo, com aviso | ASSUMED | [02B](progression/servicos-com-app-proprio-e-catalogo.md) |
 | Página de retorno e ficha pública do Bastion num endereço HTTPS | OPEN | [02B](progression/servicos-com-app-proprio-e-catalogo.md) |
+| Prévia de um servidor direto destaca as ferramentas que escrevem ou apagam | INFERRED | [02A](progression/qualquer-endereco-ou-comando.md) |
+| Conexões continuam cadastradas depois de reiniciar o app | DECIDED | [02A](progression/qualquer-endereco-ou-comando.md) (conexão direta), [03](progression/conexoes-que-se-mantem.md) (estado e novo teste) |
 | Origem genérica: outro app ou ferramenta corporativa | DECIDED | [02C](progression/qualquer-origem-e-ferramenta-corporativa.md) |
 | Plugins de outros programas como origem dos MCPs que trazem | DECIDED | [02C](progression/qualquer-origem-e-ferramenta-corporativa.md) |
 | Tela central de Conexões com ligados, disponíveis nas origens e configurados direto | DECIDED | [02A](progression/qualquer-endereco-ou-comando.md) (grupo "configurados direto"), [02C](progression/qualquer-origem-e-ferramenta-corporativa.md) (os três grupos) |
@@ -69,7 +71,7 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 - A fase 01 entrega o ciclo completo com uma origem só (Codex). A 02A entrega sozinha o "conectar
   direto" para os servidores que não exigem app próprio e deixa prontos o login, o campo seguro e o
   grupo "configurados direto", de que as fases seguintes dependem. A 02B acrescenta os serviços com
-  app próprio, que são os mais pedidos em empresa e incluem o Google, e o catálogo. A 02C transforma
+  app próprio, entre eles o Google, e o catálogo. A 02C transforma
   Conexões no lugar central e generaliza a ligação para outras origens e plugins. A 03 cuida do que
   acontece com o tempo.
 - Ajuste de 14/12/2026 (manhã): o owner pediu a tela central e o cadastro direto como caminho
@@ -77,11 +79,14 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 - Ajuste de 14/12/2026 (plano aprovado): a fase 02 foi dividida em três porque, com catálogo, chave
   de acesso e plugins, ela deixava de ser pequena e testável. O conteúdo da antiga fase 02 está
   todo coberto por 02A, 02B e 02C. O brief da 02C mantém o arquivo da antiga fase 02.
-- `[DECIDED]` Com conexão direta, um agente passa a poder escrever em serviços como Slack e Stripe.
-  O plano aprovado pelo owner em 14/12/2026 põe o controle por agente e a confirmação de escrita
-  logo depois da 02B. Isso continua fora desta evolução e entra como evolução própria a partir da
+- `[ASSUMED]` Com conexão direta, um agente passa a poder escrever em serviços como Slack e Stripe.
+  O plano recomenda tratar o controle por agente e a confirmação de escrita logo depois da 02B. A
+  confirmar com o owner. Isso continua fora desta evolução e entra como evolução própria a partir da
   [issue #23](https://github.com/luizbmendonca/openbot/issues/23). A
   [issue #37](https://github.com/luizbmendonca/openbot/issues/37) trata o mesmo cuidado para
   workflows.
+- A 02A é a maior das fases novas: quatro formas de conectar, campo seguro e o grupo novo. Ela fica
+  inteira porque as quatro formas usam o mesmo caminho e só juntas entregam "colar qualquer
+  endereço ou comando". O Development a entrega em incrementos internos.
 - Sem dependência de outra evolução. Usa os agentes que o Bastion já entrega e pode correr em
   paralelo à Parte 1.

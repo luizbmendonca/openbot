@@ -85,7 +85,9 @@ recomendação. Nenhuma recomendação, estudo ou incerteza aqui bloqueia o dese
   conferência do emissor e retorno num endereço local do próprio app. Ordem de registro do cliente:
   **cliente informado pela pessoa** (Client ID e secret), depois Client ID Metadata Document, e
   Dynamic Client Registration só como fallback. O cliente informado é obrigatório para Google,
-  Slack, Microsoft e HubSpot, que não têm registro automático. Renovação automática e serializada
+  Slack e HubSpot, que não têm registro automático. O Microsoft 365 parece seguir o mesmo caminho
+  (fonte secundária, a conferir). A sonda nem sempre distingue "exige app próprio" de "só aceita
+  clientes aprovados"; nesse caso a mensagem diz as duas possibilidades. Renovação automática e serializada
   por conexão; alguns serviços trocam o token de renovação a cada uso. Falha na renovação vira
   "precisa conectar".
 - **Direção recomendada — valores secretos:** um campo do próprio app, fora da conversa, que grava

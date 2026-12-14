@@ -19,7 +19,7 @@ configurados direto no Claude, então a pessoa vê num lugar só tudo o que os a
   de oferecer as ferramentas novas aos agentes.
 - Duas ferramentas com o mesmo nome em origens diferentes aparecem com a origem, e o agente usa a
   que foi pedida.
-- A tela de Conexões ganha um grupo de consulta com os MCPs configurados direto no Claude, que só
+- `[INFERRED]` A tela de Conexões ganha um grupo de consulta com os MCPs configurados direto no Claude, que só
   os agentes Claude usam. Os do Codex já aparecem em "disponíveis nas origens". O Bastion não os edita nem os desliga, e nenhum valor secreto
   aparece.
 - Remover a ligação no Bastion tira a conexão da lista e dos agentes. A tela deixa claro que o

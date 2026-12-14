@@ -21,6 +21,9 @@ plugin ou de uma ferramenta corporativa que já libera e renova autenticações.
   esse endereço ou comando. A origem continua renovando as permissões, e a ligação não quebra
   quando isso acontece.
 - Um comando local encontrado pelo assistente só roda depois que a pessoa revisa e confirma.
+- O que o assistente encontra na configuração de outro programa entra como origem e, ligado, fica
+  em "ligados ao Bastion". Um endereço que a própria pessoa cola, inclusive o de um gateway da
+  empresa, é uma conexão direta e fica em "configurados direto".
 - **Plugins instalados em outro programa** (Codex, Claude Code) contam como origem. O Bastion lê
   os MCPs que o plugin traz. Se o MCP já está logado na origem, oferece ligar. Se não, oferece
   cadastrar direto, com o endereço e o tipo de login que o plugin declara. O Bastion não instala
@@ -35,9 +38,9 @@ plugin ou de uma ferramenta corporativa que já libera e renova autenticações.
 
 ## Como o owner exercita
 
-Abre Conexões e confere os três grupos. No grupo das origens, usa "ligar todos" da ferramenta
-corporativa que já usa (ou "ligar" num item só), confere a prévia e lê um recurso de teste com um
-agente. Liga um MCP que veio de um plugin do Codex e um configurado no Claude Desktop. Depois tenta
+Abre Conexões e confere os três grupos. No grupo das origens, usa "ligar todos" de uma origem que
+já usa, que pode ser a ferramenta corporativa ou outro programa (ou "ligar" num item só), confere a
+prévia e lê um recurso de teste com um agente. Liga um MCP que veio de um plugin do Codex e um configurado no Claude Desktop. Depois tenta
 um conector que só existe dentro de outro app e confere que o assistente oferece a conexão direta
 ou explica por que não dá.
 

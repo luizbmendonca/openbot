@@ -19,12 +19,17 @@ nos serviços que exigem um app criado por ela, como o Google e o Slack.
   secret do mesmo jeito, e o assistente procura a documentação do serviço para orientar.
 - Quando o serviço depende do admin da empresa, o assistente diz o que pedir ao admin. O Bastion
   não contorna.
-- O catálogo marca quando um servidor é mantido pela comunidade e não pelo próprio serviço, e
-  prefere o endereço só de leitura quando o serviço oferece um.
+- O catálogo prefere o endereço só de leitura quando o serviço oferece um. `[ASSUMED]` Servidores
+  mantidos pela comunidade, e não pelo próprio serviço, entram no catálogo marcados como tal. A
+  confirmar com o owner.
+- A primeira leva do catálogo: Google, Notion, GitHub, Linear, Slack, Atlassian, Stripe, Zapier e
+  arquivos locais. Home Assistant entra se o endereço HTTPS do Bastion existir. Microsoft 365 entra
+  depois de conferido na documentação oficial.
 - Um serviço que só aceita clientes aprovados pelo fornecedor aparece no catálogo com essa
   explicação e com o caminho de ligar pela origem, quando existe.
 - `[OPEN]` Um serviço que não aceita retorno para o próprio computador só conecta se o Bastion tiver
-  uma página de retorno hospedada. Ver o
+  uma página de retorno hospedada. Não está confirmado se o Google e o Slack aceitam esse retorno
+  local. Se um deles não aceitar, o exercício com ele depende desse endereço. Ver o
   [Product Change](../PRODUCT-CHANGE.md#decisões-suposições-e-pontos-abertos).
 
 ## Como o owner exercita

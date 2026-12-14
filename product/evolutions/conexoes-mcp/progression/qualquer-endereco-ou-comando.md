@@ -19,14 +19,17 @@ agente passa a usar a conexão.
 - Chaves e outros valores secretos entram só pelo campo seguro, ficam no armazenamento seguro do
   sistema e nunca aparecem na conversa, na prévia nem no histórico. Onde o sistema não oferece
   armazenamento seguro de verdade, o Bastion recusa guardar e explica.
-- A mesma prévia, os mesmos itens de risco desmarcados e a mesma leitura de teste da fase 01. A
-  conexão só aparece como **disponível** depois que a leitura funciona.
+- A mesma prévia e a mesma leitura de teste da fase 01. A conexão só aparece como **disponível**
+  depois que a leitura funciona. `[INFERRED]` Como um servidor direto é um item só, a prévia destaca
+  as ferramentas que escrevem ou apagam, e a pessoa decide conectar ou não o servidor.
 - A conexão aparece num grupo **configurados direto no Bastion**, com o endereço ou comando visível
   e o estado. O login direto se renova sozinho. Quando a renovação falha, o estado vira **precisa
-  conectar**, com um "conectar de novo".
-- Quando o servidor exige um app criado pela pessoa, o Bastion diz isso com clareza e explica que
-  esse caminho chega na fase seguinte. Quando o servidor só aceita clientes aprovados pelo
-  fornecedor, o Bastion explica a limitação e não deixa nada salvo.
+  conectar**, com um "conectar de novo". A conexão e a credencial continuam guardadas depois de
+  reiniciar o app.
+- Quando o servidor não aceita registrar o Bastion sozinho, o Bastion diz isso com clareza e não
+  deixa nada salvo. Há duas causas: o serviço exige um app criado pela pessoa (caminho da fase
+  seguinte) ou só aceita clientes aprovados pelo fornecedor. Quando o Bastion não consegue saber
+  qual das duas, diz as duas.
 - A pessoa remove uma conexão direta. O Bastion apaga a credencial guardada e avisa que o acesso
   concedido no serviço pode precisar ser revogado lá.
 - A pessoa pode cancelar a qualquer momento sem deixar nada salvo.
@@ -36,8 +39,9 @@ agente passa a usar a conexão.
 Conecta o Notion pelo endereço e faz o login no navegador. Conecta o GitHub com um token pessoal
 no campo seguro. Conecta um servidor local de arquivos confirmando o comando. Pede a um agente
 Codex e a um agente Claude que leiam por cada conexão. Confere que os três aparecem em
-"configurados direto", que nenhum valor secreto aparece na conversa, e que colar o endereço de um
-servidor do Google leva à explicação de que ele exige um app próprio.
+"configurados direto" e que nenhum valor secreto aparece na conversa. Reinicia o app e confere que
+os três continuam lá. Por fim, cola o endereço de um servidor que não aceita registrar o Bastion
+sozinho e confere que termina numa explicação clara, sem nada salvo.
 
 ## Base acumulada
 
@@ -46,7 +50,7 @@ continuam funcionando como estão.
 
 ## Fora desta fase
 
-- Serviços que exigem um app criado pela pessoa (Google, Slack, Microsoft, HubSpot) e o catálogo de
+- Serviços que exigem um app criado pela pessoa (Google, Slack, HubSpot) e o catálogo de
   serviços conhecidos ([fase 02B](servicos-com-app-proprio-e-catalogo.md)).
 - Outras origens, plugins, "ligar todos" pela tela e a tela central completa com os três grupos
   ([fase 02C](qualquer-origem-e-ferramenta-corporativa.md)).
