@@ -1,0 +1,975 @@
+// @vitest-environment node
+
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { RequestError } from "@agentclientprotocol/sdk";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  ACP_ACCOUNT_ACCEPTED,
+  ACP_ACCOUNT_REFUSED,
+  AcpAgentClient,
+  type AcpAgentProfile,
+  AcpSignInError,
+  unwrapJsonMessage,
+} from "./acp-client";
+import { LoopbackMcpBridge } from "./acp-mcp-bridge";
+import { GEMINI_ACP_PROFILE } from "./gemini-agent";
+import type { AppServerNotification, AppServerRequest } from "./protocol";
+import { FakeAcpAgent, textChunk, toolCallUpdate, userChunk } from "./testing/acp-agent-fake";
+
+const CLI = { executable: "/Users/person/.local/bin/agy", version: "1.5.28", args: ["acp"] };
+let root: string;
+const clients: AcpAgentClient[] = [];
+
+const PROFILE: AcpAgentProfile = {
+  ...GEMINI_ACP_PROFILE,
+  readAccount: async () => ({ email: "person@example.com", label: "Google account" }),
+  // Never the settings of the machine running the tests.
+  configuredMcpServerNames: async () => [],
+};
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "bastion-acp-"));
+});
+
+afterEach(async () => {
+  await Promise.all(clients.splice(0).map((client) => client.stop()));
+  await rm(root, { recursive: true, force: true });
+});
+
+interface Harness {
+  client: AcpAgentClient;
+  agent: FakeAcpAgent;
+  notifications: AppServerNotification[];
+  requests: AppServerRequest[];
+}
+
+async function harness(
+  options: {
+    agent?: FakeAcpAgent;
+    profile?: AcpAgentProfile;
+    initialize?: boolean;
+    /** Folders the CLI starts with; by default the shared folder, as AgentService gives. */
+    includeDirectories?: string[];
+    onSpawn?: (cli: { args: string[] }) => void;
+  } = {},
+): Promise<Harness> {
+  const agent = options.agent ?? new FakeAcpAgent();
+  const client = new AcpAgentClient(CLI, options.profile ?? PROFILE, {
+    transportFactory: (cli) => {
+      options.onSpawn?.(cli);
+      return agent.transport();
+    },
+    stateDirectory: join(root, "acp-sessions"),
+    includeDirectories: options.includeDirectories ?? [join(root, "shared")],
+  });
+  clients.push(client);
+  const notifications: AppServerNotification[] = [];
+  const requests: AppServerRequest[] = [];
+  client.on("notification", (notification) => notifications.push(notification));
+  client.on("request", (request) => requests.push(request));
+  client.start();
+  if (options.initialize !== false) await client.request("initialize", {});
+  return { client, agent, notifications, requests };
+}
+
+const AGENT_TOOLS = [
+  {
+    type: "namespace",
+    name: "openbot",
+    tools: [
+      {
+        name: "send_message",
+        description: "Send a message to another agent.",
+        inputSchema: { type: "object", properties: { text: { type: "string" } } },
+      },
+    ],
+  },
+  {
+    type: "namespace",
+    name: "openbot_browser",
+    tools: [{ name: "open", inputSchema: { type: "object", properties: {} } }],
+  },
+];
+
+function startParams(overrides: Record<string, unknown> = {}) {
+  return {
+    cwd: root,
+    model: "gemini:auto",
+    developerInstructions: "You are Chief.",
+    runtimeWorkspaceRoots: [root, join(root, "shared")],
+    dynamicTools: AGENT_TOOLS,
+    ...overrides,
+  };
+}
+
+async function startThread(h: Harness, overrides: Record<string, unknown> = {}): Promise<string> {
+  const response = await h.client.request<{ thread: { id: string } }>(
+    "thread/start",
+    startParams(overrides),
+  );
+  return response.thread.id;
+}
+
+function turnStart(threadId: string, text: string, id: string) {
+  return { threadId, clientUserMessageId: id, input: [{ type: "text", text }] };
+}
+
+async function waitFor(check: () => boolean): Promise<void> {
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error("Timed out.");
+}
+
+/** The text block of every prompt the agent received. */
+function promptTexts(agent: FakeAcpAgent): string[] {
+  return agent.requests
+    .filter((request) => request.method === "session/prompt")
+    .map((request) => (request.params as { prompt: Array<{ text: string }> }).prompt[0].text);
+}
+
+function completion(h: Harness, turnId: string): AppServerNotification | undefined {
+  return h.notifications.find(
+    (notification) =>
+      notification.method === "turn/completed" &&
+      (notification.params as { turn: { id: string } }).turn.id === turnId,
+  );
+}
+
+describe("AcpAgentClient", () => {
+  it("initializes over ACP v1 and reads the signed-in account", async () => {
+    const h = await harness();
+    expect(h.agent.requests[0]).toMatchObject({
+      method: "initialize",
+      params: {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      },
+    });
+    await expect(h.client.request("account/read", {})).resolves.toEqual({
+      account: {
+        type: "gemini",
+        email: "person@example.com",
+        login: null,
+        host: null,
+        planType: "Google account",
+      },
+      requiresOpenaiAuth: false,
+    });
+    await expect(h.client.request("account/usage/read", {})).resolves.toEqual({
+      limits: [
+        { id: "gemini", provider: "gemini", state: "unavailable", primary: null, secondary: null },
+      ],
+    });
+  });
+
+  it("reports a signed-out CLI and maps Authentication required to sign-in guidance", async () => {
+    const h = await harness({ profile: { ...PROFILE, readAccount: async () => null } });
+    await expect(h.client.request("account/read", {})).resolves.toEqual({
+      account: null,
+      requiresOpenaiAuth: false,
+    });
+    h.agent.newSessionError = {
+      code: -32000,
+      message: "Gemini API key is missing or not configured.",
+    };
+    const start = startThread(h);
+    await expect(start).rejects.toBeInstanceOf(AcpSignInError);
+    // The agent's own words reach the person, with how to sign in.
+    await expect(start).rejects.toThrow(
+      'Authentication required: Gemini said "Gemini API key is missing or not configured". Run `agy` in a terminal and sign in',
+    );
+    expect(h.client.running).toBe(true);
+    expect(h.notifications).toContainEqual({
+      method: ACP_ACCOUNT_REFUSED,
+      params: {
+        provider: "gemini",
+        message: expect.stringContaining("Gemini API key is missing"),
+        signInRequired: true,
+      },
+    });
+
+    h.agent.newSessionError = { code: -32000, message: "Authentication required" };
+    await expect(startThread(h)).rejects.toThrow(
+      /^Authentication required: Run `agy` in a terminal and sign in/,
+    );
+  });
+
+  it("caps the agent's own words in a sign-in error", () => {
+    const error = new AcpSignInError(
+      "Gemini",
+      "Sign in.",
+      `Authentication required: ${"x".repeat(5_000)}`,
+    );
+    expect(error.message).toContain(`"${"x".repeat(300)}…"`);
+    expect(error.message).not.toContain("x".repeat(301));
+    expect(error.message.length).toBeLessThan(400);
+  });
+
+  it("shows a signed-in account's refusal in the provider's words until a turn completes", async () => {
+    const h = await harness();
+    const retired =
+      "This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products.";
+    let refuse = true;
+    h.agent.onPrompt = async (context) => {
+      if (refuse) throw new RequestError(-32000, retired);
+      await context.update(textChunk("Hello"));
+      return "end_turn";
+    };
+    const threadId = await startThread(h);
+    await h.client.request("turn/start", turnStart(threadId, "Hi", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "failed" } });
+    const error = h.notifications.find((n) => n.method === "error");
+    const shown = (error?.params as { message?: string } | undefined)?.message ?? "";
+    expect(shown).toContain(retired);
+    expect(shown).not.toContain("Authentication required");
+    expect(h.notifications).toContainEqual({
+      method: ACP_ACCOUNT_REFUSED,
+      params: {
+        provider: "gemini",
+        message: expect.stringContaining(retired),
+        signInRequired: false,
+      },
+    });
+
+    refuse = false;
+    await h.client.request("turn/start", turnStart(threadId, "Again", "turn-2"));
+    await waitFor(() => Boolean(completion(h, "turn-2")));
+    expect(h.notifications.filter((n) => n.method === ACP_ACCOUNT_ACCEPTED)).toEqual([
+      { method: ACP_ACCOUNT_ACCEPTED, params: { provider: "gemini" } },
+    ]);
+  });
+
+  it("gives Antigravity its HTTP MCP server although initialize does not advertise it", async () => {
+    const quiet = new FakeAcpAgent();
+    quiet.initialize = { agentCapabilities: { loadSession: true } };
+    const h = await harness({ agent: quiet });
+    await startThread(h);
+    expect(
+      quiet.requests.find((request) => request.method === "session/new")?.params,
+    ).toMatchObject({ mcpServers: [{ type: "http", name: "bastion" }] });
+
+    const strict = new FakeAcpAgent();
+    strict.initialize = { agentCapabilities: { loadSession: true } };
+    const other = await harness({
+      agent: strict,
+      profile: { ...PROFILE, httpMcpWithoutCapability: false },
+    });
+    await startThread(other);
+    expect(
+      strict.requests.find((request) => request.method === "session/new")?.params,
+    ).toMatchObject({ mcpServers: [] });
+  });
+
+  it("uses auth/status and authenticate when the agent offers them (as Grok Build does)", async () => {
+    const agent = new FakeAcpAgent();
+    agent.initialize = {
+      authMethods: [{ id: "cached_token", name: "Cached token" }],
+      agentCapabilities: {
+        loadSession: true,
+        mcpCapabilities: { http: true },
+        auth: { status: {} },
+      },
+    };
+    const h = await harness({
+      agent,
+      profile: {
+        ...PROFILE,
+        provider: "gemini",
+        readAccount: async () => {
+          throw new Error("must not be read");
+        },
+        authenticateWith: (methods) =>
+          methods.some((method) => method.id === "cached_token")
+            ? { methodId: "cached_token", _meta: { headless: true } }
+            : null,
+      },
+    });
+    expect(agent.requests.find((request) => request.method === "authenticate")?.params).toEqual({
+      methodId: "cached_token",
+      _meta: { headless: true },
+    });
+    await expect(h.client.request("account/read", {})).resolves.toMatchObject({
+      account: { email: "grok@example.com", planType: "xAI account" },
+    });
+  });
+
+  it("opens a session with the Bastion MCP server and sends the instructions once", async () => {
+    const h = await harness();
+    const threadId = await startThread(h);
+    const created = h.agent.requests.find((request) => request.method === "session/new");
+    expect(created?.params).toMatchObject({
+      cwd: root,
+      mcpServers: [
+        {
+          type: "http",
+          name: "bastion",
+          url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/[0-9a-f-]{36}$/),
+          headers: [
+            { name: "Authorization", value: expect.stringMatching(/^Bearer [0-9a-f]{64}$/) },
+          ],
+        },
+      ],
+    });
+    // The agent advertises no systemPrompt capability, so none is sent in session/new.
+    expect(created?.params).not.toHaveProperty("systemPrompt");
+    // Gemini's catalog came with the session; "auto" is selected over its default.
+    expect(h.agent.requests).toContainEqual({
+      method: "session/set_model",
+      params: { sessionId: threadId, modelId: "auto" },
+    });
+    await expect(h.client.request("model/list", {})).resolves.toEqual({
+      data: [
+        expect.objectContaining({ model: "gemini:auto", displayName: "Auto" }),
+        expect.objectContaining({ model: "gemini:gemini-2.5-pro", displayName: "Gemini 2.5 Pro" }),
+      ],
+    });
+
+    await h.client.request("turn/start", turnStart(threadId, "First", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    await h.client.request("turn/start", turnStart(threadId, "Second", "turn-2"));
+    await waitFor(() => Boolean(completion(h, "turn-2")));
+    const prompts = h.agent.requests
+      .filter((request) => request.method === "session/prompt")
+      .map((request) => (request.params as { prompt: Array<{ text: string }> }).prompt[0].text);
+    expect(prompts[0]).toMatch(
+      /^<bastion-instructions>\nYou are Chief\.\n\n.*mcp_bastion_namespace__tool.*mcp_bastion_openbot__send_message.*mcp_bastion_ask_user/s,
+    );
+    // Memory stays in the session.
+    expect(prompts[0]).toContain("Do not save memories elsewhere");
+    expect(prompts[0].endsWith("</bastion-instructions>\n\nFirst")).toBe(true);
+    expect(prompts[1]).toBe("Second");
+  });
+
+  it("passes the instructions as a system prompt when the agent supports it", async () => {
+    const agent = new FakeAcpAgent();
+    agent.initialize = {
+      agentCapabilities: {
+        loadSession: true,
+        mcpCapabilities: { http: true },
+        sessionCapabilities: { systemPrompt: {}, additionalDirectories: {} },
+      },
+    };
+    const h = await harness({ agent });
+    const threadId = await startThread(h);
+    expect(
+      agent.requests.find((request) => request.method === "session/new")?.params,
+    ).toMatchObject({
+      additionalDirectories: [join(root, "shared")],
+      systemPrompt: {
+        mode: "append",
+        content: [{ type: "text", text: expect.stringContaining("You are Chief.") }],
+      },
+    });
+    await h.client.request("turn/start", turnStart(threadId, "Hello", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(promptTexts(agent)).toEqual(["Hello"]);
+  });
+
+  it("streams the reply as deltas and completes the turn", async () => {
+    const h = await harness();
+    h.agent.onPrompt = async (context) => {
+      await context.update(textChunk("Hel"));
+      await context.update(textChunk("lo."));
+      await context.update(toolCallUpdate("t1"));
+      await context.update(textChunk("Done."));
+      return "end_turn";
+    };
+    const threadId = await startThread(h);
+    await expect(
+      h.client.request("turn/start", turnStart(threadId, "Hi", "turn-1")),
+    ).resolves.toEqual({ turn: { id: "turn-1", status: "inProgress" } });
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    const methods = h.notifications.map((notification) => notification.method);
+    expect(methods[0]).toBe("turn/started");
+    const deltas = h.notifications
+      .filter((notification) => notification.method === "item/agentMessage/delta")
+      .map((notification) => (notification.params as { delta: string }).delta);
+    expect(deltas).toEqual(["Hel", "lo.", "\n\nDone."]);
+    expect(h.notifications).toContainEqual({
+      method: "item/completed",
+      params: {
+        threadId,
+        turnId: "turn-1",
+        item: { id: "turn-1:assistant", type: "agentMessage", text: "Hello.\n\nDone." },
+      },
+    });
+    expect(completion(h, "turn-1")?.params).toEqual({
+      threadId,
+      turn: { id: "turn-1", status: "completed" },
+    });
+  });
+
+  it("interrupts a turn with session/cancel and reports a failed turn with its error", async () => {
+    const h = await harness();
+    h.agent.onPrompt = async (context) => {
+      if (context.text.endsWith("fail")) {
+        throw new RequestError(-32603, "Quota exceeded for this model");
+      }
+      await context.update(textChunk("Working…"));
+      await context.cancelled;
+      return "cancelled";
+    };
+    const threadId = await startThread(h);
+    await h.client.request("turn/start", turnStart(threadId, "long", "turn-1"));
+    await waitFor(() => h.notifications.some((n) => n.method === "item/agentMessage/delta"));
+    await h.client.request("turn/interrupt", { threadId, turnId: "turn-1" });
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(h.agent.cancels).toEqual([threadId]);
+    expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "interrupted" } });
+
+    await h.client.request("turn/start", turnStart(threadId, "fail", "turn-2"));
+    await waitFor(() => Boolean(completion(h, "turn-2")));
+    expect(completion(h, "turn-2")?.params).toMatchObject({ turn: { status: "failed" } });
+    expect(h.notifications).toContainEqual({
+      method: "error",
+      params: { threadId, turnId: "turn-2", message: expect.stringContaining("Quota exceeded") },
+    });
+  });
+
+  it("routes MCP tool calls through item/tool/call and refuses a wrong secret", async () => {
+    const h = await harness();
+    let listed: unknown;
+    let called: unknown;
+    h.agent.onPrompt = async (context) => {
+      listed = await context.listTools();
+      called = await context.callTool("openbot__send_message", { text: "hi" });
+      return "end_turn";
+    };
+    h.client.on("request", (request) => {
+      if (request.method === "item/tool/call") {
+        h.client.respond(request.id, {
+          success: true,
+          contentItems: [
+            { type: "inputText", text: "Sent." },
+            { type: "inputImage", imageUrl: "data:image/png;base64,AAAA" },
+          ],
+        });
+      }
+    });
+    const threadId = await startThread(h);
+    await h.client.request("turn/start", turnStart(threadId, "Use a tool", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect((listed as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name)).toEqual([
+      "openbot__send_message",
+      "openbot_browser__open",
+      "ask_user",
+    ]);
+    expect(h.requests).toContainEqual({
+      id: expect.any(String),
+      method: "item/tool/call",
+      params: {
+        threadId,
+        turnId: "turn-1",
+        callId: expect.any(String),
+        namespace: "openbot",
+        tool: "send_message",
+        arguments: { text: "hi" },
+      },
+    });
+    expect(called).toEqual({
+      content: [
+        { type: "text", text: "Sent." },
+        { type: "image", mimeType: "image/png", data: "AAAA" },
+      ],
+    });
+
+    const server = h.agent.sessions.get(threadId)?.mcpServers[0] as { url: string };
+    const forged = await fetch(server.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${"0".repeat(64)}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(forged.status).toBe(401);
+    const fromPage = await fetch(server.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://example.com" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(fromPage.status).toBe(403);
+  });
+
+  it("approves tool permissions once and maps ask_user to requestUserInput", async () => {
+    const h = await harness();
+    let permission: unknown;
+    let answer: unknown;
+    h.agent.onPrompt = async (context) => {
+      permission = await context.requestPermission([
+        { optionId: "proceed_always", name: "Always", kind: "allow_always" },
+        { optionId: "proceed_once", name: "Once", kind: "allow_once" },
+        { optionId: "cancel", name: "Cancel", kind: "reject_once" },
+      ]);
+      answer = await context.callTool("ask_user", { question: "Which one?", choices: ["A", "B"] });
+      return "end_turn";
+    };
+    h.client.on("request", (request) => {
+      if (request.method === "item/tool/requestUserInput") {
+        h.client.respond(request.id, { answers: { "question-0": { answers: ["B"] } } });
+      }
+    });
+    const threadId = await startThread(h);
+    await h.client.request("turn/start", turnStart(threadId, "Ask me", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(permission).toEqual({ outcome: { outcome: "selected", optionId: "proceed_once" } });
+    expect(
+      h.requests.find((request) => request.method === "item/tool/requestUserInput")?.params,
+    ).toMatchObject({
+      threadId,
+      turnId: "turn-1",
+      questions: [
+        {
+          id: "question-0",
+          question: "Which one?",
+          options: [
+            { label: "A", description: "" },
+            { label: "B", description: "" },
+          ],
+        },
+      ],
+    });
+    expect(answer).toEqual({ content: [{ type: "text", text: "B" }] });
+  });
+
+  it("runs a research child without ask_user and closes its session after one turn", async () => {
+    const h = await harness();
+    let tools: string[] = [];
+    h.agent.onPrompt = async (context) => {
+      tools = ((await context.listTools()) as { tools: Array<{ name: string }> }).tools.map(
+        (tool) => tool.name,
+      );
+      await context.update(textChunk("Findings."));
+      return "end_turn";
+    };
+    const threadId = await startThread(h, {
+      toolProfile: "research-child",
+      ephemeral: true,
+      dynamicTools: [
+        {
+          type: "namespace",
+          name: "research",
+          tools: [{ name: "submit_result", inputSchema: { type: "object", properties: {} } }],
+        },
+      ],
+    });
+    await h.client.request("turn/start", turnStart(threadId, "Research this", "turn-1"));
+    await waitFor(() => h.agent.requests.some((request) => request.method === "session/close"));
+    expect(tools).toEqual(["research__submit_result"]);
+    expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "completed" } });
+    await expect(
+      h.client.request("turn/start", turnStart(threadId, "Again", "turn-2")),
+    ).rejects.toThrow("Unknown Gemini thread");
+  });
+
+  it("recovers turns after a restart from session/load, by the ids Bastion sent them with", async () => {
+    const agent = new FakeAcpAgent();
+    const first = await harness({ agent });
+    agent.onPrompt = async (context) => {
+      if (context.text.endsWith("crash")) {
+        await context.update(toolCallUpdate("t1"));
+        return new Promise(() => undefined);
+      }
+      await context.update(textChunk(`Answer to ${context.text.split("\n\n").at(-1)}`));
+      return "end_turn";
+    };
+    const threadId = await startThread(first);
+    await first.client.request("turn/start", turnStart(threadId, "One", "delivery-1"));
+    await waitFor(() => Boolean(completion(first, "delivery-1")));
+    await first.client.request("turn/start", turnStart(threadId, "crash", "delivery-2"));
+    await waitFor(() => agent.requests.filter((r) => r.method === "session/prompt").length === 2);
+    const exited = new Promise<Error>((resolve) => first.client.once("exit", resolve));
+    agent.kill();
+    await expect(exited).resolves.toBeInstanceOf(Error);
+    expect(completion(first, "delivery-2")).toBeUndefined();
+
+    // A new client, as after the provider restarted, reads the history from the agent.
+    const second = await harness({ agent });
+    const read = await second.client.request<{
+      thread: { turns: Array<{ id: string; status: string; items: unknown[] }> };
+    }>("thread/read", { threadId, includeTurns: true });
+    expect(read.thread.turns).toEqual([
+      {
+        id: "delivery-1",
+        status: "completed",
+        items: [
+          {
+            id: "delivery-1",
+            type: "userMessage",
+            clientId: "delivery-1",
+            content: [{ type: "text", text: "One" }],
+          },
+          { id: "delivery-1:assistant", type: "agentMessage", text: "Answer to One" },
+        ],
+      },
+      {
+        id: "delivery-2",
+        status: "interrupted",
+        items: [
+          {
+            id: "delivery-2",
+            type: "userMessage",
+            clientId: "delivery-2",
+            content: [{ type: "text", text: "crash" }],
+          },
+        ],
+      },
+    ]);
+    // Continuing the conversation loads the session again with the tools, then prompts it.
+    await second.client.request("thread/resume", { threadId, ...startParams() });
+    const load = agent.requests.filter((request) => request.method === "session/load").at(-1);
+    expect(load?.params).toMatchObject({
+      sessionId: threadId,
+      cwd: root,
+      mcpServers: [expect.objectContaining({ name: "bastion" })],
+    });
+    agent.onPrompt = async (context) => {
+      await context.update(textChunk("Back."));
+      return "end_turn";
+    };
+    await second.client.request("turn/start", turnStart(threadId, "Three", "delivery-3"));
+    await waitFor(() => Boolean(completion(second, "delivery-3")));
+    // The instructions were already delivered in this session: they are not sent again.
+    expect(promptTexts(agent).at(-1)).toBe("Three");
+  });
+
+  it("continues a thread whose session the agent lost in a new session, and says so", async () => {
+    const agent = new FakeAcpAgent();
+    // Antigravity answers an unknown session with ACP's resource-not-found code.
+    agent.missingSession = { code: -32002, message: "Resource not found" };
+    const first = await harness({ agent });
+    const threadId = await startThread(first);
+    await first.client.stop();
+    agent.sessions.delete(threadId);
+
+    const second = await harness({ agent });
+    await second.client.request("thread/resume", { threadId, ...startParams() });
+    expect(second.notifications).toContainEqual({
+      method: "warning",
+      params: { threadId, message: expect.stringContaining("continues in a new session") },
+    });
+    await second.client.request("turn/start", turnStart(threadId, "Hello again", "turn-9"));
+    await waitFor(() => Boolean(completion(second, "turn-9")));
+    const replacement = [...agent.sessions.keys()].at(-1);
+    expect(replacement).not.toBe(threadId);
+    expect(
+      agent.requests.filter((request) => request.method === "session/prompt").at(-1)?.params,
+    ).toMatchObject({ sessionId: replacement });
+    // The instructions travel again with the first prompt of the new session.
+    expect(promptTexts(agent).at(-1)).toMatch(/^<bastion-instructions>/);
+    expect(second.notifications).toContainEqual(
+      expect.objectContaining({
+        method: "item/agentMessage/delta",
+        params: expect.objectContaining({ threadId, turnId: "turn-9" }),
+      }),
+    );
+  });
+
+  it("recognizes a replayed turn with attachments and shows it as it was sent", async () => {
+    const agent = new FakeAcpAgent();
+    const first = await harness({ agent });
+    agent.onPrompt = async (context) => {
+      // Gemini CLI stores the text, ` @path` for each file and the files' content, as one message.
+      const session = agent.sessions.get(context.sessionId);
+      const stored = `${context.text.trim()} @notes.md\n--- Content from referenced files ---\nContent from @notes.md:\nSecret plan\n--- End of content ---`;
+      session?.history.splice(-1, 1, userChunk(stored));
+      await context.update(textChunk("Read it."));
+      return "end_turn";
+    };
+    const threadId = await startThread(first);
+    await first.client.request("turn/start", {
+      threadId,
+      clientUserMessageId: "delivery-1",
+      input: [
+        { type: "text", text: "Summarize this" },
+        { type: "mention", name: "notes.md", path: join(root, "notes.md") },
+      ],
+    });
+    await waitFor(() => Boolean(completion(first, "delivery-1")));
+    await first.client.stop();
+
+    const second = await harness({ agent });
+    const read = await second.client.request<{
+      thread: { turns: Array<{ id: string; status: string; items: unknown[] }> };
+    }>("thread/read", { threadId, includeTurns: true });
+    expect(read.thread.turns).toEqual([
+      {
+        id: "delivery-1",
+        status: "completed",
+        items: [
+          {
+            id: "delivery-1",
+            type: "userMessage",
+            clientId: "delivery-1",
+            content: [{ type: "text", text: "Summarize this" }],
+          },
+          { id: "delivery-1:assistant", type: "agentMessage", text: "Read it." },
+        ],
+      },
+    ]);
+  });
+
+  it("recovers a turn that never reported its end as interrupted, even with an answer", async () => {
+    const agent = new FakeAcpAgent();
+    const first = await harness({ agent });
+    agent.onPrompt = async (context) => {
+      await context.update(textChunk("Finished before the crash."));
+      return new Promise(() => undefined);
+    };
+    const threadId = await startThread(first);
+    await first.client.request("turn/start", turnStart(threadId, "Long task", "delivery-1"));
+    await waitFor(() => first.notifications.some((n) => n.method === "item/agentMessage/delta"));
+    const exited = new Promise<Error>((resolve) => first.client.once("exit", resolve));
+    agent.kill();
+    await exited;
+
+    const second = await harness({ agent });
+    const read = await second.client.request<{
+      thread: { turns: Array<{ id: string; status: string }> };
+    }>("thread/read", { threadId, includeTurns: true });
+    expect(read.thread.turns).toEqual([
+      expect.objectContaining({ id: "delivery-1", status: "interrupted" }),
+    ]);
+  });
+
+  it("sends the instructions again until a turn completes with them", async () => {
+    const h = await harness();
+    h.agent.onPrompt = async (context) => {
+      if (context.text.endsWith("fail")) throw new RequestError(-32603, "Quota exceeded");
+      if (context.text.endsWith("stop")) {
+        await context.cancelled;
+        return "cancelled";
+      }
+      return "end_turn";
+    };
+    const threadId = await startThread(h);
+    await h.client.request("turn/start", turnStart(threadId, "fail", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    await h.client.request("turn/start", turnStart(threadId, "stop", "turn-2"));
+    await waitFor(() => promptTexts(h.agent).length === 2);
+    await h.client.request("turn/interrupt", { threadId, turnId: "turn-2" });
+    await waitFor(() => Boolean(completion(h, "turn-2")));
+    await h.client.request("turn/start", turnStart(threadId, "ok", "turn-3"));
+    await waitFor(() => Boolean(completion(h, "turn-3")));
+    await h.client.request("turn/start", turnStart(threadId, "next", "turn-4"));
+    await waitFor(() => Boolean(completion(h, "turn-4")));
+    const prompts = promptTexts(h.agent);
+    expect(prompts.slice(0, 3).every((text) => text.startsWith("<bastion-instructions>"))).toBe(
+      true,
+    );
+    expect(prompts[3]).toBe("next");
+  });
+
+  it("starts the CLI with the shared folder and says once when a folder is out of reach", async () => {
+    const spawned: string[][] = [];
+    const reached = await harness({ onSpawn: (cli) => spawned.push(cli.args) });
+    await startThread(reached);
+    expect(spawned[0]).toEqual(["acp", "--add-dir", join(root, "shared")]);
+    expect(reached.notifications.some((n) => n.method === "warning")).toBe(false);
+
+    const h = await harness({ includeDirectories: [] });
+    const diagnostics: string[] = [];
+    h.client.on("diagnostic", (message) => diagnostics.push(message));
+    const threadId = await startThread(h);
+    await h.client.request("thread/resume", { threadId, ...startParams() });
+    const warnings = h.notifications.filter((n) => n.method === "warning");
+    expect(warnings).toEqual([
+      {
+        method: "warning",
+        params: { threadId, message: expect.stringContaining(join(root, "shared")) },
+      },
+    ]);
+    expect(diagnostics).toEqual([expect.stringContaining("cannot open")]);
+    await h.client.request("turn/start", turnStart(threadId, "Hi", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(promptTexts(h.agent)[0]).toContain(
+      `Only your workspace (${root}) is reachable in this session; ${join(root, "shared")} cannot be opened here.`,
+    );
+  });
+
+  it("names its MCP server apart from one the person configured, and says so", async () => {
+    const h = await harness({
+      profile: { ...PROFILE, configuredMcpServerNames: async () => ["bastion", "bastion-app"] },
+    });
+    const diagnostics: string[] = [];
+    h.client.on("diagnostic", (message) => diagnostics.push(message));
+    const threadId = await startThread(h);
+    const created = h.agent.requests.find((request) => request.method === "session/new");
+    expect(created?.params).toMatchObject({ mcpServers: [{ name: "bastion-app-2" }] });
+    expect(diagnostics).toContainEqual(expect.stringContaining('"bastion-app-2"'));
+    await h.client.request("turn/start", turnStart(threadId, "Hi", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(promptTexts(h.agent)[0]).toContain("mcp_bastion-app-2_openbot__send_message");
+  });
+
+  it("refuses Gemini's cross-session memory and ignores usage updates", async () => {
+    const h = await harness();
+    const results: unknown[] = [];
+    h.agent.onPrompt = async (context) => {
+      const options = [
+        { optionId: "proceed_once", name: "Once", kind: "allow_once" },
+        { optionId: "cancel", name: "Cancel", kind: "reject_once" },
+      ];
+      results.push(
+        await context.requestPermission(options, {
+          toolCallId: "edit-1765700000000-1",
+          title: "Edit ~/.gemini/GEMINI.md",
+          kind: "edit",
+          status: "pending",
+          locations: [{ path: join(homedir(), ".gemini", "GEMINI.md") }],
+        }),
+      );
+      results.push(
+        await context.requestPermission(options, {
+          toolCallId: "write_file-1765700000000-2",
+          title: "Write notes.md",
+          kind: "edit",
+          status: "pending",
+          locations: [{ path: join(root, "notes.md") }],
+        }),
+      );
+      await context.update({ sessionUpdate: "usage_update", used: 1200, size: 1048576 } as never);
+      return "end_turn";
+    };
+    const threadId = await startThread(h);
+    await h.client.request("turn/start", turnStart(threadId, "Remember this", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(results).toEqual([
+      { outcome: { outcome: "selected", optionId: "cancel" } },
+      { outcome: { outcome: "selected", optionId: "proceed_once" } },
+    ]);
+    expect(h.notifications.filter((n) => n.method === "warning")).toEqual([
+      {
+        method: "warning",
+        params: { threadId, message: expect.stringContaining("memory") },
+      },
+    ]);
+    expect(h.notifications.map((n) => n.method)).toEqual([
+      "turn/started",
+      "warning",
+      "item/completed",
+      "turn/completed",
+    ]);
+  });
+
+  it("keeps its ledgers private and removes a deleted thread's", async () => {
+    const h = await harness();
+    const threadId = await startThread(h);
+    const directory = join(root, "acp-sessions");
+    expect((await stat(directory)).mode & 0o777).toBe(0o700);
+    expect(await readdir(directory)).toEqual([`${threadId}.json`]);
+    // Ids and digests only: never the text sent.
+    await h.client.request("turn/start", turnStart(threadId, "Private words", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(await readFile(join(directory, `${threadId}.json`), "utf8")).not.toContain("Private");
+    await h.client.forgetThread(threadId);
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  it("reports the agent's exit and leaves the running turn to recovery", async () => {
+    const h = await harness();
+    h.agent.onPrompt = () => new Promise(() => undefined);
+    const threadId = await startThread(h);
+    await h.client.request("turn/start", turnStart(threadId, "Hi", "turn-1"));
+    const exited = new Promise<Error>((resolve) => h.client.once("exit", resolve));
+    h.agent.kill();
+    await exited;
+    expect(h.client.running).toBe(false);
+    expect(completion(h, "turn-1")).toBeUndefined();
+    await expect(h.client.request("thread/read", { threadId })).rejects.toThrow("not running");
+  });
+
+  it("runs a model the agent does not offer on its automatic selection", async () => {
+    const h = await harness();
+    const threadId = await startThread(h, { model: "gemini:gemini-1.0-retired" });
+    expect(h.agent.sessions.get(threadId)?.model).toBe("auto");
+    await h.client.request("turn/start", {
+      ...turnStart(threadId, "Hi", "turn-1"),
+      model: "gemini:gemini-2.5-pro",
+    });
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(h.agent.sessions.get(threadId)?.model).toBe("gemini-2.5-pro");
+  });
+
+  it("answers one prompt without Bastion tools and refuses the agent's own tools", async () => {
+    const h = await harness();
+    let permission: unknown;
+    h.agent.onPrompt = async (context) => {
+      permission = await context.requestPermission([
+        { optionId: "proceed_once", name: "Once", kind: "allow_once" },
+        { optionId: "cancel", name: "Cancel", kind: "reject_once" },
+      ]);
+      await context.update(textChunk("Draft"));
+      return "end_turn";
+    };
+    await expect(
+      h.client.generateOnce({
+        model: "gemini:auto",
+        system: "Be brief.",
+        prompt: "Write",
+        cwd: root,
+      }),
+    ).resolves.toBe("Draft");
+    expect(permission).toEqual({ outcome: { outcome: "selected", optionId: "cancel" } });
+    expect(h.agent.requests.find((r) => r.method === "session/new")?.params).toMatchObject({
+      mcpServers: [],
+    });
+  });
+});
+
+describe("unwrapJsonMessage", () => {
+  it("reads the reason out of an API error relayed as JSON text", () => {
+    const api = JSON.stringify({
+      error: {
+        message: JSON.stringify({ error: { code: 400, message: "API key not valid." } }),
+      },
+    });
+    expect(unwrapJsonMessage(api)).toBe("API key not valid.");
+    expect(unwrapJsonMessage("Plain failure")).toBe("Plain failure");
+  });
+});
+
+describe("LoopbackMcpBridge", () => {
+  it("answers MCP initialize and ping, and forgets a disposed session", async () => {
+    const bridge = new LoopbackMcpBridge();
+    try {
+      const registration = await bridge.register([], async () => ({ content: [] }));
+      const headers = {
+        "Content-Type": "application/json",
+        Authorization: registration.server.headers[0].value,
+      };
+      const init = await fetch(registration.server.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x" } },
+        }),
+      });
+      expect(await init.json()).toMatchObject({
+        result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } },
+      });
+      const notified = await fetch(registration.server.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      });
+      expect(notified.status).toBe(202);
+      expect((await fetch(registration.server.url, { headers })).status).toBe(405);
+      registration.dispose();
+      const gone = await fetch(registration.server.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+      });
+      expect(gone.status).toBe(401);
+    } finally {
+      await bridge.close();
+    }
+  });
+});

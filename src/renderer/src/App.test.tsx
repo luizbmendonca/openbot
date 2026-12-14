@@ -1935,6 +1935,122 @@ describe("OpenBot connected desktop shell", () => {
     expect(trigger.querySelector(".provider-model-mark-copilot")).toBeInTheDocument();
   });
 
+  it("offers Gemini in the model picker with the Google account that authorized it", async () => {
+    const status = copilotStatus();
+    status.providers = [
+      ...(status.providers ?? []),
+      {
+        id: "gemini",
+        state: "available",
+        version: "1.5.28",
+        message: null,
+        email: "person@example.com",
+        account: "person@example.com",
+      },
+    ];
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce(status);
+    vi.mocked(window.openbot.agent.listModels).mockResolvedValueOnce([
+      ...(await window.openbot.agent.listModels()),
+      {
+        id: "gemini:auto",
+        name: "Auto",
+        description: "Antigravity CLI uses its default model.",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["medium"],
+      },
+      {
+        id: "gemini:gemini-2.5-pro",
+        name: "Gemini 2.5 Pro",
+        description: "Gemini model.",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["medium"],
+      },
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
+    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    await fireEvent.click(within(picker).getByRole("tab", { name: /^Gemini:/ }));
+    expect(
+      within(picker).getByText("1.5.28 (Antigravity CLI) · person@example.com"),
+    ).toBeInTheDocument();
+    // Gemini ships untested with a real account: its rail and heading say Beta.
+    expect(within(picker).getByRole("tab", { name: /^Gemini:/ })).toHaveAttribute(
+      "title",
+      expect.stringContaining("Beta: not yet tested with a real account."),
+    );
+    expect(
+      within(picker).getByTitle("Beta: not yet tested with a real account."),
+    ).toHaveTextContent("Beta");
+    expect(within(picker).getByRole("option", { name: "Auto, default" })).toBeEnabled();
+    await fireEvent.click(within(picker).getByRole("option", { name: "Gemini 2.5 Pro" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
+        botId: "chief",
+        model: "gemini:gemini-2.5-pro",
+        reasoningEffort: "medium",
+      }),
+    );
+    const trigger = await screen.findByRole("button", { name: "Agent model: Gemini 2.5 Pro" });
+    expect(trigger.querySelector(".provider-model-mark-gemini")).toBeInTheDocument();
+  });
+
+  it("offers Grok, labelled Beta, in the model picker", async () => {
+    const status = copilotStatus();
+    status.providers = [
+      ...(status.providers ?? []),
+      {
+        id: "grok",
+        state: "available",
+        version: "1.0.112",
+        message: null,
+        email: null,
+        account: "Grok account",
+      },
+    ];
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce(status);
+    vi.mocked(window.openbot.agent.listModels).mockResolvedValueOnce([
+      ...(await window.openbot.agent.listModels()),
+      {
+        id: "grok:auto",
+        name: "Auto",
+        description: "Grok Build uses its default model.",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["medium"],
+      },
+      {
+        id: "grok:grok-4.6",
+        name: "Grok 4.6",
+        description: "Grok model.",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["medium"],
+      },
+    ]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
+    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    const tab = within(picker).getByRole("tab", { name: /^Grok:/ });
+    expect(tab).toHaveAttribute(
+      "title",
+      expect.stringContaining("Beta: not yet tested with a real account."),
+    );
+    await fireEvent.click(tab);
+    expect(within(picker).getByText("1.0.112 (Grok Build) · Grok account")).toBeInTheDocument();
+    await fireEvent.click(within(picker).getByRole("option", { name: "Grok 4.6" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
+        botId: "chief",
+        model: "grok:grok-4.6",
+        reasoningEffort: "medium",
+      }),
+    );
+    const trigger = await screen.findByRole("button", { name: "Agent model: Grok 4.6" });
+    expect(trigger.querySelector(".provider-model-mark-grok")).toBeInTheDocument();
+  });
+
   it("runs an existing Copilot Free agent on Auto without blocking its composer", async () => {
     vi.mocked(window.openbot.agent.getStatus).mockResolvedValue(copilotStatus());
     // Copilot Free lists no models: only automatic selection remains.

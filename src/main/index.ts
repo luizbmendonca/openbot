@@ -60,7 +60,7 @@ import {
   type SendMessageInput,
   type SetQueuePausedInput,
 } from "../shared/ipc";
-import { isAgentProviderId } from "../shared/providers";
+import { isAgentProviderId, isLazyProvider, providerLabel } from "../shared/providers";
 import type { RoutineDraft } from "../shared/routines";
 import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
@@ -183,12 +183,12 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.getSetupState, () => readSetupState(setupFile));
   handleTrusted(IPC_CHANNELS.saveSetup, async (input: unknown): Promise<AppSetupState> => {
     const preferredProvider = parseProvider(input);
-    if (preferredProvider === "copilot") {
-      // Copilot connects lazily; check it now so a provider that cannot run is never the default.
+    if (isLazyProvider(preferredProvider)) {
+      // Copilot, Gemini and Grok connect lazily; check now so a provider that cannot run is never the default.
       await initializeAgent();
       const status = await service.checkProvider(preferredProvider);
       if (status.state !== "available") {
-        throw new Error(status.message ?? "GitHub Copilot is not ready.");
+        throw new Error(status.message ?? `${providerLabel(preferredProvider)} is not ready.`);
       }
     }
     const state = await writeSetupState(setupFile, preferredProvider);

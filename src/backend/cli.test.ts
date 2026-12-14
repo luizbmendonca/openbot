@@ -7,14 +7,19 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   CodexCliError,
   copilotSpawnEnv,
+  grokHome,
   isSpawnableCopilotCandidate,
   isWindowsNpmShellShim,
+  parseAntigravityVersion,
   parseClaudeVersion,
   parseCodexVersion,
   parseCopilotVersion,
+  parseGrokVersion,
+  resolveAntigravityCli,
   resolveClaudeCli,
   resolveCodexCli,
   resolveCopilotCli,
+  resolveGrokCli,
   windowsFallbackPaths,
 } from "./cli";
 
@@ -22,6 +27,8 @@ const originalAppData = process.env.APPDATA;
 const originalLocalAppData = process.env.LOCALAPPDATA;
 const originalPath = process.env.PATH;
 const originalCopilotPath = process.env.OPENBOT_COPILOT_PATH;
+const originalAgyPath = process.env.OPENBOT_AGY_PATH;
+const originalGrokPath = process.env.OPENBOT_GROK_PATH;
 const temporaryPaths: string[] = [];
 
 afterEach(async () => {
@@ -29,6 +36,8 @@ afterEach(async () => {
   restoreEnvironment("LOCALAPPDATA", originalLocalAppData);
   restoreEnvironment("PATH", originalPath);
   restoreEnvironment("OPENBOT_COPILOT_PATH", originalCopilotPath);
+  restoreEnvironment("OPENBOT_AGY_PATH", originalAgyPath);
+  restoreEnvironment("OPENBOT_GROK_PATH", originalGrokPath);
   await Promise.all(temporaryPaths.splice(0).map((path) => rm(path, { recursive: true })));
 });
 
@@ -174,6 +183,76 @@ describe("Copilot CLI", () => {
   });
 });
 
+describe("Antigravity CLI (Gemini)", () => {
+  it("reads its version", () => {
+    expect(parseAntigravityVersion("agy 1.5.28\n")).toBe("1.5.28");
+    expect(() => parseAntigravityVersion("agy")).toThrow(CodexCliError);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "finds an installed agy, refuses an old one and explains how to install a missing one",
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), "bastion-agy-cli-"));
+      temporaryPaths.push(directory);
+      const executable = join(directory, "agy");
+      await writeFile(executable, "#!/bin/sh\necho 1.5.28\n");
+      await chmod(executable, 0o755);
+      process.env.OPENBOT_AGY_PATH = executable;
+      await expect(resolveAntigravityCli()).resolves.toEqual({
+        executable,
+        version: "1.5.28",
+        args: ["acp"],
+      });
+
+      await writeFile(executable, "#!/bin/sh\necho 1.5.20\n");
+      const outdated = resolveAntigravityCli();
+      await expect(outdated).rejects.toMatchObject({ code: "outdated" });
+      await expect(outdated).rejects.toThrow("agy update");
+
+      process.env.OPENBOT_AGY_PATH = join(directory, "missing");
+      const missing = resolveAntigravityCli();
+      await expect(missing).rejects.toMatchObject({ code: "missing" });
+      await expect(missing).rejects.toThrow("https://antigravity.google/cli/install.sh");
+    },
+  );
+});
+
+describe("Grok Build CLI (Grok)", () => {
+  it("reads its version and its home folder", () => {
+    expect(parseGrokVersion("grok 1.0.112 (87734434fd21)\n")).toBe("1.0.112");
+    expect(() => parseGrokVersion("grok")).toThrow(CodexCliError);
+    expect(grokHome("/home/person", {})).toBe(join("/home/person", ".grok"));
+    expect(grokHome("/home/person", { GROK_HOME: "/data/grok" })).toBe("/data/grok");
+    expect(grokHome("/home/person", { GROK_HOME: "relative" })).toBe(join("/home/person", ".grok"));
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "finds an installed grok, starts it as its own ACP agent and explains how to install it",
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), "bastion-grok-cli-"));
+      temporaryPaths.push(directory);
+      const executable = join(directory, "grok");
+      await writeFile(executable, "#!/bin/sh\necho 'grok 1.0.112 (87734434fd21)'\n");
+      await chmod(executable, 0o755);
+      process.env.OPENBOT_GROK_PATH = executable;
+      await expect(resolveGrokCli()).resolves.toEqual({
+        executable,
+        version: "1.0.112",
+        args: ["agent", "--no-leader", "stdio"],
+      });
+
+      await writeFile(executable, "#!/bin/sh\nexit 3\n");
+      await expect(resolveGrokCli()).rejects.toMatchObject({ code: "invalid" });
+
+      process.env.OPENBOT_GROK_PATH = join(directory, "missing");
+      const missing = resolveGrokCli();
+      await expect(missing).rejects.toMatchObject({ code: "missing" });
+      await expect(missing).rejects.toThrow("https://x.ai/cli/unified/install.sh");
+      await expect(missing).rejects.toThrow("grok login");
+    },
+  );
+});
+
 describe("Windows CLI fallback paths", () => {
   it("includes current installer paths", () => {
     const environment = {
@@ -189,6 +268,12 @@ describe("Windows CLI fallback paths", () => {
         "C:\\Users\\Jane Doe\\AppData\\Local\\Microsoft\\WinGet\\Links\\claude.exe",
         "C:\\Users\\Jane Doe\\.local\\bin\\claude.exe",
         "C:\\Users\\Jane Doe\\AppData\\Roaming\\npm\\claude.cmd",
+      ]),
+    );
+    expect(windowsFallbackPaths("grok", "C:\\Users\\Jane Doe", environment)).toEqual(
+      expect.arrayContaining([
+        "C:\\Users\\Jane Doe\\.grok\\bin\\grok.exe",
+        "C:\\Users\\Jane Doe\\AppData\\Roaming\\npm\\grok.cmd",
       ]),
     );
     expect(windowsFallbackPaths("copilot", "C:\\Users\\Jane Doe", environment)).toEqual(
