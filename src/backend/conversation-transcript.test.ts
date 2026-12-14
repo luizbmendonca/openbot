@@ -14,7 +14,11 @@ import { buildTranscript } from "./conversation-transcript";
 
 const roots: string[] = [];
 
+const openLogs: ConversationLogStore[] = [];
+
 afterEach(async () => {
+  // Pending writes finish before their folder goes, or removing it races the last write.
+  await Promise.all(openLogs.splice(0).map((log) => log.flush()));
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
@@ -108,6 +112,7 @@ describe("ConversationLogStore", () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-log-"));
     roots.push(root);
     const log = new ConversationLogStore(root);
+    openLogs.push(log);
     await log.initialize();
     return { log, root };
   }
@@ -131,6 +136,7 @@ describe("ConversationLogStore", () => {
     log.upsert("chief", many, at);
     await log.flush();
     const reopened = new ConversationLogStore(root);
+    openLogs.push(reopened);
     await reopened.initialize();
     const entries = reopened.entries("chief");
     expect(entries).toHaveLength(CONVERSATION_LOG_MAX_ENTRIES);
@@ -184,6 +190,7 @@ describe("ConversationLogStore", () => {
 
     // Also after a restart, and a newer message is still logged.
     const reopened = new ConversationLogStore(root);
+    openLogs.push(reopened);
     await reopened.initialize();
     expect(reopened.upsert("chief", many.slice(0, 3), "2026-12-14T19:00:00.000Z")).toBe(false);
     const newer = entry({ id: "new", createdAt: "2026-12-15T00:00:00.000Z" });
@@ -220,6 +227,7 @@ describe("ConversationLogStore", () => {
       }),
     );
     const log = new ConversationLogStore(root);
+    openLogs.push(log);
     await log.initialize();
     expect(log.entries("chief").map((item) => item.id)).toEqual(["ok"]);
     await writeFile(path, JSON.stringify({ version: 2, bots: {} }));
