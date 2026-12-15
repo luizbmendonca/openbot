@@ -75,7 +75,7 @@ afterEach(async () => {
   for (const blocker of blockers.splice(0)) {
     await new Promise<void>((resolve) => blocker.close(() => resolve()));
   }
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 async function fakeServer(options: FakeMcpOptions): Promise<FakeMcpServer> {
