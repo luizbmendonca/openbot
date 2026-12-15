@@ -1,7 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentStatus, ConnectionSetupSnapshot, McpConnection } from "../../../shared/ipc";
+import type {
+  AgentStatus,
+  ConnectionPreview,
+  ConnectionSetupSnapshot,
+  McpConnection,
+  OriginEntry,
+  OriginsSnapshot,
+} from "../../../shared/ipc";
 import { ConnectionsPanel } from "./ConnectionsPanel";
 
 const READY: AgentStatus = {
@@ -67,6 +74,89 @@ function singlePreview(item: Partial<PreviewItem>, preview: Partial<Preview> = {
   return { ...base, ...preview, items: [{ ...base.items[0], ...item } as PreviewItem] };
 }
 
+function originEntry(entry: Partial<OriginEntry> & Pick<OriginEntry, "name" | "server">) {
+  return {
+    key: JSON.stringify([entry.server, entry.app?.id ?? null]),
+    app: null,
+    plugin: null,
+    action: "link",
+    reason: null,
+    canSetUpDirectly: false,
+    tools: 1,
+    ...entry,
+  } as OriginEntry;
+}
+
+const ORIGINS: OriginsSnapshot = {
+  origins: [
+    {
+      originId: "codex",
+      label: "Codex",
+      kind: "codex",
+      status: "ok",
+      reason: null,
+      linked: 0,
+      plugins: { github: { id: "github@openai-curated", name: "github" } },
+      entries: [
+        originEntry({
+          name: "Gmail",
+          server: "codex_apps",
+          app: { id: "connector_gmail", name: "Gmail" },
+        }),
+        originEntry({
+          name: "Synthetic Bank",
+          server: "codex_apps",
+          app: { id: "connector_bank", name: "Synthetic Bank" },
+          risk: "Payments or finance",
+        }),
+        originEntry({
+          name: "GitHub",
+          server: "github",
+          plugin: { id: "github@openai-curated", name: "github" },
+        }),
+        originEntry({
+          name: "Calendar",
+          server: "calendar",
+          action: "sign-in",
+          reason: "Codex reports it needs sign-in.",
+          canSetUpDirectly: true,
+        }),
+        originEntry({
+          name: "Notes",
+          server: "notes",
+          action: "explain",
+          reason: "Bastion can't pick a safe test read for it.",
+        }),
+        // Already linked (CONNECTION): never offered again.
+        originEntry({ name: "Docs (origin)", server: "docs" }),
+      ],
+    },
+  ],
+};
+
+function screenPreview(names: Array<[string, string, boolean]>): ConnectionPreview {
+  return {
+    proposalId: "proposal_screen",
+    origin: "codex",
+    via: "Through origin: Codex App Server",
+    items: names.map(([itemId, name, selected]) => ({
+      itemId,
+      name,
+      server: "codex_apps",
+      app: { id: `connector_${itemId}`, name },
+      tools: [{ name: `${itemId}_list`, description: "List" }],
+      testRead: { tool: `${itemId}_list`, arguments: {} },
+      testCandidates: [{ tool: `${itemId}_list`, arguments: {} }],
+      testReadSource: "bastion",
+      needsSignIn: false,
+      originLabel: "Codex",
+      defaultSelected: selected,
+      ...(selected ? {} : { risk: "Payments or finance" }),
+    })),
+    rejected: [],
+  };
+}
+
 let setSetup: (value: ConnectionSetupSnapshot | null) => void = () => undefined;
 
 function renderPanel(status: AgentStatus = READY, initial: McpConnection[] = []) {
@@ -104,6 +194,10 @@ beforeEach(() => {
           .mockResolvedValue({ ...PREVIEW_SESSION, busy: true, preview: null }),
         confirmProposal: vi.fn().mockResolvedValue([{ ...CONNECTION, state: "available" }]),
         closeSetup: vi.fn().mockResolvedValue(undefined),
+        listOrigins: vi.fn().mockResolvedValue(ORIGINS),
+        previewOrigin: vi.fn(),
+        cancelProposal: vi.fn().mockResolvedValue(undefined),
+        directFromOrigin: vi.fn().mockResolvedValue({ flowId: "flow_synthetic" }),
       },
     },
   });
@@ -565,5 +659,130 @@ describe("ConnectionsPanel", () => {
     ).toBeInTheDocument();
     await waitFor(() => expect(window.openbot.connections.list).toHaveBeenCalled());
     expect(window.openbot.connections.startSetup).not.toHaveBeenCalled();
+  });
+});
+
+describe("ConnectionsPanel origins", () => {
+  it("shows the three groups, with what each origin offers and nothing already linked", async () => {
+    renderPanel();
+
+    expect(await screen.findByRole("heading", { name: "Linked to Bastion" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Available at origins" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Configured directly in Bastion" }),
+    ).toBeInTheDocument();
+    const linked = await screen.findByRole("list", { name: "Linked to Bastion" });
+    expect(within(linked).getByText("Docs")).toBeInTheDocument();
+    // Origin links are retested, never removed here.
+    expect(within(linked).queryByRole("button", { name: /Remove/ })).toBeNull();
+
+    const codex = await screen.findByRole("region", { name: "Available at Codex" });
+    expect(within(codex).getByText("3 ready to link")).toBeInTheDocument();
+    expect(within(codex).getByRole("button", { name: "Link all from Codex" })).toBeEnabled();
+    expect(within(codex).queryByText("Docs (origin)")).toBeNull();
+    expect(within(codex).getByText("Codex · codex_apps · only Gmail")).toBeInTheDocument();
+    expect(within(codex).getByText("Codex · github · plugin github")).toBeInTheDocument();
+    expect(
+      within(codex).getByText("Risky: Payments or finance. Unchecked by default in a preview."),
+    ).toBeInTheDocument();
+
+    const calendar = within(codex).getByText("Calendar").closest("li") as HTMLElement;
+    expect(within(calendar).getByText("Sign in at Codex")).toBeInTheDocument();
+    expect(within(calendar).queryByRole("button", { name: "Link Calendar" })).toBeNull();
+    expect(
+      within(calendar).getByRole("button", { name: "Set up Calendar directly" }),
+    ).toBeEnabled();
+
+    const notes = within(codex).getByText("Notes").closest("li") as HTMLElement;
+    expect(within(notes).getByText(/can't pick a safe test read/)).toBeInTheDocument();
+    expect(within(notes).queryByRole("button")).toBeNull();
+  });
+
+  it("links one entry through a preview, with the assistant closed", async () => {
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce(
+      screenPreview([["gmail", "Gmail", true]]),
+    );
+    renderPanel();
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Link Gmail" }));
+
+    expect(window.openbot.connections.previewOrigin).toHaveBeenCalledWith("codex", [
+      JSON.stringify(["codex_apps", "connector_gmail"]),
+    ]);
+    expect(window.openbot.connections.startSetup).not.toHaveBeenCalled();
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(within(preview).getByText("Codex · codex_apps · only Gmail")).toBeInTheDocument();
+    expect(window.openbot.connections.confirmProposal).not.toHaveBeenCalled();
+    await fireEvent.click(within(preview).getByRole("button", { name: "Save" }));
+
+    expect(window.openbot.connections.confirmProposal).toHaveBeenCalledWith("proposal_screen");
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Connection preview" })).toBeNull(),
+    );
+  });
+
+  it("links all from an origin with risky items unchecked, and cancel saves nothing", async () => {
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce(
+      screenPreview([
+        ["gmail", "Gmail", true],
+        ["bank", "Synthetic Bank", false],
+      ]),
+    );
+    renderPanel();
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Link all from Codex" }));
+
+    expect(window.openbot.connections.previewOrigin).toHaveBeenCalledWith("codex", undefined);
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(within(preview).getByText("2 connections from Codex")).toBeInTheDocument();
+    expect(within(preview).getByRole("checkbox", { name: "Gmail" })).toBeChecked();
+    expect(within(preview).getByRole("checkbox", { name: "Synthetic Bank" })).not.toBeChecked();
+    expect(within(preview).getByRole("button", { name: "Save 1 connection" })).toBeEnabled();
+
+    await fireEvent.click(within(preview).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(window.openbot.connections.cancelProposal).toHaveBeenCalledWith("proposal_screen"),
+    );
+    expect(screen.queryByRole("region", { name: "Connection preview" })).toBeNull();
+    expect(window.openbot.connections.confirmProposal).not.toHaveBeenCalled();
+  });
+
+  it("explains an unavailable Codex origin and keeps the other groups working", async () => {
+    vi.mocked(window.openbot.connections.listOrigins).mockResolvedValueOnce({
+      origins: [
+        {
+          ...ORIGINS.origins[0],
+          status: "unavailable",
+          reason: "Codex is not available. Check that the Codex CLI is installed and running.",
+          entries: [],
+          plugins: {},
+        },
+      ],
+    });
+    renderPanel();
+
+    const codex = await screen.findByRole("region", { name: "Available at Codex" });
+    expect(
+      within(codex).getByText(
+        "Codex is not available. Check that the Codex CLI is installed and running.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(codex).queryByRole("button")).toBeNull();
+    const linked = await screen.findByRole("list", { name: "Linked to Bastion" });
+    await fireEvent.click(within(linked).getByRole("button", { name: "Retest Docs" }));
+    expect(window.openbot.connections.test).toHaveBeenCalledWith("conn_synthetic");
+    expect(screen.getByRole("button", { name: "Add by address or command" })).toBeEnabled();
+  });
+
+  it("opens the add dialog to set up an entry that needs sign-in directly", async () => {
+    renderPanel();
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Set up Calendar directly" }));
+
+    expect(window.openbot.connections.directFromOrigin).toHaveBeenCalledWith(
+      "codex",
+      JSON.stringify(["calendar", null]),
+    );
   });
 });

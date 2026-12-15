@@ -344,6 +344,22 @@ function registerIpcHandlers(
     ),
   );
   handleTrusted(IPC_CHANNELS.connectionsCloseSetup, () => service.closeConnectionSetup());
+  handleTrusted(IPC_CHANNELS.connectionsListOrigins, () => service.listConnectionOrigins());
+  handleTrusted(IPC_CHANNELS.connectionsPreviewOrigin, (originId: unknown, keys: unknown) =>
+    service.previewConnectionOrigin(
+      requireString(originId, "originId"),
+      parseOptionalItemIds(keys),
+    ),
+  );
+  handleTrusted(IPC_CHANNELS.connectionsCancelProposal, (proposalId: unknown) =>
+    service.cancelConnectionProposal(requireString(proposalId, "proposalId")),
+  );
+  handleTrusted(IPC_CHANNELS.connectionsDirectFromOrigin, (originId: unknown, key: unknown) =>
+    service.directConnectionFromOrigin(
+      requireString(originId, "originId"),
+      requireString(key, "key"),
+    ),
+  );
   // A key typed in the secure field reaches main only here and goes to the vault on save.
   handleTrusted(IPC_CHANNELS.connectionsDirectStart, (target: unknown) =>
     service.startDirectConnection(requireString(target, "target")),

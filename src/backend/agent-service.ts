@@ -15,6 +15,7 @@ import type {
   AttachmentDataInput,
   BotSummary,
   ConfirmAgentSetupInput,
+  ConnectionPreview,
   ConnectionRemoveResult,
   ConnectionSetupSnapshot,
   ConversationBreak,
@@ -29,6 +30,7 @@ import type {
   DraftAttachment,
   FallbackOffer,
   McpConnection,
+  OriginsSnapshot,
   QueuedMessageReceipt,
   QueueSnapshot,
   RespondToPromptInput,
@@ -76,6 +78,7 @@ import {
   resolveGrokCli,
 } from "./cli";
 import { CodexOriginBridge, OriginUnavailableError } from "./connections/codex-origin";
+import { ConnectionProposals } from "./connections/connection-proposals";
 import { ConnectionStore } from "./connections/connection-store";
 import {
   BASTION_CONNECTIONS_DYNAMIC_TOOLS,
@@ -512,6 +515,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #browser: BrowserHost;
   readonly #connections: ConnectionsService;
   readonly #connectionSetup: ConnectionSetupSession;
+  /** The one connection preview, shared by the Connections screen and the setup assistant. */
+  readonly #connectionProposals: ConnectionProposals;
   readonly #setupDrafter: CodexSetupDrafter;
   readonly #setupDrafts = new Map<string, Promise<DraftAgentSetupResult>>();
   readonly #computerUsePrerequisites: (() => ComputerUsePrerequisites) | null;
@@ -624,7 +629,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#emit({ type: "direct-add", flow }),
       ),
     );
+    this.#connectionProposals = new ConnectionProposals({
+      bridge: this.#connections.bridge,
+      connections: this.#connections,
+      cwd: store.sharedRoot,
+    });
+    this.#connectionProposals.onChanged((preview) =>
+      this.#emit({ type: "connection-preview", preview }),
+    );
     this.#connectionSetup = new ConnectionSetupSession({
+      proposals: this.#connectionProposals,
       resolveClient: resolveCodexOrigin,
       bridge: this.#connections.bridge,
       connections: this.#connections,
@@ -740,7 +754,24 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   confirmConnectionProposal(proposalId: string, itemIds?: string[]): Promise<McpConnection[]> {
-    return this.#connectionSetup.confirm(proposalId, itemIds);
+    return this.#connectionProposals.confirm(proposalId, itemIds);
+  }
+
+  listConnectionOrigins(): Promise<OriginsSnapshot> {
+    return this.#connectionProposals.listOrigins();
+  }
+
+  /** Opens a preview from the Connections screen; it works with the assistant closed. */
+  previewConnectionOrigin(originId: string, keys?: string[]): Promise<ConnectionPreview> {
+    return this.#connectionProposals.previewOrigin(originId, keys);
+  }
+
+  cancelConnectionProposal(proposalId: string): void {
+    this.#connectionProposals.cancel(proposalId);
+  }
+
+  directConnectionFromOrigin(originId: string, key: string): Promise<DirectAddSnapshot> {
+    return this.#connectionProposals.directFromOrigin(originId, key);
   }
 
   closeConnectionSetup(): Promise<void> {

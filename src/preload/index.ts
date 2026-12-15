@@ -118,6 +118,13 @@ const openbotApi: OpenBotDesktopApi = {
     confirmProposal: (proposalId, itemIds) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsConfirmProposal, proposalId, itemIds),
     closeSetup: () => ipcRenderer.invoke(IPC_CHANNELS.connectionsCloseSetup),
+    listOrigins: () => ipcRenderer.invoke(IPC_CHANNELS.connectionsListOrigins),
+    previewOrigin: (originId, keys) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsPreviewOrigin, originId, keys),
+    cancelProposal: (proposalId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsCancelProposal, proposalId),
+    directFromOrigin: (originId, key) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectFromOrigin, originId, key),
     startDirect: (target) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectStart, target),
     submitDirectSecret: (flowId, input) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectSubmitSecret, flowId, input),

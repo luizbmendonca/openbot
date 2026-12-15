@@ -54,6 +54,10 @@ export const IPC_CHANNELS = {
   connectionsSendSetupMessage: "connections:send-setup-message",
   connectionsConfirmProposal: "connections:confirm-proposal",
   connectionsCloseSetup: "connections:close-setup",
+  connectionsListOrigins: "connections:list-origins",
+  connectionsPreviewOrigin: "connections:preview-origin",
+  connectionsCancelProposal: "connections:cancel-proposal",
+  connectionsDirectFromOrigin: "connections:direct-from-origin",
   connectionsDirectStart: "connections:direct-start",
   connectionsDirectSubmitSecret: "connections:direct-submit-secret",
   connectionsDirectLogin: "connections:direct-login",
@@ -794,6 +798,8 @@ export type AgentEvent =
   | { type: "browser-control-changed"; state: BrowserControlState }
   | { type: "connections-changed"; connections: McpConnection[] }
   | { type: "connection-setup"; session: ConnectionSetupSnapshot }
+  /** The current connection preview, from the screen or the assistant; null when none is open. */
+  | { type: "connection-preview"; preview: ConnectionPreview | null }
   /** The direct add flow changed; null once it closed (saved or cancelled). */
   | { type: "direct-add"; flow: DirectAddSnapshot | null }
   | { type: "error"; botId?: string; code: string; message: string }
@@ -1092,8 +1098,12 @@ export interface ConnectionPreviewItem {
   testCandidates: ConnectionTestRead[];
   /** Who chose testRead: the assistant (its choice was valid) or Bastion. */
   testReadSource: "assistant" | "bastion" | null;
-  /** Codex reports that the server needs sign-in at the origin. */
+  /** The origin reports that the server needs sign-in there. */
   needsSignIn: boolean;
+  /** The origin's name, for "needs sign-in at <origin>" (for example "Codex"). */
+  originLabel?: string;
+  /** The plugin of the origin that brings this server, when one does. */
+  plugin?: OriginPlugin;
   /** Whether a batch preview starts with this item checked: false for risky items. */
   defaultSelected: boolean;
   /** Why the item is risky (for example "Payments or finance"); absent when it is not. */
@@ -1132,6 +1142,61 @@ export interface ConnectionPreview {
   rejected: ConnectionPreviewRejection[];
 }
 
+/** A plugin of an origin app that brings MCP servers (for example a Codex plugin). */
+export interface OriginPlugin {
+  id: string;
+  name: string;
+}
+
+/**
+ * What an origin entry offers on the Connections screen: link it, sign in at the origin first,
+ * or only an explanation of why Bastion cannot link it.
+ */
+export type OriginEntryAction = "link" | "sign-in" | "explain";
+
+/**
+ * One MCP server (or one app of a server that bundles several) an origin offers and Bastion has
+ * not linked yet. Never contains secret values, commands' environment or headers.
+ */
+export interface OriginEntry {
+  /** Opaque key, stable while the origin lists the entry; pass it back to preview or link. */
+  key: string;
+  name: string;
+  server: string;
+  app: ConnectionAppScope | null;
+  plugin: OriginPlugin | null;
+  action: OriginEntryAction;
+  /** Why the entry cannot be linked now, or what the person has to do first. */
+  reason: string | null;
+  /** Whether Bastion knows an address to set the server up directly instead. */
+  canSetUpDirectly: boolean;
+  /** Why linking it is risky (it starts unchecked in a preview). */
+  risk?: string;
+  tools: number;
+}
+
+export type OriginStatus = "ok" | "unavailable" | "missing" | "unreadable";
+
+/** One origin app (Codex, or later another program) and what it offers. */
+export interface OriginSummary {
+  originId: string;
+  label: string;
+  kind: "codex" | "program";
+  status: OriginStatus;
+  /** Why the origin cannot be read, for the person; null when it is ok. */
+  reason: string | null;
+  /** Entries still offered (already linked ones are left out). */
+  entries: OriginEntry[];
+  /** How many entries are already linked to Bastion. */
+  linked: number;
+  /** Plugins of linked servers, by server name, to label linked connections. */
+  plugins: Record<string, OriginPlugin>;
+}
+
+export interface OriginsSnapshot {
+  origins: OriginSummary[];
+}
+
 export interface ConnectionSetupMessage {
   id: string;
   role: "user" | "assistant";
@@ -1158,6 +1223,17 @@ export interface ConnectionsDesktopApi {
    */
   confirmProposal: (proposalId: string, itemIds?: string[]) => Promise<McpConnection[]>;
   closeSetup: () => Promise<void>;
+  /** Every origin Bastion knows and the MCP servers each offers that are not linked yet. */
+  listOrigins: () => Promise<OriginsSnapshot>;
+  /**
+   * Opens a preview to link origin entries from the screen (every linkable entry when keys is
+   * omitted). Nothing is saved until confirmProposal; works with the assistant closed.
+   */
+  previewOrigin: (originId: string, keys?: string[]) => Promise<ConnectionPreview>;
+  /** Drops the current preview; nothing it held is saved. */
+  cancelProposal: (proposalId: string) => Promise<void>;
+  /** Opens the add dialog, prefilled with the address the origin declares for an entry. */
+  directFromOrigin: (originId: string, key: string) => Promise<DirectAddSnapshot>;
   /** Starts adding a server by address (or command); replaces any flow in progress. */
   startDirect: (target: string) => Promise<DirectAddSnapshot>;
   /** Sends a key from the secure field; it goes to the vault on save and never comes back. */

@@ -7158,3 +7158,26 @@ textarea {
   border: 1px solid var(--border);
   border-radius: 10px;
 }
+
+/* "Available at origins": one card per origin app, with "Link all" and a row per offered MCP. */
+.connection-origin {
+  margin-bottom: 10px;
+  border: 1px solid var(--openbot-line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.connection-origin-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 12px 11px 14px;
+  background: #141414;
+}
+
+.connections-list .connection-origin ul {
+  border: 0;
+  border-top: 1px solid var(--openbot-line);
+  border-radius: 0;
+}

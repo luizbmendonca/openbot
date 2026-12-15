@@ -14,6 +14,7 @@ import type {
   BotSummary,
   BrowserControlState,
   BrowserTab,
+  ConnectionPreview,
   ConnectionSetupSnapshot,
   ConversationSnapshot,
   DirectAddSnapshot,
@@ -146,6 +147,8 @@ export function App() {
   const [connectionsOpen, setConnectionsOpen] = createSignal(false);
   const [connections, setConnections] = createSignal<McpConnection[]>([]);
   const [connectionSetup, setConnectionSetup] = createSignal<ConnectionSetupSnapshot | null>(null);
+  // The connection preview the screen or the assistant opened; it works with the chat closed.
+  const [connectionPreview, setConnectionPreview] = createSignal<ConnectionPreview | null>(null);
   const [directFlow, setDirectFlow] = createSignal<DirectAddSnapshot | null>(null);
   const [routinesOpen, setRoutinesOpen] = createSignal(false);
   const [routineBoard, setRoutineBoard] = createSignal<RoutineBoard | null>(null);
@@ -430,6 +433,9 @@ export function App() {
         return;
       case "connection-setup":
         setConnectionSetup(event.session.open ? event.session : null);
+        return;
+      case "connection-preview":
+        setConnectionPreview(event.preview);
         return;
       case "direct-add":
         setDirectFlow(event.flow);
@@ -1113,6 +1119,7 @@ export function App() {
               agentStatus={agentStatus()}
               connections={connections()}
               setup={connectionSetup()}
+              preview={connectionPreview()}
               onConnectionsChange={setConnections}
               onSetupChange={setConnectionSetup}
               directFlow={directFlow()}

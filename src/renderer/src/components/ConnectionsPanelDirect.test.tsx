@@ -163,7 +163,7 @@ describe("ConnectionsPanel direct connections", () => {
   it("splits connections by origin and shows each direct address or command and state", async () => {
     renderPanel(CODEX_MISSING, [CODEX_CONNECTION, DIRECT_HTTP, DIRECT_COMMAND]);
 
-    const codex = screen.getByRole("list", { name: "Linked from Codex" });
+    const codex = screen.getByRole("list", { name: "Linked to Bastion" });
     expect(within(codex).getByText("Docs")).toBeInTheDocument();
     expect(within(codex).queryByText("Synthetic Notes")).toBeNull();
 
