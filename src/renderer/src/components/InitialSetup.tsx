@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import { APP_NAME } from "../../../shared/branding";
 import type {
   AgentProviderId,
@@ -26,9 +26,8 @@ interface InitialSetupProps {
 }
 
 export function InitialSetup(props: InitialSetupProps) {
-  const [defaultProvider, setDefaultProvider] = createSignal<AgentProviderId | null>(
-    props.state.preferredProvider,
-  );
+  /** The provider the person made the default here, if any. */
+  const [chosen, setChosen] = createSignal<AgentProviderId | null>(null);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal("");
 
@@ -39,21 +38,21 @@ export function InitialSetup(props: InitialSetupProps) {
     AGENT_PROVIDER_IDS.filter((id) => stateOf(id) === "available"),
   );
 
-  // The default is always a connected provider: the saved one, else the first to connect.
-  createEffect(() => {
+  /**
+   * The default is always a connected provider: the person's choice, else the saved one, else the
+   * first connected. A choice that disconnects comes back once it connects again.
+   */
+  const defaultProvider = createMemo<AgentProviderId | null>(() => {
     const ids = connected();
-    const current = defaultProvider();
-    if (current && ids.includes(current)) return;
-    // A check in progress keeps the person's choice until it settles.
-    if (current && stateOf(current) === "checking") return;
-    const preferred = props.state.preferredProvider;
-    setDefaultProvider(preferred && ids.includes(preferred) ? preferred : (ids[0] ?? null));
+    return (
+      [chosen(), props.state.preferredProvider].find(
+        (candidate): candidate is AgentProviderId => candidate !== null && ids.includes(candidate),
+      ) ??
+      ids[0] ??
+      null
+    );
   });
-
-  const ready = () => {
-    const provider = defaultProvider();
-    return provider !== null && connected().includes(provider);
-  };
+  const ready = () => defaultProvider() !== null;
 
   const summary = createMemo(() => {
     const count = connected().length;
@@ -83,9 +82,10 @@ export function InitialSetup(props: InitialSetupProps) {
       preferredProvider={defaultProvider()}
       platform={props.platform}
       onSetDefault={async (provider) => {
-        setDefaultProvider(provider);
+        setChosen(provider);
       }}
       onRetryProvider={props.onRetryProvider}
+      locked={saving()}
       footer={
         <>
           <Show when={error()}>

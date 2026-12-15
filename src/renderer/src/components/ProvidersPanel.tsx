@@ -1,4 +1,13 @@
-import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
+import {
+  children,
+  createMemo,
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { APP_NAME } from "../../../shared/branding";
 import type {
   AgentProviderId,
@@ -43,6 +52,8 @@ interface ProvidersPanelProps {
   onClose?: () => void;
   /** Replaces the Close button. */
   footer?: JSX.Element;
+  /** While the owner of the panel saves, the cards take no action. */
+  locked?: boolean;
 }
 
 /** Where a provider's card is listed. */
@@ -74,6 +85,7 @@ function sectionOf(state: AgentProviderState): ProviderSection {
  */
 export function ProvidersPanel(props: ProvidersPanelProps) {
   const setup = () => props.variant === "setup";
+  const footer = children(() => props.footer);
   const [expanded, setExpanded] = createSignal<ReadonlySet<AgentProviderId>>(new Set());
   const [checking, setChecking] = createSignal<ReadonlySet<AgentProviderId>>(new Set());
   const [cardErrors, setCardErrors] = createSignal<Partial<Record<AgentProviderId, string>>>({});
@@ -161,7 +173,8 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
     setNotice("");
     try {
       await props.onSetDefault(id);
-      setNotice(`New agents will use ${AGENT_PROVIDERS[id].label}.`);
+      // Setup states the default in its own summary.
+      if (!setup()) setNotice(`New agents will use ${AGENT_PROVIDERS[id].label}.`);
     } catch (cause) {
       setError(errorMessage(cause, `${APP_NAME} could not save your default provider.`));
     } finally {
@@ -270,7 +283,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
         class="provider-card-action"
         classList={{ "provider-card-connect": notCheckedYet() }}
         aria-label={notCheckedYet() ? `Check ${label} now` : `Check ${label} again`}
-        disabled={busy()}
+        disabled={busy() || props.locked}
         onClick={() => void check(id)}
       >
         {busy() ? "Checking…" : notCheckedYet() ? "Check now" : "Check again"}
@@ -334,7 +347,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
                   type="button"
                   class="provider-card-action"
                   aria-label={`Make ${label} the default for new agents`}
-                  disabled={savingDefault() !== null}
+                  disabled={savingDefault() !== null || props.locked}
                   onClick={() => void makeDefault(id)}
                 >
                   {savingDefault() === id ? "Saving…" : "Make default"}
@@ -532,7 +545,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
         </Show>
 
         <Show
-          when={props.footer}
+          when={footer()}
           fallback={
             <div class="initial-setup-actions">
               <button
@@ -545,7 +558,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
             </div>
           }
         >
-          {props.footer}
+          {footer()}
         </Show>
       </section>
     </main>
