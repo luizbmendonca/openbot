@@ -413,27 +413,49 @@ describe("OpenBot connected desktop shell", () => {
     });
   });
 
-  it("requires a provider choice before starting agents", async () => {
+  it("requires one connected provider before starting agents and lets the person add several", async () => {
     vi.mocked(window.openbot.getSetupState).mockResolvedValueOnce({
       completed: false,
       preferredProvider: null,
     });
     render(() => <App />);
 
-    expect(await screen.findByRole("dialog", { name: "Choose your provider" })).toBeInTheDocument();
+    const setup = await screen.findByRole("dialog", { name: "Add your providers" });
+    expect(setup).toHaveAccessibleDescription(
+      /Connect at least one to start\. You can add as many/,
+    );
     expect(screen.queryByRole("heading", { name: "Chief" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
 
-    const providers = screen.getByRole("radiogroup", { name: "Default provider" });
-    const codex = within(providers).getByRole("radio", { name: /Codex.*Available/ });
-    expect(codex).toHaveFocus();
-    await fireEvent.click(within(providers).getByRole("radio", { name: /Claude.*Available/ }));
-    await fireEvent.click(screen.getByRole("button", { name: "Continue with Claude" }));
+    const connected = within(setup).getByRole("region", { name: "Connected" });
+    expect(
+      within(connected)
+        .getAllByRole("listitem")
+        .map((item) => item.getAttribute("aria-labelledby")),
+    ).toEqual(["provider-codex-name", "provider-claude-name"]);
+    expect(within(setup).getByRole("region", { name: "Add more providers" })).toBeInTheDocument();
+    expect(
+      within(within(connected).getByRole("listitem", { name: "Codex" })).getByText(
+        "Default for new agents",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(setup).getByText("2 providers connected. New agents start with Codex."),
+    ).toBeInTheDocument();
+
+    await fireEvent.click(
+      within(setup).getByRole("button", { name: "Make Claude the default for new agents" }),
+    );
+    expect(window.openbot.saveSetup).not.toHaveBeenCalled();
+    expect(
+      within(setup).getByText("2 providers connected. New agents start with Claude."),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(window.openbot.saveSetup).toHaveBeenCalledWith({ preferredProvider: "claude" });
     expect(await screen.findByRole("heading", { name: "Chief" })).toBeInTheDocument();
   });
 
-  it("lets the user choose a provider while provider checks are running", async () => {
+  it("waits for a connected provider while provider checks are running", async () => {
     vi.mocked(window.openbot.getSetupState).mockResolvedValueOnce({
       completed: false,
       preferredProvider: null,
@@ -443,20 +465,8 @@ describe("OpenBot connected desktop shell", () => {
       cliVersion: null,
       auth: { kind: "unknown" },
       providers: [
-        {
-          id: "codex",
-          state: "checking",
-          version: null,
-          message: null,
-          email: null,
-        },
-        {
-          id: "claude",
-          state: "checking",
-          version: null,
-          message: null,
-          email: null,
-        },
+        { id: "codex", state: "checking", version: null, message: null, email: null },
+        { id: "claude", state: "checking", version: null, message: null, email: null },
       ],
       capabilities: { chat: "unavailable", browser: "ready", computerUse: "unavailable" },
       message: null,
@@ -464,22 +474,22 @@ describe("OpenBot connected desktop shell", () => {
     });
     render(() => <App />);
 
-    const providers = await screen.findByRole("radiogroup", { name: "Default provider" });
-    const codex = within(providers).getByRole("radio", { name: /Codex.*Checking/ });
-    const claude = within(providers).getByRole("radio", { name: /Claude.*Checking/ });
-
-    expect(codex).toBeEnabled();
-    expect(claude).toBeEnabled();
-    expect(codex).toHaveFocus();
-
-    await fireEvent.click(claude);
-    expect(claude).toBeChecked();
-    expect(screen.getByRole("button", { name: "Continue with Claude" })).toBeEnabled();
+    const setup = await screen.findByRole("dialog", { name: "Add your providers" });
+    expect(within(setup).getByRole("region", { name: "Add a provider" })).toBeInTheDocument();
+    expect(
+      within(setup).getByText(
+        "No provider is connected yet. Connect at least one below to continue.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(setup).getByText("Connect at least one provider to continue."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
 
     emitAgentEvent?.({
       type: "status",
       status: {
-        phase: "blocked",
+        phase: "ready",
         cliVersion: null,
         auth: { kind: "unknown" },
         providers: [
@@ -490,26 +500,21 @@ describe("OpenBot connected desktop shell", () => {
             message: "Codex CLI is not installed.",
             email: null,
           },
-          {
-            id: "claude",
-            state: "sign-in-required",
-            version: "2.1.231",
-            message: "Sign in to Claude.",
-            email: null,
-          },
+          { id: "claude", state: "available", version: "2.1.231", message: null, email: null },
         ],
-        capabilities: {
-          chat: "setup-required",
-          browser: "ready",
-          computerUse: "setup-required",
-        },
-        message: "Choose and configure a provider.",
+        capabilities: { chat: "ready", browser: "ready", computerUse: "ready" },
+        message: null,
         fullAccess: true,
       },
     });
 
-    expect(claude).toBeChecked();
-    await fireEvent.click(screen.getByRole("button", { name: "Continue with Claude" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+    expect(
+      within(setup).getByText("1 provider connected. New agents start with Claude."),
+    ).toBeInTheDocument();
+    const add = within(setup).getByRole("region", { name: "Add more providers" });
+    expect(within(add).getByRole("listitem", { name: "Codex" })).toHaveTextContent("Not installed");
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(window.openbot.saveSetup).toHaveBeenCalledWith({ preferredProvider: "claude" });
   });
 
@@ -1158,15 +1163,12 @@ describe("OpenBot connected desktop shell", () => {
     vi.mocked(window.openbot.saveSetup).mockRejectedValueOnce(new Error("Could not save setup."));
     render(() => <App />);
 
-    expect(
-      within(await screen.findByRole("radiogroup", { name: "Default provider" })).getByRole(
-        "radio",
-        { name: /Codex.*Available/ },
-      ),
-    ).toBeChecked();
-    await fireEvent.click(screen.getByRole("button", { name: "Continue with Codex" }));
+    await screen.findByRole("dialog", { name: "Add your providers" });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(window.openbot.saveSetup).toHaveBeenCalledWith({ preferredProvider: "codex" });
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not save setup.");
     expect(screen.queryByRole("heading", { name: "Chief" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
   });
 
   it("requests optional macOS permissions and shows the new state", async () => {
@@ -1215,7 +1217,7 @@ describe("OpenBot connected desktop shell", () => {
     });
     render(() => <App />);
 
-    expect(await screen.findByRole("dialog", { name: "Choose your provider" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Add your providers" })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText("Mac permissions")).not.toBeInTheDocument());
     expect(window.openbot.getMacPermissions).not.toHaveBeenCalled();
   });
@@ -2775,7 +2777,7 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
     await fireEvent.click(screen.getByRole("menuitem", { name: "Providers" }));
     const dialog = screen.getByRole("dialog", { name: "Providers" });
-    const add = within(dialog).getByRole("region", { name: "Add a provider" });
+    const add = within(dialog).getByRole("region", { name: "Add more providers" });
     const copilot = within(add).getByRole("listitem", { name: "GitHub Copilot" });
     expect(copilot).toHaveTextContent("Unavailable");
     await fireEvent.click(
@@ -2962,7 +2964,7 @@ describe("OpenBot connected desktop shell", () => {
     expect(within(picker).queryByRole("option", { name: /Auto/ })).not.toBeInTheDocument();
   });
 
-  it("checks a not-yet-connected Copilot before it becomes the default and refuses one without access", async () => {
+  it("checks a not-yet-connected Copilot during setup and keeps one without access out of Connected", async () => {
     const message =
       "Your GitHub account (@octocat) has no Copilot access. Turn on Copilot Free or a plan at github.com/settings/copilot.";
     vi.mocked(window.openbot.getSetupState).mockResolvedValueOnce({
@@ -2976,23 +2978,62 @@ describe("OpenBot connected desktop shell", () => {
         : provider,
     );
     vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce(status);
-    vi.mocked(window.openbot.saveSetup).mockRejectedValueOnce(
-      new Error(`Error invoking remote method 'openbot:save-setup': Error: ${message}`),
-    );
+    vi.mocked(window.openbot.agent.retryProvider).mockResolvedValueOnce({
+      id: "copilot",
+      state: "error",
+      version: "1.0.112",
+      message,
+    });
     render(() => <App />);
 
-    const providers = await screen.findByRole("radiogroup", { name: "Default provider" });
-    await fireEvent.click(within(providers).getByRole("radio", { name: /GitHub Copilot/ }));
-    expect(screen.getByRole("note")).toHaveTextContent(
-      "GitHub Copilot is not verified yet. Bastion checks it when you continue.",
+    const setup = await screen.findByRole("dialog", { name: "Add your providers" });
+    const notChecked = within(setup).getByRole("region", { name: "Not checked yet" });
+    const copilot = within(notChecked).getByRole("listitem", { name: "GitHub Copilot" });
+    expect(copilot).toHaveTextContent("Check GitHub Copilot now to add it.");
+    await fireEvent.click(
+      within(copilot).getByRole("button", { name: "Check GitHub Copilot now" }),
     );
-    await fireEvent.click(screen.getByRole("button", { name: "Continue with GitHub Copilot" }));
+    expect(window.openbot.agent.retryProvider).toHaveBeenCalledWith("copilot");
+
+    const add = await within(setup).findByRole("region", { name: "Add more providers" });
+    expect(within(add).getByRole("listitem", { name: "GitHub Copilot" })).toHaveTextContent(
+      message,
+    );
+    const connected = within(setup).getByRole("region", { name: "Connected" });
+    expect(
+      within(connected).queryByRole("listitem", { name: "GitHub Copilot" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(setup).getByText("2 providers connected. New agents start with Codex."),
+    ).toBeInTheDocument();
+  });
+
+  it("adds a not-yet-connected Copilot during setup and can make it the default", async () => {
+    vi.mocked(window.openbot.getSetupState).mockResolvedValueOnce({
+      completed: false,
+      preferredProvider: null,
+    });
+    const status = copilotStatus();
+    status.providers = status.providers?.map((provider) =>
+      provider.id === "copilot"
+        ? { id: "copilot", state: "not-started", version: "1.0.112", message: null }
+        : provider,
+    );
+    vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce(status);
+    render(() => <App />);
+
+    const setup = await screen.findByRole("dialog", { name: "Add your providers" });
+    await fireEvent.click(within(setup).getByRole("button", { name: "Check GitHub Copilot now" }));
+    const connected = within(setup).getByRole("region", { name: "Connected" });
+    await within(connected).findByRole("listitem", { name: "GitHub Copilot" });
+    expect(
+      within(setup).getByText("3 providers connected. New agents start with Codex."),
+    ).toBeInTheDocument();
+    await fireEvent.click(
+      within(setup).getByRole("button", { name: "Make GitHub Copilot the default for new agents" }),
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(window.openbot.saveSetup).toHaveBeenCalledWith({ preferredProvider: "copilot" });
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      new RegExp(`^${escapeRegExp(message)}$`),
-    );
-    expect(screen.getByRole("dialog", { name: "Choose your provider" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Chief" })).not.toBeInTheDocument();
   });
 
   it("tells the person Copilot may download its runtime and shows the download progress", async () => {
@@ -3015,10 +3056,10 @@ describe("OpenBot connected desktop shell", () => {
     vi.mocked(window.openbot.agent.getStatus).mockResolvedValueOnce(status);
     render(() => <App />);
 
-    const providers = await screen.findByRole("radiogroup", { name: "Default provider" });
-    await fireEvent.click(within(providers).getByRole("radio", { name: /GitHub Copilot/ }));
-    expect(screen.getByRole("note")).toHaveTextContent(
-      "GitHub Copilot is not verified yet. Bastion checks it when you continue. Bastion downloads the Copilot runtime (85 MB) the first time you use Copilot.",
+    const setup = await screen.findByRole("dialog", { name: "Add your providers" });
+    const notChecked = within(setup).getByRole("region", { name: "Not checked yet" });
+    expect(within(notChecked).getByRole("listitem", { name: "GitHub Copilot" })).toHaveTextContent(
+      "Bastion downloads the Copilot runtime (85 MB) the first time you use Copilot.",
     );
 
     const progress = structuredClone(status);
@@ -3034,9 +3075,12 @@ describe("OpenBot connected desktop shell", () => {
     );
     emitAgentEvent?.({ type: "status", status: progress });
     await waitFor(() =>
-      expect(screen.getByRole("note")).toHaveTextContent(
-        "Downloading the Copilot runtime (85 MB)… 40%",
-      ),
+      expect(
+        within(within(setup).getByRole("region", { name: "Not checked yet" })).getByRole(
+          "listitem",
+          { name: "GitHub Copilot" },
+        ),
+      ).toHaveTextContent("Downloading the Copilot runtime (85 MB)… 40%"),
     );
   });
 
@@ -4820,10 +4864,6 @@ const COPILOT_MODELS = [
     billingMultiplier: 0,
   },
 ];
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 function copilotStatus(): AgentStatus {
   return {

@@ -14,7 +14,7 @@ import {
   providerOfModel,
   unqualifyModel,
 } from "../../../shared/providers";
-import { BetaBadge } from "./ProviderPicker";
+import { BetaBadge } from "./ProviderBadges";
 
 interface ProviderModelPickerProps {
   value: AgentModelId;

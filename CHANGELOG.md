@@ -19,6 +19,12 @@ All notable changes to Bastion will be documented here. The project follows
 - A workflow can send each result to your own Gmail, exactly once per run, with a receipt. A send
   cut by a restart is checked in Gmail before anything is sent again.
 
+### Changed
+
+- First-run setup asks you to add your providers instead of choosing one. Connect at least one
+  to start, add as many as you like, and pick which one new agents use. Each provider connects
+  with the same steps as the Providers screen.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added

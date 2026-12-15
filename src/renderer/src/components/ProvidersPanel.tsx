@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { APP_NAME } from "../../../shared/branding";
 import type {
   AgentProviderId,
@@ -21,8 +21,9 @@ import {
   fallbackProviderState,
   providerAccountLabel,
 } from "../provider-display";
+import { BastionMark } from "./BastionMark";
 import { MacPermissions } from "./MacPermissions";
-import { BetaBadge, providerStatusLabel } from "./ProviderPicker";
+import { BetaBadge, providerStatusLabel } from "./ProviderBadges";
 
 interface ProvidersPanelProps {
   agentStatus: AgentStatus;
@@ -33,7 +34,15 @@ interface ProvidersPanelProps {
   onSetDefault: (provider: AgentProviderId) => Promise<void>;
   /** Checks a provider again, bypassing its retry cooldown. */
   onRetryProvider: (provider: AgentProviderId) => Promise<void>;
-  onClose: () => void;
+  /**
+   * "manage" is the Providers screen. "setup" is first-run setup: the person adds one or more
+   * providers before starting, and `footer` holds its Continue button.
+   */
+  variant?: "manage" | "setup";
+  /** Closes the Providers screen; Escape calls it too. Setup has no close. */
+  onClose?: () => void;
+  /** Replaces the Close button. */
+  footer?: JSX.Element;
 }
 
 /** Where a provider's card is listed. */
@@ -64,6 +73,7 @@ function sectionOf(state: AgentProviderState): ProviderSection {
  * Each section is a list of provider cards, so other kinds of provider can get their own section.
  */
 export function ProvidersPanel(props: ProvidersPanelProps) {
+  const setup = () => props.variant === "setup";
   const [expanded, setExpanded] = createSignal<ReadonlySet<AgentProviderId>>(new Set());
   const [checking, setChecking] = createSignal<ReadonlySet<AgentProviderId>>(new Set());
   const [cardErrors, setCardErrors] = createSignal<Partial<Record<AgentProviderId, string>>>({});
@@ -197,10 +207,10 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
     // Escape closes this panel only: caught first, it never reaches the window's other handlers
     // (the conversation's browser panel, the sidebar's menus).
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || !props.onClose) return;
       event.stopImmediatePropagation();
       event.preventDefault();
-      props.onClose();
+      props.onClose?.();
     };
     window.addEventListener("focus", handleFocus);
     window.addEventListener("keydown", handleKeyDown, { capture: true });
@@ -303,7 +313,9 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
               <small class="provider-card-message">
                 {busy()
                   ? `${APP_NAME} is checking ${label}…`
-                  : `${APP_NAME} checks ${label} when an agent uses it.`}
+                  : setup()
+                    ? `Check ${label} now to add it.`
+                    : `${APP_NAME} checks ${label} when an agent uses it.`}
               </small>
             </Show>
           </span>
@@ -427,20 +439,46 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
         tabIndex={-1}
       >
         <header class="initial-setup-header">
-          <p class="initial-setup-eyebrow">{APP_NAME}</p>
-          <h1 id="providers-title">Providers</h1>
-          <p id="providers-description" class="initial-setup-intro">
-            The AI providers your agents run on. {APP_NAME} uses each provider's own app on this
-            computer and the account you signed in with there.
-          </p>
+          <Show when={setup()} fallback={<p class="initial-setup-eyebrow">{APP_NAME}</p>}>
+            <p class="initial-setup-eyebrow">
+              <BastionMark />
+              {APP_NAME} setup
+            </p>
+          </Show>
+          <h1 id="providers-title">{setup() ? "Add your providers" : "Providers"}</h1>
+          <Show
+            when={setup()}
+            fallback={
+              <p id="providers-description" class="initial-setup-intro">
+                The AI providers your agents run on. {APP_NAME} uses each provider's own app on this
+                computer and the account you signed in with there.
+              </p>
+            }
+          >
+            <p id="providers-description" class="initial-setup-intro">
+              The AI providers your agents run on. Connect at least one to start. You can add as
+              many as you like, now or later from Providers, and each agent can use a different one.
+            </p>
+          </Show>
         </header>
 
         <section class="providers-section" aria-labelledby="providers-connected-title">
-          <h2 id="providers-connected-title">Connected</h2>
+          <h2>
+            <span id="providers-connected-title">Connected</span>
+            <Show when={connected().length}>
+              <span class="providers-section-count" aria-hidden="true">
+                {connected().length}
+              </span>
+            </Show>
+          </h2>
           <Show
             when={connected().length}
             fallback={
-              <p class="connections-empty">No provider is connected yet. Connect one below.</p>
+              <p class="connections-empty">
+                {setup()
+                  ? "No provider is connected yet. Connect at least one below to continue."
+                  : "No provider is connected yet. Connect one below."}
+              </p>
             }
           >
             <ul class="provider-card-list">
@@ -459,7 +497,9 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
         </Show>
 
         <section class="providers-section" aria-labelledby="providers-add-title">
-          <h2 id="providers-add-title">Add a provider</h2>
+          <h2 id="providers-add-title">
+            {connected().length ? "Add more providers" : "Add a provider"}
+          </h2>
           <Show
             when={toAdd().length}
             fallback={
@@ -491,11 +531,22 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
           </p>
         </Show>
 
-        <div class="initial-setup-actions">
-          <button type="button" class="initial-setup-secondary" onClick={() => props.onClose()}>
-            Close
-          </button>
-        </div>
+        <Show
+          when={props.footer}
+          fallback={
+            <div class="initial-setup-actions">
+              <button
+                type="button"
+                class="initial-setup-secondary"
+                onClick={() => props.onClose?.()}
+              >
+                Close
+              </button>
+            </div>
+          }
+        >
+          {props.footer}
+        </Show>
       </section>
     </main>
   );
