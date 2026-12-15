@@ -2,6 +2,7 @@ import { For, type JSX, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
 import {
   canRetryStep,
+  canStopStep,
   runState,
   stepQueuePosition,
   WORKFLOW_INPUT_STATE_LABELS,
@@ -26,6 +27,13 @@ export interface WorkflowRunViewProps {
   /** Opens a step session beside its agent. */
   onOpenStepSession?: (run: WorkflowRun, sessionId: string) => void;
   onRetryStep: (run: WorkflowRun) => void;
+  /**
+   * Why this run's step cannot be retried although it failed or was interrupted (its workflow was
+   * removed or needs review); null or absent when it can. "Retry step" is then not offered.
+   */
+  retryBlocked?: string | null;
+  /** Stops the step working now: it ends interrupted and can be retried. */
+  onStopStep?: (run: WorkflowRun) => void;
 }
 
 export function formatRunTime(iso: string | undefined): string {
@@ -67,6 +75,16 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
   const agent = (botId: string) => props.agentName(botId) ?? "Deleted agent";
   const position = () => stepQueuePosition(props.runs, run());
   const stepSession = () => run().step.sessionId;
+  /** Why the routine's reply cannot be opened; null when it can. */
+  const sourceReplyBlock = () => {
+    if (!run().input.replyMessageId) {
+      return run().input.state === "waiting"
+        ? "The routine's agent has not replied yet."
+        : "This run has no reply from the routine's agent.";
+    }
+    if (props.agentName(run().input.botId) === null) return "The routine's agent was deleted.";
+    return null;
+  };
   const stepNotStarted = () => run().input.state !== "completed" && run().step.state === "pending";
 
   return (
@@ -105,9 +123,17 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
           <dl class="workflow-run-facts">
             <Fact label="Agent">{agent(run().input.botId)}</Fact>
             <Fact label="Trigger">{run().input.trigger}</Fact>
-            <Fact label="Started">{formatRunTime(run().input.openedAt)}</Fact>
-            <Fact label="Ended">{formatRunTime(run().input.endedAt)}</Fact>
+            <Fact label="Triggered">{formatRunTime(run().input.triggeredAt)}</Fact>
+            <Fact label="Queued for the agent">{formatRunTime(run().input.deliveredAt)}</Fact>
+            <Fact label="Run opened">{formatRunTime(run().input.openedAt)}</Fact>
+            <Fact label={run().input.state === "completed" ? "Reply received" : "Ended"}>
+              {formatRunTime(run().input.endedAt)}
+            </Fact>
           </dl>
+          <p class="connections-note workflow-run-note">
+            When the agent's turn started is not recorded. The last time is when this workflow
+            learned how the routine's turn ended.
+          </p>
           <Show when={run().input.reason}>
             {(reason) => (
               <p class="connection-reason workflow-run-reason" role="status">
@@ -122,12 +148,8 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
             <button
               type="button"
               class="mac-permission-action"
-              disabled={!props.onOpenSourceReply || props.agentName(run().input.botId) === null}
-              title={
-                props.agentName(run().input.botId) === null
-                  ? "The routine's agent was deleted."
-                  : undefined
-              }
+              disabled={!props.onOpenSourceReply || sourceReplyBlock() !== null}
+              title={sourceReplyBlock() ?? undefined}
               onClick={() => props.onOpenSourceReply?.(run())}
             >
               Open source reply
@@ -169,14 +191,30 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                 <button
                   type="button"
                   class="mac-permission-action"
-                  disabled={!props.onOpenStepSession || props.agentName(run().step.botId) === null}
+                  disabled={!props.onOpenStepSession}
+                  title={
+                    props.agentName(run().step.botId) === null
+                      ? "The step's agent was deleted. The session opens as it was saved."
+                      : undefined
+                  }
                   onClick={() => props.onOpenStepSession?.(run(), sessionId())}
                 >
                   Open step session
                 </button>
               )}
             </Show>
-            <Show when={canRetryStep(run())}>
+            <Show when={canStopStep(run()) && props.onStopStep}>
+              <button
+                type="button"
+                class="mac-permission-action"
+                disabled={props.busy}
+                title="Ends this step as interrupted: no result and no e-mail. You can retry it afterwards."
+                onClick={() => props.onStopStep?.(run())}
+              >
+                Stop step
+              </button>
+            </Show>
+            <Show when={canRetryStep(run()) && !props.retryBlocked}>
               <button
                 type="button"
                 class="mac-permission-action"
@@ -188,6 +226,13 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
               </button>
             </Show>
           </div>
+          <Show when={canRetryStep(run()) && props.retryBlocked}>
+            {(blocked) => (
+              <p class="connections-note workflow-run-retry-blocked" role="status">
+                {blocked()}
+              </p>
+            )}
+          </Show>
           <Show when={run().sessions.length > 1}>
             <ul class="workflow-run-attempts" aria-label="Earlier attempts">
               <For each={run().sessions.filter((session) => session.id !== stepSession())}>
@@ -200,7 +245,7 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                     <button
                       type="button"
                       class="mac-permission-action"
-                      disabled={!props.onOpenStepSession || props.agentName(session.botId) === null}
+                      disabled={!props.onOpenStepSession}
                       onClick={() => props.onOpenStepSession?.(run(), session.id)}
                     >
                       Open attempt {session.attempt}

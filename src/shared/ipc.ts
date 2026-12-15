@@ -90,6 +90,7 @@ export const IPC_CHANNELS = {
   workflowsSetPaused: "workflows:set-paused",
   workflowsRemove: "workflows:remove",
   workflowsRetryStep: "workflows:retry-step",
+  workflowsStopStep: "workflows:stop-step",
   workflowsSession: "workflows:session",
   emailBoard: "email:board",
   emailConnect: "email:connect",

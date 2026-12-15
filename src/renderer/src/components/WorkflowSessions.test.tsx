@@ -140,7 +140,10 @@ beforeEach(() => {
     configurable: true,
     value: {
       research: { board: vi.fn(), conversation: vi.fn(async () => stepSnapshot("x")) },
-      workflows: { session: vi.fn(async (sessionId: string) => snapshotFor(sessionId)) },
+      workflows: {
+        session: vi.fn(async (sessionId: string) => snapshotFor(sessionId)),
+        stopStep: vi.fn(async () => undefined),
+      },
     },
   });
 });
@@ -280,6 +283,29 @@ describe("workflow step sessions in the Subagents tab", () => {
     await fireEvent.click(within(pane).getByRole("button", { name: "Back to subagents" }));
     expect(selected()).toBeNull();
     expect(await screen.findByTestId("subagents-list")).toBeInTheDocument();
+  });
+
+  it("stops the working step from its session, and offers it only while it works", async () => {
+    const { setBoard } = renderSubagents(
+      { workflows: [], runs: [workflowRun([session()])] },
+      { selectedSessionId: "run-1-step-1" },
+    );
+    const pane = await screen.findByTestId("workflow-session-pane");
+    vi.mocked(window.openbot.workflows.stopStep).mockRejectedValueOnce(
+      new Error("This step is not working now."),
+    );
+    await fireEvent.click(within(pane).getByRole("button", { name: "Stop step" }));
+    expect(await within(pane).findByRole("alert")).toHaveTextContent("not working now");
+
+    await fireEvent.click(within(pane).getByRole("button", { name: "Stop step" }));
+    await waitFor(() => expect(window.openbot.workflows.stopStep).toHaveBeenCalledTimes(2));
+    expect(window.openbot.workflows.stopStep).toHaveBeenLastCalledWith("run-1");
+
+    setBoard({ workflows: [], runs: [workflowRun([session({ status: "interrupted" })])] });
+    await waitFor(() =>
+      expect(within(pane).queryByRole("button", { name: "Stop step" })).toBeNull(),
+    );
+    expect(within(pane).getByTestId("workflow-session-status")).toHaveTextContent("interrupted");
   });
 
   it("says so when a step session cannot be read", async () => {

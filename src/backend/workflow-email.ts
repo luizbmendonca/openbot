@@ -4,7 +4,7 @@ import type { WorkflowService } from "./workflow-service";
 
 export interface WorkflowEmailPorts {
   publication: Pick<PublicationService, "sendByKey" | "createWorkflowSend">;
-  workflows: Pick<WorkflowService, "completedRuns">;
+  workflows: Pick<WorkflowService, "completedRuns" | "emailHandedOver">;
   log?: (message: string) => void;
 }
 
@@ -49,14 +49,19 @@ export class WorkflowEmailBridge {
     // The version the run started on decides, not what the workflow says now.
     if (!run.result || !run.version.emailResult || !run.emailKey) return;
     if (run.step.state !== "completed") return;
-    if (this.#ports.publication.sendByKey(run.emailKey)) return;
-    await this.#ports.publication.createWorkflowSend({
-      workflowId: run.workflowId,
-      workflowName: run.workflowName,
-      runId: run.id,
-      botId: run.step.botId,
-      text: run.result.text,
-    });
+    // Already told: the send may have left the e-mail history since; it is never made again.
+    if (run.emailHandedAt) return;
+    if (!this.#ports.publication.sendByKey(run.emailKey)) {
+      await this.#ports.publication.createWorkflowSend({
+        workflowId: run.workflowId,
+        workflowName: run.workflowName,
+        runId: run.id,
+        botId: run.step.botId,
+        text: run.result.text,
+      });
+    }
+    // Only now may the run leave the history: its e-mail no longer depends on it.
+    await this.#ports.workflows.emailHandedOver(run.id);
   }
 
   /** One failing send never stops the others. */

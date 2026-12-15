@@ -32,6 +32,8 @@ export const INPUT_ENDED: Record<Exclude<TurnResult["terminal"], "completed">, s
   interrupted: "The routine's turn was interrupted.",
   cancelled: "The routine's request was cancelled before the agent answered.",
 };
+export const INPUT_DELIVERY_GONE =
+  "The routine's request is no longer in its agent's queue, so its reply can no longer be read.";
 export const INPUT_RESEARCH =
   "The routine's agent delegated a research in this turn, so its reply is not the result yet.";
 export const INPUT_RESEARCH_WHO =
@@ -91,7 +93,8 @@ export class WorkflowObserver {
         await this.#guard(() => this.#open(occurrence, board));
       }
       const keys = new Set(this.#ports.workflows.waitingRuns().map((run) => run.sourceKey));
-      for (const key of keys) await this.#guard(() => this.#resolveFromMailbox(key));
+      // Here a delivery that is gone is final: nothing will ever tell how its turn ended.
+      for (const key of keys) await this.#guard(() => this.#resolveFromMailbox(key, true));
     });
   }
 
@@ -120,7 +123,14 @@ export class WorkflowObserver {
     const routine = board.routines.find((candidate) => candidate.id === occurrence.routineId);
     // A deleted routine opens nothing; the workflow that used it asks for review.
     if (!routine) return;
+    const messageId =
+      occurrence.messageId ??
+      this.#ports.mailbox.findByIdempotencyKey(
+        routineSourceKey(occurrence.routineId, occurrence.id),
+      );
+    const delivery = messageId ? this.#ports.mailbox.deliveryForMessage(messageId) : null;
     await this.#ports.workflows.openRuns({
+      deliveredAt: delivery?.createdAt ?? null,
       routineId: occurrence.routineId,
       routineName: routine.name,
       occurrenceId: occurrence.id,
@@ -135,15 +145,24 @@ export class WorkflowObserver {
   }
 
   /** Reads how the routine's mailbox delivery ended, for runs whose turn result was missed. */
-  async #resolveFromMailbox(key: string): Promise<void> {
+  async #resolveFromMailbox(key: string, goneIsFinal = false): Promise<void> {
     const [run] = this.#waiting(key);
     if (!run) return;
     const { mailbox, agents } = this.#ports;
     const messageId = mailbox.findByIdempotencyKey(key);
     const delivery = messageId ? mailbox.deliveryForMessage(messageId) : null;
     if (!delivery) {
-      // Deliveries are removed with their agent; otherwise the result is still to come.
+      // Deliveries are removed with their agent.
       if (!agents.botExists(run.input.botId)) await this.#agentDeleted(key);
+      else if (goneIsFinal) {
+        // The agent exists but its queue no longer holds the request: the run would wait forever.
+        await this.#ports.workflows.settleInput(key, {
+          state: "failed",
+          reason: INPUT_DELIVERY_GONE,
+          whoActs: TRIGGER_AGAIN,
+        });
+      }
+      // Otherwise the delivery is being recorded and its result is still to come.
       return;
     }
     if (

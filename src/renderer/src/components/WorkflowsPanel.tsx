@@ -3,10 +3,13 @@ import type { EmailSend } from "../../../shared/email";
 import type { Routine } from "../../../shared/routines";
 import {
   activationBlock,
+  draftProblem,
   lastRun,
+  retryStepBlock,
   runState,
   sameDefinition,
   WORKFLOW_APP_OPEN_NOTICE,
+  WORKFLOW_DRAFT_PROBLEMS,
   WORKFLOW_NAME_MAX,
   WORKFLOW_REVIEW_REASONS,
   WORKFLOW_RUN_STATE_LABELS,
@@ -325,6 +328,14 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
     );
   }
 
+  /** Stops the step working now: interrupted, retryable; the run is not cancelled. */
+  async function stopStep(target: WorkflowRun): Promise<void> {
+    await act(
+      () => window.openbot.workflows.stopStep(target.id),
+      "Bastion could not stop this step.",
+    );
+  }
+
   return (
     <main class="initial-setup-screen">
       <section
@@ -437,6 +448,8 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                     onOpenSourceReply={props.onOpenSourceReply}
                     onOpenStepSession={props.onOpenStepSession}
                     onRetryStep={(target) => void retryStep(target)}
+                    retryBlocked={retryStepBlock(run(), workflows())}
+                    onStopStep={(target) => void stopStep(target)}
                   />
                 )}
               </Show>
@@ -485,6 +498,13 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                       {(review) => (
                         <small class="connection-reason workflow-review">
                           {WORKFLOW_REVIEW_REASONS[review().reason]}
+                        </small>
+                      )}
+                    </Show>
+                    <Show when={workflow.active && draftProblem(workflow, owners)}>
+                      {(problem) => (
+                        <small class="connection-reason workflow-draft-problem">
+                          Draft: {WORKFLOW_DRAFT_PROBLEMS[problem()]}
                         </small>
                       )}
                     </Show>
@@ -616,6 +636,18 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
         ? `Version ${workflow.active.number} active.`
         : `Version ${workflow.active.number} active, draft not activated. The active version keeps running until you activate this one.`;
     });
+    /**
+     * The saved draft names something deleted, and the form has not replaced it yet. With an
+     * active version this stops nothing; it only blocks activating the draft.
+     */
+    const editingDraftProblem = createMemo(() => {
+      const workflow = editing();
+      if (!workflow?.draft) return null;
+      const problem = draftProblem(workflow, owners);
+      if (problem === "routine-deleted" && current().routineId) return null;
+      if (problem === "agent-deleted" && current().botId) return null;
+      return problem;
+    });
     return (
       <form
         class="routine-form workflow-form"
@@ -632,6 +664,13 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
           {(review) => (
             <p class="connection-reason workflow-review" role="alert">
               Needs review: {WORKFLOW_REVIEW_REASONS[review().reason]}
+            </p>
+          )}
+        </Show>
+        <Show when={editingDraftProblem()}>
+          {(problem) => (
+            <p class="connection-reason workflow-draft-problem" role="alert">
+              Draft: {WORKFLOW_DRAFT_PROBLEMS[problem()]}
             </p>
           )}
         </Show>

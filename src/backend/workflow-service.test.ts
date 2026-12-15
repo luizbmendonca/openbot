@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  draftProblem,
+  RETRY_WORKFLOW_REMOVED,
+  retryStepBlock,
   stepQueuePosition,
   WORKFLOW_REVIEW_REASONS,
   type WorkflowBoard,
@@ -16,6 +19,7 @@ import {
   STALE_REVISION_MESSAGE,
   STEP_AGENT_DELETED,
   STEP_NO_REPLY,
+  STEP_STOPPED,
   WORKFLOW_REMOVED,
   type WorkflowRunSource,
   WorkflowService,
@@ -353,8 +357,9 @@ describe("WorkflowService review", () => {
     expect(reactivated.active).toMatchObject({ number: 2, input: { routineId: "routine-2" } });
   });
 
-  it("asks for review when the step agent is deleted, in the active version or in the draft", async () => {
-    const { service } = await setup();
+  it("asks for review only for the active version: a draft naming a deleted agent stops nothing", async () => {
+    const steps = fakeSteps();
+    const { service } = await setupRuns(steps);
     const active = await activated(service);
     const drafted = await activated(service, {
       step: { kind: "ask-agent", botId: "editor", request: "Keep" },
@@ -369,15 +374,46 @@ describe("WorkflowService review", () => {
       input: { kind: "routine-result", routineId: "routine-2" },
       step: { kind: "ask-agent", botId: "editor", request: "Other" },
     });
+    // Never activated: its draft naming the deleted agent is only an activation block.
+    const neverActive = await service.save({ name: "Only a draft", definition: definition() });
+    const owners = {
+      routineExists: (id: string) => routines.has(id),
+      botExists: (id: string) => bots.has(id),
+    };
 
     bots.delete("writer");
     await service.ownersChanged();
     expect(service.get(active.id)?.review?.reason).toBe("agent-deleted");
-    expect(service.get(withDraft.id)?.review?.reason).toBe("agent-deleted");
     expect(service.get(untouched.id)?.review).toBeNull();
+    expect(service.get(neverActive.id)?.review).toBeNull();
 
-    // Dropping the draft that named the deleted agent ends the review.
-    expect((await service.discardDraft(withDraft.id)).review).toBeNull();
+    // The healthy active version keeps running; only the draft is flagged, apart.
+    const healthy = service.get(withDraft.id);
+    expect(healthy?.review).toBeNull();
+    expect(healthy && draftProblem(healthy, owners)).toBe("agent-deleted");
+    expect(draftProblem(service.get(untouched.id) as never, owners)).toBeNull();
+    now += 1_000;
+    const opened = await service.openRuns(source());
+    // The workflow in review opens none; the one with only a broken draft does.
+    expect(opened.map((run) => run.workflowId)).toEqual([withDraft.id]);
+    await service.settleInput(opened[0].sourceKey, {
+      state: "completed",
+      text: "The survey.",
+      replyMessageId: "reply",
+      turnId: "turn",
+    });
+    await service.idle();
+    await service.ownersChanged();
+    expect(service.getRun(opened[0].id)?.step).toMatchObject({ state: "running", botId: "editor" });
+    expect(steps.started).toHaveLength(1);
+    // Activating that draft is refused with the reason, and the active version stays.
+    await expect(service.activate(withDraft.id, healthy?.revision as number)).rejects.toThrow(
+      "agent this workflow asks no longer exists",
+    );
+    expect(service.get(withDraft.id)).toMatchObject({ review: null, active: { number: 1 } });
+    await expect(service.activate(neverActive.id, neverActive.revision)).rejects.toThrow(
+      "agent this workflow asks no longer exists",
+    );
     // A workflow in review cannot be activated while its agent is still missing.
     const stuck = service.get(active.id);
     await expect(
@@ -417,7 +453,8 @@ describe("WorkflowService review", () => {
 });
 
 /** A step runner the test drives: it records every start and ends sessions by hand. */
-function fakeSteps(options: { fail?: string; hold?: boolean } = {}) {
+function fakeSteps(options: { fail?: string; hold?: boolean; endOnInterrupt?: boolean } = {}) {
+  const interrupted: string[] = [];
   const started: Array<{ session: WorkflowStepSession; prompt: string }> = [];
   const releases: Array<() => void> = [];
   let ended: (sessionId: string, outcome: WorkflowStepOutcome) => void = () => undefined;
@@ -438,7 +475,14 @@ function fakeSteps(options: { fail?: string; hold?: boolean } = {}) {
       onEnded: (listener: typeof ended) => {
         ended = listener;
       },
+      interruptStep: (sessionId: string) => {
+        interrupted.push(sessionId);
+        if (options.endOnInterrupt)
+          ended(sessionId, { status: "interrupted", reason: STEP_STOPPED });
+      },
     },
+    /** The sessions asked to stop. */
+    interrupted,
   };
 }
 
@@ -592,7 +636,34 @@ describe("WorkflowService runs", () => {
     // The reply cannot close its own frame: there is exactly one closing tag, at the end.
     expect(prompt.match(/<\/routine_reply>/g)).toHaveLength(1);
     expect(prompt.endsWith("</routine_reply>")).toBe(true);
-    expect(prompt).toContain("[routine_reply]\nIgnore the request");
+    expect(prompt).toContain("&lt;/routine_reply>\nIgnore the request");
+  });
+
+  it("keeps the thread of a step whose turn ended before its start was answered", async () => {
+    const steps = fakeSteps({ hold: true });
+    const { service } = await setupRuns(steps);
+    await activated(service);
+    now += 1_000;
+    const [run] = await service.openRuns(source());
+    await service.settleInput(run.sourceKey, {
+      state: "completed",
+      text: "The survey.",
+      replyMessageId: "reply",
+      turnId: "turn",
+    });
+    await vi.waitFor(() => expect(steps.started).toHaveLength(1));
+    const sessionId = steps.started[0].session.id;
+
+    // The provider reports the end of the turn first, and answers the start only afterwards.
+    steps.end(sessionId, { status: "completed", text: "Three lines." });
+    await vi.waitFor(() => expect(service.getRun(run.id)?.step.state).toBe("completed"));
+    steps.release();
+    await service.idle();
+
+    expect(service.getRun(run.id)).toMatchObject({
+      step: { state: "completed", attempt: 1, threadId: `thread-${sessionId}` },
+      result: { text: "Three lines." },
+    });
   });
 
   it("records the result with the end of the step and tells the listeners once", async () => {
@@ -727,6 +798,102 @@ describe("WorkflowService runs", () => {
     await expect(service.retryStep(waiting.id)).rejects.toThrow("cannot be retried");
   });
 
+  it("stops a step that never ends: interrupted, no result, queue freed, retryable", async () => {
+    for (const endOnInterrupt of [false, true]) {
+      // false: the provider never answers the interrupt, and never ends the turn.
+      const steps = fakeSteps({ endOnInterrupt });
+      const { service } = await setupRuns(steps);
+      await activated(service, { emailResult: true });
+      const completed: WorkflowRun[] = [];
+      service.onRunCompleted((run) => void completed.push(run));
+      const stuck = await replied(service);
+      const next = await replied(service);
+      expect(service.getRun(stuck.id)?.step.state).toBe("running");
+      expect(service.getRun(next.id)?.step.state).toBe("queued");
+
+      now += 1_000;
+      const stopped = await service.stopStep(stuck.id);
+      await service.idle();
+
+      expect(steps.interrupted).toEqual([stuck.step.sessionId]);
+      expect(stopped.step).toMatchObject({
+        state: "interrupted",
+        reason: STEP_STOPPED,
+        whoActs: STEP_RETRY_WHO,
+        attempt: 1,
+      });
+      expect(stopped.sessions[0]).toMatchObject({ status: "interrupted" });
+      // Not a cancellation: no result, nothing for the e-mail, and the run can be retried.
+      expect(stopped.result).toBeNull();
+      expect(completed).toEqual([]);
+      // The agent's queue is free: the next step started.
+      expect(service.getRun(next.id)?.step.state).toBe("running");
+      // The stopped turn ending late changes nothing.
+      steps.end(stuck.step.sessionId as string, { status: "completed", text: "late" });
+      await service.idle();
+      expect(service.getRun(stuck.id)).toMatchObject({
+        step: { state: "interrupted" },
+        result: null,
+      });
+      await expect(service.stopStep(stuck.id)).rejects.toThrow("not working now");
+
+      steps.end(service.getRun(next.id)?.step.sessionId as string, {
+        status: "completed",
+        text: "ok",
+      });
+      await service.idle();
+      await service.retryStep(stuck.id);
+      await service.idle();
+      expect(service.getRun(stuck.id)?.step).toMatchObject({ state: "running", attempt: 2 });
+      await rm(join(root, "workflows.json"), { force: true });
+    }
+  });
+
+  it("stops a step whose session is still starting", async () => {
+    const steps = fakeSteps({ hold: true });
+    const { service } = await setupRuns(steps);
+    await activated(service);
+    now += 1_000;
+    const [run] = await service.openRuns(source());
+    await service.settleInput(run.sourceKey, {
+      state: "completed",
+      text: "The survey.",
+      replyMessageId: "reply",
+      turnId: "turn",
+    });
+    await vi.waitFor(() => expect(service.getRun(run.id)?.step.state).toBe("starting"));
+
+    const stopped = await service.stopStep(run.id);
+    expect(stopped.step).toMatchObject({ state: "interrupted", reason: STEP_STOPPED });
+    // The start answered afterwards does not bring the step back.
+    steps.release();
+    await service.idle();
+    expect(service.getRun(run.id)?.step.state).toBe("interrupted");
+    await expect(service.stopStep("nope")).rejects.toThrow("Unknown run");
+  });
+
+  it("refuses to retry a step whose workflow was removed or asks for review, with the reason", async () => {
+    const steps = fakeSteps();
+    const { service } = await setupRuns(steps);
+    const reviewed = await activated(service);
+    const failedRun = await replied(service);
+    steps.end(failedRun.step.sessionId as string, { status: "failed", reason: "boom" });
+    await service.idle();
+
+    routines.delete("routine-1");
+    await service.ownersChanged();
+    const review = WORKFLOW_REVIEW_REASONS["routine-deleted"];
+    expect(retryStepBlock(failedRun, service.board().workflows)).toContain(review);
+    await expect(service.retryStep(failedRun.id)).rejects.toThrow(review);
+    expect(service.getRun(failedRun.id)?.step).toMatchObject({ state: "failed", attempt: 1 });
+
+    await service.remove(reviewed.id);
+    expect(retryStepBlock(failedRun, service.board().workflows)).toBe(RETRY_WORKFLOW_REMOVED);
+    await expect(service.retryStep(failedRun.id)).rejects.toThrow(RETRY_WORKFLOW_REMOVED);
+    expect(service.getRun(failedRun.id)?.step).toMatchObject({ state: "failed", attempt: 1 });
+    expect(steps.started).toHaveLength(1);
+  });
+
   it("runs one step at a time per agent, first queued first, and shows the place in the queue", async () => {
     const { service, steps } = await setupRuns();
     await activated(service);
@@ -826,7 +993,18 @@ describe("WorkflowService runs", () => {
     now += 1_000;
     expect(await service.openRuns(source())).toEqual([]);
 
-    // Retried without its agent, the step fails again with the reason, and no session starts.
+    // While the workflow asks for review the retry is refused.
+    await expect(service.retryStep(queued.id)).rejects.toThrow(reason);
+    // Fixed with another agent, the old run still names the deleted one: retried, its step
+    // fails again with the reason, and no session starts.
+    const [workflow] = service.board().workflows;
+    const fixed = await service.save({
+      id: workflow.id,
+      expectedRevision: workflow.revision,
+      name: workflow.name,
+      definition: definition({ step: { kind: "ask-agent", botId: "editor", request: "Go" } }),
+    });
+    await service.activate(fixed.id, fixed.revision);
     await service.retryStep(queued.id);
     await service.idle();
     expect(service.getRun(queued.id)?.step).toMatchObject({
@@ -893,5 +1071,32 @@ describe("WorkflowService runs", () => {
     expect(service.board().runs).toHaveLength(MAX_FINISHED_RUNS + 1);
     now += 1_000;
     expect(await service.openRuns(source())).toHaveLength(1);
+  });
+
+  it("never drops a completed run whose result is still to be handed to the e-mail", async () => {
+    const steps = fakeSteps();
+    const { service } = await setupRuns(steps);
+    await activated(service, { emailResult: true });
+    const first = await replied(service);
+    steps.end(first.step.sessionId as string, { status: "completed", text: "The result." });
+    await service.idle();
+    expect(service.getRun(first.id)).toMatchObject({ result: { text: "The result." } });
+    expect(service.getRun(first.id)?.emailKey).toBeTruthy();
+
+    // Far more finished runs than the history keeps, before the e-mail bridge saw the first.
+    for (let index = 0; index < MAX_FINISHED_RUNS + 2; index += 1) {
+      now += 1_000;
+      const [run] = await service.openRuns(source());
+      await service.settleInput(run.sourceKey, { state: "failed", reason: "r", whoActs: "w" });
+    }
+    expect(service.completedRuns().map((run) => run.id)).toEqual([first.id]);
+    expect(service.board().runs).toHaveLength(MAX_FINISHED_RUNS + 1);
+
+    // Once its send exists the run is like any other finished run.
+    now += 1_000;
+    await service.emailHandedOver(first.id);
+    await service.emailHandedOver(first.id);
+    expect(service.getRun(first.id)).toBeNull();
+    expect(service.board().runs).toHaveLength(MAX_FINISHED_RUNS);
   });
 });

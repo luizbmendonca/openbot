@@ -150,12 +150,16 @@ export function ResultsPanel(props: ResultsPanelProps) {
                       type="button"
                       class="mac-permission-action"
                       disabled={
-                        !props.onOpenSourceReply || props.agentName(run.input.botId) === null
+                        !props.onOpenSourceReply ||
+                        !run.input.replyMessageId ||
+                        props.agentName(run.input.botId) === null
                       }
                       title={
                         props.agentName(run.input.botId) === null
                           ? "The routine's agent was deleted."
-                          : undefined
+                          : !run.input.replyMessageId
+                            ? "This run has no reply from the routine's agent."
+                            : undefined
                       }
                       onClick={() => props.onOpenSourceReply?.(run)}
                     >
@@ -164,14 +168,10 @@ export function ResultsPanel(props: ResultsPanelProps) {
                     <button
                       type="button"
                       class="mac-permission-action"
-                      disabled={
-                        !props.onOpenStepSession ||
-                        !run.result ||
-                        props.agentName(run.step.botId) === null
-                      }
+                      disabled={!props.onOpenStepSession || !run.result}
                       title={
                         props.agentName(run.step.botId) === null
-                          ? "The step's agent was deleted."
+                          ? "The step's agent was deleted. The session opens as it was saved."
                           : undefined
                       }
                       onClick={() =>

@@ -21,6 +21,7 @@ function setup() {
     setPaused: vi.fn(async () => ({ id: "w1" })),
     remove: vi.fn(async () => ({ workflows: [], runs: [] })),
     retryStep: vi.fn(async () => ({ id: "run-1" })),
+    stopStep: vi.fn(async () => ({ id: "run-1" })),
   };
   const session = vi.fn(async (sessionId: string) => ({
     botId: "writer",
@@ -55,6 +56,7 @@ describe("workflow IPC handlers", () => {
         IPC_CHANNELS.workflowsSetPaused,
         IPC_CHANNELS.workflowsRemove,
         IPC_CHANNELS.workflowsRetryStep,
+        IPC_CHANNELS.workflowsStopStep,
         IPC_CHANNELS.workflowsSession,
       ].sort(),
     );
@@ -111,6 +113,12 @@ describe("workflow IPC handlers", () => {
     expect(service.remove).toHaveBeenCalledWith("w1");
     await call(IPC_CHANNELS.workflowsRetryStep, "run-1");
     expect(service.retryStep).toHaveBeenCalledWith("run-1");
+    await call(IPC_CHANNELS.workflowsStopStep, "run-1");
+    expect(service.stopStep).toHaveBeenCalledWith("run-1");
+    expect(IPC_CHANNELS.workflowsStopStep).toBe("workflows:stop-step");
+    await expect(call(IPC_CHANNELS.workflowsStopStep, 7)).rejects.toThrow("runId");
+    await expect(call(IPC_CHANNELS.workflowsStopStep, "")).rejects.toThrow("runId");
+    expect(service.stopStep).toHaveBeenCalledTimes(1);
     await expect(call(IPC_CHANNELS.workflowsSession, "session-1")).resolves.toMatchObject({
       sessionId: "session-1",
     });

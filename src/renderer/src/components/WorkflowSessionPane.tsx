@@ -1,11 +1,13 @@
-import { createEffect, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import type { AttachmentSummary } from "../../../shared/ipc";
 import {
+  canStopStep,
   WORKFLOW_SESSION_STATUS_LABELS,
   type WorkflowRun,
   type WorkflowStepSession,
 } from "../../../shared/workflows";
 import type { BotProfile } from "../data";
+import { errorMessage } from "../errors";
 import type { WorkflowSessionStore } from "../workflow-sessions";
 import { MessageList } from "./MessageList";
 
@@ -32,6 +34,8 @@ export interface WorkflowSessionPaneProps {
   bots: BotProfile[];
   sessions: WorkflowSessionStore;
   onBack: () => void;
+  /** What the back button is called; "Back to subagents" beside an agent. */
+  backLabel?: string;
   onSelectAgent: (botId: string) => void;
   onOpenLink: (url: string) => void;
   onPreview: (attachment: AttachmentSummary) => void;
@@ -46,9 +50,30 @@ export function WorkflowSessionPane(props: WorkflowSessionPaneProps) {
   const messages = () => props.sessions.messages(props.session.id);
   const running = () => props.session.status === "running";
 
+  const [stopping, setStopping] = createSignal(false);
+  const [stopError, setStopError] = createSignal("");
+  /** This session is the attempt its run's step is working on now. */
+  const stoppable = () =>
+    Boolean(props.run && props.run.step.sessionId === props.session.id && canStopStep(props.run));
+
   createEffect(() => {
     void props.sessions.load(props.session.id);
   });
+
+  /** Ends the step as interrupted (retryable from its run); the run itself is not cancelled. */
+  async function stopStep(): Promise<void> {
+    const run = props.run;
+    if (!run || stopping()) return;
+    setStopping(true);
+    setStopError("");
+    try {
+      await window.openbot.workflows.stopStep(run.id);
+    } catch (cause) {
+      setStopError(errorMessage(cause, "Bastion could not stop this step."));
+    } finally {
+      setStopping(false);
+    }
+  }
 
   return (
     <section
@@ -61,7 +86,7 @@ export function WorkflowSessionPane(props: WorkflowSessionPaneProps) {
         <button
           type="button"
           class="agent-settings-nav-button"
-          aria-label="Back to subagents"
+          aria-label={props.backLabel ?? "Back to subagents"}
           onClick={() => props.onBack()}
         >
           <svg
@@ -79,6 +104,17 @@ export function WorkflowSessionPane(props: WorkflowSessionPaneProps) {
         </button>
         <h2 title={props.session.title}>{props.session.title}</h2>
         <WorkflowSessionStatusChip status={props.session.status} />
+        <Show when={stoppable()}>
+          <button
+            type="button"
+            class="mac-permission-action"
+            disabled={stopping()}
+            title="Ends this step as interrupted: no result and no e-mail. You can retry it from its run."
+            onClick={() => void stopStep()}
+          >
+            Stop step
+          </button>
+        </Show>
       </header>
 
       <div class="child-session-scroll">
@@ -92,6 +128,11 @@ export function WorkflowSessionPane(props: WorkflowSessionPaneProps) {
           </small>
           <Show when={props.run?.step.sessionId === props.session.id && props.run?.step.reason}>
             {(reason) => <small class="connection-reason">{reason()}</small>}
+          </Show>
+          <Show when={stopError()}>
+            <small class="connection-reason" role="alert">
+              {stopError()}
+            </small>
           </Show>
         </section>
 

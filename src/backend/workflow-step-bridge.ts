@@ -22,7 +22,11 @@ import {
   type TurnResponse,
 } from "./protocol";
 import { type ChildThreadBase, RESEARCH_CHILD_CODEX_CONFIG } from "./research-bridge";
-import type { WorkflowStepOutcome, WorkflowStepRunner } from "./workflow-service";
+import {
+  STEP_STOPPED,
+  type WorkflowStepOutcome,
+  type WorkflowStepRunner,
+} from "./workflow-service";
 import type { WorkflowStepConversations } from "./workflow-step-conversations";
 
 export interface WorkflowStepBridgeOptions {
@@ -66,6 +70,8 @@ interface StepThread {
   error: string | null;
   /** A sub-agent was refused: the turn's end is a failure whatever its status. */
   refused: boolean;
+  /** Stopped before its turn's id was known: the turn is interrupted as soon as it is. */
+  stopped: boolean;
 }
 
 type TextResult = { success: boolean; contentItems: Array<{ type: "inputText"; text: string }> };
@@ -87,6 +93,8 @@ export class WorkflowStepBridge implements WorkflowStepRunner {
   readonly #listeners = new Set<(sessionId: string, outcome: WorkflowStepOutcome) => void>();
   /** Step thread/start requests not answered yet. */
   #pendingStarts = 0;
+  /** Sessions stopped before their thread existed: their start is given up. */
+  readonly #stoppedEarly = new Set<string>();
   /** The clients those unanswered thread/start requests went to. */
   readonly #startingOn: AgentClient[] = [];
   readonly #tasks = new Set<Promise<unknown>>();
@@ -140,6 +148,7 @@ export class WorkflowStepBridge implements WorkflowStepRunner {
   }): Promise<{ threadId: string }> {
     const { session, prompt } = input;
     const chats = this.#options.conversations;
+    this.#stoppedEarly.delete(session.id);
     chats.begin(session, prompt);
     try {
       const agent = this.#options.bots().find((bot) => bot.id === session.botId);
@@ -168,12 +177,15 @@ export class WorkflowStepBridge implements WorkflowStepRunner {
         this.#startingOn.splice(this.#startingOn.indexOf(client), 1);
       }
       const threadId = response.thread.id;
+      // Stopped while its thread was being opened: no turn is started on it.
+      if (this.#stoppedEarly.delete(session.id)) throw new Error(STEP_STOPPED);
       const step: StepThread = {
         sessionId: session.id,
         client,
         turnId: null,
         error: null,
         refused: false,
+        stopped: false,
       };
       // Registered before the turn starts, so no step event can reach an agent's conversation.
       this.#steps.set(threadId, step);
@@ -195,6 +207,10 @@ export class WorkflowStepBridge implements WorkflowStepRunner {
         if (this.#steps.get(threadId) === step) {
           step.turnId ??= turn.turn.id;
           chats.turnStarted(session.id, turn.turn.id);
+        } else if (step.stopped && !step.turnId) {
+          // Stopped before the turn's id was known: the turn is asked to stop now.
+          step.stopped = false;
+          this.#interruptTurn(step, threadId, turn.turn.id);
         }
         return { threadId };
       } catch (error) {
@@ -207,6 +223,42 @@ export class WorkflowStepBridge implements WorkflowStepRunner {
       chats.finish(session.id);
       throw error;
     }
+  }
+
+  /**
+   * WorkflowStepRunner.interruptStep: asks the provider to stop the step's turn (turn/interrupt,
+   * as for a research child) and ends the session here at once, as interrupted. The provider's
+   * answer is not waited for: a turn that never ends still frees the step. Later events of the
+   * thread are swallowed and never reach an agent.
+   */
+  interruptStep(sessionId: string): void {
+    const live = [...this.#steps].find(([, step]) => step.sessionId === sessionId);
+    if (!live) {
+      // Its thread is not open yet: the start is given up as soon as it is.
+      this.#stoppedEarly.add(sessionId);
+      return;
+    }
+    const [threadId, step] = live;
+    const turnId = step.turnId;
+    if (turnId) {
+      this.#options.browser.endControl(threadId, turnId);
+      this.#options.conversations.turnEnded(sessionId, turnId, "interrupted");
+      this.#interruptTurn(step, threadId, turnId);
+      step.turnId = null;
+    } else step.stopped = true;
+    this.#options.conversations.recordNotice(
+      sessionId,
+      `${sessionId}:stopped`,
+      STEP_STOPPED,
+      turnId ?? undefined,
+    );
+    this.#end(threadId, step, { status: "interrupted", reason: STEP_STOPPED });
+  }
+
+  /** Best effort: the step has ended here whatever the provider answers, or never answers. */
+  #interruptTurn(step: StepThread, threadId: string, turnId: string): void {
+    if (!step.client.running) return;
+    this.#track(step.client.request("turn/interrupt", { threadId, turnId }));
   }
 
   /** The provider process of some steps exited: they end interrupted, never run again by itself. */

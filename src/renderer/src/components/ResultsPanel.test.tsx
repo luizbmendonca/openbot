@@ -260,11 +260,17 @@ describe("ResultsPanel", () => {
     expect(handlers.onOpenRun).toHaveBeenCalledWith(expect.objectContaining({ id: "run-b" }));
   });
 
-  it("does not offer to open what a deleted agent had, but still opens the run", async () => {
+  it("does not offer the conversation of a deleted agent, but opens its saved session and the run", async () => {
     renderPanel({ bots: {} });
     const [first] = await items();
     expect(within(first).getByRole("button", { name: "Open source reply" })).toBeDisabled();
-    expect(within(first).getByRole("button", { name: "Open step session" })).toBeDisabled();
+    // The saved session of a deleted agent still opens.
+    const session = within(first).getByRole("button", { name: "Open step session" });
+    expect(session).toBeEnabled();
+    expect(session).toHaveAttribute(
+      "title",
+      "The step's agent was deleted. The session opens as it was saved.",
+    );
     expect(within(first).getByRole("button", { name: "Open run" })).toBeEnabled();
     expect(first).toHaveTextContent("by a deleted agent");
   });

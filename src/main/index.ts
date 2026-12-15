@@ -97,6 +97,7 @@ import { parseUpdateBot } from "./update-bot-input";
 import { UpdateService, updateModeFor } from "./update-service";
 import { resolveUserDataPath } from "./user-data";
 import { registerWorkflowHandlers } from "./workflow-ipc";
+import { WorkflowStartGate } from "./workflow-start";
 
 app.setName(APP_NAME);
 // Pin userData before anything reads it: the default would follow the new product name.
@@ -727,11 +728,15 @@ if (!hasSingleInstanceLock) {
           (result) => observer.handleTurnResult(result),
         ]),
       );
-      const workflowOwnersChanged = () =>
-        workflows
-          .ownersChanged()
-          .then(() => observer.ownersChanged())
-          .catch((error) => console.error("Unable to review workflows:", error));
+      // Nothing is started or reviewed until the agents loaded: with a failed load the agent
+      // list is empty, and every workflow and waiting run would look like its agent was deleted.
+      const workflowStart = new WorkflowStartGate({
+        // Review what was deleted while the app was closed, run the steps left queued, then
+        // catch up on what the routines did meanwhile.
+        start: () => workflows.start().then(() => observer.sweep()),
+        ownersChanged: () => workflows.ownersChanged().then(() => observer.ownersChanged()),
+      });
+      const workflowOwnersChanged = () => workflowStart.ownersChanged();
       routines.onChanged(workflowOwnersChanged);
       const { autoUpdater } = electronUpdater;
       appOrigin = await readAppOrigin({
@@ -761,7 +766,12 @@ if (!hasSingleInstanceLock) {
       });
       updateService.on("status", forwardUpdateStatus);
       updateService.start();
-      const agentInitialization = new AgentInitializationGate(() => service.initialize());
+      const agentInitialization = new AgentInitializationGate(() =>
+        service.initialize().then(() => {
+          // Also after a retry that follows a failed start.
+          if (!shutdownStarted) void workflowStart.agentsLoaded();
+        }),
+      );
       registerIpcHandlers(service, mailboxStore, browserHost, updateService, setupFile, () =>
         agentInitialization.start(),
       );
@@ -795,12 +805,7 @@ if (!hasSingleInstanceLock) {
         // Routines start once the agents settled: deliveries queue even without a provider.
         .finally(() => {
           if (shutdownStarted) return;
-          // Only now is the agent list known: review what was deleted while the app was closed,
-          // run the steps left queued, then catch up on what the routines did meanwhile.
-          workflows
-            .start()
-            .then(() => observer.sweep())
-            .catch((error) => console.error("Unable to start workflows:", error));
+          // Workflows start from the agent initialization itself, and only when it succeeded.
           routines.start().catch((error) => console.error("Unable to start routines:", error));
           research
             .start()

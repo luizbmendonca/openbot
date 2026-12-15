@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import {
   activationBlock,
   canRetryStep,
+  canStopStep,
   definitionOf,
   isRunFinished,
   observingSince,
+  retryStepBlock,
   reviewReason,
   routineSourceKey,
   sameDefinition,
@@ -39,6 +41,11 @@ export interface WorkflowStepRunner {
   start(input: { session: WorkflowStepSession; prompt: string }): Promise<{ threadId: string }>;
   /** Tells how a started session ended, once. */
   onEnded(listener: (sessionId: string, outcome: WorkflowStepOutcome) => void): void;
+  /**
+   * Stops the session of an attempt, started or still starting: its turn is asked to stop and the
+   * session ends here at once, whether or not the provider ever answers.
+   */
+  interruptStep(sessionId: string): void;
 }
 
 /** What the workflow service needs to know about the things a workflow names. */
@@ -61,6 +68,8 @@ export interface WorkflowRunSource {
   botId: string;
   /** When the occurrence was created; one created before a workflow observed opens no run. */
   createdAt: string;
+  /** When the routine's request entered its agent's queue, when known. */
+  deliveredAt?: string | null;
 }
 
 /** How the routine's turn for an occurrence ended, for the runs waiting on it. */
@@ -79,6 +88,7 @@ export const MAX_FINISHED_RUNS = 200;
 export const STEP_AGENT_DELETED = "The agent this step asks was deleted before the step started.";
 export const WORKFLOW_REMOVED = "The workflow was removed before this step started.";
 export const STEP_NO_REPLY = "The agent finished the step without a reply.";
+export const STEP_STOPPED = "You stopped this step. It left no result and sent no e-mail.";
 const REVIEW_WHO =
   "You: fix the workflow and activate it. The routine's next reply starts a new run.";
 
@@ -124,6 +134,26 @@ export class WorkflowService {
   /** The runs that have a result, oldest first. */
   completedRuns(): WorkflowRun[] {
     return structuredClone(this.#store.state.runs.filter((run) => run.result !== null));
+  }
+
+  /**
+   * Records that the e-mail send of a run's result exists. Only then may the run leave the
+   * history: a completed run that sends its result is kept until this was called for it.
+   */
+  async emailHandedOver(runId: string): Promise<void> {
+    const pending = (run: WorkflowRun) => run.id === runId && !run.emailHandedAt;
+    if (!this.#store.state.runs.some(pending)) return;
+    const stamp = this.#stamp();
+    await this.#store.update(
+      (state) => {
+        const run = state.runs.find(pending);
+        if (!run) return false;
+        run.emailHandedAt = stamp;
+        prune(state);
+        return true;
+      },
+      (changed) => changed,
+    );
   }
 
   /** The runs whose routine has not replied yet, oldest first. */
@@ -360,7 +390,9 @@ export class WorkflowService {
               trigger: source.trigger,
               botId: source.botId,
               state: "waiting",
+              triggeredAt: source.createdAt,
               openedAt: stamp,
+              ...(source.deliveredAt ? { deliveredAt: source.deliveredAt } : {}),
             },
             step: {
               botId: workflow.active.step.botId,
@@ -435,6 +467,9 @@ export class WorkflowService {
       const found = state.runs.find((candidate) => candidate.id === runId);
       if (!found) throw new Error("Unknown run.");
       if (!canRetryStep(found)) throw new Error("This step cannot be retried.");
+      // A removed workflow runs nothing more; one asking for review runs nothing until fixed.
+      const blocked = retryStepBlock(found, state.workflows);
+      if (blocked) throw new Error(blocked);
       found.step.state = "queued";
       found.step.queuedAt = stamp;
       found.step.threadId = null;
@@ -450,9 +485,33 @@ export class WorkflowService {
   }
 
   /**
+   * Stops the step working now. It ends interrupted at once, even if the provider never answers:
+   * no result, no e-mail, the next step queued for its agent starts, and the step can be retried.
+   * This is not a cancellation of the run.
+   */
+  async stopStep(runId: string): Promise<WorkflowRun> {
+    requireId(runId, "run id");
+    const run = this.#store.state.runs.find((candidate) => candidate.id === runId);
+    if (!run) throw new Error("Unknown run.");
+    const sessionId = run.step.sessionId;
+    if (!canStopStep(run) || !sessionId) throw new Error("This step is not working now.");
+    try {
+      this.#ports.steps?.interruptStep(sessionId);
+    } catch (error) {
+      console.error("Workflow step could not be interrupted:", error);
+    }
+    // The end is recorded here whatever the provider does; a later end of this session is ignored.
+    await this.#endStep(sessionId, { status: "interrupted", reason: STEP_STOPPED });
+    const stopped = this.getRun(runId);
+    if (!stopped) throw new Error("Unknown run.");
+    return stopped;
+  }
+
+  /**
    * Applies what exists now (call when routines or agents changed): a workflow whose active
-   * version or draft names a deleted routine or agent asks for review, and one whose names all
-   * exist again stops asking. Changes nothing, and tells no one, when nothing differs or
+   * version names a deleted routine or agent asks for review, and one whose names all exist
+   * again stops asking. A draft that names something deleted asks for none: the active version
+   * goes on, and the draft cannot be activated. Changes nothing, and tells no one, when nothing differs or
    * before start().
    */
   async ownersChanged(): Promise<void> {
@@ -585,12 +644,14 @@ export class WorkflowService {
       });
       return;
     }
-    // The session may have ended already: then the step is no longer starting.
+    // The session may have ended already (a turn can complete before its start is answered):
+    // then the step is no longer starting, and only the thread it ran on is still recorded.
     const running = await this.#store.update(
       (state) => {
         const found = state.runs.find((candidate) => candidate.id === run.id);
-        if (found?.step.sessionId !== session.id || found.step.state !== "starting") return false;
-        found.step.state = "running";
+        if (found?.step.sessionId !== session.id) return false;
+        if (found.step.state === "starting") found.step.state = "running";
+        else if (found.step.threadId !== null || found.step.state === "queued") return false;
         found.step.threadId = threadId;
         return true;
       },
@@ -655,12 +716,12 @@ export class WorkflowService {
     void tracked.finally(() => this.#tasks.delete(tracked));
   }
 
-  /** The active version decides first: it is what runs. */
+  /**
+   * Only the active version can ask for review: it is what runs. A draft naming something
+   * deleted stops nothing; activationBlock refuses to activate it, with the reason.
+   */
   #reviewOf(workflow: Workflow) {
-    return (
-      (workflow.active ? reviewReason(workflow.active, this.#ports) : null) ??
-      (workflow.draft ? reviewReason(workflow.draft, this.#ports) : null)
-    );
+    return workflow.active ? reviewReason(workflow.active, this.#ports) : null;
   }
 
   #applyReview(workflow: Workflow, stamp: string): void {
@@ -718,12 +779,22 @@ function failUnstarted(
   return true;
 }
 
-/** Keeps every open run and the newest MAX_FINISHED_RUNS finished ones. */
+/** True for a finished run that may leave the history. */
+function isPrunable(run: WorkflowRun): boolean {
+  if (!isRunFinished(run)) return false;
+  // Its result is still to be handed to the e-mail: dropping the run would lose that e-mail.
+  return !(run.result && run.emailKey && !run.emailHandedAt);
+}
+
+/**
+ * Keeps every open run, every completed run whose e-mail send is not known to exist yet, and the
+ * newest MAX_FINISHED_RUNS of the other finished ones.
+ */
 function prune(state: WorkflowStoreState): void {
-  let finished = state.runs.filter(isRunFinished).length;
+  let finished = state.runs.filter(isPrunable).length;
   if (finished <= MAX_FINISHED_RUNS) return;
   state.runs = state.runs.filter((run) => {
-    if (finished <= MAX_FINISHED_RUNS || !isRunFinished(run)) return true;
+    if (finished <= MAX_FINISHED_RUNS || !isPrunable(run)) return true;
     finished -= 1;
     if (!state.prunedThrough || run.createdAt > state.prunedThrough) {
       state.prunedThrough = run.createdAt;

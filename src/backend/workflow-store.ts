@@ -250,6 +250,8 @@ function isStoredRun(value: unknown): value is WorkflowRun {
     optionalString(input.reason) &&
     optionalString(input.whoActs) &&
     typeof input.openedAt === "string" &&
+    optionalString(input.triggeredAt) &&
+    optionalString(input.deliveredAt) &&
     optionalString(input.endedAt) &&
     optionalString(input.turnId) &&
     optionalString(input.replyMessageId) &&
@@ -272,6 +274,7 @@ function isStoredRun(value: unknown): value is WorkflowRun {
         typeof result.at === "string" &&
         typeof result.sessionId === "string")) &&
     nullableString(value.emailKey) &&
+    optionalString(value.emailHandedAt) &&
     typeof value.createdAt === "string"
   );
 }

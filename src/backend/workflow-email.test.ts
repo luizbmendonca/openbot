@@ -17,7 +17,7 @@ import { PublicationService, routineSendKey, workflowSendKey } from "./publicati
 import { PublicationStore } from "./publication-store";
 import type { SecretVault } from "./secret-vault";
 import { WorkflowEmailBridge } from "./workflow-email";
-import { WorkflowService, type WorkflowStepOutcome } from "./workflow-service";
+import { MAX_FINISHED_RUNS, WorkflowService, type WorkflowStepOutcome } from "./workflow-service";
 import { WorkflowStore } from "./workflow-store";
 
 const ACCOUNT = "owner@gmail.com";
@@ -98,6 +98,7 @@ async function open(options: { listen?: boolean } = {}) {
         onEnded: (listener) => {
           ended = listener;
         },
+        interruptStep: () => undefined,
       },
     },
     { clock: () => now },
@@ -488,6 +489,56 @@ describe("WorkflowEmailBridge", () => {
     expect(gmail.accepted).toEqual([]);
 
     expect(await app.publication.retry(send.id)).toMatchObject({ state: "sent", attempts: 2 });
+    expect(gmail.accepted).toHaveLength(1);
+  });
+
+  it("keeps a completed run past the history cap until its send exists, then sends once", async () => {
+    // The completion event is lost, and the history overflows before the next start.
+    const first = await open({ listen: false });
+    await connect(first);
+    await activate(first);
+    const run = await completed(first);
+    expect(first.publication.board().sends).toEqual([]);
+    for (let index = 0; index < MAX_FINISHED_RUNS + 5; index += 1) {
+      now += 1_000;
+      occurrences += 1;
+      const [other] = await first.workflows.openRuns({
+        routineId: "routine-1",
+        routineName: "Supplier survey",
+        occurrenceId: `occurrence-${occurrences}`,
+        trigger: "manual",
+        botId: "chief",
+        createdAt: new Date(now).toISOString(),
+      });
+      await first.workflows.settleInput(other.sourceKey, {
+        state: "failed",
+        reason: "The routine's turn failed.",
+        whoActs: "You",
+      });
+    }
+    expect(first.workflows.getRun(run.id)).toMatchObject({ result: { text: RESULT } });
+
+    const second = await open();
+    await second.sweep();
+    expect(gmail.accepted).toHaveLength(1);
+    expect(second.publication.sendByKey(run.emailKey as string)).toMatchObject({
+      state: "sent",
+      text: RESULT,
+    });
+    // Handed over: the run now leaves the history like any other, and nothing is sent again.
+    expect(second.workflows.getRun(run.id)).toBeNull();
+    const third = await open();
+    await third.sweep();
+    expect(gmail.accepted).toHaveLength(1);
+    expect(third.publication.board().sends).toHaveLength(1);
+  }, 30_000);
+
+  it("records the handover of a run whose send already exists", async () => {
+    const app = await open();
+    await connect(app);
+    await activate(app);
+    const run = await completed(app);
+    expect(app.workflows.getRun(run.id)?.emailHandedAt).toBeTruthy();
     expect(gmail.accepted).toHaveLength(1);
   });
 });

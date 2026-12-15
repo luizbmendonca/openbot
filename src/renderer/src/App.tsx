@@ -40,6 +40,7 @@ import { ProvidersPanel } from "./components/ProvidersPanel";
 import { ResultsPanel } from "./components/ResultsPanel";
 import { RoutinesPanel } from "./components/RoutinesPanel";
 import { Sidebar, type SidebarAgentState } from "./components/Sidebar";
+import { WorkflowSessionPane } from "./components/WorkflowSessionPane";
 import { WorkflowsPanel } from "./components/WorkflowsPanel";
 import {
   accentForAvatarColor,
@@ -171,6 +172,21 @@ export function App() {
     sessionId: string;
     nonce: number;
   } | null>(null);
+  /**
+   * A step session opened after its agent was deleted: there is no agent to open it beside, so
+   * it shows on its own, as saved. `fromResults` tells where Back returns to.
+   */
+  const [savedStepSession, setSavedStepSession] = createSignal<{
+    runId: string;
+    sessionId: string;
+    fromResults: boolean;
+  } | null>(null);
+  const savedStepSessionShown = createMemo(() => {
+    const request = savedStepSession();
+    const run = request ? workflowBoard()?.runs.find((item) => item.id === request.runId) : null;
+    const session = run?.sessions.find((item) => item.id === request?.sessionId);
+    return run && session ? { run, session } : null;
+  });
   const [researchBoard, setResearchBoard] = createSignal<ResearchBoard | null>(null);
   const [emailOpen, setEmailOpen] = createSignal(false);
   const [emailBoard, setEmailBoard] = createSignal<EmailBoard | null>(null);
@@ -577,10 +593,28 @@ export function App() {
   /** A run's "Open step session": the step agent's Subagents tab, on that session. */
   function openWorkflowStepSession(run: WorkflowRun, sessionId: string) {
     const botId = run.sessions.find((session) => session.id === sessionId)?.botId;
-    if (!botId || !botList().some((bot) => bot.id === botId)) return;
+    if (!botId) return;
+    if (!botList().some((bot) => bot.id === botId)) {
+      // The agent was deleted: its saved session still opens, on its own.
+      const fromResults = resultsOpen();
+      closeWorkflows();
+      setSavedStepSession({ runId: run.id, sessionId, fromResults });
+      return;
+    }
     closeWorkflows();
     selectBot(botId);
     setStepSessionRequest({ botId, sessionId, nonce: Date.now() });
+  }
+
+  function closeSavedStepSession() {
+    const shown = savedStepSession();
+    setSavedStepSession(null);
+    if (!shown) return;
+    if (shown.fromResults) setResultsOpen(true);
+    else {
+      setWorkflowRunId(shown.runId);
+      setWorkflowsOpen(true);
+    }
   }
 
   function markReplyCompleted(botId: string) {
@@ -1142,6 +1176,38 @@ export function App() {
               }}
               onClose={() => setResultsOpen(false)}
             />
+          </Show>
+          <Show when={savedStepSessionShown()}>
+            {(shown) => (
+              <main class="initial-setup-screen">
+                <section
+                  class="initial-setup connections-panel workflows-panel workflow-saved-session"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Saved step session"
+                >
+                  <p class="connections-note" role="status">
+                    The agent that ran this step was deleted. This is its session as it was saved.
+                  </p>
+                  <WorkflowSessionPane
+                    session={shown().session}
+                    run={shown().run}
+                    bots={botList()}
+                    sessions={workflowSessions}
+                    backLabel="Back to the run"
+                    onBack={closeSavedStepSession}
+                    onSelectAgent={() => undefined}
+                    onOpenLink={(url) => void window.openbot.openUrl(url).catch(() => undefined)}
+                    onPreview={() => undefined}
+                    onAttachmentAction={(attachment, action) =>
+                      void window.openbot.agent
+                        .openAttachment({ attachmentId: attachment.id, action })
+                        .catch(() => undefined)
+                    }
+                  />
+                </section>
+              </main>
+            )}
           </Show>
           <Show when={emailOpen()}>
             <EmailConnectorPanel

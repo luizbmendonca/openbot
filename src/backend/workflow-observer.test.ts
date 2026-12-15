@@ -21,6 +21,7 @@ import { RoutineService } from "./routine-service";
 import { RoutineStore } from "./routine-store";
 import {
   INPUT_AGENT_DELETED,
+  INPUT_DELIVERY_GONE,
   INPUT_ENDED,
   INPUT_NO_REPLY,
   INPUT_RESEARCH,
@@ -66,6 +67,8 @@ interface Turn {
  * every session it is asked to start.
  */
 class App {
+  /** The routine's request is no longer in its agent's queue. */
+  deliveryGone = false;
   readonly bots = new Set(["chief", "writer"]);
   readonly turns = new Map<string, Turn>();
   readonly mailbox = new MailboxStore(join(root, "user-data"), join(root, "shared"));
@@ -134,6 +137,7 @@ class App {
           onEnded: (listener) => {
             this.#stepEnded = listener;
           },
+          interruptStep: () => undefined,
         },
       },
       { clock: tick },
@@ -141,7 +145,12 @@ class App {
     this.observer = new WorkflowObserver({
       workflows: this.workflows,
       routines: this.routines,
-      mailbox: this.mailbox,
+      mailbox: {
+        findByIdempotencyKey: (key) =>
+          this.deliveryGone ? null : this.mailbox.findByIdempotencyKey(key),
+        deliveryForMessage: (messageId) =>
+          this.deliveryGone ? null : this.mailbox.deliveryForMessage(messageId),
+      },
       agents: {
         botExists: (botId) => this.bots.has(botId),
         turnReply: async (_botId, turnId) => this.turns.get(turnId) ?? null,
@@ -620,6 +629,41 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     expect(runs.map((run) => run.workflowId).sort()).toEqual([first.id, second.id].sort());
     expect(runs.every((run) => run.input.state === "completed")).toBe(true);
     expect(current.started).toHaveLength(2);
+  });
+
+  it("fails on the next start a waiting run whose delivery is gone while its agent exists", async () => {
+    const first = await open();
+    const routineId = await first.createRoutine();
+    await first.createWorkflow(routineId);
+    const occurrence = await first.fire(routineId);
+    expect(first.runs()[0].input).toMatchObject({
+      state: "waiting",
+      triggeredAt: occurrence.createdAt,
+      deliveredAt: first.mailbox.deliveryForMessage(first.messageOf(occurrence))?.createdAt,
+    });
+    // While the app runs, a delivery not found yet is not final: the run keeps waiting.
+    first.deliveryGone = true;
+    await first.observer.handleDelivered(occurrence);
+    await first.settle();
+    expect(first.runs()[0].input.state).toBe("waiting");
+    await first.close();
+    app = null;
+
+    // The queue no longer holds the request, and the agent is still there.
+    const second = new App();
+    second.deliveryGone = true;
+    app = await second.open();
+
+    const [run] = second.runs();
+    expect(second.runs()).toHaveLength(1);
+    expect(run.input).toMatchObject({
+      state: "failed",
+      reason: INPUT_DELIVERY_GONE,
+      whoActs: TRIGGER_AGAIN,
+    });
+    expect(run.input.endedAt).toBeTruthy();
+    expect(runState(run)).toBe("failed");
+    expect(second.started).toEqual([]);
   });
 
   it("fails a waiting run when the routine's agent is deleted before it replies", async () => {

@@ -40,7 +40,11 @@ export interface Workflow {
   active: WorkflowVersion | null;
   /** New runs are not opened while paused; a run already open goes on. */
   paused: boolean;
-  /** Set when the routine or the agent the workflow uses was deleted: no run opens until fixed. */
+  /**
+   * Set when the routine or the agent the ACTIVE version uses was deleted: no run opens until
+   * fixed. A draft that names something deleted does not set it: the active version keeps
+   * running, and the draft only cannot be activated (see draftProblem).
+   */
   review: { reason: WorkflowReviewReason; at: string } | null;
   /**
    * When the workflow last resumed observing (a pause or a review ended). A routine occurrence
@@ -96,7 +100,13 @@ export interface WorkflowRun {
     reason?: string;
     /** Who has to act when the input did not complete, in plain words. */
     whoActs?: string;
+    /** When the routine was triggered: when its occurrence was created. */
+    triggeredAt?: string;
+    /** When the routine's request entered its agent's queue, when the queue still told. */
+    deliveredAt?: string;
+    /** When the run opened: the workflow saw the occurrence delivered. */
     openedAt: string;
+    /** When the run learned how the routine's turn ended. */
     endedAt?: string;
     turnId?: string;
     /** The routine agent's reply, to open from the run. */
@@ -123,6 +133,11 @@ export interface WorkflowRun {
   result: { text: string; at: string; sessionId: string } | null;
   /** workflow.<workflowId>.<runId> when the version sends the result by e-mail; else null. */
   emailKey: string | null;
+  /**
+   * When the result's e-mail send was seen to exist. Until then a completed run that sends its
+   * result is never dropped from the history: its e-mail would be lost with it.
+   */
+  emailHandedAt?: string;
   createdAt: string;
 }
 
@@ -166,6 +181,12 @@ export interface WorkflowDesktopApi {
   remove(id: string): Promise<WorkflowBoard>;
   /** Runs a failed or interrupted step again with the same input. The routine is not triggered. */
   retryStep(runId: string): Promise<WorkflowRun>;
+  /**
+   * Stops the step that is working now: it ends interrupted, with no result and no e-mail, the
+   * next step queued for its agent starts, and "Retry step" runs it again. Not a cancellation of
+   * the run.
+   */
+  stopStep(runId: string): Promise<WorkflowRun>;
   /** The chat of one step session (same message shapes as an agent conversation). */
   session(sessionId: string): Promise<ConversationSnapshot>;
 }
@@ -189,6 +210,14 @@ export const WORKFLOW_RUN_STATE_LABELS: Record<WorkflowRunState, string> = {
 export const WORKFLOW_REVIEW_REASONS: Record<WorkflowReviewReason, string> = {
   "routine-deleted": "The routine this workflow uses was deleted. Choose another and activate.",
   "agent-deleted": "The agent this workflow asks was deleted. Choose another and activate.",
+};
+
+/** What the editor says of a draft that names something deleted; its activation is blocked. */
+export const WORKFLOW_DRAFT_PROBLEMS: Record<WorkflowReviewReason, string> = {
+  "routine-deleted":
+    "The routine this draft uses was deleted. Choose another before activating; the active version is not affected.",
+  "agent-deleted":
+    "The agent this draft asks was deleted. Choose another before activating; the active version is not affected.",
 };
 
 export const WORKFLOW_NAME_MAX = 120;
@@ -264,6 +293,17 @@ export function reviewReason(
   const { botId } = definition.step;
   if (botId && !owners.botExists(botId)) return "agent-deleted";
   return null;
+}
+
+/**
+ * What is wrong with the draft alone: something it names was deleted. It never stops the active
+ * version; it blocks activating the draft. Null without a draft or when the draft is sound.
+ */
+export function draftProblem(
+  workflow: Pick<Workflow, "draft">,
+  owners: WorkflowOwners,
+): WorkflowReviewReason | null {
+  return workflow.draft ? reviewReason(workflow.draft, owners) : null;
 }
 
 export interface WorkflowPlanContext {
@@ -390,6 +430,31 @@ export function canRetryStep(run: Pick<WorkflowRun, "input" | "step">): boolean 
   );
 }
 
+export const RETRY_WORKFLOW_REMOVED =
+  "This workflow was removed, so its step cannot be retried. The result of a past run stays in Results.";
+
+/**
+ * Why "Retry step" is refused for a run whose step failed or was interrupted, in words for the
+ * person; null when it can be retried. A removed workflow runs nothing more, and one that asks
+ * for review runs nothing until it is fixed and activated.
+ */
+export function retryStepBlock(
+  run: Pick<WorkflowRun, "workflowId">,
+  workflows: readonly Pick<Workflow, "id" | "review">[],
+): string | null {
+  const workflow = workflows.find((candidate) => candidate.id === run.workflowId);
+  if (!workflow) return RETRY_WORKFLOW_REMOVED;
+  if (workflow.review) {
+    return `This workflow needs review, so its step cannot be retried yet. ${WORKFLOW_REVIEW_REASONS[workflow.review.reason]}`;
+  }
+  return null;
+}
+
+/** True while the step is working: it can be stopped. */
+export function canStopStep(run: Pick<WorkflowRun, "step">): boolean {
+  return run.step.state === "starting" || run.step.state === "running";
+}
+
 /**
  * Where a queued step stands among the queued steps of its agent, 1 being next; 0 when the step
  * is not queued. `runs` in any order.
@@ -426,9 +491,27 @@ export function stepSessionsOf(board: WorkflowBoard, botId: string): WorkflowSte
 
 const ROUTINE_REPLY_TAG = "routine_reply";
 
-/** Keeps the routine's reply from closing, or reopening, the frame it is handed over in. */
-function replyFrameSafe(text: string): string {
-  return text.replace(/<\/?\s*routine_reply\b[^>]*>/gi, "[routine_reply]");
+/** Characters that take no room: they can hide inside a tag name without changing how it reads. */
+const INVISIBLE =
+  "\\u00AD\\u034F\\u061C\\u115F\\u1160\\u17B4\\u17B5\\u180B-\\u180F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\u3164\\uFE00-\\uFE0F\\uFEFF\\uFFA0";
+/** "<", an optional "/", then the tag name, with any blanks or invisible characters in between. */
+const REPLY_TAG_START = new RegExp(
+  `<((?:[\\s${INVISIBLE}]|\\/)*${[...ROUTINE_REPLY_TAG].join(`[${INVISIBLE}]*`)})`,
+  "giu",
+);
+const INVISIBLE_ANY = new RegExp(`[${INVISIBLE}]`, "gu");
+
+/**
+ * Keeps the routine's reply from closing, or reopening, the frame it is handed over in. Whatever
+ * starts like the frame's tag (with or without "/", a closing ">", blanks or invisible characters
+ * inside it) loses its "<" to "&lt;", so it can no longer read as a tag; the invisible characters
+ * inside it are dropped and every visible character stays.
+ */
+export function replyFrameSafe(text: string): string {
+  return text.replace(
+    REPLY_TAG_START,
+    (_match, rest: string) => `&lt;${rest.replace(INVISIBLE_ANY, "")}`,
+  );
 }
 
 function attribute(value: string): string {

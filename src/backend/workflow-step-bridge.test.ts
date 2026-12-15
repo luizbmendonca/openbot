@@ -2,14 +2,14 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, BotSummary } from "../shared/ipc";
 import type { WorkflowRun, WorkflowStepSession } from "../shared/workflows";
 import type { AgentClient } from "./agent-client";
 import type { DynamicToolCallParams } from "./protocol";
 import { RESEARCH_CHILD_CODEX_CONFIG } from "./research-bridge";
 import { ResearchConversationStore } from "./research-store";
-import type { WorkflowStepOutcome } from "./workflow-service";
+import { STEP_STOPPED, type WorkflowStepOutcome } from "./workflow-service";
 import {
   STEP_DELEGATION_REFUSED,
   STEP_PROVIDER_EXITED,
@@ -333,6 +333,75 @@ describe("WorkflowStepBridge", () => {
     const saved = await chats.read("run-1-step-1");
     expect(saved.activeTurnId).toBeNull();
     expect(saved.messages.some((message) => message.status === "streaming")).toBe(false);
+  });
+
+  it("stops a step on request: turn/interrupt is sent and the step ends here even if never answered", async () => {
+    const { client, requests } = fakeClient();
+    // The provider never answers the interrupt and never ends the turn.
+    const request = client.request.bind(client);
+    (client as { request: unknown }).request = (method: string, params: unknown) => {
+      if (method !== "turn/interrupt") return request(method, params);
+      requests.push({ method, params });
+      return new Promise(() => undefined);
+    };
+    const bridge = setup(client);
+    await bridge.start({ session: session(), prompt: PROMPT });
+    say(bridge, "Half an answer.");
+
+    bridge.interruptStep("run-1-step-1");
+    bridge.interruptStep("run-1-step-1");
+
+    expect(requests.filter((item) => item.method === "turn/interrupt")).toEqual([
+      { method: "turn/interrupt", params: { threadId: "step-1", turnId: "turn-1" } },
+    ]);
+    expect(ended).toEqual([
+      { sessionId: "run-1-step-1", outcome: { status: "interrupted", reason: STEP_STOPPED } },
+    ]);
+    expect(bridge.liveStepCount).toBe(0);
+    expect(endedControls).toEqual(["step-1:turn-1"]);
+    // Whatever the turn does afterwards is swallowed: no second end, nothing for an agent.
+    expect(bridge.isStepThread("step-1")).toBe(true);
+    say(bridge, " More.");
+    complete(bridge);
+    expect(ended).toHaveLength(1);
+    known.set("run-1-step-1", { session: session(), run: {} as WorkflowRun });
+    const saved = await chats.read("run-1-step-1");
+    expect(saved.activeTurnId).toBeNull();
+    expect(saved.messages.some((message) => message.status === "streaming")).toBe(false);
+    expect(saved.messages.at(-1)).toMatchObject({ author: "system", text: STEP_STOPPED });
+  });
+
+  it("gives up a start that was stopped before its thread opened, and starts no turn", async () => {
+    const { client, requests } = fakeClient();
+    let openThread: (() => void) | null = null;
+    let held = false;
+    const request = client.request.bind(client);
+    (client as { request: unknown }).request = async (method: string, params: unknown) => {
+      if (method === "thread/start" && !held) {
+        held = true;
+        await new Promise<void>((resolve) => {
+          openThread = resolve;
+        });
+      }
+      return request(method, params);
+    };
+    const bridge = setup(client);
+    const starting = bridge.start({ session: session(), prompt: PROMPT });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    bridge.interruptStep("run-1-step-1");
+    await vi.waitFor(() => expect(openThread).not.toBeNull());
+    (openThread as unknown as () => void)();
+
+    await expect(starting).rejects.toThrow(STEP_STOPPED);
+    expect(requests.map((item) => item.method)).toEqual(["thread/start"]);
+    expect(bridge.liveStepCount).toBe(0);
+    expect(ended).toEqual([]);
+    // A later attempt of the same run starts normally.
+    await expect(bridge.start({ session: session(2), prompt: PROMPT })).resolves.toEqual({
+      threadId: "step-2",
+    });
   });
 
   it("rejects, and announces no end, when the thread or the turn cannot start", async () => {

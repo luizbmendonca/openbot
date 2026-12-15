@@ -186,6 +186,7 @@ const openbotApi: OpenBotDesktopApi = {
     setPaused: (id, paused) => ipcRenderer.invoke(IPC_CHANNELS.workflowsSetPaused, id, paused),
     remove: (id) => ipcRenderer.invoke(IPC_CHANNELS.workflowsRemove, id),
     retryStep: (runId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsRetryStep, runId),
+    stopStep: (runId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsStopStep, runId),
     session: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsSession, sessionId),
   },
   email: {

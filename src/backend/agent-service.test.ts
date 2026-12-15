@@ -2142,6 +2142,8 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
     // The agent has a conversation of its own, on its own thread, before the step runs.
     await agent.sendMessage({ botId: "chief", text: "Good morning" });
     await waitFor(() => agent.listQueue("chief").deliveries[0]?.status === "completed");
+    // The agent's own turn has told everything it has to tell: what comes later is the step's.
+    await waitFor(() => events.some((event) => event.type === "turn-completed"));
     const before = await agent.readConversation("chief");
     const queueBefore = agent.listQueue("chief");
     const threadBefore = store.list().find((bot) => bot.id === "chief")?.threadId;

@@ -169,6 +169,7 @@ beforeEach(() => {
           return board();
         }),
         retryStep: vi.fn(),
+        stopStep: vi.fn(),
         session: vi.fn(),
       },
     },
@@ -491,6 +492,8 @@ function run(patch: Partial<WorkflowRun> = {}): WorkflowRun {
       trigger: "manual",
       botId: "chief",
       state: "completed",
+      triggeredAt: "2026-12-14T11:59:58.000Z",
+      deliveredAt: "2026-12-14T11:59:59.000Z",
       openedAt: "2026-12-14T12:00:00.000Z",
       endedAt: "2026-12-14T12:01:00.000Z",
       turnId: "turn-1",
@@ -594,8 +597,18 @@ describe("WorkflowsPanel runs", () => {
     expect(input).toHaveTextContent("Reply received");
     expect(input).toHaveTextContent("Chief");
     expect(input).toHaveTextContent("manual");
-    expect(input).toHaveTextContent(new Date("2026-12-14T12:00:00.000Z").toLocaleString());
-    expect(input).toHaveTextContent(new Date("2026-12-14T12:01:00.000Z").toLocaleString());
+    // Each time is named for what it is; none is passed off as the start of the turn.
+    const fact = (label: string) =>
+      [...input.querySelectorAll(".workflow-run-fact")]
+        .find((item) => item.querySelector("dt")?.textContent === label)
+        ?.querySelector("dd")?.textContent;
+    const at = (iso: string) => new Date(iso).toLocaleString();
+    expect(fact("Triggered")).toBe(at("2026-12-14T11:59:58.000Z"));
+    expect(fact("Queued for the agent")).toBe(at("2026-12-14T11:59:59.000Z"));
+    expect(fact("Run opened")).toBe(at("2026-12-14T12:00:00.000Z"));
+    expect(fact("Reply received")).toBe(at("2026-12-14T12:01:00.000Z"));
+    expect(fact("Started")).toBeUndefined();
+    expect(input).toHaveTextContent("When the agent's turn started is not recorded.");
     const step = within(view).getByTestId("workflow-run-step");
     expect(step).toHaveTextContent("Step · ask Writer");
     expect(step).toHaveTextContent("Queued");
@@ -781,7 +794,132 @@ describe("WorkflowsPanel runs", () => {
     expect(screen.getByRole("region", { name: "Result" })).toHaveTextContent("Three lines.");
   });
 
-  it("cannot open the conversation or the session of a deleted agent", async () => {
+  it("stops a working step from its run", async () => {
+    stored = [workflow()];
+    const working = run({
+      step: {
+        botId: "writer",
+        state: "running",
+        attempt: 1,
+        sessionId: "run-1-step-1",
+        threadId: "thread-1",
+      },
+      sessions: [stepSession(1, "running")],
+    });
+    runs = [working];
+    vi.mocked(window.openbot.workflows.stopStep).mockImplementation(async () => {
+      runs = [
+        run({
+          step: {
+            ...working.step,
+            state: "interrupted",
+            reason: "You stopped this step. It left no result and sent no e-mail.",
+            whoActs: "You: retry the step. The routine does not run again.",
+          },
+          sessions: [stepSession(1, "interrupted")],
+        }),
+      ];
+      return runs[0];
+    });
+    renderPanel();
+    const view = await openRun();
+    const step = within(view).getByTestId("workflow-run-step");
+    expect(within(step).queryByRole("button", { name: "Retry step" })).toBeNull();
+
+    await fireEvent.click(within(step).getByRole("button", { name: "Stop step" }));
+
+    await waitFor(() => expect(window.openbot.workflows.stopStep).toHaveBeenCalledWith("run-1"));
+    await waitFor(() => expect(step).toHaveAttribute("data-state", "interrupted"));
+    expect(step).toHaveTextContent("You stopped this step.");
+    expect(within(step).queryByRole("button", { name: "Stop step" })).toBeNull();
+    await waitFor(() =>
+      expect(within(step).getByRole("button", { name: "Retry step" })).toBeEnabled(),
+    );
+    expect(screen.queryByRole("region", { name: "Result" })).toBeNull();
+  });
+
+  it("does not offer Retry step, and says why, when the workflow was removed or needs review", async () => {
+    const failed = run({
+      step: {
+        botId: "writer",
+        state: "failed",
+        attempt: 1,
+        sessionId: "run-1-step-1",
+        threadId: null,
+        reason: "The step's turn failed.",
+      },
+      sessions: [stepSession(1, "failed")],
+    });
+    stored = [workflow({ review: { reason: "routine-deleted", at: STAMP } })];
+    runs = [failed];
+    const { setBoard } = renderPanel();
+    const view = await openRun();
+    const step = within(view).getByTestId("workflow-run-step");
+    expect(within(step).queryByRole("button", { name: "Retry step" })).toBeNull();
+    expect(step).toHaveTextContent(
+      "This workflow needs review, so its step cannot be retried yet.",
+    );
+    expect(step).toHaveTextContent("The routine this workflow uses was deleted.");
+
+    // The workflow is removed while its run is open.
+    setBoard({ workflows: [], runs: [failed] });
+    await waitFor(() =>
+      expect(step).toHaveTextContent("This workflow was removed, so its step cannot be retried."),
+    );
+    expect(within(step).queryByRole("button", { name: "Retry step" })).toBeNull();
+    expect(window.openbot.workflows.retryStep).not.toHaveBeenCalled();
+  });
+
+  it("flags a draft that names a deleted agent apart, while the active version stays active", async () => {
+    stored = [
+      workflow({
+        draft: { ...DEFINITION, step: { ...DEFINITION.step, botId: "gone" } },
+      }),
+    ];
+    renderPanel();
+    expect(await screen.findByTestId("workflow-state-w1")).toHaveTextContent("Active");
+    expect(screen.getByText(/Draft: The agent this draft asks was deleted/)).toBeInTheDocument();
+    expect(screen.queryByText(/Needs review/)).toBeNull();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Edit After the survey" }));
+    const form = screen.getByRole("form", { name: "Edit workflow" });
+    expect(within(form).getByRole("alert")).toHaveTextContent(
+      "Draft: The agent this draft asks was deleted. Choose another before activating; the active version is not affected.",
+    );
+    expect(within(form).getByText(/To activate: Choose the agent/)).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Activate" })).toBeDisabled();
+    await fireEvent.change(within(form).getByLabelText("Agent"), { target: { value: "chief" } });
+    expect(within(form).queryByRole("alert")).toBeNull();
+    expect(within(form).getByRole("button", { name: "Activate" })).toBeEnabled();
+  });
+
+  it("disables the source reply of a run without one, and still opens the session of a deleted agent", async () => {
+    stored = [workflow()];
+    runs = [
+      run({
+        input: {
+          ...run().input,
+          state: "failed",
+          reason: "The routine's turn was interrupted.",
+          replyMessageId: undefined,
+          text: undefined,
+        },
+        step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
+      }),
+    ];
+    const { onOpenSourceReply } = renderPanel();
+    const view = await openRun();
+    const source = within(view).getByRole("button", { name: "Open source reply" });
+    expect(source).toBeDisabled();
+    expect(source).toHaveAttribute("title", "This run has no reply from the routine's agent.");
+    await fireEvent.click(source);
+    expect(onOpenSourceReply).not.toHaveBeenCalled();
+    const input = within(view).getByTestId("workflow-run-input");
+    expect(input).toHaveTextContent("Ended");
+    expect(input).not.toHaveTextContent("Reply received");
+  });
+
+  it("cannot open the conversation of a deleted agent, and opens its saved step session", async () => {
     stored = [workflow()];
     runs = [
       run({
@@ -795,10 +933,20 @@ describe("WorkflowsPanel runs", () => {
         sessions: [stepSession(1, "completed")],
       }),
     ];
-    renderPanel({ bots: [] });
+    const { onOpenStepSession } = renderPanel({ bots: [] });
     const view = await openRun();
     expect(within(view).getByRole("button", { name: "Open source reply" })).toBeDisabled();
-    expect(within(view).getByRole("button", { name: "Open step session" })).toBeDisabled();
+    const session = within(view).getByRole("button", { name: "Open step session" });
+    expect(session).toBeEnabled();
+    expect(session).toHaveAttribute(
+      "title",
+      "The step's agent was deleted. The session opens as it was saved.",
+    );
+    await fireEvent.click(session);
+    expect(onOpenStepSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "run-1" }),
+      "run-1-step-1",
+    );
     expect(view).toHaveTextContent("Step · ask Deleted agent");
   });
 

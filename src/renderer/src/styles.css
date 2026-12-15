@@ -5978,6 +5978,18 @@ textarea {
   gap: 8px;
 }
 
+.workflow-run-note,
+.workflow-run-retry-blocked {
+  margin: 0;
+}
+
+.workflow-saved-session {
+  display: flex;
+  max-height: min(86vh, 900px);
+  flex-direction: column;
+  gap: 10px;
+}
+
 .workflow-run-result p {
   margin: 0;
   color: var(--text-primary);
@@ -7046,4 +7058,10 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.workflow-saved-session .child-session-pane {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
