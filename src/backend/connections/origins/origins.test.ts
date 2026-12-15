@@ -473,7 +473,12 @@ describe("direct fallback from a program origin", () => {
       "https://mcp.example.com/mcp",
       { confirmLocal: true, headerNames: ["Authorization", "X-Team"] },
     ]);
-    await expect(proposals.previewOrigin("claude-desktop")).rejects.toThrow(/next update/);
+    // Linking opens command review first: nothing runs before the person confirms it.
+    const review = await proposals.previewOrigin("claude-desktop");
+    expect(review.phase).toBe("review-commands");
+    expect(review.items).toEqual([]);
+    expect(review.commands?.map((command) => command.name)).toEqual(["files", "logger"]);
+    expect(JSON.stringify(review)).not.toContain(CANARY);
     const reserved = snapshot.origins[1]?.entries.find((entry) => entry.server === "reserved");
     await expect(proposals.directFromOrigin("claude-desktop", reserved?.key ?? "")).rejects.toThrow(
       /Bastion sets itself/,

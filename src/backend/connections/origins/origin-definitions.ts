@@ -1,0 +1,136 @@
+import type { OriginDefinitionReference } from "../../../shared/ipc";
+import type { ConnectionOutcome } from "../codex-origin";
+import type { DirectPoolTarget } from "../direct-client";
+import { commandLabel } from "../direct-flow";
+import { normalizeTarget } from "../direct-url";
+import { redactError } from "../redact";
+import {
+  type ClassifiedEntry,
+  definitionFingerprint,
+  type OriginDefinition,
+  programEntryKey,
+} from "./classify";
+import { PROGRAM_LABELS } from "./paths";
+import type { ProgramOrigins } from "./program-origins";
+
+/** How a linked program entry is reached now, or why it must not run. */
+export type OriginResolution =
+  | {
+      kind: "ok";
+      target: DirectPoolTarget;
+      definition: OriginDefinition;
+      entry: ClassifiedEntry;
+      /** "<server> at <program>", for reasons. */
+      label: string;
+    }
+  | { kind: "blocked"; outcome: ConnectionOutcome };
+
+/** "<server> at <program>": how a linked program entry is named in reasons and results. */
+export function originConnectionLabel(
+  reference: Pick<OriginDefinitionReference, "server" | "program">,
+  programLabel?: string,
+): string {
+  return `${reference.server} at ${programLabel ?? PROGRAM_LABELS[reference.program]}`;
+}
+
+/** The pool target of a secret-free definition: a command with plain values, or an open address. */
+export function definitionTarget(definition: OriginDefinition): DirectPoolTarget {
+  if (definition.transport === "stdio") {
+    return {
+      transport: "stdio",
+      command: definition.command,
+      args: [...definition.args],
+      envNames: [],
+      label: commandLabel(definition),
+      ...(Object.keys(definition.env).length ? { env: { ...definition.env } } : {}),
+    };
+  }
+  const target = normalizeTarget(definition.url);
+  return {
+    transport: definition.transport,
+    url: definition.url,
+    auth: "open",
+    local: target.kind === "http" ? target.local : false,
+  };
+}
+
+export const REVIEW_HINT = "Open Connections and use Review to check it again.";
+
+/**
+ * Re-reads a linked entry at every test and call: the origin file, the entry, its classification
+ * and the fingerprint of what the person reviewed. Only an unchanged, still secret-free entry runs.
+ */
+export class OriginDefinitions {
+  readonly #programs: ProgramOrigins;
+
+  constructor(programs: ProgramOrigins) {
+    this.#programs = programs;
+  }
+
+  get programs(): ProgramOrigins {
+    return this.#programs;
+  }
+
+  async resolve(reference: OriginDefinitionReference): Promise<OriginResolution> {
+    const fallback = originConnectionLabel(reference);
+    let found: Awaited<ReturnType<ProgramOrigins["entry"]>>;
+    try {
+      found = await this.#programs.entry(
+        reference.originId,
+        programEntryKey(reference.scope ?? null, reference.server),
+      );
+    } catch (error) {
+      return {
+        kind: "blocked",
+        outcome: {
+          state: "unavailable",
+          failure: "not-found",
+          reason: `${fallback}: ${redactError(error)}`,
+        },
+      };
+    }
+    const program = found.read.origin.label;
+    const label = originConnectionLabel(reference, program);
+    const entry = found.entry;
+    if (!entry) {
+      return {
+        kind: "blocked",
+        outcome: {
+          state: "unavailable",
+          failure: "not-found",
+          reason: `${program} no longer declares ${reference.server}.`,
+        },
+      };
+    }
+    if (!entry.definition) {
+      const secrets = entry.entry.secretNames?.length ?? 0;
+      return {
+        kind: "blocked",
+        outcome: {
+          state: "unavailable",
+          failure: "authorization",
+          reason: secrets
+            ? `${program} now keeps a secret for ${reference.server} (${entry.entry.secretNames?.join(", ")}). Bastion never copies secrets: link it again directly with "Set up directly".`
+            : `${program} changed ${reference.server} so Bastion can no longer link it: ${entry.entry.reason ?? "it cannot run from Bastion"}. Link it again directly with "Set up directly".`,
+        },
+      };
+    }
+    if (definitionFingerprint(entry.definition) !== reference.fingerprint) {
+      return {
+        kind: "blocked",
+        outcome: {
+          state: "unavailable",
+          failure: "origin-changed",
+          reason: `${program} changed the command or address of ${reference.server}. Bastion runs nothing until you review it. ${REVIEW_HINT}`,
+        },
+      };
+    }
+    return {
+      kind: "ok",
+      target: definitionTarget(entry.definition),
+      definition: entry.definition,
+      entry,
+      label,
+    };
+  }
+}

@@ -10,13 +10,7 @@ export interface ProgramContext {
 
 export type KnownProgram = Exclude<OriginProgram, "file">;
 
-export const PROGRAM_LABELS: Record<OriginProgram, string> = {
-  "claude-desktop": "Claude Desktop",
-  "claude-code": "Claude Code",
-  cursor: "Cursor",
-  vscode: "VS Code",
-  file: "File",
-};
+export { PROGRAM_LABELS } from "../../../shared/connections";
 
 export const KNOWN_PROGRAMS: readonly KnownProgram[] = [
   "claude-desktop",

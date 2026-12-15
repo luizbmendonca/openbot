@@ -199,6 +199,9 @@ beforeEach(() => {
         cancelProposal: vi.fn().mockResolvedValue(undefined),
         directFromOrigin: vi.fn().mockResolvedValue({ flowId: "flow_synthetic" }),
         discoverOrigins: vi.fn(),
+        currentProposal: vi.fn().mockResolvedValue(null),
+        confirmCommands: vi.fn(),
+        reviewOrigin: vi.fn(),
       },
     },
   });
@@ -696,7 +699,10 @@ describe("ConnectionsPanel origins", () => {
 
     const notes = within(codex).getByText("Notes").closest("li") as HTMLElement;
     expect(within(notes).getByText(/can't pick a safe test read/)).toBeInTheDocument();
-    expect(within(notes).queryByRole("button")).toBeNull();
+    expect(within(notes).queryByRole("button", { name: "Link Notes" })).toBeNull();
+    // No safe automatic test read: Configure opens the assistant to choose one.
+    await fireEvent.click(within(notes).getByRole("button", { name: "Configure Notes" }));
+    await waitFor(() => expect(window.openbot.connections.startSetup).toHaveBeenCalled());
   });
 
   it("links one entry through a preview, with the assistant closed", async () => {
@@ -805,8 +811,7 @@ describe("ConnectionsPanel origins", () => {
           tools: 0,
           transport: "stdio",
           display: "npx -y files@1.0.0",
-          reason:
-            "Linking from Claude Desktop comes in a next update. You can set it up directly now.",
+          reason: null,
           canSetUpDirectly: true,
         }),
         originEntry({
@@ -848,8 +853,13 @@ describe("ConnectionsPanel origins", () => {
       within(card).getByText("Claude Desktop · API_KEY=•••• npx -y acme@2.0.0"),
     ).toBeInTheDocument();
     expect(within(card).getByText(/It sets PATH/)).toBeInTheDocument();
-    // Linking by reference is not offered yet for program origins.
-    expect(within(card).queryByRole("button", { name: /^Link/ })).toBeNull();
+    // Only an entry without secrets is linked by reference; it can still be set up directly.
+    expect(within(card).getByRole("button", { name: "Link files" })).toBeEnabled();
+    expect(within(card).getByRole("button", { name: "Set up files directly" })).toBeEnabled();
+    expect(
+      within(card).getByRole("button", { name: "Link all from Claude Desktop" }),
+    ).toBeEnabled();
+    expect(within(card).queryByRole("button", { name: "Link acme" })).toBeNull();
     expect(within(card).queryByRole("button", { name: "Set up reserved directly" })).toBeNull();
     const searched = screen.getByRole("list", { name: "Places Bastion looked" });
     expect(within(searched).getByText(/Cursor: not found/)).toBeInTheDocument();
@@ -858,6 +868,220 @@ describe("ConnectionsPanel origins", () => {
     expect(window.openbot.connections.directFromOrigin).toHaveBeenCalledWith(
       "claude-desktop",
       "k-secret",
+    );
+  });
+});
+
+const PROGRAM_LINK: McpConnection = {
+  id: "conn_fake",
+  name: "fake",
+  origin: "program",
+  reference: {
+    kind: "origin-definition",
+    originId: "claude-desktop",
+    program: "claude-desktop",
+    source: "/Users/me/Library/Application Support/Claude/claude_desktop_config.json",
+    server: "fake",
+    transport: "stdio",
+    display: "LOG_LEVEL= npx -y fake@1.0.0",
+    fingerprint: "a".repeat(64),
+  },
+  tools: [{ name: "list_items", description: "Lists items." }],
+  testRead: { tool: "list_items", arguments: {} },
+  state: "unavailable",
+  failure: "origin-changed",
+  reason: "Claude Desktop changed the command or address of fake.",
+  createdAt: "2026-12-15T00:00:00.000Z",
+  testedAt: "2026-12-15T00:00:00.000Z",
+};
+
+const REVIEW: ConnectionPreview = {
+  proposalId: "proposal_review",
+  origin: "program",
+  via: "Through origin: Claude Desktop's configuration",
+  phase: "review-commands",
+  commands: [
+    {
+      name: "fake",
+      transport: "stdio",
+      command: "LOG_LEVEL=info npx -y fake@1.0.0",
+      source: "/Users/me/Library/Application Support/Claude/claude_desktop_config.json",
+      scope: null,
+    },
+  ],
+  items: [],
+  rejected: [],
+};
+
+describe("ConnectionsPanel program origins", () => {
+  it("reviews every command before anything runs, then shows the preview to save", async () => {
+    const ready: ConnectionPreview = {
+      ...screenPreview([["fake", "fake", true]]),
+      proposalId: "proposal_review",
+      origin: "program",
+      phase: "ready",
+    };
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce(REVIEW);
+    vi.mocked(window.openbot.connections.confirmCommands).mockResolvedValueOnce(ready);
+    vi.mocked(window.openbot.connections.listOrigins).mockResolvedValue({
+      origins: [
+        ORIGINS.origins[0] as OriginsSnapshot["origins"][number],
+        {
+          originId: "claude-desktop",
+          label: "Claude Desktop",
+          kind: "program",
+          program: "claude-desktop",
+          source: REVIEW.commands?.[0]?.source,
+          status: "ok",
+          reason: null,
+          linked: 0,
+          plugins: {},
+          entries: [originEntry({ key: "k-fake", name: "fake", server: "fake", tools: 0 })],
+        },
+      ],
+    });
+    renderPanel();
+
+    const card = await screen.findByRole("region", { name: "Available at Claude Desktop" });
+    await fireEvent.click(within(card).getByRole("button", { name: "Link fake" }));
+    expect(window.openbot.connections.previewOrigin).toHaveBeenCalledWith("claude-desktop", [
+      "k-fake",
+    ]);
+    const review = await screen.findByRole("region", { name: "Review commands" });
+    expect(within(review).getByText("LOG_LEVEL=info npx -y fake@1.0.0")).toBeInTheDocument();
+    expect(within(review).getByText(/Command from \/Users\/me\/Library/)).toBeInTheDocument();
+    expect(within(review).queryByRole("button", { name: /^Save/ })).toBeNull();
+    expect(window.openbot.connections.confirmCommands).not.toHaveBeenCalled();
+
+    await fireEvent.click(within(review).getByRole("button", { name: "Run and list tools" }));
+
+    expect(window.openbot.connections.confirmCommands).toHaveBeenCalledWith("proposal_review");
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    await fireEvent.click(within(preview).getByRole("button", { name: "Save" }));
+    expect(window.openbot.connections.confirmProposal).toHaveBeenCalledWith("proposal_review");
+  });
+
+  it("cancels a command review without running anything", async () => {
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce(REVIEW);
+    vi.mocked(window.openbot.connections.listOrigins).mockResolvedValue({
+      origins: [
+        {
+          originId: "claude-desktop",
+          label: "Claude Desktop",
+          kind: "program",
+          status: "ok",
+          reason: null,
+          linked: 0,
+          plugins: {},
+          entries: [originEntry({ key: "k-fake", name: "fake", server: "fake", tools: 0 })],
+        },
+      ],
+    });
+    renderPanel();
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Link all from Claude Desktop" }),
+    );
+    const review = await screen.findByRole("region", { name: "Review commands" });
+
+    await fireEvent.click(within(review).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(window.openbot.connections.cancelProposal).toHaveBeenCalledWith("proposal_review"),
+    );
+    expect(screen.queryByRole("region", { name: "Review commands" })).toBeNull();
+    expect(window.openbot.connections.confirmCommands).not.toHaveBeenCalled();
+  });
+
+  it("shows a linked program entry with its origin and a Review action when it changed", async () => {
+    vi.mocked(window.openbot.connections.list).mockResolvedValue([CONNECTION, PROGRAM_LINK]);
+    vi.mocked(window.openbot.connections.reviewOrigin).mockResolvedValueOnce({
+      ...REVIEW,
+      reviewOf: "conn_fake",
+    });
+    vi.mocked(window.openbot.connections.confirmCommands).mockResolvedValueOnce(null);
+    renderPanel();
+
+    const linked = await screen.findByRole("list", { name: "Linked to Bastion" });
+    const row = (await within(linked).findByText("fake")).closest("li") as HTMLElement;
+    expect(within(row).getByText("Origin: Claude Desktop · fake")).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Retest fake" })).toBeNull();
+    expect(within(row).queryByRole("button", { name: /Remove/ })).toBeNull();
+
+    await fireEvent.click(within(row).getByRole("button", { name: "Review fake" }));
+
+    expect(window.openbot.connections.reviewOrigin).toHaveBeenCalledWith("conn_fake");
+    const review = await screen.findByRole("region", { name: "Review commands" });
+    expect(within(review).getByText("Review the changed command")).toBeInTheDocument();
+    await fireEvent.click(within(review).getByRole("button", { name: "Run it and retest" }));
+    expect(window.openbot.connections.confirmCommands).toHaveBeenCalledWith("proposal_review");
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Review commands" })).toBeNull(),
+    );
+  });
+});
+
+describe("ConnectionsPanel S1 fixes", () => {
+  it("reads the origins again on focus at most every 15 seconds", async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      renderPanel();
+      await waitFor(() => expect(window.openbot.connections.listOrigins).toHaveBeenCalledTimes(1));
+      await screen.findByRole("region", { name: "Available at Codex" });
+
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+      now += 5_000;
+      window.dispatchEvent(new Event("focus"));
+      expect(window.openbot.connections.listOrigins).toHaveBeenCalledTimes(1);
+
+      now += 15_000;
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => expect(window.openbot.connections.listOrigins).toHaveBeenCalledTimes(2));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("shows the risk of a single risky entry linked from the screen", async () => {
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce({
+      ...singlePreview({
+        name: "Synthetic Bank",
+        defaultSelected: false,
+        risk: "Payments or finance",
+      }),
+      proposalId: "proposal_bank",
+    });
+    renderPanel();
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Link Synthetic Bank" }));
+
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(
+      within(preview).getByText("Risky: Payments or finance. Check it before you save."),
+    ).toBeInTheDocument();
+  });
+
+  it("reads the origins again after a link is saved", async () => {
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce({
+      ...singlePreview({}),
+      proposalId: "proposal_gmail",
+    });
+    vi.mocked(window.openbot.connections.confirmProposal).mockResolvedValueOnce([
+      { ...CONNECTION, id: "conn_gmail", name: "Gmail", state: "testing" },
+    ]);
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Link Gmail" }));
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    const before = vi.mocked(window.openbot.connections.listOrigins).mock.calls.length;
+
+    await fireEvent.click(within(preview).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(vi.mocked(window.openbot.connections.listOrigins).mock.calls.length).toBeGreaterThan(
+        before,
+      ),
     );
   });
 });

@@ -58,6 +58,9 @@ export const IPC_CHANNELS = {
   connectionsPreviewOrigin: "connections:preview-origin",
   connectionsCancelProposal: "connections:cancel-proposal",
   connectionsDirectFromOrigin: "connections:direct-from-origin",
+  connectionsCurrentProposal: "connections:current-proposal",
+  connectionsConfirmCommands: "connections:confirm-commands",
+  connectionsReviewOrigin: "connections:review-origin",
   connectionsDiscoverOrigins: "connections:discover-origins",
   connectionsDirectStart: "connections:direct-start",
   connectionsDirectSubmitSecret: "connections:direct-submit-secret",
@@ -835,7 +838,7 @@ export type AgentEvent =
  * Where a connection's MCP server is configured and authenticated: Codex keeps it (phase 01), or
  * the person configured it directly in Bastion.
  */
-export type ConnectionOrigin = "codex" | "direct";
+export type ConnectionOrigin = "codex" | "direct" | "program";
 
 export type ConnectionState =
   | "testing"
@@ -854,7 +857,12 @@ export type ConnectionFailure =
   /** The test read's arguments were rejected: Bastion's proposal needs fixing, not the origin. */
   | "invalid-arguments"
   /** The connection was saved without a read-only test read, so it can never become available. */
-  | "no-test-read";
+  | "no-test-read"
+  /**
+   * The origin program changed the linked entry's command or address: nothing runs until the
+   * person reviews it again.
+   */
+  | "origin-changed";
 
 export interface ConnectionTool {
   name: string;
@@ -887,7 +895,7 @@ export interface McpConnection {
   id: string;
   name: string;
   origin: ConnectionOrigin;
-  reference: OriginAppServerReference | DirectReference;
+  reference: OriginAppServerReference | DirectReference | OriginDefinitionReference;
   tools: ConnectionTool[];
   /** Null when no read-only tool could be chosen: the connection stays unavailable. */
   testRead: ConnectionTestRead | null;
@@ -908,6 +916,31 @@ export interface OriginAppServerReference {
   kind: "origin-app-server";
   server: string;
   app?: ConnectionAppScope;
+}
+
+/**
+ * An MCP server another program declares (Claude Desktop, Claude Code, Cursor, VS Code or a file
+ * the person named), linked by reference: Bastion re-reads the entry at every test and call and
+ * runs it only while it matches the definition the person reviewed. Never holds environment
+ * values or headers; the entry it points to holds no secret.
+ */
+export interface OriginDefinitionReference {
+  kind: "origin-definition";
+  /** The known origin (connection-origins.json) whose file declares the entry. */
+  originId: string;
+  program: OriginProgram;
+  /** The configuration file Bastion reads. */
+  source: string;
+  /** Where in the file the entry is declared (a Claude Code project path), when scoped. */
+  scope?: string;
+  plugin?: OriginPlugin;
+  /** The entry's name in the file. */
+  server: string;
+  transport: "stdio" | "streamable-http" | "sse";
+  /** The command or address the person reviewed, secrets masked. */
+  display: string;
+  /** One-way fingerprint of the reviewed definition (sha256). */
+  fingerprint: string;
 }
 
 /**
@@ -1125,6 +1158,21 @@ export interface ConnectionPreviewItem {
   writeTools?: string[];
 }
 
+/**
+ * A command or address from another program's configuration that Bastion would run or contact.
+ * The person reviews every one before Bastion starts anything.
+ */
+export interface ConnectionPreviewCommand {
+  name: string;
+  transport: "stdio" | "streamable-http" | "sse";
+  /** The full command line (with its plain environment values) or the address. */
+  command: string;
+  /** The configuration file that declares it. */
+  source: string;
+  /** Where in the file it is declared (a project), when scoped. */
+  scope: string | null;
+}
+
 /** What the assistant proposed that Bastion refused to put in the preview, and why. */
 export interface ConnectionPreviewRejection {
   name: string;
@@ -1139,6 +1187,15 @@ export interface ConnectionPreview {
   proposalId: string;
   origin: ConnectionOrigin;
   via: string;
+  /**
+   * "review-commands": the person first reviews the commands and addresses another program
+   * declares (commands, items empty); nothing has run. "ready" (or absent): items to save.
+   */
+  phase?: "review-commands" | "ready";
+  /** Set in the review-commands phase. */
+  commands?: ConnectionPreviewCommand[];
+  /** Set when the review is for a linked connection whose origin changed (Review). */
+  reviewOf?: string;
   items: ConnectionPreviewItem[];
   rejected: ConnectionPreviewRejection[];
 }
@@ -1258,8 +1315,18 @@ export interface ConnectionsDesktopApi {
    * omitted). Nothing is saved until confirmProposal; works with the assistant closed.
    */
   previewOrigin: (originId: string, keys?: string[]) => Promise<ConnectionPreview>;
-  /** Drops the current preview; nothing it held is saved. */
+  /** Drops the current preview; nothing it held is saved, and its temporary processes stop. */
   cancelProposal: (proposalId: string) => Promise<void>;
+  /** The current preview (after a reload of the window), or null. */
+  currentProposal: () => Promise<ConnectionPreview | null>;
+  /**
+   * The person reviewed the commands of a review-commands preview: Bastion now starts them to list
+   * their tools and returns the preview to save. For a Review of a linked connection it saves the
+   * reviewed definition, retests it and returns null.
+   */
+  confirmCommands: (proposalId: string) => Promise<ConnectionPreview | null>;
+  /** Opens command review again for a linked program connection whose origin changed. */
+  reviewOrigin: (connectionId: string) => Promise<ConnectionPreview>;
   /** Opens the add dialog, prefilled with the address the origin declares for an entry. */
   directFromOrigin: (originId: string, key: string) => Promise<DirectAddSnapshot>;
   /** Looks for MCP servers in other programs (Claude Desktop, Claude Code, Cursor, VS Code). */

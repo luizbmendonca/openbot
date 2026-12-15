@@ -213,4 +213,107 @@ describe("ConnectionStore", () => {
     expect(store.get(b.id)?.name).toBe("B");
     expect(store.get(a.id)?.reference).toMatchObject({ url: "https://c.example.test/mcp" });
   });
+
+  it("writes version 3 without an origin link and version 4 with one, deduplicated", async () => {
+    const store = new ConnectionStore(root);
+    await store.initialize();
+    await store.upsertDirect({
+      name: "Gateway",
+      reference: {
+        kind: "direct",
+        transport: "streamable-http",
+        url: "https://gateway.example.test/mcp",
+        auth: "headers",
+        headers: ["X-Team"],
+      },
+      tools: [],
+      testRead: null,
+    });
+    const read = async () => JSON.parse(await readFile(store.path, "utf8"));
+    expect((await read()).version).toBe(3);
+
+    const reference = {
+      kind: "origin-definition" as const,
+      originId: "claude-desktop",
+      program: "claude-desktop" as const,
+      source: "/home/me/claude_desktop_config.json",
+      server: "files",
+      transport: "stdio" as const,
+      display: "LOG_LEVEL= npx -y files@1.0.0",
+      fingerprint: "a".repeat(64),
+    };
+    const first = await store.upsertOrigin({ name: "files", reference, tools: [], testRead: null });
+    const again = await store.upsertOrigin({
+      name: "files again",
+      reference: { ...reference, fingerprint: "b".repeat(64) },
+      tools: [],
+      testRead: null,
+    });
+    const scoped = await store.upsertOrigin({
+      name: "files in a project",
+      reference: { ...reference, scope: "/work/app" },
+      tools: [],
+      testRead: null,
+    });
+    expect(again.id).toBe(first.id);
+    expect(scoped.id).not.toBe(first.id);
+    expect(first.origin).toBe("program");
+    expect((await read()).version).toBe(4);
+    const reread = new ConnectionStore(root);
+    await reread.initialize();
+    expect(reread.list()).toHaveLength(3);
+
+    await store.remove(first.id);
+    await store.remove(scoped.id);
+    expect((await read()).version).toBe(3);
+  });
+
+  it("writes version 4 for an origin-changed failure and refuses an origin link with values", async () => {
+    const reference = {
+      kind: "origin-definition",
+      originId: "cursor",
+      program: "cursor",
+      source: "/home/me/.cursor/mcp.json",
+      server: "docs",
+      transport: "streamable-http",
+      display: "https://docs.example.test/mcp",
+      fingerprint: "c".repeat(64),
+    };
+    const record = {
+      id: "conn_docs",
+      name: "docs",
+      origin: "program",
+      reference,
+      tools: [],
+      testRead: null,
+      state: "unavailable",
+      failure: "origin-changed",
+      reason: "changed",
+      createdAt: "2026-12-15T00:00:00.000Z",
+      testedAt: null,
+    };
+    await writeFile(
+      join(root, "connections.json"),
+      JSON.stringify({ version: 4, connections: [record] }),
+    );
+    const store = new ConnectionStore(root);
+    await store.initialize();
+    expect(store.get("conn_docs")?.failure).toBe("origin-changed");
+
+    // A record that carries environment values or headers is refused as corrupt.
+    await writeFile(
+      join(root, "connections.json"),
+      JSON.stringify({
+        version: 4,
+        connections: [{ ...record, reference: { ...reference, env: { API_KEY: "x" } } }],
+      }),
+    );
+    await expect(new ConnectionStore(root).initialize()).rejects.toThrow(/corrupt/);
+    // An origin link must be marked as coming from a program.
+    await writeFile(
+      join(root, "connections.json"),
+      JSON.stringify({ version: 4, connections: [{ ...record, origin: "codex" }] }),
+    );
+    await expect(new ConnectionStore(root).initialize()).rejects.toThrow(/corrupt/);
+  });
 });

@@ -89,6 +89,7 @@ import {
 } from "./connections/connections-service";
 import { type DirectConnectionsOptions, directConnectionsDeps } from "./connections/direct-wiring";
 import { KnownOriginsStore } from "./connections/origins/known-origins";
+import { OriginDefinitions } from "./connections/origins/origin-definitions";
 import type { ProgramContext } from "./connections/origins/paths";
 import {
   currentProgramContext,
@@ -631,6 +632,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#now = options.now ?? Date.now;
     this.#retryCooldownMs = options.providerRetryCooldownMs ?? COPILOT_RUNTIME_RETRY_COOLDOWN_MS;
     const resolveCodexOrigin = () => this.#resolveCodexOrigin();
+    const programs = new ProgramOrigins({
+      store: new KnownOriginsStore(store.userDataPath),
+      context: options.programContext ?? currentProgramContext(),
+      // Only the app (with Electron's fetch) contacts addresses found in other programs.
+      ...(options.directConnections?.fetch
+        ? { probeOpen: openServerProbe(options.directConnections.fetch) }
+        : {}),
+    });
     this.#connections = new ConnectionsService(
       new ConnectionStore(store.userDataPath),
       new CodexOriginBridge(resolveCodexOrigin, store.sharedRoot),
@@ -638,19 +647,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       directConnectionsDeps(store.userDataPath, options.directConnections, (flow) =>
         this.#emit({ type: "direct-add", flow }),
       ),
+      new OriginDefinitions(programs),
     );
     this.#connectionProposals = new ConnectionProposals({
       bridge: this.#connections.bridge,
       connections: this.#connections,
       cwd: store.sharedRoot,
-      programs: new ProgramOrigins({
-        store: new KnownOriginsStore(store.userDataPath),
-        context: options.programContext ?? currentProgramContext(),
-        // Only the app (with Electron's fetch) contacts addresses found in other programs.
-        ...(options.directConnections?.fetch
-          ? { probeOpen: openServerProbe(options.directConnections.fetch) }
-          : {}),
-      }),
+      programs,
     });
     this.#connectionProposals.onChanged((preview) =>
       this.#emit({ type: "connection-preview", preview }),
@@ -786,6 +789,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   cancelConnectionProposal(proposalId: string): void {
     this.#connectionProposals.cancel(proposalId);
+  }
+
+  currentConnectionProposal(): ConnectionPreview | null {
+    return this.#connectionProposals.current();
+  }
+
+  /** The person reviewed the commands of a program origin: Bastion may now start them. */
+  confirmConnectionCommands(proposalId: string): Promise<ConnectionPreview | null> {
+    return this.#connectionProposals.confirmCommands(proposalId);
+  }
+
+  reviewConnectionOrigin(connectionId: string): Promise<ConnectionPreview> {
+    return this.#connectionProposals.reviewOrigin(connectionId);
   }
 
   directConnectionFromOrigin(originId: string, key: string): Promise<DirectAddSnapshot> {

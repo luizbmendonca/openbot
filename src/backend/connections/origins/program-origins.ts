@@ -104,7 +104,7 @@ export class ProgramOrigins {
       file.config.entries.map(async (raw) => {
         const classified = classify(raw, { programLabel: label });
         if (classified.openCandidate && (await this.#isOpen(classified.openCandidate))) {
-          return markOpen(classified, label);
+          return markOpen(classified);
         }
         return classified;
       }),
@@ -254,6 +254,19 @@ export class ProgramOrigins {
       return { error: "Bastion reads only files inside the home folder.", shown };
     }
     return { path: real, shown };
+  }
+
+  /**
+   * Reads an origin again and finds one entry by key. Throws with a reason for the person when
+   * the origin cannot be read; entry is null when the file no longer declares it.
+   */
+  async entry(
+    originId: string,
+    key: string,
+  ): Promise<{ read: OriginRead; entry: ClassifiedEntry | null }> {
+    const read = await this.read(originId);
+    if (read.status !== "ok") throw new Error(read.reason ?? "This origin cannot be read now.");
+    return { read, entry: read.entries.find((candidate) => candidate.entry.key === key) ?? null };
   }
 
   /** The secret-free target and header names to open the add dialog with for one entry. */

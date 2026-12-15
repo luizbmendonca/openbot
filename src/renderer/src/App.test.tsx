@@ -1142,6 +1142,42 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.queryByRole("dialog", { name: "Connections" })).not.toBeInTheDocument();
   });
 
+  it("shows the current connection preview again after the window reloads", async () => {
+    const preview = {
+      proposalId: "proposal_after_reload",
+      origin: "codex" as const,
+      via: "Through origin: Codex App Server",
+      items: [
+        {
+          itemId: "item_docs",
+          name: "Docs after reload",
+          server: "docs",
+          app: null,
+          tools: [],
+          testRead: { tool: "read_document", arguments: {} },
+          testCandidates: [],
+          testReadSource: "bastion" as const,
+          needsSignIn: false,
+          defaultSelected: true,
+        },
+      ],
+      rejected: [],
+    };
+    Object.assign(window.openbot.connections, {
+      currentProposal: vi.fn().mockResolvedValue(preview),
+      listOrigins: vi.fn().mockResolvedValue({ origins: [] }),
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    expect(window.openbot.connections.currentProposal).toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Connections" }));
+
+    const card = await screen.findByRole("region", { name: "Connection preview" });
+    expect(within(card).getByRole("heading", { name: "Docs after reload" })).toBeInTheDocument();
+  });
+
   it("opens the create-agent picker for a new user with no agents", async () => {
     vi.mocked(window.openbot.agent.listBots).mockResolvedValueOnce([]);
     render(() => <App />);

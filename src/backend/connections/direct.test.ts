@@ -542,7 +542,7 @@ describe("connection store versions", () => {
   it("refuses a newer file", async () => {
     await writeFile(
       join(root, "connections.json"),
-      JSON.stringify({ version: 4, connections: [] }),
+      JSON.stringify({ version: 5, connections: [] }),
     );
     await expect(new ConnectionStore(root).initialize()).rejects.toThrow(/newer version/);
   });

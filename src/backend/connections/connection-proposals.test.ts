@@ -337,6 +337,64 @@ describe("ConnectionProposals from the screen", () => {
     await expect(proposals.previewOrigin("claude-desktop")).rejects.toThrow("does not know");
   });
 
+  it("Link all saves only the items the person kept checked", async () => {
+    const { proposals, connections } = await setup();
+    const preview = await proposals.previewOrigin("codex");
+    const checked = preview.items.filter((item) => item.defaultSelected);
+    expect(checked.map((item) => item.name)).not.toContain("Synthetic Bank");
+
+    await proposals.confirm(
+      preview.proposalId,
+      checked.map((item) => item.itemId),
+    );
+    await proposals.testsSettled();
+
+    expect(connections.list().map((connection) => connection.name)).toEqual(
+      checked.map((item) => item.name),
+    );
+  });
+
+  it("never offers an internal server, even one that bundles apps", async () => {
+    const internalBundle = {
+      name: "computer_use",
+      pluginId: "computer-use@openai-bundled",
+      authStatus: "unsupported",
+      tools: { screen_list: appTool("screen_list", "connector_screen", "Screen") },
+    };
+    const { proposals } = await setup({ servers: [...codexServers(), internalBundle] });
+
+    const { origins } = await proposals.listOrigins();
+    expect(JSON.stringify(origins)).not.toContain("connector_screen");
+    const keys = [
+      JSON.stringify(["computer_use", "connector_screen"]),
+      JSON.stringify(["node_repl"]),
+    ];
+    await expect(proposals.previewOrigin("codex", keys)).rejects.toThrow(/Nothing to link/);
+    await expect(proposals.directFromOrigin("codex", keys[1] as string)).rejects.toThrow(
+      "no longer offers",
+    );
+  });
+
+  it("does not set up directly a server already linked", async () => {
+    const client = fakeClient({ urls: { calendar: "https://calendar.example.test/mcp" } });
+    const bridge = new CodexOriginBridge(async () => client, root);
+    const start = vi.fn().mockResolvedValue({ flowId: "flow-1", stage: "probing" });
+    const linked = [
+      {
+        id: "conn_calendar",
+        origin: "codex",
+        reference: { kind: "origin-app-server", server: "calendar" },
+      },
+    ];
+    const connections = { list: () => linked, direct: { start } } as unknown as ConnectionsService;
+    const proposals = new ConnectionProposals({ bridge, connections, cwd: root });
+
+    await expect(proposals.directFromOrigin("codex", JSON.stringify(["calendar"]))).rejects.toThrow(
+      "already linked",
+    );
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it("opens the add dialog with the address Codex declares, never its headers", async () => {
     const client = fakeClient({ urls: { calendar: "https://calendar.example.test/mcp" } });
     const bridge = new CodexOriginBridge(async () => client, root);
@@ -353,8 +411,16 @@ describe("ConnectionProposals from the screen", () => {
       confirmLocal: true,
     });
     expect(JSON.stringify(start.mock.calls)).not.toContain("TEST-canary");
+    // A server that does not need sign-in, an internal one and an unknown key are refused.
     await expect(proposals.directFromOrigin("codex", JSON.stringify(["notion"]))).rejects.toThrow(
-      "no address",
+      "needs sign-in",
     );
+    await expect(
+      proposals.directFromOrigin("codex", JSON.stringify(["node_repl"])),
+    ).rejects.toThrow("no longer offers");
+    await expect(proposals.directFromOrigin("codex", JSON.stringify(["nope"]))).rejects.toThrow(
+      "no longer offers",
+    );
+    expect(start).toHaveBeenCalledTimes(1);
   });
 });

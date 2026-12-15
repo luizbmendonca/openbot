@@ -7,6 +7,7 @@ import type {
   DirectAddSnapshot,
   DirectReference,
   McpConnection,
+  OriginDefinitionReference,
 } from "../../shared/ipc";
 import { type DynamicToolCallParams, type DynamicToolResult, isRecord } from "../protocol";
 import {
@@ -24,7 +25,7 @@ import {
   toConnectionTool,
 } from "./codex-origin";
 import { commandLine } from "./command-spec";
-import type { ConnectionInput, ConnectionStore } from "./connection-store";
+import type { ConnectionInput, ConnectionStore, OriginConnectionInput } from "./connection-store";
 import type { DirectClientPool, DirectPoolTarget } from "./direct-client";
 import {
   classifyDirectError,
@@ -46,6 +47,7 @@ import {
 import type { probeServer } from "./direct-probe";
 import { addressSecretId, type DirectSecretStore, headersSecretId } from "./direct-secrets";
 import type { FetchFn } from "./direct-url";
+import { type OriginDefinitions, originConnectionLabel } from "./origins/origin-definitions";
 import { redactError, redactText } from "./redact";
 
 export const BASTION_CONNECTIONS_NAMESPACE = "bastion_connections";
@@ -136,13 +138,17 @@ export class ConnectionsService {
   readonly #serverQueues = new Map<string, Promise<unknown>>();
   readonly #direct: DirectConnectionsDeps | null;
   readonly #directFlow: DirectAddFlow | null;
+  readonly #origins: OriginDefinitions | null;
 
   constructor(
     store: ConnectionStore,
     bridge: CodexOriginBridge,
     onChanged: (connections: McpConnection[]) => void,
     direct: DirectConnectionsDeps | null = null,
+    /** Links to entries of other programs' configuration (re-read at every test and call). */
+    origins: OriginDefinitions | null = null,
   ) {
+    this.#origins = origins;
     this.#store = store;
     this.#bridge = bridge;
     this.#onChanged = onChanged;
@@ -168,6 +174,37 @@ export class ConnectionsService {
 
   get bridge(): CodexOriginBridge {
     return this.#bridge;
+  }
+
+  /** The pool that runs direct and program-origin servers; null in a build without it. */
+  get pool(): DirectClientPool | null {
+    return this.#direct?.pool ?? null;
+  }
+
+  get origins(): OriginDefinitions | null {
+    return this.#origins;
+  }
+
+  get(connectionId: string): McpConnection | null {
+    return this.#store.get(connectionId);
+  }
+
+  /** Stores a reviewed program-origin link in the "testing" state; call test() next. */
+  async addOrigin(input: OriginConnectionInput): Promise<McpConnection> {
+    const saved = await this.#store.upsertOrigin(input);
+    this.#emit();
+    return saved;
+  }
+
+  /** Keeps the definition the person reviewed again (Review); call test() next. */
+  async reviewedOrigin(
+    connectionId: string,
+    definition: { display: string; fingerprint: string },
+  ): Promise<McpConnection> {
+    const saved = await this.#store.setOriginDefinition(connectionId, definition);
+    await this.#direct?.pool.close(connectionId);
+    this.#emit();
+    return saved;
   }
 
   /** The add flow for servers configured directly in Bastion. */
@@ -234,6 +271,7 @@ export class ConnectionsService {
     if (!connection) throw new Error(`Unknown connection: ${connectionId}`);
     let revokeHint: string | null = null;
     const reference = connection.reference;
+    if (reference.kind === "origin-definition") await this.#direct?.pool.close(connectionId);
     if (reference.kind === "direct" && this.#direct) {
       await this.#direct.pool.close(connectionId);
       await this.#direct.secrets.delete(connectionId);
@@ -341,9 +379,9 @@ export class ConnectionsService {
     if (!connection) return Promise.reject(new Error(`Unknown connection: ${connectionId}`));
     // Each direct connection has its own server; Codex ones queue per origin server.
     const queue =
-      connection.reference.kind === "direct"
-        ? `direct:${connection.id}`
-        : connection.reference.server;
+      connection.reference.kind === "origin-app-server"
+        ? connection.reference.server
+        : `${connection.reference.kind}:${connection.id}`;
     const test = this.#onServer(queue, () => this.#runTest(connectionId)).finally(() => {
       if (this.#inFlight.get(connectionId) === test) this.#inFlight.delete(connectionId);
     });
@@ -372,6 +410,9 @@ export class ConnectionsService {
     }
     if (connection.reference.kind === "direct") {
       return this.#runDirectTest(connection, connection.reference);
+    }
+    if (connection.reference.kind === "origin-definition") {
+      return this.#runOriginTest(connection, connection.reference);
     }
     const server = connection.reference.server;
     const app = connection.reference.app ?? null;
@@ -471,6 +512,78 @@ export class ConnectionsService {
     return updated;
   }
 
+  /**
+   * A linked program entry: the origin file is read again, and the entry runs through the pool
+   * only while it still matches what the person reviewed (see OriginDefinitions.resolve).
+   */
+  async #runOriginTest(
+    connection: McpConnection,
+    reference: OriginDefinitionReference,
+  ): Promise<McpConnection> {
+    let outcome: ConnectionOutcome;
+    let winner: ConnectionTestRead | null = null;
+    let tools = connection.tools;
+    let label = originConnectionLabel(reference);
+    try {
+      const pool = this.#direct?.pool;
+      const resolved = pool && this.#origins ? await this.#origins.resolve(reference) : null;
+      if (!pool || !resolved) {
+        outcome = {
+          state: "unavailable",
+          failure: "incompatible",
+          reason: "This build of Bastion cannot run this connection.",
+        };
+      } else if (resolved.kind === "blocked") {
+        await pool.close(connection.id);
+        outcome = resolved.outcome;
+      } else {
+        label = resolved.label;
+        const target = resolved.target;
+        const listed = await pool.listTools(connection.id, target);
+        const saved = new Set(connection.tools.map((tool) => tool.name));
+        const current = listed.tools.filter((tool) => saved.has(tool.name));
+        if (current.length) tools = current.map(toConnectionTool);
+        const run = await this.#tryCandidates(
+          connection,
+          tools,
+          this.#poolCaller(connection.id, target, label),
+        );
+        outcome = run.outcome;
+        winner = run.winner;
+      }
+    } catch (error) {
+      outcome = classifyDirectError(error, label);
+      if (outcome.state === "needs-connect") outcome = originAuthOutcome(label);
+    }
+    const updated = await this.#store.setState(connection.id, {
+      ...outcome,
+      tools,
+      testedAt: new Date().toISOString(),
+      ...(winner ? { testRead: winner } : {}),
+    });
+    this.#emit();
+    return updated;
+  }
+
+  #poolCaller(id: string, target: DirectPoolTarget, label: string): CandidateCaller {
+    const pool = this.#direct?.pool as DirectClientPool;
+    return {
+      label,
+      call: (tool, args) => pool.callTool(id, target, tool, args),
+      classifyResult: (result) => classifyDirectResult(result, label),
+      classifyError: (error) => {
+        const outcome = classifyDirectError(error, label);
+        return outcome.state === "needs-connect" ? originAuthOutcome(label) : outcome;
+      },
+      takeInteraction: () => false,
+      interaction: () => ({
+        state: "unavailable",
+        failure: "incompatible",
+        reason: `${label} asked for interaction that Bastion cannot answer.`,
+      }),
+    };
+  }
+
   #codexCaller(server: string): CandidateCaller {
     return {
       label: server,
@@ -562,6 +675,9 @@ export class ConnectionsService {
         ...(connection.reference.kind === "direct"
           ? { address: directAddress(connection.reference) }
           : {}),
+        ...(connection.reference.kind === "origin-definition"
+          ? { program: originConnectionLabel(connection.reference) }
+          : {}),
         tools: connection.tools,
       }));
       return textResult(true, JSON.stringify({ connections }));
@@ -591,6 +707,14 @@ export class ConnectionsService {
     }
     if (connection.reference.kind === "direct") {
       return this.#callDirect(
+        connection,
+        connection.reference,
+        toolName,
+        isRecord(args.arguments) ? args.arguments : {},
+      );
+    }
+    if (connection.reference.kind === "origin-definition") {
+      return this.#callOrigin(
         connection,
         connection.reference,
         toolName,
@@ -664,9 +788,72 @@ export class ConnectionsService {
     return { success: true, contentItems: callContentItems(result) };
   }
 
+  /**
+   * Calls a tool of a linked program entry, after reading the origin file again: a changed,
+   * removed or secret-bearing entry never runs, and the list shows why.
+   */
+  async #callOrigin(
+    connection: McpConnection,
+    reference: OriginDefinitionReference,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<DynamicToolResult> {
+    const pool = this.#direct?.pool;
+    if (!pool || !this.#origins) {
+      return textResult(false, `Bastion cannot run ${connection.name} in this build.`);
+    }
+    const resolved = await this.#origins.resolve(reference);
+    if (resolved.kind === "blocked") {
+      await pool.close(connection.id);
+      const outcome = resolved.outcome;
+      await this.#store.setState(connection.id, outcome).catch(() => undefined);
+      this.#emit();
+      return textResult(
+        false,
+        `${outcome.reason ?? "This connection cannot run now."} Ask the user to open Connections.`,
+      );
+    }
+    const label = resolved.label;
+    let result: McpCallResult;
+    try {
+      result = await pool.callTool(connection.id, resolved.target, toolName, args);
+    } catch (error) {
+      const outcome = classifyDirectError(error, label);
+      if (outcome.failure === "invalid-arguments") {
+        return textResult(false, rejectedArguments(scrubText(redactError(error))));
+      }
+      if (outcome.state === "needs-connect") {
+        const auth = originAuthOutcome(label);
+        await this.#store.setState(connection.id, auth).catch(() => undefined);
+        this.#emit();
+        return textResult(false, auth.reason ?? "The origin needs sign-in.");
+      }
+      if (outcome.failure === "transport" && !wasNotSent(error)) {
+        return textResult(false, `${UNCERTAIN_RESULT} (${outcome.reason})`);
+      }
+      return textResult(false, outcome.reason ?? "The call failed.");
+    }
+    if (result.isError) {
+      const text = firstText(result);
+      if (isInvalidArguments(text)) return textResult(false, rejectedArguments(redactText(text)));
+      const outcome = classifyDirectResult(result, label);
+      return textResult(false, outcome.reason ?? "The tool reported an error.");
+    }
+    return { success: true, contentItems: callContentItems(result) };
+  }
+
   #emit(): void {
     this.#onChanged(this.#store.list());
   }
+}
+
+/** A linked program entry that now needs sign-in: it renews at its origin, not in Bastion. */
+function originAuthOutcome(label: string): ConnectionOutcome {
+  return {
+    state: "needs-origin-auth",
+    failure: "authorization",
+    reason: `${label} needs sign-in at its origin. Sign in there, or set it up directly in Bastion.`,
+  };
 }
 
 function directLabel(reference: DirectReference): string {

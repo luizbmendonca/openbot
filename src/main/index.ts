@@ -354,6 +354,13 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.connectionsCancelProposal, (proposalId: unknown) =>
     service.cancelConnectionProposal(requireString(proposalId, "proposalId")),
   );
+  handleTrusted(IPC_CHANNELS.connectionsCurrentProposal, () => service.currentConnectionProposal());
+  handleTrusted(IPC_CHANNELS.connectionsConfirmCommands, (proposalId: unknown) =>
+    service.confirmConnectionCommands(requireString(proposalId, "proposalId")),
+  );
+  handleTrusted(IPC_CHANNELS.connectionsReviewOrigin, (connectionId: unknown) =>
+    service.reviewConnectionOrigin(requireString(connectionId, "connectionId")),
+  );
   handleTrusted(IPC_CHANNELS.connectionsDirectFromOrigin, (originId: unknown, key: unknown) =>
     service.directConnectionFromOrigin(
       requireString(originId, "originId"),

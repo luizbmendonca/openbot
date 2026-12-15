@@ -249,6 +249,14 @@ export function App() {
       .then(() => window.openbot.email.board())
       .then(setEmailBoard)
       .catch(() => undefined);
+    // A connection preview survives a reload of the window: show the current one again (an event
+    // that arrived meanwhile is newer and wins).
+    void Promise.resolve()
+      .then(() => window.openbot.connections?.currentProposal?.())
+      .then((preview) => {
+        if (preview && connectionPreview() === null) setConnectionPreview(preview);
+      })
+      .catch(() => undefined);
     // Loaded at once so missed routine runs show on the Routines menu entry.
     void Promise.resolve()
       .then(() => window.openbot.routines.board())

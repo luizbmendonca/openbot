@@ -9,7 +9,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { connectionLabel, directAddress } from "../../../shared/connections";
+import { connectionLabel, directAddress, PROGRAM_LABELS } from "../../../shared/connections";
 import type {
   AgentStatus,
   ConnectionPreview,
@@ -48,6 +48,9 @@ interface ConnectionsPanelProps {
 const WRITE_TOOLS_NOTE = "Every agent can call these tools, including the ones that write.";
 
 const TOOL_LIST_LIMIT = 30;
+
+/** A window focus reads the origins again at most this often. */
+export const ORIGINS_FOCUS_MS = 15_000;
 
 function toolList(tools: readonly ConnectionTool[]): string {
   const names = tools
@@ -136,6 +139,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   const [choices, setChoices] = createSignal<Map<string, boolean>>(new Map());
   const [dismissedProposal, setDismissedProposal] = createSignal<string | null>(null);
   const [retesting, setRetesting] = createSignal<string | null>(null);
+  const [reviewing, setReviewing] = createSignal<string | null>(null);
   // The add dialog is open before any flow exists (while the person types the address).
   const [adding, setAdding] = createSignal(false);
   const [reconnecting, setReconnecting] = createSignal<string | null>(null);
@@ -197,6 +201,8 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     const codex = origins()?.origins.find((origin) => origin.originId === connection.origin);
     return codex?.plugins[connection.reference.server] ?? null;
   };
+  const programLabel = (originId: string): string | undefined =>
+    origins()?.origins.find((origin) => origin.originId === originId)?.label;
   const offered = (origin: OriginSummary): OriginEntry[] =>
     origin.kind === "codex"
       ? origin.entries.filter((entry) => !isEntryLinked(entry, props.connections))
@@ -215,26 +221,69 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     ),
   );
 
-  async function loadOrigins(): Promise<void> {
-    try {
-      setOrigins(await window.openbot.connections.listOrigins());
-      setOriginsError("");
-    } catch (cause) {
-      setOriginsError(errorMessage(cause, "Bastion could not look at the origins."));
+  // One origins read at a time; a focus reads them again at most every ORIGINS_FOCUS_MS.
+  let originsLoading: Promise<void> | null = null;
+  let originsLoadedAt = 0;
+  let originsAgain = false;
+  function loadOrigins(): Promise<void> {
+    if (originsLoading) {
+      // Something changed while a read runs (a link saved): read once more after it.
+      originsAgain = true;
+      return originsLoading;
     }
+    originsLoadedAt = Date.now();
+    originsLoading = (async () => {
+      try {
+        setOrigins(await window.openbot.connections.listOrigins());
+        setOriginsError("");
+      } catch (cause) {
+        setOriginsError(errorMessage(cause, "Bastion could not look at the origins."));
+      } finally {
+        originsLoading = null;
+        if (originsAgain) {
+          originsAgain = false;
+          void loadOrigins();
+        }
+      }
+    })();
+    return originsLoading;
   }
 
   onMount(() => {
     window.openbot.connections
       .list()
-      .then(props.onConnectionsChange)
+      .then((connections) => {
+        props.onConnectionsChange(connections);
+        linkBaseline = linkKey();
+      })
       .catch((cause) => setError(errorMessage(cause, "Bastion could not load connections.")));
     void loadOrigins();
-    // Origins change outside Bastion (a sign-in at Codex, a new server): read them again on focus.
-    const refresh = () => void loadOrigins();
+    // Origins change outside Bastion (a sign-in at Codex, a new server): read them again on focus,
+    // but not on every switch between windows (each read lists every Codex server).
+    const refresh = () => {
+      if (originsLoading || Date.now() - originsLoadedAt < ORIGINS_FOCUS_MS) return;
+      void loadOrigins();
+    };
     window.addEventListener("focus", refresh);
     onCleanup(() => window.removeEventListener("focus", refresh));
   });
+
+  // A link saved or removed changes what the origins still offer and how many are linked. The
+  // first list load is the baseline: the origins read at mount already know those links.
+  const linkKey = () =>
+    props.connections
+      .filter((connection) => connection.origin !== "direct")
+      .map((connection) => connection.id)
+      .sort()
+      .join(" ");
+  let linkBaseline: string | null = null;
+  createEffect(
+    on(linkKey, (key) => {
+      if (linkBaseline === null || key === linkBaseline) return;
+      linkBaseline = key;
+      void loadOrigins();
+    }),
+  );
 
   /** "Look in other programs": the programs that declare MCP servers join the origins. */
   async function discover(): Promise<void> {
@@ -301,153 +350,255 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
       .catch(() => undefined);
   }
 
+  /** Step 1 for another program's entries: every command and address, before anything runs. */
+  const commandReview = (current: ConnectionPreview): JSX.Element => (
+    <section ref={previewCard} class="connection-preview" aria-label="Review commands">
+      <h2>
+        {current.reviewOf
+          ? "Review the changed command"
+          : `Review ${current.commands?.length === 1 ? "the command" : `${current.commands?.length ?? 0} commands`} before Bastion runs ${current.commands?.length === 1 ? "it" : "them"}`}
+      </h2>
+      <p class="connections-note">
+        {current.reviewOf
+          ? "The program changed what this connection runs. Bastion runs nothing until you continue."
+          : "Bastion runs each command (or contacts each address) only after you continue, to list its tools. Nothing is saved until you save the preview."}
+      </p>
+      <ul class="connection-preview-items" aria-label="Commands to review">
+        <For each={current.commands ?? []}>
+          {(command) => (
+            <li class="connection-preview-item">
+              <strong>{command.name}</strong>
+              <code class="connection-command">{command.command}</code>
+              <small>
+                {command.transport === "stdio" ? "Command" : "Address"} from {command.source}
+                {command.scope ? ` · project ${command.scope}` : ""}
+              </small>
+            </li>
+          )}
+        </For>
+      </ul>
+      <Show when={current.rejected.length}>
+        <div class="connection-preview-rejected">
+          <p>Not included:</p>
+          <ul>
+            <For each={current.rejected}>
+              {(item) => (
+                <li>
+                  {item.name}: {item.reason}
+                </li>
+              )}
+            </For>
+          </ul>
+        </div>
+      </Show>
+      <Show when={saveError()}>
+        <p class="initial-setup-error" role="alert">
+          {saveError()}
+        </p>
+      </Show>
+      <div class="initial-setup-actions">
+        <button
+          type="button"
+          class="initial-setup-secondary"
+          onClick={() => cancelPreview(current.proposalId)}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="initial-setup-save"
+          disabled={saving()}
+          onClick={() => void confirmCommands(current)}
+        >
+          {saving()
+            ? current.reviewOf
+              ? "Testing…"
+              : "Starting…"
+            : current.reviewOf
+              ? "Run it and retest"
+              : "Run and list tools"}
+        </button>
+      </div>
+    </section>
+  );
+
+  /** The person reviewed the commands: Bastion starts them and shows the preview to save. */
+  async function confirmCommands(current: ConnectionPreview): Promise<void> {
+    if (saving()) return;
+    setSaving(true);
+    setSaveError("");
+    try {
+      const next = await window.openbot.connections.confirmCommands(current.proposalId);
+      if (next) setScreenPreview(next);
+      else {
+        setDismissedProposal(current.proposalId);
+        setScreenPreview(null);
+      }
+    } catch (cause) {
+      setDismissedProposal(current.proposalId);
+      setScreenPreview(null);
+      setError(errorMessage(cause, "Bastion could not start these commands."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   const previewSection = (): JSX.Element => (
     <Show when={preview()}>
       {(current) => (
-        <section ref={previewCard} class="connection-preview" aria-label="Connection preview">
-          <Show
-            when={current().items.length === 1 ? current().items[0] : null}
-            fallback={
-              <>
-                <h2>
-                  {current().items.length} connections from{" "}
-                  {current().items[0]?.originLabel ?? "Codex"}
-                </h2>
-                <p class="connections-note">How Bastion reaches them: {current().via}</p>
-                <ul class="connection-preview-items">
-                  <For each={current().items}>
+        <Show when={current().phase !== "review-commands"} fallback={commandReview(current())}>
+          <section ref={previewCard} class="connection-preview" aria-label="Connection preview">
+            <Show
+              when={current().items.length === 1 ? current().items[0] : null}
+              fallback={
+                <>
+                  <h2>
+                    {current().items.length} connections from{" "}
+                    {current().items[0]?.originLabel ?? "Codex"}
+                  </h2>
+                  <p class="connections-note">How Bastion reaches them: {current().via}</p>
+                  <ul class="connection-preview-items">
+                    <For each={current().items}>
+                      {(item) => (
+                        <li class="connection-preview-item">
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={isChecked(item)}
+                              disabled={saving()}
+                              onChange={(event) =>
+                                toggleItem(item.itemId, event.currentTarget.checked)
+                              }
+                            />
+                            <strong>{item.name}</strong>
+                          </label>
+                          <Show when={item.risk}>
+                            {(risk) => (
+                              <small class="connection-risk">
+                                Risky: {risk()}. Unchecked by default.
+                              </small>
+                            )}
+                          </Show>
+                          <small>
+                            Origin:{" "}
+                            {originLabel(item.server, item.app, item.plugin, item.originLabel)}
+                          </small>
+                          <small>Test read: {testReadLabel(item)}</small>
+                          <Show when={fallbackLabel(item)}>
+                            {(fallbacks) => <small>If it fails, then: {fallbacks()}</small>}
+                          </Show>
+                          <small class="connection-tools">Tools: {toolCount(item.tools)}</small>
+                          <small class="connection-reason">{itemHint(item)}</small>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                  <Show when={current().items.some((item) => hasWriteTools(item.tools))}>
+                    <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
+                  </Show>
+                </>
+              }
+            >
+              {(item) => (
+                <>
+                  <h2>{item().name}</h2>
+                  <Show when={item().risk}>
+                    {(risk) => (
+                      <p class="connection-risk" role="note">
+                        Risky: {risk()}. Check it before you save.
+                      </p>
+                    )}
+                  </Show>
+                  <dl>
+                    <dt>Origin</dt>
+                    <dd>
+                      {originLabel(item().server, item().app, item().plugin, item().originLabel)}
+                    </dd>
+                    <dt>How Bastion reaches it</dt>
+                    <dd>{current().via}</dd>
+                    <dt>Test read</dt>
+                    <dd>
+                      {item().testRead?.tool ?? "None"}
+                      <Show when={item().testReadSource === "bastion"}> (picked by Bastion)</Show>
+                    </dd>
+                    <Show when={fallbackLabel(item())}>
+                      {(fallbacks) => (
+                        <>
+                          <dt>If it fails, then</dt>
+                          <dd>{fallbacks()}</dd>
+                        </>
+                      )}
+                    </Show>
+                    <dt>Test arguments</dt>
+                    <dd>
+                      <code>{testArguments(item().testRead?.arguments ?? {})}</code>
+                    </dd>
+                    <dt>Tools</dt>
+                    <dd>
+                      {toolList(item().tools) || "None listed"}
+                      <Show when={hasWriteTools(item().tools)}>
+                        <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
+                      </Show>
+                    </dd>
+                    <Show when={item().risk}>
+                      {(risk) => (
+                        <>
+                          <dt>Risk</dt>
+                          <dd class="connection-risk">{risk()}</dd>
+                        </>
+                      )}
+                    </Show>
+                    <Show when={item().needsSignIn || !item().testRead}>
+                      <dt>Status</dt>
+                      <dd>{itemHint(item())}</dd>
+                    </Show>
+                  </dl>
+                </>
+              )}
+            </Show>
+            <Show when={current().rejected.length}>
+              <div class="connection-preview-rejected">
+                <p>Not included:</p>
+                <ul>
+                  <For each={current().rejected}>
                     {(item) => (
-                      <li class="connection-preview-item">
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={isChecked(item)}
-                            disabled={saving()}
-                            onChange={(event) =>
-                              toggleItem(item.itemId, event.currentTarget.checked)
-                            }
-                          />
-                          <strong>{item.name}</strong>
-                        </label>
-                        <Show when={item.risk}>
-                          {(risk) => (
-                            <small class="connection-risk">
-                              Risky: {risk()}. Unchecked by default.
-                            </small>
-                          )}
-                        </Show>
-                        <small>
-                          Origin:{" "}
-                          {originLabel(item.server, item.app, item.plugin, item.originLabel)}
-                        </small>
-                        <small>Test read: {testReadLabel(item)}</small>
-                        <Show when={fallbackLabel(item)}>
-                          {(fallbacks) => <small>If it fails, then: {fallbacks()}</small>}
-                        </Show>
-                        <small class="connection-tools">Tools: {toolCount(item.tools)}</small>
-                        <small class="connection-reason">{itemHint(item)}</small>
+                      <li>
+                        {item.name}: {item.reason}
                       </li>
                     )}
                   </For>
                 </ul>
-                <Show when={current().items.some((item) => hasWriteTools(item.tools))}>
-                  <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
-                </Show>
-              </>
-            }
-          >
-            {(item) => (
-              <>
-                <h2>{item().name}</h2>
-                <dl>
-                  <dt>Origin</dt>
-                  <dd>
-                    {originLabel(item().server, item().app, item().plugin, item().originLabel)}
-                  </dd>
-                  <dt>How Bastion reaches it</dt>
-                  <dd>{current().via}</dd>
-                  <dt>Test read</dt>
-                  <dd>
-                    {item().testRead?.tool ?? "None"}
-                    <Show when={item().testReadSource === "bastion"}> (picked by Bastion)</Show>
-                  </dd>
-                  <Show when={fallbackLabel(item())}>
-                    {(fallbacks) => (
-                      <>
-                        <dt>If it fails, then</dt>
-                        <dd>{fallbacks()}</dd>
-                      </>
-                    )}
-                  </Show>
-                  <dt>Test arguments</dt>
-                  <dd>
-                    <code>{testArguments(item().testRead?.arguments ?? {})}</code>
-                  </dd>
-                  <dt>Tools</dt>
-                  <dd>
-                    {toolList(item().tools) || "None listed"}
-                    <Show when={hasWriteTools(item().tools)}>
-                      <small class="connection-tools-note">{WRITE_TOOLS_NOTE}</small>
-                    </Show>
-                  </dd>
-                  <Show when={item().risk}>
-                    {(risk) => (
-                      <>
-                        <dt>Risk</dt>
-                        <dd class="connection-risk">{risk()}</dd>
-                      </>
-                    )}
-                  </Show>
-                  <Show when={item().needsSignIn || !item().testRead}>
-                    <dt>Status</dt>
-                    <dd>{itemHint(item())}</dd>
-                  </Show>
-                </dl>
-              </>
-            )}
-          </Show>
-          <Show when={current().rejected.length}>
-            <div class="connection-preview-rejected">
-              <p>Not included:</p>
-              <ul>
-                <For each={current().rejected}>
-                  {(item) => (
-                    <li>
-                      {item.name}: {item.reason}
-                    </li>
-                  )}
-                </For>
-              </ul>
+              </div>
+            </Show>
+            <Show when={saveError()}>
+              <p class="initial-setup-error" role="alert">
+                {saveError()}
+              </p>
+            </Show>
+            <div class="initial-setup-actions">
+              <button
+                type="button"
+                class="initial-setup-secondary"
+                disabled={saving()}
+                onClick={() => cancelPreview(current().proposalId)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="initial-setup-save"
+                disabled={saving() || selectedItems().length === 0}
+                onClick={() => void save()}
+              >
+                {saving()
+                  ? "Saving…"
+                  : current().items.length === 1
+                    ? "Save"
+                    : `Save ${selectedItems().length} connection${selectedItems().length === 1 ? "" : "s"}`}
+              </button>
             </div>
-          </Show>
-          <Show when={saveError()}>
-            <p class="initial-setup-error" role="alert">
-              {saveError()}
-            </p>
-          </Show>
-          <div class="initial-setup-actions">
-            <button
-              type="button"
-              class="initial-setup-secondary"
-              disabled={saving()}
-              onClick={() => cancelPreview(current().proposalId)}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              class="initial-setup-save"
-              disabled={saving() || selectedItems().length === 0}
-              onClick={() => void save()}
-            >
-              {saving()
-                ? "Saving…"
-                : current().items.length === 1
-                  ? "Save"
-                  : `Save ${selectedItems().length} connection${selectedItems().length === 1 ? "" : "s"}`}
-            </button>
-          </div>
-        </section>
+          </section>
+        </Show>
       )}
     </Show>
   );
@@ -525,10 +676,26 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
         }
       }
       props.onConnectionsChange([...byId.values()]);
+      void loadOrigins();
     } catch (cause) {
       setSaveError(errorMessage(cause, "Bastion could not save this connection."));
     } finally {
       setSaving(false);
+    }
+  }
+
+  /** Opens command review again for a linked program entry its origin changed. */
+  async function review(connectionId: string): Promise<void> {
+    if (reviewing()) return;
+    setReviewing(connectionId);
+    setError("");
+    setSavedBatch(null);
+    try {
+      setScreenPreview(await window.openbot.connections.reviewOrigin(connectionId));
+    } catch (cause) {
+      setError(errorMessage(cause, "Bastion could not open this review."));
+    } finally {
+      setReviewing(null);
     }
   }
 
@@ -700,7 +867,15 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                                     connection.reference.app,
                                     pluginOf(connection),
                                   )
-                                : connectionLabel(connection)}
+                                : connection.reference.kind === "origin-definition"
+                                  ? originLabel(
+                                      connection.reference.server,
+                                      null,
+                                      connection.reference.plugin,
+                                      programLabel(connection.reference.originId) ??
+                                        PROGRAM_LABELS[connection.reference.program],
+                                    )
+                                  : connectionLabel(connection)}
                             </small>
                             <Show when={connection.tools.length}>
                               <small class="connection-tools">
@@ -717,15 +892,30 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                           <span class={`connection-state connection-state-${connection.state}`}>
                             {STATE_LABELS[connection.state]}
                           </span>
-                          <button
-                            type="button"
-                            class="mac-permission-action"
-                            aria-label={`Retest ${connection.name}`}
-                            disabled={retesting() !== null}
-                            onClick={() => void retest(connection.id)}
+                          <Show
+                            when={connection.failure === "origin-changed"}
+                            fallback={
+                              <button
+                                type="button"
+                                class="mac-permission-action"
+                                aria-label={`Retest ${connection.name}`}
+                                disabled={retesting() !== null}
+                                onClick={() => void retest(connection.id)}
+                              >
+                                {retesting() === connection.id ? "Testing…" : "Retest"}
+                              </button>
+                            }
                           >
-                            {retesting() === connection.id ? "Testing…" : "Retest"}
-                          </button>
+                            <button
+                              type="button"
+                              class="mac-permission-action"
+                              aria-label={`Review ${connection.name}`}
+                              disabled={reviewing() !== null}
+                              onClick={() => void review(connection.id)}
+                            >
+                              {reviewing() === connection.id ? "Opening…" : "Review"}
+                            </button>
+                          </Show>
                         </li>
                       )}
                     </For>
@@ -774,6 +964,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                           onLink={(entry) => void link(origin, entry)}
                           onLinkAll={() => void link(origin)}
                           onSetUpDirectly={(entry) => void setUpDirectly(origin, entry)}
+                          onConfigure={codexBlocker() ? null : () => void configure()}
                         />
                       )}
                     </For>
@@ -957,14 +1148,14 @@ interface OriginCardProps {
   onLink: (entry: OriginEntry) => void;
   onLinkAll: () => void;
   onSetUpDirectly: (entry: OriginEntry) => void;
+  /** Opens the setup assistant (to choose a test read); null when it cannot open now. */
+  onConfigure: (() => void) | null;
 }
 
 /** One origin app and the MCP servers it offers that Bastion has not linked yet. */
 function OriginCard(props: OriginCardProps) {
-  // Program origins are not linked by reference yet: their entries are set up directly.
   const isProgram = () => props.origin.kind === "program";
-  const linkable = () =>
-    isProgram() ? [] : props.entries.filter((entry) => entry.action === "link");
+  const linkable = () => props.entries.filter((entry) => entry.action === "link");
   const status = () => {
     if (props.origin.status !== "ok") {
       return props.origin.reason ?? `${props.origin.label} cannot be read right now.`;
@@ -972,7 +1163,8 @@ function OriginCard(props: OriginCardProps) {
     if (isProgram()) {
       const count = props.entries.length;
       const servers = count === 1 ? "1 MCP server" : `${count} MCP servers`;
-      return `${count ? servers : "No MCP servers"} in ${props.origin.source ?? "its configuration"}`;
+      const linked = props.origin.linked ? ` · ${props.origin.linked} already linked` : "";
+      return `${count ? servers : "No new MCP servers"} in ${props.origin.source ?? "its configuration"}${linked}`;
     }
     const count = linkable().length;
     const linked = props.origin.linked;
@@ -1023,10 +1215,34 @@ function OriginCard(props: OriginCardProps) {
                       </small>
                     )}
                   </Show>
-                  <Show when={(isProgram() || entry.action !== "link") && entry.reason}>
+                  <Show when={entry.action !== "link" && entry.reason}>
                     {(reason) => <small class="connection-reason">{reason()}</small>}
                   </Show>
                 </span>
+                <Show when={entry.action === "link"}>
+                  <button
+                    type="button"
+                    class="mac-permission-action"
+                    aria-label={`Link ${entry.name}`}
+                    disabled={props.linking !== null}
+                    onClick={() => props.onLink(entry)}
+                  >
+                    {props.linking === entry.key ? "Preparing…" : "Link"}
+                  </button>
+                </Show>
+                <Show when={!isProgram() && entry.action === "explain" && props.onConfigure}>
+                  {(configure) => (
+                    <button
+                      type="button"
+                      class="mac-permission-action"
+                      aria-label={`Configure ${entry.name}`}
+                      disabled={props.linking !== null}
+                      onClick={() => configure()()}
+                    >
+                      Configure
+                    </button>
+                  )}
+                </Show>
                 <Show when={isProgram() && entry.canSetUpDirectly}>
                   <button
                     type="button"
@@ -1036,17 +1252,6 @@ function OriginCard(props: OriginCardProps) {
                     onClick={() => props.onSetUpDirectly(entry)}
                   >
                     {props.linking === entry.key ? "Opening…" : "Set up directly"}
-                  </button>
-                </Show>
-                <Show when={!isProgram() && entry.action === "link"}>
-                  <button
-                    type="button"
-                    class="mac-permission-action"
-                    aria-label={`Link ${entry.name}`}
-                    disabled={props.linking !== null}
-                    onClick={() => props.onLink(entry)}
-                  >
-                    {props.linking === entry.key ? "Preparing…" : "Link"}
                   </button>
                 </Show>
                 <Show when={entry.action === "sign-in"}>

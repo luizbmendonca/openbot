@@ -7,6 +7,7 @@ import type {
   ConnectionTestRead,
   DirectAddSnapshot,
   McpConnection,
+  OriginDefinitionReference,
   OriginDiscovery,
   OriginEntry,
   OriginPlugin,
@@ -27,7 +28,17 @@ import {
   toConnectionTool,
 } from "./codex-origin";
 import type { ConnectionsService } from "./connections-service";
+import { classifyDirectError } from "./direct-errors";
 import { targetCarriesSecret } from "./direct-flow";
+import {
+  type ClassifiedEntry,
+  definitionDisplay,
+  definitionFingerprint,
+  definitionText,
+  type OriginDefinition,
+  programEntryKey,
+} from "./origins/classify";
+import { definitionTarget, originConnectionLabel } from "./origins/origin-definitions";
 import type { ProgramOrigins } from "./origins/program-origins";
 import { findCredentialArgument, redactError, redactSecrets, redactText } from "./redact";
 import { hasWriteName, MAX_TEST_CANDIDATES, pickTestCandidates } from "./test-candidates";
@@ -54,12 +65,43 @@ export interface BuiltProposal {
 const STALE_PREVIEW =
   "This preview is no longer current. Link it again, or ask the assistant for a new one.";
 
+/** One command or address of a program origin the person is reviewing. Never leaves main. */
+interface PendingDefinition {
+  entry: ClassifiedEntry;
+  definition: OriginDefinition;
+  fingerprint: string;
+  /** What the person reviews: the full command with its plain values, or the address. */
+  display: string;
+  /** What the link stores: plain values named only. */
+  stored: string;
+}
+
+/** What a program-origin proposal keeps besides its preview (in memory only). */
+interface ProgramProposal {
+  originId: string;
+  label: string;
+  program: OriginDefinitionReference["program"];
+  source: string;
+  pending: PendingDefinition[];
+  /** Set for a Review of a linked connection whose origin changed. */
+  reviewOf: string | null;
+  /** Temporary pool clients started to list tools; closed on confirm, cancel or replace. */
+  temporary: string[];
+  /** The reference each preview item saves. */
+  references: Map<string, OriginDefinitionReference>;
+  /** Set while confirmCommands starts the commands (cancel still stops them). */
+  starting?: boolean;
+}
+
 interface Proposal {
   preview: ConnectionPreview;
   source: ProposalSource;
   /** Set while a confirm saves this preview, so a second confirm cannot save it again. */
   claimed: boolean;
+  program?: ProgramProposal;
 }
+
+const REVIEW_FIRST = "Review the commands first: nothing runs until you continue.";
 
 export interface ConnectionProposalsOptions {
   bridge: CodexOriginBridge;
@@ -142,7 +184,7 @@ export class ConnectionProposals {
     rejected: ConnectionPreviewRejection[],
     source: ProposalSource,
   ): ConnectionPreview {
-    this.#proposal = {
+    this.#replace({
       preview: {
         proposalId: `proposal_${randomUUID()}`,
         origin: "codex",
@@ -157,9 +199,22 @@ export class ConnectionProposals {
       },
       source,
       claimed: false,
-    };
+    });
+    return this.current() as ConnectionPreview;
+  }
+
+  /** Makes a proposal current; the one it replaces stops any temporary process it started. */
+  #replace(proposal: Proposal | null): void {
+    const previous = this.#proposal;
+    this.#proposal = proposal;
+    if (previous && previous !== proposal) this.#closeTemporary(previous);
     this.#emit();
-    return structuredClone(this.#proposal.preview);
+  }
+
+  #closeTemporary(proposal: Proposal): void {
+    const ids = proposal.program?.temporary.splice(0) ?? [];
+    const pool = this.#options.connections.pool;
+    for (const id of ids) void pool?.close(id).catch(() => undefined);
   }
 
   /** Every origin and what it offers that is not linked yet: Codex, then the known programs. */
@@ -168,7 +223,20 @@ export class ConnectionProposals {
       this.#codexOrigin(),
       this.#options.programs?.summaries() ?? Promise.resolve([]),
     ]);
-    return { origins: [codex, ...programs] };
+    const connections = this.#options.connections.list();
+    return {
+      origins: [
+        codex,
+        ...programs.map((origin) => {
+          const linked = linkedProgramKeys(connections, origin.originId);
+          return {
+            ...origin,
+            entries: origin.entries.filter((entry) => !linked.has(entry.key)),
+            linked: origin.entries.filter((entry) => linked.has(entry.key)).length,
+          };
+        }),
+      ],
+    };
   }
 
   /**
@@ -228,15 +296,7 @@ export class ConnectionProposals {
    * linked, that need sign-in at the origin or that Bastion cannot test are not offered.
    */
   async previewOrigin(originId: string, keys?: readonly string[]): Promise<ConnectionPreview> {
-    if (originId !== CODEX_ORIGIN_ID) {
-      const program = this.#options.programs
-        ? await this.#options.programs.read(originId).catch(() => null)
-        : null;
-      if (!program) throw new Error("Bastion does not know this origin.");
-      throw new Error(
-        `Linking from ${program.origin.label} comes in a next update. Use "Set up directly" for now.`,
-      );
-    }
+    if (originId !== CODEX_ORIGIN_ID) return this.#previewProgram(originId, keys);
     let servers: OriginServer[];
     try {
       servers = await this.#options.bridge.listServers();
@@ -299,9 +359,22 @@ export class ConnectionProposals {
         headerNames,
       });
     }
-    const server = parseEntryKey(key)?.server ?? "";
-    const urls = await this.#options.bridge.declaredServerUrls(this.#options.cwd);
-    const url = urls.get(server);
+    // Only an entry Codex lists now, that is not linked nor part of Codex itself, that needs
+    // sign-in there and whose address Codex declares.
+    let servers: OriginServer[];
+    try {
+      servers = await this.#options.bridge.listServers();
+    } catch (error) {
+      throw new Error(originUnavailableReason(error));
+    }
+    const urls = await this.#declaredUrls(servers);
+    const { entries } = codexEntries(servers, this.#options.connections.list(), urls);
+    const entry = entries.find((candidate) => candidate.key === key);
+    if (!entry) throw new Error("Codex no longer offers this server, or it is already linked.");
+    if (entry.action !== "sign-in" || !entry.canSetUpDirectly) {
+      throw new Error("Bastion sets up directly only a Codex server that needs sign-in there.");
+    }
+    const url = urls.get(entry.server);
     if (!url || targetCarriesSecret(url)) {
       throw new Error("Codex declares no address Bastion can use for this server.");
     }
@@ -317,6 +390,7 @@ export class ConnectionProposals {
     const proposal = this.#proposal;
     if (!proposal || proposal.preview.proposalId !== proposalId) throw new Error(STALE_PREVIEW);
     if (proposal.claimed) throw new Error("This preview is already being saved.");
+    if (proposal.preview.phase === "review-commands") throw new Error(REVIEW_FIRST);
     const { items } = proposal.preview;
     const wanted = itemIds ? new Set(itemIds) : null;
     if (wanted && [...wanted].some((id) => !items.some((item) => item.itemId === id))) {
@@ -331,25 +405,32 @@ export class ConnectionProposals {
     const saved: McpConnection[] = [];
     try {
       for (const item of selected) {
+        const reference = proposal.program?.references.get(item.itemId);
         saved.push(
-          await this.#options.connections.add({
-            name: item.name,
-            server: item.server,
-            app: item.app,
-            tools: item.tools,
-            testRead: item.testRead,
-            testCandidates: item.testCandidates,
-          }),
+          reference
+            ? await this.#options.connections.addOrigin({
+                name: item.name,
+                reference,
+                tools: item.tools,
+                testRead: item.testRead,
+                testCandidates: item.testCandidates,
+              })
+            : await this.#options.connections.add({
+                name: item.name,
+                server: item.server,
+                app: item.app,
+                tools: item.tools,
+                testRead: item.testRead,
+                testCandidates: item.testCandidates,
+              }),
         );
       }
     } catch (error) {
       proposal.claimed = false;
       throw error;
     }
-    if (this.#proposal === proposal) {
-      this.#proposal = null;
-      this.#emit();
-    }
+    if (this.#proposal === proposal) this.#replace(null);
+    else this.#closeTemporary(proposal);
     this.#tests = runLimited(
       saved.map((connection, index) => ({
         key: selected[index]?.server ?? connection.id,
@@ -374,14 +455,314 @@ export class ConnectionProposals {
     if (!proposal || proposal.claimed) return;
     if (proposalId && proposal.preview.proposalId !== proposalId) return;
     if (source && proposal.source !== source) return;
-    this.#proposal = null;
+    this.#replace(null);
+  }
+
+  /**
+   * Step 1 of linking a program origin's entries: the commands and addresses the person reviews.
+   * Nothing runs or is contacted here; confirmCommands starts them only after the person agrees.
+   */
+  async #previewProgram(originId: string, keys?: readonly string[]): Promise<ConnectionPreview> {
+    const programs = this.#options.programs;
+    if (!programs) throw new Error("Bastion does not know this origin.");
+    const read = await programs.read(originId);
+    if (read.status !== "ok") throw new Error(read.reason ?? "This origin cannot be read now.");
+    const label = read.origin.label;
+    const linked = linkedProgramKeys(this.#options.connections.list(), originId);
+    const offered = read.entries.filter((entry) => !linked.has(entry.entry.key));
+    const rejected: ConnectionPreviewRejection[] = [];
+    let chosen: ClassifiedEntry[];
+    if (keys) {
+      chosen = [];
+      for (const key of keys) {
+        const entry = offered.find((candidate) => candidate.entry.key === key);
+        if (!entry) {
+          rejected.push({
+            name: "?",
+            reason: `${label} no longer declares it, or it is already linked.`,
+          });
+        } else chosen.push(entry);
+      }
+    } else chosen = offered.filter((entry) => entry.entry.action === "link");
+    const pending: PendingDefinition[] = [];
+    for (const entry of chosen) {
+      const problem = linkProblem(entry);
+      if (problem) {
+        rejected.push({ name: entry.entry.name, reason: problem });
+        continue;
+      }
+      const definition = entry.definition as OriginDefinition;
+      pending.push({
+        entry,
+        definition,
+        fingerprint: definitionFingerprint(definition),
+        display: definitionText(definition),
+        stored: definitionDisplay(definition),
+      });
+    }
+    if (!pending.length) {
+      throw new Error(
+        rejected.length
+          ? `Nothing to link: ${rejected.map((item) => `${item.name}: ${item.reason}`).join(" ")}`
+          : `Nothing to link: ${label} declares no server Bastion can link now.`,
+      );
+    }
+    return this.#showReview(
+      {
+        originId,
+        label,
+        program: read.origin.program,
+        source: read.origin.path,
+        pending,
+        reviewOf: null,
+        temporary: [],
+        references: new Map(),
+      },
+      rejected,
+    );
+  }
+
+  #showReview(program: ProgramProposal, rejected: ConnectionPreviewRejection[]): ConnectionPreview {
+    this.#replace({
+      preview: {
+        proposalId: `proposal_${randomUUID()}`,
+        origin: "program",
+        via: viaProgram(program.label),
+        phase: "review-commands",
+        commands: program.pending.map((pending) => ({
+          name: pending.entry.entry.name,
+          transport: pending.definition.transport,
+          command: pending.display,
+          source: program.source,
+          scope: pending.entry.entry.scope ?? null,
+        })),
+        ...(program.reviewOf ? { reviewOf: program.reviewOf } : {}),
+        items: [],
+        rejected,
+      },
+      source: "screen",
+      claimed: false,
+      program,
+    });
+    return this.current() as ConnectionPreview;
+  }
+
+  /**
+   * Review of a linked program entry whose command or address changed at its origin: the person
+   * sees the new definition; confirmCommands keeps it and tests the connection again.
+   */
+  async reviewOrigin(connectionId: string): Promise<ConnectionPreview> {
+    const connection = this.#options.connections.get(connectionId);
+    if (connection?.reference.kind !== "origin-definition") {
+      throw new Error("Only a connection linked from another program is reviewed here.");
+    }
+    const programs = this.#options.programs;
+    if (!programs) throw new Error("Bastion does not know this origin.");
+    const reference = connection.reference;
+    const { read, entry } = await programs.entry(
+      reference.originId,
+      programEntryKey(reference.scope ?? null, reference.server),
+    );
+    if (!entry) throw new Error(`${read.origin.label} no longer declares ${reference.server}.`);
+    const problem = linkProblem(entry);
+    if (problem) throw new Error(problem);
+    const definition = entry.definition as OriginDefinition;
+    return this.#showReview(
+      {
+        originId: reference.originId,
+        label: read.origin.label,
+        program: read.origin.program,
+        source: read.origin.path,
+        pending: [
+          {
+            entry,
+            definition,
+            fingerprint: definitionFingerprint(definition),
+            display: definitionText(definition),
+            stored: definitionDisplay(definition),
+          },
+        ],
+        reviewOf: connectionId,
+        temporary: [],
+        references: new Map(),
+      },
+      [],
+    );
+  }
+
+  /**
+   * Step 2, after the person reviewed every command and address: Bastion reads the origin again
+   * (anything changed since the review is left out), starts each one under a temporary id to list
+   * its tools and picks a test read, then shows the preview to save. A Review saves the reviewed
+   * definition and retests the connection instead (returns null).
+   */
+  async confirmCommands(proposalId: string): Promise<ConnectionPreview | null> {
+    const proposal = this.#proposal;
+    if (!proposal || proposal.preview.proposalId !== proposalId) throw new Error(STALE_PREVIEW);
+    const program = proposal.program;
+    if (!program || proposal.preview.phase !== "review-commands") {
+      throw new Error("This preview has no commands to review.");
+    }
+    if (program.starting) throw new Error("Bastion is already starting these commands.");
+    const programs = this.#options.programs;
+    const pool = this.#options.connections.pool;
+    if (!programs || !pool) throw new Error("This build of Bastion cannot run these commands.");
+    program.starting = true;
+    const rejected = [...proposal.preview.rejected];
+    const current: PendingDefinition[] = [];
+    try {
+      const read = await programs.read(program.originId);
+      if (read.status !== "ok") throw new Error(read.reason ?? "This origin cannot be read now.");
+      for (const pending of program.pending) {
+        const now = read.entries.find((entry) => entry.entry.key === pending.entry.entry.key);
+        if (!now?.definition || definitionFingerprint(now.definition) !== pending.fingerprint) {
+          rejected.push({
+            name: pending.entry.entry.name,
+            reason: `${program.label} changed it after you reviewed it. Link it again to review the new command.`,
+          });
+        } else current.push(pending);
+      }
+    } catch (error) {
+      program.starting = false;
+      throw error;
+    }
+    if (this.#proposal !== proposal) throw new Error(STALE_PREVIEW);
+    if (program.reviewOf) {
+      const pending = current[0];
+      if (!pending) {
+        this.#replace(null);
+        throw new Error(rejected.map((item) => item.reason).join(" "));
+      }
+      const id = program.reviewOf;
+      await this.#options.connections.reviewedOrigin(id, {
+        display: pending.stored,
+        fingerprint: pending.fingerprint,
+      });
+      if (this.#proposal === proposal) this.#replace(null);
+      this.#tests = this.#options.connections.test(id).then((connection) => [connection]);
+      return null;
+    }
+    const items: ConnectionPreviewItem[] = [];
+    for (const pending of current) {
+      if (this.#proposal !== proposal) break;
+      const entry = pending.entry.entry;
+      const label = originConnectionLabel(
+        { server: entry.server, program: program.program },
+        program.label,
+      );
+      const temporary = `review_${randomUUID()}`;
+      program.temporary.push(temporary);
+      let tools: OriginTool[];
+      try {
+        // No vault value: a linked entry runs with its plain values only.
+        tools = (
+          await pool.listTools(temporary, definitionTarget(pending.definition), { secret: null })
+        ).tools;
+      } catch (error) {
+        rejected.push({
+          name: entry.name,
+          reason: classifyDirectError(error, label).reason ?? "It could not start.",
+        });
+        continue;
+      }
+      const picked = pickTestCandidates(tools);
+      if (!picked.length) {
+        rejected.push({
+          name: entry.name,
+          reason:
+            'Bastion can\'t pick a safe test read for it (no read-only tool that needs no input). Use "Set up directly" to add it with a test read you choose.',
+        });
+        continue;
+      }
+      const risk = itemRisk({ name: entry.server, title: null }, null);
+      const itemId = `item_${randomUUID()}`;
+      const writeTools = tools
+        .filter((tool) => tool.writes || hasWriteName(tool.name))
+        .map((tool) => redactText(tool.name));
+      items.push({
+        itemId,
+        name: entry.name,
+        server: entry.server,
+        app: null,
+        tools: redactSecrets(tools.map(toConnectionTool)),
+        testRead: picked[0] ?? null,
+        testCandidates: picked,
+        testReadSource: "bastion",
+        needsSignIn: false,
+        originLabel: program.label,
+        defaultSelected: risk === null,
+        ...(risk ? { risk } : {}),
+        ...(writeTools.length ? { writeTools } : {}),
+      });
+      program.references.set(itemId, {
+        kind: "origin-definition",
+        originId: program.originId,
+        program: program.program,
+        source: program.source,
+        ...(entry.scope ? { scope: entry.scope } : {}),
+        server: entry.server,
+        transport: pending.definition.transport,
+        display: pending.stored,
+        fingerprint: pending.fingerprint,
+      });
+    }
+    // Cancelled while the commands started: #replace already stopped them.
+    if (this.#proposal !== proposal) throw new Error(STALE_PREVIEW);
+    program.starting = false;
+    if (!items.length) {
+      this.#replace(null);
+      throw new Error(
+        `Nothing to link: ${rejected.map((item) => `${item.name}: ${item.reason}`).join(" ")}`,
+      );
+    }
+    proposal.preview = {
+      ...proposal.preview,
+      phase: "ready",
+      commands: undefined,
+      items,
+      rejected: rejected.map((item) => ({
+        name: item.name.slice(0, 120),
+        reason: item.reason.slice(0, 500),
+      })),
+    };
+    delete proposal.preview.commands;
     this.#emit();
+    return this.current();
   }
 
   #emit(): void {
     const preview = this.current();
     for (const listener of this.#listeners) listener(preview);
   }
+}
+
+function viaProgram(label: string): string {
+  return `Through origin: ${label}'s configuration (Bastion runs the command or contacts the address it declares, re-read at every use)`;
+}
+
+/** The keys of a program origin's entries that are already linked. */
+function linkedProgramKeys(connections: readonly McpConnection[], originId: string): Set<string> {
+  const keys = new Set<string>();
+  for (const connection of connections) {
+    const reference = connection.reference;
+    if (reference.kind !== "origin-definition" || reference.originId !== originId) continue;
+    keys.add(programEntryKey(reference.scope ?? null, reference.server));
+  }
+  return keys;
+}
+
+/** Why a program entry cannot be linked by reference, or null when it can. */
+function linkProblem(entry: ClassifiedEntry): string | null {
+  if (!entry.definition) return entry.entry.reason ?? "Bastion cannot link it.";
+  if (entry.entry.action !== "link") {
+    return entry.entry.reason ?? "Bastion cannot link it: set it up directly.";
+  }
+  // The stored reference names the entry as the file does: a name that looks like a secret is
+  // never stored, so it is not linked by reference.
+  if (programEntryKey(entry.entry.scope ?? null, entry.entry.server) !== entry.entry.key) {
+    return "Its name looks like a secret, so Bastion does not keep a link to it.";
+  }
+  return null;
 }
 
 function originUnavailableReason(error: unknown): string {

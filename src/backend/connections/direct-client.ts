@@ -72,6 +72,11 @@ export interface DirectStdioTarget {
   envNames: string[];
   /** The name the command goes by in reasons (its package, or the program). */
   label: string;
+  /**
+   * Plain (non-secret) environment values another program declares for the command it links;
+   * never from the vault.
+   */
+  env?: Record<string, string>;
 }
 
 export type DirectPoolTarget = DirectHttpTarget | DirectStdioTarget;
@@ -102,7 +107,15 @@ export interface DirectClientPoolOptions {
   searchPath?: () => string;
   /** The person's home folder: where a local command runs, and what a leading ~/ means. */
   home?: () => string;
+  /** The process environment the base variables come from (tests). */
+  env?: () => NodeJS.ProcessEnv;
 }
+
+/**
+ * Variables every local command gets besides PATH. None is a secret: they let a command that
+ * signs in by itself (mcp-remote, a company CLI) find its own sign-in cache under the home folder.
+ */
+export const BASE_ENV_NAMES = ["USER", "LOGNAME", "TMPDIR", "LANG"] as const;
 
 /** The access one client sends; a renewed sign-in replaces it in place. */
 interface Access {
@@ -342,14 +355,18 @@ export class DirectClientPool {
     if (missing.length) {
       throw new DirectAuthError(`No value is saved for ${missing.join(", ")}.`);
     }
-    const env: Record<string, string> = {
-      PATH: (this.#options.searchPath ?? commandSearchPath)(),
-    };
-    for (const name of target.envNames) env[name] = values[name] as string;
-    const scrub = target.envNames.map((name) => values[name] as string);
     // No shell: Bastion fills in declared $NAME references and a leading ~/ itself, and runs the
     // command from the person's home folder, as a terminal would.
     const home = (this.#options.home ?? homedir)();
+    const processEnv = (this.#options.env ?? (() => process.env))();
+    const env: Record<string, string> = { ...(target.env ?? {}), HOME: home };
+    for (const name of BASE_ENV_NAMES) {
+      const value = processEnv[name];
+      if (typeof value === "string" && value) env[name] = value;
+    }
+    env.PATH = (this.#options.searchPath ?? commandSearchPath)();
+    for (const name of target.envNames) env[name] = values[name] as string;
+    const scrub = target.envNames.map((name) => values[name] as string);
     const transport = new StdioClientTransport({
       command: expandHome(target.command, home),
       args: expandArgs(target.args, values, home),
@@ -522,7 +539,8 @@ function sameTarget(a: DirectPoolTarget, b: DirectPoolTarget): boolean {
       b.transport === "stdio" &&
       a.command === b.command &&
       a.args.join("\u0000") === b.args.join("\u0000") &&
-      a.envNames.join("\u0000") === b.envNames.join("\u0000")
+      a.envNames.join("\u0000") === b.envNames.join("\u0000") &&
+      JSON.stringify(a.env ?? {}) === JSON.stringify(b.env ?? {})
     );
   }
   return (

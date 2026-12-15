@@ -23,10 +23,62 @@ import type { RawEntry } from "./readers";
  */
 export interface ClassifiedEntry {
   entry: OriginEntry;
+  /**
+   * What Bastion runs or contacts when the entry is linked by reference: only for an entry with no
+   * secret (a command with plain environment values, or an address without headers). It stays in
+   * memory in the main process; only its fingerprint and masked form are stored.
+   */
+  definition: OriginDefinition | null;
   /** What the add dialog opens with: a command naming its variables, or an address. */
   direct: { target: string; headerNames: string[] } | null;
   /** An address without headers: a link candidate once a probe finds its server open. */
   openCandidate: string | null;
+}
+
+/** A secret-free definition another program declares, as Bastion runs it. */
+export type OriginDefinition =
+  | {
+      transport: "stdio";
+      command: string;
+      args: string[];
+      /** Plain environment values (LOG_LEVEL=info); never a secret. */
+      env: Record<string, string>;
+      package: { name: string; version: string | null } | null;
+    }
+  | { transport: "streamable-http" | "sse"; url: string };
+
+/** The one-way fingerprint of a definition: changes whenever what runs or is contacted changes. */
+export function definitionFingerprint(definition: OriginDefinition): string {
+  const normalized =
+    definition.transport === "stdio"
+      ? {
+          transport: "stdio",
+          command: definition.command,
+          args: definition.args,
+          env: Object.entries(definition.env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        }
+      : { transport: definition.transport, url: definition.url };
+  return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
+}
+
+/**
+ * The full command line (plain environment values first) or the address, as the person reviews
+ * it before anything runs. Masking applies only to what looks like a secret.
+ */
+export function definitionText(definition: OriginDefinition): string {
+  if (definition.transport !== "stdio") return redactText(definition.url);
+  const env = Object.entries(definition.env).map(([name, value]) => `${name}=${value}`);
+  return redactText([...env, commandLine(definition.command, definition.args)].join(" "));
+}
+
+/**
+ * The definition as a link stores it: plain environment values are named, never copied
+ * (LOG_LEVEL= npx …). The fingerprint is what recognises a change.
+ */
+export function definitionDisplay(definition: OriginDefinition): string {
+  if (definition.transport !== "stdio") return redactText(definition.url);
+  const env = Object.keys(definition.env).map((name) => `${name}=`);
+  return redactText([...env, commandLine(definition.command, definition.args)].join(" "));
 }
 
 export interface ClassifyContext {
@@ -144,12 +196,12 @@ function secretsAsVariables(display: string): { words: string[]; names: string[]
 function explain(
   reason: string,
   extra: Partial<OriginEntry> = {},
-): Pick<ClassifiedEntry, "direct" | "openCandidate"> & {
+): Pick<ClassifiedEntry, "direct" | "openCandidate" | "definition"> & {
   action: OriginEntry["action"];
-  reason: string;
+  reason: string | null;
   extra: Partial<OriginEntry>;
 } {
-  return { action: "explain", reason, direct: null, openCandidate: null, extra };
+  return { action: "explain", reason, direct: null, openCandidate: null, definition: null, extra };
 }
 
 type Outcome = ReturnType<typeof explain>;
@@ -168,6 +220,7 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
   const reserved: string[] = [];
   const secretNames: string[] = [];
   const literalNames: string[] = [];
+  const literalEnv: Record<string, string> = {};
   const envDisplay: string[] = [];
   for (const [name, value] of Object.entries((raw.env ?? {}) as Record<string, unknown>)) {
     if (!ENV_NAME.test(name)) {
@@ -196,6 +249,7 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
       envDisplay.push(`${name}=${SECRET_MASK}`);
     } else {
       literalNames.push(name);
+      literalEnv[name] = text;
       envDisplay.push(`${name}=${text}`);
     }
   }
@@ -261,20 +315,24 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
       reason: `${program} keeps ${names.join(", ")} for it. Bastion never copies secrets: set it up directly and enter ${names.length > 1 ? "them" : "it"} again in the secure field.`,
       direct: { target, headerNames: [] },
       openCandidate: null,
+      definition: null,
       extra: fields,
     };
   }
   return {
     action: "link",
-    reason: linkSoon(program),
+    reason: null,
     direct: { target, headerNames: [] },
     openCandidate: null,
+    definition: {
+      transport: "stdio",
+      command: spec.command,
+      args: [...spec.args],
+      env: literalEnv,
+      package: spec.package ? { name: spec.package.name, version: spec.package.version } : null,
+    },
     extra: fields,
   };
-}
-
-function linkSoon(program: string): string {
-  return `Linking from ${program} comes in a next update. You can set it up directly now.`;
 }
 
 function classifyAddress(raw: RawEntry, context: ClassifyContext): Outcome {
@@ -324,6 +382,7 @@ function classifyAddress(raw: RawEntry, context: ClassifyContext): Outcome {
       reason: `${program} sends ${headerNames.join(", ")} to it. Bastion never copies secrets: set it up directly and enter ${headerNames.length > 1 ? "them" : "it"} again in the secure field.`,
       direct: { target: url, headerNames },
       openCandidate: null,
+      definition: null,
       extra: { ...extra, display, secretNames: headerNames },
     };
   }
@@ -332,6 +391,8 @@ function classifyAddress(raw: RawEntry, context: ClassifyContext): Outcome {
     reason: `${program} may keep its sign-in where Bastion cannot reach it. Set it up directly: Bastion checks what the server needs and asks for any sign-in.`,
     direct: { target: url, headerNames: [] },
     openCandidate: url,
+    // Linkable only once a probe finds the server open; checked again at every use.
+    definition: { transport, url },
     extra: { ...extra, display, secretNames: [] },
   };
 }
@@ -366,15 +427,17 @@ export function classify(raw: RawEntry, context: ClassifyContext): ClassifiedEnt
     ...(risk ? { risk } : {}),
     tools: 0,
   };
-  return { entry, direct: outcome.direct, openCandidate: outcome.openCandidate };
+  return {
+    entry,
+    direct: outcome.direct,
+    openCandidate: outcome.openCandidate,
+    definition: outcome.definition,
+  };
 }
 
 /** Marks an address entry linkable once its server answered as open (no sign-in needed). */
-export function markOpen(classified: ClassifiedEntry, programLabel: string): ClassifiedEntry {
-  return {
-    ...classified,
-    entry: { ...classified.entry, action: "link", reason: linkSoon(programLabel) },
-  };
+export function markOpen(classified: ClassifiedEntry): ClassifiedEntry {
+  return { ...classified, entry: { ...classified.entry, action: "link", reason: null } };
 }
 
 function isText(value: unknown): value is string {
