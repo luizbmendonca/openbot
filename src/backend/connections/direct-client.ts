@@ -127,6 +127,14 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const STDERR_TAIL = 2_000;
 const MAX_TOOL_PAGES = 20;
 
+/** Raised by the pool once the app is closing: nothing connects or runs a command any more. */
+export class DirectPoolStoppedError extends Error {
+  constructor() {
+    super("Bastion is closing; the server was not contacted.");
+    this.name = "DirectPoolStoppedError";
+  }
+}
+
 /**
  * One MCP client per direct connection, connected on first use. Keys are added to each request by
  * the pool's fetch, so the SDK transports never hold them; a server's 401/403 becomes
@@ -139,9 +147,29 @@ export class DirectClientPool {
   readonly #refreshes = new Map<string, Promise<OAuthSecret>>();
   /** Bumped by close: a renewal started before it neither serves nor saves anything after. */
   readonly #generations = new Map<string, number>();
+  /** Set by stop() (app quit) until reopen(): no client connects and no command starts. */
+  #stopped = false;
+  /**
+   * Connects still reading their access (vault, headers): nothing is open yet, and once read they
+   * start nothing if closed meanwhile, so closing does not wait for them (a hung vault).
+   */
+  readonly #phases = new WeakMap<Promise<PooledClient>, { preparing: boolean }>();
 
   constructor(options: DirectClientPoolOptions) {
     this.#options = options;
+  }
+
+  /**
+   * App quit: from now on listTools and callTool reject without connecting or starting a command,
+   * so a request that was waiting on something else cannot open a client after closeAll.
+   */
+  stop(): void {
+    this.#stopped = true;
+  }
+
+  /** Starting again in place (after stop) lets clients connect again. */
+  reopen(): void {
+    this.#stopped = false;
   }
 
   /**
@@ -213,6 +241,10 @@ export class DirectClientPool {
     this.#refreshes.delete(id);
     this.#generations.set(id, this.#generation(id) + 1);
     if (!pending) return;
+    if (this.#phases.get(pending)?.preparing) {
+      void pending.then((pooled) => pooled.client.close()).catch(() => undefined);
+      return;
+    }
     try {
       const pooled = await pending;
       await pooled.client.close();
@@ -241,6 +273,7 @@ export class DirectClientPool {
     onRenewed?: (secret: OAuthSecret) => void,
     headers?: Record<string, string> | null,
   ): Promise<PooledClient> {
+    if (this.#stopped) throw new DirectPoolStoppedError();
     const existing = this.#clients.get(id);
     if (existing) {
       const pooled = await existing.catch(() => null);
@@ -250,7 +283,9 @@ export class DirectClientPool {
       }
       await this.close(id);
     }
-    const connecting = this.#connect(id, target, secret, detect, onRenewed, headers);
+    const phase = { preparing: true };
+    const connecting = this.#connect(id, target, secret, detect, phase, onRenewed, headers);
+    this.#phases.set(connecting, phase);
     this.#clients.set(id, connecting);
     connecting.catch(() => {
       if (this.#clients.get(id) === connecting) this.#clients.delete(id);
@@ -263,9 +298,18 @@ export class DirectClientPool {
     target: DirectPoolTarget,
     explicit: DirectSecret | null | undefined,
     detect: boolean,
+    phase: { preparing: boolean },
     onRenewed?: (secret: OAuthSecret) => void,
     explicitHeaders?: Record<string, string> | null,
   ): Promise<PooledClient> {
+    const generation = this.#generation(id);
+    /** Closed or stopped while the access was read: nothing connects or starts. */
+    const proceed = () => {
+      if (this.#stopped) throw new DirectPoolStoppedError();
+      if (this.#generation(id) !== generation) {
+        throw new Error("The connection was closed before it connected.");
+      }
+    };
     const secret = explicit !== undefined ? explicit : await this.#options.secretFor(id);
     // A saved connection without its access here (a restored profile): the person connects again.
     const needsSecret =
@@ -275,8 +319,14 @@ export class DirectClientPool {
     if (explicit === undefined && secret === null && needsSecret) {
       throw new DirectMissingSecretError();
     }
-    if (target.transport === "stdio") return this.#spawn(target, secret);
+    if (target.transport === "stdio") {
+      proceed();
+      phase.preparing = false;
+      return this.#spawn(target, secret);
+    }
     const headers = await this.#headers(id, target, explicit, explicitHeaders);
+    proceed();
+    phase.preparing = false;
     if (target.auth === "key" && secret?.kind !== "key") {
       throw new DirectAuthError("No access key is saved for this server.");
     }

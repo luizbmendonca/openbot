@@ -69,7 +69,12 @@ interface Harness {
   lists: McpConnection[][];
 }
 
-async function createService(vaultKind: VaultKind = "os", home?: string): Promise<Harness> {
+async function createService(
+  vaultKind: VaultKind = "os",
+  home?: string,
+  /** Awaited before each vault read of the pool, to hold a request there. */
+  secretGate?: () => Promise<void>,
+): Promise<Harness> {
   const flows: Array<DirectAddSnapshot | null> = [];
   const lists: McpConnection[][] = [];
   const bridge = {
@@ -80,7 +85,10 @@ async function createService(vaultKind: VaultKind = "os", home?: string): Promis
   } as unknown as CodexOriginBridge;
   const secrets = new DirectSecretStore(root, fakeVault(vaultKind), false);
   const pool = new DirectClientPool({
-    secretFor: (id) => secrets.get(id),
+    secretFor: async (id) => {
+      await secretGate?.();
+      return secrets.get(id);
+    },
     requestTimeoutMs: 10_000,
     ...(home ? { home: () => home } : {}),
   });
@@ -528,6 +536,63 @@ describe("local command connections", () => {
       toolCall("call_connection_tool", { connectionId: id, tool: "env_status" }),
     );
     expect(text(call)).toBe("FAKE_TOKEN is set");
+    expect(await pidsIn(pids)).toHaveLength(before.length + 1);
+  });
+
+  it("an agent call waiting when the app closes never starts the command or writes", async () => {
+    let entered = 0;
+    let gate: Promise<void> = Promise.resolve();
+    const harness = await createService("os", undefined, () => {
+      entered += 1;
+      return gate;
+    });
+    const pids = join(root, "pids");
+    const id = await addFakeCommand(harness, pids);
+    await harness.service.test(id);
+    await harness.service.stopDirect();
+    const before = await pidsIn(pids);
+    for (const pid of before) expect(await waitDead(pid)).toBe(true);
+    const saved = await readText(join(root, "connections.json"));
+    expect(harness.service.list()).toEqual([expect.objectContaining({ id, state: "available" })]);
+
+    let release: () => void = () => undefined;
+    gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const enteredBefore = entered;
+    const call = harness.service.handleTool(
+      toolCall("call_connection_tool", { connectionId: id, tool: "env_status" }),
+    );
+    for (let attempt = 0; attempt < 100 && entered === enteredBefore; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(entered).toBe(enteredBefore + 1);
+    await harness.service.stop(50);
+    const listsAfterStop = harness.lists.length;
+    release();
+    const result = await call;
+    expect(result.success).toBe(false);
+    expect(text(result)).toMatch(/Bastion is closing/);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(await pidsIn(pids)).toEqual(before);
+    expect(await readText(join(root, "connections.json"))).toBe(saved);
+    expect(harness.lists).toHaveLength(listsAfterStop);
+    expect(harness.service.list()).toEqual([expect.objectContaining({ id, state: "available" })]);
+
+    // A call that arrives after stop is refused at once.
+    const late = await harness.service.handleTool(
+      toolCall("call_connection_tool", { connectionId: id, tool: "env_status" }),
+    );
+    expect(late.success).toBe(false);
+    expect(text(late)).toMatch(/Bastion is closing/);
+    expect(await pidsIn(pids)).toEqual(before);
+
+    // Starting again in place reopens the pool.
+    await harness.service.initialize();
+    const again = await harness.service.handleTool(
+      toolCall("call_connection_tool", { connectionId: id, tool: "env_status" }),
+    );
+    expect(text(again)).toBe("FAKE_TOKEN is set");
     expect(await pidsIn(pids)).toHaveLength(before.length + 1);
   });
 

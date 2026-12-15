@@ -93,6 +93,9 @@ export const NO_TEST_READ_REASON =
 /** How long stopping waits for the test reads still running before it closes their clients. */
 export const STOP_DEADLINE_MS = 3_000;
 
+/** What an agent's tool call gets once Bastion is closing. */
+const CLOSING_RESULT = "Bastion is closing; the call was not made. Try again after Bastion starts.";
+
 /** Raised by test() and save() once Bastion is closing: nothing new may start or write. */
 export class ConnectionsClosedError extends Error {
   constructor() {
@@ -307,6 +310,7 @@ export class ConnectionsService {
    */
   stop(deadlineMs = STOP_DEADLINE_MS): Promise<void> {
     this.#closed = true;
+    this.#direct?.pool.stop();
     return this.stopDirect(deadlineMs);
   }
 
@@ -350,6 +354,7 @@ export class ConnectionsService {
   async initialize(): Promise<void> {
     // Starting again after stop() (the agent service restarts in place) reopens the service.
     this.#closed = false;
+    this.#direct?.pool.reopen();
     await this.#store.initialize();
     await this.#markMissingAccess();
   }
@@ -663,6 +668,7 @@ export class ConnectionsService {
   }
 
   async handleTool(params: DynamicToolCallParams): Promise<DynamicToolResult> {
+    if (this.#closed) return textResult(false, CLOSING_RESULT);
     if (params.tool === "list_connections") {
       const connections = this.#store.list().map((connection) => ({
         connectionId: connection.id,
@@ -746,19 +752,27 @@ export class ConnectionsService {
     if (!this.#direct) {
       return textResult(false, `Bastion cannot run ${connection.name} in this build.`);
     }
+    const epoch = this.#epoch;
     let result: McpCallResult;
     try {
       const target = await this.#directTarget(connection.id, reference);
+      // Stopped while the address was read from the vault: nothing connects or starts.
+      if (this.#closed) return textResult(false, CLOSING_RESULT);
       result = await this.#direct.pool.callTool(connection.id, target, toolName, args);
     } catch (error) {
+      // Cut off by closing: that says nothing about the server, and nothing is written after stop.
+      if (this.#closed) return textResult(false, CLOSING_RESULT);
       const outcome = classifyDirectError(error, label);
       if (outcome.failure === "invalid-arguments") {
         return textResult(false, rejectedArguments(scrubText(redactError(error))));
       }
       if (outcome.state === "needs-connect") {
-        // The saved access stopped working: the list shows it until the person connects again.
-        await this.#store.setState(connection.id, outcome).catch(() => undefined);
-        this.#emit();
+        // The saved access stopped working: the list shows it until the person connects again
+        // (unless the clients were stopped meanwhile, which says nothing about the access).
+        if (!this.#stale(epoch)) {
+          await this.#store.setState(connection.id, outcome).catch(() => undefined);
+          this.#emit();
+        }
         return textResult(
           false,
           `${outcome.reason} Ask the user to open Connections and connect ${connection.name} again.`,
