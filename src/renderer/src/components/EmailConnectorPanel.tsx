@@ -1,5 +1,5 @@
 import { createSignal, For, onMount, Show } from "solid-js";
-import type { EmailBoard, EmailSend } from "../../../shared/email";
+import { type EmailBoard, type EmailSend, emailSourceLabel } from "../../../shared/email";
 import { EmailSendStatus } from "./EmailSendStatus";
 
 interface EmailConnectorPanelProps {
@@ -11,9 +11,7 @@ interface EmailConnectorPanelProps {
 const APP_PASSWORDS_URL = "https://myaccount.google.com/apppasswords";
 
 export function sendSourceLabel(send: EmailSend): string {
-  return send.source.kind === "routine"
-    ? `Routine ${send.source.routineName}`
-    : `Conversation with ${send.source.botName}`;
+  return emailSourceLabel(send.source);
 }
 
 /** Connects the person's own Gmail account, once, and lists what was sent through it. */

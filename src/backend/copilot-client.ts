@@ -103,9 +103,9 @@ interface ClientEvents {
 /**
  * "agent": a person's agent. "research-child": a delegated research child, like the Claude
  * adapter's: the executor's settings and the tools it is given, without sub-agents or questions
- * to the person (depth 1).
+ * to the person (depth 1). "workflow-step": a workflow step session, with the same restrictions.
  */
-export type CopilotToolProfile = "agent" | "research-child";
+export type CopilotToolProfile = "agent" | "research-child" | "workflow-step";
 
 /**
  * Copilot's built-in tools a research child may not use: sub-agent delegation and its inbox, and
@@ -588,7 +588,8 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
               content: copilotInstructions(config.developerInstructions),
             },
             tools: this.#createTools(runtime, config.dynamicTools),
-            ...(config.toolProfile === "research-child"
+            // A research child and a workflow step neither delegate nor ask the person.
+            ...(config.toolProfile !== "agent"
               ? {
                   excludedTools: [...COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS],
                   includedBuiltinAgents: [],
@@ -1208,6 +1209,11 @@ function copilotInstructions(developerInstructions: string): string {
     .join("\n\n");
 }
 
+function readToolProfile(params: unknown): CopilotToolProfile {
+  const requested = getString(params, "toolProfile");
+  return requested === "research-child" || requested === "workflow-step" ? requested : "agent";
+}
+
 function readThreadConfig(params: unknown): ThreadConfig {
   const roots =
     isRecord(params) && Array.isArray(params.runtimeWorkspaceRoots)
@@ -1216,7 +1222,7 @@ function readThreadConfig(params: unknown): ThreadConfig {
   const cwd = requiredString(params, "cwd");
   return {
     cwd,
-    toolProfile: getString(params, "toolProfile") === "research-child" ? "research-child" : "agent",
+    toolProfile: readToolProfile(params),
     ephemeral: isRecord(params) && params.ephemeral === true,
     model: getString(params, "model") ?? undefined,
     effort: getString(params, "effort") ?? undefined,

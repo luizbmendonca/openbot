@@ -25,6 +25,7 @@ import {
   type ManualRequestLike,
   manualRedirectFetch,
 } from "../backend/connections/manual-redirect-fetch";
+import { fanOut } from "../backend/fan-out";
 import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-transport";
 import { MailboxStore } from "../backend/mailbox-store";
 import { PublicationService } from "../backend/publication-service";
@@ -36,6 +37,11 @@ import { RoutineEmailBridge } from "../backend/routine-email";
 import { RoutineService } from "../backend/routine-service";
 import { RoutineStore } from "../backend/routine-store";
 import { safeStorageVault } from "../backend/secret-vault";
+import { WorkflowEmailBridge } from "../backend/workflow-email";
+import { WorkflowObserver } from "../backend/workflow-observer";
+import { WorkflowService } from "../backend/workflow-service";
+import { WorkflowStepConversations } from "../backend/workflow-step-conversations";
+import { WorkflowStore } from "../backend/workflow-store";
 import { APP_NAME, RELEASE_REPOSITORY } from "../shared/branding";
 import {
   type AgentEvent,
@@ -90,6 +96,8 @@ import { isTrustedRendererUrl } from "./trusted-renderer";
 import { parseUpdateBot } from "./update-bot-input";
 import { UpdateService, updateModeFor } from "./update-service";
 import { resolveUserDataPath } from "./user-data";
+import { registerWorkflowHandlers } from "./workflow-ipc";
+import { WorkflowStartGate } from "./workflow-start";
 
 app.setName(APP_NAME);
 // Pin userData before anything reads it: the default would follow the new product name.
@@ -128,6 +136,8 @@ let mailboxStore: MailboxStore | null = null;
 let routineService: RoutineService | null = null;
 let researchService: ResearchService | null = null;
 let researchConversations: ResearchConversations | null = null;
+let workflowService: WorkflowService | null = null;
+let workflowSessions: WorkflowStepConversations | null = null;
 let publicationService: PublicationService | null = null;
 let updateService: UpdateService | null = null;
 /** Read once at boot from app-update.yml; null in development builds. */
@@ -623,11 +633,17 @@ if (!hasSingleInstanceLock) {
       const botExists = (botId: string) => service.listBots().some((bot) => bot.id === botId);
       // Created below, once the publication service exists; nothing is delivered before start().
       let routineEmail: RoutineEmailBridge | null = null;
+      let workflowObserver: WorkflowObserver | null = null;
       routineService = new RoutineService(routineStore, {
         botExists,
         enqueue: (input) => service.enqueueRoutineMessage(input),
         findDelivered: (key) => mailbox.findByIdempotencyKey(key),
-        onDelivered: (occurrence) => routineEmail?.handleDelivered(occurrence),
+        // The routine's own e-mail and the workflows that observe it: neither waits for, nor
+        // is stopped by, the other.
+        onDelivered: fanOut("Routine delivery", [
+          (occurrence) => routineEmail?.handleDelivered(occurrence),
+          (occurrence) => workflowObserver?.handleDelivered(occurrence),
+        ]),
       });
       const routines = routineService;
       routines.onChanged((board) => forwardAgentEvent({ type: "routines-changed", board }));
@@ -673,8 +689,56 @@ if (!hasSingleInstanceLock) {
         agents: { botExists, turnReply: (botId, turnId) => service.turnReply(botId, turnId) },
       });
       routineEmail = bridge;
-      service.setTurnResultListener((result) => bridge.handleTurnResult(result));
       routines.onChanged(() => bridge.ownersChanged());
+      // Workflows continue after a routine replies. They only observe the routine: its turn
+      // result goes to its own e-mail first, then to the workflows.
+      const workflowStore = new WorkflowStore(app.getPath("userData"));
+      await workflowStore.load();
+      // Each step runs in a session of its agent, kept apart from the agent's conversation.
+      workflowSessions = new WorkflowStepConversations(
+        new ResearchConversationStore(app.getPath("userData"), {
+          root: join(app.getPath("userData"), "workflows", "sessions"),
+        }),
+        { session: (sessionId) => workflowService?.session(sessionId) ?? null },
+      );
+      const stepSessions = workflowSessions;
+      stepSessions.onEvent(forwardAgentEvent);
+      workflowService = new WorkflowService(workflowStore, {
+        routineExists: (routineId) =>
+          routineStore.state.routines.some((routine) => routine.id === routineId),
+        botExists,
+        steps: service.attachWorkflowSteps(stepSessions),
+        forgetSessions: (sessionIds) => stepSessions.forget(sessionIds),
+      });
+      const workflows = workflowService;
+      workflows.onChanged((board) => forwardAgentEvent({ type: "workflows-changed", board }));
+      const observer = new WorkflowObserver({
+        workflows,
+        routines,
+        mailbox,
+        agents: { botExists, turnReply: (botId, turnId) => service.turnReply(botId, turnId) },
+        research,
+      });
+      workflowObserver = observer;
+      // A version with "Send the result by email" sends each run's result, once per run.
+      const workflowEmail = new WorkflowEmailBridge({ publication, workflows });
+      workflows.onRunCompleted((run) => workflowEmail.handleRunCompleted(run));
+      service.setTurnResultListener(
+        fanOut("Turn result", [
+          (result) => bridge.handleTurnResult(result),
+          (result) => observer.handleTurnResult(result),
+        ]),
+      );
+      // Nothing is started or reviewed until the agents loaded: with a failed load the agent
+      // list is empty, and every workflow and waiting run would look like its agent was deleted.
+      const workflowStart = new WorkflowStartGate({
+        // Review what was deleted while the app was closed, run the steps left queued, then
+        // catch up on what the routines did meanwhile.
+        start: () => workflows.start().then(() => observer.sweep()),
+        ownersChanged: () => workflows.ownersChanged().then(() => observer.ownersChanged()),
+      });
+      const workflowOwnersChanged = () => workflowStart.ownersChanged();
+      routines.onChanged(workflowOwnersChanged);
       const { autoUpdater } = electronUpdater;
       appOrigin = await readAppOrigin({
         isPackaged: app.isPackaged,
@@ -696,13 +760,19 @@ if (!hasSingleInstanceLock) {
       service.on("event", (event) => {
         if (event.type !== "bots-changed") return;
         bridge.ownersChanged();
+        void workflowOwnersChanged();
         routines.handleBotsChanged(event.bots).catch((error) => {
           console.error("Unable to apply agent changes to routines:", error);
         });
       });
       updateService.on("status", forwardUpdateStatus);
       updateService.start();
-      const agentInitialization = new AgentInitializationGate(() => service.initialize());
+      const agentInitialization = new AgentInitializationGate(() =>
+        service.initialize().then(() => {
+          // Also after a retry that follows a failed start.
+          if (!shutdownStarted) void workflowStart.agentsLoaded();
+        }),
+      );
       registerIpcHandlers(service, mailboxStore, browserHost, updateService, setupFile, () =>
         agentInitialization.start(),
       );
@@ -714,6 +784,11 @@ if (!hasSingleInstanceLock) {
         researchRoot,
         openPath: (path) => shell.openPath(path),
         openExternal: (url) => shell.openExternal(url),
+      });
+      registerWorkflowHandlers({
+        handle: handleTrusted,
+        service: workflows,
+        session: (sessionId) => stepSessions.read(sessionId),
       });
       registerEmailHandlers(publication);
       configureApplicationMenu(service, updateService);
@@ -731,6 +806,7 @@ if (!hasSingleInstanceLock) {
         // Routines start once the agents settled: deliveries queue even without a provider.
         .finally(() => {
           if (shutdownStarted) return;
+          // Workflows start from the agent initialization itself, and only when it succeeded.
           routines.start().catch((error) => console.error("Unable to start routines:", error));
           research
             .start()
@@ -738,6 +814,8 @@ if (!hasSingleInstanceLock) {
           publication
             .start()
             .then(() => bridge.sweep())
+            // Results saved just before the app closed still get their e-mail, once.
+            .then(() => workflowEmail.sweep())
             .catch((error) => console.error("Unable to start email sends:", error));
         });
 
@@ -891,6 +969,8 @@ async function prepareForShutdown(): Promise<void> {
   await (routineService?.stop() ?? Promise.resolve());
   await (researchService?.stop() ?? Promise.resolve());
   await (researchConversations?.flush() ?? Promise.resolve());
+  await (workflowService?.stop() ?? Promise.resolve());
+  await (workflowSessions?.flush() ?? Promise.resolve());
   await (publicationService?.stop() ?? Promise.resolve());
   await (agentService?.stop() ?? Promise.resolve());
 }

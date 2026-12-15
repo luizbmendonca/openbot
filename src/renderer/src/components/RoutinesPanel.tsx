@@ -36,6 +36,8 @@ interface RoutinesPanelProps {
    * Rendered only for occurrences with emailResult; without it the occurrence shows nothing extra.
    */
   renderEmailStatus?: (occurrence: Occurrence) => JSX.Element;
+  /** Opens the Workflows editor on a new workflow that uses this routine's result. */
+  onUseInWorkflow?: (routine: Routine) => void;
 }
 
 interface Form {
@@ -297,6 +299,7 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
           board={props.board}
           onBoardChange={props.onBoardChange}
           renderEmailStatus={props.renderEmailStatus}
+          onUseInWorkflow={props.onUseInWorkflow}
           onClose={props.onClose}
         />
       </section>
@@ -314,6 +317,8 @@ interface RoutinesManagerProps {
    * it and the agent cannot be changed here. Without it, every routine of every agent.
    */
   botId?: string;
+  /** Adds "Use in workflow" to each routine: a new workflow that continues from its result. */
+  onUseInWorkflow?: (routine: Routine) => void;
   /** Adds a Close button next to New routine. */
   onClose?: () => void;
 }
@@ -625,6 +630,19 @@ export function RoutinesManager(props: RoutinesManagerProps) {
                         >
                           Edit
                         </button>
+                        <Show when={props.onUseInWorkflow}>
+                          {(useInWorkflow) => (
+                            <button
+                              type="button"
+                              class="mac-permission-action"
+                              aria-label={`Use ${routine.name} in a workflow`}
+                              disabled={busy()}
+                              onClick={() => useInWorkflow()(routine)}
+                            >
+                              Use in workflow
+                            </button>
+                          )}
+                        </Show>
                         <button
                           type="button"
                           class="mac-permission-action"

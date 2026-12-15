@@ -19,8 +19,12 @@ export interface StoredConnector {
   verifiedAt: string;
 }
 
-/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
-export const PUBLICATION_STATE_VERSION = 1;
+/**
+ * Highest state file version this build reads and writes; listed in src/main/profile-compat.ts.
+ * Version 2 added sends of workflow results. A version 1 file has the same shape without them and
+ * is read as it is; it is written as version 2 from the first change on.
+ */
+export const PUBLICATION_STATE_VERSION = 2;
 
 export interface PublicationState {
   version: typeof PUBLICATION_STATE_VERSION;
@@ -43,7 +47,7 @@ const VAULT_KINDS: readonly VaultKind[] = ["os", "basic", "none"];
 const TRIGGERS = ["manual", "schedule", "webhook"];
 
 function emptyState(): PublicationState {
-  return { version: 1, connector: null, sends: [] };
+  return { version: PUBLICATION_STATE_VERSION, connector: null, sends: [] };
 }
 
 /**
@@ -114,7 +118,8 @@ export class PublicationStore {
           "Email publication state is corrupt or from a newer version; refusing to overwrite it.",
         );
       }
-      return structuredClone(parsed);
+      // Nothing to migrate from version 1: only the version it is written under changes.
+      return { ...structuredClone(parsed), version: PUBLICATION_STATE_VERSION };
     } catch (error) {
       if (isRecord(error) && error.code === "ENOENT") return emptyState();
       throw error;
@@ -137,7 +142,7 @@ const isNullableString = (value: unknown): value is string | null =>
 function isStoredState(value: unknown): value is PublicationState {
   return (
     isRecord(value) &&
-    value.version === PUBLICATION_STATE_VERSION &&
+    (value.version === 1 || value.version === PUBLICATION_STATE_VERSION) &&
     (value.connector === null || isConnector(value.connector)) &&
     Array.isArray(value.sends) &&
     value.sends.every(isSend)
@@ -157,6 +162,9 @@ function isConnector(value: unknown): value is StoredConnector {
 function isSource(value: unknown): value is EmailSendSource {
   if (!isRecord(value)) return false;
   if (value.kind === "conversation") return isString(value.botId) && isString(value.botName);
+  if (value.kind === "workflow") {
+    return isString(value.workflowId) && isString(value.workflowName) && isString(value.runId);
+  }
   return (
     value.kind === "routine" &&
     isString(value.routineId) &&
@@ -182,7 +190,7 @@ function isSend(value: unknown): value is EmailSend {
     isRecord(value) &&
     isString(value.id) &&
     isString(value.key) &&
-    (value.kind === "routine" || value.kind === "conversation") &&
+    (value.kind === "routine" || value.kind === "conversation" || value.kind === "workflow") &&
     isSource(value.source) &&
     value.source.kind === value.kind &&
     isString(value.botId) &&

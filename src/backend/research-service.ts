@@ -60,6 +60,8 @@ export interface ResearchRequest {
   reason: string;
   provider: string;
   model: string;
+  /** The asking agent's turn that made the request, when the provider names it. */
+  originTurnId?: string;
 }
 
 export interface ResearchRequestReceipt {
@@ -269,6 +271,7 @@ export class ResearchService {
         model: input.model,
         childThreadId: null,
         childTurnId: null,
+        ...(input.originTurnId ? { originTurnId: input.originTurnId } : {}),
         status: "running",
         pages,
         findings: [],

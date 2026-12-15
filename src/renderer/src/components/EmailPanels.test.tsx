@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EmailBoard, EmailSend } from "../../../shared/email";
 import type { BotMessage } from "../data";
 import { canSendByEmail } from "./Conversation";
-import { EmailConnectorPanel } from "./EmailConnectorPanel";
+import { EmailConnectorPanel, sendSourceLabel } from "./EmailConnectorPanel";
 import { EmailSendDialog } from "./EmailSendDialog";
 import { EmailSendStatus } from "./EmailSendStatus";
 
@@ -115,6 +115,52 @@ describe("EmailConnectorPanel", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Connect Gmail" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Gmail refused the sign-in.");
     expect(password.value).toBe("");
+  });
+});
+
+describe("EmailConnectorPanel sends", () => {
+  it("names where each send came from: a conversation, a routine or a workflow", async () => {
+    const workflowSend = emailSend({
+      id: "send-3",
+      key: "workflow.w1.run-1",
+      kind: "workflow",
+      source: {
+        kind: "workflow",
+        workflowId: "w1",
+        workflowName: "After the survey",
+        runId: "run-1",
+      },
+      replyMessageId: null,
+    });
+    const routineSend = emailSend({
+      id: "send-2",
+      key: "routine.r1.o1",
+      kind: "routine",
+      source: {
+        kind: "routine",
+        routineId: "r1",
+        routineName: "Daily survey",
+        occurrenceId: "o1",
+        trigger: "manual",
+        identity: "by hand",
+      },
+    });
+    expect(sendSourceLabel(workflowSend)).toBe("Workflow After the survey");
+    expect(sendSourceLabel(routineSend)).toBe("Routine Daily survey");
+    expect(sendSourceLabel(emailSend())).toBe("Conversation with Chief");
+
+    board = {
+      connector: { account: ACCOUNT, vaultKind: "os", verifiedAt: "2026-12-14T08:00:00.000Z" },
+      sends: [workflowSend, routineSend, emailSend()],
+    };
+    render(() => {
+      const [value, setValue] = createSignal<EmailBoard | null>(null);
+      return <EmailConnectorPanel board={value()} onBoardChange={setValue} onClose={vi.fn()} />;
+    });
+    const list = await screen.findByRole("region", { name: "Email sends" });
+    expect(list).toHaveTextContent("Workflow After the survey");
+    expect(list).toHaveTextContent("Routine Daily survey");
+    expect(list).toHaveTextContent("Conversation with Chief");
   });
 });
 

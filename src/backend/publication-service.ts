@@ -8,6 +8,7 @@ import type {
   EmailSendTrigger,
   EmailWaitingFor,
 } from "../shared/email";
+import { workflowEmailKey } from "../shared/workflows";
 import {
   type SentMailboxFactory,
   type SentMatch,
@@ -51,6 +52,17 @@ export interface RoutineSendInput {
   mailboxMessageId: string | null;
 }
 
+/** What a workflow result send is created from: one completed run and its result. */
+export interface WorkflowSendInput {
+  workflowId: string;
+  workflowName: string;
+  runId: string;
+  /** The step's agent. */
+  botId: string;
+  /** The run's result, sent as it is. */
+  text: string;
+}
+
 const ACCOUNT = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 const MAX_TEXT = 200_000;
 const NO_CONNECTOR = "Connect a Gmail account first.";
@@ -76,6 +88,9 @@ export function conversationSendKey(botId: string, messageId: string): string {
 export function routineSendKey(routineId: string, occurrenceId: string): string {
   return `routine.${routineId}.${occurrenceId}`;
 }
+
+/** One run of a workflow, one email; the same key the run carries as emailKey. */
+export const workflowSendKey = workflowEmailKey;
 
 export function textDigest(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -103,6 +118,12 @@ export function composeEmail(
     return {
       subject: `Bastion: reply from ${source.botName}`,
       body: `${text}\n\n-- \nSent by Bastion from your conversation with ${source.botName} (sent by hand, ${stamp(createdAt)}).\n`,
+    };
+  }
+  if (source.kind === "workflow") {
+    return {
+      subject: `Bastion: ${source.workflowName} (workflow result, ${stamp(createdAt)})`,
+      body: `${text}\n\n-- \nSent by Bastion: result of a run of the workflow "${source.workflowName}" (run ${source.runId}).\n`,
     };
   }
   const trigger = TRIGGER_NAMES[source.trigger];
@@ -410,6 +431,53 @@ export class PublicationService {
       return structuredClone(send);
     });
     this.#emit();
+    return created;
+  }
+
+  /**
+   * Creates the send of a workflow run's result, with the text frozen, and sends it to the
+   * connected account, or leaves it waiting for one. Idempotent per key: a second call for the
+   * same run returns the send that exists, whatever its state, and dispatches nothing. Activating
+   * the workflow version approved the send, so nobody is asked again.
+   */
+  async createWorkflowSend(input: WorkflowSendInput): Promise<EmailSend> {
+    const key = workflowSendKey(input.workflowId, input.runId);
+    const { send: created, isNew } = await this.#store.update((state) => {
+      const existing = state.sends.find((item) => item.key === key);
+      if (existing) return { send: structuredClone(existing), isNew: false };
+      const send = newSend(
+        key,
+        {
+          kind: "workflow",
+          workflowId: input.workflowId,
+          workflowName: input.workflowName,
+          runId: input.runId,
+        },
+        input.botId,
+        this.#now(),
+      );
+      // Bound to the account connected when the run produced it, like a routine send.
+      send.account = state.connector?.account ?? null;
+      send.to = send.account;
+      if (!input.text.trim()) {
+        send.state = "cancelled";
+        send.detail = "The result had no text to send.";
+      } else if (input.text.length > MAX_TEXT) {
+        send.state = "cancelled";
+        send.detail = "The result is too long to send by email.";
+      } else {
+        send.text = input.text;
+        send.textSha256 = textDigest(input.text);
+        send.waitingFor = "connector";
+        send.detail = WAITING_CONNECTOR;
+      }
+      state.sends.push(send);
+      return { send: structuredClone(send), isNew: true };
+    });
+    if (!isNew) return created;
+    this.#emit();
+    // Persisted first; SMTP and the Gmail lookup run in the background (idle() waits for them).
+    if (isWaitingConnector(created)) this.#background(this.#resumeWaiting(created.id));
     return created;
   }
 

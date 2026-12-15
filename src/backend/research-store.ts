@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ConversationMessage, ConversationSnapshot } from "../shared/ipc";
 import type {
@@ -319,6 +319,7 @@ function hasRunFields(value: Record<string, unknown>): boolean {
     typeof value.model === "string" &&
     nullableString(value.childThreadId) &&
     nullableString(value.childTurnId) &&
+    optionalString(value.originTurnId) &&
     Array.isArray(value.findings) &&
     value.findings.every(isStoredFinding) &&
     Array.isArray(value.contradictions) &&
@@ -393,8 +394,9 @@ export class ResearchConversationStore {
   /** Writes per run, chained so an older snapshot never lands after a newer one. */
   readonly #writes = new Map<string, Promise<void>>();
 
-  constructor(userDataPath: string, options: { debounceMs?: number } = {}) {
-    this.#root = join(userDataPath, "research");
+  /** `root`: another folder to keep chats in (workflow step sessions), one folder per id. */
+  constructor(userDataPath: string, options: { debounceMs?: number; root?: string } = {}) {
+    this.#root = options.root ?? join(userDataPath, "research");
     this.#debounceMs = options.debounceMs ?? CHILD_CONVERSATION_DEBOUNCE_MS;
   }
 
@@ -441,6 +443,17 @@ export class ResearchConversationStore {
     } catch {
       return null;
     }
+  }
+
+  /** Deletes the folder kept for this id, and anything still waiting to be written to it. */
+  async remove(runId: string): Promise<void> {
+    const folder = dirname(this.pathFor(runId));
+    const timer = this.#timers.get(runId);
+    if (timer) clearTimeout(timer);
+    this.#timers.delete(runId);
+    this.#pending.delete(runId);
+    await this.#writes.get(runId)?.catch(() => undefined);
+    await rm(folder, { recursive: true, force: true });
   }
 
   #writePending(runId: string): Promise<void> {

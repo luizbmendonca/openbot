@@ -5,6 +5,20 @@ All notable changes to Bastion will be documented here. The project follows
 
 ## [Unreleased]
 
+### Added
+
+- Workflows: when a routine gets its reply, another agent continues the work with it. Create one
+  from Workflows in the account menu or from "Use in workflow" on a routine, read the plan in
+  plain words, then activate. Later edits stay a draft until activated again. Workflows run only
+  while Bastion is open.
+- Each run's step works in a session of its own, listed in the agent's Subagents tab; the agent's
+  main conversation receives nothing. A failed or interrupted step is retried alone ("Retry
+  step"), and a step that does not end can be stopped ("Stop step").
+- Results in the account menu lists what each run produced, with links to the routine's reply and
+  to the step session.
+- A workflow can send each result to your own Gmail, exactly once per run, with a receipt. A send
+  cut by a restart is checked in Gmail before anything is sent again.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added
