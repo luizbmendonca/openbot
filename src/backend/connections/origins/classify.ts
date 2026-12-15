@@ -4,17 +4,33 @@ import type { OriginEntry } from "../../../shared/ipc";
 import {
   CommandSpecError,
   commandLine,
+  commandPackage,
+  containerImage,
   ENV_NAME,
+  hasShellSyntax,
   INLINE_SECRET_MESSAGE,
   parseCommand,
   RESERVED_ENV,
-  tokenize,
   variableReferences,
 } from "../command-spec";
 import { itemRisk } from "../connection-proposals";
 import { targetCarriesSecret } from "../direct-flow";
-import { looksSecret, maskSecretPath } from "../direct-url";
-import { redactText, SECRET_MASK } from "../redact";
+import { maskSecretPath } from "../direct-url";
+import { redactText } from "../redact";
+import {
+  executableName,
+  HEADER_FLAG,
+  maskedCommand,
+  maskedUrl,
+  namesOnly,
+  opaqueShell,
+  PACKAGE_RUNNERS,
+  REFERENCE_ONLY,
+  urlCarriesValues,
+  valueIsSecret,
+  variableName,
+  walkCommand,
+} from "./masking";
 import { isUnsafeName, type RawEntry } from "./readers";
 
 /**
@@ -89,13 +105,12 @@ export function definitionReview(definition: OriginDefinition): string {
 }
 
 /**
- * The definition as a link stores it: plain environment values are named, never copied
- * (LOG_LEVEL= npx …). The fingerprint is what recognises a change.
+ * The definition as a link stores it and the assistant sees it: names only (LOG_LEVEL= npx -y
+ * pkg ••••), never an argument, environment or query value. The fingerprint recognises a change.
  */
 export function definitionDisplay(definition: OriginDefinition): string {
-  if (definition.transport !== "stdio") return redactText(definition.url);
-  const env = Object.keys(definition.env).map((name) => `${name}=`);
-  return redactText([...env, commandLine(definition.command, definition.args)].join(" "));
+  if (definition.transport !== "stdio") return maskedUrl(definition.url);
+  return maskedCommand(definition.command, definition.args, Object.keys(definition.env));
 }
 
 export interface ClassifyContext {
@@ -111,17 +126,12 @@ export interface ClassifyContext {
  * again in the secure field.
  */
 const SECRET_ENV_KEY =
-  /pass|pw|key|token|secret|auth|cred|dsn|private|session|cookie|bearer|signature|salt|(?:^|_)pat$/i;
+  /pass|pw|pwd|key|token|secret|auth|cred|dsn|private|session|cookie|bearer|signature|salt|(?:^|_)pat$/i;
 
 /** Option names whose value is a credential (--pass=…, --db-password …, --api-key …). */
-const SECRET_OPTION = /pass|pw|key|token|secret|auth|cred|dsn|private|session|cookie|bearer/i;
-/** Options that name where a secret is kept (--key-file), not the secret. */
+const SECRET_OPTION = /pass|pw|pwd|key|token|secret|auth|cred|dsn|private|session|cookie|bearer/i;
+/** Options that name where a secret is kept (--key-file); their value is still checked. */
 const PATH_OPTION = /(?:file|path|dir|folder)$/i;
-/** Runners whose -p names a package (npx -p @scope/pkg), not a password. */
-const PACKAGE_RUNNERS = /^(?:npx|npm|pnpm|pnpx|bunx|yarn)(?:\.cmd|\.exe)?$/i;
-
-/** An address that carries user info (https://key@host, postgres://user:pass@host). */
-const USERINFO_URL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@/i;
 /** References other programs expand: ${input:id}, ${env:NAME}, ${NAME}, ${NAME:-default}, $NAME. */
 const REFERENCE =
   /\$\{(input|env):([^}]+)\}|\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
@@ -150,82 +160,43 @@ export function programEntryKey(scope: string | null, server: string): string {
     .slice(0, 24);
 }
 
-/** A variable name Bastion can declare for a reference (input ids may hold dashes). */
-function variableName(id: string): string {
-  const name = id
-    .trim()
-    .replace(/[^A-Za-z0-9_]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .toUpperCase();
-  if (!name) return "SECRET";
-  return /^[0-9]/.test(name) ? `_${name}` : name.slice(0, 120);
-}
-
-function valueIsSecret(value: string): boolean {
-  return (
-    looksSecret(value) ||
-    redactText(value) !== value ||
-    /\bBearer\s+\S/i.test(value) ||
-    USERINFO_URL.test(value)
-  );
-}
-
-/** A value that only refers to variables (${NAME}), filled in from the secure field. */
-const REFERENCE_ONLY = /^(?:\$\{[A-Za-z_][A-Za-z0-9_]*\})+$/;
-
 /**
- * Takes the values of secret options (--pass=…, --token …, -p … outside package runners) and
- * addresses with user info out of the arguments: each becomes a ${NAME} the person fills in the
- * secure field. Errs on the side of hiding.
+ * Whether the arguments carry a credential: a secret option's value (--pass=…, --token …, -p …
+ * or -p<value> outside package runners, any --header/-H value), a value that looks like a key
+ * (connection-string passwords, user:password, short base64, sk_live_…), or an address with user
+ * info or a query. Errs on the side of hiding. This only decides link or set up directly: what
+ * is shown or stored never depends on it (see masking.ts).
  */
-function secretArguments(
-  command: string,
-  args: readonly string[],
-  taken: ReadonlySet<string>,
-): { args: string[]; names: string[] } {
-  const names: string[] = [];
-  const used = new Set(taken);
-  const fresh = (base: string): string => {
-    let name = variableName(base);
-    if (name.length < 2 || RESERVED_ENV.test(name)) name = `${name}_SECRET`;
-    let candidate = name;
-    for (let counter = 2; used.has(candidate); counter += 1) candidate = `${name}_${counter}`;
-    used.add(candidate);
-    names.push(candidate);
-    return candidate;
-  };
-  const packageRunner = PACKAGE_RUNNERS.test(posix.basename(win32.basename(command)));
-  const out = [...args];
-  for (let index = 0; index < out.length; index += 1) {
-    const arg = out[index] as string;
+function argumentsCarrySecret(command: string, args: readonly string[]): boolean {
+  const packageRunner = PACKAGE_RUNNERS.test(executableName(command));
+  const pkg = commandPackage(command, args);
+  const image = containerImage(command, args);
+  const plainWord = (word: string) =>
+    (pkg !== null && (word === pkg.name || word.startsWith(`${pkg.name}@`))) || word === image;
+  const secretValue = (value: string) =>
+    !plainWord(value) && (valueIsSecret(value) || urlCarriesValues(value));
+  const filled = (value: string | undefined) =>
+    value !== undefined && value !== "" && !REFERENCE_ONLY.test(value) && !namesOnly(value);
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] as string;
     const option = /^(--?)([A-Za-z][\w.-]*)(?:=([\s\S]*))?$/.exec(arg);
-    if (option) {
-      const [, dashes, flag, value] = option as unknown as [string, string, string, string?];
-      const secret =
-        (dashes === "-" && flag === "p" && !packageRunner) ||
-        (SECRET_OPTION.test(flag) && !PATH_OPTION.test(flag));
-      if (!secret) continue;
-      if (value !== undefined) {
-        if (value && !REFERENCE_ONLY.test(value)) {
-          out[index] = `${dashes}${flag}=\${${fresh(flag === "p" ? "PASSWORD" : flag)}}`;
-        }
-        continue;
-      }
-      const next = out[index + 1];
-      if (
-        next !== undefined &&
-        next !== "" &&
-        !next.startsWith("-") &&
-        !REFERENCE_ONLY.test(next)
-      ) {
-        out[index + 1] = `\${${fresh(flag === "p" ? "PASSWORD" : flag)}}`;
-        index += 1;
-      }
+    if (!option) {
+      if (filled(arg) && secretValue(arg)) return true;
       continue;
     }
-    if (USERINFO_URL.test(arg)) out[index] = `\${${fresh("SECRET_URL")}}`;
+    const [, dashes, flag, inline] = option as unknown as [string, string, string, string?];
+    if (dashes === "-" && flag.length > 1 && flag.startsWith("p") && !packageRunner) return true;
+    const next = args[index + 1];
+    const value = inline ?? (next !== undefined && !next.startsWith("-") ? next : undefined);
+    if (!filled(value)) continue;
+    const named =
+      (dashes === "-" && flag === "p" && !packageRunner) ||
+      (SECRET_OPTION.test(flag) && !PATH_OPTION.test(flag)) ||
+      HEADER_FLAG.test(`${dashes}${flag}`) ||
+      (/^(?:-e|--env)$/.test(`${dashes}${flag}`) && /^[A-Za-z_]\w*=./s.test(value as string));
+    if (named || secretValue(value as string)) return true;
   }
-  return { args: out, names };
+  return false;
 }
 
 /** A path the command would read relative to the folder it runs in. */
@@ -286,41 +257,6 @@ function convertReferences(text: string): { text: string; names: string[]; unkno
     return `\${${name}}`;
   });
   return { text: converted, names, unknown };
-}
-
-/**
- * Turns the masked words of a refused command (•••• where a secret was) into references to
- * variables the person fills in the secure field: --api-key •••• becomes --api-key ${API_KEY}.
- */
-function secretsAsVariables(display: string): { words: string[]; names: string[] } | null {
-  let tokens: string[];
-  try {
-    tokens = tokenize(display);
-  } catch {
-    return null;
-  }
-  const names: string[] = [];
-  let counter = 0;
-  const fresh = (base: string | null): string => {
-    const name = base ? variableName(base) : `SECRET_${++counter}`;
-    names.push(name);
-    return name;
-  };
-  const words = tokens.map((token, index) => {
-    if (!token.includes(SECRET_MASK)) return token;
-    if (token === SECRET_MASK) {
-      const previous = tokens[index - 1] ?? "";
-      const flag = /^--?([A-Za-z][\w-]*)$/.exec(previous)?.[1] ?? null;
-      return `\${${fresh(flag)}}`;
-    }
-    const assignment = /^(-{0,2})([A-Za-z_][\w-]*)=/.exec(token);
-    if (assignment && token.slice(assignment[0].length) === SECRET_MASK) {
-      const name = fresh(assignment[2] as string);
-      return assignment[1] ? `${assignment[0]}\${${name}}` : `${assignment[2]}=`;
-    }
-    return `\${${fresh(null)}}`;
-  });
-  return { words, names };
 }
 
 function explain(
@@ -389,71 +325,78 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
       extra,
     );
   }
-  const argNames: string[] = [];
+  const refNames: string[] = [];
   const unknownVariables: string[] = [];
   const referenced = ((raw.args ?? []) as string[]).map((arg) => {
     const converted = convertReferences(arg);
-    argNames.push(...converted.names);
+    refNames.push(...converted.names);
     unknownVariables.push(...converted.unknown);
     return converted.text;
   });
-  const hidden = secretArguments(
-    command,
-    referenced,
-    new Set([...secretNames, ...literalNames, ...argNames]),
-  );
-  argNames.push(...hidden.names);
-  const args = hidden.args;
+  // Names only: no value of another program's command or environment is shown or stored.
+  const envNames = envDisplay.map((word) => word.slice(0, -1));
+  const display = maskedCommand(command, referenced, envNames);
+  const fields: Partial<OriginEntry> = { ...extra, display, secretNames: [] };
   if (unknownVariables.length) {
     return explain(
       `It uses ${redactText(unique(unknownVariables).join(", "))}, which only ${program} fills in.`,
-      extra,
+      fields,
     );
   }
-  let declared = unique([...secretNames, ...literalNames, ...argNames]);
+  if (opaqueShell(command, referenced)) {
+    return explain(
+      `It hands a script to a shell (${redactText(executableName(command))} …), which Bastion cannot check or run without a shell. Add the command the script runs yourself with "Add by address or command".`,
+      fields,
+    );
+  }
+  if (hasShellSyntax(referenced)) {
+    return explain(
+      "Bastion runs one program without a shell, and its command uses pipes, redirections, ; or &&.",
+      fields,
+    );
+  }
+  const declared = unique([...secretNames, ...literalNames, ...refNames]);
   const lineOf = (names: readonly string[], words: readonly string[]) =>
     [...names.map((name) => `${name}=`), commandLine(command, words)].join(" ");
-  let spec: ReturnType<typeof parseCommand>;
+  // The exact command: what a link runs, checked as the add dialog checks a typed one.
+  let spec: ReturnType<typeof parseCommand> | null = null;
+  let inline = false;
   try {
-    spec = parseCommand(lineOf(declared, args));
+    spec = parseCommand(lineOf(declared, referenced));
   } catch (error) {
     if (!(error instanceof CommandSpecError)) {
-      return explain("Bastion could not read its command.", extra);
+      return explain("Bastion could not read its command.", fields);
     }
-    if (error.message !== INLINE_SECRET_MESSAGE) {
-      return explain(error.message, { ...extra, display: redactText(error.display) });
-    }
-    // The command line itself carries a secret: each masked word becomes a variable.
-    const rewritten = secretsAsVariables(error.display);
-    if (!rewritten) return explain("Bastion could not read its command.", extra);
-    const commandStart = rewritten.words.findIndex((word) => !/^[A-Za-z_]\w*=$/.test(word));
-    const words = rewritten.words.slice(commandStart + 1);
-    argNames.push(...rewritten.names);
-    declared = unique([...declared, ...rewritten.names]);
-    try {
-      spec = parseCommand(lineOf(declared, words));
-    } catch (again) {
-      return explain(
-        again instanceof CommandSpecError ? again.message : "Bastion could not read its command.",
-        { ...extra, display: redactText(error.display) },
-      );
-    }
+    if (error.message !== INLINE_SECRET_MESSAGE) return explain(error.message, fields);
+    inline = true;
   }
-  const names = unique([...secretNames, ...argNames]);
-  const display = redactText([...envDisplay, spec.commandLine].join(" "));
-  const target = [...spec.envNames.map((name) => `${name}=`), spec.commandLine].join(" ");
-  if (targetCarriesSecret(target)) {
-    return explain("Its command carries a secret Bastion cannot separate from it.", extra);
+  // What "Set up directly" opens: every value Bastion cannot vouch for is a ${NAME}.
+  const walk = walkCommand(command, referenced, new Set(declared));
+  const target = lineOf(unique([...declared, ...walk.variables]), walk.target);
+  let direct: ClassifiedEntry["direct"] = { target, headerNames: [] };
+  try {
+    parseCommand(target);
+    if (targetCarriesSecret(target)) direct = null;
+  } catch {
+    direct = null;
   }
-  const fields = { ...extra, display, secretNames: names };
-  if (names.length) {
+  const secret =
+    inline ||
+    secretNames.length > 0 ||
+    refNames.length > 0 ||
+    argumentsCarrySecret(command, referenced);
+  if (secret || !spec) {
+    if (!direct) {
+      return explain("Its command carries a secret Bastion cannot separate from it.", fields);
+    }
+    const names = unique([...secretNames, ...refNames, ...walk.variables]);
     return {
       action: "direct",
-      reason: `${program} keeps ${names.join(", ")} for it. Bastion never copies secrets: set it up directly and enter ${names.length > 1 ? "them" : "it"} again in the secure field.`,
-      direct: { target, headerNames: [] },
+      reason: `${program} keeps secrets for it. Bastion never copies them, nor the other values of its command: set it up directly and enter ${names.join(", ")} in the secure field.`,
+      direct,
       openCandidate: null,
       definition: null,
-      extra: fields,
+      extra: { ...fields, secretNames: names },
     };
   }
   const folder = entryFolder(raw, context);
@@ -474,12 +417,14 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
     );
   }
   if (folder.unknown || (!folder.cwd && [spec.command, ...spec.args].some(relativePath))) {
+    const reason = folder.unknown
+      ? `${program} runs it in a folder Bastion cannot know. Set it up directly with full paths.`
+      : `It uses a path relative to the folder ${program} runs it in, which Bastion cannot know. Set it up directly with full paths.`;
+    if (!direct) return explain(reason, fields);
     return {
       action: "direct",
-      reason: folder.unknown
-        ? `${program} runs it in a folder Bastion cannot know. Set it up directly with full paths.`
-        : `It uses a path relative to the folder ${program} runs it in, which Bastion cannot know. Set it up directly with full paths.`,
-      direct: { target, headerNames: [] },
+      reason,
+      direct,
       openCandidate: null,
       definition: null,
       extra: fields,
@@ -488,7 +433,7 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
   return {
     action: "link",
     reason: null,
-    direct: { target, headerNames: [] },
+    direct,
     openCandidate: null,
     definition,
     extra: fields,
@@ -524,7 +469,7 @@ function classifyAddress(raw: RawEntry, context: ClassifyContext): Outcome {
   ) {
     return explain(
       `Its address carries a key. Bastion never copies secrets: copy the full address from ${program} into "Add by address or command" yourself.`,
-      extra,
+      { ...extra, display: maskedUrl(url) },
     );
   }
   if (raw.headers !== undefined && (typeof raw.headers !== "object" || raw.headers === null)) {
@@ -534,17 +479,33 @@ function classifyAddress(raw: RawEntry, context: ClassifyContext): Outcome {
   if (headerNames.some((name) => !HEADER_NAME.test(name) || isUnsafeName(name))) {
     return explain("It sends a header Bastion cannot send.", extra);
   }
-  const display = redactText(
-    headerNames.length ? `${url} (headers: ${headerNames.join(", ")})` : url,
-  );
+  // Origin and path only: query values are never shown, stored nor copied (any may be a key).
+  const shown = maskedUrl(url);
+  const display = headerNames.length ? `${shown} (headers: ${headerNames.join(", ")})` : shown;
+  const queryKeys = [...new Set(parsed.searchParams.keys())].map((key) => redactText(key));
+  const base = `${parsed.origin}${parsed.pathname}`;
+  const target = queryKeys.length || parsed.hash ? base : url;
+  const queryNote = queryKeys.length
+    ? ` Bastion does not copy the values of its address's query (${queryKeys.join(", ")}): add them in the dialog if the server needs them.`
+    : "";
   if (headerNames.length) {
     return {
       action: "direct",
-      reason: `${program} sends ${headerNames.join(", ")} to it. Bastion never copies secrets: set it up directly and enter ${headerNames.length > 1 ? "them" : "it"} again in the secure field.`,
-      direct: { target: url, headerNames },
+      reason: `${program} sends ${headerNames.join(", ")} to it. Bastion never copies secrets: set it up directly and enter ${headerNames.length > 1 ? "them" : "it"} again in the secure field.${queryNote}`,
+      direct: { target, headerNames },
       openCandidate: null,
       definition: null,
       extra: { ...extra, display, secretNames: headerNames },
+    };
+  }
+  if (queryKeys.length || parsed.hash) {
+    return {
+      action: "direct",
+      reason: `Its address carries values Bastion does not copy. Set it up directly.${queryNote}`,
+      direct: { target, headerNames: [] },
+      openCandidate: null,
+      definition: null,
+      extra: { ...extra, display, secretNames: [] },
     };
   }
   return {

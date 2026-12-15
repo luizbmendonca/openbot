@@ -1066,21 +1066,23 @@ function entryLine(entry: OriginEntry): string {
       : entry.action === "link"
         ? "link from the Connections screen (Link on its card), or set up directly"
         : "cannot be added";
-  return redactText(
-    [
-      `server "${entry.server}"`,
-      entry.plugin
-        ? `plugin ${entry.plugin.name}${entry.pluginDisabled ? " (turned off at the origin)" : ""}`
-        : "",
-      entry.scope ? `scope: ${entry.scope}` : "",
-      entry.transport ?? "",
-      entry.display ?? "",
-      action,
-      entry.reason ?? "",
-    ]
-      .filter(Boolean)
-      .join(" · "),
-  );
+  // The display is already names only (masked word by word): masking it again would take
+  // "GH_TOKEN= npx" for a value.
+  return [
+    redactText(`server "${entry.server}"`),
+    entry.plugin
+      ? redactText(
+          `plugin ${entry.plugin.name}${entry.pluginDisabled ? " (turned off at the origin)" : ""}`,
+        )
+      : "",
+    entry.scope ? redactText(`scope: ${entry.scope}`) : "",
+    entry.transport ?? "",
+    entry.display ?? "",
+    redactText(action),
+    redactText(entry.reason ?? ""),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function resultText(result: DynamicToolResult): string {

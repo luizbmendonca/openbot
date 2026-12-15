@@ -10,7 +10,13 @@ import { CodexOriginBridge } from "../codex-origin";
 import { ConnectionProposals } from "../connection-proposals";
 import type { ConnectionsService } from "../connections-service";
 import { ConnectionSetupSession, SETUP_INSTRUCTIONS } from "../setup-session";
-import { classify, definitionFingerprint, type OriginDefinition } from "./classify";
+import {
+  classify,
+  definitionDisplay,
+  definitionFingerprint,
+  definitionText,
+  type OriginDefinition,
+} from "./classify";
 import { KnownOriginsStore, ORIGINS_FILE } from "./known-origins";
 import { guessedPaths, type ProgramContext, programAlias, programConfigPath } from "./paths";
 import { MAX_ORIGIN_FILE_BYTES, MAX_PROGRAM_FILE_BYTES, ProgramOrigins } from "./program-origins";
@@ -165,7 +171,8 @@ describe("classify", () => {
     expect(entry).toMatchObject({
       action: "link",
       transport: "stdio",
-      display: "npx -y pkg@1.0.0 /data",
+      // Names only: the package, flags; the path is a value.
+      display: "npx -y pkg ••••",
       secretNames: [],
       canSetUpDirectly: true,
     });
@@ -657,7 +664,7 @@ describe("assistant tools for program origins", () => {
     // Plain values are named only on the screen and to the model; the review shows them exactly.
     const plain = entries.find((entry) => entry.server === "plain");
     expect(plain?.action).toBe("link");
-    expect(plain?.display).toBe("LOG_LEVEL= npx -y @acme/plain@1.0.0");
+    expect(plain?.display).toBe("LOG_LEVEL= npx -y @acme/plain");
     const review = await proposals.previewOrigin("claude-desktop");
     expect(review.commands?.map((command) => command.command)).toEqual([
       "LOG_LEVEL=quiet-mode npx -y @acme/plain@1.0.0",
@@ -730,8 +737,9 @@ describe("S2 safety rules", () => {
       { server: "g", scope: null, command: "node", args: [`/opt/${sha}/server.js`] },
       label,
     );
-    expect(result.entry.action).toBe("explain");
+    expect(result.entry.action).not.toBe("link");
     expect(result.definition).toBeNull();
+    expect(JSON.stringify([result.entry, result.direct])).not.toContain(sha);
   });
 
   it("refuses __proto__, constructor and prototype as names", () => {
@@ -861,5 +869,100 @@ describe("S2 safety rules", () => {
 
     expect(found.entry?.entry.action).toBe("link");
     expect(probe.mock.calls).toEqual([["https://one.example.com/mcp"]]);
+  });
+});
+
+describe("names-only display and value-free direct targets", () => {
+  const label = { programLabel: "Claude Desktop" };
+
+  it("puts environment names before the masked command, never masking the command for them", () => {
+    const result = classify(
+      { server: "e", scope: null, command: "srv", args: [], env: { GH_TOKEN: CANARY } },
+      label,
+    );
+    expect(result.entry.display).toBe("GH_TOKEN= srv");
+    expect(result.direct?.target).toBe("GH_TOKEN= srv");
+  });
+
+  it("asks docker -e values again by name and keeps docker's own -e NAME form", () => {
+    const result = classify(
+      {
+        server: "d",
+        scope: null,
+        command: "docker",
+        args: ["run", "-i", "--rm", "-e", `GITHUB_TOKEN=${CANARY}`, "ghcr.io/acme/mcp:1.0"],
+      },
+      label,
+    );
+    expect(result.entry).toMatchObject({ action: "direct", secretNames: ["GITHUB_TOKEN"] });
+    expect(result.entry.display).toBe(
+      "docker run -i --rm -e GITHUB_TOKEN=•••• ghcr.io/acme/mcp:1.0",
+    );
+    expect(result.direct?.target).toBe(
+      "GITHUB_TOKEN= docker run -i --rm -e GITHUB_TOKEN ghcr.io/acme/mcp:1.0",
+    );
+  });
+
+  it("explains a script handed to a shell, and sends any --header value to the direct flow", () => {
+    for (const [command, args] of [
+      ["sh", ["-c", `npx srv --token ${CANARY}`]],
+      ["bash", ["-lc", "npx srv"]],
+      ["cmd", ["/c", "npx srv"]],
+      ["powershell", ["-Command", "npx srv"]],
+    ] as const) {
+      const result = classify({ server: "s", scope: null, command, args: [...args] }, label);
+      expect(result.entry.action, command).toBe("explain");
+      expect(result.direct, command).toBeNull();
+      expect(JSON.stringify(result.entry)).not.toContain(CANARY);
+    }
+    const header = classify(
+      { server: "h", scope: null, command: "node", args: ["/opt/s.js", "-H", `X-Id: ${CANARY}`] },
+      label,
+    );
+    expect(header.entry.action).toBe("direct");
+    expect(header.direct?.target).toBe(`X_ID= node /opt/s.js -H 'X-Id: ${ref("X_ID")}'`);
+  });
+
+  it("offers an address with any query to set up directly, without its query values", () => {
+    const result = classify(
+      { server: "q", scope: null, url: `https://x.example.com/mcp?k=${CANARY}&team=zz` },
+      label,
+    );
+    expect(result.entry).toMatchObject({
+      action: "direct",
+      display: "https://x.example.com/mcp?k=••••&team=••••",
+    });
+    expect(result.openCandidate).toBeNull();
+    expect(result.definition).toBeNull();
+    expect(result.direct).toEqual({ target: "https://x.example.com/mcp", headerNames: [] });
+    expect(JSON.stringify(result)).not.toContain(CANARY);
+    // A query key Bastion knows for a credential (sig, token…) is refused, as in the add dialog.
+    const signed = classify(
+      { server: "s", scope: null, url: `https://x.example.com/mcp?sig=${CANARY}` },
+      label,
+    );
+    expect(signed.entry).toMatchObject({
+      action: "explain",
+      display: "https://x.example.com/mcp?sig=••••",
+    });
+    expect(JSON.stringify(signed)).not.toContain(CANARY);
+  });
+
+  it("stores a linked definition by names only, while the review keeps it exact", () => {
+    const definition: OriginDefinition = {
+      transport: "stdio",
+      command: "/usr/bin/node",
+      args: ["/opt/srv.js", "--mode", "fast", "root", "plainvalue"],
+      env: { LOG_LEVEL: "debug" },
+      package: null,
+      cwd: null,
+    };
+    expect(definitionDisplay(definition)).toBe("LOG_LEVEL= node •••• --mode •••• •••• ••••");
+    expect(definitionText(definition)).toBe(
+      "LOG_LEVEL=debug /usr/bin/node /opt/srv.js --mode fast root plainvalue",
+    );
+    expect(
+      definitionDisplay({ transport: "streamable-http", url: "https://u:p@x.example.com/a?b=c" }),
+    ).toBe("https://x.example.com/a?b=••••");
   });
 });
