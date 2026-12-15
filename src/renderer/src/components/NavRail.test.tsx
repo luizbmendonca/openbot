@@ -107,6 +107,20 @@ describe("NavRail", () => {
     for (const button of railButtons()) expect(button).not.toHaveAttribute("aria-current");
   });
 
+  it("tells whether the agent sidebar the Agents item controls is shown", () => {
+    const [open, setOpen] = createSignal(true);
+    render(() => <NavRail {...baseProps()} agentsSidebarOpen={open()} />);
+
+    const agents = screen.getByRole("button", { name: "Agents" });
+    expect(agents).toHaveAttribute("aria-controls", "bot-sidebar");
+    expect(agents).toHaveAttribute("aria-expanded", "true");
+    setOpen(false);
+    expect(agents).toHaveAttribute("aria-expanded", "false");
+    const routines = screen.getByRole("button", { name: "Routines" });
+    expect(routines).not.toHaveAttribute("aria-controls");
+    expect(routines).not.toHaveAttribute("aria-expanded");
+  });
+
   it("calls the handler of the clicked section", async () => {
     const props = {
       ...baseProps(),

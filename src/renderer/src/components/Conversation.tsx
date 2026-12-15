@@ -33,6 +33,7 @@ import { DEFAULT_AVATAR_SHAPE } from "../../../shared/ipc";
 import { providerLabel, providerOfModel, unqualifyModel } from "../../../shared/providers";
 import type { ResearchBoard } from "../../../shared/research";
 import type { Occurrence, RoutineBoard } from "../../../shared/routines";
+import { stepSessionsOf, type WorkflowBoard } from "../../../shared/workflows";
 import { AVATAR_SHAPE_NAMES } from "../avatar-art";
 import type { BotMessage, BotProfile } from "../data";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "../data";
@@ -40,6 +41,7 @@ import {
   createResearchConversationStore,
   type ResearchConversationStore,
 } from "../research-conversations";
+import type { WorkflowSessionStore } from "../workflow-sessions";
 import { AgentAvatar } from "./AgentAvatar";
 import { AgentPanel } from "./AgentPanel";
 import { AgentSetupFlow, type AgentWritingMode } from "./AgentSetupFlow";
@@ -82,6 +84,12 @@ interface ConversationProps {
   /** Live child chats of the research runs (the app keeps them current from agent events). */
   researchConversations?: ResearchConversationStore;
   onResearchBoardChange?: (board: ResearchBoard) => void;
+  /** Live workflows board: the agent's step sessions are listed with its subagents. */
+  workflowBoard?: WorkflowBoard | null;
+  /** Live chats of the workflow step sessions. */
+  workflowSessions?: WorkflowSessionStore;
+  /** "Open step session" from a run: opens the Subagents tab on that session. */
+  stepSessionRequest?: { botId: string; sessionId: string; nonce: number } | null;
   /** Live routine board; the agent panel's Routines tab shows this agent's part of it. */
   routineBoard?: RoutineBoard | null;
   onRoutineBoardChange?: (board: RoutineBoard) => void;
@@ -482,6 +490,10 @@ export function Conversation(props: ConversationProps) {
     Record<string, string | null>
   >({});
   const researchConversations = props.researchConversations ?? createResearchConversationStore();
+  const [selectedStepSessions, setSelectedStepSessions] = createSignal<
+    Record<string, string | null>
+  >({});
+  let lastHandledStepSessionNonce = 0;
   const [settingsName, setSettingsName] = createSignal("");
   const [settingsTitle, setSettingsTitle] = createSignal("");
   const [settingsNotifications, setSettingsNotifications] = createSignal(true);
@@ -552,12 +564,18 @@ export function Conversation(props: ConversationProps) {
   // The Subagents button opens one panel with two tabs; opening it from the header shows Subagents.
   const [agentPanelTab, setAgentPanelTab] = createSignal<AgentPanelTabId>("subagents");
   const subagentsOpen = () => activeRightPanel() === "subagents";
-  const runningSubagents = createMemo(
-    () =>
-      (props.researchBoard?.runs ?? []).filter(
-        (run) => run.botId === props.bot?.id && run.status === "running",
-      ).length,
-  );
+  const runningSubagents = createMemo(() => {
+    const botId = props.bot?.id;
+    if (!botId) return 0;
+    const research = (props.researchBoard?.runs ?? []).filter(
+      (run) => run.botId === botId && run.status === "running",
+    ).length;
+    const steps = props.workflowBoard
+      ? stepSessionsOf(props.workflowBoard, botId).filter((session) => session.status === "running")
+          .length
+      : 0;
+    return research + steps;
+  });
   /** This agent's routines, for the Routines tab badge and the Settings summary. */
   const agentRoutines = createMemo(() =>
     (props.routineBoard?.routines ?? []).filter(
@@ -568,6 +586,10 @@ export function Conversation(props: ConversationProps) {
   const selectedSubagentRun = () => {
     const botId = props.bot?.id;
     return botId ? (selectedSubagentRuns()[botId] ?? null) : null;
+  };
+  const selectedStepSession = () => {
+    const botId = props.bot?.id;
+    return botId ? (selectedStepSessions()[botId] ?? null) : null;
   };
   const browserTabs = createMemo(() => {
     const bot = props.bot;
@@ -855,6 +877,20 @@ export function Conversation(props: ConversationProps) {
   });
 
   createEffect(() => {
+    const request = props.stepSessionRequest;
+    if (
+      !request ||
+      props.bot?.id !== request.botId ||
+      request.nonce === lastHandledStepSessionNonce
+    )
+      return;
+    lastHandledStepSessionNonce = request.nonce;
+    selectStepSession(request.sessionId);
+    setAgentPanelTab("subagents");
+    setActiveRightPanel("subagents");
+  });
+
+  createEffect(() => {
     if (!props.agentPickerOpen) return;
     setPickerQuery("");
     setActivePickerOption(0);
@@ -1066,6 +1102,15 @@ export function Conversation(props: ConversationProps) {
     const botId = props.bot?.id;
     if (!botId) return;
     setSelectedSubagentRuns((current) => ({ ...current, [botId]: runId }));
+    if (runId) setSelectedStepSessions((current) => ({ ...current, [botId]: null }));
+  }
+
+  /** One session shows at a time: a workflow step session or a research child session. */
+  function selectStepSession(sessionId: string | null) {
+    const botId = props.bot?.id;
+    if (!botId) return;
+    setSelectedStepSessions((current) => ({ ...current, [botId]: sessionId }));
+    if (sessionId) setSelectedSubagentRuns((current) => ({ ...current, [botId]: null }));
   }
 
   /** "Open research" on a result: the subagents panel, on that run's child session. */
@@ -1899,6 +1944,10 @@ export function Conversation(props: ConversationProps) {
                     board={props.researchBoard}
                     conversations={researchConversations}
                     selectedRunId={selectedSubagentRun()}
+                    workflowBoard={props.workflowBoard}
+                    workflowSessions={props.workflowSessions}
+                    selectedSessionId={selectedStepSession()}
+                    onSelectSession={selectStepSession}
                     browserTabs={props.browserTabs}
                     onSelectRun={selectSubagentRun}
                     onClose={() => setActiveRightPanel("none")}

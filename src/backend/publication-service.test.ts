@@ -28,8 +28,13 @@ import {
   rfcMessageIdFor,
   routineSendKey,
   textDigest,
+  workflowSendKey,
 } from "./publication-service";
-import { PublicationStore, SEND_RESTART_DETAIL } from "./publication-store";
+import {
+  PUBLICATION_STATE_VERSION,
+  PublicationStore,
+  SEND_RESTART_DETAIL,
+} from "./publication-store";
 import type { SecretVault } from "./secret-vault";
 
 const ACCOUNT = "owner@gmail.com";
@@ -903,6 +908,215 @@ describe("PublicationService routine sends", () => {
     await second.service.idle();
     expect(second.service.send(waiting.id)?.state).toBe("sent");
     expect(second.smtp.sends).toHaveLength(1);
+  });
+});
+
+describe("PublicationService workflow sends", () => {
+  const input = {
+    workflowId: "w1",
+    workflowName: "After the survey",
+    runId: "run-1",
+    botId: "bot-2",
+    text: REPLY,
+  };
+  const key = workflowSendKey("w1", "run-1");
+
+  it("creates the send with the text frozen and sends it once, whoever asks again", async () => {
+    const { service, smtp, mailbox, store } = await setup();
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    mailbox.matches = [match("55", rfcMessageIdFor(key, ACCOUNT))];
+    const [first, second] = await Promise.all([
+      service.createWorkflowSend(input),
+      service.createWorkflowSend({ ...input, text: "Another text." }),
+    ]);
+    await service.idle();
+    const third = await service.createWorkflowSend({ ...input, text: "A third text." });
+    await service.idle();
+
+    expect(second.id).toBe(first.id);
+    expect(third).toMatchObject({ id: first.id, state: "sent", text: REPLY });
+    expect(store.state.sends).toHaveLength(1);
+    expect(smtp.sends).toHaveLength(1);
+    expect(smtp.persistedBeforeDispatch).toEqual([true]);
+    expect(smtp.sends[0]).toMatchObject({
+      account: ACCOUNT,
+      to: ACCOUNT,
+      messageId: rfcMessageIdFor(key, ACCOUNT),
+      subject: "Bastion: After the survey (workflow result, 2026-12-14 08:00 UTC)",
+    });
+    expect(smtp.sends[0].text).toBe(
+      `${REPLY}\n\n-- \nSent by Bastion: result of a run of the workflow "After the survey" (run run-1).\n`,
+    );
+    expect(service.sendByKey(key)).toMatchObject({
+      key,
+      kind: "workflow",
+      source: { kind: "workflow", workflowId: "w1", workflowName: "After the survey" },
+      botId: "bot-2",
+      mailboxMessageId: null,
+      replyMessageId: null,
+      textSha256: textDigest(REPLY),
+      state: "sent",
+      attempts: 1,
+      receipt: { account: ACCOUNT, to: ACCOUNT, gmailId: "55" },
+    });
+  });
+
+  it("waits for a connector, and survives a restart while it waits", async () => {
+    const first = await setup();
+    const created = await first.service.createWorkflowSend(input);
+    await first.service.idle();
+    expect(created).toMatchObject({ state: "waiting", waitingFor: "connector", account: null });
+    expect(first.smtp.sends).toHaveLength(0);
+
+    const second = await setup();
+    await second.service.start();
+    await second.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    await second.service.idle();
+    expect(second.smtp.sends).toHaveLength(1);
+    expect(second.service.sendByKey(key)).toMatchObject({ state: "sent", account: ACCOUNT });
+  });
+
+  it("created with no account connected, goes to the account connected next", async () => {
+    const { service, smtp } = await setup();
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    await service.disconnect();
+    const created = await service.createWorkflowSend(input);
+    expect(created).toMatchObject({ state: "waiting", waitingFor: "connector", account: null });
+    await service.connect({ account: OTHER, appPassword: SECRET });
+    await service.idle();
+    // Created without an account, the send goes to whichever account is connected first.
+    expect(smtp.sends).toHaveLength(1);
+    expect(smtp.sends[0].to).toBe(OTHER);
+  });
+
+  it("turns a send cut by a restart into uncertain, then sent, without sending again", async () => {
+    const first = await setup();
+    await first.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    const sent = await first.service.createWorkflowSend(input);
+    await first.service.idle();
+    await first.store.update((state) => {
+      state.sends[0].state = "sending";
+      state.sends[0].receipt = null;
+    });
+
+    const second = await setup();
+    expect(second.service.sendByKey(key)).toMatchObject({
+      state: "uncertain",
+      detail: SEND_RESTART_DETAIL,
+    });
+    // Asked again before Gmail was checked: nothing new is sent.
+    expect(await second.service.createWorkflowSend(input)).toMatchObject({
+      id: sent.id,
+      state: "uncertain",
+    });
+    second.mailbox.matches = [match("78", rfcMessageIdFor(key, ACCOUNT))];
+    await second.service.start();
+    await second.service.idle();
+    expect(second.service.sendByKey(key)).toMatchObject({
+      state: "sent",
+      attempts: 1,
+      receipt: { gmailId: "78" },
+    });
+    expect(second.smtp.sends).toHaveLength(0);
+  });
+
+  it("does not send a result that is empty or too long, and says why", async () => {
+    const { service, smtp } = await setup();
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    const long = await service.createWorkflowSend({ ...input, text: "x".repeat(200_001) });
+    const empty = await service.createWorkflowSend({ ...input, runId: "run-2", text: "  " });
+    await service.idle();
+    expect(long).toMatchObject({ state: "cancelled", text: null, detail: /too long/ });
+    expect(empty).toMatchObject({ state: "cancelled", detail: /no text/ });
+    expect(smtp.sends).toHaveLength(0);
+  });
+
+  it("is not taken for the send of a conversation reply of the same agent", async () => {
+    const { service, smtp } = await setup();
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    await service.createWorkflowSend({ ...input, botId: "bot-1" });
+    await service.idle();
+    const preview = await service.previewConversationSend("bot-1", "msg-1");
+    expect(preview.existing).toBeNull();
+    await service.sendConversation("bot-1", "msg-1", textDigest(REPLY), ACCOUNT);
+    expect(smtp.sends).toHaveLength(2);
+  });
+});
+
+describe("PublicationStore versions", () => {
+  it("reads a version 1 file as it is and writes it as the current version", async () => {
+    const legacySend = {
+      id: "send-1",
+      key: conversationSendKey("bot-1", "msg-1"),
+      kind: "conversation",
+      source: { kind: "conversation", botId: "bot-1", botName: "Ada" },
+      botId: "bot-1",
+      mailboxMessageId: null,
+      replyMessageId: "msg-1",
+      text: REPLY,
+      textSha256: textDigest(REPLY),
+      account: ACCOUNT,
+      to: ACCOUNT,
+      rfcMessageId: "<bastion.x@gmail.com>",
+      state: "sent",
+      waitingFor: null,
+      detail: null,
+      attempts: 1,
+      notFoundAt: null,
+      receipt: {
+        account: ACCOUNT,
+        to: ACCOUNT,
+        acceptedAt: "2026-12-01T08:00:00.000Z",
+        gmailId: "9",
+      },
+      createdAt: "2026-12-01T08:00:00.000Z",
+      updatedAt: "2026-12-01T08:00:00.000Z",
+    };
+    const legacy = JSON.stringify({ version: 1, connector: null, sends: [legacySend] });
+    await writeFile(statePath, legacy, "utf8");
+
+    const { service, store } = await setup();
+    expect(PUBLICATION_STATE_VERSION).toBe(2);
+    // Loading alone leaves the file as the older build wrote it.
+    expect(await disk()).toBe(legacy);
+    expect(store.state.version).toBe(PUBLICATION_STATE_VERSION);
+    expect(service.board().sends).toMatchObject([
+      { id: "send-1", state: "sent", proposedTo: null },
+    ]);
+
+    await service.createWorkflowSend({
+      workflowId: "w1",
+      workflowName: "After the survey",
+      runId: "run-1",
+      botId: "bot-2",
+      text: REPLY,
+    });
+    await service.idle();
+    const written = JSON.parse(await disk());
+    expect(written.version).toBe(PUBLICATION_STATE_VERSION);
+    expect(written.sends.map((send: EmailSend) => send.kind)).toEqual(["conversation", "workflow"]);
+
+    const reopened = new PublicationStore(directory);
+    await reopened.load();
+    expect(reopened.state.sends).toHaveLength(2);
+  });
+
+  it("refuses a workflow send with a broken source, and a newer version", async () => {
+    const { service } = await setup();
+    await service.createWorkflowSend({
+      workflowId: "w1",
+      workflowName: "After the survey",
+      runId: "run-1",
+      botId: "bot-2",
+      text: REPLY,
+    });
+    const good = JSON.parse(await disk());
+    delete good.sends[0].source.runId;
+    await writeFile(statePath, JSON.stringify(good), "utf8");
+    await expect(new PublicationStore(directory).load()).rejects.toThrow(/refusing to overwrite/);
+
+    await writeFile(statePath, JSON.stringify({ version: 3, connector: null, sends: [] }), "utf8");
+    await expect(new PublicationStore(directory).load()).rejects.toThrow(/refusing to overwrite/);
   });
 });
 

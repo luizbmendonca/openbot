@@ -26,6 +26,7 @@ import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
 import { AGENT_PROVIDER_IDS, providerOfModel } from "../../shared/providers";
 import type { ResearchBoard } from "../../shared/research";
 import type { RoutineBoard } from "../../shared/routines";
+import type { WorkflowBoard, WorkflowRun } from "../../shared/workflows";
 import type { AgentWritingMode } from "./components/AgentSetupFlow";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
@@ -37,8 +38,11 @@ import { MissedRunsNotice } from "./components/MissedRunsNotice";
 import { NavRail, type NavSection } from "./components/NavRail";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
 import { ProvidersPanel } from "./components/ProvidersPanel";
+import { ResultsPanel } from "./components/ResultsPanel";
 import { RoutinesPanel } from "./components/RoutinesPanel";
 import { Sidebar, type SidebarAgentState } from "./components/Sidebar";
+import { WorkflowSessionPane } from "./components/WorkflowSessionPane";
+import { WorkflowsPanel } from "./components/WorkflowsPanel";
 import {
   accentForAvatarColor,
   accentForBot,
@@ -48,6 +52,8 @@ import {
   toBotMessages,
 } from "./data";
 import { createResearchConversationStore } from "./research-conversations";
+import { revealMessage } from "./reveal-message";
+import { createWorkflowSessionStore } from "./workflow-sessions";
 
 const FALLBACK_STATUS: AgentStatus = {
   phase: "starting",
@@ -153,7 +159,35 @@ export function App() {
    */
   const applyRoutineBoard = (board: RoutineBoard) =>
     setRoutineBoard((current) => (current && board.revision < current.revision ? current : board));
+  const [workflowsOpen, setWorkflowsOpen] = createSignal(false);
+  const [workflowBoard, setWorkflowBoard] = createSignal<WorkflowBoard | null>(null);
+  /** The routine "Use in workflow" was clicked on: the Workflows editor opens prefilled with it. */
+  const [workflowRoutineId, setWorkflowRoutineId] = createSignal<string | null>(null);
+  /** The run "Open run" was clicked on in Results: Workflows opens on it. */
+  const [workflowRunId, setWorkflowRunId] = createSignal<string | null>(null);
+  const [resultsOpen, setResultsOpen] = createSignal(false);
   const researchConversations = createResearchConversationStore();
+  const workflowSessions = createWorkflowSessionStore();
+  const [stepSessionRequest, setStepSessionRequest] = createSignal<{
+    botId: string;
+    sessionId: string;
+    nonce: number;
+  } | null>(null);
+  /**
+   * A step session opened after its agent was deleted: there is no agent to open it beside, so
+   * it shows on its own, as saved. `fromResults` tells where Back returns to.
+   */
+  const [savedStepSession, setSavedStepSession] = createSignal<{
+    runId: string;
+    sessionId: string;
+    fromResults: boolean;
+  } | null>(null);
+  const savedStepSessionShown = createMemo(() => {
+    const request = savedStepSession();
+    const run = request ? workflowBoard()?.runs.find((item) => item.id === request.runId) : null;
+    const session = run?.sessions.find((item) => item.id === request?.sessionId);
+    return run && session ? { run, session } : null;
+  });
   const [researchBoard, setResearchBoard] = createSignal<ResearchBoard | null>(null);
   const [emailOpen, setEmailOpen] = createSignal(false);
   const [emailBoard, setEmailBoard] = createSignal<EmailBoard | null>(null);
@@ -184,6 +218,14 @@ export function App() {
     }
     return sends;
   });
+  /** Workflow result sends by key (a run's emailKey), for the chip on a run and in Results. */
+  const workflowEmailSends = createMemo(() => {
+    const sends: Record<string, EmailSend> = {};
+    for (const send of emailBoard()?.sends ?? []) {
+      if (send.source.kind === "workflow") sends[send.key] ??= send;
+    }
+    return sends;
+  });
   const activeMessages = createMemo(() => {
     const bot = activeBot();
     return bot ? [...(liveMessages()[bot.id] ?? []), ...(uiErrors()[bot.id] ?? [])] : [];
@@ -209,6 +251,11 @@ export function App() {
     void Promise.resolve()
       .then(() => window.openbot.routines.board())
       .then(applyRoutineBoard)
+      .catch(() => undefined);
+    // Loaded at once so workflows that need review show on the Workflows menu entry.
+    void Promise.resolve()
+      .then(() => window.openbot.workflows.board())
+      .then(setWorkflowBoard)
       .catch(() => undefined);
     void window.openbot.update
       .getStatus()
@@ -401,6 +448,13 @@ export function App() {
       case "email-changed":
         setEmailBoard(event.board);
         return;
+      case "workflows-changed":
+        setWorkflowBoard(event.board);
+        return;
+      case "workflow-session-changed":
+      case "workflow-session-delta":
+        workflowSessions.handleEvent(event);
+        return;
       case "error":
         if (event.botId) appendUiError(event.botId, event.message, "Error");
     }
@@ -520,6 +574,45 @@ export function App() {
     setAgentPickerOpen(false);
     clearReplyIndicators(botId);
     setActiveBotId(botId);
+  }
+
+  function closeWorkflows() {
+    setWorkflowsOpen(false);
+    setWorkflowRoutineId(null);
+    setWorkflowRunId(null);
+    setResultsOpen(false);
+  }
+
+  /** A run's "Open source reply": the routine agent's conversation, at that reply when shown. */
+  function openWorkflowSourceReply(run: WorkflowRun) {
+    if (!botList().some((bot) => bot.id === run.input.botId)) return;
+    closeWorkflows();
+    selectBot(run.input.botId);
+    if (run.input.replyMessageId) revealMessage(run.input.replyMessageId);
+  }
+
+  /** A run's "Open step session": the step agent's Subagents tab, on that session. */
+  function openWorkflowStepSession(run: WorkflowRun, sessionId: string) {
+    const botId = run.sessions.find((session) => session.id === sessionId)?.botId;
+    if (!botId) return;
+    if (!botList().some((bot) => bot.id === botId)) {
+      // The agent was deleted: its saved session still opens, on its own.
+      const fromResults = resultsOpen();
+      closeWorkflows();
+      setSavedStepSession({ runId: run.id, sessionId, fromResults });
+      return;
+    }
+    closeWorkflows();
+    selectBot(botId);
+    setStepSessionRequest({ botId, sessionId, nonce: Date.now() });
+  }
+
+  function closeSavedStepSession() {
+    const shown = savedStepSession();
+    setSavedStepSession(null);
+    if (!shown) return;
+    if (shown.fromResults) openSection("results");
+    else openSection("workflows", { runId: shown.runId });
   }
 
   function markReplyCompleted(botId: string) {
@@ -851,31 +944,52 @@ export function App() {
   }
 
   const activeSection = createMemo<NavSection | null>(() => {
-    if (providersOpen()) return "providers";
-    if (connectionsOpen()) return "connections";
+    if (workflowsOpen()) return "workflows";
     if (routinesOpen()) return "routines";
+    if (resultsOpen()) return "results";
+    if (connectionsOpen()) return "connections";
+    if (providersOpen()) return "providers";
     if (emailOpen()) return "email";
+    // A saved step session belongs to the section it was opened from.
+    const saved = savedStepSession();
+    if (saved) return saved.fromResults ? "results" : "workflows";
     return leftPanelCollapsed() ? null : "agents";
   });
 
-  /** Shows one rail section, closing whichever other panel is open. */
-  function openSection(section: Exclude<NavSection, "agents" | "workflows" | "results">) {
+  /**
+   * Shows one rail section, closing whichever other panel is open. Workflows can open on a
+   * routine (its "Use in workflow") or on a run (Results' "Open run").
+   */
+  function openSection(
+    section: Exclude<NavSection, "agents">,
+    workflowStart: { routineId?: string; runId?: string } = {},
+  ) {
     batch(() => {
-      setProvidersOpen(section === "providers");
-      setConnectionsOpen(section === "connections");
+      setWorkflowsOpen(section === "workflows");
       setRoutinesOpen(section === "routines");
+      setResultsOpen(section === "results");
+      setConnectionsOpen(section === "connections");
+      setProvidersOpen(section === "providers");
       setEmailOpen(section === "email");
+      setWorkflowRoutineId(section === "workflows" ? (workflowStart.routineId ?? null) : null);
+      setWorkflowRunId(section === "workflows" ? (workflowStart.runId ?? null) : null);
+      setSavedStepSession(null);
     });
   }
 
   /** Closes any open panel and shows the agents; pressed again it hides or shows the sidebar. */
   function openAgents() {
-    const panelOpen = providersOpen() || connectionsOpen() || routinesOpen() || emailOpen();
+    const panelOpen = activeSection() !== null && activeSection() !== "agents";
     batch(() => {
-      setProvidersOpen(false);
-      setConnectionsOpen(false);
+      setWorkflowsOpen(false);
       setRoutinesOpen(false);
+      setResultsOpen(false);
+      setConnectionsOpen(false);
+      setProvidersOpen(false);
       setEmailOpen(false);
+      setWorkflowRoutineId(null);
+      setWorkflowRunId(null);
+      setSavedStepSession(null);
     });
     if (leftPanelCollapsed()) setSidebarCollapsed(false);
     else if (!panelOpen) setSidebarCollapsed(true);
@@ -931,10 +1045,16 @@ export function App() {
           <NavRail
             active={activeSection()}
             onOpenAgents={openAgents}
+            agentsSidebarOpen={!leftPanelCollapsed()}
+            onOpenWorkflows={() => openSection("workflows")}
+            workflowsAttention={
+              workflowBoard()?.workflows.filter((workflow) => workflow.review).length ?? 0
+            }
             onOpenRoutines={() => openSection("routines")}
             routinesAttention={
               routineBoard()?.routines.filter((routine) => routine.missed).length ?? 0
             }
+            onOpenResults={() => openSection("results")}
             onOpenConnections={() => openSection("connections")}
             onOpenProviders={() => openSection("providers")}
             onOpenEmail={() => openSection("email")}
@@ -1000,6 +1120,9 @@ export function App() {
             researchBoard={researchBoard()}
             researchConversations={researchConversations}
             onResearchBoardChange={setResearchBoard}
+            workflowBoard={workflowBoard()}
+            workflowSessions={workflowSessions}
+            stepSessionRequest={stepSessionRequest()}
             routineBoard={routineBoard()}
             onRoutineBoardChange={applyRoutineBoard}
             renderRoutineEmailStatus={(occurrence) => (
@@ -1066,8 +1189,71 @@ export function App() {
                   {(send) => <EmailSendStatus send={send()} compact />}
                 </Show>
               )}
+              onUseInWorkflow={(routine) => openSection("workflows", { routineId: routine.id })}
               onClose={() => setRoutinesOpen(false)}
             />
+          </Show>
+          <Show when={workflowsOpen()}>
+            <WorkflowsPanel
+              bots={botList().map((bot) => ({
+                id: bot.id,
+                name: bot.name,
+                ...(bot.setup ? { settingUp: true } : {}),
+              }))}
+              routines={routineBoard()?.routines ?? null}
+              board={workflowBoard()}
+              onBoardChange={setWorkflowBoard}
+              emailAccount={emailBoard()?.connector?.account ?? null}
+              emailSends={workflowEmailSends()}
+              startFromRoutineId={workflowRoutineId()}
+              startFromRunId={workflowRunId()}
+              onOpenSourceReply={openWorkflowSourceReply}
+              onOpenStepSession={openWorkflowStepSession}
+              onClose={closeWorkflows}
+            />
+          </Show>
+          <Show when={resultsOpen()}>
+            <ResultsPanel
+              board={workflowBoard()}
+              onBoardChange={setWorkflowBoard}
+              emailSends={workflowEmailSends()}
+              agentName={(botId) => botList().find((bot) => bot.id === botId)?.name ?? null}
+              onOpenSourceReply={openWorkflowSourceReply}
+              onOpenStepSession={openWorkflowStepSession}
+              onOpenRun={(run) => openSection("workflows", { runId: run.id })}
+              onClose={() => setResultsOpen(false)}
+            />
+          </Show>
+          <Show when={savedStepSessionShown()}>
+            {(shown) => (
+              <main class="initial-setup-screen">
+                <section
+                  class="initial-setup connections-panel workflows-panel workflow-saved-session"
+                  role="dialog"
+                  aria-label="Saved step session"
+                >
+                  <p class="connections-note" role="status">
+                    The agent that ran this step was deleted. This is its session as it was saved.
+                  </p>
+                  <WorkflowSessionPane
+                    session={shown().session}
+                    run={shown().run}
+                    bots={botList()}
+                    sessions={workflowSessions}
+                    backLabel="Back to the run"
+                    onBack={closeSavedStepSession}
+                    onSelectAgent={() => undefined}
+                    onOpenLink={(url) => void window.openbot.openUrl(url).catch(() => undefined)}
+                    onPreview={() => undefined}
+                    onAttachmentAction={(attachment, action) =>
+                      void window.openbot.agent
+                        .openAttachment({ attachmentId: attachment.id, action })
+                        .catch(() => undefined)
+                    }
+                  />
+                </section>
+              </main>
+            )}
           </Show>
           <Show when={emailOpen()}>
             <EmailConnectorPanel

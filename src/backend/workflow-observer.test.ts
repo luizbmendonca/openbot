@@ -1,0 +1,739 @@
+// @vitest-environment node
+
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ResearchBoard, ResearchRun } from "../shared/research";
+import type { Occurrence, RoutineDraft } from "../shared/routines";
+import {
+  runState,
+  type Workflow,
+  type WorkflowDefinition,
+  type WorkflowRun,
+  type WorkflowStepSession,
+} from "../shared/workflows";
+import type { TurnResult } from "./agent-service";
+import { fanOut } from "./fan-out";
+import { MailboxStore } from "./mailbox-store";
+import { RoutineService } from "./routine-service";
+import { RoutineStore } from "./routine-store";
+import {
+  INPUT_AGENT_DELETED,
+  INPUT_DELIVERY_GONE,
+  INPUT_ENDED,
+  INPUT_NO_REPLY,
+  INPUT_RESEARCH,
+  INPUT_RESEARCH_WHO,
+  TRIGGER_AGAIN,
+  WorkflowObserver,
+} from "./workflow-observer";
+import { WorkflowService, type WorkflowStepOutcome } from "./workflow-service";
+import { STEP_RESTART_REASON, WorkflowStore } from "./workflow-store";
+
+const REPLY = "Survey WORKFLOW-SYNTH-7: three suppliers answered.";
+const RESEARCH_NOTICE = "Route: temporary helper. The research started; the result comes later.";
+
+let root: string;
+let now: number;
+let app: App | null = null;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "openbot-workflow-observer-"));
+  now = Date.parse("2026-12-14T10:00:00.000Z");
+});
+
+afterEach(async () => {
+  await app?.close();
+  app = null;
+  await rm(root, { recursive: true, force: true });
+});
+
+/** Every read moves the clock: what happens later always has a later time. */
+const tick = () => {
+  now += 1_000;
+  return now;
+};
+
+interface Turn {
+  messageId: string;
+  text: string;
+}
+
+/**
+ * One app run over the data in `root`: real routine, mailbox and workflow stores and services,
+ * a fake agent whose routine turns the test ends by hand, and a fake step runner that records
+ * every session it is asked to start.
+ */
+class App {
+  /** The routine's request is no longer in its agent's queue. */
+  deliveryGone = false;
+  readonly bots = new Set(["chief", "writer"]);
+  readonly turns = new Map<string, Turn>();
+  readonly mailbox = new MailboxStore(join(root, "user-data"), join(root, "shared"));
+  readonly research: ResearchRun[] = [];
+  readonly started: Array<{ session: WorkflowStepSession; prompt: string }> = [];
+  routines!: RoutineService;
+  workflows!: WorkflowService;
+  observer!: WorkflowObserver;
+  /** Set to end a turn inside enqueue, before the routine records the delivery. */
+  completeOnEnqueue: string | null = null;
+  /** Unset to lose onDelivered (a crash between the delivery and the listener). */
+  notifyDelivered = true;
+  /** What else heard the same events (the routine's own e-mail stands here). */
+  readonly other: string[] = [];
+  #stepEnded: (sessionId: string, outcome: WorkflowStepOutcome) => void = () => undefined;
+
+  async open(): Promise<this> {
+    await this.mailbox.initialize();
+    const routineStore = new RoutineStore(join(root, "user-data"));
+    await routineStore.load();
+    const workflowStore = new WorkflowStore(join(root, "user-data"));
+    await workflowStore.load();
+    this.routines = new RoutineService(
+      routineStore,
+      {
+        botExists: (botId) => this.bots.has(botId),
+        enqueue: async (input) => {
+          const receipt = await this.mailbox.enqueue({
+            sender: { kind: "user" },
+            recipientBotIds: [input.botId],
+            text: input.text,
+            idempotencyKey: input.idempotencyKey,
+          });
+          if (this.completeOnEnqueue !== null) {
+            await this.finishTurn(receipt.messageId, "completed", this.completeOnEnqueue);
+          }
+          return { messageId: receipt.messageId };
+        },
+        findDelivered: (key) => this.mailbox.findByIdempotencyKey(key),
+        // As in main: the routine's own consumer first, then the workflows, each guarded.
+        onDelivered: fanOut(
+          "Routine delivery",
+          [
+            (occurrence: Occurrence) => {
+              this.other.push(`delivered:${occurrence.id}`);
+              throw new Error("the other consumer failed");
+            },
+            (occurrence: Occurrence) =>
+              this.notifyDelivered ? this.observer.handleDelivered(occurrence) : undefined,
+          ],
+          () => undefined,
+        ),
+      },
+      { clock: tick },
+    );
+    this.workflows = new WorkflowService(
+      workflowStore,
+      {
+        routineExists: (id) => routineStore.state.routines.some((routine) => routine.id === id),
+        botExists: (botId) => this.bots.has(botId),
+        steps: {
+          start: async (input) => {
+            this.started.push(input);
+            return { threadId: `thread-${input.session.id}` };
+          },
+          onEnded: (listener) => {
+            this.#stepEnded = listener;
+          },
+          interruptStep: () => undefined,
+        },
+      },
+      { clock: tick },
+    );
+    this.observer = new WorkflowObserver({
+      workflows: this.workflows,
+      routines: this.routines,
+      mailbox: {
+        findByIdempotencyKey: (key) =>
+          this.deliveryGone ? null : this.mailbox.findByIdempotencyKey(key),
+        deliveryForMessage: (messageId) =>
+          this.deliveryGone ? null : this.mailbox.deliveryForMessage(messageId),
+      },
+      agents: {
+        botExists: (botId) => this.bots.has(botId),
+        turnReply: async (_botId, turnId) => this.turns.get(turnId) ?? null,
+      },
+      research: { board: (): ResearchBoard => ({ runs: this.research, revocations: {} }) },
+      log: () => undefined,
+    });
+    await this.routines.start();
+    await this.workflows.start();
+    await this.observer.sweep();
+    await this.settle();
+    return this;
+  }
+
+  async createRoutine(patch: Partial<RoutineDraft> = {}): Promise<string> {
+    const routine = await this.routines.save(null, 0, {
+      name: "Supplier survey",
+      botId: "chief",
+      text: "Survey WORKFLOW-SYNTH-7",
+      schedule: null,
+      requiresApproval: false,
+      emailResult: false,
+      ...patch,
+    });
+    return routine.id;
+  }
+
+  async createWorkflow(
+    routineId: string,
+    patch: Partial<WorkflowDefinition> = {},
+    activate = true,
+  ): Promise<Workflow> {
+    const saved = await this.workflows.save({
+      name: "After the survey",
+      definition: {
+        input: { kind: "routine-result", routineId },
+        step: { kind: "ask-agent", botId: "writer", request: "Summarize it in three lines." },
+        emailResult: false,
+        ...patch,
+      },
+    });
+    return activate ? this.workflows.activate(saved.id, saved.revision) : saved;
+  }
+
+  async fire(routineId: string): Promise<Occurrence> {
+    const occurrence = await this.routines.fire(routineId, randomUUID());
+    await this.settle();
+    return this.occurrence(occurrence.id);
+  }
+
+  occurrence(id: string): Occurrence {
+    const stored = this.routines.board().occurrences.find((item) => item.id === id);
+    if (!stored) throw new Error("No occurrence.");
+    return stored;
+  }
+
+  messageOf(occurrence: Occurrence): string {
+    const { messageId } = this.occurrence(occurrence.id);
+    if (!messageId) throw new Error("The occurrence was not delivered.");
+    return messageId;
+  }
+
+  /** Runs the routine message's turn to its end in the mailbox; returns the turn result. */
+  async finishTurn(
+    mailboxMessageId: string,
+    terminal: "completed" | "failed" | "interrupted",
+    text: string | null = null,
+    report = true,
+  ): Promise<TurnResult> {
+    const delivery = this.mailbox.deliveryForMessage(mailboxMessageId);
+    if (!delivery) throw new Error("No delivery.");
+    const turnId = `turn-${delivery.id}`;
+    await this.mailbox.markStarting(delivery.id);
+    await this.mailbox.markRunning(delivery.id, turnId);
+    const reply =
+      terminal === "completed" && text ? { messageId: `message-${turnId}`, text } : null;
+    if (reply) this.turns.set(turnId, reply);
+    await this.mailbox.markTerminal(delivery.id, terminal);
+    const result: TurnResult = {
+      botId: delivery.recipientBotId,
+      turnId,
+      mailboxMessageId,
+      idempotencyKey: this.mailbox.idempotencyKeyFor(mailboxMessageId),
+      terminal,
+      text: reply?.text ?? null,
+      replyMessageId: reply?.messageId ?? null,
+    };
+    if (report) await this.observer.handleTurnResult(result);
+    await this.settle();
+    return result;
+  }
+
+  async endStep(sessionId: string, outcome: WorkflowStepOutcome): Promise<void> {
+    this.#stepEnded(sessionId, outcome);
+    await this.settle();
+  }
+
+  runs(): WorkflowRun[] {
+    return this.workflows.board().runs;
+  }
+
+  async settle(): Promise<void> {
+    await this.observer.idle();
+    await this.workflows.idle();
+  }
+
+  async close(): Promise<void> {
+    await this.routines.stop();
+    await this.settle();
+    await this.workflows.stop();
+  }
+}
+
+async function open(): Promise<App> {
+  app = await new App().open();
+  return app;
+}
+
+async function restart(current: App): Promise<App> {
+  await current.close();
+  app = null;
+  return await open();
+}
+
+describe.sequential("a routine occurrence opens one workflow run", () => {
+  it("opens one run when the routine is delivered and queues the step with the turn's reply", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    const workflow = await current.createWorkflow(routineId, { emailResult: true });
+    const occurrence = await current.fire(routineId);
+
+    const [waiting] = current.runs();
+    expect(current.runs()).toHaveLength(1);
+    expect(waiting).toMatchObject({
+      workflowId: workflow.id,
+      workflowName: "After the survey",
+      sourceKey: `routine.${routineId}.${occurrence.id}`,
+      version: { number: 1, step: { botId: "writer", request: "Summarize it in three lines." } },
+      input: {
+        routineId,
+        routineName: "Supplier survey",
+        occurrenceId: occurrence.id,
+        trigger: "manual",
+        botId: "chief",
+        state: "waiting",
+      },
+      step: { botId: "writer", state: "pending", attempt: 0, sessionId: null },
+      result: null,
+      emailKey: `workflow.${workflow.id}.${waiting.id}`,
+    });
+    expect(runState(waiting)).toBe("waiting");
+    expect(current.started).toEqual([]);
+    // The other consumer of the same event failed; the workflows still heard it.
+    expect(current.other).toEqual([`delivered:${occurrence.id}`]);
+
+    const result = await current.finishTurn(current.messageOf(occurrence), "completed", REPLY);
+    const [run] = current.runs();
+    expect(run.input).toMatchObject({
+      state: "completed",
+      text: REPLY,
+      replyMessageId: result.replyMessageId,
+      turnId: result.turnId,
+    });
+    expect(run.input.endedAt).toBeTruthy();
+    expect(run.step).toMatchObject({ state: "running", attempt: 1 });
+    expect(current.started).toHaveLength(1);
+  });
+
+  it("keeps one run under repeated, simultaneous and out-of-order events", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+    const result = await current.finishTurn(
+      current.messageOf(occurrence),
+      "completed",
+      REPLY,
+      false,
+    );
+    const stored = current.occurrence(occurrence.id);
+
+    await Promise.all([
+      current.observer.handleTurnResult(result),
+      current.observer.handleDelivered(stored),
+      current.observer.handleTurnResult(result),
+      current.observer.handleDelivered(stored),
+      current.observer.sweep(),
+    ]);
+    await current.observer.handleTurnResult({ ...result, terminal: "failed", text: null });
+    await current.observer.handleDelivered(stored);
+    await current.settle();
+
+    expect(current.runs()).toHaveLength(1);
+    expect(current.runs()[0].input).toMatchObject({ state: "completed", text: REPLY });
+    // One step session, however many times the reply was seen.
+    expect(current.started).toHaveLength(1);
+    expect(current.runs()[0].sessions).toHaveLength(1);
+  });
+
+  it("opens the run from the turn result when the turn ended before the delivery was recorded", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    current.completeOnEnqueue = REPLY;
+
+    const occurrence = await current.fire(routineId);
+
+    expect(current.runs()).toHaveLength(1);
+    expect(current.runs()[0]).toMatchObject({
+      sourceKey: `routine.${routineId}.${occurrence.id}`,
+      input: { state: "completed", text: REPLY },
+    });
+    expect(current.started).toHaveLength(1);
+  });
+
+  it("opens and settles on restart the run whose events were lost", async () => {
+    const first = await open();
+    const routineId = await first.createRoutine();
+    await first.createWorkflow(routineId);
+    first.notifyDelivered = false;
+    const occurrence = await first.fire(routineId);
+    const turn = await first.finishTurn(first.messageOf(occurrence), "completed", REPLY, false);
+    expect(first.runs()).toEqual([]);
+
+    const second = await restart(first);
+    // The fake agent's memory of the turn is gone with the first run of the app.
+    expect(second.runs()).toHaveLength(1);
+    expect(second.runs()[0].input).toMatchObject({
+      state: "failed",
+      reason: INPUT_NO_REPLY,
+      turnId: turn.turnId,
+    });
+
+    const third = await restart(second);
+    expect(third.runs()).toHaveLength(1);
+  });
+
+  it("settles on restart, with the turn's reply, a run that was waiting when the app closed", async () => {
+    const first = await open();
+    const routineId = await first.createRoutine();
+    await first.createWorkflow(routineId);
+    const occurrence = await first.fire(routineId);
+    const turn = await first.finishTurn(first.messageOf(occurrence), "completed", REPLY, false);
+    expect(first.runs()[0].input.state).toBe("waiting");
+    await first.close();
+    app = null;
+
+    const second = new App();
+    second.turns.set(turn.turnId as string, {
+      messageId: turn.replyMessageId as string,
+      text: REPLY,
+    });
+    app = await second.open();
+
+    expect(second.runs()).toHaveLength(1);
+    expect(second.runs()[0].input).toMatchObject({
+      state: "completed",
+      text: REPLY,
+      replyMessageId: turn.replyMessageId,
+      turnId: turn.turnId,
+    });
+    expect(second.started).toHaveLength(1);
+  });
+
+  it.each([
+    ["failed", INPUT_ENDED.failed],
+    ["interrupted", INPUT_ENDED.interrupted],
+  ] as const)("does not run the step when the routine's turn %s", async (terminal, reason) => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+
+    await current.finishTurn(current.messageOf(occurrence), terminal);
+
+    const [run] = current.runs();
+    expect(run.input).toMatchObject({ state: "failed", reason, whoActs: TRIGGER_AGAIN });
+    expect(run.input.text).toBeUndefined();
+    expect(run.step).toMatchObject({ state: "pending", attempt: 0 });
+    expect(runState(run)).toBe("failed");
+    expect(current.started).toEqual([]);
+  });
+
+  it("does not run the step when the routine's request was cancelled before the agent answered", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+    const messageId = current.messageOf(occurrence);
+    const delivery = current.mailbox.deliveryForMessage(messageId);
+    if (!delivery) throw new Error("No delivery.");
+    await current.mailbox.cancel("chief", delivery.id);
+
+    await current.observer.handleTurnResult({
+      botId: "chief",
+      turnId: null,
+      mailboxMessageId: messageId,
+      idempotencyKey: current.mailbox.idempotencyKeyFor(messageId),
+      terminal: "cancelled",
+      text: null,
+      replyMessageId: null,
+    });
+    await current.settle();
+
+    expect(current.runs()[0].input).toMatchObject({
+      state: "failed",
+      reason: INPUT_ENDED.cancelled,
+      whoActs: TRIGGER_AGAIN,
+    });
+    expect(current.started).toEqual([]);
+  });
+
+  it("does not run the step when the routine's agent ended without a reply", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+
+    await current.finishTurn(current.messageOf(occurrence), "completed", null);
+
+    expect(current.runs()[0].input).toMatchObject({
+      state: "failed",
+      reason: INPUT_NO_REPLY,
+      whoActs: TRIGGER_AGAIN,
+    });
+    expect(current.started).toEqual([]);
+  });
+
+  it("stops at needs review when the routine's agent delegated a research in that turn", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+    const messageId = current.messageOf(occurrence);
+    const delivery = current.mailbox.deliveryForMessage(messageId);
+    current.research.push(
+      { id: "r-other", botId: "chief", originTurnId: "another-turn" } as ResearchRun,
+      { id: "r-1", botId: "chief", originTurnId: `turn-${delivery?.id}` } as ResearchRun,
+    );
+
+    await current.finishTurn(messageId, "completed", RESEARCH_NOTICE);
+
+    const [run] = current.runs();
+    expect(run.input).toMatchObject({
+      state: "needs-review",
+      reason: INPUT_RESEARCH,
+      whoActs: INPUT_RESEARCH_WHO,
+    });
+    // The notice that the research started never becomes the step's input.
+    expect(run.input.text).toBeUndefined();
+    expect(JSON.stringify(run)).not.toContain(RESEARCH_NOTICE);
+    expect(run.step.state).toBe("pending");
+    expect(runState(run)).toBe("needs-review");
+    expect(current.started).toEqual([]);
+  });
+
+  it("does not take another turn's research for this one", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+    current.research.push(
+      { id: "r-1", botId: "chief", originTurnId: "another-turn" } as ResearchRun,
+      { id: "r-2", botId: "writer", originTurnId: "x" } as ResearchRun,
+    );
+
+    await current.finishTurn(current.messageOf(occurrence), "completed", REPLY);
+
+    expect(current.runs()[0].input).toMatchObject({ state: "completed", text: REPLY });
+  });
+
+  it("opens no run for a draft, a paused workflow or an occurrence from before the activation", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    const otherRoutine = await current.createRoutine({ name: "Other" });
+    const draft = await current.createWorkflow(routineId, {}, false);
+
+    const before = await current.fire(routineId);
+    expect(current.runs()).toEqual([]);
+
+    const active = await current.workflows.activate(draft.id, draft.revision);
+    // The occurrence from before the activation ends now: still no run, and no catching up.
+    await current.finishTurn(current.messageOf(before), "completed", REPLY);
+    await current.observer.handleDelivered(current.occurrence(before.id));
+    await current.observer.sweep();
+    expect(current.runs()).toEqual([]);
+
+    await current.workflows.setPaused(active.id, true);
+    const paused = await current.fire(routineId);
+    await current.finishTurn(current.messageOf(paused), "completed", REPLY);
+    expect(current.runs()).toEqual([]);
+
+    // Resuming does not catch up on what the routine did while paused, now or after a restart.
+    await current.workflows.setPaused(active.id, false);
+    await current.observer.sweep();
+    const reopened = await restart(current);
+    expect(reopened.runs()).toEqual([]);
+
+    // Another routine is not this workflow's input.
+    await reopened.fire(otherRoutine);
+    expect(reopened.runs()).toEqual([]);
+
+    const after = await reopened.fire(routineId);
+    expect(reopened.runs()).toHaveLength(1);
+    expect(reopened.runs()[0].input.occurrenceId).toBe(after.id);
+  });
+
+  it("lets a run already open go on while the workflow is paused", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    const workflow = await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+    await current.workflows.setPaused(workflow.id, true);
+
+    await current.finishTurn(current.messageOf(occurrence), "completed", REPLY);
+
+    expect(current.runs()[0].input.state).toBe("completed");
+    expect(current.started).toHaveLength(1);
+  });
+
+  it("ends a run on the version it started on when the workflow is edited and activated meanwhile", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    const workflow = await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+
+    const edited = await current.workflows.save({
+      id: workflow.id,
+      name: "After the survey, renamed",
+      definition: {
+        input: { kind: "routine-result", routineId },
+        step: { kind: "ask-agent", botId: "chief", request: "NEW REQUEST" },
+        emailResult: true,
+      },
+      expectedRevision: workflow.revision,
+    });
+    await current.workflows.activate(edited.id, edited.revision);
+    await current.finishTurn(current.messageOf(occurrence), "completed", REPLY);
+
+    const [run] = current.runs();
+    expect(run.version).toMatchObject({
+      number: 1,
+      step: { botId: "writer", request: "Summarize it in three lines." },
+      emailResult: false,
+    });
+    expect(run.workflowName).toBe("After the survey");
+    expect(run.emailKey).toBeNull();
+    expect(run.step.botId).toBe("writer");
+    // The step is asked the request of the version the run started on.
+    expect(current.started).toHaveLength(1);
+    expect(current.started[0].session.botId).toBe("writer");
+    expect(current.started[0].prompt).toContain("Summarize it in three lines.");
+    expect(current.started[0].prompt).not.toContain("NEW REQUEST");
+
+    // The next occurrence runs on the new version.
+    const next = await current.fire(routineId);
+    const newest = current.runs()[0];
+    expect(newest.input.occurrenceId).toBe(next.id);
+    expect(newest.version).toMatchObject({ number: 2, step: { request: "NEW REQUEST" } });
+    expect(newest.emailKey).toBe(`workflow.${workflow.id}.${newest.id}`);
+  });
+
+  it("opens one run per workflow observing the same routine", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    const first = await current.createWorkflow(routineId);
+    const second = await current.createWorkflow(routineId, {
+      step: { kind: "ask-agent", botId: "chief", request: "Translate it." },
+    });
+    const occurrence = await current.fire(routineId);
+    await current.finishTurn(current.messageOf(occurrence), "completed", REPLY);
+    await current.observer.handleDelivered(current.occurrence(occurrence.id));
+    await current.settle();
+
+    const runs = current.runs();
+    expect(runs.map((run) => run.workflowId).sort()).toEqual([first.id, second.id].sort());
+    expect(runs.every((run) => run.input.state === "completed")).toBe(true);
+    expect(current.started).toHaveLength(2);
+  });
+
+  it("fails on the next start a waiting run whose delivery is gone while its agent exists", async () => {
+    const first = await open();
+    const routineId = await first.createRoutine();
+    await first.createWorkflow(routineId);
+    const occurrence = await first.fire(routineId);
+    expect(first.runs()[0].input).toMatchObject({
+      state: "waiting",
+      triggeredAt: occurrence.createdAt,
+      deliveredAt: first.mailbox.deliveryForMessage(first.messageOf(occurrence))?.createdAt,
+    });
+    // While the app runs, a delivery not found yet is not final: the run keeps waiting.
+    first.deliveryGone = true;
+    await first.observer.handleDelivered(occurrence);
+    await first.settle();
+    expect(first.runs()[0].input.state).toBe("waiting");
+    await first.close();
+    app = null;
+
+    // The queue no longer holds the request, and the agent is still there.
+    const second = new App();
+    second.deliveryGone = true;
+    app = await second.open();
+
+    const [run] = second.runs();
+    expect(second.runs()).toHaveLength(1);
+    expect(run.input).toMatchObject({
+      state: "failed",
+      reason: INPUT_DELIVERY_GONE,
+      whoActs: TRIGGER_AGAIN,
+    });
+    expect(run.input.endedAt).toBeTruthy();
+    expect(runState(run)).toBe("failed");
+    expect(second.started).toEqual([]);
+  });
+
+  it("fails a waiting run when the routine's agent is deleted before it replies", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    await current.fire(routineId);
+
+    current.bots.delete("chief");
+    current.observer.ownersChanged();
+    await current.settle();
+
+    expect(current.runs()[0].input).toMatchObject({
+      state: "failed",
+      reason: INPUT_AGENT_DELETED,
+    });
+    expect(current.started).toEqual([]);
+  });
+
+  it("changes nothing of the routine: one delivery, its own conversation message, no extra trigger", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+    const routineBefore = current.routines.board().routines.find((item) => item.id === routineId);
+    await current.finishTurn(current.messageOf(occurrence), "completed", REPLY);
+    const [run] = current.runs();
+    await current.endStep(run.step.sessionId as string, { status: "completed", text: "Done." });
+
+    const board = current.routines.board();
+    expect(board.occurrences).toHaveLength(1);
+    expect(board.routines.find((item) => item.id === routineId)).toEqual(routineBefore);
+    // Nothing was enqueued for the step agent, nor a second message for the routine's agent.
+    expect(current.mailbox.conversationMessages("writer")).toEqual([]);
+    expect(current.mailbox.listQueue("writer").deliveries).toEqual([]);
+    expect(current.mailbox.conversationMessages("chief")).toHaveLength(1);
+  });
+
+  it("shows a step that was working when the app closed as interrupted, and runs it again only on retry", async () => {
+    const first = await open();
+    const routineId = await first.createRoutine();
+    await first.createWorkflow(routineId);
+    const occurrence = await first.fire(routineId);
+    await first.finishTurn(first.messageOf(occurrence), "completed", REPLY);
+    expect(first.runs()[0].step).toMatchObject({ state: "running", attempt: 1 });
+
+    const second = await restart(first);
+    const [interrupted] = second.runs();
+    expect(interrupted.step).toMatchObject({
+      state: "interrupted",
+      attempt: 1,
+      reason: STEP_RESTART_REASON,
+    });
+    expect(interrupted.sessions).toMatchObject([{ attempt: 1, status: "interrupted" }]);
+    // Never a silent rerun, and the routine is not triggered again.
+    expect(second.started).toEqual([]);
+    expect(second.routines.board().occurrences).toHaveLength(1);
+
+    await second.workflows.retryStep(interrupted.id);
+    await second.settle();
+    expect(second.started).toHaveLength(1);
+    expect(second.started[0].session).toMatchObject({ attempt: 2, runId: interrupted.id });
+    expect(second.started[0].prompt).toContain(REPLY);
+    await second.endStep(second.started[0].session.id, { status: "completed", text: "Summary." });
+
+    const [run] = second.runs();
+    expect(run.step).toMatchObject({ state: "completed", attempt: 2 });
+    expect(run.sessions.map((session) => session.status)).toEqual(["interrupted", "completed"]);
+    expect(run.result).toMatchObject({ text: "Summary.", sessionId: run.sessions[1].id });
+    expect(second.runs()).toHaveLength(1);
+    expect(second.routines.board().occurrences).toHaveLength(1);
+  });
+});

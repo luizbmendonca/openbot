@@ -135,6 +135,8 @@ import {
 } from "./research-bridge";
 import type { ResearchConversations } from "./research-conversations";
 import type { ResearchPorts, ResearchService } from "./research-service";
+import { WorkflowStepBridge } from "./workflow-step-bridge";
+import type { WorkflowStepConversations } from "./workflow-step-conversations";
 
 /** What AgentService provides to the research service; the app's reader provides the rest. */
 export type AgentResearchPorts = Pick<ResearchPorts, "startChild" | "interruptChild" | "deliver">;
@@ -562,6 +564,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #restartTimers = new Map<AgentProvider, NodeJS.Timeout>();
   #models = structuredClone(FALLBACK_MODELS);
   #research: ResearchBridge | null = null;
+  /** Workflow step sessions; like research children, their threads are not agents. */
+  #steps: WorkflowStepBridge | null = null;
   #turnResultListener: TurnResultListener | null = null;
   /** Per agent: what its provider's latest failure cut off. Never switches anything by itself. */
   readonly #providerFailures = new Map<string, ProviderFailure>();
@@ -1263,6 +1267,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #providerHasRunningTurn(provider: AgentProvider, client: AcpAgentClient): boolean {
     if (client.hasActiveTurn) return true;
     if (this.#research?.servesChildOn(client)) return true;
+    if (this.#steps?.servesStepOn(client)) return true;
     const usesProvider = (botId: string) => {
       const bot = this.#store.list().find((candidate) => candidate.id === botId);
       return Boolean(bot && providerForBot(bot) === provider);
@@ -1291,6 +1296,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#clients.delete(provider);
     this.#refusedProviders.delete(provider);
     this.#research?.handleClientExit(client);
+    this.#steps?.handleClientExit(client);
     this.#clearProviderRuntime(client);
     void client.stop().catch(() => undefined);
   }
@@ -1349,6 +1355,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...this.#turnCompletions,
       ...this.#drainTasks.values(),
       this.#research?.settle(),
+      this.#steps?.settle(),
     ]);
     await Promise.all([this.#store.flush(), this.#mailbox.flush(), this.#conversationLog.flush()]);
     this.#setStatus({ phase: "stopped", message: null });
@@ -1945,6 +1952,30 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#loadedThreads.clear();
   }
 
+  /**
+   * Enables workflow steps and returns what runs them: each step is an ephemeral session with
+   * the step agent's instructions, browser and connections, routed to the bridge like a research
+   * child. Nothing is enqueued in the agent's mailbox and its conversation receives nothing.
+   */
+  attachWorkflowSteps(conversations: WorkflowStepConversations): WorkflowStepBridge {
+    this.#steps = new WorkflowStepBridge({
+      clientFor: async (provider) => {
+        await this.ensureProvider(provider, { implicit: true });
+        return this.#requireReadyClient(provider);
+      },
+      bots: () => this.#store.list(),
+      // The agent's own thread setup, without the research route rules: a step does not delegate.
+      childThreadParams: (agent) => ({
+        ...this.#threadParams(agent),
+        developerInstructions: developerInstructions(agent, this.#store.sharedRoot),
+      }),
+      browser: this.#browser,
+      connections: this.#connections,
+      conversations,
+    });
+    return this.#steps;
+  }
+
   get research(): ResearchService | null {
     return this.#research?.service ?? null;
   }
@@ -2373,6 +2404,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#setupDrafter.handleClientExit();
     }
     this.#research?.handleClientExit(client);
+    this.#steps?.handleClientExit(client);
     void client.stop().catch(() => undefined);
     this.#clearProviderRuntime(client);
     this.#emitError(`${client.provider}_exited`, error);
@@ -2540,6 +2572,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (this.#research?.isChildThread(getString(request.params, "threadId"))) {
       // A research child is not an agent: only its research tools are answered.
       await this.#research.handleServerRequest(client, request);
+      return;
+    }
+    if (this.#steps?.isStepThread(getString(request.params, "threadId"))) {
+      // Neither is a workflow step: it gets the agent's browser and connections, nothing else.
+      await this.#steps.handleServerRequest(client, request);
       return;
     }
     try {
@@ -3436,6 +3473,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     ) {
       // A research child's event, possibly before its thread/start answer named it.
       this.#research?.handleNotification(notification);
+      return;
+    }
+    if (
+      this.#steps?.isStepThread(threadId) ||
+      (threadId && this.#steps?.startingStep && !this.#threadToBot.has(threadId))
+    ) {
+      // A workflow step's event: it feeds the step's own chat and never an agent's conversation.
+      this.#steps?.handleNotification(notification);
       return;
     }
     const botId = threadId ? this.#threadToBot.get(threadId) : undefined;

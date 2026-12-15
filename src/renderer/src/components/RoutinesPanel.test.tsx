@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, type JSX } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Occurrence, Routine, RoutineBoard } from "../../../shared/routines";
@@ -919,6 +919,30 @@ describe("Routine form across live updates", () => {
     await waitFor(() =>
       expect(window.openbot.routines.delete).toHaveBeenCalledWith(SALES_ROUTINE.id),
     );
+  });
+
+  it("offers Use in workflow on a routine only where a workflow can be opened", async () => {
+    current = board([ROUTINE]);
+    const onUseInWorkflow = vi.fn();
+    render(() => (
+      <RoutinesPanel
+        bots={BOTS}
+        board={current}
+        onBoardChange={() => undefined}
+        onClose={() => undefined}
+        onUseInWorkflow={onUseInWorkflow}
+      />
+    ));
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Use Supplier summary in a workflow" }),
+    );
+    expect(onUseInWorkflow).toHaveBeenCalledWith(ROUTINE);
+    expect(window.openbot.routines.fire).not.toHaveBeenCalled();
+    cleanup();
+
+    renderPanel(current);
+    await screen.findByRole("button", { name: "Edit Supplier summary" });
+    expect(screen.queryByRole("button", { name: /in a workflow/ })).not.toBeInTheDocument();
   });
 
   it("offers New routine above the occurrences and shows more on request", async () => {

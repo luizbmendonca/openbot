@@ -1,18 +1,18 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "shaping"
-updated_at: "2026-12-14T23:00:00Z"
+status: "ready_for_deploy"
+updated_at: "2026-12-15T02:00:00Z"
 ---
 
 # Product Progression — Workflows
 
-> **Próximo alvo proposto:** [Depois de uma rotina, um agente continua](progression/depois-de-uma-rotina.md)
+> **Próximo alvo:** [Depois de uma rotina, um agente continua](progression/depois-de-uma-rotina.md)
 >
-> O mapa está em `shaping` e todas as fases estão `planned`. O link acima é a recomendação do
-> Product Lead, e não um resultado implementado nem uma autorização. Quando o owner escolher ou
-> ajustar o alvo, o mapa e a fase escolhida passam a `ready_for_development`. Uma tarefa de
-> Development executa uma fase por vez. As outras evoluções têm lifecycle e alvo próprios.
+> O owner escolheu a fase 01 como alvo em 14/12/2026. A fase 01 está `delivered` (implementada,
+> testada e validada de forma independente em 15/12/2026) e o mapa está `ready_for_deploy`. As outras
+> fases seguem `planned`; nenhuma começa sem o owner pedir. As outras evoluções têm lifecycle e
+> alvo próprios.
 
 ## Base da mudança
 
@@ -25,7 +25,7 @@ não remapeia o produto que não muda.
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Depois de uma rotina, um agente continua](progression/depois-de-uma-rotina.md) | Na página Workflows, a pessoa cria um workflow a partir de uma rotina e acrescenta uma etapa com um agente e um pedido. Ela vê a prévia e ativa a versão. Quando a rotina responde, a etapa roda em sessão própria com a resposta como dado. A rodada mostra cada parte, o resultado fica em Resultados e pode ir para o próprio Gmail com recibo. | planned |
+| 01 | [Depois de uma rotina, um agente continua](progression/depois-de-uma-rotina.md) | Na página Workflows, a pessoa cria um workflow a partir de uma rotina e acrescenta uma etapa com um agente e um pedido. Ela vê a prévia e ativa a versão. Quando a rotina responde, a etapa roda em sessão própria com a resposta como dado. A rodada mostra cada parte, o resultado fica em Resultados e pode ir para o próprio Gmail com recibo. | delivered |
 | 02 | [Esperar várias rotinas](progression/esperar-varias-rotinas.md) | O workflow observa duas ou mais rotinas diárias e espera todas as respostas da mesma rodada, com prazo. A tela mostra "1 de 2" e qual falta, e a pessoa pode rodar de novo a fonte que falhou. | planned |
 | 03 | [Pesquisa delegada dentro do fluxo](progression/pesquisa-delegada-no-fluxo.md) | Quando o agente de uma rotina ou de uma etapa delega uma pesquisa, o workflow espera o resultado da pesquisa, e não o aviso de que ela começou. | planned |
 | 04 | [Várias etapas e disparo próprio](progression/varias-etapas-e-disparo-proprio.md) | A pessoa encadeia etapas e põe etapas em paralelo, com cada resultado chegando à seguinte por um nome legível. O workflow dispara sozinho, à mão ou pela agenda. Ela refaz a partir da etapa que falhou, cancela uma rodada e vê as chamadas de modelo. | planned |

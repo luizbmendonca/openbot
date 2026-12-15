@@ -13,6 +13,8 @@ interface NavRailProps {
   /** The section on screen, or null when none of them is. */
   active: NavSection | null;
   onOpenAgents: () => void;
+  /** Whether the agent sidebar the Agents item shows and hides is on screen. */
+  agentsSidebarOpen?: boolean;
   onOpenWorkflows?: () => void;
   /** Workflows waiting for the person; 0 shows no badge. */
   workflowsAttention?: number;
@@ -163,6 +165,10 @@ export function NavRail(props: NavRailProps) {
                     aria-label={item.label}
                     title={item.hint ?? item.label}
                     aria-current={props.active === item.section ? "page" : undefined}
+                    aria-controls={item.section === "agents" ? "bot-sidebar" : undefined}
+                    aria-expanded={
+                      item.section === "agents" ? Boolean(props.agentsSidebarOpen) : undefined
+                    }
                     aria-describedby={item.attention?.() ? badgeId : undefined}
                     onClick={() => onOpen()()}
                   >

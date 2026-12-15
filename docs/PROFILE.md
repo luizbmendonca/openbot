@@ -20,6 +20,8 @@ uses `OpenBot Dev` instead.
 | `routines.json` | Routines: schedules, webhooks, missed runs. |
 | `research.json` | Delegated research runs and their state. |
 | `research/` | Each research run's captures and its own copy of the research chat. |
+| `workflows.json` | Workflows, their versions and their runs, with each run's result. See [WORKFLOWS.md](WORKFLOWS.md). |
+| `workflows/` | The saved chat of each workflow step session. |
 | `connections.json` | Connectors (MCP servers) the agents may use. Holds no secret values. |
 | `publication.json` | The connected Gmail address, its app password encrypted by the OS keychain, and every email send. |
 | `openbot-setup-v2.json` | First-launch setup: the preferred provider. |
@@ -111,7 +113,7 @@ files back into the app data folder while Bastion is closed.
 
 ### Restoring on another computer
 
-A backup restores agents, routines, inbox, research, email history and workspaces. Each agent keeps
+A backup restores agents, routines, workflows, inbox, research, email history and workspaces. Each agent keeps
 its provider thread id, but the full conversation history stays in `~/.codex` or `~/.claude` on the
 computer that made it. On the same computer, conversations continue where they were. On another
 computer, Bastion can only show the snapshot saved in `bots.json`, and the provider does not know

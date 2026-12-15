@@ -177,6 +177,18 @@ const openbotApi: OpenBotDesktopApi = {
     openCapture: (runId, url) => ipcRenderer.invoke(IPC_CHANNELS.researchOpenCapture, runId, url),
     openPage: (url) => ipcRenderer.invoke(IPC_CHANNELS.researchOpenPage, url),
   },
+  workflows: {
+    board: () => ipcRenderer.invoke(IPC_CHANNELS.workflowsBoard),
+    save: (input) => ipcRenderer.invoke(IPC_CHANNELS.workflowsSave, input),
+    activate: (id, expectedRevision) =>
+      ipcRenderer.invoke(IPC_CHANNELS.workflowsActivate, id, expectedRevision),
+    discardDraft: (id) => ipcRenderer.invoke(IPC_CHANNELS.workflowsDiscardDraft, id),
+    setPaused: (id, paused) => ipcRenderer.invoke(IPC_CHANNELS.workflowsSetPaused, id, paused),
+    remove: (id) => ipcRenderer.invoke(IPC_CHANNELS.workflowsRemove, id),
+    retryStep: (runId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsRetryStep, runId),
+    stopStep: (runId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsStopStep, runId),
+    session: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsSession, sessionId),
+  },
   email: {
     board: () => ipcRenderer.invoke(IPC_CHANNELS.emailBoard),
     connect: (input) => ipcRenderer.invoke(IPC_CHANNELS.emailConnect, input),
