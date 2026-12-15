@@ -34,6 +34,7 @@ import { EmailSendDialog } from "./components/EmailSendDialog";
 import { EmailSendStatus } from "./components/EmailSendStatus";
 import { InitialSetup } from "./components/InitialSetup";
 import { MissedRunsNotice } from "./components/MissedRunsNotice";
+import { NavRail, type NavSection } from "./components/NavRail";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
 import { ProvidersPanel } from "./components/ProvidersPanel";
 import { RoutinesPanel } from "./components/RoutinesPanel";
@@ -849,6 +850,37 @@ export function App() {
     window.localStorage.setItem(LEFT_PANEL_COLLAPSED_STORAGE_KEY, String(collapsed));
   }
 
+  const activeSection = createMemo<NavSection | null>(() => {
+    if (providersOpen()) return "providers";
+    if (connectionsOpen()) return "connections";
+    if (routinesOpen()) return "routines";
+    if (emailOpen()) return "email";
+    return leftPanelCollapsed() ? null : "agents";
+  });
+
+  /** Shows one rail section, closing whichever other panel is open. */
+  function openSection(section: Exclude<NavSection, "agents" | "workflows" | "results">) {
+    batch(() => {
+      setProvidersOpen(section === "providers");
+      setConnectionsOpen(section === "connections");
+      setRoutinesOpen(section === "routines");
+      setEmailOpen(section === "email");
+    });
+  }
+
+  /** Closes any open panel and shows the agents; pressed again it hides or shows the sidebar. */
+  function openAgents() {
+    const panelOpen = providersOpen() || connectionsOpen() || routinesOpen() || emailOpen();
+    batch(() => {
+      setProvidersOpen(false);
+      setConnectionsOpen(false);
+      setRoutinesOpen(false);
+      setEmailOpen(false);
+    });
+    if (leftPanelCollapsed()) setSidebarCollapsed(false);
+    else if (!panelOpen) setSidebarCollapsed(true);
+  }
+
   async function saveSetup(preferredProvider: AgentProviderId): Promise<void> {
     const state = await window.openbot.saveSetup({ preferredProvider });
     setSetupState(state);
@@ -896,6 +928,17 @@ export function App() {
           classList={{ "app-frame-sidebar-collapsed": leftPanelCollapsed() }}
           style={`--left-panel-width: ${leftPanelCollapsed() ? 0 : leftPanelWidth()}px`}
         >
+          <NavRail
+            active={activeSection()}
+            onOpenAgents={openAgents}
+            onOpenRoutines={() => openSection("routines")}
+            routinesAttention={
+              routineBoard()?.routines.filter((routine) => routine.missed).length ?? 0
+            }
+            onOpenConnections={() => openSection("connections")}
+            onOpenProviders={() => openSection("providers")}
+            onOpenEmail={() => openSection("email")}
+          />
           <Show when={!leftPanelCollapsed()}>
             <Sidebar
               bots={botList()}
@@ -912,13 +955,6 @@ export function App() {
               onRefreshUsage={refreshAccountUsage}
               onUpdateAction={runUpdateAction}
               onOpenExternal={(destination) => window.openbot.openExternal(destination)}
-              onOpenProviders={() => setProvidersOpen(true)}
-              onOpenConnections={() => setConnectionsOpen(true)}
-              onOpenRoutines={() => setRoutinesOpen(true)}
-              routinesAttention={
-                routineBoard()?.routines.filter((routine) => routine.missed).length ?? 0
-              }
-              onOpenEmail={() => setEmailOpen(true)}
               onBackupData={async () => {
                 await window.openbot.maintenance.exportData();
               }}
@@ -1001,7 +1037,7 @@ export function App() {
               board={routineBoard()}
               dismissed={dismissedMissedRuns()}
               onDismiss={setDismissedMissedRuns}
-              onReview={() => setRoutinesOpen(true)}
+              onReview={() => openSection("routines")}
             />
           </Show>
           <Show when={connectionsOpen()}>
@@ -1048,7 +1084,7 @@ export function App() {
                 board={emailBoard()}
                 onOpenConnector={() => {
                   setEmailDialog(null);
-                  setEmailOpen(true);
+                  openSection("email");
                 }}
                 onClose={() => setEmailDialog(null)}
               />

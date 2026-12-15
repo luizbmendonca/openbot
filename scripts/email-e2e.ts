@@ -429,7 +429,7 @@ async function main(): Promise<void> {
     await page.getByText("New agent").first().waitFor();
 
     // 1. Connect Gmail with an app password.
-    await openFromAccountMenu(page, "Email");
+    await openFromNavRail(page, "Email");
     const connectForm = page.getByRole("form", { name: "Connect Gmail" });
     await connectForm.getByLabel("Gmail address").fill(ACCOUNT);
     await connectForm.getByLabel("App password").fill(APP_PASSWORD);
@@ -447,7 +447,7 @@ async function main(): Promise<void> {
     results.push("1 connect Gmail: passed");
 
     // 2. A daily routine with "Send the result by e-mail", fired by hand: one email.
-    await openFromAccountMenu(page, "Routines");
+    await openFromNavRail(page, "Routines");
     const routines = page.getByRole("dialog", { name: "Routines" });
     await routines.getByRole("button", { name: "New routine" }).click();
     const form = routines.getByRole("form", { name: "New routine" });
@@ -485,7 +485,7 @@ async function main(): Promise<void> {
       firstMail.to.length === 1 && firstMail.to[0] === ACCOUNT,
       "email goes only to the account",
     );
-    await openFromAccountMenu(page, "Email");
+    await openFromNavRail(page, "Email");
     await page
       .getByRole("dialog", { name: "Email" })
       .getByText(`Sent from ${ACCOUNT}`)
@@ -503,7 +503,7 @@ async function main(): Promise<void> {
     // 3. Second fire: Gmail stores the message but the SMTP reply is lost; Gmail hasn't indexed it yet.
     smtpMode = "drop-after-data";
     imapHideNew = true;
-    await openFromAccountMenu(page, "Routines");
+    await openFromNavRail(page, "Routines");
     await routines.getByRole("button", { name: `Fire ${ROUTINE_NAME} now` }).click();
     const second = await waitForSend(
       page,
@@ -529,7 +529,7 @@ async function main(): Promise<void> {
         (send.detail ?? "").startsWith("Not found yet"),
       "lookup after restart",
     );
-    await openFromAccountMenu(page, "Email");
+    await openFromNavRail(page, "Email");
     const emailPanel = page.getByRole("dialog", { name: "Email" });
     await emailPanel.getByRole("button", { name: "Check in Gmail" }).waitFor();
     await shot(page, "05-uncertain-after-restart.png");
@@ -610,9 +610,11 @@ async function main(): Promise<void> {
   }
 }
 
-async function openFromAccountMenu(page: Page, item: "Email" | "Routines"): Promise<void> {
-  await page.getByRole("button", { name: "Open account menu" }).click();
-  await page.getByRole("menuitem", { name: item }).click();
+async function openFromNavRail(page: Page, item: "Email" | "Routines"): Promise<void> {
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("button", { name: item, exact: true })
+    .click();
   await page.getByRole("dialog", { name: item }).waitFor();
 }
 

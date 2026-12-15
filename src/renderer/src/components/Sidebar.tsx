@@ -29,12 +29,6 @@ interface SidebarProps {
   onRefreshUsage: () => Promise<AccountUsage>;
   onUpdateAction: () => Promise<void>;
   onOpenExternal: (destination: ExternalDestination) => Promise<void>;
-  onOpenProviders: () => void;
-  onOpenConnections: () => void;
-  onOpenRoutines: () => void;
-  /** Routines waiting for the person (missed runs to run or dismiss); 0 shows no badge. */
-  routinesAttention?: number;
-  onOpenEmail?: () => void;
   /** Saves a complete backup; resolves once saved or cancelled. */
   onBackupData?: () => Promise<void>;
   /** Picks a backup to restore; the app restarts once the person confirms. */
@@ -234,45 +228,6 @@ function RestoreIcon() {
     <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
       <path d="M10 11.8V3.6M6.8 6.7 10 3.4l3.2 3.3" />
       <path d="M4.4 12.5v3.1h11.2v-3.1" />
-    </svg>
-  );
-}
-
-/** A chip: the AI providers agents run on. */
-function ProvidersIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
-      <rect x="5.5" y="5.5" width="9" height="9" rx="1.5" />
-      <path d="M8.5 8.5h3v3h-3z" />
-      <path d="M8 3v2.5M12 3v2.5M8 14.5V17M12 14.5V17M3 8h2.5M3 12h2.5M14.5 8H17M14.5 12H17" />
-    </svg>
-  );
-}
-
-function ConnectionsIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
-      <path d="M8.2 11.8 11.8 8.2" />
-      <path d="M9.4 6.2 10.8 4.8a3 3 0 0 1 4.3 4.3l-1.4 1.4" />
-      <path d="M10.6 13.8 9.2 15.2a3 3 0 0 1-4.3-4.3l1.4-1.4" />
-    </svg>
-  );
-}
-
-function EmailIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
-      <rect x="3" y="5" width="14" height="10.5" rx="1.5" />
-      <path d="m3.5 6 6.5 5 6.5-5" />
-    </svg>
-  );
-}
-
-function RoutinesIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20" class="account-menu-icon">
-      <circle cx="10" cy="10" r="6.5" />
-      <path d="M10 6.5V10l2.4 1.6" />
     </svg>
   );
 }
@@ -654,66 +609,6 @@ export function Sidebar(props: SidebarProps) {
                 </button>
               )}
             </For>
-            <div class="account-menu-separator" />
-            <button
-              type="button"
-              role="menuitem"
-              class="account-menu-row"
-              onClick={() => {
-                setAccountMenuOpen(false);
-                props.onOpenProviders();
-              }}
-            >
-              <ProvidersIcon />
-              <span>Providers</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              class="account-menu-row"
-              onClick={() => {
-                setAccountMenuOpen(false);
-                props.onOpenConnections();
-              }}
-            >
-              <ConnectionsIcon />
-              <span>Connections</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              class="account-menu-row"
-              onClick={() => {
-                setAccountMenuOpen(false);
-                props.onOpenRoutines();
-              }}
-            >
-              <RoutinesIcon />
-              <span>Routines</span>
-              <Show when={props.routinesAttention}>
-                {(count) => (
-                  <span class="account-menu-badge" title="Missed runs to review">
-                    {count()}
-                  </span>
-                )}
-              </Show>
-            </button>
-            <Show when={props.onOpenEmail}>
-              {(onOpenEmail) => (
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="account-menu-row"
-                  onClick={() => {
-                    setAccountMenuOpen(false);
-                    onOpenEmail()();
-                  }}
-                >
-                  <EmailIcon />
-                  <span>Email</span>
-                </button>
-              )}
-            </Show>
             <Show when={props.onBackupData && props.onRestoreData}>
               <div class="account-menu-separator" />
               <button
