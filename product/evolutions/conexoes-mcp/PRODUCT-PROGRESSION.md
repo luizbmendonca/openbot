@@ -9,6 +9,8 @@ updated_at: "2026-12-15T10:20:00Z"
 
 > **Próximo alvo:** [MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md) (fase 02A2)
 >
+> Em 15/12/2026, com a 02A2 implementada, validada e aguardando o exercício no Mac do owner, o Development começou a 02C a pedido do owner: fase 02C `in_development`; a 02A2 continua `in_development` até o exercício.
+>
 > Em 15/12/2026 o owner pediu para começar a próxima fase na ordem planejada. A fase 02A continua `delivered`; o Development começou a fase 02A2: linha e fase 02A2 `in_development`.
 >
 > Em 14/12/2026 o owner aprovou o plano de conectar qualquer MCP direto pelo Bastion e pediu para
@@ -33,7 +35,7 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 | 02A | [Qualquer endereço ou comando, direto no Bastion](progression/qualquer-endereco-ou-comando.md) | A pessoa cola um endereço ou um comando e o Bastion descobre o que o servidor exige: login no navegador, chave num campo seguro, nada, ou um comando local confirmado. A conexão aparece em "configurados direto" e qualquer agente a usa. | delivered |
 | 02A2 | [MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md) | A pessoa conecta um MCP que ela mesma fez, na própria máquina, na rede interna ou atrás de um login que ela controla, dizendo ela mesma como ele conecta: cabeçalhos, login com um cliente dela ou login informado à mão. | in_development |
 | 02B | [Serviços com app próprio e catálogo de serviços conhecidos](progression/servicos-com-app-proprio-e-catalogo.md) | A pessoa escolhe um serviço num catálogo e é conduzida até a conexão, inclusive nos serviços que exigem um app criado por ela, como Google e Slack. | planned |
-| 02C | [Qualquer origem, inclusive ferramenta corporativa e plugins](progression/qualquer-origem-e-ferramenta-corporativa.md) | Conexões vira o lugar central com três grupos. A pessoa liga um ou todos os MCPs de outro programa, de um plugin ou de uma ferramenta corporativa. | planned |
+| 02C | [Qualquer origem, inclusive ferramenta corporativa e plugins](progression/qualquer-origem-e-ferramenta-corporativa.md) | Conexões vira o lugar central com três grupos. A pessoa liga um ou todos os MCPs de outro programa, de um plugin ou de uma ferramenta corporativa. | in_development |
 | 03 | [Conexões que se mantêm](progression/conexoes-que-se-mantem.md) | As conexões sobrevivem ao reinício, avisam quando um login vai vencer ou precisa ser refeito, ferramentas de mesmo nome mostram a origem, a pessoa remove uma ligação sem mexer na origem e vê, só para consulta, os MCPs configurados direto no Claude. | planned |
 
 ## Cobertura da mudança
