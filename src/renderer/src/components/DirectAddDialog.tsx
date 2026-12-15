@@ -1,9 +1,12 @@
-import { createEffect, createSignal, For, on, Show } from "solid-js";
+import { createEffect, createSignal, For, type JSX, on, Show } from "solid-js";
 import { editableCommandText } from "../../../shared/connections";
 import type {
   ConnectionPreviewItem,
   DirectAddSnapshot,
   DirectCommandView,
+  DirectConfigForm,
+  DirectConfigureInput,
+  DirectConfigView,
   DirectSecretInput,
   McpConnection,
 } from "../../../shared/ipc";
@@ -25,6 +28,7 @@ const DEFAULT_HEADER_HINT = "Authorization: Bearer";
 const AUTH_LABELS: Record<string, string> = {
   oauth: "Sign-in in the browser",
   key: "Access key",
+  headers: "Headers",
   open: "No sign-in",
   command: "Local command",
 };
@@ -49,6 +53,8 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
   const [keyFilled, setKeyFilled] = createSignal(false);
   // Names of the env fields that hold a value; the values themselves stay in the DOM fields only.
   const [envFilled, setEnvFilled] = createSignal<ReadonlySet<string>>(new Set());
+  // The person opened "Set up manually" from an automatic outcome.
+  const [manual, setManual] = createSignal(false);
 
   // Each request bumps this; a sign-in that ends after a newer request leaves the flow alone.
   let latest = 0;
@@ -63,6 +69,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
       () => {
         setUseKey(false);
         setKeyFilled(false);
+        setManual(false);
         setError("");
       },
     ),
@@ -70,6 +77,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
 
   const view = () => {
     if (editing() !== null || !props.flow) return "enter" as const;
+    if (manual() && props.flow.canChooseMethod) return "choose-method" as const;
     return props.flow.stage;
   };
 
@@ -173,6 +181,18 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
     }
   }
 
+  /** Sends the chosen method; its secret values left their fields before this is called. */
+  function configure(input: DirectConfigureInput): Promise<void> {
+    const flow = props.flow;
+    if (!flow) return Promise.resolve();
+    latest += 1;
+    return run(async () => {
+      const next = await window.openbot.connections.configureDirect(flow.flowId, input);
+      setManual(false);
+      props.onFlowChange(next);
+    }, "Bastion could not use this method.");
+  }
+
   function setEnvField(name: string, filled: boolean): void {
     const next = new Set(envFilled());
     if (filled) next.add(name);
@@ -250,6 +270,24 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
       >
         I have an access key
       </button>
+    </Show>
+  );
+
+  const ManualOffer = () => (
+    <Show when={props.flow?.canChooseMethod && view() !== "choose-method"}>
+      <p class="direct-add-manual">
+        <button
+          type="button"
+          class="direct-add-link"
+          disabled={busy()}
+          onClick={() => {
+            setUseKey(false);
+            setManual(true);
+          }}
+        >
+          Set up manually
+        </button>
+      </p>
     </Show>
   );
 
@@ -386,11 +424,44 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
         <KeyForm />
       </Show>
 
+      <Show when={view() === "choose-method" ? props.flow : null}>
+        {(flow) => (
+          <MethodForm
+            config={flow().config}
+            explanation={flow().explanation}
+            redirectUrl={flow().redirectUrl}
+            busy={busy()}
+            storageBlocked={storageBlocked()}
+            canUseKey={flow().canUseKey && flow().stage === "choose-method"}
+            onKey={() => setUseKey(true)}
+            useKey={useKey()}
+            keyForm={<KeyForm />}
+            onCancel={() => void cancel()}
+            onSubmit={(input) => void configure(input)}
+          />
+        )}
+      </Show>
+
       <Show when={view() === "needs-login"}>
-        <p class="connections-note">
-          This server signs you in through the browser. Bastion opens the service's sign-in page;
-          after you approve, come back here.
-        </p>
+        <Show
+          when={props.flow?.config?.clientId}
+          fallback={
+            <p class="connections-note">
+              This server signs you in through the browser. Bastion opens the service's sign-in
+              page; after you approve, come back here.
+            </p>
+          }
+        >
+          {(clientId) => (
+            <>
+              <p class="connections-note">
+                Bastion signs in with your app <code>{clientId()}</code>. Register this redirect URL
+                in that app on the service, then sign in.
+              </p>
+              <RedirectUrl url={props.flow?.redirectUrl ?? ""} />
+            </>
+          )}
+        </Show>
         <Show
           when={useKey()}
           fallback={
@@ -428,6 +499,14 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
                 text="Waiting for you to finish signing in in the browser…"
                 cancellable={false}
               />
+              <Show when={props.flow?.config?.clientId ? props.flow.redirectUrl : null}>
+                {(url) => (
+                  <small class="connections-note">
+                    If the browser shows an error about the redirect address, register exactly{" "}
+                    <code>{url()}</code> in your app on the service and sign in again.
+                  </small>
+                )}
+              </Show>
               <div class="initial-setup-actions">
                 <button
                   type="button"
@@ -533,7 +612,284 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
           {shownError()}
         </p>
       </Show>
+
+      <ManualOffer />
     </section>
+  );
+}
+
+function RedirectUrl(props: { url: string }) {
+  const [copied, setCopied] = createSignal(false);
+  async function copy(): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(props.url);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  }
+  return (
+    <div class="direct-add-redirect">
+      <label>
+        <span>Redirect URL</span>
+        <input type="text" readOnly aria-label="Redirect URL" value={props.url} />
+      </label>
+      <button type="button" class="initial-setup-secondary" onClick={() => void copy()}>
+        {copied() ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
+interface MethodFormProps {
+  config: DirectConfigView | null;
+  explanation: string | null;
+  redirectUrl: string | null;
+  busy: boolean;
+  storageBlocked: boolean;
+  canUseKey: boolean;
+  useKey: boolean;
+  keyForm: JSX.Element;
+  onKey: () => void;
+  onCancel: () => void;
+  onSubmit: (input: DirectConfigureInput) => void;
+}
+
+interface HeaderRow {
+  id: number;
+  name: string;
+  /** Bastion already holds a value for this name: an empty field keeps it. */
+  hasValue: boolean;
+}
+
+const METHOD_LABELS: Record<DirectConfigForm, string> = {
+  open: "No sign-in",
+  headers: "Headers",
+  login: "Sign in through the browser",
+};
+
+/**
+ * How the server connects, chosen by the person: no sign-in, one or more headers, or a browser
+ * sign-in (with their own app's Client ID when they give one). Header values and the client secret
+ * go only through password fields, which are cleared as soon as they are sent.
+ */
+function MethodForm(props: MethodFormProps) {
+  let nextId = 0;
+  const initialRows = (): HeaderRow[] => {
+    const headers = props.config?.headers ?? [];
+    const rows = headers.map((header) => ({
+      id: nextId++,
+      name: header.name,
+      hasValue: header.hasValue,
+    }));
+    return rows.length ? rows : [{ id: nextId++, name: "", hasValue: false }];
+  };
+  const [form, setForm] = createSignal<DirectConfigForm>(props.config?.form ?? "headers");
+  const [rows, setRows] = createSignal<HeaderRow[]>(initialRows());
+  const [clientId, setClientId] = createSignal(props.config?.clientId ?? "");
+  const valueInputs = new Map<number, HTMLInputElement>();
+  let secretInput: HTMLInputElement | undefined;
+
+  function rename(id: number, name: string): void {
+    setRows(rows().map((row) => (row.id === id ? { ...row, name } : row)));
+  }
+
+  function submit(): void {
+    if (form() === "open") {
+      props.onSubmit({ form: "open" });
+      return;
+    }
+    if (form() === "headers") {
+      const headers: NonNullable<DirectConfigureInput["headers"]> = [];
+      for (const row of rows()) {
+        const input = valueInputs.get(row.id);
+        const value = input?.value ?? "";
+        // The value leaves the field at once: it is never kept in state or shown again.
+        if (input) input.value = "";
+        const name = row.name.trim();
+        if (!name && !value) continue;
+        headers.push(value ? { name, value } : { name });
+      }
+      props.onSubmit({ form: "headers", headers });
+      return;
+    }
+    const secret = secretInput?.value ?? "";
+    if (secretInput) secretInput.value = "";
+    const id = clientId().trim();
+    props.onSubmit({
+      form: "login",
+      ...(id ? { clientId: id } : {}),
+      ...(secret ? { clientSecret: secret } : {}),
+    });
+  }
+
+  return (
+    <Show when={!props.useKey} fallback={props.keyForm}>
+      <form
+        class="direct-add-method"
+        aria-label="How this server connects"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <Show when={props.explanation}>
+          {(explanation) => <p class="direct-add-explanation">{explanation()}</p>}
+        </Show>
+        <fieldset class="direct-add-method-choice">
+          <legend>How this server connects</legend>
+          <For each={["open", "headers", "login"] as DirectConfigForm[]}>
+            {(option) => (
+              <label>
+                <input
+                  type="radio"
+                  name="direct-method"
+                  value={option}
+                  checked={form() === option}
+                  disabled={props.busy}
+                  onChange={() => setForm(option)}
+                />
+                <span>{METHOD_LABELS[option]}</span>
+              </label>
+            )}
+          </For>
+        </fieldset>
+
+        <Show when={form() === "open"}>
+          <p class="connections-note">
+            Anyone who can reach this server can use it. Bastion lists its tools before you save.
+          </p>
+        </Show>
+
+        <Show when={form() === "headers"}>
+          <fieldset class="direct-add-headers">
+            <legend>Headers Bastion sends on every request</legend>
+            <For each={rows()}>
+              {(row, index) => (
+                <div class="direct-add-header-row">
+                  <label>
+                    <span>Name</span>
+                    <input
+                      type="text"
+                      autocomplete="off"
+                      spellcheck={false}
+                      aria-label={`Header ${index() + 1} name`}
+                      placeholder="X-API-Key"
+                      value={row.name}
+                      disabled={props.busy || props.storageBlocked}
+                      onInput={(event) => rename(row.id, event.currentTarget.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>Value</span>
+                    <input
+                      ref={(input) => valueInputs.set(row.id, input)}
+                      type="password"
+                      autocomplete="off"
+                      spellcheck={false}
+                      aria-label={`Header ${index() + 1} value`}
+                      placeholder={row.hasValue ? "Saved; leave empty to keep" : ""}
+                      disabled={props.busy || props.storageBlocked}
+                    />
+                  </label>
+                  <Show when={rows().length > 1}>
+                    <button
+                      type="button"
+                      class="initial-setup-secondary"
+                      aria-label={`Remove header ${index() + 1}`}
+                      disabled={props.busy}
+                      onClick={() => {
+                        valueInputs.delete(row.id);
+                        setRows(rows().filter((other) => other.id !== row.id));
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </Show>
+                </div>
+              )}
+            </For>
+            <button
+              type="button"
+              class="initial-setup-secondary"
+              disabled={props.busy || props.storageBlocked || rows().length >= 20}
+              onClick={() => setRows([...rows(), { id: nextId++, name: "", hasValue: false }])}
+            >
+              Add header
+            </button>
+            <small class="connections-note">
+              Values are stored encrypted on this computer and never shown again. For an access key
+              in Authorization, a value without a scheme is sent as Bearer.
+            </small>
+            <StorageWarning blocked={props.storageBlocked} />
+          </fieldset>
+        </Show>
+
+        <Show when={form() === "login"}>
+          <fieldset class="direct-add-login">
+            <legend>Your app at the service</legend>
+            <label>
+              <span>Client ID</span>
+              <input
+                type="text"
+                autocomplete="off"
+                spellcheck={false}
+                aria-label="Client ID"
+                value={clientId()}
+                disabled={props.busy}
+                onInput={(event) => setClientId(event.currentTarget.value)}
+              />
+            </label>
+            <label>
+              <span>Client secret (optional)</span>
+              <input
+                ref={secretInput}
+                type="password"
+                autocomplete="off"
+                spellcheck={false}
+                aria-label="Client secret"
+                placeholder={props.config?.hasClientSecret ? "Saved; leave empty to keep" : ""}
+                disabled={props.busy || props.storageBlocked}
+              />
+            </label>
+            <Show when={props.redirectUrl}>{(url) => <RedirectUrl url={url()} />}</Show>
+            <small class="connections-note">
+              Create an app on the service and register the redirect URL above exactly. Leave the
+              Client ID empty to let Bastion register itself, if the service allows it. The secret
+              is stored encrypted on this computer and never shown again.
+            </small>
+          </fieldset>
+        </Show>
+
+        <div class="initial-setup-actions">
+          <button
+            type="button"
+            class="initial-setup-secondary"
+            disabled={props.busy}
+            onClick={props.onCancel}
+          >
+            Cancel
+          </button>
+          <Show when={props.canUseKey}>
+            <button
+              type="button"
+              class="initial-setup-secondary"
+              disabled={props.busy}
+              onClick={props.onKey}
+            >
+              I have an access key
+            </button>
+          </Show>
+          <button
+            type="submit"
+            class="initial-setup-save"
+            disabled={props.busy || (form() === "headers" && props.storageBlocked)}
+          >
+            {props.busy ? "Checking…" : "Continue"}
+          </button>
+        </div>
+      </form>
+    </Show>
   );
 }
 
@@ -675,7 +1031,10 @@ function DirectPreview(props: DirectPreviewProps) {
                 <code>{direct().address}</code>
               </dd>
               <dt>Access</dt>
-              <dd>{AUTH_LABELS[direct().auth] ?? direct().auth}</dd>
+              <dd>
+                {AUTH_LABELS[direct().auth] ?? direct().auth}
+                <Show when={direct().headers?.length}> ({direct().headers?.join(", ")})</Show>
+              </dd>
             </>
           )}
         </Show>

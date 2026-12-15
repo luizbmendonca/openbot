@@ -57,6 +57,7 @@ export const IPC_CHANNELS = {
   connectionsDirectStart: "connections:direct-start",
   connectionsDirectSubmitSecret: "connections:direct-submit-secret",
   connectionsDirectLogin: "connections:direct-login",
+  connectionsDirectConfigure: "connections:direct-configure",
   connectionsDirectConfirm: "connections:direct-confirm",
   connectionsDirectCancel: "connections:direct-cancel",
   connectionsReconnect: "connections:reconnect",
@@ -901,8 +902,21 @@ export interface OriginAppServerReference {
   app?: ConnectionAppScope;
 }
 
-/** How Bastion authenticates to a direct HTTP server. */
-export type DirectAuth = "oauth" | "key" | "open";
+/**
+ * How Bastion authenticates to a direct HTTP server. "key" is one header (phase 02A records);
+ * "headers" is one or more headers the person entered (their values stay in the vault).
+ */
+export type DirectAuth = "oauth" | "key" | "open" | "headers";
+
+/** A browser sign-in with the person's own OAuth client (an app they created at the service). */
+export interface DirectLoginReference {
+  client: "own";
+  clientId: string;
+  /** The provider address the person typed (only when they typed one). */
+  authorizationServer?: string;
+  /** The scopes the person pinned (only when pinned). */
+  scopes?: string;
+}
 
 export type DirectHttpTransport = "streamable-http" | "sse";
 
@@ -918,6 +932,13 @@ export type DirectReference =
       auth: DirectAuth;
       /** The header that carries a key (key auth only); absent means Authorization: Bearer. */
       header?: string;
+      /**
+       * Names of the headers sent on every request (required with auth "headers"; with "oauth"
+       * they gate the server). Their values stay in the vault.
+       */
+      headers?: string[];
+      /** Set when the sign-in uses the person's own OAuth client. */
+      login?: DirectLoginReference;
       /**
        * Set when the address carries a credential in its path: `url` is then masked and the full
        * address stays in the vault. The value is a one-way fingerprint, to recognise it again.
@@ -1081,6 +1102,8 @@ export interface ConnectionPreviewItem {
     package?: { name: string; version: string | null } | null;
     pinned?: boolean;
     envNames?: string[];
+    /** Names of the headers Bastion sends (never their values). */
+    headers?: string[];
   };
   /** Tools that write or delete (annotations or name); a direct server is accepted whole. */
   writeTools?: string[];
@@ -1136,6 +1159,11 @@ export interface ConnectionsDesktopApi {
   submitDirectSecret: (flowId: string, input: DirectSecretInput) => Promise<DirectAddSnapshot>;
   /** Signs in through the browser; the tokens go to the vault on save and never come back. */
   loginDirect: (flowId: string) => Promise<DirectAddSnapshot>;
+  /**
+   * Sets how the server connects (open, headers, or a browser sign-in with the person's own
+   * client); header values and the client secret go to the vault on save and never come back.
+   */
+  configureDirect: (flowId: string, input: DirectConfigureInput) => Promise<DirectAddSnapshot>;
   /** Confirms the current step: an open server, or the preview (which saves and tests it). */
   confirmDirect: (flowId: string) => Promise<DirectConfirmResult>;
   /** Cancels the flow; nothing it gathered is saved. */
@@ -1151,6 +1179,8 @@ export type DirectAddStage =
   /** An assistant proposed a local address: Bastion contacts it only after the person continues. */
   | "confirm-address"
   | "confirm-open"
+  /** The person chooses how the server connects: open, headers, or a browser sign-in. */
+  | "choose-method"
   | "needs-key"
   | "needs-login"
   | "waiting-browser"
@@ -1181,6 +1211,54 @@ export interface DirectAddSnapshot {
   reconnectOf: string | null;
   /** The local command as Bastion will run it, for the confirm-command step; null for addresses. */
   command: DirectCommandView | null;
+  /** Whether the person may set up the connection method by hand ("Set up manually"). */
+  canChooseMethod: boolean;
+  /** The method chosen or suggested so far (never a secret value); null before any. */
+  config: DirectConfigView | null;
+  /** The exact redirect URL to register for a sign-in with the person's own client. */
+  redirectUrl: string | null;
+  /** A warning about the address (for example unencrypted traffic); null when none. */
+  warning: string | null;
+  /** The connection this flow edits, if any. */
+  editOf: string | null;
+  /** Which step the error belongs to; null when there is no error or it is general. */
+  errorStep: DirectErrorStep | null;
+}
+
+/** The step a direct add error belongs to, so the dialog can name it. */
+export type DirectErrorStep =
+  | "address"
+  | "certificate"
+  | "headers"
+  | "redirect"
+  | "client"
+  | "scope"
+  | "sign-in"
+  | "unsupported";
+
+export type DirectConfigForm = "open" | "headers" | "login";
+
+/** The connection method as the dialog shows it. Never holds a header value or client secret. */
+export interface DirectConfigView {
+  form: DirectConfigForm;
+  /** Header names, and whether Bastion holds a value for each. */
+  headers: Array<{ name: string; hasValue: boolean }>;
+  clientId: string | null;
+  hasClientSecret: boolean;
+  authorizationServer: string | null;
+  scopes: string | null;
+}
+
+/** What the person entered in the choose-method step; values only come from secure fields. */
+export interface DirectConfigureInput {
+  form: DirectConfigForm;
+  /** Headers to send; an omitted value keeps the one Bastion already holds for that name. */
+  headers?: Array<{ name: string; value?: string }>;
+  clientId?: string;
+  /** Omitted keeps the secret already given for the same client. */
+  clientSecret?: string;
+  authorizationServer?: string;
+  scopes?: string;
 }
 
 /** A local command as the person confirms it before Bastion runs it. Never holds secret values. */

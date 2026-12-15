@@ -35,6 +35,8 @@ export interface ProbeOptions {
   label: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Headers the person entered, sent with the requests to the server's own address. */
+  headers?: Record<string, string>;
 }
 
 /**
@@ -48,6 +50,7 @@ export async function probeServer(url: string, options: ProbeOptions): Promise<P
     const response = await options.fetch(url, {
       method: "POST",
       headers: {
+        ...options.headers,
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
       },
@@ -65,7 +68,7 @@ export async function probeServer(url: string, options: ProbeOptions): Promise<P
     });
     if (response.ok) {
       const answered = await readsJsonRpc(response);
-      void endSession(url, response, options.fetch);
+      void endSession(url, response, options.fetch, options.headers);
       return answered
         ? { kind: "open", transport: "streamable-http" }
         : incompatible(`${options.label} did not answer as an MCP server; check the address.`);
@@ -96,7 +99,7 @@ async function probeSse(
   const abort = new AbortController();
   const response = await options.fetch(url, {
     method: "GET",
-    headers: { accept: "text/event-stream" },
+    headers: { ...options.headers, accept: "text/event-stream" },
     signal: AbortSignal.any([signal, abort.signal]),
   });
   const type = response.headers.get("content-type") ?? "";
@@ -333,13 +336,18 @@ async function readLimited(response: Response, firstEvent = false): Promise<stri
 }
 
 /** Ends the session the probe's initialize may have opened; best effort. */
-async function endSession(url: string, response: Response, fetchFn: FetchFn): Promise<void> {
+async function endSession(
+  url: string,
+  response: Response,
+  fetchFn: FetchFn,
+  headers: Record<string, string> = {},
+): Promise<void> {
   const session = response.headers.get("mcp-session-id");
   if (!session) return;
   try {
     const ended = await fetchFn(url, {
       method: "DELETE",
-      headers: { "mcp-session-id": session },
+      headers: { ...headers, "mcp-session-id": session },
       signal: AbortSignal.timeout(5_000),
     });
     await ended.body?.cancel().catch(() => undefined);

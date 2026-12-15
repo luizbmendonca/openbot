@@ -22,8 +22,15 @@ export type DirectSecret =
       metadata?: Record<string, unknown>;
     }
   | { kind: "env"; values: Record<string, string> }
+  /** Header values by name; kept under headersSecretId(id). */
+  | { kind: "headers"; values: Record<string, string> }
   /** An address whose path carries a credential; kept under addressSecretId(id). */
   | { kind: "url"; url: string };
+
+/** The vault entry that holds a connection's header values (see DirectReference.headers). */
+export function headersSecretId(id: string): string {
+  return `${id}#headers`;
+}
 
 /** The vault entry that holds a connection's secret address (see DirectReference.secretAddress). */
 export function addressSecretId(id: string): string {
@@ -159,7 +166,7 @@ function isDirectSecret(value: unknown): value is DirectSecret {
   if (value.kind === "key")
     return typeof value.header === "string" && typeof value.value === "string";
   if (value.kind === "oauth") return isRecord(value.tokens) && isRecord(value.client);
-  if (value.kind === "env") return isRecord(value.values);
+  if (value.kind === "env" || value.kind === "headers") return isRecord(value.values);
   if (value.kind === "url") return typeof value.url === "string";
   return false;
 }

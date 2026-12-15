@@ -6,7 +6,13 @@ import {
   type OAuthDiscoveryState,
   refreshAuthorization,
 } from "@modelcontextprotocol/sdk/client/auth.js";
-import { OAuthError, ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import {
+  InvalidClientError,
+  InvalidScopeError,
+  OAuthError,
+  ServerError,
+  UnauthorizedClientError,
+} from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type {
   AuthorizationServerMetadata,
   OAuthClientInformationMixed,
@@ -14,6 +20,8 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { checkResourceAllowed } from "@modelcontextprotocol/sdk/shared/auth-utils.js";
+import { DIRECT_REDIRECT_PORT } from "../../shared/connections";
+import type { DirectErrorStep } from "../../shared/ipc";
 import { isRecord } from "../protocol";
 import { DirectAuthError } from "./direct-errors";
 import type { DirectSecret } from "./direct-secrets";
@@ -29,9 +37,13 @@ export type OAuthSecret = Extract<DirectSecret, { kind: "oauth" }>;
 
 /** A browser sign-in that did not complete; the message is for the person. */
 export class DirectLoginError extends Error {
-  constructor(message: string) {
+  /** The step the failure belongs to (the redirect, the client, the scope...). */
+  readonly step: DirectErrorStep;
+
+  constructor(message: string, step: DirectErrorStep = "sign-in") {
     super(message);
     this.name = "DirectLoginError";
+    this.step = step;
   }
 }
 
@@ -64,6 +76,16 @@ export const LOGIN_NO_PKCE =
 export const LOGIN_ISSUER_MISMATCH =
   "The answer came from a different sign-in server than the one this server named, so Bastion ignored it. Try again.";
 
+export const LOGIN_CLIENT_REFUSED =
+  "The service did not accept the Client ID or client secret. Check them in the app you created on the service and try again.";
+export const LOGIN_SCOPE_REFUSED =
+  "The service refused the permissions (scopes) Bastion asked for. Check which scopes your app may request at the service.";
+
+/** The person's own client's redirect port is taken by another program. */
+export function portBusyMessage(port: number): string {
+  return `Port ${port} on this computer is in use by another program; close it and try again.`;
+}
+
 const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60_000;
 /** A token this close to expiring is renewed before the request. */
 const REFRESH_MARGIN_MS = 60_000;
@@ -79,8 +101,10 @@ interface CallbackAnswer {
 }
 
 /**
- * The browser's way back: http://127.0.0.1:<random port>/callback, answered once, then closed.
- * Closes on its own after the timeout or when the signal aborts.
+ * The browser's way back: http://127.0.0.1:<port>/callback, answered once, then closed. The port
+ * is random (a fresh registration names it), or fixed for the person's own client, whose
+ * registered redirect URL never changes. Closes on its own after the timeout or when the signal
+ * aborts.
  */
 export class LoopbackCallback {
   readonly #server: Server;
@@ -102,6 +126,7 @@ export class LoopbackCallback {
     signal: AbortSignal,
     timeoutMs: number,
     expectedState: string,
+    port = 0,
   ): Promise<LoopbackCallback> {
     signal.throwIfAborted();
     let settle: { resolve: (answer: CallbackAnswer) => void; reject: (error: unknown) => void };
@@ -151,10 +176,17 @@ export class LoopbackCallback {
       );
       settle.resolve(answer);
     });
-    const port = await new Promise<number>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
+    const bound = await new Promise<number>((resolve, reject) => {
+      server.once("error", (error) => {
+        // A fixed port another program holds: no random fallback, its URL is the registered one.
+        reject(
+          isRecord(error) && error.code === "EADDRINUSE"
+            ? new DirectLoginError(portBusyMessage(port), "redirect")
+            : error,
+        );
+      });
+      server.listen(port, "127.0.0.1", () => {
+        server.removeAllListeners("error");
         const address = server.address();
         if (!address || typeof address === "string") {
           reject(new Error("The sign-in callback did not bind to a TCP port."));
@@ -163,7 +195,7 @@ export class LoopbackCallback {
         resolve(address.port);
       });
     });
-    callback = new LoopbackCallback(server, port, result);
+    callback = new LoopbackCallback(server, bound, result);
     const opened = callback;
     const timer = setTimeout(() => {
       settle.reject(new DirectLoginError(LOGIN_TIMEOUT));
@@ -313,6 +345,13 @@ export interface BrowserLoginOptions {
   resourceMetadataUrl?: string;
   /** The scope to ask for (the challenge's scope, else the metadata's scopes_supported). */
   scope?: string;
+  /**
+   * The person's own client (an app they created at the service): used instead of a fresh
+   * registration, with the fixed redirect port.
+   */
+  client?: { client_id: string; client_secret?: string };
+  /** The fixed callback port of an own client (tests use a free one). */
+  redirectPort?: number;
 }
 
 /**
@@ -343,7 +382,8 @@ export function discoveredFetch(options: {
 
 /**
  * Signs in to a server through the person's browser: OAuth 2.1 with PKCE, the `resource`
- * parameter, a fresh Dynamic Client Registration and a one-shot loopback callback. Checks `state`,
+ * parameter, the person's own client (fixed redirect port) or else a fresh Dynamic Client
+ * Registration (random port), and a one-shot loopback callback. Checks `state`,
  * and `iss` when the authorization server sends or promises it. Everything stays in memory: the
  * caller decides whether to save the returned secret.
  */
@@ -381,6 +421,7 @@ export async function loginWithBrowser(
     options.signal,
     options.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS,
     expectedState,
+    options.client ? (options.redirectPort ?? DIRECT_REDIRECT_PORT) : 0,
   );
   try {
     options.onListening?.(callback.redirectUrl);
@@ -392,7 +433,7 @@ export async function loginWithBrowser(
         redirect_uris: [callback.redirectUrl],
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
-        token_endpoint_auth_method: "none",
+        token_endpoint_auth_method: options.client?.client_secret ? "client_secret_basic" : "none",
       },
       async (url) => {
         if (!isAllowedDiscoveredUrl(url, options.local)) {
@@ -406,6 +447,13 @@ export async function loginWithBrowser(
       expectedState,
     );
     provider = signIn;
+    // The person's client: the SDK then skips registration and authenticates with it.
+    if (options.client) {
+      signIn.client = {
+        client_id: options.client.client_id,
+        ...(options.client.client_secret ? { client_secret: options.client.client_secret } : {}),
+      };
+    }
     const discovery = {
       ...(options.resourceMetadataUrl
         ? { resourceMetadataUrl: new URL(options.resourceMetadataUrl) }
@@ -416,7 +464,7 @@ export async function loginWithBrowser(
     try {
       first = await auth(signIn, { serverUrl, fetchFn, ...discovery });
     } catch (error) {
-      throw loginFailure(error, signIn, registrationRefused);
+      throw loginFailure(error, signIn, registrationRefused, Boolean(options.client));
     }
     if (first !== "REDIRECT") throw new DirectLoginError("The server did not start a sign-in.");
     const answer = await callback.wait();
@@ -430,11 +478,15 @@ export async function loginWithBrowser(
     if ((answer.iss !== null || issPromised) && (!issuer || answer.iss !== issuer)) {
       throw new DirectLoginError(LOGIN_ISSUER_MISMATCH);
     }
+    if (answer.error === "invalid_scope") throw new DirectLoginError(LOGIN_SCOPE_REFUSED, "scope");
+    if (answer.error === "unauthorized_client" || answer.error === "invalid_client") {
+      throw new DirectLoginError(LOGIN_CLIENT_REFUSED, "client");
+    }
     if (answer.error || !answer.code) throw new DirectLoginError(LOGIN_REFUSED);
     try {
       await auth(signIn, { serverUrl, authorizationCode: answer.code, fetchFn, ...discovery });
     } catch (error) {
-      throw loginFailure(error, signIn, false);
+      throw loginFailure(error, signIn, false, Boolean(options.client));
     }
     const tokens = signIn.savedTokens;
     const client = signIn.client;
@@ -461,6 +513,7 @@ function loginFailure(
   error: unknown,
   provider: MemoryOAuthProvider,
   registrationRefused: boolean,
+  ownClient: boolean,
 ): unknown {
   if (isRecord(error) && error.name === "AbortError") return error;
   if (
@@ -476,6 +529,13 @@ function loginFailure(
   }
   // Refused at registration: Bastion's own client is not welcome, retrying cannot help.
   if (!provider.client && registrationRefused) return new DirectRegistrationRefusedError();
+  if (
+    ownClient &&
+    (error instanceof InvalidClientError || error instanceof UnauthorizedClientError)
+  ) {
+    return new DirectLoginError(LOGIN_CLIENT_REFUSED, "client");
+  }
+  if (error instanceof InvalidScopeError) return new DirectLoginError(LOGIN_SCOPE_REFUSED, "scope");
   if (error instanceof OAuthError && !(error instanceof ServerError)) {
     return new DirectLoginError("The server did not complete the sign-in. Try again.");
   }

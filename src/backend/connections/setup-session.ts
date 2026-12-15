@@ -844,10 +844,11 @@ const DIRECT_STAGE_HINTS: Partial<Record<DirectAddStage, string>> = {
   "confirm-address":
     "the address is on the user's computer or local network; Bastion contacts it only after the user continues in the dialog",
   "confirm-open": "the server needs no sign-in; the user confirms to list its tools",
+  "choose-method":
+    "the user chooses in the dialog how the server connects (no sign-in, headers in secure fields, or a browser sign-in with their own app's Client ID); never ask for those values in the chat",
   "needs-key": "the server needs an access key, which the user enters in the secure field",
   "needs-login": "the server signs in through the browser (or takes an access key)",
-  explained:
-    "the server's browser sign-in cannot register Bastion; the dialog explains why and offers an access key",
+  explained: "the dialog explains why Bastion cannot connect this way and what the user can do",
   "confirm-command":
     "the user reviews the command (and enters any values it needs in secure fields) before Bastion runs it",
   failed: "the dialog shows why; the user can edit the address or command",

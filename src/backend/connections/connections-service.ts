@@ -44,7 +44,7 @@ import {
   toTarget,
 } from "./direct-flow";
 import type { probeServer } from "./direct-probe";
-import { addressSecretId, type DirectSecretStore } from "./direct-secrets";
+import { addressSecretId, type DirectSecretStore, headersSecretId } from "./direct-secrets";
 import type { FetchFn } from "./direct-url";
 import { redactError, redactText } from "./redact";
 
@@ -219,10 +219,13 @@ export class ConnectionsService {
       await this.#direct.pool.close(connectionId);
       await this.#direct.secrets.delete(connectionId);
       await this.#direct.secrets.delete(addressSecretId(connectionId));
+      await this.#direct.secrets.delete(headersSecretId(connectionId));
       const hadAccess =
         reference.transport === "stdio"
           ? reference.envNames.length > 0
-          : reference.auth !== "open" || Boolean(reference.secretAddress);
+          : reference.auth !== "open" ||
+            Boolean(reference.secretAddress) ||
+            Boolean(reference.headers?.length);
       if (hadAccess) revokeHint = REMOVE_REVOKE_HINT;
     }
     try {
@@ -271,10 +274,15 @@ export class ConnectionsService {
       const reference = connection.reference;
       if (reference.kind !== "direct" || connection.state === "needs-connect") continue;
       const needsSecret =
-        reference.transport === "stdio" ? reference.envNames.length > 0 : reference.auth !== "open";
+        reference.transport === "stdio"
+          ? reference.envNames.length > 0
+          : reference.auth !== "open" && reference.auth !== "headers";
       try {
         const missing =
           (needsSecret && !(await secrets.get(connection.id))) ||
+          (reference.transport !== "stdio" &&
+            Boolean(reference.headers?.length) &&
+            !(await secrets.get(headersSecretId(connection.id)))) ||
           (reference.transport !== "stdio" &&
             Boolean(reference.secretAddress) &&
             !(await secrets.get(addressSecretId(connection.id))));

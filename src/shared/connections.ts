@@ -1,5 +1,16 @@
 import type { DirectReference, McpConnection } from "./ipc";
 
+/** The fixed loopback port of a sign-in with the person's own client: its URL never changes. */
+export const DIRECT_REDIRECT_PORT = 27180;
+
+/** The sign-in callback address on a port of this computer. */
+export function directRedirectUrl(port: number): string {
+  return `http://127.0.0.1:${port}/callback`;
+}
+
+/** The redirect URL the person registers in their own OAuth app. */
+export const DIRECT_REDIRECT_URL = directRedirectUrl(DIRECT_REDIRECT_PORT);
+
 /** The address or command line of a direct reference, as the person sees it. */
 export function directAddress(reference: DirectReference): string {
   if (reference.transport === "stdio") return [reference.command, ...reference.args].join(" ");

@@ -731,6 +731,14 @@ function DirectRow(props: DirectRowProps) {
   const address = () =>
     props.connection.reference.kind === "direct" ? directAddress(props.connection.reference) : "";
   const needsConnect = () => props.connection.state === "needs-connect";
+  const access = () => {
+    const reference = props.connection.reference;
+    if (reference.kind !== "direct" || reference.transport === "stdio") return null;
+    const parts: string[] = [];
+    if (reference.headers?.length) parts.push(`Headers: ${reference.headers.join(", ")}`);
+    if (reference.login) parts.push(`Signs in with your app ${reference.login.clientId}`);
+    return parts.length ? parts.join(" · ") : null;
+  };
   return (
     <li class="connection-row direct-connection-row">
       <span class="connection-copy">
@@ -738,6 +746,9 @@ function DirectRow(props: DirectRowProps) {
         <small class="direct-connection-address">
           <code>{address()}</code>
         </small>
+        <Show when={access()}>
+          {(text) => <small class="direct-connection-access">{text()}</small>}
+        </Show>
         <Show when={props.connection.tools.length}>
           <small class="connection-tools">Tools: {toolList(props.connection.tools)}</small>
         </Show>

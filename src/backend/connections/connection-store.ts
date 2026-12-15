@@ -15,13 +15,14 @@ import { findCredentialArgument, redactSecrets, redactText } from "./redact";
 
 /**
  * Highest state file version this build reads and writes; listed in src/main/profile-compat.ts.
- * Version 2 adds direct connections; a file without one is still written as version 1, so a
- * build from phase 01 keeps reading it.
+ * Version 2 adds direct connections; version 3 adds header sets and sign-ins with the person's
+ * own client. Each is written only when such a record exists, so older builds keep reading files
+ * that do not need the newer shapes.
  */
-export const CONNECTION_STATE_VERSION = 2;
+export const CONNECTION_STATE_VERSION = 3;
 
 interface StoredState {
-  version: 1 | typeof CONNECTION_STATE_VERSION;
+  version: 1 | 2 | typeof CONNECTION_STATE_VERSION;
   connections: McpConnection[];
 }
 
@@ -272,7 +273,9 @@ export class ConnectionStore {
       const parsed: unknown = JSON.parse(await readFile(this.#statePath, "utf8"));
       if (
         !isRecord(parsed) ||
-        (parsed.version !== 1 && parsed.version !== CONNECTION_STATE_VERSION) ||
+        (parsed.version !== 1 &&
+          parsed.version !== 2 &&
+          parsed.version !== CONNECTION_STATE_VERSION) ||
         !Array.isArray(parsed.connections) ||
         !parsed.connections.every(isStoredConnection)
       ) {
@@ -280,7 +283,10 @@ export class ConnectionStore {
           "Connection state is corrupt or from a newer version; refusing to overwrite it.",
         );
       }
-      return { version: parsed.version, connections: structuredClone(parsed.connections) };
+      return {
+        version: parsed.version as StoredState["version"],
+        connections: structuredClone(parsed.connections),
+      };
     } catch (error) {
       if (isRecord(error) && error.code === "ENOENT") return { version: 1, connections: [] };
       throw error;
@@ -288,12 +294,14 @@ export class ConnectionStore {
   }
 
   async #persist(): Promise<void> {
-    // Version 2 only when a direct record exists, so phase 01 builds keep reading the file.
-    this.#state.version = this.#state.connections.some(
-      (connection) => connection.reference.kind === "direct",
-    )
+    // Version 3 only when a record needs its shapes, version 2 only when a direct record exists,
+    // so older builds keep reading the file.
+    const references = this.#state.connections.map((connection) => connection.reference);
+    this.#state.version = references.some(needsVersion3)
       ? CONNECTION_STATE_VERSION
-      : 1;
+      : references.some((reference) => reference.kind === "direct")
+        ? 2
+        : 1;
     const serialized = `${JSON.stringify(this.#state, null, 2)}\n`;
     const temporaryPath = `${this.#statePath}.${process.pid}.${randomUUID()}.tmp`;
     this.#writeQueue = this.#writeQueue
@@ -362,7 +370,28 @@ function isCodexReference(value: Record<string, unknown>): boolean {
   );
 }
 
-const DIRECT_AUTHS: readonly unknown[] = ["oauth", "key", "open"];
+const DIRECT_AUTHS: readonly unknown[] = ["oauth", "key", "open", "headers"];
+
+/** Whether a reference uses a shape only version 3 knows (header sets, own sign-in client). */
+function needsVersion3(reference: McpConnection["reference"]): boolean {
+  return (
+    reference.kind === "direct" &&
+    reference.transport !== "stdio" &&
+    (reference.auth === "headers" ||
+      reference.headers !== undefined ||
+      reference.login !== undefined)
+  );
+}
+
+function isLoginReference(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    value.client === "own" &&
+    typeof value.clientId === "string" &&
+    (value.authorizationServer === undefined || typeof value.authorizationServer === "string") &&
+    (value.scopes === undefined || typeof value.scopes === "string")
+  );
+}
 
 function isDirectReference(value: unknown): value is DirectReference {
   if (!isRecord(value) || value.kind !== "direct") return false;
@@ -382,6 +411,12 @@ function isDirectReference(value: unknown): value is DirectReference {
     typeof value.url === "string" &&
     DIRECT_AUTHS.includes(value.auth) &&
     (value.header === undefined || typeof value.header === "string") &&
+    (value.headers === undefined ||
+      (Array.isArray(value.headers) &&
+        value.headers.length > 0 &&
+        value.headers.every((name) => typeof name === "string"))) &&
+    (value.auth !== "headers" || Array.isArray(value.headers)) &&
+    (value.login === undefined || isLoginReference(value.login)) &&
     (value.secretAddress === undefined || typeof value.secretAddress === "string")
   );
 }
@@ -429,6 +464,21 @@ function cleanDirectReference(reference: DirectReference): DirectReference {
     url: requiredText(reference.url, "Address", 2_000),
     auth: reference.auth,
     ...(reference.auth === "key" && reference.header ? { header: reference.header } : {}),
+    ...(reference.headers?.length && (reference.auth === "headers" || reference.auth === "oauth")
+      ? { headers: reference.headers.map((name) => requiredText(name, "Header name", 64)) }
+      : {}),
+    ...(reference.login && reference.auth === "oauth"
+      ? {
+          login: {
+            client: "own" as const,
+            clientId: requiredText(reference.login.clientId, "Client ID", 512),
+            ...(reference.login.authorizationServer
+              ? { authorizationServer: reference.login.authorizationServer.slice(0, 2_000) }
+              : {}),
+            ...(reference.login.scopes ? { scopes: reference.login.scopes.slice(0, 1_000) } : {}),
+          },
+        }
+      : {}),
     ...(reference.secretAddress ? { secretAddress: reference.secretAddress } : {}),
   };
 }

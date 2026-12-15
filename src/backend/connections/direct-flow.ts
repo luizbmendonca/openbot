@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
+import { DIRECT_REDIRECT_PORT, directRedirectUrl } from "../../shared/connections";
 import type {
   ConnectionPreview,
   DirectAddSnapshot,
   DirectAddStage,
   DirectAuth,
   DirectCommandView,
+  DirectConfigureInput,
+  DirectConfigView,
   DirectConfirmResult,
+  DirectErrorStep,
   DirectHttpTransport,
+  DirectLoginReference,
   DirectReference,
   DirectSecretInput,
   McpConnection,
@@ -38,7 +43,12 @@ import {
   oauthScrubValues,
 } from "./direct-oauth";
 import { type OAuthDiscovery, type ProbeResult, probeServer } from "./direct-probe";
-import { addressSecretId, type DirectSecret, type DirectSecretStore } from "./direct-secrets";
+import {
+  addressSecretId,
+  type DirectSecret,
+  type DirectSecretStore,
+  headersSecretId,
+} from "./direct-secrets";
 import {
   addressFingerprint,
   DirectTargetError,
@@ -61,7 +71,10 @@ export interface DirectFlowDeps {
   openExternal?: (url: string) => Promise<void>;
   /** The browser sign-in (tests may replace its timeout through loginOptions). */
   login?: (url: string, options: BrowserLoginOptions) => Promise<OAuthSecret>;
-  loginOptions?: Pick<BrowserLoginOptions, "timeoutMs" | "onListening" | "version">;
+  loginOptions?: Pick<
+    BrowserLoginOptions,
+    "timeoutMs" | "onListening" | "version" | "redirectPort"
+  >;
   onChanged: (flow: DirectAddSnapshot | null) => void;
   /** A connection was saved: emit the list, then run its test read. */
   onSaved: (connection: McpConnection) => void;
@@ -77,6 +90,10 @@ interface HttpPlan {
   transport: DirectHttpTransport;
   auth: DirectAuth;
   header?: string;
+  /** Names of the headers sent on every request (auth "headers", or a sign-in's gate). */
+  headers?: string[];
+  /** The person's own sign-in client, when they gave one. */
+  login?: DirectLoginReference;
   /** What the server's challenge said about its sign-in; the login starts from it. */
   oauth?: OAuthDiscovery;
 }
@@ -106,6 +123,13 @@ interface FlowState {
   login: { abort: AbortController; done: Promise<unknown> } | null;
   /** An address the person has yet to let Bastion contact (an assistant's local proposal). */
   staged: Extract<ReturnType<typeof normalizeTarget>, { kind: "http" }> | null;
+  /** The connection method chosen or suggested (never a secret value). */
+  config: DirectConfigView | null;
+  /** Header values the person entered; kept in memory only until save or cancel. */
+  pendingHeaders: Record<string, string> | null;
+  /** The person's own sign-in client; its secret stays in memory until it lands in the vault. */
+  ownClient: { client_id: string; client_secret?: string } | null;
+  errorStep: DirectErrorStep | null;
   /** Set by cancel: a save in progress then undoes what it wrote. */
   cancelled: boolean;
   /** The save in progress; cancel waits for it, so nothing is saved once cancel returns. */
@@ -113,6 +137,10 @@ interface FlowState {
 }
 
 const MAX_KEY_LENGTH = 8_192;
+const MAX_HEADERS = 20;
+const MAX_CLIENT_ID_LENGTH = 512;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: a header value or client id cannot hold control characters.
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const HEADER_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 /** Headers the MCP transport sets itself; a key never goes in them. */
 const RESERVED_HEADERS = new Set([
@@ -135,9 +163,17 @@ export const KEY_EXPLANATION =
 export const LOGIN_EXPLANATION =
   "This server signs in through the browser. You can also use an access key if the service gives you one.";
 export const NO_REGISTRATION_EXPLANATION =
-  "This server signs in through the browser but does not let Bastion register itself. Either the service needs an app you create on its site (a later version of Bastion supports that), or it only accepts clients its vendor approved. Nothing was saved. If the service gives you an access key, you can use it instead.";
+  "This server signs in through the browser but does not let Bastion register itself: sign in with an app you created on the service (its Client ID), or choose another method.";
 export const REGISTRATION_REFUSED_EXPLANATION =
-  "This server signs in through the browser but refused to register Bastion. Either the service needs an app you create on its site (a later version of Bastion supports that), or it only accepts clients its vendor approved. Nothing was saved. If the service gives you an access key, you can use it instead.";
+  "The service refused to register Bastion by itself: sign in with an app you created on the service (its Client ID), or choose another method.";
+export const CHOOSE_METHOD_EXPLANATION =
+  "This server refuses requests without credentials and does not offer a browser sign-in Bastion can find. Choose how it connects: usually headers the service gave you (an access key goes in Authorization).";
+export const OWN_CLIENT_EXPLANATION =
+  "Register the redirect URL below in the app you created on the service, then sign in. Bastion opens the service's sign-in page in your browser.";
+export const HEADERS_THEN_LOGIN_EXPLANATION =
+  "The server accepted the headers and also asks you to sign in through the browser.";
+export const HEADERS_REFUSED =
+  "The server did not accept these headers. Check their names and values and try again.";
 export const COMMAND_EXPLANATION =
   "Bastion will run this command on this computer, with your permissions, when it lists the tools and whenever an agent uses them. Run only commands you trust.";
 export const SECRET_ADDRESS_REFUSED =
@@ -198,6 +234,10 @@ export class DirectAddFlow {
       abort: new AbortController(),
       login: null,
       staged: null,
+      config: null,
+      pendingHeaders: null,
+      ownClient: null,
+      errorStep: null,
       cancelled: false,
       saving: null,
     };
@@ -261,6 +301,7 @@ export class DirectAddFlow {
     flow.stage = "probing";
     flow.explanation = null;
     flow.error = null;
+    flow.errorStep = null;
     this.#emit(flow);
     const probe = this.#deps.probe ?? probeServer;
     const label = hostLabel(target.url);
@@ -291,11 +332,14 @@ export class DirectAddFlow {
     if (
       !flow.http ||
       !flow.canUseKey ||
-      !["needs-key", "needs-login", "waiting-browser", "explained"].includes(flow.stage)
+      !["needs-key", "needs-login", "waiting-browser", "explained", "choose-method"].includes(
+        flow.stage,
+      )
     ) {
       throw new Error("This step does not take a key.");
     }
     flow.error = null;
+    flow.errorStep = null;
     const refusal = this.#deps.secrets.refusal();
     if (refusal) {
       flow.error = refusal;
@@ -331,9 +375,13 @@ export class DirectAddFlow {
           value: /^bearer\s/i.test(raw) ? raw : `Bearer ${raw}`,
         };
     flow.scrub = [raw];
+    flow.pendingHeaders = null;
+    flow.ownClient = null;
     flow.http = {
       ...flow.http,
       auth: "key",
+      headers: undefined,
+      login: undefined,
       ...(custom ? { header: custom } : { header: undefined }),
     };
     return this.#list(flow);
@@ -381,8 +429,9 @@ export class DirectAddFlow {
   }
 
   /**
-   * Signs in through the browser: a fresh client registration, the sign-in page in the default
-   * browser and a one-shot callback on this computer. The tokens stay in memory until save.
+   * Signs in through the browser: the person's own client (fixed redirect URL) or a fresh client
+   * registration, the sign-in page in the default browser and a one-shot callback on this
+   * computer. The tokens stay in memory until save.
    */
   async login(flowId: string): Promise<DirectAddSnapshot> {
     const flow = this.#require(flowId);
@@ -396,6 +445,7 @@ export class DirectAddFlow {
       flow.stage = "needs-login";
     }
     flow.error = null;
+    flow.errorStep = null;
     const refusal = this.#deps.secrets.refusal();
     if (refusal) {
       flow.error = refusal;
@@ -407,6 +457,7 @@ export class DirectAddFlow {
       return this.#emit(flow);
     }
     const http = flow.http;
+    const ownClient = flow.ownClient;
     const abort = new AbortController();
     let finished: () => void = () => undefined;
     const attempt = {
@@ -426,6 +477,7 @@ export class DirectAddFlow {
           ? { resourceMetadataUrl: http.oauth.resourceMetadataUrl }
           : {}),
         ...(http.oauth?.scope ? { scope: http.oauth.scope } : {}),
+        ...(ownClient ? { client: { ...ownClient } } : {}),
         fetch: this.#deps.fetch,
         local: http.local,
         openExternal,
@@ -439,7 +491,9 @@ export class DirectAddFlow {
         error instanceof DirectNoRegistrationError ||
         error instanceof DirectRegistrationRefusedError
       ) {
-        flow.stage = "explained";
+        // No dead end: the person can sign in with an app they created on the service.
+        flow.stage = "choose-method";
+        flow.config = this.#configView(flow, "login");
         flow.explanation =
           error instanceof DirectNoRegistrationError
             ? NO_REGISTRATION_EXPLANATION
@@ -447,6 +501,7 @@ export class DirectAddFlow {
         return this.#emit(flow);
       }
       flow.stage = "needs-login";
+      flow.errorStep = error instanceof DirectLoginError ? error.step : "sign-in";
       flow.error = scrubText(
         error instanceof DirectLoginError || error instanceof DirectTargetError
           ? error.message
@@ -461,9 +516,249 @@ export class DirectAddFlow {
     if (this.#flow !== flow || flow.login !== attempt) return this.#snapshot(flow);
     flow.login = null;
     flow.pending = secret;
-    flow.scrub = oauthScrubValues(secret);
-    flow.http = { ...http, auth: "oauth", header: undefined };
+    flow.scrub = [...oauthScrubValues(secret), ...Object.values(flow.pendingHeaders ?? {})];
+    flow.http = {
+      ...http,
+      auth: "oauth",
+      header: undefined,
+      headers: flow.pendingHeaders ? Object.keys(flow.pendingHeaders) : undefined,
+      login: ownClient ? { client: "own", clientId: ownClient.client_id } : undefined,
+    };
     return this.#list(flow);
+  }
+
+  /**
+   * Sets how the server connects, chosen by the person: open (lists its tools), headers (checked
+   * against the server, then listed), or a browser sign-in (with their own client when they give
+   * one). Header values and the client secret stay in memory until save.
+   */
+  async configure(flowId: string, input: DirectConfigureInput): Promise<DirectAddSnapshot> {
+    const flow = this.#require(flowId);
+    if (!flow.http || !canChooseMethod(flow)) {
+      throw new Error("This step does not take a connection method.");
+    }
+    if (flow.stage === "waiting-browser") {
+      await this.#stopLogin(flow);
+      if (this.#flow !== flow) return this.#snapshot(flow);
+    }
+    flow.stage = "choose-method";
+    flow.error = null;
+    flow.errorStep = null;
+    flow.pending = null;
+    const form = input?.form;
+    if (form !== "open" && form !== "headers" && form !== "login") {
+      throw new Error("Choose how the server connects.");
+    }
+    flow.config = this.#configView(flow, form);
+    const http = flow.http;
+    if (form === "open") {
+      flow.pendingHeaders = null;
+      flow.ownClient = null;
+      flow.scrub = [];
+      flow.config = this.#configView(flow, "open");
+      flow.http = {
+        ...http,
+        auth: "open",
+        header: undefined,
+        headers: undefined,
+        login: undefined,
+      };
+      return this.#list(flow);
+    }
+    const wantsHeaders = form === "headers" || (input.headers?.length ?? 0) > 0;
+    let headers: Record<string, string> | null = null;
+    if (wantsHeaders) {
+      const parsed = this.#parseHeaders(flow, input.headers ?? [], form === "login");
+      if (typeof parsed === "string") return this.#configError(flow, parsed, "headers");
+      headers = parsed;
+    }
+    if (form === "headers") {
+      const refusal = this.#deps.secrets.refusal();
+      if (refusal) return this.#configError(flow, refusal, "headers");
+      flow.pendingHeaders = headers;
+      flow.ownClient = null;
+      flow.scrub = Object.values(headers ?? {});
+      flow.config = this.#configView(flow, "headers");
+      return this.#probeHeaders(flow, http, headers ?? {});
+    }
+    // A browser sign-in: the person's own client when they give one, else a registration.
+    const clientId = typeof input.clientId === "string" ? input.clientId.trim() : "";
+    const clientSecret = typeof input.clientSecret === "string" ? input.clientSecret.trim() : "";
+    if (
+      clientId.length > MAX_CLIENT_ID_LENGTH ||
+      CONTROL_CHARACTERS.test(clientId) ||
+      /\s/.test(clientId)
+    ) {
+      return this.#configError(flow, "Enter the Client ID as the service shows it.", "client");
+    }
+    if (clientSecret.length > MAX_KEY_LENGTH || CONTROL_CHARACTERS.test(clientSecret)) {
+      return this.#configError(
+        flow,
+        "This client secret cannot be used; check that it was pasted whole.",
+        "client",
+      );
+    }
+    if (clientSecret && !clientId) {
+      return this.#configError(flow, "Enter the Client ID that goes with this secret.", "client");
+    }
+    if (clientSecret || headers) {
+      const refusal = this.#deps.secrets.refusal();
+      if (refusal) return this.#configError(flow, refusal, clientSecret ? "client" : "headers");
+    }
+    // A secret left empty keeps the one given before for the same client.
+    const keptSecret =
+      !clientSecret && flow.ownClient?.client_id === clientId
+        ? flow.ownClient.client_secret
+        : undefined;
+    const secret = clientSecret || keptSecret;
+    flow.ownClient = clientId
+      ? { client_id: clientId, ...(secret ? { client_secret: secret } : {}) }
+      : null;
+    flow.pendingHeaders = headers;
+    flow.scrub = [...(secret ? [secret] : []), ...Object.values(headers ?? {})];
+    flow.config = this.#configView(flow, "login");
+    flow.http = {
+      ...http,
+      auth: "oauth",
+      header: undefined,
+      headers: headers ? Object.keys(headers) : undefined,
+      login: undefined,
+    };
+    flow.stage = "needs-login";
+    flow.canUseKey = false;
+    flow.explanation = clientId ? OWN_CLIENT_EXPLANATION : LOGIN_EXPLANATION;
+    return this.#emit(flow);
+  }
+
+  /**
+   * Checks headers against the server: it answers (an open server behind them: list its tools),
+   * asks for a sign-in on top (the headers then gate it), or still refuses (back to the form).
+   */
+  async #probeHeaders(
+    flow: FlowState,
+    http: HttpPlan,
+    headers: Record<string, string>,
+  ): Promise<DirectAddSnapshot> {
+    flow.stage = "probing";
+    this.#emit(flow);
+    const probe = this.#deps.probe ?? probeServer;
+    const result = await probe(http.url, {
+      fetch: guardedFetch({ allowLocal: http.local, fetch: this.#deps.fetch }),
+      local: http.local,
+      label: hostLabel(http.url),
+      signal: flow.abort.signal,
+      headers,
+    });
+    if (this.#flow !== flow) return this.#snapshot(flow);
+    const names = Object.keys(headers);
+    const base = { ...http, header: undefined, login: undefined, headers: names };
+    switch (result.kind) {
+      case "open":
+        flow.http = { ...base, auth: "headers", transport: result.transport };
+        return this.#list(flow);
+      case "oauth":
+        flow.http = {
+          ...base,
+          auth: "oauth",
+          oauth: {
+            ...(result.resourceMetadataUrl
+              ? { resourceMetadataUrl: result.resourceMetadataUrl }
+              : {}),
+            ...(result.scope ? { scope: result.scope } : {}),
+          },
+        };
+        flow.stage = "needs-login";
+        flow.explanation = HEADERS_THEN_LOGIN_EXPLANATION;
+        return this.#emit(flow);
+      case "no-registration":
+        flow.http = { ...base, auth: "oauth" };
+        flow.stage = "choose-method";
+        flow.config = this.#configView(flow, "login");
+        flow.explanation = NO_REGISTRATION_EXPLANATION;
+        return this.#emit(flow);
+      case "key":
+        return this.#headersRefused(flow, HEADERS_REFUSED);
+      case "failed":
+        return this.#headersRefused(
+          flow,
+          result.failure === "authorization"
+            ? HEADERS_REFUSED
+            : scrubText(result.reason, this.#scrub(flow)),
+        );
+    }
+  }
+
+  /** Back to the headers form: their values are dropped, the names stay for the person to fix. */
+  #headersRefused(flow: FlowState, reason: string): DirectAddSnapshot {
+    const names = Object.keys(flow.pendingHeaders ?? {});
+    flow.pendingHeaders = null;
+    flow.scrub = [];
+    flow.config = this.#configView(flow, "headers", names);
+    return this.#configError(flow, reason, "headers");
+  }
+
+  #configError(flow: FlowState, message: string, step: DirectErrorStep): DirectAddSnapshot {
+    flow.stage = "choose-method";
+    flow.error = message;
+    flow.errorStep = step;
+    return this.#emit(flow);
+  }
+
+  /**
+   * Validates the headers the person entered. An omitted value keeps the one this flow already
+   * holds for that name. An Authorization value without a scheme is sent as a Bearer token. With a
+   * sign-in, Authorization belongs to its token.
+   */
+  #parseHeaders(
+    flow: FlowState,
+    input: unknown,
+    withLogin: boolean,
+  ): Record<string, string> | string {
+    if (!Array.isArray(input) || !input.length) return "Add at least one header.";
+    if (input.length > MAX_HEADERS) return `Bastion sends at most ${MAX_HEADERS} headers.`;
+    const values: Record<string, string> = {};
+    const seen = new Set<string>();
+    for (const entry of input) {
+      const name = typeof entry?.name === "string" ? entry.name.trim() : "";
+      if (!HEADER_NAME.test(name) || RESERVED_HEADERS.has(name.toLowerCase())) {
+        return `Enter a valid header name, such as X-API-Key${name ? ` (not ${name.slice(0, 64)})` : ""}.`;
+      }
+      if (withLogin && name.toLowerCase() === "authorization") {
+        return "With a browser sign-in, Authorization carries the sign-in; remove that header.";
+      }
+      if (seen.has(name.toLowerCase())) return `The header ${name} is listed twice.`;
+      seen.add(name.toLowerCase());
+      const given = typeof entry?.value === "string" ? entry.value.trim() : "";
+      const value = given || flow.pendingHeaders?.[name] || "";
+      if (!value) return `Enter a value for ${name}.`;
+      if (value.length > MAX_KEY_LENGTH || CONTROL_CHARACTERS.test(value)) {
+        return `The value of ${name} cannot be sent as a header; check that it was pasted whole.`;
+      }
+      values[name] =
+        given && name.toLowerCase() === "authorization" && !/\s/.test(given)
+          ? `Bearer ${given}`
+          : value;
+    }
+    return values;
+  }
+
+  /** The method as the dialog shows it: names and which values Bastion holds, never the values. */
+  #configView(
+    flow: FlowState,
+    form: DirectConfigView["form"],
+    names: string[] = flow.pendingHeaders ? Object.keys(flow.pendingHeaders) : [],
+  ): DirectConfigView {
+    return {
+      form,
+      headers: names.map((name) => ({
+        name,
+        hasValue: typeof flow.pendingHeaders?.[name] === "string",
+      })),
+      clientId: flow.ownClient?.client_id ?? null,
+      hasClientSecret: Boolean(flow.ownClient?.client_secret),
+      authorizationServer: null,
+      scopes: null,
+    };
   }
 
   /** Stops the browser sign-in in progress (its callback port closes) and waits for it to end. */
@@ -512,6 +807,8 @@ export class DirectAddFlow {
     // A save in progress sees the cancel and undoes what it wrote before this returns.
     if (flow.saving) await flow.saving.catch(() => undefined);
     flow.pending = null;
+    flow.pendingHeaders = null;
+    flow.ownClient = null;
     flow.scrub = [];
     await this.#deps.pool.close(tempId(flow));
     this.#deps.onChanged(null);
@@ -533,10 +830,12 @@ export class DirectAddFlow {
         flow.explanation = OPEN_EXPLANATION;
         return;
       case "key":
+        // No sign-in Bastion can find: the person says how it connects (usually headers).
         flow.http = plan("key");
-        flow.stage = "needs-key";
+        flow.stage = "choose-method";
         flow.canUseKey = true;
-        flow.explanation = KEY_EXPLANATION;
+        flow.config = this.#configView(flow, "headers", ["Authorization"]);
+        flow.explanation = CHOOSE_METHOD_EXPLANATION;
         return;
       case "oauth":
         flow.http = {
@@ -553,12 +852,22 @@ export class DirectAddFlow {
         flow.explanation = LOGIN_EXPLANATION;
         return;
       case "no-registration":
+        // No registration: the person can sign in with an app they created on the service.
         flow.http = plan("oauth");
-        flow.stage = "explained";
+        flow.stage = "choose-method";
         flow.canUseKey = true;
+        flow.config = this.#configView(flow, "login");
         flow.explanation = NO_REGISTRATION_EXPLANATION;
         return;
       case "failed":
+        if (result.failure === "authorization") {
+          flow.http = plan("open");
+          flow.stage = "choose-method";
+          flow.config = this.#configView(flow, "headers");
+          flow.explanation = CHOOSE_METHOD_EXPLANATION;
+          flow.error = scrubText(result.reason, flow.addressScrub);
+          return;
+        }
         flow.stage = "failed";
         flow.error = scrubText(result.reason, flow.addressScrub);
         return;
@@ -581,6 +890,7 @@ export class DirectAddFlow {
     try {
       listed = await this.#deps.pool.listTools(tempId(flow), target, {
         secret: flow.pending,
+        headers: flow.pendingHeaders,
         detect: true,
         // A sign-in renewed while listing is the one to save; its values stay scrubbed too.
         onRenewed: (renewed) => {
@@ -594,6 +904,20 @@ export class DirectAddFlow {
       await this.#deps.pool.close(tempId(flow));
       const outcome = classifyDirectError(error, label, this.#scrub(flow));
       const auth = flow.http?.auth;
+      if (auth === "headers") {
+        return this.#headersRefused(
+          flow,
+          outcome.state === "needs-connect" ? HEADERS_REFUSED : (outcome.reason ?? HEADERS_REFUSED),
+        );
+      }
+      if (auth === "open" && flow.config) {
+        // Set up by hand: back to the choice, so the person can pick another method.
+        return this.#configError(
+          flow,
+          outcome.reason ?? "Bastion could not list this server's tools.",
+          "address",
+        );
+      }
       if (flow.command) {
         // Back to the command: the person can fix a value, or edit the command and start again.
         flow.stage = "confirm-command";
@@ -602,8 +926,12 @@ export class DirectAddFlow {
         // Back to the sign-in step: the person can sign in again or use a key.
         flow.stage = "needs-login";
         flow.error = outcome.state === "needs-connect" ? LOGIN_NOT_ACCEPTED : outcome.reason;
+        flow.errorStep = "sign-in";
         flow.pending = null;
-        flow.scrub = [];
+        flow.scrub = [
+          ...Object.values(flow.pendingHeaders ?? {}),
+          ...(flow.ownClient?.client_secret ? [flow.ownClient.client_secret] : []),
+        ];
       } else if (auth === "key") {
         // Stay on the key step: the person can fix the key or try again.
         flow.stage = previous === "listing" ? "needs-key" : previous;
@@ -645,6 +973,7 @@ export class DirectAddFlow {
           auth: (http as HttpPlan).auth,
           transport: (http as HttpPlan).transport,
           address: (http as HttpPlan).display,
+          ...(http?.headers?.length ? { headers: [...http.headers] } : {}),
         };
     return {
       proposalId: flow.flowId,
@@ -692,6 +1021,8 @@ export class DirectAddFlow {
       url: http.display,
       auth: http.auth,
       ...(http.auth === "key" && http.header ? { header: http.header } : {}),
+      ...(http.headers?.length ? { headers: [...http.headers] } : {}),
+      ...(http.login ? { login: { ...http.login } } : {}),
       ...(http.secretAddress ? { secretAddress: addressFingerprint(http.url) } : {}),
     };
   }
@@ -730,6 +1061,14 @@ export class DirectAddFlow {
     const http = flow.http;
     const writes: Array<[string, DirectSecret | null]> = [[id, flow.pending]];
     writes.push([addressSecretId(id), http?.secretAddress ? { kind: "url", url: http.url } : null]);
+    if (http) {
+      writes.push([
+        headersSecretId(id),
+        flow.pendingHeaders && http.headers?.length
+          ? { kind: "headers", values: { ...flow.pendingHeaders } }
+          : null,
+      ]);
+    }
     const before = new Map<string, DirectSecret | null>();
     const restore = async () => {
       for (const [key, value] of before) {
@@ -790,6 +1129,8 @@ export class DirectAddFlow {
     }
     this.#flow = null;
     flow.pending = null;
+    flow.pendingHeaders = null;
+    flow.ownClient = null;
     flow.scrub = [];
     await this.#deps.pool.close(tempId(flow));
     // A client of the old access (or a process of the old command) must not serve the new one.
@@ -824,14 +1165,38 @@ export class DirectAddFlow {
       canUseKey: flow.canUseKey,
       secretStorageUnavailable:
         (flow.canUseKey ||
+          flow.stage === "choose-method" ||
           flow.addressScrub.length > 0 ||
           (flow.command?.envNames.length ?? 0) > 0) &&
         !this.#deps.secrets.canStore(),
       preview: flow.preview ? structuredClone(flow.preview) : null,
       reconnectOf: flow.reconnectOf,
       command: flow.command ? commandView(flow.command) : null,
+      canChooseMethod: canChooseMethod(flow),
+      config: flow.config ? structuredClone(flow.config) : null,
+      redirectUrl:
+        flow.kind === "http"
+          ? directRedirectUrl(this.#deps.loginOptions?.redirectPort ?? DIRECT_REDIRECT_PORT)
+          : null,
+      warning: null,
+      editOf: null,
+      errorStep: flow.error ? flow.errorStep : null,
     };
   }
+}
+
+/** Stages at which the person may set up the connection method by hand. */
+const CHOOSE_METHOD_STAGES: ReadonlySet<DirectAddStage> = new Set([
+  "confirm-open",
+  "choose-method",
+  "needs-key",
+  "needs-login",
+  "waiting-browser",
+  "explained",
+]);
+
+function canChooseMethod(flow: FlowState): boolean {
+  return flow.kind === "http" && flow.http !== null && CHOOSE_METHOD_STAGES.has(flow.stage);
 }
 
 /**
@@ -916,6 +1281,7 @@ export function toTarget(plan: {
   transport: DirectHttpTransport;
   auth: DirectAuth;
   header?: string;
+  headers?: string[];
 }): DirectHttpTarget {
   let local = false;
   try {
@@ -928,6 +1294,7 @@ export function toTarget(plan: {
     transport: plan.transport,
     auth: plan.auth,
     ...(plan.header ? { header: plan.header } : {}),
+    ...(plan.headers?.length ? { headers: [...plan.headers] } : {}),
     local,
   };
 }

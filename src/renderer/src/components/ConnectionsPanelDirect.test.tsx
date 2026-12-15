@@ -50,6 +50,8 @@ const DIRECT_HTTP: McpConnection = {
     transport: "streamable-http",
     url: "https://notes.example.test/mcp",
     auth: "oauth",
+    headers: ["X-Proxy-Client", "X-Proxy-Token"],
+    login: { client: "own", clientId: "notes-app-SYNTH" },
   },
   state: "needs-connect",
   failure: "authorization",
@@ -86,6 +88,12 @@ const FLOW: DirectAddSnapshot = {
   preview: null,
   reconnectOf: "conn_notes",
   command: null,
+  canChooseMethod: false,
+  config: null,
+  redirectUrl: null,
+  warning: null,
+  editOf: null,
+  errorStep: null,
 };
 
 let pushFlow: (flow: DirectAddSnapshot | null) => void = () => undefined;
@@ -144,6 +152,11 @@ describe("ConnectionsPanel direct connections", () => {
     const direct = screen.getByRole("list", { name: "Configured directly in Bastion" });
     const notes = within(direct).getByText("Synthetic Notes").closest("li") as HTMLElement;
     expect(within(notes).getByText("https://notes.example.test/mcp")).toBeInTheDocument();
+    expect(
+      within(notes).getByText(
+        "Headers: X-Proxy-Client, X-Proxy-Token · Signs in with your app notes-app-SYNTH",
+      ),
+    ).toBeInTheDocument();
     expect(within(notes).getByText("Needs to connect")).toBeInTheDocument();
     expect(
       within(notes).getByRole("button", { name: "Connect again Synthetic Notes" }),

@@ -233,8 +233,11 @@ describe("ConnectionSetupSession direct proposals", () => {
       expect(resultText(result)).toMatch(/only after the user continues/);
       expect(flows.some((flow) => flow?.stage === "probing")).toBe(false);
       await service.direct.confirm(staged?.flowId ?? "");
-      expect(service.direct.snapshot()).toMatchObject({ stage: "needs-key", target: server.url });
-      expect(flows.at(-1)).toMatchObject({ stage: "needs-key" });
+      expect(service.direct.snapshot()).toMatchObject({
+        stage: "choose-method",
+        target: server.url,
+      });
+      expect(flows.at(-1)).toMatchObject({ stage: "choose-method" });
       expect(service.list()).toEqual([]);
       await service.stopDirect();
     } finally {

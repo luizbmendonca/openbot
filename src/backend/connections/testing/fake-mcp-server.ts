@@ -7,11 +7,29 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 
 /**
- * How the fake server behaves: open (no sign-in), key (a header must carry the key), sse (the
- * older SSE transport only), html (a web page, not MCP), 500 (fails), oauth (sign-in with
- * registration) and no-registration (sign-in metadata without a registration endpoint).
+ * How the fake server behaves: open (no sign-in), key (a header must carry the key), headers
+ * (every header of requiredHeaders must carry its value), sse (the older SSE transport only), html
+ * (a web page, not MCP), 500 (fails), oauth (sign-in with registration), no-registration (sign-in
+ * metadata without a registration endpoint) and oauth-preregistered (sign-in only with the
+ * clients created beforehand at the service, no registration endpoint).
  */
-export type FakeMcpMode = "open" | "key" | "sse" | "html" | "500" | "oauth" | "no-registration";
+export type FakeMcpMode =
+  | "open"
+  | "key"
+  | "headers"
+  | "sse"
+  | "html"
+  | "500"
+  | "oauth"
+  | "no-registration"
+  | "oauth-preregistered";
+
+/** A client created beforehand at the fake service (oauth-preregistered). */
+export interface FakeOAuthClient {
+  client_id: string;
+  client_secret?: string;
+  redirect_uris: string[];
+}
 
 export interface FakeMcpServer {
   /** The MCP endpoint, http://127.0.0.1:<port>/mcp. */
@@ -26,6 +44,10 @@ export interface FakeMcpServer {
   calls: string[];
   /** Values of the key header received, to check what Bastion sent. */
   receivedKeys: string[];
+  /** The headers each MCP request carried (lower-case names), to check what Bastion sent. */
+  receivedHeaders: Array<Record<string, string>>;
+  /** Headers every MCP request must carry (headers mode, or any mode when set). */
+  requiredHeaders: Record<string, string>;
   /** Makes list_items answer with isError. */
   failReads: boolean;
   /** Sign-in (oauth mode): what the authorization server saw and how it answers. */
@@ -64,6 +86,12 @@ export interface FakeOAuthState {
   registrationError?: string;
   /** Makes /token answer 500 with this plain body. */
   tokenFailureBody?: string;
+  /** Clients created beforehand (oauth-preregistered); DCR clients are added as they register. */
+  clients: FakeOAuthClient[];
+  /** Scopes /authorize grants; a request for another answers error=invalid_scope. */
+  allowedScopes?: string[];
+  /** How each /token request authenticated its client: "basic", "post" or "none". */
+  tokenAuth: string[];
 }
 
 export interface FakeMcpOptions {
@@ -82,6 +110,12 @@ export interface FakeMcpOptions {
   challengeScope?: string;
   /** scopes_supported of the Protected Resource Metadata. */
   scopesSupported?: string[];
+  /** Headers every MCP request must carry, by name. */
+  requiredHeaders?: Record<string, string>;
+  /** Clients created beforehand at the service (oauth-preregistered). */
+  clients?: FakeOAuthClient[];
+  /** Scopes /authorize grants (others answer invalid_scope). */
+  allowedScopes?: string[];
 }
 
 /** A real MCP server (SDK McpServer) on 127.0.0.1:0 for tests of direct connections. */
@@ -95,6 +129,8 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     header: options.header ?? "Authorization",
     calls: [],
     receivedKeys: [],
+    receivedHeaders: [],
+    requiredHeaders: { ...options.requiredHeaders },
     failReads: false,
     oauth: {
       registrations: 0,
@@ -108,10 +144,14 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       revoked: false,
       expireAccessTokens: () => fake.oauth.accessTokens.clear(),
       pkce: true,
+      clients: (options.clients ?? []).map((client) => ({ ...client })),
+      ...(options.allowedScopes ? { allowedScopes: [...options.allowedScopes] } : {}),
+      tokenAuth: [],
     },
     close: async () => undefined,
   };
-  const clients = new Map<string, string[]>();
+  const client = (id: string) => fake.oauth.clients.find((entry) => entry.client_id === id);
+  const oauthMode = () => fake.mode === "oauth" || fake.mode === "oauth-preregistered";
   const codes = new Map<
     string,
     { clientId: string; redirectUri: string; challenge: string; resource: string | null }
@@ -138,6 +178,10 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
   ): Promise<boolean> => {
     if (url.pathname === "/register" && request.method === "POST") {
       const body = (await readJson(request)) as { redirect_uris?: string[] };
+      if (fake.mode !== "oauth") {
+        send(response, 404, "text/plain", "not found");
+        return true;
+      }
       if (fake.oauth.registrationError) {
         send(
           response,
@@ -152,7 +196,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       }
       fake.oauth.registrations += 1;
       const clientId = `client-SYNTH-${fake.oauth.registrations}`;
-      clients.set(clientId, body?.redirect_uris ?? []);
+      fake.oauth.clients.push({ client_id: clientId, redirect_uris: body?.redirect_uris ?? [] });
       send(
         response,
         201,
@@ -170,16 +214,21 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       fake.oauth.authorizeRequests.push(query);
       const redirectUri = query.get("redirect_uri") ?? "";
       const clientId = query.get("client_id") ?? "";
+      // An unknown client or a redirect URL not registered exactly: an error page, no redirect.
       if (
-        !clients.get(clientId)?.includes(redirectUri) ||
+        !client(clientId)?.redirect_uris.includes(redirectUri) ||
         query.get("code_challenge_method") !== "S256"
       ) {
         send(response, 400, "text/plain", "bad authorization request");
         return true;
       }
       const back = new URL(redirectUri);
+      const scopes = (query.get("scope") ?? "").split(" ").filter(Boolean);
+      const allowed = fake.oauth.allowedScopes;
       if (fake.oauth.deny) back.searchParams.set("error", "access_denied");
-      else {
+      else if (allowed && scopes.some((scope) => !allowed.includes(scope))) {
+        back.searchParams.set("error", "invalid_scope");
+      } else {
         const code = `code-${randomBytes(8).toString("hex")}`;
         codes.set(code, {
           clientId,
@@ -210,6 +259,21 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       const form = new URLSearchParams(await readText(request));
       const fail = (error: string) =>
         send(response, 400, "application/json", JSON.stringify({ error }));
+      // The client authenticates as it was created: with its secret (basic or post), or none.
+      const basic = /^Basic (.+)$/.exec(request.headers.authorization ?? "")?.[1];
+      let clientId = form.get("client_id") ?? "";
+      let secret = form.get("client_secret");
+      if (basic) {
+        const [id, ...rest] = Buffer.from(basic, "base64").toString("utf8").split(":");
+        clientId = decodeURIComponent(id ?? "");
+        secret = decodeURIComponent(rest.join(":"));
+      }
+      fake.oauth.tokenAuth.push(basic ? "basic" : secret ? "post" : "none");
+      const known = client(clientId);
+      if (!known || (known.client_secret !== undefined && known.client_secret !== secret)) {
+        send(response, 401, "application/json", JSON.stringify({ error: "invalid_client" }));
+        return true;
+      }
       if (form.get("grant_type") === "authorization_code") {
         const entry = codes.get(form.get("code") ?? "");
         codes.delete(form.get("code") ?? "");
@@ -217,7 +281,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
         const challenge = createHash("sha256").update(verifier).digest("base64url");
         if (
           !entry ||
-          entry.clientId !== form.get("client_id") ||
+          entry.clientId !== clientId ||
           entry.redirectUri !== form.get("redirect_uri") ||
           entry.challenge !== challenge
         ) {
@@ -290,11 +354,19 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     if (fake.mode === "html") {
       return send(response, 200, "text/html", "<!doctype html><title>Hi</title><p>Welcome</p>");
     }
-    if (fake.mode === "oauth" && (await authorizationServer(url, request, response))) return;
+    if (oauthMode() && (await authorizationServer(url, request, response))) return;
+    const received: Record<string, string> = {};
+    for (const [name, value] of Object.entries(request.headers)) {
+      if (typeof value === "string") received[name] = value;
+    }
+    fake.receivedHeaders.push(received);
+    const required = Object.entries(fake.requiredHeaders);
+    if (required.some(([name, value]) => received[name.toLowerCase()] !== value)) {
+      return send(response, 401, "application/json", '{"error":"unauthorized"}');
+    }
     const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
-    const signedIn =
-      bearer === fake.key || (fake.mode === "oauth" && fake.oauth.accessTokens.has(bearer));
-    if ((fake.mode === "oauth" || fake.mode === "no-registration") && !signedIn) {
+    const signedIn = bearer === fake.key || (oauthMode() && fake.oauth.accessTokens.has(bearer));
+    if ((oauthMode() || fake.mode === "no-registration") && !signedIn) {
       const scope = options.challengeScope ? `, scope="${options.challengeScope}"` : "";
       response.setHeader(
         "www-authenticate",
@@ -349,7 +421,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
   };
 
   const wellKnown = (path: string, response: ServerResponse) => {
-    if (fake.mode !== "oauth" && fake.mode !== "no-registration") {
+    if (!oauthMode() && fake.mode !== "no-registration") {
       return send(response, 404, "text/plain", "not found");
     }
     if (
@@ -383,7 +455,10 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
             : {}),
           response_types_supported: ["code"],
           grant_types_supported: ["authorization_code", "refresh_token"],
-          token_endpoint_auth_methods_supported: ["none"],
+          token_endpoint_auth_methods_supported:
+            fake.mode === "oauth-preregistered"
+              ? ["client_secret_basic", "client_secret_post", "none"]
+              : ["none"],
           ...(fake.oauth.pkce ? { code_challenge_methods_supported: ["S256"] } : {}),
         }),
       );

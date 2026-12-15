@@ -53,6 +53,7 @@ import {
   type BrowserOpenInput,
   type BrowserVisibilityInput,
   type CancelQueuedMessageInput,
+  type DirectConfigureInput,
   type DirectSecretInput,
   type ExternalDestination,
   type ImportAttachmentsInput,
@@ -352,6 +353,12 @@ function registerIpcHandlers(
   );
   handleTrusted(IPC_CHANNELS.connectionsDirectLogin, (flowId: unknown) =>
     service.loginDirectConnection(requireString(flowId, "flowId")),
+  );
+  handleTrusted(IPC_CHANNELS.connectionsDirectConfigure, (flowId: unknown, input: unknown) =>
+    service.configureDirectConnection(
+      requireString(flowId, "flowId"),
+      parseDirectConfigureInput(input),
+    ),
   );
   handleTrusted(IPC_CHANNELS.connectionsDirectConfirm, (flowId: unknown) =>
     service.confirmDirectConnection(requireString(flowId, "flowId")),
@@ -1291,6 +1298,74 @@ function parseOptionalItemIds(value: unknown): string[] | undefined {
     throw new Error("itemIds must be a list of preview item ids.");
   }
   return value as string[];
+}
+
+const CONFIGURE_HEADER_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+/** Headers the MCP transport sets itself; never taken from the person. */
+const CONFIGURE_RESERVED_HEADERS = new Set([
+  "accept",
+  "content-type",
+  "content-length",
+  "host",
+  "connection",
+  "mcp-session-id",
+  "mcp-protocol-version",
+  "last-event-id",
+  "cookie",
+  "transfer-encoding",
+]);
+
+/**
+ * The connection method a person set in the add dialog. Header values and the client secret come
+ * from secure fields; they are never logged or echoed, and the flow validates them again.
+ */
+function parseDirectConfigureInput(value: unknown): DirectConfigureInput {
+  if (!isObject(value)) throw new Error("Invalid connection method.");
+  const form = value.form;
+  if (form !== "open" && form !== "headers" && form !== "login") {
+    throw new Error("Invalid connection method.");
+  }
+  const text = (field: unknown, label: string, max: number): string | undefined => {
+    if (field === undefined || field === null) return undefined;
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are refused.
+    if (typeof field !== "string" || field.length > max || /[\u0000-\u001f\u007f]/.test(field)) {
+      throw new Error(`Invalid ${label}.`);
+    }
+    return field;
+  };
+  let headers: DirectConfigureInput["headers"];
+  if (value.headers !== undefined && value.headers !== null) {
+    if (!Array.isArray(value.headers) || value.headers.length > 20) {
+      throw new Error("Invalid headers.");
+    }
+    const seen = new Set<string>();
+    headers = value.headers.map((entry: unknown) => {
+      if (!isObject(entry)) throw new Error("Invalid headers.");
+      const name = text(entry.name, "header name", 64)?.trim() ?? "";
+      if (
+        !CONFIGURE_HEADER_NAME.test(name) ||
+        CONFIGURE_RESERVED_HEADERS.has(name.toLowerCase()) ||
+        seen.has(name.toLowerCase())
+      ) {
+        throw new Error("Invalid header name.");
+      }
+      seen.add(name.toLowerCase());
+      const headerValue = text(entry.value, "header value", 8_192);
+      return headerValue === undefined ? { name } : { name, value: headerValue };
+    });
+  }
+  const clientId = text(value.clientId, "client ID", 512);
+  const clientSecret = text(value.clientSecret, "client secret", 8_192);
+  const authorizationServer = text(value.authorizationServer, "provider address", 2_000);
+  const scopes = text(value.scopes, "scopes", 1_000);
+  return {
+    form,
+    ...(headers ? { headers } : {}),
+    ...(clientId !== undefined ? { clientId } : {}),
+    ...(clientSecret !== undefined ? { clientSecret } : {}),
+    ...(authorizationServer !== undefined ? { authorizationServer } : {}),
+    ...(scopes !== undefined ? { scopes } : {}),
+  };
 }
 
 /** The secure field's input for a direct connection; values are never logged or echoed. */

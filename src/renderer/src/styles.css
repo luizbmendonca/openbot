@@ -6926,6 +6926,80 @@ textarea {
   resize: vertical;
 }
 
+.direct-add-method {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.direct-add-method fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  border: 1px solid var(--openbot-line);
+  border-radius: 9px;
+  padding: 10px;
+}
+
+.direct-add-method legend {
+  padding: 0 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.direct-add .direct-add-method-choice label {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.direct-add-header-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.direct-add-redirect {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 4px 0 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.direct-add-redirect label {
+  flex: 1;
+}
+
+.direct-add-redirect input {
+  font-family: var(--font-mono, monospace);
+}
+
+.direct-add-manual {
+  margin: 10px 0 0;
+}
+
+.direct-add-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.direct-connection-access {
+  color: var(--text-muted);
+}
+
 .direct-add-waiting {
   display: flex;
   align-items: center;

@@ -21,6 +21,7 @@ import type {
   ConversationMessage,
   ConversationSnapshot,
   DirectAddSnapshot,
+  DirectConfigureInput,
   DirectConfirmResult,
   DirectSecretInput,
   DraftAgentSetupInput,
@@ -756,6 +757,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   loginDirectConnection(flowId: string): Promise<DirectAddSnapshot> {
     return this.#connections.direct.login(flowId);
+  }
+
+  configureDirectConnection(
+    flowId: string,
+    input: DirectConfigureInput,
+  ): Promise<DirectAddSnapshot> {
+    return this.#connections.direct.configure(flowId, input);
   }
 
   confirmDirectConnection(flowId: string): Promise<DirectConfirmResult> {

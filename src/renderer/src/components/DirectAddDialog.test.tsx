@@ -18,6 +18,12 @@ const BASE: DirectAddSnapshot = {
   preview: null,
   reconnectOf: null,
   command: null,
+  canChooseMethod: false,
+  config: null,
+  redirectUrl: null,
+  warning: null,
+  editOf: null,
+  errorStep: null,
 };
 
 const COMMAND: DirectAddSnapshot = {
@@ -118,6 +124,7 @@ beforeEach(() => {
           .fn()
           .mockResolvedValue({ flow: { ...BASE, stage: "listing" }, connection: null }),
         cancelDirect: vi.fn().mockResolvedValue(undefined),
+        configureDirect: vi.fn().mockResolvedValue({ ...BASE, stage: "probing" }),
       },
     },
   });
@@ -405,5 +412,124 @@ describe("DirectAddDialog", () => {
     await fireEvent.input(screen.getByLabelText("Access key"), { target: { value: SECRET } });
     await fireEvent.click(screen.getByRole("button", { name: "Use key" }));
     expect(api().submitDirectSecret).toHaveBeenCalledWith("flow_synthetic", { value: SECRET });
+  });
+
+  it("chooses headers: names in text fields, values only in password fields cleared at once", async () => {
+    const { container } = renderDialog({
+      ...BASE,
+      stage: "choose-method",
+      canChooseMethod: true,
+      canUseKey: true,
+      explanation: "This server refuses requests without credentials.",
+      config: {
+        form: "headers",
+        headers: [{ name: "Authorization", hasValue: false }],
+        clientId: null,
+        hasClientSecret: false,
+        authorizationServer: null,
+        scopes: null,
+      },
+    });
+    expect(screen.getByText(/refuses requests without credentials/)).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Headers" })).toBeChecked();
+    expect(screen.queryByText("Set up manually")).toBeNull();
+    const firstName = screen.getByLabelText("Header 1 name") as HTMLInputElement;
+    expect(firstName.value).toBe("Authorization");
+    await fireEvent.input(firstName, { target: { value: "X-Proxy-Client" } });
+    const firstValue = screen.getByLabelText("Header 1 value") as HTMLInputElement;
+    expect(firstValue.type).toBe("password");
+    await fireEvent.input(firstValue, { target: { value: `${SECRET}-a` } });
+    await fireEvent.click(screen.getByRole("button", { name: "Add header" }));
+    await fireEvent.input(screen.getByLabelText("Header 2 name"), {
+      target: { value: "X-Proxy-Token" },
+    });
+    const secondValue = screen.getByLabelText("Header 2 value") as HTMLInputElement;
+    expect(secondValue.type).toBe("password");
+    await fireEvent.input(secondValue, { target: { value: `${SECRET}-b` } });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    expect(api().configureDirect).toHaveBeenCalledWith("flow_synthetic", {
+      form: "headers",
+      headers: [
+        { name: "X-Proxy-Client", value: `${SECRET}-a` },
+        { name: "X-Proxy-Token", value: `${SECRET}-b` },
+      ],
+    });
+    expect(firstValue.value).toBe("");
+    expect(secondValue.value).toBe("");
+    expect(container.innerHTML).not.toContain(SECRET);
+    expect(await screen.findByText("Checking what this server needs…")).toBeInTheDocument();
+  });
+
+  it("offers the login with the person's own client and shows the redirect URL to copy", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    api().configureDirect.mockResolvedValueOnce({
+      ...BASE,
+      stage: "needs-login",
+      redirectUrl: "http://127.0.0.1:27180/callback",
+      config: {
+        form: "login",
+        headers: [],
+        clientId: "own-client-SYNTH",
+        hasClientSecret: true,
+        authorizationServer: null,
+        scopes: null,
+      },
+    });
+    const { container } = renderDialog({
+      ...BASE,
+      stage: "choose-method",
+      canChooseMethod: true,
+      explanation: "This server does not let Bastion register itself.",
+      redirectUrl: "http://127.0.0.1:27180/callback",
+      config: {
+        form: "login",
+        headers: [],
+        clientId: null,
+        hasClientSecret: false,
+        authorizationServer: null,
+        scopes: null,
+      },
+    });
+    expect(screen.getByRole("radio", { name: "Sign in through the browser" })).toBeChecked();
+    expect(screen.getByLabelText("Redirect URL")).toHaveValue("http://127.0.0.1:27180/callback");
+    expect(screen.getByLabelText("Redirect URL")).toHaveProperty("readOnly", true);
+    await fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(writeText).toHaveBeenCalledWith("http://127.0.0.1:27180/callback");
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+
+    await fireEvent.input(screen.getByLabelText("Client ID"), {
+      target: { value: " own-client-SYNTH " },
+    });
+    const secret = screen.getByLabelText("Client secret") as HTMLInputElement;
+    expect(secret.type).toBe("password");
+    await fireEvent.input(secret, { target: { value: SECRET } });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(api().configureDirect).toHaveBeenCalledWith("flow_synthetic", {
+      form: "login",
+      clientId: "own-client-SYNTH",
+      clientSecret: SECRET,
+    });
+    expect(secret.value).toBe("");
+
+    // Before signing in, the needs-login step names the app and the redirect URL again.
+    expect(await screen.findByText(/signs in with your app/)).toBeInTheDocument();
+    expect(screen.getByText("own-client-SYNTH")).toBeInTheDocument();
+    expect(screen.getByLabelText("Redirect URL")).toHaveValue("http://127.0.0.1:27180/callback");
+    await fireEvent.click(screen.getByRole("button", { name: "Sign in in browser" }));
+    expect(api().loginDirect).toHaveBeenCalledWith("flow_synthetic");
+    expect(container.innerHTML).not.toContain(SECRET);
+  });
+
+  it("sets up an automatic outcome by hand", async () => {
+    api().configureDirect.mockResolvedValueOnce({ ...BASE, stage: "listing" });
+    renderDialog({ ...BASE, stage: "confirm-open", canChooseMethod: true });
+    await fireEvent.click(screen.getByRole("button", { name: "Set up manually" }));
+    expect(screen.getByRole("group", { name: "How this server connects" })).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("radio", { name: "No sign-in" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(api().configureDirect).toHaveBeenCalledWith("flow_synthetic", { form: "open" });
+    expect(await screen.findByText("Listing the server's tools…")).toBeInTheDocument();
   });
 });

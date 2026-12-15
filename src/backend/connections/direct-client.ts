@@ -19,7 +19,7 @@ import {
   scrubText,
 } from "./direct-errors";
 import { accessToken, expiresSoon, type OAuthSecret, refreshOAuthSecret } from "./direct-oauth";
-import type { DirectSecret } from "./direct-secrets";
+import { type DirectSecret, headersSecretId } from "./direct-secrets";
 import { type FetchFn, guardedFetch } from "./direct-url";
 import { redactText } from "./redact";
 
@@ -42,6 +42,8 @@ export interface DirectHttpTarget {
   auth: DirectAuth;
   /** The key header (key auth); absent means Authorization: Bearer. */
   header?: string;
+  /** Names of the headers sent on every request; their values come from the vault. */
+  headers?: string[];
   /** Whether the person's address is on this computer. */
   local: boolean;
 }
@@ -90,6 +92,8 @@ export interface DirectClientPoolOptions {
 /** The access one client sends; a renewed sign-in replaces it in place. */
 interface Access {
   secret: DirectSecret | null;
+  /** Header values sent on every request (auth "headers", or the gate of a sign-in). */
+  headers: Record<string, string> | null;
   /** Whether a renewal is kept in the vault (a saved connection, not an add flow). */
   persist: boolean;
   /** Told of each renewal (an add flow keeps its pending sign-in current). */
@@ -137,6 +141,8 @@ export class DirectClientPool {
       detect?: boolean;
       /** Told when the given sign-in is renewed while listing (the add flow keeps it). */
       onRenewed?: (secret: OAuthSecret) => void;
+      /** Header values to use instead of the saved ones (the add flow). */
+      headers?: Record<string, string> | null;
     } = {},
   ): Promise<DirectToolList> {
     const pooled = await this.#client(
@@ -145,6 +151,7 @@ export class DirectClientPool {
       options.secret,
       options.detect === true,
       options.onRenewed,
+      options.headers,
     );
     const tools: OriginTool[] = [];
     let cursor: string | undefined;
@@ -217,6 +224,7 @@ export class DirectClientPool {
     secret: DirectSecret | null | undefined,
     detect: boolean,
     onRenewed?: (secret: OAuthSecret) => void,
+    headers?: Record<string, string> | null,
   ): Promise<PooledClient> {
     const existing = this.#clients.get(id);
     if (existing) {
@@ -227,7 +235,7 @@ export class DirectClientPool {
       }
       await this.close(id);
     }
-    const connecting = this.#connect(id, target, secret, detect, onRenewed);
+    const connecting = this.#connect(id, target, secret, detect, onRenewed, headers);
     this.#clients.set(id, connecting);
     connecting.catch(() => {
       if (this.#clients.get(id) === connecting) this.#clients.delete(id);
@@ -241,15 +249,19 @@ export class DirectClientPool {
     explicit: DirectSecret | null | undefined,
     detect: boolean,
     onRenewed?: (secret: OAuthSecret) => void,
+    explicitHeaders?: Record<string, string> | null,
   ): Promise<PooledClient> {
     const secret = explicit !== undefined ? explicit : await this.#options.secretFor(id);
     // A saved connection without its access here (a restored profile): the person connects again.
     const needsSecret =
-      target.transport === "stdio" ? target.envNames.length > 0 : target.auth !== "open";
+      target.transport === "stdio"
+        ? target.envNames.length > 0
+        : target.auth !== "open" && target.auth !== "headers";
     if (explicit === undefined && secret === null && needsSecret) {
       throw new DirectMissingSecretError();
     }
     if (target.transport === "stdio") return this.#spawn(target, secret);
+    const headers = await this.#headers(id, target, explicit, explicitHeaders);
     if (target.auth === "key" && secret?.kind !== "key") {
       throw new DirectAuthError("No access key is saved for this server.");
     }
@@ -258,6 +270,7 @@ export class DirectClientPool {
     }
     const fetchFn = this.#authorizedFetch(id, target, {
       secret,
+      headers,
       persist: explicit === undefined,
       ...(onRenewed ? { onRenewed } : {}),
     });
@@ -358,6 +371,33 @@ export class DirectClientPool {
   }
 
   /**
+   * The header values a target sends: the add flow's (explicit), else the saved ones. A target
+   * whose saved values are not on this computer (a restored profile) needs to connect again.
+   */
+  async #headers(
+    id: string,
+    target: DirectHttpTarget,
+    explicit: DirectSecret | null | undefined,
+    explicitHeaders: Record<string, string> | null | undefined,
+  ): Promise<Record<string, string> | null> {
+    const names = target.headers ?? [];
+    if (!names.length) return null;
+    let values: Record<string, string> | null = null;
+    if (explicitHeaders !== undefined || explicit !== undefined) {
+      values = explicitHeaders ?? null;
+    } else {
+      const saved = await this.#options.secretFor(headersSecretId(id));
+      if (!saved) throw new DirectMissingSecretError();
+      values = saved.kind === "headers" ? saved.values : null;
+    }
+    const missing = names.filter((name) => typeof values?.[name] !== "string");
+    if (missing.length) {
+      throw new DirectAuthError(`No value is saved for the header ${missing.join(", ")}.`);
+    }
+    return values;
+  }
+
+  /**
    * fetch for one target: guarded redirects, and the key or sign-in token on every request to the
    * server. A sign-in is renewed shortly before it expires, and once on a 401 before the request
    * is retried once. The SDK transports get no auth provider, so a 401/403 that remains surfaces
@@ -371,6 +411,13 @@ export class DirectClientPool {
       secret: DirectSecret | null,
     ) => {
       const headers = new Headers(init?.headers);
+      // The person's headers first; with a sign-in, its token is the Authorization that counts.
+      for (const name of target.headers ?? []) {
+        const value = access.headers?.[name];
+        if (value === undefined) continue;
+        if (target.auth === "oauth" && name.toLowerCase() === "authorization") continue;
+        headers.set(name, value);
+      }
       if (target.auth === "key" && secret?.kind === "key") headers.set(secret.header, secret.value);
       if (target.auth === "oauth" && secret?.kind === "oauth") {
         headers.set("Authorization", `Bearer ${accessToken(secret)}`);
@@ -442,7 +489,11 @@ function sameTarget(a: DirectPoolTarget, b: DirectPoolTarget): boolean {
     );
   }
   return (
-    a.url === b.url && a.transport === b.transport && a.auth === b.auth && a.header === b.header
+    a.url === b.url &&
+    a.transport === b.transport &&
+    a.auth === b.auth &&
+    a.header === b.header &&
+    (a.headers ?? []).join("\u0000") === (b.headers ?? []).join("\u0000")
   );
 }
 

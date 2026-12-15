@@ -265,12 +265,18 @@ describe("direct add flow", () => {
     const { service, flows, lists } = await createService();
 
     const started = await service.direct.start(server.url);
-    expect(started).toMatchObject({ stage: "needs-key", canUseKey: true });
+    // No sign-in to find: the person chooses how it connects; a key still works from there.
+    expect(started).toMatchObject({
+      stage: "choose-method",
+      canUseKey: true,
+      canChooseMethod: true,
+      config: { form: "headers", headers: [{ name: "Authorization", hasValue: false }] },
+    });
 
     const wrong = await service.direct.submitSecret(started.flowId, {
       value: "sk-live-WRONGKEY-0000000000000002",
     });
-    expect(wrong).toMatchObject({ stage: "needs-key", error: KEY_REFUSED });
+    expect(wrong).toMatchObject({ stage: "choose-method", error: KEY_REFUSED });
 
     const listed = await service.direct.submitSecret(started.flowId, {
       value: "sk-live-SYNTHETICKEY-000000000001",
@@ -334,7 +340,7 @@ describe("direct add flow", () => {
     const started = await service.direct.start(server.url);
     expect(started.secretStorageUnavailable).toBe(true);
     const refused = await service.direct.submitSecret(started.flowId, { value: server.key });
-    expect(refused).toMatchObject({ stage: "needs-key" });
+    expect(refused).toMatchObject({ stage: "choose-method" });
     expect(refused.error).toMatch(/won't save it/);
     expect(server.receivedKeys).toEqual([]);
     expect(await exists(join(root, "connections.json"))).toBe(false);
@@ -396,8 +402,9 @@ describe("direct add flow", () => {
     expect(failing.error).toMatch(/HTTP 500/);
     const noRegistration = await service.direct.start((await fakeServer("no-registration")).url);
     expect(noRegistration).toMatchObject({
-      stage: "explained",
+      stage: "choose-method",
       canUseKey: true,
+      config: { form: "login" },
       explanation: NO_REGISTRATION_EXPLANATION,
     });
     const refused = await service.direct.start("https://user:pw@mcp.example.com/mcp");
@@ -448,7 +455,7 @@ describe("direct add flow", () => {
     await expect(service.test(id)).resolves.toMatchObject({ state: "needs-connect" });
 
     const again = await service.reconnect(id);
-    expect(again).toMatchObject({ stage: "needs-key", reconnectOf: id });
+    expect(again).toMatchObject({ stage: "choose-method", reconnectOf: id });
     await service.direct.submitSecret(again.flowId, { value: "rotated-SYNTH-key-0002" });
     const saved = await service.direct.confirm(again.flowId);
     expect(saved.connection?.id).toBe(id);
@@ -521,7 +528,7 @@ describe("connection store versions", () => {
   it("refuses a newer file", async () => {
     await writeFile(
       join(root, "connections.json"),
-      JSON.stringify({ version: 3, connections: [] }),
+      JSON.stringify({ version: 4, connections: [] }),
     );
     await expect(new ConnectionStore(root).initialize()).rejects.toThrow(/newer version/);
   });
