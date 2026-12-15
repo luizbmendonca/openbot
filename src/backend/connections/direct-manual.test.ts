@@ -2,7 +2,6 @@
 
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -55,6 +54,7 @@ import {
   type FakeMcpServer,
   startFakeMcpServer,
 } from "./testing/fake-mcp-server";
+import { testRedirectPort } from "./testing/redirect-port";
 
 const PROXY_CLIENT = "proxy-client-SYNTH-7f3a";
 const PROXY_TOKEN = "proxy-token-SYNTH-9c41d2";
@@ -82,15 +82,6 @@ async function fakeServer(options: FakeMcpOptions): Promise<FakeMcpServer> {
   const server = await startFakeMcpServer(options);
   servers.push(server);
   return server;
-}
-
-/** A port nothing listens on now (the own client's fixed port, without colliding across tests). */
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
 }
 
 function fakeVault(): SecretVault {
@@ -125,7 +116,7 @@ async function createService(
   const flows: Array<DirectAddSnapshot | null> = [];
   const opened: string[] = [];
   const clock = { now: Date.now() };
-  const redirectPort = options.redirectPort ?? (await freePort());
+  const redirectPort = options.redirectPort ?? (await testRedirectPort());
   const bridge = {
     reset: () => undefined,
     listServers: async () => [],

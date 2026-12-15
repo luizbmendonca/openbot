@@ -41,6 +41,7 @@ import {
   type FakeMcpServer,
   startFakeMcpServer,
 } from "./testing/fake-mcp-server";
+import { testRedirectPort } from "./testing/redirect-port";
 import { SAMPLE_PORTS, sampleTable, startSampleServers } from "./testing/sample-servers";
 
 const LAN = "192.168.50.10";
@@ -118,7 +119,7 @@ async function createService(
 ): Promise<Harness> {
   const flows: Array<DirectAddSnapshot | null> = [];
   const clock = { now: Date.now() };
-  const redirectPort = options.redirectPort ?? (await freePort());
+  const redirectPort = options.redirectPort ?? (await testRedirectPort());
   const bridge = {
     reset: () => undefined,
     listServers: async () => [],
@@ -698,7 +699,7 @@ describe("a sign-in renewed during an edit", () => {
 
 describe("sample servers", () => {
   it("starts the whole set and each answers the way its table says", async () => {
-    const redirectPort = await freePort();
+    const redirectPort = await testRedirectPort();
     const set = await startSampleServers({
       ephemeral: true,
       redirectUrl: directRedirectUrl(redirectPort),
