@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// A scripted stand-in for `codex app-server`, used only by scripts/research-e2e.ts.
+// A scripted stand-in for `codex app-server`, used only by scripts/research-e2e.ts and
+// scripts/workflows-e2e.ts.
 // It speaks the JSON-RPC lines Bastion uses and plays two parts:
 // - the parent agent: a person's message with supplier URLs makes it call openbot.research;
 // - the research child: it opens page A in the app's browser, finds page D through a link on A,
@@ -7,6 +8,12 @@
 //   the app must fetch it when the result arrives); or (control file child "hold") reads page A
 //   and waits until it is interrupted, then submits late. With control gate "closed" the child
 //   waits before submitting until the gate is "open".
+// - a workflow step session (a thread whose instructions say "Workflow step session"): it answers
+//   its one turn with control "stepReply"; with control step "hold" it waits until the step is
+//   "reply" again or the turn is interrupted; with step "stuck" it never ends, even when
+//   interrupted.
+// For the parent, control "parentReply" replaces the plain "Ok." answer and parent "hold" keeps
+// the turn working until it is interrupted.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
 // OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
 const fs = require("node:fs");
@@ -117,6 +124,11 @@ const LATE_SUBMIT = {
 };
 
 const researchThreads = new Set();
+const stepThreads = new Set();
+/** turnId -> { threadId, done } for workflow step turns */
+const stepTurns = new Map();
+/** Parent turns held by control parent "hold": turnId -> true until interrupted. */
+const heldParentTurns = new Set();
 /** turnId -> { threadId, calls, done } */
 const researchTurns = new Map();
 /** request id -> continuation for the parent's own tool calls */
@@ -132,12 +144,46 @@ function log(message) {
   if (logPath) fs.appendFileSync(logPath, `${JSON.stringify(message)}\n`);
 }
 
-function childMode() {
+function control() {
   try {
-    return JSON.parse(fs.readFileSync(controlPath, "utf8")).child || "script";
+    return JSON.parse(fs.readFileSync(controlPath, "utf8")) || {};
   } catch {
-    return "script";
+    return {};
   }
+}
+
+function childMode() {
+  return control().child || "script";
+}
+
+/** A workflow step: one turn, answered with control "stepReply" unless held or stuck. */
+function startStepTurn(message) {
+  const threadId = message.params.threadId;
+  const turnId = nextId("step-turn");
+  const turn = { threadId, done: false };
+  stepTurns.set(turnId, turn);
+  write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+  write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+  const poll = () => {
+    if (turn.done) return;
+    const now = control();
+    const mode = now.step || "reply";
+    if (mode === "stuck") {
+      turn.stuck = true;
+      return;
+    }
+    if (mode === "hold") {
+      setTimeout(poll, 100);
+      return;
+    }
+    turn.done = true;
+    agentMessage(threadId, turnId, now.stepReply || "Step result.");
+    write({
+      method: "turn/completed",
+      params: { threadId, turn: { id: turnId, status: "completed" } },
+    });
+  };
+  setTimeout(poll, 150);
 }
 
 function agentMessage(threadId, turnId, text, suffix = "") {
@@ -249,7 +295,7 @@ function startResearchTurn(message) {
 function startParentTurn(message) {
   const threadId = message.params.threadId;
   const turnId = nextId("turn");
-  turns.set(turnId, { id: turnId, status: "inProgress", items: [] });
+  turns.set(turnId, { threadId, id: turnId, status: "inProgress", items: [] });
   write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
   write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
   const input = JSON.stringify(message.params.input || []);
@@ -267,7 +313,13 @@ function startParentTurn(message) {
   }
   const urls = [PAGE.a, PAGE.b, PAGE.c].filter((url) => input.includes(url));
   if (!urls.length) {
-    setTimeout(() => completeParentTurn(threadId, turnId, "Ok."), 100);
+    const now = control();
+    if (now.parent === "hold") {
+      // Works until it is interrupted.
+      heldParentTurns.add(turnId);
+      return;
+    }
+    setTimeout(() => completeParentTurn(threadId, turnId, now.parentReply || "Ok."), 100);
     return;
   }
   const callId = nextId("parent-research");
@@ -358,6 +410,8 @@ function handle(message) {
       const threadId = nextId("thread");
       if ((params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) {
         researchThreads.add(threadId);
+      } else if (String(params.developerInstructions || "").includes("Workflow step session")) {
+        stepThreads.add(threadId);
       }
       return write({ id, result: { thread: { id: threadId, turns: [] } } });
     }
@@ -365,12 +419,30 @@ function handle(message) {
     case "thread/unarchive":
       return write({ id, result: { thread: { id: params.threadId, turns: [] } } });
     case "thread/read":
-      return write({ id, result: { thread: { id: params.threadId, turns: [...turns.values()] } } });
+      return write({
+        id,
+        result: {
+          thread: {
+            id: params.threadId,
+            turns: [...turns.values()]
+              .filter((turn) => turn.threadId === params.threadId)
+              .map(({ threadId: _threadId, ...turn }) => turn),
+          },
+        },
+      });
     case "turn/start":
       if (researchThreads.has(params.threadId)) return startResearchTurn(message);
+      if (stepThreads.has(params.threadId)) return startStepTurn(message);
       return startParentTurn(message);
     case "turn/interrupt": {
       write({ id, result: {} });
+      const step = stepTurns.get(params.turnId);
+      if (step) {
+        // A stuck step never ends, whatever it is told.
+        if (step.done || step.stuck) return;
+        step.done = true;
+      }
+      heldParentTurns.delete(params.turnId);
       const research = researchTurns.get(params.turnId);
       if (research && !research.done) {
         research.done = true;

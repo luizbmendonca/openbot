@@ -21,6 +21,9 @@ messaging in one desktop app.
 - Per-agent context monitoring with automatic compaction before long threads exhaust the model window.
 - FIFO message queues with pause, resume, cancellation, and crash-safe persistence.
 - Agent-to-agent messages, replies, reactions, images, and managed file transfers.
+- Workflows: when a routine gets its reply, another agent continues the work in a session of its
+  own, and the result is kept in Results and can be emailed once. They run only while the app is
+  open. See [docs/WORKFLOWS.md](docs/WORKFLOWS.md).
 - A persistent embedded browser that agents can open, inspect, and control.
 - Optional Computer Use integration for macOS through a locally installed Codex plugin.
 - Per-agent model, reasoning, profile, notification, browser, and panel state.
@@ -126,6 +129,7 @@ deletes the development state. It does not change agent workspaces or CLI sessio
 | `bun run check` | Run Biome, both typechecks, offline tests, the browser smoke test, and the production build. |
 | `bun run test:backend` | Run backend tests only. |
 | `bun run test:browser` | Run the local embedded-browser smoke test. |
+| `bun run test:workflows-e2e` | Build, then run the workflows scenario in the real app with a fake Codex and a fake Gmail. |
 | `bun run test:codex` | Probe the real CLI handshake and account without starting a paid turn. |
 | `bun run package` | Build an unpacked local ARM64 application. |
 | `bun run package:verify` | Build and verify the real ARM64 app bundle, icon, metadata, ASAR, and fuses. |
@@ -166,7 +170,7 @@ SolidJS renderer
 - `~/OpenBot/Shared` — files intentionally shared between agents.
 - `~/OpenBot/Downloads` — embedded-browser downloads.
 - Electron `userData` (`~/Library/Application Support/OpenBot`) — bot metadata, queues, drafts,
-  routines, research, email sends, and attachment indexes. See [docs/PROFILE.md](docs/PROFILE.md).
+  routines, workflows, research, email sends, and attachment indexes. See [docs/PROFILE.md](docs/PROFILE.md).
 - `~/.codex` — login and thread history managed exclusively by Codex CLI.
 - `~/.claude` — login and session history managed exclusively by Claude CLI.
 
