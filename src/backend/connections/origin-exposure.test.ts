@@ -96,6 +96,36 @@ const PROBES: Probe[] = [
     links: false,
   },
   {
+    name: "path parameters of an address",
+    entry: { type: "http", url: "https://h/mcp;jsessionid=zqjsessaddr" },
+    canaries: ["zqjsessaddr"],
+    links: false,
+  },
+  {
+    name: "path parameters of an address argument",
+    entry: { command: "npx", args: ["-y", "mcp-remote", "https://h/mcp;jsessionid=zqjsessarg"] },
+    canaries: ["zqjsessarg"],
+    links: false,
+  },
+  {
+    name: "short key in an address's path",
+    entry: { type: "http", url: "https://h/mcp/sk_live_zzz" },
+    canaries: ["sk_live_zzz"],
+    links: false,
+  },
+  {
+    name: "short key in an address argument's path",
+    entry: stdio("https://h/mcp/sk_live_zzz"),
+    canaries: ["sk_live_zzz"],
+    links: false,
+  },
+  {
+    name: "letters attached to a short flag",
+    entry: stdio("-Uadmin", "-Xsecretword"),
+    canaries: ["admin", "secretword"],
+    links: true,
+  },
+  {
     name: "docker -e value",
     entry: {
       command: "docker",

@@ -25,11 +25,14 @@ import {
   namesOnly,
   opaqueShell,
   PACKAGE_RUNNERS,
+  pathHasParameters,
+  pathHasSecret,
   REFERENCE_ONLY,
   urlCarriesValues,
   valueIsSecret,
   variableName,
   walkCommand,
+  withoutPathParameters,
 } from "./masking";
 import { isUnsafeName, type RawEntry } from "./readers";
 
@@ -199,12 +202,17 @@ function argumentsCarrySecret(command: string, args: readonly string[]): boolean
   return false;
 }
 
+/** A bare file name (.env, config.json, server.py): read from the folder the command runs in. */
+const BARE_FILE =
+  /^(?:\.[\w-][\w.-]*|[\w.-]+\.(?:env|json|jsonc|ya?ml|toml|ini|conf|cfg|properties|txt|pem|key|crt|js|mjs|cjs|ts|py|jar|sh|db|sqlite3?))$/i;
+
 /** A path the command would read relative to the folder it runs in. */
 function relativePath(word: string): boolean {
   const value = /^--?[A-Za-z][\w.-]*=([\s\S]*)$/.exec(word)?.[1] ?? word;
   if (!value || (value.startsWith("-") && value === word)) return false;
   if (value === "." || value === "..") return true;
   if (/^\.{1,2}[\\/]/.test(value)) return true;
+  if (BARE_FILE.test(value)) return true;
   if (!/[\\/]/.test(value)) return false;
   // Absolute paths, ~/…, scoped packages (@scope/pkg), addresses and references are not.
   return !(
@@ -416,7 +424,15 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
       fields,
     );
   }
-  if (folder.unknown || (!folder.cwd && [spec.command, ...spec.args].some(relativePath))) {
+  // The package's own name (chart.js@1) is not a file, whatever it ends with.
+  const packageWord = (word: string) =>
+    spec?.package !== null &&
+    spec?.package !== undefined &&
+    (word === spec.package.name || word.startsWith(`${spec.package.name}@`));
+  const relative = [spec.command, ...spec.args].some(
+    (word) => !packageWord(word) && relativePath(word),
+  );
+  if (folder.unknown || (!folder.cwd && relative)) {
     const reason = folder.unknown
       ? `${program} runs it in a folder Bastion cannot know. Set it up directly with full paths.`
       : `It uses a path relative to the folder ${program} runs it in, which Bastion cannot know. Set it up directly with full paths.`;
@@ -464,6 +480,7 @@ function classifyAddress(raw: RawEntry, context: ClassifyContext): Outcome {
     parsed.username ||
     parsed.password ||
     maskSecretPath(parsed.href).secrets.length ||
+    pathHasSecret(parsed) ||
     targetCarriesSecret(url) ||
     redactText(url) !== url
   ) {
@@ -483,11 +500,15 @@ function classifyAddress(raw: RawEntry, context: ClassifyContext): Outcome {
   const shown = maskedUrl(url);
   const display = headerNames.length ? `${shown} (headers: ${headerNames.join(", ")})` : shown;
   const queryKeys = [...new Set(parsed.searchParams.keys())].map((key) => redactText(key));
-  const base = `${parsed.origin}${parsed.pathname}`;
-  const target = queryKeys.length || parsed.hash ? base : url;
-  const queryNote = queryKeys.length
-    ? ` Bastion does not copy the values of its address's query (${queryKeys.join(", ")}): add them in the dialog if the server needs them.`
-    : "";
+  // Path parameters (/mcp;jsessionid=…) may hold a session: never copied, like a query.
+  const parameters = pathHasParameters(parsed);
+  const base = withoutPathParameters(parsed);
+  const target = queryKeys.length || parsed.hash || parameters ? base : url;
+  const queryNote = `${
+    queryKeys.length
+      ? ` Bastion does not copy the values of its address's query (${queryKeys.join(", ")}): add them in the dialog if the server needs them.`
+      : ""
+  }${parameters ? " Bastion does not copy the parameters of its address's path (;…): add them in the dialog if the server needs them." : ""}`;
   if (headerNames.length) {
     return {
       action: "direct",
@@ -498,7 +519,7 @@ function classifyAddress(raw: RawEntry, context: ClassifyContext): Outcome {
       extra: { ...extra, display, secretNames: headerNames },
     };
   }
-  if (queryKeys.length || parsed.hash) {
+  if (queryKeys.length || parsed.hash || parameters) {
     return {
       action: "direct",
       reason: `Its address carries values Bastion does not copy. Set it up directly.${queryNote}`,

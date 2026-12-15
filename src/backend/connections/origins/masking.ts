@@ -74,12 +74,51 @@ export function valueIsSecret(value: string): boolean {
   );
 }
 
-/** An address whose query or user info may hold a credential. */
+function decoded(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+/** A path segment that looks like a key, long (a token) or short (sk_live_…). */
+function secretSegment(segment: string): boolean {
+  const text = decoded(segment);
+  return text !== "" && (looksSecret(text) || valueIsSecret(text));
+}
+
+/** Whether an address's path has a segment that looks like a key (/mcp/sk_live_…). */
+export function pathHasSecret(url: URL): boolean {
+  return url.pathname.split("/").some((segment) => secretSegment(segment.split(";")[0] ?? ""));
+}
+
+/**
+ * Whether an address's path carries matrix parameters (/mcp;jsessionid=…): values such as a
+ * session a server may read as a sign-in.
+ */
+export function pathHasParameters(url: URL): boolean {
+  return url.pathname.includes(";");
+}
+
+/** The address's origin and path without matrix parameters (/mcp;jsessionid=… → /mcp). */
+export function withoutPathParameters(url: URL): string {
+  return `${url.origin}${url.pathname.replace(/;[^/]*/g, "")}`;
+}
+
+/** An address whose query, user info or path may hold a credential. */
 export function urlCarriesValues(value: string): boolean {
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return false;
   try {
     const url = new URL(value);
-    return Boolean(url.search || url.username || url.password || url.hash);
+    return Boolean(
+      url.search ||
+        url.username ||
+        url.password ||
+        url.hash ||
+        pathHasParameters(url) ||
+        pathHasSecret(url),
+    );
   } catch {
     return USERINFO_URL.test(value);
   }
@@ -110,7 +149,27 @@ export function executableName(command: string): string {
   return posix.basename(win32.basename(command));
 }
 
-/** An address as it may be shown: origin and path (secret-looking segments masked), query keys. */
+/** A parameter name as it may be shown (a query key, a path parameter's name). */
+function shownKey(key: string): string {
+  return valueIsSecret(key) ? SECRET_MASK : encodeURIComponent(redactText(key)).slice(0, 60);
+}
+
+/** A path segment as it may be shown: masked when it looks like a key, parameter values ••••. */
+function maskedSegment(segment: string): string {
+  const [name = "", ...parameters] = segment.split(";");
+  const shown = secretSegment(name) ? SECRET_MASK : name;
+  const masked = parameters.map((parameter) => {
+    const equals = parameter.indexOf("=");
+    if (equals < 0) return SECRET_MASK;
+    return `${shownKey(decoded(parameter.slice(0, equals)))}=${SECRET_MASK}`;
+  });
+  return [shown, ...masked].join(";");
+}
+
+/**
+ * An address as it may be shown: origin and path (secret-looking segments masked, path
+ * parameter values ••••), query keys.
+ */
 export function maskedUrl(value: string): string {
   let url: URL;
   try {
@@ -121,10 +180,9 @@ export function maskedUrl(value: string): string {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return `${redactText(url.protocol)}//${SECRET_MASK}`;
   }
-  const base = maskSecretPath(`${url.origin}${url.pathname}`).display;
+  const base = `${url.origin}${url.pathname.split("/").map(maskedSegment).join("/")}`;
   const keys = [...new Set(url.searchParams.keys())].map(
-    (key) =>
-      `${valueIsSecret(key) ? SECRET_MASK : encodeURIComponent(redactText(key)).slice(0, 60)}=${SECRET_MASK}`,
+    (key) => `${shownKey(key)}=${SECRET_MASK}`,
   );
   return redactText(keys.length ? `${base}?${keys.join("&")}` : base);
 }
@@ -139,6 +197,42 @@ export function variableName(id: string): string {
   if (!name) return "SECRET";
   return /^[0-9]/.test(name) ? `_${name}` : name.slice(0, 120);
 }
+
+/** References and the rest of a word, in order: odd indexes are references. */
+const REFERENCE_SPLIT = /(\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*)/;
+
+/**
+ * A path built on references (${HOME_DIR}/servers/x.js): the direct target keeps it whole and
+ * asks only for the references; the display keeps the references and the separators.
+ */
+function withReferences(raw: string): { target: string; display: string } | null {
+  if (!variableReferences(raw).length || !/[\\/]/.test(raw)) return null;
+  const parts = raw.split(REFERENCE_SPLIT);
+  const literals = parts.filter((_, index) => index % 2 === 0);
+  const plainPath = (part: string) =>
+    part === "" || (/^[\w./\\~-]+$/.test(part) && !valueIsSecret(part) && !looksSecret(part));
+  if (!literals.every(plainPath)) return null;
+  const display = parts
+    .map((part, index) => (index % 2 ? part : part.replace(/[^\\/]+/g, SECRET_MASK)))
+    .join("");
+  return { target: raw, display };
+}
+
+/**
+ * Single-dash words that are options, not a letter with an attached value (-jar, -it): only
+ * these keep their letters; -Uadmin shows as -U••••.
+ */
+const SINGLE_DASH_WORDS = new Set([
+  "jar",
+  "cp",
+  "classpath",
+  "server",
+  "client",
+  "version",
+  "help",
+  "verbose",
+  "rm",
+]);
 
 export interface CommandWalk {
   /** The arguments for the direct flow: values as ${NAME}, flags, paths and the package kept. */
@@ -193,6 +287,8 @@ export function walkCommand(
 
   const value = (raw: string, flag: string | null): { target: string; display: string } => {
     if (REFERENCE_ONLY.test(raw) || namesOnly(raw)) return { target: raw, display: raw };
+    const referencedPath = withReferences(raw);
+    if (referencedPath) return referencedPath;
     if (STRUCTURAL.has(raw)) return { target: raw, display: raw };
     // A container image pinned by digest (name@sha256:…) is public, not a key.
     if (image !== null && raw === image && !valueIsSecret(raw.replace(DIGEST, ""))) {
@@ -246,6 +342,8 @@ export function walkCommand(
       url.hash ||
       (url.protocol !== "http:" && url.protocol !== "https:") ||
       maskSecretPath(`${url.origin}${url.pathname}`).secrets.length ||
+      pathHasSecret(url) ||
+      pathHasParameters(url) ||
       redactText(`${url.origin}${url.pathname}`) !== `${url.origin}${url.pathname}`
     ) {
       return { target: `\${${fresh("SECRET_URL")}}`, display };
@@ -306,9 +404,11 @@ export function walkCommand(
         display.push(`-${letter}=${shown.display}`);
         continue;
       }
-      // -it, -jar: letters only, a cluster of flags. -p<value> outside package runners and
-      // anything with digits or symbols carries a value.
-      if (/^[A-Za-z]+$/.test(rest) && !(letter === "p" && !packageRunner)) {
+      // -it, -jar: a known option or a short cluster of flags. Any other attached letters
+      // (-Uadmin), -p<value> outside package runners and anything with digits or symbols
+      // carry a value.
+      const cluster = SINGLE_DASH_WORDS.has(`${letter}${rest}`) || /^[a-z]{1,2}$/.test(`${rest}`);
+      if (/^[A-Za-z]+$/.test(rest) && cluster && !(letter === "p" && !packageRunner)) {
         target.push(arg);
         display.push(arg);
         continue;

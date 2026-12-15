@@ -948,6 +948,84 @@ describe("names-only display and value-free direct targets", () => {
     expect(JSON.stringify(signed)).not.toContain(CANARY);
   });
 
+  it("masks path parameters and short keys in a path, as an address and as an argument", () => {
+    const session = classify(
+      { server: "j", scope: null, url: `https://h/mcp;jsessionid=${CANARY}` },
+      label,
+    );
+    expect(session.entry).toMatchObject({
+      action: "direct",
+      display: "https://h/mcp;jsessionid=••••",
+    });
+    expect(session.direct).toEqual({ target: "https://h/mcp", headerNames: [] });
+    expect(session.openCandidate).toBeNull();
+    expect(session.definition).toBeNull();
+    expect(JSON.stringify(session)).not.toContain(CANARY);
+
+    const key = classify({ server: "k", scope: null, url: "https://h/mcp/sk_live_zzz" }, label);
+    expect(key.entry).toMatchObject({ action: "explain", display: "https://h/mcp/••••" });
+    expect(JSON.stringify(key)).not.toContain("sk_live_zzz");
+
+    for (const address of [`https://h/mcp;jsessionid=${CANARY}`, "https://h/mcp/sk_live_zzz"]) {
+      const argument = classify(
+        { server: "a", scope: null, command: "npx", args: ["-y", "mcp-remote", address] },
+        label,
+      );
+      expect(argument.entry.action, address).toBe("direct");
+      expect(argument.definition, address).toBeNull();
+      expect(argument.direct?.target, address).toBe(
+        `SECRET_URL= npx -y mcp-remote '${ref("SECRET_URL")}'`,
+      );
+      expect(JSON.stringify(argument), address).not.toContain(CANARY);
+      expect(JSON.stringify(argument), address).not.toContain("sk_live_zzz");
+    }
+  });
+
+  it("never shows letters attached to a short flag, but keeps known clusters", () => {
+    const result = classify(
+      { server: "u", scope: null, command: "/opt/srv", args: ["-Uadmin", "-Xsecretword", "-it"] },
+      label,
+    );
+    expect(result.entry.display).toBe("srv -U•••• -X•••• -it");
+    expect(result.direct?.target).not.toContain("admin");
+    expect(result.direct?.target).not.toContain("secretword");
+    expect(
+      definitionDisplay({
+        transport: "stdio",
+        command: "/usr/bin/java",
+        args: ["-jar", "/opt/s.jar", "-Uadmin"],
+        env: {},
+        package: null,
+        cwd: null,
+      }),
+    ).toBe("java -jar •••• -U••••");
+  });
+
+  it("keeps a path built on a reference whole in the direct target, asking only for it", () => {
+    const result = classify(
+      { server: "r", scope: null, command: "node", args: [`${ref("HOME_ZZ")}/zzzpath`] },
+      label,
+    );
+    expect(result.entry).toMatchObject({ action: "direct", secretNames: ["HOME_ZZ"] });
+    expect(result.entry.display).toBe(`node ${ref("HOME_ZZ")}/••••`);
+    expect(result.direct?.target).toBe(`HOME_ZZ= node '${ref("HOME_ZZ")}/zzzpath'`);
+  });
+
+  it("does not link a bare relative file without a folder (docker --env-file .env)", () => {
+    const result = classify(
+      {
+        server: "f",
+        scope: null,
+        command: "docker",
+        args: ["run", "--env-file", ".env", "img"],
+      },
+      label,
+    );
+    expect(result.entry.action).toBe("direct");
+    expect(result.definition).toBeNull();
+    expect(result.entry.reason).toContain("relative");
+  });
+
   it("stores a linked definition by names only, while the review keeps it exact", () => {
     const definition: OriginDefinition = {
       transport: "stdio",
