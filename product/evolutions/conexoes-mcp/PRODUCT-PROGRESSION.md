@@ -1,13 +1,15 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "ready_for_deploy"
-updated_at: "2026-12-14T14:45:00Z"
+status: "in_development"
+updated_at: "2026-12-15T10:20:00Z"
 ---
 
 # Product Progression — Conexões MCP de um operador
 
-> **Próximo alvo:** [Qualquer endereço ou comando, direto no Bastion](progression/qualquer-endereco-ou-comando.md) (fase 02A)
+> **Próximo alvo:** [MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md) (fase 02A2)
+>
+> Em 15/12/2026 o owner pediu para começar a próxima fase na ordem planejada. A fase 02A continua `delivered`; o Development começou a fase 02A2: linha e fase 02A2 `in_development`.
 >
 > Em 14/12/2026 o owner aprovou o plano de conectar qualquer MCP direto pelo Bastion e pediu para
 > seguir o fluxo. Em 14/12/2026 o Development começou a fase 02A: linha e fase 02A `in_development`. Em 14/12/2026 a fase 02A foi entregue: testes automatizados, validação independente e o exercício no Mac do owner passaram (servidor local de arquivos por comando confirmado, Notion por login no navegador, GitHub por token no campo seguro depois da explicação de que ele não aceita registro automático, leituras por um agente Claude e um Codex, e as três conexões e o login mantidos depois de reiniciar). Linha `ready_for_deploy`, fase 02A `delivered`. A fase 02 foi dividida em 02A, 02B e 02C, e a 02A é o alvo (na época, linha e fase 02A
@@ -29,7 +31,7 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 | --- | --- | --- | --- |
 | 01 | [Assistente de configuração e primeira ligação com o Codex](progression/assistente-e-primeira-ligacao-codex.md) | A pessoa pede numa conversa um MCP que já está no Codex, confirma a prévia, e qualquer agente lê um documento sintético por ele, sem novo login e sem nada copiado. Também traz todos os MCPs do Codex de uma vez, numa prévia única. | delivered |
 | 02A | [Qualquer endereço ou comando, direto no Bastion](progression/qualquer-endereco-ou-comando.md) | A pessoa cola um endereço ou um comando e o Bastion descobre o que o servidor exige: login no navegador, chave num campo seguro, nada, ou um comando local confirmado. A conexão aparece em "configurados direto" e qualquer agente a usa. | delivered |
-| 02A2 | [MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md) | A pessoa conecta um MCP que ela mesma fez, na própria máquina, na rede interna ou atrás de um login que ela controla, dizendo ela mesma como ele conecta: cabeçalhos, login com um cliente dela ou login informado à mão. | planned |
+| 02A2 | [MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md) | A pessoa conecta um MCP que ela mesma fez, na própria máquina, na rede interna ou atrás de um login que ela controla, dizendo ela mesma como ele conecta: cabeçalhos, login com um cliente dela ou login informado à mão. | in_development |
 | 02B | [Serviços com app próprio e catálogo de serviços conhecidos](progression/servicos-com-app-proprio-e-catalogo.md) | A pessoa escolhe um serviço num catálogo e é conduzida até a conexão, inclusive nos serviços que exigem um app criado por ela, como Google e Slack. | planned |
 | 02C | [Qualquer origem, inclusive ferramenta corporativa e plugins](progression/qualquer-origem-e-ferramenta-corporativa.md) | Conexões vira o lugar central com três grupos. A pessoa liga um ou todos os MCPs de outro programa, de um plugin ou de uma ferramenta corporativa. | planned |
 | 03 | [Conexões que se mantêm](progression/conexoes-que-se-mantem.md) | As conexões sobrevivem ao reinício, avisam quando um login vai vencer ou precisa ser refeito, ferramentas de mesmo nome mostram a origem, a pessoa remove uma ligação sem mexer na origem e vê, só para consulta, os MCPs configurados direto no Claude. | planned |
@@ -93,6 +95,9 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
   login com um cliente informado é a base do passo a passo da 02B. Com isso, esse login saiu da 02B
   e foi para a 02A2, e o passo a passo do Google vem uma fase depois. Os servidores da
   comunidade saíram do catálogo e foram para a [issue #51](https://github.com/luizbmendonca/openbot/issues/51). O brief da 02A não mudou.
+- Ajuste de 15/12/2026: `[DECIDED]` o owner pediu que a 02C (outras fontes) venha logo depois da
+  02A2, antes da 02B. A ordem de entrega passa a ser 02A2, 02C, 02B, 03. Enquanto a 02B não chega,
+  a 02C oferece como alternativa o cadastro direto das fases 02A e 02A2, sem o catálogo.
 - `[DECIDED]` Com conexão direta, um agente passa a poder escrever em serviços como Slack e Stripe.
   O owner confirmou em 14/12/2026 que o controle por agente e a confirmação de escrita vêm logo
   depois da 02B, com um modo de acesso total para quem não quiser ser perguntado a cada vez. Isso continua fora desta evolução. `[INFERRED]` Entra como evolução própria a partir da
