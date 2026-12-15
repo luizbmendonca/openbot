@@ -942,10 +942,13 @@ export class ConnectionsService {
     if (!pool || !this.#origins) {
       return textResult(false, `Bastion cannot run ${connection.name} in this build.`);
     }
+    const epoch = this.#epoch;
     const resolved = await this.#origins.resolve(reference);
+    if (this.#closed) return textResult(false, CLOSING_RESULT);
     if (resolved.kind === "blocked") {
       await pool.close(connection.id);
       const outcome = resolved.outcome;
+      if (this.#stale(epoch)) return textResult(false, CLOSING_RESULT);
       await this.#store.setState(connection.id, outcome).catch(() => undefined);
       this.#emit();
       return textResult(
@@ -964,8 +967,10 @@ export class ConnectionsService {
       }
       if (outcome.state === "needs-connect") {
         const auth = originAuthOutcome(label);
-        await this.#store.setState(connection.id, auth).catch(() => undefined);
-        this.#emit();
+        if (!this.#stale(epoch)) {
+          await this.#store.setState(connection.id, auth).catch(() => undefined);
+          this.#emit();
+        }
         return textResult(false, auth.reason ?? "The origin needs sign-in.");
       }
       if (outcome.failure === "transport" && !wasNotSent(error)) {
