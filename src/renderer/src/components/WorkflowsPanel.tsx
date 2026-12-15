@@ -10,6 +10,7 @@ import {
   sameDefinition,
   WORKFLOW_APP_OPEN_NOTICE,
   WORKFLOW_DRAFT_PROBLEMS,
+  WORKFLOW_EMAIL_NOT_CONNECTED,
   WORKFLOW_NAME_MAX,
   WORKFLOW_REVIEW_REASONS,
   WORKFLOW_RUN_STATE_LABELS,
@@ -111,6 +112,8 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
     }
     return [...groups.values()];
   });
+  /** A run as one word; "Failed", not "Needs action", when its step can no longer be retried. */
+  const stateOf = (run: WorkflowRun) => runState(run, retryStepBlock(run, workflows()) !== null);
   const openRun = createMemo(() => {
     const id = openRunId();
     return id ? (allRuns().find((run) => run.id === id) ?? null) : null;
@@ -327,7 +330,7 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
   function describeLastRun(workflow: Workflow): string {
     const run = props.board ? lastRun(props.board, workflow.id) : null;
     if (!run) return "No runs yet";
-    return `Last run: ${WORKFLOW_RUN_STATE_LABELS[runState(run)]} · ${new Date(
+    return `Last run: ${WORKFLOW_RUN_STATE_LABELS[stateOf(run)]} · ${new Date(
       run.createdAt,
     ).toLocaleString()}`;
   }
@@ -415,10 +418,10 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                                 </Show>
                               </span>
                               <span
-                                class={`connection-state workflow-run-state-${runState(run)}`}
+                                class={`connection-state workflow-run-state-${stateOf(run)}`}
                                 data-testid={`workflow-run-state-${run.id}`}
                               >
-                                {WORKFLOW_RUN_STATE_LABELS[runState(run)]}
+                                {WORKFLOW_RUN_STATE_LABELS[stateOf(run)]}
                               </span>
                               <span class="routine-row-actions">
                                 <button
@@ -808,6 +811,15 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
               />
               <span>Send the result by email</span>
             </label>
+            <Show when={current().emailResult && !props.emailAccount}>
+              <p
+                class="connection-reason workflow-warning"
+                role="status"
+                data-testid="workflow-email-warning"
+              >
+                {WORKFLOW_EMAIL_NOT_CONNECTED}
+              </p>
+            </Show>
             <Show when={editing()?.active}>
               <p class="connections-note">
                 Changing this option takes effect only after you activate again.

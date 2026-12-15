@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   activationBlock,
   frameRoutineReply,
+  isRunFinished,
   lastRun,
   observingSince,
   replyFrameSafe,
@@ -147,8 +148,17 @@ describe("runState and lastRun", () => {
     expect(runState(run("a", "completed", "starting"))).toBe("running");
     expect(runState(run("a", "completed", "running"))).toBe("running");
     expect(runState(run("a", "completed", "completed"))).toBe("completed");
-    expect(runState(run("a", "completed", "failed"))).toBe("failed");
-    expect(runState(run("a", "completed", "interrupted"))).toBe("failed");
+  });
+
+  it("says a failed or interrupted step needs action while it can be retried, else failed", () => {
+    expect(runState(run("a", "completed", "failed"))).toBe("needs-action");
+    expect(runState(run("a", "completed", "interrupted"))).toBe("needs-action");
+    expect(runState(run("a", "completed", "failed"), true)).toBe("failed");
+    expect(runState(run("a", "completed", "interrupted"), true)).toBe("failed");
+    // Retry never applies to a run whose input failed or that completed.
+    expect(runState(run("a", "failed", "pending"))).toBe("failed");
+    expect(runState(run("a", "completed", "completed"), true)).toBe("completed");
+    expect(isRunFinished(run("a", "completed", "interrupted"))).toBe(true);
   });
 
   it("finds the newest run of a workflow", () => {

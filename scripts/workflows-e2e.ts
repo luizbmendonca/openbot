@@ -397,7 +397,15 @@ function electronExecutable(context: Context): string {
 async function launch(context: Context): Promise<{ app: ElectronApplication; page: Page }> {
   const app = await _electron.launch({
     executablePath: electronExecutable(context),
-    args: [ROOT, `--user-data-dir=${context.userData}`, "--no-sandbox", "--password-store=basic"],
+    // The secret store must not be the real one: "--password-store=basic" covers Linux, and
+    // "--use-mock-keychain" macOS, where the real Keychain would block on its prompt.
+    args: [
+      ROOT,
+      `--user-data-dir=${context.userData}`,
+      "--no-sandbox",
+      "--password-store=basic",
+      "--use-mock-keychain",
+    ],
     env: context.env,
     cwd: context.root,
     timeout: 60_000,

@@ -272,7 +272,16 @@ describe("WorkflowsPanel", () => {
   it("warns that Gmail is not connected when the result goes by email, and still activates", async () => {
     renderPanel({ emailAccount: null });
     const form = await fillNewWorkflow();
+    // Nothing to warn about until the option is ticked.
+    expect(within(form).queryByText(/Gmail is not connected/)).not.toBeInTheDocument();
     await fireEvent.click(within(form).getByLabelText("Send the result by email"));
+    // Right under the checkbox, and again in the plan.
+    const beside = within(form).getByTestId("workflow-email-warning");
+    expect(beside).toBeVisible();
+    expect(beside).toHaveTextContent(/Gmail is not connected\. You can activate now/);
+    expect(beside.previousElementSibling).toContainElement(
+      within(form).getByLabelText("Send the result by email"),
+    );
     const plan = within(form).getByRole("region", { name: "Plan preview" });
     expect(within(plan).getByText(/to your own Gmail account\./)).toBeInTheDocument();
     expect(within(plan).getByText(/Gmail is not connected\. You can activate now/)).toBeVisible();
@@ -294,7 +303,8 @@ describe("WorkflowsPanel", () => {
     await fireEvent.click(within(form).getByLabelText("Send the result by email"));
     const plan = within(form).getByRole("region", { name: "Plan preview" });
     expect(within(plan).getByText(/person@example\.com/)).toBeInTheDocument();
-    expect(within(plan).queryByText(/Gmail is not connected/)).not.toBeInTheDocument();
+    expect(within(form).queryByText(/Gmail is not connected/)).not.toBeInTheDocument();
+    expect(within(form).queryByTestId("workflow-email-warning")).not.toBeInTheDocument();
   });
 
   it("edits an active workflow as a draft while the active version keeps running", async () => {
@@ -719,7 +729,13 @@ describe("WorkflowsPanel runs", () => {
       return runs[0];
     });
     const { onOpenStepSession } = renderPanel();
-    const view = await openRun();
+    // In the lists too, a run whose step can be retried asks for an action.
+    expect(await screen.findByText(/^Last run: Needs action · /)).toBeInTheDocument();
+    await fireEvent.click(await screen.findByRole("button", { name: "Runs of After the survey" }));
+    expect(await screen.findByTestId("workflow-run-state-run-1")).toHaveTextContent("Needs action");
+    await fireEvent.click(await screen.findByRole("button", { name: /^Open the run of / }));
+    const view = await screen.findByRole("region", { name: "Run of After the survey" });
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent("Needs action");
 
     const step = within(view).getByTestId("workflow-run-step");
     expect(step).toHaveTextContent("Interrupted");
@@ -769,6 +785,8 @@ describe("WorkflowsPanel runs", () => {
     );
     const { setBoard } = renderPanel();
     const view = await openRun();
+    // The step failed and can be retried: the run asks for an action, it did not end as failed.
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent("Needs action");
     await fireEvent.click(within(view).getByRole("button", { name: "Retry step" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("This step cannot be retried.");
 
@@ -856,6 +874,8 @@ describe("WorkflowsPanel runs", () => {
     const view = await openRun();
     const step = within(view).getByTestId("workflow-run-step");
     expect(within(step).queryByRole("button", { name: "Retry step" })).toBeNull();
+    // No retry is offered, so the run reads as failed, not as waiting for an action.
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent("Failed");
     expect(step).toHaveTextContent(
       "This workflow needs review, so its step cannot be retried yet.",
     );

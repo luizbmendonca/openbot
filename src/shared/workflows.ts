@@ -147,6 +147,8 @@ export type WorkflowRunState =
   | "queued"
   | "running"
   | "completed"
+  /** The step failed or was interrupted and "Retry step" is offered: the person can act. */
+  | "needs-action"
   | "failed"
   | "needs-review";
 
@@ -203,6 +205,7 @@ export const WORKFLOW_RUN_STATE_LABELS: Record<WorkflowRunState, string> = {
   queued: "Queued",
   running: "Running",
   completed: "Completed",
+  "needs-action": "Needs action",
   failed: "Failed",
   "needs-review": "Needs review",
 };
@@ -322,6 +325,10 @@ export interface WorkflowPlan {
   warnings: string[];
 }
 
+/** Shown wherever the result is set to go by e-mail while no Gmail account is connected. */
+export const WORKFLOW_EMAIL_NOT_CONNECTED =
+  "Gmail is not connected. You can activate now: each result waits to be sent until you connect Gmail in Email.";
+
 export const WORKFLOW_APP_OPEN_NOTICE =
   "Workflows run only while Bastion is open. A routine reply that arrives while it is closed does not start a run.";
 
@@ -348,9 +355,7 @@ export function workflowPlanPreview(
         : "The result is also sent by e-mail, once per run, to your own Gmail account. Activating approves these sends.",
     );
     if (!context.emailAccount) {
-      warnings.push(
-        "Gmail is not connected. You can activate now: each result waits to be sent until you connect Gmail in Email.",
-      );
+      warnings.push(WORKFLOW_EMAIL_NOT_CONNECTED);
     }
   } else {
     lines.push("The result is not sent by e-mail.");
@@ -358,8 +363,15 @@ export function workflowPlanPreview(
   return { lines, warnings };
 }
 
-/** A run's two lines (input, step) as one state. */
-export function runState(run: Pick<WorkflowRun, "input" | "step">): WorkflowRunState {
+/**
+ * A run's two lines (input, step) as one state. A step that failed or was interrupted reads
+ * "needs-action" while it can be retried, and "failed" once `retryBlocked` says it cannot (its
+ * workflow was removed or asks for review; see retryStepBlock).
+ */
+export function runState(
+  run: Pick<WorkflowRun, "input" | "step">,
+  retryBlocked = false,
+): WorkflowRunState {
   if (run.input.state === "waiting") return "waiting";
   if (run.input.state === "failed") return "failed";
   if (run.input.state === "needs-review") return "needs-review";
@@ -373,7 +385,7 @@ export function runState(run: Pick<WorkflowRun, "input" | "step">): WorkflowRunS
     case "completed":
       return "completed";
     default:
-      return "failed";
+      return retryBlocked ? "failed" : "needs-action";
   }
 }
 
@@ -419,7 +431,12 @@ export function observingSince(workflow: Workflow): string | null {
 /** True once nothing more happens to a run by itself (a failed step can still be retried). */
 export function isRunFinished(run: Pick<WorkflowRun, "input" | "step">): boolean {
   const state = runState(run);
-  return state === "completed" || state === "failed" || state === "needs-review";
+  return (
+    state === "completed" ||
+    state === "needs-action" ||
+    state === "failed" ||
+    state === "needs-review"
+  );
 }
 
 /** True when the step can be run again: it failed or was interrupted. */

@@ -5893,6 +5893,8 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  /* The same room under the panel's intro as the lists and the editor have. */
+  margin-top: 22px;
 }
 
 .workflow-run-header,
@@ -6007,6 +6009,7 @@ textarea {
 .workflow-run-state-queued,
 .workflow-run-state-running,
 .workflow-run-state-waiting,
+.workflow-run-state-needs-action,
 .workflow-line-state-queued,
 .workflow-line-state-starting,
 .workflow-line-state-running,

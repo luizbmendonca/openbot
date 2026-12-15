@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
 import {
+  retryStepBlock,
   runState,
   WORKFLOW_RUN_STATE_LABELS,
   type WorkflowBoard,
@@ -65,6 +66,10 @@ export function ResultsPanel(props: ResultsPanelProps) {
   const removed = (run: WorkflowRun) =>
     !props.board?.workflows.some((workflow) => workflow.id === run.workflowId);
 
+  /** As in Workflows: "Failed", not "Needs action", when the step can no longer be retried. */
+  const stateOf = (run: WorkflowRun) =>
+    runState(run, retryStepBlock(run, props.board?.workflows ?? []) !== null);
+
   onMount(() => {
     window.openbot.workflows
       .board()
@@ -128,8 +133,8 @@ export function ResultsPanel(props: ResultsPanelProps) {
                         {removed(run) ? " · workflow removed" : ""}
                       </small>
                     </div>
-                    <span class={`connection-state workflow-run-state-${runState(run)}`}>
-                      {WORKFLOW_RUN_STATE_LABELS[runState(run)]}
+                    <span class={`connection-state workflow-run-state-${stateOf(run)}`}>
+                      {WORKFLOW_RUN_STATE_LABELS[stateOf(run)]}
                     </span>
                   </div>
                   <p>{run.result?.text}</p>

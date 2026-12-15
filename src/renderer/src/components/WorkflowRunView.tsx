@@ -71,7 +71,7 @@ function Fact(props: { label: string; children: JSX.Element }) {
  */
 export function WorkflowRunView(props: WorkflowRunViewProps) {
   const run = () => props.run;
-  const state = () => runState(run());
+  const state = () => runState(run(), Boolean(props.retryBlocked));
   const agent = (botId: string) => props.agentName(botId) ?? "Deleted agent";
   const position = () => stepQueuePosition(props.runs, run());
   const stepSession = () => run().step.sessionId;
