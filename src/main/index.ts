@@ -369,6 +369,9 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.connectionsReconnect, (connectionId: unknown) =>
     service.reconnectConnection(requireString(connectionId, "connectionId")),
   );
+  handleTrusted(IPC_CHANNELS.connectionsDirectEdit, (connectionId: unknown) =>
+    service.editDirectConnection(requireString(connectionId, "connectionId")),
+  );
   handleTrusted(IPC_CHANNELS.connectionsRemove, (connectionId: unknown) =>
     service.removeConnection(requireString(connectionId, "connectionId")),
   );
@@ -1358,8 +1361,10 @@ function parseDirectConfigureInput(value: unknown): DirectConfigureInput {
   const clientSecret = text(value.clientSecret, "client secret", 8_192);
   const authorizationServer = text(value.authorizationServer, "provider address", 2_000);
   const scopes = text(value.scopes, "scopes", 1_000);
+  const address = text(value.address, "address", 2_000);
   return {
     form,
+    ...(address !== undefined ? { address } : {}),
     ...(headers ? { headers } : {}),
     ...(clientId !== undefined ? { clientId } : {}),
     ...(clientSecret !== undefined ? { clientSecret } : {}),

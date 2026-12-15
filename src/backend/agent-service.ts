@@ -778,6 +778,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#connections.reconnect(connectionId);
   }
 
+  editDirectConnection(connectionId: string): Promise<DirectAddSnapshot> {
+    return this.#connections.editDirect(connectionId);
+  }
+
   removeConnection(connectionId: string): Promise<ConnectionRemoveResult> {
     return this.#connections.remove(connectionId);
   }

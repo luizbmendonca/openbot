@@ -514,6 +514,15 @@ async function readMetadata(
   }
 }
 
+function withoutTrailingSlash(href: string): string {
+  return href.replace(/\/+$/, "");
+}
+
+/** The provider's metadata names another issuer than the address the person typed. */
+export function issuerMismatchMessage(host: string): string {
+  return `The provider at ${host} names a different issuer in its metadata, so Bastion won't use it. Enter the provider's issuer exactly as the service publishes it.`;
+}
+
 /**
  * The provider the person typed, as the SDK's discovery would have found it: a full metadata
  * address is read as is; an issuer is tried with RFC 8414, then OpenID Connect discovery, then as
@@ -546,13 +555,25 @@ export async function resolveAuthorizationServer(
     if (read.found) {
       checkAuthorizationServer(read.found);
       const issuer = typeof read.found.issuer === "string" ? read.found.issuer : null;
-      let authorizationServerUrl = path.includes("/.well-known/") ? typed.origin : typed.href;
-      if (issuer) {
+      // The typed address itself read as metadata: its issuer must be on the same origin.
+      const asMetadataUrl = candidate === typed;
+      let authorizationServerUrl = asMetadataUrl ? typed.origin : typed.href;
+      if (issuer !== null) {
+        let issuerUrl: URL | null = null;
         try {
-          if (isAllowedProviderUrl(new URL(issuer))) authorizationServerUrl = issuer;
+          issuerUrl = new URL(issuer);
         } catch {
-          // An unreadable issuer keeps the typed address.
+          issuerUrl = null;
         }
+        // RFC 8414 §3.3: metadata found from an issuer must name that same issuer.
+        const matches =
+          issuerUrl !== null &&
+          isAllowedProviderUrl(issuerUrl) &&
+          (asMetadataUrl
+            ? issuerUrl.origin === typed.origin
+            : withoutTrailingSlash(issuerUrl.href) === withoutTrailingSlash(typed.href));
+        if (!matches) throw new DirectLoginError(issuerMismatchMessage(typed.host), "sign-in");
+        authorizationServerUrl = issuer;
       }
       return { authorizationServerUrl, metadata: read.found };
     }

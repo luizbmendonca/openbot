@@ -2,7 +2,7 @@ import { checkResourceAllowed } from "@modelcontextprotocol/sdk/shared/auth-util
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import type { ConnectionFailure, DirectHttpTransport } from "../../shared/ipc";
 import { isRecord } from "../protocol";
-import { classifyDirectError } from "./direct-errors";
+import { classifyDirectError, credentialScopeMessage, insufficientScope } from "./direct-errors";
 import { DirectTargetError, type FetchFn, isAllowedDiscoveredUrl } from "./direct-url";
 
 /** What a direct HTTP server needs before Bastion can list its tools. */
@@ -14,7 +14,8 @@ export type ProbeResult =
   | { kind: "no-registration"; authorizationServer: string }
   /** The server refuses unauthenticated requests and advertises no sign-in: an access key. */
   | { kind: "key" }
-  | { kind: "failed"; failure: ConnectionFailure; reason: string };
+  /** `scope`: the headers sent were refused for a missing permission (403 insufficient_scope). */
+  | { kind: "failed"; failure: ConnectionFailure; reason: string; scope?: string | null };
 
 /** What the server's challenge told about its sign-in, for the login to start from. */
 export interface OAuthDiscovery {
@@ -77,6 +78,8 @@ export async function probeServer(url: string, options: ProbeOptions): Promise<P
         : incompatible(`${options.label} did not answer as an MCP server; check the address.`);
     }
     await response.body?.cancel().catch(() => undefined);
+    const lacking = scopeRefusal(response, options);
+    if (lacking) return lacking;
     if (response.status === 401 || response.status === 403) {
       return await discoverAuth(url, response, options, signal);
     }
@@ -109,6 +112,8 @@ async function probeSse(
   abort.abort();
   await response.body?.cancel().catch(() => undefined);
   if (response.ok && type.includes("text/event-stream")) return { kind: "open", transport: "sse" };
+  const lacking = scopeRefusal(response, options);
+  if (lacking) return lacking;
   if (response.status === 401 || response.status === 403) {
     return discoverAuth(url, response, options, signal);
   }
@@ -118,6 +123,22 @@ async function probeSse(
     );
   }
   return classified(response.status, options.label);
+}
+
+/**
+ * Headers the person entered that the server refused for a missing permission (403
+ * insufficient_scope): the scope is named; without headers it is a sign-in challenge as usual.
+ */
+function scopeRefusal(response: Response, options: ProbeOptions): ProbeResult | null {
+  if (!options.headers || !Object.keys(options.headers).length) return null;
+  const scope = insufficientScope(response);
+  if (scope === undefined) return null;
+  return {
+    kind: "failed",
+    failure: "authorization",
+    reason: credentialScopeMessage(options.label, scope),
+    scope,
+  };
 }
 
 /** A metadata document: read, absent (404 and the like), unreachable, or at a refused address. */

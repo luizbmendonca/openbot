@@ -101,6 +101,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   // The add dialog is open before any flow exists (while the person types the address).
   const [adding, setAdding] = createSignal(false);
   const [reconnecting, setReconnecting] = createSignal<string | null>(null);
+  const [editingId, setEditingId] = createSignal<string | null>(null);
   const [confirmRemove, setConfirmRemove] = createSignal<string | null>(null);
   const [removing, setRemoving] = createSignal(false);
   const [removedNote, setRemovedNote] = createSignal("");
@@ -287,6 +288,22 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     }
   }
 
+  async function edit(connectionId: string): Promise<void> {
+    if (editingId()) return;
+    setEditingId(connectionId);
+    setError("");
+    setSavedBatch(null);
+    setRemovedNote("");
+    try {
+      props.onDirectFlowChange(await window.openbot.connections.editDirect(connectionId));
+      setAdding(true);
+    } catch (cause) {
+      setError(errorMessage(cause, "Bastion could not open this connection to edit."));
+    } finally {
+      setEditingId(null);
+    }
+  }
+
   async function remove(connection: McpConnection): Promise<void> {
     if (removing()) return;
     setRemoving(true);
@@ -421,10 +438,12 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                             connection={connection}
                             retesting={retesting()}
                             reconnecting={reconnecting()}
+                            editing={editingId()}
                             confirmingRemove={confirmRemove() === connection.id}
                             removing={removing()}
                             onRetest={() => void retest(connection.id)}
                             onReconnect={() => void reconnect(connection.id)}
+                            onEdit={() => void edit(connection.id)}
                             onAskRemove={() => {
                               setRemovedNote("");
                               setConfirmRemove(connection.id);
@@ -716,10 +735,12 @@ interface DirectRowProps {
   connection: McpConnection;
   retesting: string | null;
   reconnecting: string | null;
+  editing: string | null;
   confirmingRemove: boolean;
   removing: boolean;
   onRetest: () => void;
   onReconnect: () => void;
+  onEdit: () => void;
   onAskRemove: () => void;
   onKeep: () => void;
   onRemove: () => void;
@@ -731,12 +752,18 @@ function DirectRow(props: DirectRowProps) {
   const address = () =>
     props.connection.reference.kind === "direct" ? directAddress(props.connection.reference) : "";
   const needsConnect = () => props.connection.state === "needs-connect";
+  const isAddress = () =>
+    props.connection.reference.kind === "direct" &&
+    props.connection.reference.transport !== "stdio";
   const access = () => {
     const reference = props.connection.reference;
     if (reference.kind !== "direct" || reference.transport === "stdio") return null;
     const parts: string[] = [];
     if (reference.headers?.length) parts.push(`Headers: ${reference.headers.join(", ")}`);
-    if (reference.login) parts.push(`Signs in with your app ${reference.login.clientId}`);
+    const login = reference.login;
+    if (login?.client === "own") parts.push(`Signs in with your app ${login.clientId}`);
+    if (login?.authorizationServer) parts.push(`Provider: ${login.authorizationServer}`);
+    if (login?.scopes) parts.push(`Scopes: ${login.scopes}`);
     return parts.length ? parts.join(" · ") : null;
   };
   return (
@@ -811,6 +838,17 @@ function DirectRow(props: DirectRowProps) {
               ? "Connect again"
               : "Reconnect"}
         </button>
+        <Show when={isAddress()}>
+          <button
+            type="button"
+            class="mac-permission-action"
+            aria-label={`Edit ${name()}`}
+            disabled={props.editing !== null || props.reconnecting !== null}
+            onClick={props.onEdit}
+          >
+            {props.editing === props.connection.id ? "Opening…" : "Edit"}
+          </button>
+        </Show>
         <button
           type="button"
           class="mac-permission-action"

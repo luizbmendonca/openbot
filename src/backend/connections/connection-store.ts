@@ -208,13 +208,17 @@ export class ConnectionStore {
       );
     }
     const reference = cleanDirectReference(input.reference);
-    // A reconnect keeps its record even when the server now answers on another transport.
-    const existing =
-      this.findDirect(reference) ??
+    // A reconnect or an edit keeps its record even when the server now answers on another
+    // transport or address; another record with the same address is never overwritten by it.
+    const byId =
       this.#state.connections.find(
         (candidate) => candidate.id === input.id && candidate.reference.kind === "direct",
-      ) ??
-      null;
+      ) ?? null;
+    const byKey = this.findDirect(reference);
+    if (byId && byKey && byKey.id !== byId.id) {
+      throw new Error("Another connection already uses this address.");
+    }
+    const existing = byId ?? byKey;
     const record: McpConnection = {
       id: existing?.id ?? input.id ?? `conn_${randomUUID()}`,
       name: requiredText(redactText(input.name), "Connection name", 120),

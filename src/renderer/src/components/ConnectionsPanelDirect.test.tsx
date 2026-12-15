@@ -133,6 +133,24 @@ beforeEach(() => {
         startDirect: vi.fn().mockResolvedValue({ ...FLOW, stage: "probing", reconnectOf: null }),
         cancelDirect: vi.fn().mockResolvedValue(undefined),
         reconnect: vi.fn().mockResolvedValue(FLOW),
+        editDirect: vi.fn().mockResolvedValue({
+          ...FLOW,
+          stage: "choose-method",
+          reconnectOf: null,
+          editOf: "conn_notes",
+          canChooseMethod: true,
+          config: {
+            form: "login",
+            headers: [
+              { name: "X-Proxy-Client", hasValue: true },
+              { name: "X-Proxy-Token", hasValue: true },
+            ],
+            clientId: "notes-app-SYNTH",
+            hasClientSecret: false,
+            authorizationServer: null,
+            scopes: null,
+          },
+        }),
         remove: vi.fn().mockResolvedValue({
           revokeHint: "You may also revoke Bastion's access in the service's settings.",
         }),
@@ -226,5 +244,46 @@ describe("ConnectionsPanel direct connections", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText("Synthetic Notes")).toBeNull();
+  });
+
+  it("edits an address connection in place; a command has no Edit", async () => {
+    renderPanel(CODEX_MISSING, [DIRECT_HTTP, DIRECT_COMMAND]);
+    const direct = screen.getByRole("list", { name: "Configured directly in Bastion" });
+    const files = within(direct).getByText("Synthetic Files").closest("li") as HTMLElement;
+    expect(within(files).queryByRole("button", { name: "Edit Synthetic Files" })).toBeNull();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Edit Synthetic Notes" }));
+    expect(api().editDirect).toHaveBeenCalledWith("conn_notes");
+    const dialog = await screen.findByRole("region", { name: "Add a server" });
+    expect(within(dialog).getByRole("heading", { name: "Edit connection" })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Server address")).toHaveValue(
+      "https://notes.example.test/mcp",
+    );
+    expect(within(dialog).getByLabelText("Client ID")).toHaveValue("notes-app-SYNTH");
+    expect(within(dialog).getByLabelText("Header 2 name")).toHaveValue("X-Proxy-Token");
+  });
+
+  it("names a provider and scopes for a sign-in with a client Bastion registered", () => {
+    renderPanel(CODEX_MISSING, [
+      {
+        ...DIRECT_HTTP,
+        reference: {
+          kind: "direct",
+          transport: "streamable-http",
+          url: "https://notes.example.test/mcp",
+          auth: "oauth",
+          login: {
+            client: "registered",
+            clientId: "dcr-client-SYNTH",
+            authorizationServer: "https://login.example.test",
+            scopes: "read write",
+          },
+        },
+      },
+    ]);
+    expect(
+      screen.getByText("Provider: https://login.example.test · Scopes: read write"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Signs in with your app/)).toBeNull();
   });
 });

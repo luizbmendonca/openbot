@@ -61,6 +61,7 @@ export const IPC_CHANNELS = {
   connectionsDirectConfirm: "connections:direct-confirm",
   connectionsDirectCancel: "connections:direct-cancel",
   connectionsReconnect: "connections:reconnect",
+  connectionsDirectEdit: "connections:direct-edit",
   connectionsRemove: "connections:remove",
   browserOpen: "browser:open",
   browserActivate: "browser:activate",
@@ -1174,6 +1175,11 @@ export interface ConnectionsDesktopApi {
   cancelDirect: (flowId: string) => Promise<void>;
   /** Starts the same add flow for an existing direct connection, to replace its access. */
   reconnect: (connectionId: string) => Promise<DirectAddSnapshot>;
+  /**
+   * Opens a direct HTTP connection's method, prefilled from what is saved (never a secret value),
+   * to change it; saving tests it again and keeps the same connection.
+   */
+  editDirect: (connectionId: string) => Promise<DirectAddSnapshot>;
   /** Removes a connection and, for a direct one, its saved access. */
   remove: (connectionId: string) => Promise<ConnectionRemoveResult>;
 }
@@ -1256,6 +1262,8 @@ export interface DirectConfigView {
 /** What the person entered in the choose-method step; values only come from secure fields. */
 export interface DirectConfigureInput {
   form: DirectConfigForm;
+  /** Editing only: the new address; omitted or unchanged keeps the saved one. */
+  address?: string;
   /** Headers to send; an omitted value keeps the one Bastion already holds for that name. */
   headers?: Array<{ name: string; value?: string }>;
   clientId?: string;

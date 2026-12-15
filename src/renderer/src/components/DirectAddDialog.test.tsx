@@ -666,4 +666,89 @@ describe("DirectAddDialog", () => {
     expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
   });
+
+  it("keeps typed header rows when switching between headers, sign-in and open", async () => {
+    renderDialog(CHOOSE);
+    await fireEvent.input(screen.getByLabelText("Header 1 name"), {
+      target: { value: "X-Proxy-Token" },
+    });
+    await fireEvent.input(screen.getByLabelText("Header 1 value"), { target: { value: SECRET } });
+    await fireEvent.click(screen.getByRole("radio", { name: "Sign in through the browser" }));
+    expect(screen.getByText("Headers in front of the sign-in (optional)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Header 1 name")).toHaveValue("X-Proxy-Token");
+    expect(screen.getByLabelText("Header 1 value")).toHaveValue(SECRET);
+    await fireEvent.click(screen.getByRole("radio", { name: "No sign-in" }));
+    await fireEvent.click(screen.getByRole("radio", { name: "Headers" }));
+    expect(screen.getByText("Headers Bastion sends on every request")).toBeInTheDocument();
+    const value = screen.getByLabelText("Header 1 value") as HTMLInputElement;
+    expect(value).toHaveValue(SECRET);
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(api().configureDirect).toHaveBeenCalledWith("flow_synthetic", {
+      form: "headers",
+      headers: [{ name: "X-Proxy-Token", value: SECRET }],
+    });
+    expect(value.value).toBe("");
+  });
+
+  const EDIT: DirectAddSnapshot = {
+    ...CHOOSE,
+    editOf: "conn_direct",
+    explanation: "Change how Bastion connects to this server.",
+    config: {
+      form: "login",
+      headers: [{ name: "X-Proxy-Token", hasValue: true }],
+      clientId: "own-client-SYNTH",
+      hasClientSecret: true,
+      authorizationServer: null,
+      scopes: "read",
+    },
+  };
+
+  it("edits a saved connection prefilled, sending only what changed", async () => {
+    // Bastion answers with the same step (for example a refused test), so the form stays.
+    api().configureDirect.mockResolvedValue(EDIT);
+    renderDialog(EDIT);
+    expect(screen.getByRole("heading", { name: "Edit connection" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Server address")).toHaveValue(EDIT.target);
+    expect(screen.getByRole("radio", { name: "Sign in through the browser" })).toBeChecked();
+    expect(screen.getByLabelText("Header 1 name")).toHaveValue("X-Proxy-Token");
+    expect((screen.getByLabelText("Header 1 value") as HTMLInputElement).placeholder).toBe(
+      "Saved; leave empty to keep",
+    );
+    expect(screen.getByLabelText("Client ID")).toHaveValue("own-client-SYNTH");
+    expect((screen.getByLabelText("Client secret") as HTMLInputElement).placeholder).toBe(
+      "Saved; leave empty to keep",
+    );
+    expect(screen.getByLabelText("Scopes")).toHaveValue("read");
+
+    // Unchanged: no address is sent and the saved values stay.
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(api().configureDirect).toHaveBeenLastCalledWith("flow_synthetic", {
+      form: "login",
+      headers: [{ name: "X-Proxy-Token" }],
+      clientId: "own-client-SYNTH",
+      scopes: "read",
+    });
+    await waitFor(() => expect(screen.getByLabelText("Server address")).toBeEnabled());
+
+    await fireEvent.input(screen.getByLabelText("Server address"), {
+      target: { value: "https://other.example.test/mcp" },
+    });
+    await fireEvent.input(screen.getByLabelText("Header 1 value"), { target: { value: SECRET } });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(api().configureDirect).toHaveBeenLastCalledWith("flow_synthetic", {
+      form: "login",
+      address: "https://other.example.test/mcp",
+      headers: [{ name: "X-Proxy-Token", value: SECRET }],
+      clientId: "own-client-SYNTH",
+      scopes: "read",
+    });
+    expect(screen.getByLabelText("Header 1 value")).toHaveValue("");
+  });
+
+  it("saves an edit's preview as changes", () => {
+    renderDialog({ ...EDIT, stage: "preview", preview: PREVIEW });
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Edit connection" })).toBeInTheDocument();
+  });
 });

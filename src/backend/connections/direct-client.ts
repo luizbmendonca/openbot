@@ -437,7 +437,7 @@ export class DirectClientPool {
       const scope = insufficientScope(response);
       if (scope === undefined) return response;
       await response.body?.cancel().catch(() => undefined);
-      throw new DirectScopeError(new URL(target.url).host, scope);
+      throw new DirectScopeError(new URL(target.url).host, scope, target.auth === "oauth");
     };
     return async (input, init) => {
       if (target.auth !== "oauth") return checkScope(await send(input, init, access.secret));

@@ -309,8 +309,21 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
 
   return (
     <section class="direct-add" aria-label="Add a server">
-      <h2>{props.flow?.reconnectOf ? "Connect again" : "Add a server"}</h2>
-      <Show when={view() !== "enter" && view() !== "confirm-command" && props.flow?.target}>
+      <h2>
+        {props.flow?.editOf
+          ? "Edit connection"
+          : props.flow?.reconnectOf
+            ? "Connect again"
+            : "Add a server"}
+      </h2>
+      <Show
+        when={
+          view() !== "enter" &&
+          view() !== "confirm-command" &&
+          !(view() === "choose-method" && props.flow?.editOf) &&
+          props.flow?.target
+        }
+      >
         {(target) => <p class="direct-add-target">{target()}</p>}
       </Show>
 
@@ -428,6 +441,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
         {(flow) => (
           <MethodForm
             config={flow().config}
+            address={props.flow?.editOf ? props.flow.target : null}
             explanation={flow().explanation}
             redirectUrl={flow().redirectUrl}
             busy={busy()}
@@ -578,6 +592,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
           <DirectPreview
             item={item()}
             busy={busy()}
+            editing={Boolean(props.flow?.editOf)}
             onCancel={() => void cancel()}
             onConnect={() => void confirm()}
           />
@@ -643,6 +658,8 @@ function RedirectUrl(props: { url: string }) {
 
 interface MethodFormProps {
   config: DirectConfigView | null;
+  /** Editing a saved connection: its address, which the person may change; null otherwise. */
+  address: string | null;
   explanation: string | null;
   redirectUrl: string | null;
   busy: boolean;
@@ -738,6 +755,7 @@ function MethodForm(props: MethodFormProps) {
   const [clientId, setClientId] = createSignal(props.config?.clientId ?? "");
   const [provider, setProvider] = createSignal(props.config?.authorizationServer ?? "");
   const [scopes, setScopes] = createSignal(props.config?.scopes ?? "");
+  const [address, setAddress] = createSignal(props.address ?? "");
   const [localError, setLocalError] = createSignal("");
   const valueInputs = new Map<number, HTMLInputElement>();
   let secretInput: HTMLInputElement | undefined;
@@ -756,6 +774,15 @@ function MethodForm(props: MethodFormProps) {
         setScopes(config?.scopes ?? "");
         setLocalError("");
       },
+      { defer: true },
+    ),
+  );
+
+  // The address Bastion holds now (after a check); what the person typed stays on a mistake.
+  createEffect(
+    on(
+      () => props.address,
+      (value) => setAddress(value ?? ""),
       { defer: true },
     ),
   );
@@ -793,8 +820,14 @@ function MethodForm(props: MethodFormProps) {
 
   function submit(): void {
     setLocalError("");
+    const typed = address().trim();
+    const changed = props.address !== null && typed !== props.address ? { address: typed } : {};
+    if (props.address !== null && !typed) {
+      setLocalError("Enter the server's address.");
+      return;
+    }
     if (form() === "open") {
-      props.onSubmit({ form: "open" });
+      props.onSubmit({ form: "open", ...changed });
       return;
     }
     const read = readRows();
@@ -804,7 +837,7 @@ function MethodForm(props: MethodFormProps) {
       return;
     }
     if (form() === "headers") {
-      props.onSubmit({ form: "headers", headers: takeHeaders(read, false) });
+      props.onSubmit({ form: "headers", ...changed, headers: takeHeaders(read, false) });
       return;
     }
     const headers = takeHeaders(read, true);
@@ -815,6 +848,7 @@ function MethodForm(props: MethodFormProps) {
     const pinned = scopes().trim();
     props.onSubmit({
       form: "login",
+      ...changed,
       ...(headers.length ? { headers } : {}),
       ...(id ? { clientId: id } : {}),
       ...(secret ? { clientSecret: secret } : {}),
@@ -823,9 +857,18 @@ function MethodForm(props: MethodFormProps) {
     });
   }
 
-  const HeaderRows = (rowProps: { legend: string; note: string }) => (
-    <fieldset class="direct-add-headers">
-      <legend>{rowProps.legend}</legend>
+  // One set of header rows for both methods that send headers: switching keeps what was typed.
+  const headerLegend = () =>
+    form() === "login"
+      ? "Headers in front of the sign-in (optional)"
+      : "Headers Bastion sends on every request";
+  const headerNote = () =>
+    form() === "login"
+      ? "For a server behind an access proxy: these headers go with every request to the server's own address, never to another one. Values are stored encrypted on this computer and never shown again."
+      : "Values are stored encrypted on this computer and never shown again. For an access key in Authorization, a value without a scheme is sent as Bearer.";
+  const headerRows = (
+    <fieldset class="direct-add-headers" hidden={form() === "open"}>
+      <legend>{headerLegend()}</legend>
       <For each={rows()}>
         {(row, index) => (
           <div class="direct-add-header-row">
@@ -879,7 +922,7 @@ function MethodForm(props: MethodFormProps) {
       >
         Add header
       </button>
-      <small class="connections-note">{rowProps.note}</small>
+      <small class="connections-note">{headerNote()}</small>
       <StorageWarning blocked={props.storageBlocked} />
     </fieldset>
   );
@@ -896,6 +939,20 @@ function MethodForm(props: MethodFormProps) {
       >
         <Show when={props.explanation}>
           {(explanation) => <p class="direct-add-explanation">{explanation()}</p>}
+        </Show>
+        <Show when={props.address !== null}>
+          <label class="direct-add-address">
+            <span>Address</span>
+            <input
+              type="text"
+              autocomplete="off"
+              spellcheck={false}
+              aria-label="Server address"
+              value={address()}
+              disabled={props.busy}
+              onInput={(event) => setAddress(event.currentTarget.value)}
+            />
+          </label>
         </Show>
         <fieldset class="direct-add-method-choice">
           <legend>How this server connects</legend>
@@ -923,13 +980,6 @@ function MethodForm(props: MethodFormProps) {
           <p class="connections-note">
             Anyone who can reach this server can use it. Bastion lists its tools before you save.
           </p>
-        </Show>
-
-        <Show when={form() === "headers"}>
-          <HeaderRows
-            legend="Headers Bastion sends on every request"
-            note="Values are stored encrypted on this computer and never shown again. For an access key in Authorization, a value without a scheme is sent as Bearer."
-          />
         </Show>
 
         <Show when={form() === "login"}>
@@ -998,11 +1048,9 @@ function MethodForm(props: MethodFormProps) {
               empty to ask for what the server suggests.
             </small>
           </fieldset>
-          <HeaderRows
-            legend="Headers in front of the sign-in (optional)"
-            note="For a server behind an access proxy: these headers go with every request to the server's own address, never to another one. Values are stored encrypted on this computer and never shown again."
-          />
         </Show>
+
+        {headerRows}
 
         <Show when={localError()}>
           <p class="initial-setup-error" role="alert">
@@ -1161,6 +1209,8 @@ function CommandConfirm(props: CommandConfirmProps) {
 interface DirectPreviewProps {
   item: ConnectionPreviewItem;
   busy: boolean;
+  /** Saving changes to an existing connection. */
+  editing: boolean;
   onCancel: () => void;
   onConnect: () => void;
 }
@@ -1232,7 +1282,13 @@ function DirectPreview(props: DirectPreviewProps) {
           disabled={props.busy}
           onClick={props.onConnect}
         >
-          {props.busy ? "Connecting…" : "Connect"}
+          {props.busy
+            ? props.editing
+              ? "Saving…"
+              : "Connecting…"
+            : props.editing
+              ? "Save changes"
+              : "Connect"}
         </button>
       </div>
     </section>

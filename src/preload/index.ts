@@ -128,6 +128,8 @@ const openbotApi: OpenBotDesktopApi = {
     cancelDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectCancel, flowId),
     reconnect: (connectionId) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsReconnect, connectionId),
+    editDirect: (connectionId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectEdit, connectionId),
     remove: (connectionId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsRemove, connectionId),
   },
   browser: {

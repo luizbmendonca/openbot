@@ -169,4 +169,48 @@ describe("ConnectionStore", () => {
     await writeFile(join(root, "connections.json"), JSON.stringify({ version: 9 }));
     await expect(new ConnectionStore(root).initialize()).rejects.toThrow(/corrupt/);
   });
+
+  it("keeps an edited direct record by id and never lets it take another record's address", async () => {
+    const store = new ConnectionStore(root);
+    await store.initialize();
+    const direct = (url: string) => ({
+      kind: "direct" as const,
+      transport: "streamable-http" as const,
+      url,
+      auth: "open" as const,
+    });
+    const a = await store.upsertDirect({
+      name: "A",
+      reference: direct("https://a.example.test/mcp"),
+      tools: [],
+      testRead: null,
+    });
+    const b = await store.upsertDirect({
+      name: "B",
+      reference: direct("https://b.example.test/mcp"),
+      tools: [],
+      testRead: null,
+    });
+    // A new address on the same id updates that record.
+    const moved = await store.upsertDirect({
+      id: a.id,
+      name: "A",
+      reference: direct("https://c.example.test/mcp"),
+      tools: [],
+      testRead: null,
+    });
+    expect(moved.id).toBe(a.id);
+    expect(store.list()).toHaveLength(2);
+    await expect(
+      store.upsertDirect({
+        id: a.id,
+        name: "A",
+        reference: direct("https://b.example.test/mcp/"),
+        tools: [],
+        testRead: null,
+      }),
+    ).rejects.toThrow("Another connection already uses this address.");
+    expect(store.get(b.id)?.name).toBe("B");
+    expect(store.get(a.id)?.reference).toMatchObject({ url: "https://c.example.test/mcp" });
+  });
 });

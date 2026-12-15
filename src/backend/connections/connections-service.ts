@@ -194,16 +194,35 @@ export class ConnectionsService {
         connection.id,
       );
     }
-    if (reference.secretAddress) {
-      const saved = await this.#direct?.secrets.get(addressSecretId(connection.id));
+    return this.direct.start(await this.#savedAddress(connection.id, reference), connection.id);
+  }
+
+  /**
+   * Opens a direct HTTP connection's method to change it, prefilled from what is saved; nothing
+   * is contacted until the person continues, and saving keeps the same connection.
+   */
+  async editDirect(connectionId: string): Promise<DirectAddSnapshot> {
+    const connection = this.#store.get(connectionId);
+    if (!connection) throw new Error(`Unknown connection: ${connectionId}`);
+    const reference = connection.reference;
+    if (reference.kind !== "direct" || reference.transport === "stdio") {
+      throw new Error("Only a server added by its address is edited here.");
+    }
+    return this.direct.edit(connection.id, await this.#savedAddress(connection.id, reference));
+  }
+
+  /** A saved direct address in full: a secret one comes from the vault. */
+  async #savedAddress(id: string, reference: DirectReference): Promise<string> {
+    if (reference.transport !== "stdio" && reference.secretAddress) {
+      const saved = await this.#direct?.secrets.get(addressSecretId(id));
       if (saved?.kind !== "url") {
         throw new Error(
           "Bastion no longer has this server's full address on this computer. Remove it and add it again with its address.",
         );
       }
-      return this.direct.start(saved.url, connection.id);
+      return saved.url;
     }
-    return this.direct.start(directAddress(reference), connection.id);
+    return directAddress(reference);
   }
 
   /**

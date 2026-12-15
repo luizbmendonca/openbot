@@ -69,6 +69,8 @@ export interface FakeMcpServer {
   requiredHeaders: Record<string, string>;
   /** Makes list_items answer with isError. */
   failReads: boolean;
+  /** Makes every MCP request (any mode) answer 403 insufficient_scope naming this scope. */
+  forbiddenScope: string | null;
   /** Sign-in (oauth mode): what the authorization server saw and how it answers. */
   oauth: FakeOAuthState;
   close: () => Promise<void>;
@@ -171,6 +173,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     receivedHeaders: [],
     requiredHeaders: { ...options.requiredHeaders },
     failReads: false,
+    forbiddenScope: null,
     oauth: {
       registrations: 0,
       authorizeRequests: [],
@@ -443,6 +446,13 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     const required = Object.entries(fake.requiredHeaders);
     if (required.some(([name, value]) => received[name.toLowerCase()] !== value)) {
       return send(response, 401, "application/json", '{"error":"unauthorized"}');
+    }
+    if (fake.forbiddenScope) {
+      response.setHeader(
+        "www-authenticate",
+        `Bearer error="insufficient_scope", scope="${fake.forbiddenScope}"`,
+      );
+      return send(response, 403, "application/json", '{"error":"insufficient_scope"}');
     }
     const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
     const signedIn = bearer === fake.key || (oauthMode() && fake.oauth.accessTokens.has(bearer));

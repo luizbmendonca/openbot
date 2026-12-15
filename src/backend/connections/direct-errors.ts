@@ -40,15 +40,24 @@ export class DirectMissingSecretError extends DirectAuthError {
 export class DirectScopeError extends DirectAuthError {
   readonly scope: string | null;
 
-  constructor(label: string, scope: string | null) {
-    super(
-      scope
-        ? `${label} needs the permission (scope) "${scope}", which this sign-in did not get. Sign in again asking for it (pin it in Scopes if you pinned scopes).`
-        : `${label} refused this sign-in for missing permissions (scopes). Sign in again with the scopes the service needs.`,
-    );
+  constructor(label: string, scope: string | null, signIn = true) {
+    super(signIn ? signInScopeMessage(label, scope) : credentialScopeMessage(label, scope));
     this.name = "DirectScopeError";
     this.scope = scope;
   }
+}
+
+function signInScopeMessage(label: string, scope: string | null): string {
+  return scope
+    ? `${label} needs the permission (scope) "${scope}", which this sign-in did not get. Sign in again asking for it (pin it in Scopes if you pinned scopes).`
+    : `${label} refused this sign-in for missing permissions (scopes). Sign in again with the scopes the service needs.`;
+}
+
+/** A key or headers that lack a permission: the service has to grant it, Bastion cannot. */
+export function credentialScopeMessage(label: string, scope: string | null): string {
+  return scope
+    ? `${label} needs the permission (scope) "${scope}", which these credentials do not have. Ask the service for access that includes it, then enter the new values.`
+    : `${label} refused these credentials for missing permissions (scopes). Ask the service for access with the permissions it needs.`;
 }
 
 /**
