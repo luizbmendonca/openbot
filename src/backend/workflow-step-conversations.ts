@@ -217,6 +217,24 @@ export class WorkflowStepConversations {
     return saved;
   }
 
+  /**
+   * Deletes the saved chats of these sessions: their runs left the history. One failing never
+   * stops the others, and nothing is thrown.
+   */
+  async forget(sessionIds: string[]): Promise<void> {
+    for (const sessionId of sessionIds) {
+      const timer = this.#timers.get(sessionId);
+      if (timer) clearTimeout(timer);
+      this.#timers.delete(sessionId);
+      this.#live.delete(sessionId);
+      try {
+        await this.#store?.remove(sessionId);
+      } catch (error) {
+        console.error("Workflow step conversation could not be deleted:", error);
+      }
+    }
+  }
+
   /** Saves every chat now (on quit). */
   async flush(): Promise<void> {
     for (const [sessionId, timer] of this.#timers) {

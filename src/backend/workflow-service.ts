@@ -56,6 +56,11 @@ export interface WorkflowPorts {
   botExists: (botId: string) => boolean;
   /** Runs the steps. Without it a step stays queued. */
   steps?: WorkflowStepRunner;
+  /**
+   * Deletes what is kept of these step sessions: their runs left the history. Best effort: a
+   * failure here never fails, or undoes, the update that dropped the runs.
+   */
+  forgetSessions?: (sessionIds: string[]) => void | Promise<void>;
 }
 
 /** One occurrence of a routine, as the workflows that observe the routine see it. */
@@ -111,6 +116,8 @@ export class WorkflowService {
   readonly #listeners = new Set<(board: WorkflowBoard) => void>();
   readonly #completedListeners = new Set<(run: WorkflowRun) => void | Promise<void>>();
   readonly #tasks = new Set<Promise<unknown>>();
+  /** Sessions of runs dropped from the history, until their folders are asked to be deleted. */
+  #droppedSessions: string[] = [];
   #started = false;
 
   constructor(store: WorkflowStore, ports: WorkflowPorts, options: WorkflowServiceOptions = {}) {
@@ -149,11 +156,12 @@ export class WorkflowService {
         const run = state.runs.find(pending);
         if (!run) return false;
         run.emailHandedAt = stamp;
-        prune(state);
+        this.#prune(state);
         return true;
       },
       (changed) => changed,
     );
+    this.#forgetDropped();
   }
 
   /** The runs whose routine has not replied yet, oldest first. */
@@ -343,7 +351,7 @@ export class WorkflowService {
       for (const run of state.runs) {
         if (run.workflowId === id) failUnstarted(run, WORKFLOW_REMOVED, undefined, stamp);
       }
-      prune(state);
+      this.#prune(state);
     });
     this.#changed();
     return this.board();
@@ -446,7 +454,7 @@ export class WorkflowService {
             run.input.whoActs = outcome.whoActs;
           }
         }
-        if (any) prune(state);
+        if (any) this.#prune(state);
         return any;
       },
       (any) => any,
@@ -546,7 +554,7 @@ export class WorkflowService {
           if (!reason) continue;
           if (failUnstarted(run, WORKFLOW_REVIEW_REASONS[reason], REVIEW_WHO, stamp)) any = true;
         }
-        if (any) prune(state);
+        if (any) this.#prune(state);
         return any;
       },
       (any) => any,
@@ -617,7 +625,7 @@ export class WorkflowService {
           run.sessions.push(session);
           starting.push(structuredClone({ run, session }));
         }
-        if (changed) prune(state);
+        if (changed) this.#prune(state);
         return { starting, changed };
       },
       (result) => result.changed,
@@ -690,7 +698,7 @@ export class WorkflowService {
           run.step.whoActs = STEP_RETRY_WHO;
         }
         const copy = structuredClone(run);
-        prune(state);
+        this.#prune(state);
         return copy;
       },
       (run) => run !== null,
@@ -744,7 +752,35 @@ export class WorkflowService {
     return new Date(this.#clock()).toISOString();
   }
 
+  #prune(state: WorkflowStoreState): void {
+    for (const run of prune(state)) {
+      this.#droppedSessions.push(...run.sessions.map((session) => session.id));
+    }
+  }
+
+  /**
+   * After the store write: asks for the sessions of dropped runs to be deleted. A session whose
+   * run is still there (the write failed and the drop was undone) is kept.
+   */
+  #forgetDropped(): void {
+    if (!this.#droppedSessions.length) return;
+    const dropped = this.#droppedSessions.filter((id) => !this.session(id));
+    this.#droppedSessions = [];
+    const forget = this.#ports.forgetSessions;
+    if (!forget || !dropped.length) return;
+    this.#track(
+      (async () => {
+        try {
+          await forget(dropped);
+        } catch (error) {
+          console.error("Workflow step sessions could not be deleted:", error);
+        }
+      })(),
+    );
+  }
+
   #changed(): void {
+    this.#forgetDropped();
     if (!this.#listeners.size) return;
     const board = this.board();
     for (const listener of this.#listeners) listener(board);
@@ -788,19 +824,22 @@ function isPrunable(run: WorkflowRun): boolean {
 
 /**
  * Keeps every open run, every completed run whose e-mail send is not known to exist yet, and the
- * newest MAX_FINISHED_RUNS of the other finished ones.
+ * newest MAX_FINISHED_RUNS of the other finished ones. Returns the runs dropped.
  */
-function prune(state: WorkflowStoreState): void {
+function prune(state: WorkflowStoreState): WorkflowRun[] {
   let finished = state.runs.filter(isPrunable).length;
-  if (finished <= MAX_FINISHED_RUNS) return;
+  const dropped: WorkflowRun[] = [];
+  if (finished <= MAX_FINISHED_RUNS) return dropped;
   state.runs = state.runs.filter((run) => {
     if (finished <= MAX_FINISHED_RUNS || !isPrunable(run)) return true;
     finished -= 1;
     if (!state.prunedThrough || run.createdAt > state.prunedThrough) {
       state.prunedThrough = run.createdAt;
     }
+    dropped.push(run);
     return false;
   });
+  return dropped;
 }
 
 function errorText(error: unknown): string {

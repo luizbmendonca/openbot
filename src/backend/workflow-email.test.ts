@@ -2,7 +2,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EmailSend } from "../shared/email";
 import type { WorkflowRun, WorkflowStepSession } from "../shared/workflows";
 import type {
@@ -82,7 +82,15 @@ afterEach(async () => {
 });
 
 /** One app run over the data in `root`: real stores and services, the fake Gmail, fake steps. */
-async function open(options: { listen?: boolean } = {}) {
+async function open(
+  options: {
+    listen?: boolean;
+    /** How many createWorkflowSend calls fail before they work again. */
+    failCreates?: { left: number; calls: number };
+    retryBaseMs?: number;
+    maxRetries?: number;
+  } = {},
+) {
   let ended: (sessionId: string, outcome: WorkflowStepOutcome) => void = () => undefined;
   const workflowStore = new WorkflowStore(root);
   await workflowStore.load();
@@ -113,7 +121,27 @@ async function open(options: { listen?: boolean } = {}) {
     clock: () => now++,
     log: () => undefined,
   });
-  const bridge = new WorkflowEmailBridge({ publication, workflows, log: () => undefined });
+  const failCreates = options.failCreates;
+  const bridge = new WorkflowEmailBridge({
+    publication: failCreates
+      ? {
+          sendByKey: (key) => publication.sendByKey(key),
+          createWorkflowSend: async (input) => {
+            failCreates.calls += 1;
+            if (failCreates.left > 0) {
+              failCreates.left -= 1;
+              throw new Error("disk full");
+            }
+            return publication.createWorkflowSend(input);
+          },
+        }
+      : publication,
+    workflows,
+    log: () => undefined,
+    // Timed retries stay out of the tests that do not ask for them.
+    retryBaseMs: options.retryBaseMs ?? 3_600_000,
+    ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
+  });
   // listen: false loses the completion event (a crash right after the result was saved).
   if (options.listen !== false) workflows.onRunCompleted((run) => bridge.handleRunCompleted(run));
   await workflows.start();
@@ -532,6 +560,77 @@ describe("WorkflowEmailBridge", () => {
     expect(gmail.accepted).toHaveLength(1);
     expect(third.publication.board().sends).toHaveLength(1);
   }, 30_000);
+
+  it("creates a send that failed when the next run completes, one e-mail per run", async () => {
+    const failCreates = { left: 1, calls: 0 };
+    const app = await open({ failCreates });
+    await connect(app);
+    await activate(app);
+    const first = await completed(app, "First result");
+    expect(app.publication.sendByKey(first.emailKey as string)).toBeNull();
+    expect(first.emailHandedAt).toBeUndefined();
+    expect(gmail.accepted).toEqual([]);
+
+    const second = await completed(app, "Second result");
+    expect(gmail.accepted.map((message) => message.text.split("\n")[0]).sort()).toEqual([
+      "First result",
+      "Second result",
+    ]);
+    expect(app.publication.sendByKey(first.emailKey as string)).toMatchObject({ state: "sent" });
+    expect(app.publication.sendByKey(second.emailKey as string)).toMatchObject({ state: "sent" });
+    expect(app.workflows.getRun(first.id)?.emailHandedAt).toBeTruthy();
+    expect(app.bridge.retryScheduled).toBe(false);
+    // Nothing is sent again, by a sweep or by a restart.
+    await app.sweep();
+    await (await open()).sweep();
+    expect(gmail.accepted).toHaveLength(2);
+    app.bridge.stop();
+  });
+
+  it("tries a failed send again on a timer, without a restart, and sends once", async () => {
+    const failCreates = { left: 2, calls: 0 };
+    const app = await open({ failCreates, retryBaseMs: 5 });
+    await connect(app);
+    await activate(app);
+    const run = await completed(app);
+    expect(app.publication.sendByKey(run.emailKey as string)).toBeNull();
+    expect(app.bridge.retryScheduled).toBe(true);
+
+    await vi.waitFor(async () => {
+      await app.settle();
+      expect(app.publication.sendByKey(run.emailKey as string)).toMatchObject({ state: "sent" });
+    });
+    expect(failCreates.calls).toBe(3);
+    expect(gmail.accepted).toHaveLength(1);
+    expect(app.bridge.retryScheduled).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await app.settle();
+    expect(failCreates.calls).toBe(3);
+    expect(gmail.accepted).toHaveLength(1);
+  });
+
+  it("gives up timed retries after a bounded number, until the next completion", async () => {
+    const failCreates = { left: Number.POSITIVE_INFINITY, calls: 0 };
+    const app = await open({ failCreates, retryBaseMs: 2, maxRetries: 2 });
+    await connect(app);
+    await activate(app);
+    const run = await completed(app);
+    await vi.waitFor(async () => {
+      await app.settle();
+      expect(failCreates.calls).toBe(3);
+      expect(app.bridge.retryScheduled).toBe(false);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(failCreates.calls).toBe(3);
+    expect(gmail.accepted).toEqual([]);
+
+    // It works again: the next completion creates both sends, one e-mail each.
+    failCreates.left = 0;
+    await completed(app, "Later result");
+    expect(app.publication.sendByKey(run.emailKey as string)).toMatchObject({ state: "sent" });
+    expect(gmail.accepted).toHaveLength(2);
+    expect(app.bridge.retryScheduled).toBe(false);
+  });
 
   it("records the handover of a run whose send already exists", async () => {
     const app = await open();

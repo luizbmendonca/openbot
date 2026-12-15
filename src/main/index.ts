@@ -708,6 +708,7 @@ if (!hasSingleInstanceLock) {
           routineStore.state.routines.some((routine) => routine.id === routineId),
         botExists,
         steps: service.attachWorkflowSteps(stepSessions),
+        forgetSessions: (sessionIds) => stepSessions.forget(sessionIds),
       });
       const workflows = workflowService;
       workflows.onChanged((board) => forwardAgentEvent({ type: "workflows-changed", board }));

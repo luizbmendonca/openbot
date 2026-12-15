@@ -870,6 +870,58 @@ describe("WorkflowsPanel runs", () => {
     expect(window.openbot.workflows.retryStep).not.toHaveBeenCalled();
   });
 
+  it("lists the runs of a removed workflow and opens a failed one with its reason", async () => {
+    stored = [workflow({ id: "w2", name: "Other" })];
+    runs = [
+      run({
+        id: "run-gone-2",
+        workflowId: "gone",
+        workflowName: "Old digest",
+        createdAt: "2026-12-14T13:00:00.000Z",
+        step: {
+          botId: "writer",
+          state: "failed",
+          attempt: 0,
+          sessionId: null,
+          threadId: null,
+          reason: "The workflow was removed before this step started.",
+        },
+      }),
+      run({ id: "run-gone-1", workflowId: "gone", workflowName: "Old digest" }),
+      run({ id: "run-other", workflowId: "w2", workflowName: "Other" }),
+    ];
+    renderPanel();
+
+    const removed = await screen.findByRole("region", { name: "Removed workflows" });
+    expect(within(removed).getAllByRole("listitem")).toHaveLength(1);
+    expect(removed).toHaveTextContent("Old digest");
+    expect(removed).toHaveTextContent("2 runs kept.");
+    await fireEvent.click(
+      within(removed).getByRole("button", { name: "Runs of removed workflow Old digest" }),
+    );
+
+    const list = screen.getByRole("region", { name: "Runs" });
+    expect(within(list).getByRole("heading", { name: "Runs of Old digest" })).toBeVisible();
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((row) => row.getAttribute("data-run-id"))).toEqual([
+      "run-gone-2",
+      "run-gone-1",
+    ]);
+    await fireEvent.click(within(rows[0] as HTMLElement).getByRole("button", { name: /^Open/ }));
+    const view = await screen.findByRole("region", { name: "Run of Old digest" });
+    const step = within(view).getByTestId("workflow-run-step");
+    expect(step).toHaveTextContent("The workflow was removed before this step started.");
+    expect(within(step).queryByRole("button", { name: "Retry step" })).toBeNull();
+  });
+
+  it("shows no removed group when every run belongs to a workflow", async () => {
+    stored = [workflow()];
+    runs = [run()];
+    renderPanel();
+    await screen.findByRole("button", { name: "Runs of After the survey" });
+    expect(screen.queryByRole("region", { name: "Removed workflows" })).toBeNull();
+  });
+
   it("flags a draft that names a deleted agent apart, while the active version stays active", async () => {
     stored = [
       workflow({

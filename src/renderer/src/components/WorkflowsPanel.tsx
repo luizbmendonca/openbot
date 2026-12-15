@@ -99,6 +99,18 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
     const id = runsOf();
     return id ? allRuns().filter((run) => run.workflowId === id) : [];
   });
+  /** Workflows that were removed and still have runs, newest run first: their runs stay readable. */
+  const removedWorkflows = createMemo(() => {
+    const existing = new Set(workflows().map((workflow) => workflow.id));
+    const groups = new Map<string, { id: string; name: string; count: number }>();
+    for (const run of allRuns()) {
+      if (existing.has(run.workflowId)) continue;
+      const group = groups.get(run.workflowId);
+      if (group) group.count += 1;
+      else groups.set(run.workflowId, { id: run.workflowId, name: run.workflowName, count: 1 });
+    }
+    return [...groups.values()];
+  });
   const openRun = createMemo(() => {
     const id = openRunId();
     return id ? (allRuns().find((run) => run.id === id) ?? null) : null;
@@ -477,6 +489,43 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
   );
 
   function workflowList() {
+    return (
+      <>
+        {existingWorkflows()}
+        <Show when={removedWorkflows().length}>
+          <section class="connections-list workflow-removed" aria-label="Removed workflows">
+            <h2 class="workflow-runs-title">Removed workflows</h2>
+            <ul>
+              <For each={removedWorkflows()}>
+                {(removed) => (
+                  <li class="connection-row routine-row" data-removed-workflow-id={removed.id}>
+                    <span class="connection-copy">
+                      <strong>{removed.name}</strong>
+                      <small>
+                        Removed. {removed.count === 1 ? "1 run" : `${removed.count} runs`} kept.
+                      </small>
+                    </span>
+                    <span class="routine-row-actions">
+                      <button
+                        type="button"
+                        class="mac-permission-action"
+                        aria-label={`Runs of removed workflow ${removed.name}`}
+                        onClick={() => showRuns(removed.id)}
+                      >
+                        Runs
+                      </button>
+                    </span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </section>
+        </Show>
+      </>
+    );
+  }
+
+  function existingWorkflows() {
     return (
       <section class="connections-list" aria-label="Workflows">
         <Show

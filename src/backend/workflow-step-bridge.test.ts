@@ -404,6 +404,45 @@ describe("WorkflowStepBridge", () => {
     });
   });
 
+  it("gives up a start that was stopped before start() ran, and opens no thread", async () => {
+    const { client, requests } = fakeClient();
+    const bridge = setup(client);
+    bridge.interruptStep("run-1-step-1");
+
+    await expect(bridge.start({ session: session(), prompt: PROMPT })).rejects.toThrow(
+      STEP_STOPPED,
+    );
+    expect(requests).toEqual([]);
+    expect(bridge.liveStepCount).toBe(0);
+    expect(bridge.startingStep).toBe(false);
+    expect(ended).toEqual([]);
+    // The stop was used up: the same session id is not refused a second time.
+    await expect(bridge.start({ session: session(), prompt: PROMPT })).resolves.toEqual({
+      threadId: "step-1",
+    });
+  });
+
+  it("gives up a start stopped while its client was made ready, and keeps no stop of an ended step", async () => {
+    const { client, requests } = fakeClient();
+    const bridge = setup(client);
+    const starting = bridge.start({ session: session(), prompt: PROMPT });
+    bridge.interruptStep("run-1-step-1");
+    await expect(starting).rejects.toThrow(STEP_STOPPED);
+    expect(requests).toEqual([]);
+    // The id did not stay behind: a start with it works.
+    await expect(bridge.start({ session: session(), prompt: PROMPT })).resolves.toEqual({
+      threadId: "step-1",
+    });
+
+    // A stop for a step that already ended leaves nothing behind either.
+    complete(bridge);
+    expect(bridge.liveStepCount).toBe(0);
+    bridge.interruptStep("run-1-step-1");
+    await expect(bridge.start({ session: session(), prompt: PROMPT })).resolves.toEqual({
+      threadId: "step-2",
+    });
+  });
+
   it("rejects, and announces no end, when the thread or the turn cannot start", async () => {
     const refusedThread = fakeClient({ failThreadStart: true });
     const first = setup(refusedThread.client);

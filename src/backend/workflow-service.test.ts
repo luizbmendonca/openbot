@@ -14,6 +14,7 @@ import {
   type WorkflowRun,
   type WorkflowStepSession,
 } from "../shared/workflows";
+import { ResearchConversationStore } from "./research-store";
 import {
   MAX_FINISHED_RUNS,
   STALE_REVISION_MESSAGE,
@@ -25,6 +26,7 @@ import {
   WorkflowService,
   type WorkflowStepOutcome,
 } from "./workflow-service";
+import { WorkflowStepConversations } from "./workflow-step-conversations";
 import { STEP_RETRY_WHO, WorkflowStore } from "./workflow-store";
 
 let root: string;
@@ -1072,6 +1074,93 @@ describe("WorkflowService runs", () => {
     now += 1_000;
     expect(await service.openRuns(source())).toHaveLength(1);
   });
+
+  it("deletes the step sessions of runs dropped from the history, after the write, best effort", async () => {
+    const steps = fakeSteps();
+    const sessionsRoot = join(root, "workflows", "sessions");
+    const chats = new WorkflowStepConversations(
+      new ResearchConversationStore(root, { root: sessionsRoot, debounceMs: 1 }),
+      { session: (id) => service.session(id) },
+      { throttleMs: 1 },
+    );
+    const forgotten: string[][] = [];
+    let failForget = false;
+    const store = new WorkflowStore(root);
+    await store.load();
+    const service: WorkflowService = new WorkflowService(
+      store,
+      {
+        routineExists: (id) => routines.has(id),
+        botExists: (id) => bots.has(id),
+        steps: steps.runner,
+        forgetSessions: async (ids) => {
+          // The runs are gone from the stored state by the time this is asked.
+          const persisted = JSON.parse(await readFile(store.path, "utf8")) as {
+            runs: WorkflowRun[];
+          };
+          const kept = persisted.runs.flatMap((run) => run.sessions.map((item) => item.id));
+          expect(kept.filter((id) => ids.includes(id))).toEqual([]);
+          forgotten.push(ids);
+          if (failForget) throw new Error("folder busy");
+          await chats.forget(ids);
+        },
+      },
+      { clock: () => now },
+    );
+    await service.start();
+    await activated(service);
+
+    // Two runs with a step session each; the first was retried, so it has two sessions.
+    const first = await replied(service);
+    const firstSession = first.step.sessionId as string;
+    steps.end(firstSession, { status: "failed", reason: "boom" });
+    await service.idle();
+    const retried = await service.retryStep(first.id);
+    await service.idle();
+    const secondSession = service.getRun(retried.id)?.step.sessionId as string;
+    steps.end(secondSession, { status: "completed", text: "ok" });
+    await service.idle();
+    const other = await replied(service);
+    const otherSession = other.step.sessionId as string;
+    steps.end(otherSession, { status: "completed", text: "ok" });
+    await service.idle();
+    for (const item of [...(service.getRun(first.id)?.sessions ?? []), ...other.sessions]) {
+      chats.begin(item, "The request");
+      chats.finish(item.id);
+    }
+    await chats.flush();
+    const saved = (id: string) =>
+      readFile(join(sessionsRoot, id, "conversation.json"), "utf8").then(
+        () => true,
+        () => false,
+      );
+    expect(await saved(firstSession)).toBe(true);
+    expect(await saved(otherSession)).toBe(true);
+    expect(forgotten).toEqual([]);
+
+    const fail = async () => {
+      now += 1_000;
+      const [run] = await service.openRuns(source());
+      await service.settleInput(run.sourceKey, { state: "failed", reason: "r", whoActs: "w" });
+      await service.idle();
+    };
+    // The history fills: the oldest run leaves, and both of its sessions with it.
+    for (let index = 0; index < MAX_FINISHED_RUNS - 1; index += 1) await fail();
+    expect(service.getRun(first.id)).toBeNull();
+    expect(forgotten).toEqual([[firstSession, secondSession]]);
+    expect(await saved(firstSession)).toBe(false);
+    expect(await saved(secondSession)).toBe(false);
+    expect(await saved(otherSession)).toBe(true);
+
+    // Deleting fails: the run still leaves, and the update does not fail.
+    failForget = true;
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await fail();
+    errors.mockRestore();
+    expect(service.getRun(other.id)).toBeNull();
+    expect(forgotten[1]).toEqual([otherSession]);
+    expect(service.board().runs).toHaveLength(MAX_FINISHED_RUNS);
+  }, 30_000);
 
   it("never drops a completed run whose result is still to be handed to the e-mail", async () => {
     const steps = fakeSteps();

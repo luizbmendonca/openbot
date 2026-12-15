@@ -93,7 +93,10 @@ export class WorkflowStepBridge implements WorkflowStepRunner {
   readonly #listeners = new Set<(sessionId: string, outcome: WorkflowStepOutcome) => void>();
   /** Step thread/start requests not answered yet. */
   #pendingStarts = 0;
-  /** Sessions stopped before their thread existed: their start is given up. */
+  /**
+   * Sessions stopped before their thread existed, even before start() ran for them: their start
+   * is given up. An id leaves when its start ends; bounded for the ones that never start.
+   */
   readonly #stoppedEarly = new Set<string>();
   /** The clients those unanswered thread/start requests went to. */
   readonly #startingOn: AgentClient[] = [];
@@ -148,13 +151,14 @@ export class WorkflowStepBridge implements WorkflowStepRunner {
   }): Promise<{ threadId: string }> {
     const { session, prompt } = input;
     const chats = this.#options.conversations;
-    this.#stoppedEarly.delete(session.id);
     chats.begin(session, prompt);
     try {
       const agent = this.#options.bots().find((bot) => bot.id === session.botId);
       if (!agent) throw new Error("The agent this step asks no longer exists.");
       const provider = providerOfModel(agent.model);
       const client = await this.#options.clientFor(provider);
+      // Stopped before this start ran, or while its client was made ready: no thread is opened.
+      if (this.#stoppedEarly.has(session.id)) throw new Error(STEP_STOPPED);
       const base = this.#options.childThreadParams(agent);
       let response: ThreadResponse;
       this.#pendingStarts += 1;
@@ -178,7 +182,7 @@ export class WorkflowStepBridge implements WorkflowStepRunner {
       }
       const threadId = response.thread.id;
       // Stopped while its thread was being opened: no turn is started on it.
-      if (this.#stoppedEarly.delete(session.id)) throw new Error(STEP_STOPPED);
+      if (this.#stoppedEarly.has(session.id)) throw new Error(STEP_STOPPED);
       const step: StepThread = {
         sessionId: session.id,
         client,
@@ -222,6 +226,9 @@ export class WorkflowStepBridge implements WorkflowStepRunner {
       chats.recordNotice(session.id, `${session.id}:start-failed`, `Error: ${errorText(error)}`);
       chats.finish(session.id);
       throw error;
+    } finally {
+      // Whatever happened, a stop asked before the thread existed has been answered by now.
+      this.#stoppedEarly.delete(session.id);
     }
   }
 
@@ -234,8 +241,16 @@ export class WorkflowStepBridge implements WorkflowStepRunner {
   interruptStep(sessionId: string): void {
     const live = [...this.#steps].find(([, step]) => step.sessionId === sessionId);
     if (!live) {
+      // A session that already ended has nothing left to stop.
+      for (const step of this.#ended.values()) if (step.sessionId === sessionId) return;
       // Its thread is not open yet: the start is given up as soon as it is.
       this.#stoppedEarly.add(sessionId);
+      // A session that never starts would stay here for good: only the newest are kept.
+      while (this.#stoppedEarly.size > MAX_ENDED_STEPS) {
+        const oldest = this.#stoppedEarly.values().next().value;
+        if (oldest === undefined) break;
+        this.#stoppedEarly.delete(oldest);
+      }
       return;
     }
     const [threadId, step] = live;
