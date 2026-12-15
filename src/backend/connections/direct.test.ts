@@ -119,11 +119,12 @@ async function readText(path: string): Promise<string> {
 }
 
 describe("normalizeTarget", () => {
-  it("accepts https anywhere and http only on this computer", () => {
+  it("accepts https anywhere, and marks http off this computer as unencrypted", () => {
     expect(normalizeTarget(" https://MCP.Example.com/mcp#x ")).toEqual({
       kind: "http",
       url: "https://mcp.example.com/mcp",
       local: false,
+      insecure: false,
       display: "https://mcp.example.com/mcp",
       secrets: [],
     });
@@ -131,8 +132,21 @@ describe("normalizeTarget", () => {
       kind: "http",
       local: true,
     });
-    expect(normalizeTarget("http://127.0.0.1:9/mcp")).toMatchObject({ kind: "http", local: true });
-    expect(() => normalizeTarget("http://mcp.example.com/mcp")).toThrow(/https/);
+    expect(normalizeTarget("http://127.0.0.1:9/mcp")).toMatchObject({
+      kind: "http",
+      local: true,
+      insecure: false,
+    });
+    expect(normalizeTarget("http://[::1]:9/mcp")).toMatchObject({ insecure: false });
+    expect(normalizeTarget("http://mcp.example.com/mcp")).toMatchObject({
+      kind: "http",
+      local: false,
+      insecure: true,
+    });
+    expect(normalizeTarget("http://192.168.1.20:7401/mcp")).toMatchObject({
+      local: true,
+      insecure: true,
+    });
     expect(() => normalizeTarget("ftp://example.com")).toThrow(/https/);
   });
 

@@ -751,4 +751,44 @@ describe("DirectAddDialog", () => {
     expect(screen.getByRole("button", { name: "Save changes" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Edit connection" })).toBeInTheDocument();
   });
+
+  it("names the step each error stopped at", () => {
+    const labels = {
+      address: "address",
+      certificate: "certificate",
+      headers: "headers",
+      redirect: "redirect URL",
+      client: "client",
+      scope: "scopes",
+      "sign-in": "sign-in",
+      unsupported: "unsupported",
+    } as const;
+    renderDialog({ ...BASE, stage: "failed", error: "Synthetic failure." });
+    expect(screen.queryByTestId("direct-add-step")).toBeNull();
+    for (const [step, label] of Object.entries(labels)) {
+      setFlow({
+        ...BASE,
+        stage: "failed",
+        error: "Synthetic failure.",
+        errorStep: step as keyof typeof labels,
+      });
+      expect(screen.getByTestId("direct-add-step")).toHaveTextContent(`Stopped at: ${label}`);
+      expect(screen.getByRole("alert")).toHaveTextContent("Synthetic failure.");
+    }
+  });
+
+  it("shows the unencrypted-traffic warning up to the preview", () => {
+    const warning = "Traffic to this address is not encrypted.";
+    renderDialog({
+      ...BASE,
+      stage: "confirm-open",
+      target: "http://192.168.1.20:7401/mcp",
+      warning,
+    });
+    expect(screen.getByTestId("direct-add-warning")).toHaveTextContent(warning);
+    setFlow({ ...BASE, stage: "preview", preview: PREVIEW, warning });
+    expect(screen.getByTestId("direct-add-warning")).toHaveTextContent(warning);
+    setFlow({ ...BASE, stage: "preview", preview: PREVIEW, warning: null });
+    expect(screen.queryByTestId("direct-add-warning")).toBeNull();
+  });
 });

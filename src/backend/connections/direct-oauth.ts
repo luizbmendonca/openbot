@@ -89,6 +89,19 @@ export const LOGIN_UNSUPPORTED_CLIENT_AUTH =
 export const PROVIDER_ADDRESS_REFUSED =
   "The provider address must start with https:// (http:// only for an address on this computer) and carry no user name or password.";
 
+/**
+ * The provider refused the redirect URL (the return address to Bastion): it must be registered
+ * exactly as shown.
+ */
+export function redirectRefusedMessage(redirectUrl: string): string {
+  return `The service refused the return address (redirect URL) Bastion gave it. Register exactly ${redirectUrl} in your app on the service, then sign in again.`;
+}
+
+/** Whether an OAuth error code or description is about the redirect URL. */
+function aboutRedirect(...texts: Array<string | null | undefined>): boolean {
+  return texts.some((text) => typeof text === "string" && /redirect/i.test(text));
+}
+
 /** Bastion found no sign-in settings at the provider address the person typed. */
 export function providerNotFoundMessage(host: string): string {
   return `Bastion found no sign-in settings (OAuth metadata) at ${host}. Enter the provider's issuer address or the full address of its metadata document.`;
@@ -111,6 +124,8 @@ interface CallbackAnswer {
   state: string | null;
   iss: string | null;
   error: string | null;
+  /** The provider's error_description: only read to tell a refused redirect apart, never shown. */
+  description: string | null;
 }
 
 /**
@@ -173,6 +188,7 @@ export class LoopbackCallback {
         state: url.searchParams.get("state"),
         iss: url.searchParams.get("iss"),
         error: url.searchParams.get("error"),
+        description: url.searchParams.get("error_description"),
       };
       response.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
@@ -699,7 +715,13 @@ export async function loginWithBrowser(
     try {
       first = await auth(signIn, { serverUrl, fetchFn, ...discovery });
     } catch (error) {
-      throw loginFailure(error, signIn, registrationRefused, Boolean(options.client));
+      throw loginFailure(
+        error,
+        signIn,
+        registrationRefused,
+        Boolean(options.client),
+        callback.redirectUrl,
+      );
     }
     if (first !== "REDIRECT") throw new DirectLoginError("The server did not start a sign-in.");
     const answer = await callback.wait();
@@ -714,6 +736,9 @@ export async function loginWithBrowser(
       throw new DirectLoginError(LOGIN_ISSUER_MISMATCH);
     }
     if (answer.error === "invalid_scope") throw new DirectLoginError(LOGIN_SCOPE_REFUSED, "scope");
+    if (answer.error && aboutRedirect(answer.error, answer.description)) {
+      throw new DirectLoginError(redirectRefusedMessage(callback.redirectUrl), "redirect");
+    }
     if (answer.error === "unauthorized_client" || answer.error === "invalid_client") {
       throw new DirectLoginError(LOGIN_CLIENT_REFUSED, "client");
     }
@@ -721,7 +746,7 @@ export async function loginWithBrowser(
     try {
       await auth(signIn, { serverUrl, authorizationCode: answer.code, fetchFn, ...discovery });
     } catch (error) {
-      throw loginFailure(error, signIn, false, Boolean(options.client));
+      throw loginFailure(error, signIn, false, Boolean(options.client), callback.redirectUrl);
     }
     const tokens = signIn.savedTokens;
     const client = signIn.client;
@@ -749,6 +774,7 @@ function loginFailure(
   provider: MemoryOAuthProvider,
   registrationRefused: boolean,
   ownClient: boolean,
+  redirectUrl: string,
 ): unknown {
   if (isRecord(error) && error.name === "AbortError") return error;
   if (
@@ -771,6 +797,14 @@ function loginFailure(
     return new DirectLoginError(LOGIN_CLIENT_REFUSED, "client");
   }
   if (error instanceof InvalidScopeError) return new DirectLoginError(LOGIN_SCOPE_REFUSED, "scope");
+  // A token endpoint that refuses the code for its redirect URL (redirect_uri mismatch).
+  if (
+    error instanceof OAuthError &&
+    !(error instanceof ServerError) &&
+    aboutRedirect(error.errorCode, error.message)
+  ) {
+    return new DirectLoginError(redirectRefusedMessage(redirectUrl), "redirect");
+  }
   if (error instanceof OAuthError && !(error instanceof ServerError)) {
     return new DirectLoginError("The server did not complete the sign-in. Try again.");
   }

@@ -706,7 +706,10 @@ describe("private and local addresses", () => {
     expect(normalizeTarget("https://nas.local/mcp")).toMatchObject({ local: true });
     expect(normalizeTarget("https://[fd00::5]/mcp")).toMatchObject({ local: true });
     expect(normalizeTarget("https://mcp.example.com/mcp")).toMatchObject({ local: false });
-    expect(() => normalizeTarget("http://192.168.1.20/mcp")).toThrow(/https/);
+    expect(normalizeTarget("http://192.168.1.20/mcp")).toMatchObject({
+      local: true,
+      insecure: true,
+    });
   });
 });
 

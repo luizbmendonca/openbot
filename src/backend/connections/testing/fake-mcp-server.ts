@@ -119,6 +119,8 @@ export interface FakeOAuthState {
   metadataOverrides: Record<string, unknown>;
   /** Codes sent to /token with grant authorization_code (a retry re-sends the same one). */
   codeExchanges: string[];
+  /** Makes /authorize send the browser back with this error (e.g. a refused redirect URL). */
+  callbackError?: { error: string; description?: string };
 }
 
 export interface FakeMcpOptions {
@@ -154,6 +156,24 @@ export interface FakeMcpOptions {
   gate?: Record<string, string>;
   /** Fields that replace or add to the authorization server metadata. */
   metadataOverrides?: Record<string, unknown>;
+  /** The address to listen on (default 127.0.0.1; 0.0.0.0 for the local network). */
+  host?: string;
+  /** The port of the MCP listener (default: a free one). */
+  port?: number;
+  /** The port of the separate authorization server (noPrm; default: a free one). */
+  asPort?: number;
+  /**
+   * Names itself (resource, issuer, metadata URLs) by the Host each request came to, so it answers
+   * coherently on 127.0.0.1 and on a local network address alike (the sample servers).
+   */
+  originFromHost?: boolean;
+  /**
+   * /authorize shows a consent page (client, requested scopes, Approve or Deny) instead of
+   * approving at once: a person exercises the sign-in in a real browser.
+   */
+  interactive?: boolean;
+  /** Adds a read_document tool that reads these synthetic documents (by name). */
+  documents?: Record<string, string>;
 }
 
 /** A real MCP server (SDK McpServer) on 127.0.0.1:0 for tests of direct connections. */
@@ -229,6 +249,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     url: URL,
     request: IncomingMessage,
     response: ServerResponse,
+    issuer: string,
   ): Promise<boolean> => {
     if (url.pathname === "/register" && request.method === "POST") {
       const body = (await readJson(request)) as { redirect_uris?: string[] };
@@ -269,18 +290,43 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       const redirectUri = query.get("redirect_uri") ?? "";
       const clientId = query.get("client_id") ?? "";
       // An unknown client or a redirect URL not registered exactly: an error page, no redirect.
+      const known = client(clientId);
       if (
-        !client(clientId)?.redirect_uris.includes(redirectUri) ||
+        !known?.redirect_uris.includes(redirectUri) ||
         query.get("code_challenge_method") !== "S256"
       ) {
+        if (options.interactive) {
+          send(
+            response,
+            400,
+            "text/html; charset=utf-8",
+            page(
+              "Sign-in refused",
+              known
+                ? `<p>The redirect URL <code>${esc(redirectUri)}</code> is not registered for client <code>${esc(clientId)}</code>.</p><p>Registered: ${known.redirect_uris.map((uri) => `<code>${esc(uri)}</code>`).join(", ") || "none"}</p>`
+                : `<p>Unknown client <code>${esc(clientId)}</code>.</p>`,
+            ),
+          );
+          return true;
+        }
         send(response, 400, "text/plain", "bad authorization request");
         return true;
       }
       const back = new URL(redirectUri);
       const scopes = (query.get("scope") ?? "").split(" ").filter(Boolean);
       const allowed = fake.oauth.allowedScopes;
-      if (fake.oauth.deny) back.searchParams.set("error", "access_denied");
-      else if (allowed && scopes.some((scope) => !allowed.includes(scope))) {
+      const decision = query.get("decision");
+      if (options.interactive && decision === null) {
+        send(response, 200, "text/html; charset=utf-8", consentPage(query, allowed));
+        return true;
+      }
+      const forced = fake.oauth.callbackError;
+      if (forced) {
+        back.searchParams.set("error", forced.error);
+        if (forced.description) back.searchParams.set("error_description", forced.description);
+      } else if (fake.oauth.deny || decision === "deny") {
+        back.searchParams.set("error", "access_denied");
+      } else if (allowed && scopes.some((scope) => !allowed.includes(scope))) {
         back.searchParams.set("error", "invalid_scope");
       } else {
         const code = `code-${randomBytes(8).toString("hex")}`;
@@ -298,7 +344,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       const iss =
         fake.oauth.callbackIss === undefined
           ? fake.oauth.issSupported
-            ? fake.asOrigin
+            ? issuer
             : null
           : fake.oauth.callbackIss;
       if (iss !== null) back.searchParams.set("iss", iss);
@@ -397,6 +443,28 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
         return { content: [{ type: "text", text: `deleted ${id}` }] };
       },
     );
+    const documents = options.documents;
+    if (documents) {
+      server.registerTool(
+        "read_document",
+        {
+          description: `Read a synthetic document: ${Object.keys(documents).join(", ")}`,
+          inputSchema: { name: z.string().optional() },
+          annotations: { readOnlyHint: true },
+        },
+        async ({ name }) => {
+          fake.calls.push(`read_document:${JSON.stringify({ name })}`);
+          const key = name ?? Object.keys(documents)[0] ?? "";
+          const text = documents[key];
+          return text === undefined
+            ? {
+                isError: true,
+                content: [{ type: "text", text: `No document named ${key}.` }],
+              }
+            : { content: [{ type: "text", text }] };
+        },
+      );
+    }
     server.registerTool(
       "echo",
       { description: "Echo a text", inputSchema: { text: z.string() } },
@@ -420,8 +488,15 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       ([name, value]) => request.headers[name.toLowerCase()] === value,
     );
 
+  /** The origin a request reached: the Host it came to (originFromHost), else the fixed one. */
+  const here = (request: IncomingMessage, fallback: string) =>
+    options.originFromHost && request.headers.host ? `http://${request.headers.host}` : fallback;
+
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
-    const url = new URL(request.url ?? "/", fake.origin);
+    const origin = here(request, fake.origin);
+    // Without a separate authorization server, it is on this same origin.
+    const asOrigin = options.noPrm ? fake.asOrigin : origin;
+    const url = new URL(request.url ?? "/", origin);
     record("mcp", request, url.pathname);
     // The gate (an access proxy) stands before everything but the browser's sign-in page.
     if (url.pathname !== "/authorize" && !gateOpen(request)) {
@@ -429,13 +504,17 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     }
     if (url.pathname.startsWith("/.well-known/") || url.pathname === options.prmPath) {
       if (options.noPrm) return send(response, 404, "text/plain", "not found");
-      return wellKnown(url.pathname, response);
+      return wellKnown(url.pathname, response, origin, asOrigin);
     }
     if (fake.mode === "500") return send(response, 500, "text/plain", "boom");
     if (fake.mode === "html") {
       return send(response, 200, "text/html", "<!doctype html><title>Hi</title><p>Welcome</p>");
     }
-    if (oauthMode() && !options.noPrm && (await authorizationServer(url, request, response))) {
+    if (
+      oauthMode() &&
+      !options.noPrm &&
+      (await authorizationServer(url, request, response, asOrigin))
+    ) {
       return;
     }
     const received: Record<string, string> = {};
@@ -462,7 +541,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
         "www-authenticate",
         options.noPrm
           ? `Bearer realm="fake"${scope}`
-          : `Bearer resource_metadata="${fake.origin}${options.prmPath ?? "/.well-known/oauth-protected-resource/mcp"}"${scope}`,
+          : `Bearer resource_metadata="${origin}${options.prmPath ?? "/.well-known/oauth-protected-resource/mcp"}"${scope}`,
       );
       return send(response, 401, "application/json", '{"error":"invalid_token"}');
     }
@@ -475,7 +554,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     ) {
       response.setHeader(
         "www-authenticate",
-        `Bearer error="insufficient_scope", scope="${requiredScope}", resource_metadata="${fake.origin}/.well-known/oauth-protected-resource/mcp"`,
+        `Bearer error="insufficient_scope", scope="${requiredScope}", resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`,
       );
       return send(response, 403, "application/json", '{"error":"insufficient_scope"}');
     }
@@ -525,7 +604,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     );
   };
 
-  const wellKnown = (path: string, response: ServerResponse) => {
+  const wellKnown = (path: string, response: ServerResponse, origin: string, asOrigin: string) => {
     if (!oauthMode() && fake.mode !== "no-registration") {
       return send(response, 404, "text/plain", "not found");
     }
@@ -539,20 +618,19 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
         200,
         "application/json",
         JSON.stringify({
-          resource: fake.url,
-          authorization_servers: [fake.asOrigin],
+          resource: `${origin}${options.path ?? "/mcp"}`,
+          authorization_servers: [asOrigin],
           ...(options.scopesSupported ? { scopes_supported: options.scopesSupported } : {}),
         }),
       );
     }
     if (path === "/.well-known/oauth-authorization-server") {
-      return send(response, 200, "application/json", JSON.stringify(asMetadata()));
+      return send(response, 200, "application/json", JSON.stringify(asMetadata(asOrigin)));
     }
     return send(response, 404, "text/plain", "not found");
   };
 
-  const asMetadata = () => {
-    const issuer = fake.asOrigin;
+  const asMetadata = (issuer: string) => {
     return {
       issuer,
       authorization_endpoint: `${issuer}/authorize`,
@@ -572,13 +650,14 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
 
   /** The separate authorization server (noPrm): metadata, registration, authorize and token. */
   const handleAs = async (request: IncomingMessage, response: ServerResponse) => {
-    const url = new URL(request.url ?? "/", fake.asOrigin);
+    const asOrigin = here(request, fake.asOrigin);
+    const url = new URL(request.url ?? "/", asOrigin);
     record("as", request, url.pathname);
     const metadataPath = options.asMetadataPath ?? "/.well-known/oauth-authorization-server";
     if (url.pathname === metadataPath) {
-      return send(response, 200, "application/json", JSON.stringify(asMetadata()));
+      return send(response, 200, "application/json", JSON.stringify(asMetadata(asOrigin)));
     }
-    if (await authorizationServer(url, request, response)) return;
+    if (await authorizationServer(url, request, response, asOrigin)) return;
     return send(response, 404, "text/plain", "not found");
   };
 
@@ -588,9 +667,12 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       else response.end();
     });
   });
-  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const bind = options.host ?? "127.0.0.1";
+  // Listening on every address: named by the loopback one.
+  const named = bind === "0.0.0.0" ? "127.0.0.1" : bind;
+  await listen(http, options.port ?? 0, bind);
   const { port } = http.address() as AddressInfo;
-  fake.origin = `http://127.0.0.1:${port}`;
+  fake.origin = `http://${named}:${port}`;
   fake.asOrigin = fake.origin;
   fake.url = `${fake.origin}${options.path ?? "/mcp"}`;
   const listeners = [http];
@@ -601,9 +683,14 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
         else response.end();
       });
     });
-    await new Promise<void>((resolve) => as.listen(0, "127.0.0.1", resolve));
-    fake.asOrigin = `http://127.0.0.1:${(as.address() as AddressInfo).port}`;
     listeners.push(as);
+    try {
+      await listen(as, options.asPort ?? 0, bind);
+    } catch (error) {
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      throw error;
+    }
+    fake.asOrigin = `http://${named}:${(as.address() as AddressInfo).port}`;
   }
   fake.close = async () => {
     for (const transport of sseSessions.values()) await transport.close().catch(() => undefined);
@@ -613,6 +700,50 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     }
   };
   return fake;
+}
+
+/** Listens on a port, or rejects (EADDRINUSE) when another program holds it. */
+function listen(
+  server: ReturnType<typeof createServer>,
+  port: number,
+  host: string,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+}
+
+function esc(text: string): string {
+  return text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+function page(title: string, body: string): string {
+  return `<!doctype html><meta charset="utf-8"><title>${esc(title)}</title><body style="font-family:system-ui;margin:3rem;max-width:40rem"><h1>${esc(title)}</h1>${body}</body>`;
+}
+
+/** The fake service's consent page: who asks, for which scopes, and Approve or Deny. */
+function consentPage(query: URLSearchParams, allowed: string[] | undefined): string {
+  const hidden = [...query.entries()]
+    .filter(([name]) => name !== "decision")
+    .map(([name, value]) => `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`)
+    .join("");
+  const requested = (query.get("scope") ?? "").split(" ").filter(Boolean);
+  return page(
+    "Sample service: allow access?",
+    `<p>Client <code>${esc(query.get("client_id") ?? "")}</code> asks to read your synthetic documents.</p>` +
+      `<p>Requested scopes: ${requested.length ? requested.map((scope) => `<code>${esc(scope)}</code>`).join(" ") : "none"}</p>` +
+      (allowed
+        ? `<p>Scopes this service grants: ${allowed.map((scope) => `<code>${esc(scope)}</code>`).join(" ")}</p>`
+        : "") +
+      `<p>Returns to <code>${esc(query.get("redirect_uri") ?? "")}</code></p>` +
+      `<form method="get" action="/authorize">${hidden}` +
+      `<button name="decision" value="approve" type="submit">Approve</button> ` +
+      `<button name="decision" value="deny" type="submit">Deny</button></form>`,
+  );
 }
 
 function send(response: ServerResponse, status: number, type: string, body: string): void {

@@ -3,6 +3,7 @@ import { SseError } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { OAuthError, ServerError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import type { DirectErrorStep } from "../../shared/ipc";
 import { isRecord } from "../protocol";
 import {
   type ConnectionOutcome,
@@ -140,9 +141,87 @@ function causeCode(error: unknown): string | null {
   return null;
 }
 
+/** The messages of an error and its causes (Electron's net reports net::ERR_* in them). */
+function causeMessages(error: unknown): string {
+  const messages: string[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && isRecord(current); depth += 1) {
+    if (typeof current.message === "string") messages.push(current.message);
+    current = current.cause;
+  }
+  return messages.join("\n");
+}
+
+/** Electron's (Chromium's) network error in an error's messages, e.g. ERR_CERT_DATE_INVALID. */
+function netError(error: unknown): string | null {
+  return /\b(?:net::)?(ERR_[A-Z0-9_]+)\b/.exec(causeMessages(error))?.[1] ?? null;
+}
+
+/** Chromium errors that mean the address did not answer (nothing was sent). */
+const NET_UNREACHABLE = new Set([
+  "ERR_CONNECTION_REFUSED",
+  "ERR_NAME_NOT_RESOLVED",
+  "ERR_NAME_RESOLUTION_FAILED",
+  "ERR_ADDRESS_UNREACHABLE",
+  "ERR_INTERNET_DISCONNECTED",
+  "ERR_CONNECTION_TIMED_OUT",
+]);
+
+/** Node codes that mean the address did not answer. */
+const NODE_UNREACHABLE = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+/** The server asked for a client certificate (mutual TLS), which Bastion does not support. */
+function isClientCertificateError(error: unknown): boolean {
+  return netError(error) === "ERR_SSL_CLIENT_AUTH_CERT_NEEDED";
+}
+
 function isTlsError(error: unknown): boolean {
   const code = causeCode(error) ?? "";
-  return /CERT|SSL|TLS|SELF_SIGNED/i.test(code);
+  if (/CERT|SSL|TLS|SELF_SIGNED/i.test(code)) return true;
+  const net = netError(error);
+  return net !== null && /^ERR_(?:CERT_|SSL_|BAD_SSL_|CERTIFICATE_)/.test(net);
+}
+
+/** Whether an error means the address did not answer at all. */
+function isUnreachable(error: unknown): boolean {
+  const code = causeCode(error);
+  if (code !== null && NODE_UNREACHABLE.has(code)) return true;
+  const net = netError(error);
+  return net !== null && NET_UNREACHABLE.has(net);
+}
+
+/** Why Bastion could not verify a server's certificate, and what the person can do. */
+export function certificateMessage(label: string): string {
+  return `Bastion could not verify ${label}'s certificate. If your company installs its own certificate, it must be trusted by this computer (in Keychain on macOS).`;
+}
+
+/** A server that asks for a client certificate (mutual TLS). */
+export function clientCertificateMessage(label: string): string {
+  return `${label} asks for a client certificate (mutual TLS), which Bastion does not support yet.`;
+}
+
+/** The address did not answer. */
+export function addressSilentMessage(label: string): string {
+  return `The address did not respond: Bastion could not reach ${label}. Check the address, and that this computer is on the server's network (VPN).`;
+}
+
+/**
+ * The step of adding a server that a network failure belongs to: the address (it did not
+ * respond), the certificate (not trusted), or unsupported (a client certificate); null otherwise.
+ */
+export function directErrorStep(error: unknown): DirectErrorStep | null {
+  if (isClientCertificateError(error)) return "unsupported";
+  if (isTlsError(error)) return "certificate";
+  if (isUnreachable(error)) return "address";
+  return null;
 }
 
 /** The HTTP status an SDK transport error carries, if any. */
@@ -170,8 +249,10 @@ export function httpStatus(error: unknown): number | null {
 /** Whether an error means the request never left Bastion, so retrying cannot repeat an action. */
 export function wasNotSent(error: unknown): boolean {
   const code = causeCode(error);
+  const net = netError(error);
   return (
     (code !== null && NOT_SENT_CODES.has(code)) ||
+    (net !== null && net !== "ERR_CONNECTION_TIMED_OUT" && NET_UNREACHABLE.has(net)) ||
     error instanceof DirectAuthError ||
     error instanceof DirectTargetError ||
     (error instanceof DirectProcessError && error.notSent)
@@ -259,14 +340,10 @@ export function classifyDirectError(
   if (error instanceof SyntaxError || (isRecord(error) && error.name === "ZodError")) {
     return incompatible(`${label} answered with messages Bastion could not read.`);
   }
-  if (isTlsError(error)) {
-    return transport(`Bastion could not verify ${label}'s secure certificate.`);
-  }
+  if (isClientCertificateError(error)) return transport(clientCertificateMessage(label));
+  if (isTlsError(error)) return transport(certificateMessage(label));
+  if (isUnreachable(error)) return transport(addressSilentMessage(label));
   const code = causeCode(error);
-  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
-    return transport(`Bastion could not find ${label}; check the address and the network.`);
-  }
-  if (code === "ECONNREFUSED") return transport(`${label} refused the connection.`);
   if (code !== null && NETWORK_CODES.has(code)) {
     return transport(`Bastion could not reach ${label} (${code}).`);
   }

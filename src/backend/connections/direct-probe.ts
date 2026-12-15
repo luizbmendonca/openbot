@@ -1,9 +1,20 @@
 import { checkResourceAllowed } from "@modelcontextprotocol/sdk/shared/auth-utils.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
-import type { ConnectionFailure, DirectHttpTransport } from "../../shared/ipc";
+import type { ConnectionFailure, DirectErrorStep, DirectHttpTransport } from "../../shared/ipc";
 import { isRecord } from "../protocol";
-import { classifyDirectError, credentialScopeMessage, insufficientScope } from "./direct-errors";
-import { DirectTargetError, type FetchFn, isAllowedDiscoveredUrl } from "./direct-url";
+import {
+  classifyDirectError,
+  credentialScopeMessage,
+  directErrorStep,
+  insufficientScope,
+} from "./direct-errors";
+import {
+  DirectTargetError,
+  type FetchFn,
+  INSECURE_SECRET_REFUSED,
+  isAllowedDiscoveredUrl,
+  isInsecureUrl,
+} from "./direct-url";
 
 /** What a direct HTTP server needs before Bastion can list its tools. */
 export type ProbeResult =
@@ -15,7 +26,14 @@ export type ProbeResult =
   /** The server refuses unauthenticated requests and advertises no sign-in: an access key. */
   | { kind: "key" }
   /** `scope`: the headers sent were refused for a missing permission (403 insufficient_scope). */
-  | { kind: "failed"; failure: ConnectionFailure; reason: string; scope?: string | null };
+  | {
+      kind: "failed";
+      failure: ConnectionFailure;
+      reason: string;
+      scope?: string | null;
+      /** The step a network failure belongs to (address, certificate, unsupported). */
+      step?: DirectErrorStep;
+    };
 
 /** What the server's challenge told about its sign-in, for the login to start from. */
 export interface OAuthDiscovery {
@@ -48,6 +66,15 @@ export interface ProbeOptions {
  * 404/405 the older SSE transport; on 401/403 the OAuth metadata the server advertises.
  */
 export async function probeServer(url: string, options: ProbeOptions): Promise<ProbeResult> {
+  if (options.headers && Object.keys(options.headers).length && isInsecureUrl(url)) {
+    // Header values would travel unencrypted: none is sent.
+    return {
+      kind: "failed",
+      failure: "authorization",
+      reason: INSECURE_SECRET_REFUSED,
+      step: "address",
+    };
+  }
   const timeout = AbortSignal.timeout(options.timeoutMs ?? PROBE_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   try {
@@ -89,10 +116,12 @@ export async function probeServer(url: string, options: ProbeOptions): Promise<P
     return classified(response.status, options.label);
   } catch (error) {
     const outcome = classifyDirectError(error, options.label);
+    const step = directErrorStep(error);
     return {
       kind: "failed",
       failure: outcome.failure ?? "transport",
       reason: outcome.reason ?? `Bastion could not reach ${options.label}.`,
+      ...(step ? { step } : {}),
     };
   }
 }
@@ -224,9 +253,11 @@ async function discoverAuth(
   if (!authorizationServer) return { kind: "key" };
   if (found.kind === "unreachable") {
     const outcome = classifyDirectError(found.error, authorizationServer.host);
+    const step = directErrorStep(found.error);
     return {
       kind: "failed",
       failure: "transport",
+      ...(step ? { step } : {}),
       reason:
         `Bastion could not reach ${options.label}'s sign-in server (${authorizationServer.host}). ${outcome.reason ?? ""}`.trim(),
     };

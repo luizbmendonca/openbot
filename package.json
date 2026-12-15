@@ -36,6 +36,7 @@
     "postinstall": "install-electron && bun scripts/prepare-bastion-brand.ts --postinstall",
     "dev": "bun run brand:prepare:optional && electron-vite dev --watch",
     "dev:reset": "bun scripts/reset-dev-state.ts",
+    "sample:mcp": "bun scripts/sample-mcp-servers.ts",
     "brand:prepare": "bun scripts/prepare-bastion-assets.ts && bun scripts/prepare-bastion-avatars.ts",
     "brand:prepare:optional": "bun scripts/prepare-bastion-brand.ts",
     "build": "bun run brand:prepare:optional && electron-vite build",

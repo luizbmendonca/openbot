@@ -28,7 +28,13 @@ import {
   refreshOAuthSecret,
 } from "./direct-oauth";
 import { type DirectSecret, headersSecretId } from "./direct-secrets";
-import { type FetchFn, guardedFetch } from "./direct-url";
+import {
+  DirectTargetError,
+  type FetchFn,
+  guardedFetch,
+  INSECURE_SECRET_BLOCKED,
+  isInsecureUrl,
+} from "./direct-url";
 import { redactText } from "./redact";
 
 /**
@@ -429,6 +435,12 @@ export class DirectClientPool {
       if (target.auth === "key" && secret?.kind === "key") headers.set(secret.header, secret.value);
       if (target.auth === "oauth" && secret?.kind === "oauth") {
         headers.set("Authorization", `Bearer ${accessToken(secret)}`);
+      }
+      // Defence in depth: a credential never travels unencrypted to another computer.
+      const credentialed =
+        (target.headers?.length ?? 0) > 0 || target.auth === "key" || target.auth === "oauth";
+      if (credentialed && isInsecureUrl(String(input instanceof URL ? input.href : input))) {
+        throw new DirectTargetError(INSECURE_SECRET_BLOCKED);
       }
       return guarded(input, { ...init, headers });
     };

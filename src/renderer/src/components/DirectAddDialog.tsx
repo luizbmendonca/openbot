@@ -7,6 +7,7 @@ import type {
   DirectConfigForm,
   DirectConfigureInput,
   DirectConfigView,
+  DirectErrorStep,
   DirectSecretInput,
   McpConnection,
 } from "../../../shared/ipc";
@@ -326,6 +327,13 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
       >
         {(target) => <p class="direct-add-target">{target()}</p>}
       </Show>
+      <Show when={view() !== "enter" ? props.flow?.warning : null}>
+        {(warning) => (
+          <p class="direct-add-warning" role="note" data-testid="direct-add-warning">
+            {warning()}
+          </p>
+        )}
+      </Show>
 
       <Show when={view() === "enter"}>
         <form
@@ -624,6 +632,13 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
 
       <Show when={shownError()}>
         <p class="initial-setup-error" role="alert">
+          <Show when={!error() && props.flow?.errorStep ? props.flow.errorStep : null}>
+            {(step) => (
+              <span class="direct-add-step" data-testid="direct-add-step">
+                Stopped at: {ERROR_STEP_LABELS[step()]}
+              </span>
+            )}
+          </Show>
           {shownError()}
         </p>
       </Show>
@@ -632,6 +647,18 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
     </section>
   );
 }
+
+/** Short names of the step an error stopped at. */
+const ERROR_STEP_LABELS: Record<DirectErrorStep, string> = {
+  address: "address",
+  certificate: "certificate",
+  headers: "headers",
+  redirect: "redirect URL",
+  client: "client",
+  scope: "scopes",
+  "sign-in": "sign-in",
+  unsupported: "unsupported",
+};
 
 function RedirectUrl(props: { url: string }) {
   const [copied, setCopied] = createSignal(false);

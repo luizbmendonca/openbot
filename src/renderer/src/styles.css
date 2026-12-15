@@ -7019,6 +7019,22 @@ textarea {
   animation: account-update-spin 800ms linear infinite;
 }
 
+.direct-add-warning {
+  margin: 0 0 8px;
+  border: 1px solid rgba(230, 170, 60, 0.45);
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: rgba(230, 170, 60, 0.1);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.direct-add-step {
+  display: block;
+  margin-bottom: 2px;
+  font-weight: 600;
+}
+
 .direct-add-explanation {
   margin: 0 0 6px;
   color: var(--text-primary);

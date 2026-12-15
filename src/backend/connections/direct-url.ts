@@ -12,6 +12,8 @@ export type DirectTarget =
       kind: "http";
       url: string;
       local: boolean;
+      /** Plain http off this computer (LAN, VPN): traffic is not encrypted, so no secret goes. */
+      insecure: boolean;
       /** The address with secret path segments masked; equal to url when there are none. */
       display: string;
       /** The secret path segments (empty when the address carries none). */
@@ -67,14 +69,41 @@ export function normalizeTarget(text: string): DirectTarget {
       );
     }
   }
-  if (url.protocol === "http:" && !isLocalHost(url.hostname)) {
-    throw new DirectTargetError(
-      "Use an https:// address; plain http is accepted only on this computer.",
-    );
-  }
   url.hash = "";
   const { display, secrets } = maskSecretPath(url.href);
-  return { kind: "http", url: url.href, local: isLocalTarget(url.hostname), display, secrets };
+  return {
+    kind: "http",
+    url: url.href,
+    local: isLocalTarget(url.hostname),
+    insecure: isInsecureUrl(url),
+    display,
+    secrets,
+  };
+}
+
+/** Shown while the address is plain http off this computer. */
+export const INSECURE_WARNING = "Traffic to this address is not encrypted.";
+
+/**
+ * Why Bastion sends no header value, key or sign-in to plain http off this computer: they would
+ * cross the network unencrypted, readable by anyone on the way.
+ */
+export const INSECURE_SECRET_REFUSED =
+  "This address uses plain http on another computer, so traffic to it is not encrypted. Bastion connects to it only as an open server: header values, keys and sign-ins would travel readable on the network, so it won't send them. Use the server's https:// address for those.";
+
+/** The same refusal where an agent uses a saved connection (nothing is being added). */
+export const INSECURE_SECRET_BLOCKED =
+  "Bastion won't send credentials to this address: it uses plain http on another computer, so they would travel unencrypted.";
+
+/** Whether an address is plain http on another computer (its traffic is not encrypted). */
+export function isInsecureUrl(url: string | URL): boolean {
+  let parsed: URL;
+  try {
+    parsed = typeof url === "string" ? new URL(url) : url;
+  } catch {
+    return false;
+  }
+  return parsed.protocol === "http:" && !isLocalHost(parsed.hostname);
 }
 
 /**
@@ -233,18 +262,23 @@ export function isPrivateAddress(hostname: string): boolean {
 }
 
 /**
- * Whether Bastion may follow a URL it did not get from the person (a redirect or metadata):
- * https and not a private address, unless the person's own address was on this computer.
+ * Whether Bastion may follow a URL it did not get from the person (metadata, a sign-in server):
+ * https and not a private address, unless the person's own address was local. Plain http only
+ * ever on this computer (loopback), never on the local network, where it would travel unencrypted.
  */
 export function isAllowedDiscoveredUrl(url: URL, allowLocal: boolean): boolean {
-  if (allowLocal && (url.protocol === "http:" || url.protocol === "https:")) return true;
-  return url.protocol === "https:" && !isPrivateAddress(url.hostname);
+  if (url.protocol === "http:") return allowLocal && isLocalHost(url.hostname);
+  if (url.protocol !== "https:") return false;
+  return allowLocal || !isPrivateAddress(url.hostname);
 }
 
 /**
- * fetch that follows at most three redirects itself, each to the same origin and to an allowed
- * address, so a key header never leaves the server the person named. A 307/308 keeps the method
- * and body; 301/302/303 turn a POST into a GET.
+ * fetch that follows at most three redirects itself, each to the same origin (so as allowed as
+ * the address first asked for), so a key header never leaves the server the person named. A
+ * 307/308 keeps the method and body; 301/302/303 turn a POST into a GET. Without `fetch` it uses
+ * the global fetch, which only tests rely on: the app always passes Electron's net (see
+ * main/index.ts), so the system's proxy and certificate store apply and verification stays on.
+ * `allowLocal` is kept for callers; the origin check covers what it used to.
  */
 export function guardedFetch(options: { allowLocal: boolean; fetch?: FetchFn }): FetchFn {
   const base: FetchFn = options.fetch ?? ((input, init) => fetch(input, init));
@@ -261,7 +295,8 @@ export function guardedFetch(options: { allowLocal: boolean; fetch?: FetchFn }):
       if (hop >= MAX_REDIRECTS)
         throw new DirectTargetError("The server redirected too many times.");
       const next = new URL(location, url);
-      if (next.origin !== url.origin || !isAllowedDiscoveredUrl(next, options.allowLocal)) {
+      // The same origin as an address already allowed (the person's own, or one checked).
+      if (next.origin !== url.origin) {
         throw new DirectTargetError(
           "The server redirected to another address; Bastion did not follow it.",
         );
