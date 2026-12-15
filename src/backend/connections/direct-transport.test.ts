@@ -62,7 +62,7 @@ afterEach(async () => {
   for (const service of services.splice(0)) await service.stopDirect();
   for (const server of servers.splice(0)) await server.close();
   for (const close of closers.splice(0)) await close();
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 async function fakeServer(options: FakeMcpOptions): Promise<FakeMcpServer> {

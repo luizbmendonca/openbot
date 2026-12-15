@@ -270,10 +270,17 @@ export class ConnectionsService {
     return toTarget({ ...reference, url: saved.url });
   }
 
-  /** Cancels the add flow and closes every direct client (app quit). */
+  /**
+   * Cancels the add flow, closes every direct client and waits for the test reads still running
+   * (a saved connection's background test writes its state), so nothing writes after app quit.
+   */
   async stopDirect(): Promise<void> {
     const flow = this.#directFlow?.snapshot();
     if (flow) await this.#directFlow?.cancel(flow.flowId);
+    // Closing first ends the running reads at once instead of at their timeout.
+    await this.#direct?.pool.closeAll();
+    while (this.#inFlight.size) await Promise.allSettled([...this.#inFlight.values()]);
+    // A test that was still queued may have opened a client again.
     await this.#direct?.pool.closeAll();
   }
 
