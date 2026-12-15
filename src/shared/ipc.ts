@@ -1171,6 +1171,10 @@ export interface ConnectionPreviewCommand {
   source: string;
   /** Where in the file it is declared (a project), when scoped. */
   scope: string | null;
+  /** The folder the command runs in (a project's or a plugin's), when not the home folder. */
+  cwd?: string;
+  /** The plugin that brings it, when one does. */
+  plugin?: OriginPlugin;
 }
 
 /** What the assistant proposed that Bastion refused to put in the preview, and why. */
@@ -1240,6 +1244,8 @@ export interface OriginEntry {
   scope?: string | null;
   /** Why linking it is risky (it starts unchecked in a preview). */
   risk?: string;
+  /** Its plugin is turned off at the origin (Claude Code enabledPlugins): left out of Link all. */
+  pluginDisabled?: boolean;
   tools: number;
 }
 

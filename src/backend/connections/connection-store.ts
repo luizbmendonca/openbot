@@ -449,6 +449,16 @@ function requiredText(value: string, label: string, maxLength: number): string {
   return text.slice(0, maxLength);
 }
 
+/**
+ * A value an origin link finds its entry by (origin, file, scope, server): kept exactly as given,
+ * since a shortened one would point to nothing. Too long is refused, never truncated.
+ */
+function exactText(value: string, label: string, maxLength: number): string {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${label} is required.`);
+  if (value.length > maxLength) throw new Error(`${label} is too long to keep a link to it.`);
+  return value;
+}
+
 function isCodexReference(value: Record<string, unknown>): boolean {
   return (
     value.origin === "codex" &&
@@ -618,19 +628,19 @@ const ORIGIN_REFERENCE_KEYS = new Set([
 function cleanOriginReference(reference: OriginDefinitionReference): OriginDefinitionReference {
   const clean: OriginDefinitionReference = {
     kind: "origin-definition",
-    originId: requiredText(reference.originId, "Origin", 200),
+    originId: exactText(reference.originId, "Origin", 200),
     program: reference.program,
-    source: requiredText(reference.source, "Source", 2_000),
-    ...(reference.scope ? { scope: reference.scope.slice(0, 2_000) } : {}),
+    source: exactText(reference.source, "Source", 2_000),
+    ...(reference.scope ? { scope: exactText(reference.scope, "Scope", 2_000) } : {}),
     ...(reference.plugin
       ? {
           plugin: {
-            id: requiredText(reference.plugin.id, "Plugin", 200),
+            id: exactText(reference.plugin.id, "Plugin", 200),
             name: requiredText(redactText(reference.plugin.name), "Plugin name", 120),
           },
         }
       : {}),
-    server: requiredText(reference.server, "Server", 200),
+    server: exactText(reference.server, "Server", 200),
     transport: reference.transport,
     display: requiredText(redactText(reference.display), "Command", 2_500),
     fingerprint: reference.fingerprint,

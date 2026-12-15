@@ -267,7 +267,10 @@ export const SETUP_INSTRUCTIONS = [
   `Other programs can be origins too: Claude Desktop, Claude Code, Cursor, VS Code, or a corporate tool's JSON file. When the user names one, call ${BASTION_SETUP_NAMESPACE}.find_origin with the program (and path, only if the user gives one); Bastion reads the file itself and masks every secret. Use ${BASTION_SETUP_NAMESPACE}.list_origins to see what Bastion already knows and ${BASTION_SETUP_NAMESPACE}.list_origin_servers for a known origin's servers.`,
   `If find_origin finds nothing, tell the user that nothing was saved and exactly what Bastion searched and where (the places it returns), then offer to add the server directly by its address or command, or ask for the path of the program's configuration file.`,
   `A server from another program without secrets is linked by reference from the Connections screen: tell the user to use Link on that program's card, where Bastion shows the full command or address for review before it runs anything. When one has secrets (environment values, headers, keys), or the user prefers it, call ${BASTION_SETUP_NAMESPACE}.propose_direct_from_origin: the add dialog opens with the names prefilled and the user enters the values again in the secure field; it becomes a server configured directly in Bastion.`,
-  "Connectors of claude.ai (the website) live in the user's Anthropic account, not in a local file: say Bastion cannot link them and offer to add the server directly by its address. ChatGPT apps reach Bastion through Codex (codex_apps).",
+  `Claude Code plugins are read with Claude Code (find_origin "Claude Code"): each plugin's MCP servers appear labelled with the plugin, a plugin turned off in Claude Code is marked, and a plugin without MCP servers brings nothing. Bastion never installs or runs a plugin and never uses its skills, commands, hooks, agents or instructions: only its MCP servers. Codex plugins arrive with Codex's own servers (list_codex_mcp_servers, labelled with the plugin); one that needs sign-in can be set up directly when Codex declares its address, otherwise the user signs in at Codex first.`,
+  "Connectors of claude.ai (the website, also shown in Claude Desktop) live in the user's Anthropic account, not in a local file: Bastion has no local way to link them. Say so plainly and offer to add the server directly by its address (the user signs in again in Bastion). Do not call find_origin for them.",
+  "ChatGPT apps reach Bastion only through Codex, inside its codex_apps server: look for the app with list_codex_mcp_servers and link just that app. If it is not there, tell the user to connect the app in ChatGPT with the same account Codex uses, then ask again; Bastion cannot read ChatGPT itself.",
+  "For a program Bastion does not know, call find_origin anyway: tell the user what Bastion searched and where (every place it returns), that nothing was saved, and offer to add the server directly or to give the path of the program's JSON configuration file.",
   "Never read, print or edit the origin's configuration or credential files, never run commands, and never ask the user for tokens, passwords or API keys. If the user pastes one, do not repeat it.",
   "Reply in the language the user writes in.",
 ].join("\n");
@@ -599,13 +602,15 @@ export class ConnectionSetupSession {
       if (params.tool === "propose_direct_connection") {
         return await this.#proposeDirect(params.arguments);
       }
-      if (params.tool === "list_origins") return await this.#listOrigins();
-      if (params.tool === "find_origin") return await this.#findOrigin(params.arguments);
+      if (params.tool === "list_origins") return this.#forModel(await this.#listOrigins());
+      if (params.tool === "find_origin") {
+        return this.#forModel(await this.#findOrigin(params.arguments));
+      }
       if (params.tool === "list_origin_servers") {
-        return await this.#listOriginServers(params.arguments);
+        return this.#forModel(await this.#listOriginServers(params.arguments));
       }
       if (params.tool === "propose_direct_from_origin") {
-        return await this.#proposeDirectFromOrigin(params.arguments);
+        return this.#forModel(await this.#proposeDirectFromOrigin(params.arguments));
       }
       return textResult(false, `Unsupported ${BASTION_SETUP_NAMESPACE} tool: ${params.tool}`);
     } catch (error) {
@@ -663,6 +668,24 @@ export class ConnectionSetupSession {
     return this.#proposals.programs;
   }
 
+  /** Paths in an origin tool's result as ~/…: the model never sees the user's home folder. */
+  #forModel(result: DynamicToolResult): DynamicToolResult {
+    const home = this.#programs()?.context.home;
+    if (!home || home.length < 2) return result;
+    const folder = home.replace(/[\\/]+$/, "");
+    // The home folder itself or a path inside it, never a longer name (/home/me vs /home/meg).
+    const pattern = new RegExp(
+      `${folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=[\\\\/]|$|[^A-Za-z0-9_.-])`,
+      "g",
+    );
+    return {
+      ...result,
+      contentItems: result.contentItems.map((item) =>
+        item.type === "inputText" ? { ...item, text: item.text.replace(pattern, "~") } : item,
+      ),
+    };
+  }
+
   async #listOrigins(): Promise<DynamicToolResult> {
     const programs = this.#programs();
     if (!programs) return textResult(false, "This build of Bastion cannot read other programs.");
@@ -704,7 +727,7 @@ export class ConnectionSetupSession {
     const summary = {
       originId: result.origin.id,
       label: result.origin.label,
-      source: result.origin.path,
+      source: programs.shown(result.origin.path),
       status: result.read.status,
       reason: result.read.reason,
       entries: result.read.entries.map((entry) => entry.entry),
@@ -712,7 +735,7 @@ export class ConnectionSetupSession {
     return textResult(
       true,
       [
-        `Found MCP servers in ${result.origin.label} (${result.origin.path}); it is now a known origin (originId: ${result.origin.id}) and appears on the Connections screen.`,
+        `Found MCP servers in ${result.origin.label} (${programs.shown(result.origin.path)}); it is now a known origin (originId: ${result.origin.id}) and appears on the Connections screen.`,
         `Searched:\n${searched}`,
         ...summary.entries.map((entry) => `- ${entryLine(entry)}`),
       ].join("\n"),
@@ -743,7 +766,7 @@ export class ConnectionSetupSession {
     return textResult(
       true,
       [
-        `${read.origin.label} (${read.origin.path}) declares ${read.entries.length} MCP server(s):`,
+        `${read.origin.label} (${programs.shown(read.origin.path)}) declares ${read.entries.length} MCP server(s):`,
         ...read.entries.map((entry) => `- ${entryLine(entry.entry)}`),
       ].join("\n"),
     );
@@ -1041,11 +1064,14 @@ function entryLine(entry: OriginEntry): string {
     entry.action === "direct"
       ? `set up directly${entry.secretNames?.length ? ` (secrets asked again: ${entry.secretNames.join(", ")})` : ""}`
       : entry.action === "link"
-        ? "link (coming; can be set up directly now)"
+        ? "link from the Connections screen (Link on its card), or set up directly"
         : "cannot be added";
   return redactText(
     [
       `server "${entry.server}"`,
+      entry.plugin
+        ? `plugin ${entry.plugin.name}${entry.pluginDisabled ? " (turned off at the origin)" : ""}`
+        : "",
       entry.scope ? `scope: ${entry.scope}` : "",
       entry.transport ?? "",
       entry.display ?? "",

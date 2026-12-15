@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { posix, win32 } from "node:path";
 import type { OriginEntry } from "../../../shared/ipc";
 import {
   CommandSpecError,
@@ -14,7 +15,7 @@ import { itemRisk } from "../connection-proposals";
 import { targetCarriesSecret } from "../direct-flow";
 import { looksSecret, maskSecretPath } from "../direct-url";
 import { redactText, SECRET_MASK } from "../redact";
-import type { RawEntry } from "./readers";
+import { isUnsafeName, type RawEntry } from "./readers";
 
 /**
  * What Bastion may do with one entry of another program's configuration. Only `entry` (masked:
@@ -33,6 +34,8 @@ export interface ClassifiedEntry {
   direct: { target: string; headerNames: string[] } | null;
   /** An address without headers: a link candidate once a probe finds its server open. */
   openCandidate: string | null;
+  /** The file the entry comes from when it is not the origin's own (a plugin's .mcp.json). */
+  source: string | null;
 }
 
 /** A secret-free definition another program declares, as Bastion runs it. */
@@ -44,6 +47,12 @@ export type OriginDefinition =
       /** Plain environment values (LOG_LEVEL=info); never a secret. */
       env: Record<string, string>;
       package: { name: string; version: string | null } | null;
+      /**
+       * The folder it runs in: a project's folder for a project entry, a plugin's folder, or the
+       * folder the program declares. Null: the home folder (only for entries without relative
+       * paths).
+       */
+      cwd: string | null;
     }
   | { transport: "streamable-http" | "sse"; url: string };
 
@@ -56,19 +65,27 @@ export function definitionFingerprint(definition: OriginDefinition): string {
           command: definition.command,
           args: definition.args,
           env: Object.entries(definition.env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+          // Only when set, so links made before folders were read keep their fingerprint.
+          ...(definition.cwd ? { cwd: definition.cwd } : {}),
         }
       : { transport: definition.transport, url: definition.url };
   return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
 }
 
 /**
- * The full command line (plain environment values first) or the address, as the person reviews
- * it before anything runs. Masking applies only to what looks like a secret.
+ * The full command line (plain environment values first) or the address, exactly as it runs: the
+ * person reviews it before anything runs. classify() links only a definition whose text has
+ * nothing masking would hide, so nothing here is masked.
  */
 export function definitionText(definition: OriginDefinition): string {
-  if (definition.transport !== "stdio") return redactText(definition.url);
+  if (definition.transport !== "stdio") return definition.url;
   const env = Object.entries(definition.env).map(([name, value]) => `${name}=${value}`);
-  return redactText([...env, commandLine(definition.command, definition.args)].join(" "));
+  return [...env, commandLine(definition.command, definition.args)].join(" ");
+}
+
+/** What the person reviews besides the command: the folder it runs in. */
+export function definitionReview(definition: OriginDefinition): string {
+  return definition.transport === "stdio" && definition.cwd ? definition.cwd : "";
 }
 
 /**
@@ -84,12 +101,27 @@ export function definitionDisplay(definition: OriginDefinition): string {
 export interface ClassifyContext {
   /** The program's name for the person, e.g. "Claude Desktop". */
   programLabel: string;
+  /** The home folder, for a declared folder written with ~/. */
+  home?: string;
 }
 
-/** Environment keys whose value is a credential whatever it looks like. */
+/**
+ * Environment keys whose value is a credential whatever it looks like (DB_PASS, MY_PASSPHRASE,
+ * SENTRY_DSN, GITHUB_PAT…). Errs on the side of hiding: a plain value under such a key is asked
+ * again in the secure field.
+ */
 const SECRET_ENV_KEY =
-  /token|secret|passw|pwd|auth|api[-_]?key|apikey|cookie|credential|bearer|private[-_]?key|session|(?:^|_)pat$|(?:^|_)key$/i;
+  /pass|pw|key|token|secret|auth|cred|dsn|private|session|cookie|bearer|signature|salt|(?:^|_)pat$/i;
 
+/** Option names whose value is a credential (--pass=…, --db-password …, --api-key …). */
+const SECRET_OPTION = /pass|pw|key|token|secret|auth|cred|dsn|private|session|cookie|bearer/i;
+/** Options that name where a secret is kept (--key-file), not the secret. */
+const PATH_OPTION = /(?:file|path|dir|folder)$/i;
+/** Runners whose -p names a package (npx -p @scope/pkg), not a password. */
+const PACKAGE_RUNNERS = /^(?:npx|npm|pnpm|pnpx|bunx|yarn)(?:\.cmd|\.exe)?$/i;
+
+/** An address that carries user info (https://key@host, postgres://user:pass@host). */
+const USERINFO_URL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@/i;
 /** References other programs expand: ${input:id}, ${env:NAME}, ${NAME}, ${NAME:-default}, $NAME. */
 const REFERENCE =
   /\$\{(input|env):([^}]+)\}|\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
@@ -130,7 +162,105 @@ function variableName(id: string): string {
 }
 
 function valueIsSecret(value: string): boolean {
-  return looksSecret(value) || redactText(value) !== value || /\bBearer\s+\S/i.test(value);
+  return (
+    looksSecret(value) ||
+    redactText(value) !== value ||
+    /\bBearer\s+\S/i.test(value) ||
+    USERINFO_URL.test(value)
+  );
+}
+
+/** A value that only refers to variables (${NAME}), filled in from the secure field. */
+const REFERENCE_ONLY = /^(?:\$\{[A-Za-z_][A-Za-z0-9_]*\})+$/;
+
+/**
+ * Takes the values of secret options (--pass=…, --token …, -p … outside package runners) and
+ * addresses with user info out of the arguments: each becomes a ${NAME} the person fills in the
+ * secure field. Errs on the side of hiding.
+ */
+function secretArguments(
+  command: string,
+  args: readonly string[],
+  taken: ReadonlySet<string>,
+): { args: string[]; names: string[] } {
+  const names: string[] = [];
+  const used = new Set(taken);
+  const fresh = (base: string): string => {
+    let name = variableName(base);
+    if (name.length < 2 || RESERVED_ENV.test(name)) name = `${name}_SECRET`;
+    let candidate = name;
+    for (let counter = 2; used.has(candidate); counter += 1) candidate = `${name}_${counter}`;
+    used.add(candidate);
+    names.push(candidate);
+    return candidate;
+  };
+  const packageRunner = PACKAGE_RUNNERS.test(posix.basename(win32.basename(command)));
+  const out = [...args];
+  for (let index = 0; index < out.length; index += 1) {
+    const arg = out[index] as string;
+    const option = /^(--?)([A-Za-z][\w.-]*)(?:=([\s\S]*))?$/.exec(arg);
+    if (option) {
+      const [, dashes, flag, value] = option as unknown as [string, string, string, string?];
+      const secret =
+        (dashes === "-" && flag === "p" && !packageRunner) ||
+        (SECRET_OPTION.test(flag) && !PATH_OPTION.test(flag));
+      if (!secret) continue;
+      if (value !== undefined) {
+        if (value && !REFERENCE_ONLY.test(value)) {
+          out[index] = `${dashes}${flag}=\${${fresh(flag === "p" ? "PASSWORD" : flag)}}`;
+        }
+        continue;
+      }
+      const next = out[index + 1];
+      if (
+        next !== undefined &&
+        next !== "" &&
+        !next.startsWith("-") &&
+        !REFERENCE_ONLY.test(next)
+      ) {
+        out[index + 1] = `\${${fresh(flag === "p" ? "PASSWORD" : flag)}}`;
+        index += 1;
+      }
+      continue;
+    }
+    if (USERINFO_URL.test(arg)) out[index] = `\${${fresh("SECRET_URL")}}`;
+  }
+  return { args: out, names };
+}
+
+/** A path the command would read relative to the folder it runs in. */
+function relativePath(word: string): boolean {
+  const value = /^--?[A-Za-z][\w.-]*=([\s\S]*)$/.exec(word)?.[1] ?? word;
+  if (!value || (value.startsWith("-") && value === word)) return false;
+  if (value === "." || value === "..") return true;
+  if (/^\.{1,2}[\\/]/.test(value)) return true;
+  if (!/[\\/]/.test(value)) return false;
+  // Absolute paths, ~/…, scoped packages (@scope/pkg), addresses and references are not.
+  return !(
+    posix.isAbsolute(value) ||
+    win32.isAbsolute(value) ||
+    /^[~@$]/.test(value) ||
+    /^[a-z][a-z0-9+.-]*:/i.test(value) ||
+    /[=:]/.test(value)
+  );
+}
+
+/** The folder an entry runs in at its origin, when Bastion can know it. */
+function entryFolder(
+  raw: RawEntry,
+  context: ClassifyContext,
+): { cwd: string | null; unknown: boolean } {
+  const absolute = (path: string) => posix.isAbsolute(path) || win32.isAbsolute(path);
+  if (raw.cwd !== undefined) {
+    let cwd = raw.cwd.trim();
+    if (context.home && (cwd === "~" || cwd.startsWith("~/")))
+      cwd = `${context.home}${cwd.slice(1)}`;
+    return absolute(cwd) && !cwd.includes("${")
+      ? { cwd, unknown: false }
+      : { cwd: null, unknown: true };
+  }
+  if (raw.scope && !raw.plugin && absolute(raw.scope)) return { cwd: raw.scope, unknown: false };
+  return { cwd: null, unknown: false };
 }
 
 function unique(values: readonly string[]): string[] {
@@ -223,7 +353,7 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
   const literalEnv: Record<string, string> = {};
   const envDisplay: string[] = [];
   for (const [name, value] of Object.entries((raw.env ?? {}) as Record<string, unknown>)) {
-    if (!ENV_NAME.test(name)) {
+    if (!ENV_NAME.test(name) || isUnsafeName(name)) {
       return explain("It sets an environment variable Bastion cannot pass.", extra);
     }
     if (RESERVED_ENV.test(name)) {
@@ -246,12 +376,12 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
       valueIsSecret(text)
     ) {
       secretNames.push(name);
-      envDisplay.push(`${name}=${SECRET_MASK}`);
     } else {
       literalNames.push(name);
       literalEnv[name] = text;
-      envDisplay.push(`${name}=${text}`);
     }
+    // Names only: no value of another program's environment is shown, not even a plain one.
+    envDisplay.push(`${name}=`);
   }
   if (reserved.length) {
     return explain(
@@ -261,12 +391,19 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
   }
   const argNames: string[] = [];
   const unknownVariables: string[] = [];
-  const args = ((raw.args ?? []) as string[]).map((arg) => {
+  const referenced = ((raw.args ?? []) as string[]).map((arg) => {
     const converted = convertReferences(arg);
     argNames.push(...converted.names);
     unknownVariables.push(...converted.unknown);
     return converted.text;
   });
+  const hidden = secretArguments(
+    command,
+    referenced,
+    new Set([...secretNames, ...literalNames, ...argNames]),
+  );
+  argNames.push(...hidden.names);
+  const args = hidden.args;
   if (unknownVariables.length) {
     return explain(
       `It uses ${redactText(unique(unknownVariables).join(", "))}, which only ${program} fills in.`,
@@ -319,18 +456,41 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
       extra: fields,
     };
   }
+  const folder = entryFolder(raw, context);
+  const definition: OriginDefinition = {
+    transport: "stdio",
+    command: spec.command,
+    args: [...spec.args],
+    env: literalEnv,
+    package: spec.package ? { name: spec.package.name, version: spec.package.version } : null,
+    cwd: folder.cwd,
+  };
+  // The person reviews the exact command: one that masking would change is not linked.
+  const text = definitionText(definition);
+  if (redactText(text) !== text || (folder.cwd && redactText(folder.cwd) !== folder.cwd)) {
+    return explain(
+      `Part of its command looks like a key, so Bastion cannot show it to you exactly for review. Add it yourself with "Add by address or command".`,
+      fields,
+    );
+  }
+  if (folder.unknown || (!folder.cwd && [spec.command, ...spec.args].some(relativePath))) {
+    return {
+      action: "direct",
+      reason: folder.unknown
+        ? `${program} runs it in a folder Bastion cannot know. Set it up directly with full paths.`
+        : `It uses a path relative to the folder ${program} runs it in, which Bastion cannot know. Set it up directly with full paths.`,
+      direct: { target, headerNames: [] },
+      openCandidate: null,
+      definition: null,
+      extra: fields,
+    };
+  }
   return {
     action: "link",
     reason: null,
     direct: { target, headerNames: [] },
     openCandidate: null,
-    definition: {
-      transport: "stdio",
-      command: spec.command,
-      args: [...spec.args],
-      env: literalEnv,
-      package: spec.package ? { name: spec.package.name, version: spec.package.version } : null,
-    },
+    definition,
     extra: fields,
   };
 }
@@ -359,7 +519,8 @@ function classifyAddress(raw: RawEntry, context: ClassifyContext): Outcome {
     parsed.username ||
     parsed.password ||
     maskSecretPath(parsed.href).secrets.length ||
-    targetCarriesSecret(url)
+    targetCarriesSecret(url) ||
+    redactText(url) !== url
   ) {
     return explain(
       `Its address carries a key. Bastion never copies secrets: copy the full address from ${program} into "Add by address or command" yourself.`,
@@ -370,7 +531,7 @@ function classifyAddress(raw: RawEntry, context: ClassifyContext): Outcome {
     return explain("Its headers are not a list of names and values.", extra);
   }
   const headerNames = Object.keys((raw.headers ?? {}) as Record<string, unknown>);
-  if (headerNames.some((name) => !HEADER_NAME.test(name))) {
+  if (headerNames.some((name) => !HEADER_NAME.test(name) || isUnsafeName(name))) {
     return explain("It sends a header Bastion cannot send.", extra);
   }
   const display = redactText(
@@ -405,11 +566,13 @@ export function classify(raw: RawEntry, context: ClassifyContext): ClassifiedEnt
     raw.type === "streamable-http" ||
     (raw.command === undefined && raw.url !== undefined);
   const outcome =
-    isAddress || raw.command === undefined
-      ? raw.url === undefined
-        ? explain(`${context.programLabel} declares neither a command nor an address for it.`)
-        : classifyAddress(raw, context)
-      : classifyCommand(raw, context);
+    raw.explain !== undefined
+      ? explain(raw.explain)
+      : isAddress || raw.command === undefined
+        ? raw.url === undefined
+          ? explain(`${context.programLabel} declares neither a command nor an address for it.`)
+          : classifyAddress(raw, context)
+        : classifyCommand(raw, context);
   const server = redactText(raw.server).slice(0, 120);
   const risk = itemRisk({ name: raw.server, title: null }, null);
   const entry: OriginEntry = {
@@ -417,7 +580,7 @@ export function classify(raw: RawEntry, context: ClassifyContext): ClassifiedEnt
     name: server,
     server,
     app: null,
-    plugin: null,
+    plugin: raw.plugin ? { id: raw.plugin.id, name: raw.plugin.name } : null,
     action: outcome.action,
     reason: outcome.reason,
     canSetUpDirectly: outcome.direct !== null,
@@ -425,6 +588,7 @@ export function classify(raw: RawEntry, context: ClassifyContext): ClassifiedEnt
     scope: raw.scope === null ? null : redactText(raw.scope),
     ...outcome.extra,
     ...(risk ? { risk } : {}),
+    ...(raw.plugin?.disabled ? { pluginDisabled: true } : {}),
     tools: 0,
   };
   return {
@@ -432,6 +596,7 @@ export function classify(raw: RawEntry, context: ClassifyContext): ClassifiedEnt
     direct: outcome.direct,
     openCandidate: outcome.openCandidate,
     definition: outcome.definition,
+    source: raw.source ?? null,
   };
 }
 

@@ -1020,6 +1020,93 @@ describe("ConnectionsPanel program origins", () => {
   });
 });
 
+describe("ConnectionsPanel S2/S3 fixes and plugins", () => {
+  const programOrigin = (entries: OriginsSnapshot["origins"][number]["entries"]) => ({
+    origins: [
+      {
+        originId: "claude-code",
+        label: "Claude Code",
+        kind: "program" as const,
+        program: "claude-code" as const,
+        source: "~/.claude.json",
+        status: "ok" as const,
+        reason: null,
+        linked: 0,
+        plugins: {},
+        entries,
+      },
+    ],
+  });
+
+  it("drops the review on both sides when the commands cannot start", async () => {
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce(REVIEW);
+    vi.mocked(window.openbot.connections.confirmCommands).mockRejectedValueOnce(
+      new Error("Claude Code cannot be read now."),
+    );
+    vi.mocked(window.openbot.connections.listOrigins).mockResolvedValue(
+      programOrigin([originEntry({ key: "k-fake", name: "fake", server: "fake", tools: 0 })]),
+    );
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Link all from Claude Code" }));
+    const review = await screen.findByRole("region", { name: "Review commands" });
+
+    await fireEvent.click(within(review).getByRole("button", { name: "Run and list tools" }));
+
+    await waitFor(() =>
+      expect(window.openbot.connections.cancelProposal).toHaveBeenCalledWith("proposal_review"),
+    );
+    expect(screen.queryByRole("region", { name: "Review commands" })).toBeNull();
+    expect(await screen.findByText(/cannot be read now/)).toBeInTheDocument();
+  });
+
+  it("labels plugin entries, marks a turned-off plugin and shows where a command runs", async () => {
+    vi.mocked(window.openbot.connections.listOrigins).mockResolvedValue(
+      programOrigin([
+        originEntry({
+          key: "k-notes",
+          name: "notes-local",
+          server: "notes-local",
+          tools: 0,
+          plugin: { id: "notes@market", name: "notes" },
+          scope: "plugin:notes@market",
+        }),
+        originEntry({
+          key: "k-off",
+          name: "off-server",
+          server: "off-server",
+          tools: 0,
+          plugin: { id: "off@market", name: "off" },
+          pluginDisabled: true,
+        }),
+      ]),
+    );
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce({
+      ...REVIEW,
+      commands: [
+        {
+          name: "notes-local",
+          transport: "stdio",
+          command: "node /home/me/.claude/plugins/notes/server.js",
+          source: "~/.claude/plugins/notes/.mcp.json",
+          scope: null,
+          cwd: "~/.claude/plugins/notes",
+          plugin: { id: "notes@market", name: "notes" },
+        },
+      ],
+    });
+    renderPanel();
+
+    const card = await screen.findByRole("region", { name: "Available at Claude Code" });
+    expect(within(card).getByText(/Claude Code · plugin notes$/)).toBeInTheDocument();
+    expect(within(card).getByText(/plugin off \(turned off\)/)).toBeInTheDocument();
+    expect(within(card).queryByText(/project plugin:/)).toBeNull();
+    await fireEvent.click(within(card).getByRole("button", { name: "Link notes-local" }));
+    const review = await screen.findByRole("region", { name: "Review commands" });
+    expect(within(review).getByText(/· plugin notes/)).toBeInTheDocument();
+    expect(within(review).getByText("Runs in ~/.claude/plugins/notes")).toBeInTheDocument();
+  });
+});
+
 describe("ConnectionsPanel S1 fixes", () => {
   it("reads the origins again on focus at most every 15 seconds", async () => {
     let now = 1_000_000;

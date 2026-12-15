@@ -13,6 +13,7 @@ import { probeServer } from "../direct-probe";
 import { type FetchFn, guardedFetch, normalizeTarget } from "../direct-url";
 import { redactText } from "../redact";
 import { type ClassifiedEntry, classify, markOpen } from "./classify";
+import { readClaudePlugins } from "./claude-plugins";
 import type { KnownOrigin, KnownOriginsStore } from "./known-origins";
 import {
   guessedPaths,
@@ -25,8 +26,18 @@ import {
 } from "./paths";
 import { parseJsonc, type ReadConfig, readerOf } from "./readers";
 
-/** A configuration file larger than this is not read. */
+/** A file the person (or the assistant) names larger than this is not read. */
 export const MAX_ORIGIN_FILE_BYTES = 256 * 1024;
+/** A known program's own file (~/.claude.json grows with history) larger than this is not read. */
+export const MAX_PROGRAM_FILE_BYTES = 16 * 1024 * 1024;
+
+/** The size limit for an origin's file: larger for a known program's usual file. */
+export function fileLimit(program: OriginProgram): number {
+  return program === "file" ? MAX_ORIGIN_FILE_BYTES : MAX_PROGRAM_FILE_BYTES;
+}
+
+/** Which address entries a read checks with the probe: every one, only one entry, or none. */
+export type ProbeScope = { probe?: "all" | "none" } | { probe: "key"; key: string };
 const PROBE_TTL_MS = 10 * 60_000;
 
 export interface ProgramOriginsOptions {
@@ -76,18 +87,22 @@ export class ProgramOrigins {
   /** Every known program origin as the screen shows it. */
   async summaries(): Promise<OriginSummary[]> {
     const origins = await this.#options.store.list();
-    return Promise.all(origins.map(async (origin) => summaryOf(await this.read(origin))));
+    const home = this.#options.context.home;
+    return Promise.all(origins.map(async (origin) => summaryOf(await this.read(origin), home)));
   }
 
   async snapshot(): Promise<OriginsSnapshot> {
     return { origins: await this.summaries() };
   }
 
-  /** Reads a known origin by id (or the given record) and classifies what it declares. */
-  async read(origin: KnownOrigin | string): Promise<OriginRead> {
+  /**
+   * Reads a known origin by id (or the given record) and classifies what it declares. Address
+   * entries are checked with the probe (all by default; a link checks only its own entry).
+   */
+  async read(origin: KnownOrigin | string, options: ProbeScope = {}): Promise<OriginRead> {
     const record = typeof origin === "string" ? await this.#options.store.get(origin) : origin;
     if (!record) throw new Error("Bastion does not know this origin.");
-    const file = await readConfigFile(record.path, record.program);
+    const file = await this.#readOrigin(record.program, record.path);
     if (file.status !== "ok") {
       return { origin: record, status: file.status, reason: file.reason, entries: [] };
     }
@@ -95,21 +110,80 @@ export class ProgramOrigins {
       return {
         origin: record,
         status: "unreadable",
-        reason: `${record.path} no longer declares MCP servers in a format Bastion reads.`,
+        reason: `${this.shown(record.path)} no longer declares MCP servers in a format Bastion reads.`,
         entries: [],
       };
     }
     const label = record.label;
     const entries = await Promise.all(
       file.config.entries.map(async (raw) => {
-        const classified = classify(raw, { programLabel: label });
-        if (classified.openCandidate && (await this.#isOpen(classified.openCandidate))) {
+        const classified = classify(raw, { programLabel: label, home: this.#options.context.home });
+        const probe =
+          options.probe === "key" ? classified.entry.key === options.key : options.probe !== "none";
+        if (probe && classified.openCandidate && (await this.#isOpen(classified.openCandidate))) {
           return markOpen(classified);
         }
         return classified;
       }),
     );
     return { origin: record, status: "ok", reason: null, entries };
+  }
+
+  /** A path as shown to the person and the assistant: ~/… inside the home folder. */
+  shown(path: string): string {
+    return homeRelative(path, this.#options.context.home);
+  }
+
+  /**
+   * Reads an origin's file. A file the person named is checked again at every read: still
+   * inside the home folder, still the file it was (a link swapped in since is refused). Claude
+   * Code's own file comes with the MCP servers its plugins bring.
+   */
+  async #readOrigin(program: OriginProgram, path: string): Promise<FileRead> {
+    if (program === "file") {
+      const confined = await this.#confined(path);
+      if (confined) return confined;
+    }
+    const file = await readConfigFile(path, program, this.shown(path));
+    if (program !== "claude-code") return file;
+    const plugins = await readClaudePlugins(this.#options.context.home).catch(() => []);
+    if (!plugins.length) return file;
+    if (file.status === "ok") {
+      return {
+        status: "ok",
+        config: {
+          entries: [...(file.config?.entries ?? []), ...plugins],
+          inputs: file.config?.inputs ?? [],
+        },
+      };
+    }
+    if (file.status === "missing")
+      return { status: "ok", config: { entries: plugins, inputs: [] } };
+    return file;
+  }
+
+  /** Null when a named file is still where it was found, inside the home folder. */
+  async #confined(path: string): Promise<FileRead | null> {
+    const shown = this.shown(path);
+    let real: string;
+    let realHome: string;
+    try {
+      realHome = await realpath(this.#options.context.home);
+      real = await realpath(path);
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        return { status: "missing", reason: `There is no file at ${shown} anymore.` };
+      }
+      return { status: "unreadable", reason: `Bastion is not allowed to read ${shown}.` };
+    }
+    if (!isInside(real, realHome) || real !== path) {
+      return {
+        status: "unreadable",
+        reason: `${shown} now points somewhere else. Bastion reads only the file it found, inside the home folder: look for it again.`,
+      };
+    }
+    return null;
   }
 
   async #isOpen(url: string): Promise<boolean> {
@@ -150,7 +224,7 @@ export class ProgramOrigins {
     path: string,
     label: string,
   ): Promise<{ search: OriginSearch; file: FileRead }> {
-    const file = await readConfigFile(path, program);
+    const file = await this.#readOrigin(program, path);
     const servers = file.status === "ok" ? (file.config?.entries.length ?? 0) : 0;
     // A file the person names must hold an MCP section; a known program's file may have none.
     const result: OriginSearch["result"] =
@@ -161,7 +235,7 @@ export class ProgramOrigins {
           : !file.config && program === "file"
             ? "unreadable"
             : "empty";
-    return { search: { label, path, result, servers }, file };
+    return { search: { label, path: this.shown(path), result, servers }, file };
   }
 
   /**
@@ -181,9 +255,16 @@ export class ProgramOrigins {
           message: `${checked.error} Nothing was saved.`,
         };
       }
-      const program: OriginProgram = known ?? "file";
-      const search = await this.#search(program, checked.path, label);
-      return this.#hit(program, checked.path, label, [search.search], search.search);
+      // A path the person (or the assistant) names is its own origin, never a known program's
+      // origin repointed: only the program's usual file is that program.
+      const usual = known
+        ? await realpath(programConfigPath(known, this.#options.context)).catch(() => null)
+        : null;
+      const program: OriginProgram = known && usual === checked.path ? known : "file";
+      const fileLabel =
+        program === "file" && known ? `${label} (${basename(checked.path)})` : label;
+      const search = await this.#search(program, checked.path, fileLabel);
+      return this.#hit(program, checked.path, fileLabel, [search.search], search.search);
     }
     if (known) {
       const target = programConfigPath(known, this.#options.context);
@@ -192,10 +273,15 @@ export class ProgramOrigins {
     }
     const searched: OriginSearch[] = [];
     for (const guess of guessedPaths(name, this.#options.context)) {
-      const search = await this.#search("file", guess, label);
+      const checked = await this.#checkCustomPath(guess);
+      if ("error" in checked) {
+        searched.push({ label, path: this.shown(guess), result: "missing", servers: 0 });
+        continue;
+      }
+      const search = await this.#search("file", checked.path, label);
       searched.push(search.search);
       if (search.search.result === "found") {
-        return this.#hit("file", guess, label, searched, search.search);
+        return this.#hit("file", checked.path, label, searched, search.search);
       }
     }
     return {
@@ -213,12 +299,13 @@ export class ProgramOrigins {
     search: OriginSearch,
   ): Promise<FindResult> {
     if (search.result !== "found") {
+      const shown = this.shown(path);
       const why =
         search.result === "missing"
-          ? `There is no file at ${path}.`
+          ? `There is no file at ${shown}.`
           : search.result === "empty"
-            ? `${path} declares no MCP servers.`
-            : `${path} could not be read as an MCP configuration (valid JSON with mcpServers or servers).`;
+            ? `${shown} declares no MCP servers.`
+            : `${shown} could not be read as an MCP configuration (valid JSON with mcpServers or servers).`;
       return { found: false, searched, message: `${why} Nothing was saved.` };
     }
     const id = program === "file" ? fileOriginId(path) : program;
@@ -235,7 +322,7 @@ export class ProgramOrigins {
       input === "~" || input.startsWith("~/") || input.startsWith("~\\")
         ? `${home}${input.slice(1)}`
         : input;
-    const shown = redactText(expanded).slice(0, 500);
+    const shown = redactText(homeRelative(expanded, home)).slice(0, 500);
     if (!isAbsolute(expanded)) {
       return { error: "Give the full path of the file (or one starting with ~/).", shown };
     }
@@ -250,8 +337,16 @@ export class ProgramOrigins {
     } catch {
       return { error: `There is no file at ${shown}.`, shown };
     }
-    if (!real.startsWith(realHome.endsWith(sep) ? realHome : `${realHome}${sep}`)) {
+    if (!isInside(real, realHome)) {
       return { error: "Bastion reads only files inside the home folder.", shown };
+    }
+    try {
+      const info = await stat(real);
+      if (info.size > MAX_ORIGIN_FILE_BYTES) {
+        return { error: `${shown} is too large to be an MCP configuration.`, shown };
+      }
+    } catch {
+      return { error: `There is no file at ${shown}.`, shown };
     }
     return { path: real, shown };
   }
@@ -264,7 +359,8 @@ export class ProgramOrigins {
     originId: string,
     key: string,
   ): Promise<{ read: OriginRead; entry: ClassifiedEntry | null }> {
-    const read = await this.read(originId);
+    // Only this entry's address is probed: a link's test or call never contacts the others.
+    const read = await this.read(originId, { probe: "key", key });
     if (read.status !== "ok") throw new Error(read.reason ?? "This origin cannot be read now.");
     return { read, entry: read.entries.find((candidate) => candidate.entry.key === key) ?? null };
   }
@@ -274,7 +370,7 @@ export class ProgramOrigins {
     originId: string,
     key: string,
   ): Promise<{ target: string; headerNames: string[]; label: string }> {
-    const read = await this.read(originId);
+    const read = await this.read(originId, { probe: "none" });
     if (read.status !== "ok") throw new Error(read.reason ?? "This origin cannot be read now.");
     const entry = read.entries.find((candidate) => candidate.entry.key === key);
     if (!entry) throw new Error(`${read.origin.label} no longer declares this server.`);
@@ -285,13 +381,13 @@ export class ProgramOrigins {
   }
 }
 
-function summaryOf(read: OriginRead): OriginSummary {
+function summaryOf(read: OriginRead, home: string): OriginSummary {
   return {
     originId: read.origin.id,
     label: read.origin.label,
     kind: "program",
     program: read.origin.program,
-    source: read.origin.path,
+    source: homeRelative(read.origin.path, home),
     status: read.status,
     reason: read.reason,
     entries: read.entries.map((entry) => entry.entry),
@@ -309,36 +405,60 @@ function cleanLabel(name: string): string {
   return label || "Other program";
 }
 
-/** Reads one configuration file: missing, unreadable, or its MCP section (null when none). */
-export async function readConfigFile(path: string, program: OriginProgram): Promise<FileRead> {
+/** Whether a real path is inside a real folder. */
+function isInside(path: string, folder: string): boolean {
+  return path.startsWith(folder.endsWith(sep) ? folder : `${folder}${sep}`);
+}
+
+/** A path as ~/… when it is inside the home folder (no user name shown to the assistant). */
+export function homeRelative(path: string, home: string): string {
+  if (!home) return path;
+  const trimmed = home.endsWith(sep) ? home.slice(0, -1) : home;
+  if (path === trimmed) return "~";
+  return path.startsWith(`${trimmed}${sep}`) ? `~${path.slice(trimmed.length)}` : path;
+}
+
+/**
+ * Reads one configuration file: missing, unreadable, or its MCP section (null when none). A known
+ * program's file may be up to 16 MB (~/.claude.json keeps history); a named file 256 KB.
+ */
+export async function readConfigFile(
+  path: string,
+  program: OriginProgram,
+  shownPath: string = path,
+): Promise<FileRead> {
   const name = basename(path);
+  const limit = fileLimit(program);
   let size: number;
   try {
     const info = await stat(path);
-    if (!info.isFile()) return { status: "unreadable", reason: `${path} is not a file.` };
+    if (!info.isFile()) return { status: "unreadable", reason: `${shownPath} is not a file.` };
     size = info.size;
   } catch (error) {
     const code = (error as { code?: string }).code;
     if (code === "ENOENT" || code === "ENOTDIR") {
-      return { status: "missing", reason: `There is no ${name} at ${path} anymore.` };
+      return { status: "missing", reason: `There is no ${name} at ${shownPath} anymore.` };
     }
-    return { status: "unreadable", reason: `Bastion is not allowed to read ${path}.` };
+    return { status: "unreadable", reason: `Bastion is not allowed to read ${shownPath}.` };
   }
-  if (size > MAX_ORIGIN_FILE_BYTES) {
-    return { status: "unreadable", reason: `${path} is too large to be an MCP configuration.` };
+  if (size > limit) {
+    return {
+      status: "unreadable",
+      reason: `${shownPath} is too large to be an MCP configuration.`,
+    };
   }
   let text: string;
   try {
     text = await readFile(path, "utf8");
   } catch {
-    return { status: "unreadable", reason: `Bastion is not allowed to read ${path}.` };
+    return { status: "unreadable", reason: `Bastion is not allowed to read ${shownPath}.` };
   }
   let json: unknown;
   try {
     json = parseJsonc(text);
   } catch {
     // The parser's message may quote the file: it is never shown.
-    return { status: "unreadable", reason: `${path} is not valid JSON.` };
+    return { status: "unreadable", reason: `${shownPath} is not valid JSON.` };
   }
   return { status: "ok", config: readerOf(program)(json) };
 }

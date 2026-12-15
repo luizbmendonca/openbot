@@ -77,6 +77,11 @@ export interface DirectStdioTarget {
    * never from the vault.
    */
   env?: Record<string, string>;
+  /**
+   * The folder the command runs in (a project's or a plugin's folder another program runs it
+   * in). Left out: the home folder.
+   */
+  cwd?: string;
 }
 
 export type DirectPoolTarget = DirectHttpTarget | DirectStdioTarget;
@@ -359,11 +364,15 @@ export class DirectClientPool {
     // command from the person's home folder, as a terminal would.
     const home = (this.#options.home ?? homedir)();
     const processEnv = (this.#options.env ?? (() => process.env))();
-    const env: Record<string, string> = { ...(target.env ?? {}), HOME: home };
+    const env: Record<string, string> = {};
     for (const name of BASE_ENV_NAMES) {
       const value = processEnv[name];
       if (typeof value === "string" && value) env[name] = value;
     }
+    // A value the origin declares (LANG=…) wins over the base one; reserved names never reach
+    // here (USER, LOGNAME, TMPDIR, HOME, PATH are refused when the entry is read).
+    Object.assign(env, target.env ?? {});
+    env.HOME = home;
     env.PATH = (this.#options.searchPath ?? commandSearchPath)();
     for (const name of target.envNames) env[name] = values[name] as string;
     const scrub = target.envNames.map((name) => values[name] as string);
@@ -371,7 +380,7 @@ export class DirectClientPool {
       command: expandHome(target.command, home),
       args: expandArgs(target.args, values, home),
       env,
-      cwd: home,
+      cwd: target.cwd ? expandHome(target.cwd, home) : home,
       stderr: "pipe",
     });
     let tail = "";
@@ -540,7 +549,8 @@ function sameTarget(a: DirectPoolTarget, b: DirectPoolTarget): boolean {
       a.command === b.command &&
       a.args.join("\u0000") === b.args.join("\u0000") &&
       a.envNames.join("\u0000") === b.envNames.join("\u0000") &&
-      JSON.stringify(a.env ?? {}) === JSON.stringify(b.env ?? {})
+      JSON.stringify(a.env ?? {}) === JSON.stringify(b.env ?? {}) &&
+      (a.cwd ?? "") === (b.cwd ?? "")
     );
   }
   return (

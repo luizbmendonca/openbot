@@ -316,4 +316,73 @@ describe("ConnectionStore", () => {
     );
     await expect(new ConnectionStore(root).initialize()).rejects.toThrow(/corrupt/);
   });
+
+  it("reads a version 3 file written before origin links and keeps it at version 3", async () => {
+    const record = {
+      id: "conn_gateway",
+      name: "Gateway",
+      origin: "direct",
+      reference: {
+        kind: "direct",
+        transport: "streamable-http",
+        url: "https://gateway.example.test/mcp",
+        auth: "headers",
+        headers: ["X-Team"],
+      },
+      tools: [],
+      testRead: null,
+      state: "available",
+      failure: null,
+      reason: null,
+      createdAt: "2026-12-15T00:00:00.000Z",
+      testedAt: null,
+    };
+    await writeFile(
+      join(root, "connections.json"),
+      JSON.stringify({ version: 3, connections: [record] }),
+    );
+    const store = new ConnectionStore(root);
+    await store.initialize();
+    expect(store.get("conn_gateway")?.name).toBe("Gateway");
+    await store.setState("conn_gateway", { state: "available", failure: null, reason: null });
+    expect(JSON.parse(await readFile(store.path, "utf8")).version).toBe(3);
+    // A file from a newer build is refused, never overwritten.
+    await writeFile(
+      join(root, "connections.json"),
+      JSON.stringify({ version: 5, connections: [] }),
+    );
+    await expect(new ConnectionStore(root).initialize()).rejects.toThrow(/newer version/);
+  });
+
+  it("refuses an origin link whose scope or name is too long instead of shortening it", async () => {
+    const store = new ConnectionStore(root);
+    await store.initialize();
+    const reference = {
+      kind: "origin-definition" as const,
+      originId: "claude-code",
+      program: "claude-code" as const,
+      source: "/home/me/.claude.json",
+      server: "files",
+      transport: "stdio" as const,
+      display: "npx -y files@1.0.0",
+      fingerprint: "a".repeat(64),
+    };
+    await expect(
+      store.upsertOrigin({
+        name: "files",
+        reference: { ...reference, scope: `/${"p".repeat(2_100)}` },
+        tools: [],
+        testRead: null,
+      }),
+    ).rejects.toThrow(/Scope is too long/);
+    await expect(
+      store.upsertOrigin({
+        name: "files",
+        reference: { ...reference, server: "s".repeat(201) },
+        tools: [],
+        testRead: null,
+      }),
+    ).rejects.toThrow(/Server is too long/);
+    expect(store.list()).toEqual([]);
+  });
 });

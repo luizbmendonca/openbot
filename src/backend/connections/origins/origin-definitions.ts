@@ -43,6 +43,7 @@ export function definitionTarget(definition: OriginDefinition): DirectPoolTarget
       envNames: [],
       label: commandLabel(definition),
       ...(Object.keys(definition.env).length ? { env: { ...definition.env } } : {}),
+      ...(definition.cwd ? { cwd: definition.cwd } : {}),
     };
   }
   const target = normalizeTarget(definition.url);

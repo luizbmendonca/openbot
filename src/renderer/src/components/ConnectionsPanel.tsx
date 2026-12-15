@@ -371,8 +371,10 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
               <code class="connection-command">{command.command}</code>
               <small>
                 {command.transport === "stdio" ? "Command" : "Address"} from {command.source}
+                {command.plugin ? ` · plugin ${command.plugin.name}` : ""}
                 {command.scope ? ` · project ${command.scope}` : ""}
               </small>
+              <Show when={command.cwd}>{(cwd) => <small>Runs in {cwd()}</small>}</Show>
             </li>
           )}
         </For>
@@ -435,8 +437,8 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
         setScreenPreview(null);
       }
     } catch (cause) {
-      setDismissedProposal(current.proposalId);
-      setScreenPreview(null);
+      // The review is dropped on both sides: Bastion keeps nothing the screen no longer shows.
+      cancelPreview(current.proposalId);
       setError(errorMessage(cause, "Bastion could not start these commands."));
     } finally {
       setSaving(false);
@@ -1205,7 +1207,7 @@ function OriginCard(props: OriginCardProps) {
                   <strong>{entry.name}</strong>
                   <small>
                     {isProgram()
-                      ? `${props.origin.label}${entry.scope ? ` · project ${entry.scope}` : ""}${entry.display ? ` · ${entry.display}` : ""}`
+                      ? `${props.origin.label}${entry.plugin ? ` · plugin ${entry.plugin.name}${entry.pluginDisabled ? " (turned off)" : ""}` : entry.scope ? ` · project ${entry.scope}` : ""}${entry.display ? ` · ${entry.display}` : ""}`
                       : originLabel(entry.server, entry.app, entry.plugin, props.origin.label)}
                   </small>
                   <Show when={entry.risk}>

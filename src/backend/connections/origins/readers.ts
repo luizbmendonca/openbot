@@ -7,8 +7,19 @@ import { isRecord } from "../../protocol";
  */
 export interface RawEntry {
   server: string;
-  /** Where in the file the entry is declared (a Claude Code project path), or null. */
+  /**
+   * Where the entry is declared: a Claude Code project path, "plugin:<id>" for a Claude Code
+   * plugin's server, or null for the user's own servers.
+   */
   scope: string | null;
+  /** The folder the program runs the command in (declared cwd, a plugin's folder), if known. */
+  cwd?: string;
+  /** The file the entry comes from when it is not the origin's own file (a plugin's .mcp.json). */
+  source?: string;
+  /** Set when Bastion can only explain why it cannot list the entry (a plugin it cannot read). */
+  explain?: string;
+  /** The Claude Code plugin that brings the entry. */
+  plugin?: { id: string; name: string; disabled: boolean };
   command?: unknown;
   args?: unknown;
   env?: unknown;
@@ -28,10 +39,13 @@ export function serverBlock(block: unknown, scope: string | null): RawEntry[] {
   if (!isRecord(block)) return [];
   const entries: RawEntry[] = [];
   for (const [server, definition] of Object.entries(block)) {
-    if (!server.trim() || !isRecord(definition)) continue;
+    if (!server.trim() || isUnsafeName(server) || !isRecord(definition)) continue;
     entries.push({
       server,
       scope,
+      ...(typeof definition.cwd === "string" && definition.cwd.trim()
+        ? { cwd: definition.cwd.trim() }
+        : {}),
       ...(definition.command !== undefined ? { command: definition.command } : {}),
       ...(definition.args !== undefined ? { args: definition.args } : {}),
       ...(definition.env !== undefined ? { env: definition.env } : {}),
@@ -46,6 +60,13 @@ export function serverBlock(block: unknown, scope: string | null): RawEntry[] {
   return entries;
 }
 
+/** Names that would reach an object's prototype: never used as a server, variable or header. */
+export const UNSAFE_NAMES: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
+export function isUnsafeName(name: string): boolean {
+  return UNSAFE_NAMES.has(name.trim());
+}
+
 /** Claude Desktop (claude_desktop_config.json) and Cursor (mcp.json): `mcpServers`. */
 export function readMcpServers(json: unknown): ReadConfig | null {
   if (!isRecord(json) || !isRecord(json.mcpServers)) return null;
@@ -58,6 +79,7 @@ export function readClaudeCode(json: unknown): ReadConfig | null {
   const entries = serverBlock(json.mcpServers, null);
   if (isRecord(json.projects)) {
     for (const [project, settings] of Object.entries(json.projects)) {
+      if (isUnsafeName(project)) continue;
       if (isRecord(settings)) entries.push(...serverBlock(settings.mcpServers, project));
     }
   }
@@ -106,8 +128,12 @@ export function parseJsonc(text: string): unknown {
   } catch {
     // Fall through to the lenient read.
   }
+  // Comments and trailing commas are dropped outside strings only: a string keeps every
+  // character as written ("a,}b" stays "a,}b").
   let out = "";
   let inString = false;
+  /** Where in `out` a comma waits: dropped when the next token closes an object or array. */
+  let pendingComma = -1;
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index] as string;
     if (inString) {
@@ -116,11 +142,6 @@ export function parseJsonc(text: string): unknown {
         out += text[index + 1] ?? "";
         index += 1;
       } else if (char === '"') inString = false;
-      continue;
-    }
-    if (char === '"') {
-      inString = true;
-      out += char;
       continue;
     }
     if (char === "/" && text[index + 1] === "/") {
@@ -133,7 +154,17 @@ export function parseJsonc(text: string): unknown {
       index = end < 0 ? text.length : end + 1;
       continue;
     }
+    if (/\s/.test(char)) {
+      out += char;
+      continue;
+    }
+    if ((char === "}" || char === "]") && pendingComma >= 0) {
+      out = `${out.slice(0, pendingComma)} ${out.slice(pendingComma + 1)}`;
+    }
+    pendingComma = -1;
+    if (char === ",") pendingComma = out.length;
+    if (char === '"') inString = true;
     out += char;
   }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
+  return JSON.parse(out);
 }

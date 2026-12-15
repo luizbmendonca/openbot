@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,7 @@ import { KnownOriginsStore } from "./origins/known-origins";
 import { OriginDefinitions } from "./origins/origin-definitions";
 import { type ProgramContext, programConfigPath } from "./origins/paths";
 import { ProgramOrigins } from "./origins/program-origins";
+import { type FakeMcpServer, startFakeMcpServer } from "./testing/fake-mcp-server";
 
 const FAKE_SERVER = fileURLToPath(new URL("./testing/fake-stdio-server.mjs", import.meta.url));
 /** A plain environment value: passed to the command, never stored by Bastion. */
@@ -77,7 +78,10 @@ async function writeConfig(
   await writeFile(config, JSON.stringify({ mcpServers: servers }, null, 2));
 }
 
-async function harness(probeOpen?: (url: string) => Promise<boolean>) {
+async function harness(
+  probeOpen?: (url: string) => Promise<boolean>,
+  processEnv?: NodeJS.ProcessEnv,
+) {
   const bridge = {
     reset: () => undefined,
     listServers: async () => [],
@@ -90,6 +94,7 @@ async function harness(probeOpen?: (url: string) => Promise<boolean>) {
     secretFor: (id) => secrets.get(id),
     requestTimeoutMs: 10_000,
     home: () => home,
+    ...(processEnv ? { env: () => processEnv } : {}),
   });
   const programs = new ProgramOrigins({
     store: new KnownOriginsStore(userData),
@@ -173,7 +178,7 @@ describe("linking a program origin's entry by reference", () => {
         name: "fake",
         transport: "stdio",
         command: expect.stringContaining(`LOG_LEVEL=${PLAIN} `),
-        source: paths().config,
+        source: `~${paths().config.slice(home.length)}`,
         scope: null,
       },
     ]);
@@ -353,5 +358,144 @@ describe("linking a program origin's entry by reference", () => {
         command: "https://docs.example.test/mcp",
       }),
     ]);
+  });
+
+  it("runs a project entry with a relative path in its project folder", async () => {
+    const project = join(home, "work", "app");
+    await mkdir(project, { recursive: true });
+    await symlink(FAKE_SERVER, join(project, "server.mjs"));
+    await writeFile(
+      programConfigPath("claude-code", context()),
+      JSON.stringify({
+        projects: {
+          [project]: {
+            mcpServers: {
+              rel: {
+                command: process.execPath,
+                args: ["./server.mjs", "--report", paths().report, "--pids", paths().pids],
+              },
+            },
+          },
+        },
+      }),
+    );
+    const h = await harness();
+    const review = await h.proposals.previewOrigin("claude-code");
+    expect(review.commands?.[0]).toMatchObject({
+      name: "rel",
+      cwd: "~/work/app",
+      scope: project,
+    });
+    const ready = await h.proposals.confirmCommands(review.proposalId);
+    if (!ready) throw new Error("expected a preview");
+    const [saved] = await h.proposals.confirm(ready.proposalId);
+    await h.proposals.testsSettled();
+
+    expect(h.service.get(saved?.id ?? "")).toMatchObject({ state: "available" });
+    const report = JSON.parse(await readFile(paths().report, "utf8"));
+    expect(report.cwd).toBe(await realpath(project));
+  });
+
+  it("lets the origin's LANG win over Bastion's own", async () => {
+    await writeConfig({ env: { LOG_LEVEL: PLAIN, LANG: "pt_BR.UTF-8" } });
+    const h = await harness(undefined, { LANG: "en_US.UTF-8", USER: "me" });
+    await link(h);
+    const report = JSON.parse(await readFile(paths().report, "utf8"));
+    expect(report.lang).toBe("pt_BR.UTF-8");
+  });
+
+  it("cancel while the commands start stops them and saves nothing", async () => {
+    await writeConfig();
+    const h = await harness();
+    const review = await h.proposals.previewOrigin("claude-desktop");
+
+    const starting = h.proposals.confirmCommands(review.proposalId);
+    h.proposals.cancel(review.proposalId);
+
+    await expect(starting).rejects.toThrow(/no longer current/);
+    expect(h.proposals.current()).toBeNull();
+    await vi.waitFor(
+      async () => {
+        const pids = existsSync(paths().pids)
+          ? (await readFile(paths().pids, "utf8")).split("\n").filter(Boolean).map(Number)
+          : [];
+        expect(pids.filter(alive)).toEqual([]);
+      },
+      { timeout: 5_000 },
+    );
+    expect(h.service.list()).toEqual([]);
+  });
+
+  it("a file changed between the tool listing and saving blocks the saved link", async () => {
+    await writeConfig();
+    const h = await harness();
+    const review = await h.proposals.previewOrigin("claude-desktop");
+    const ready = await h.proposals.confirmCommands(review.proposalId);
+    if (!ready) throw new Error("expected a preview");
+    await writeConfig({ args: [FAKE_SERVER, "--pids", paths().pids, "--changed"] });
+    const before = await pidCount();
+
+    const [saved] = await h.proposals.confirm(ready.proposalId);
+    await h.proposals.testsSettled();
+
+    expect(h.service.get(saved?.id ?? "")).toMatchObject({
+      state: "unavailable",
+      failure: "origin-changed",
+    });
+    expect(await pidCount()).toBe(before);
+  });
+
+  it("a failed or cancelled Review keeps the link blocked and can be tried again", async () => {
+    await writeConfig();
+    const h = await harness();
+    const linked = await link(h);
+    await writeConfig({
+      args: [FAKE_SERVER, "--report", paths().report, "--pids", paths().pids, "--schemaless"],
+    });
+    expect((await h.service.test(linked.id)).failure).toBe("origin-changed");
+
+    const cancelled = await h.proposals.reviewOrigin(linked.id);
+    h.proposals.cancel(cancelled.proposalId);
+    expect(h.service.get(linked.id)?.failure).toBe("origin-changed");
+
+    const review = await h.proposals.reviewOrigin(linked.id);
+    const save = vi
+      .spyOn(h.service, "reviewedOrigin")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(h.proposals.confirmCommands(review.proposalId)).rejects.toThrow(/disk full/);
+    expect(h.service.get(linked.id)?.failure).toBe("origin-changed");
+    // Not stuck "starting": the same review saves on the next try.
+    await expect(h.proposals.confirmCommands(review.proposalId)).resolves.toBeNull();
+    const [after] = await h.proposals.testsSettled();
+    expect(after).toMatchObject({ state: "available" });
+    save.mockRestore();
+  });
+});
+
+describe("a linked address that later needs sign-in", () => {
+  let server: FakeMcpServer | null = null;
+
+  afterEach(async () => {
+    await server?.close();
+    server = null;
+  });
+
+  it("becomes needs sign-in at its origin, not a Bastion sign-in", async () => {
+    server = await startFakeMcpServer({ mode: "open" });
+    await writeConfig(null, { remote: { url: server.url } });
+    const h = await harness(async () => true);
+    const review = await h.proposals.previewOrigin("claude-desktop");
+    const ready = await h.proposals.confirmCommands(review.proposalId);
+    if (!ready) throw new Error("expected a preview");
+    const [saved] = await h.proposals.confirm(ready.proposalId);
+    await h.proposals.testsSettled();
+    expect(h.service.get(saved?.id ?? "")?.state).toBe("available");
+
+    server.mode = "key";
+    await h.service.stopDirect();
+    const after = await h.service.test(saved?.id ?? "");
+
+    expect(after).toMatchObject({ state: "needs-origin-auth", failure: "authorization" });
+    expect(after.reason).toMatch(/needs sign-in at its origin/);
   });
 });

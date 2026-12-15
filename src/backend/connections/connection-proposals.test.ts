@@ -423,4 +423,31 @@ describe("ConnectionProposals from the screen", () => {
     );
     expect(start).toHaveBeenCalledTimes(1);
   });
+
+  it("a Codex plugin's server that needs sign-in: Set up directly with its address, else Sign in at Codex", async () => {
+    const servers = [
+      { name: "linear", pluginId: "linear@openai-curated", authStatus: "notLoggedIn", tools: {} },
+      { name: "figma", pluginId: "figma@openai-curated", authStatus: "notLoggedIn", tools: {} },
+    ];
+    const { proposals } = await setup({
+      servers,
+      urls: { linear: "https://linear.example.test/mcp" },
+    });
+
+    const snapshot = await proposals.listOrigins();
+
+    const entries = snapshot.origins[0]?.entries ?? [];
+    const linear = entries.find((entry) => entry.server === "linear");
+    const figma = entries.find((entry) => entry.server === "figma");
+    expect(linear).toMatchObject({
+      action: "sign-in",
+      canSetUpDirectly: true,
+      plugin: { id: "linear@openai-curated", name: "linear" },
+    });
+    expect(linear?.reason).toMatch(/linear plugin of Codex.*Set up directly/);
+    expect(figma).toMatchObject({ action: "sign-in", canSetUpDirectly: false });
+    expect(figma?.reason).toMatch(/Sign in at Codex/);
+    expect(figma?.reason).toMatch(/declares no address/);
+    expect(JSON.stringify(snapshot)).not.toContain("TEST-canary");
+  });
 });

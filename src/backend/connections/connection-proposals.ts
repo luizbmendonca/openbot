@@ -34,6 +34,7 @@ import {
   type ClassifiedEntry,
   definitionDisplay,
   definitionFingerprint,
+  definitionReview,
   definitionText,
   type OriginDefinition,
   programEntryKey,
@@ -483,7 +484,12 @@ export class ConnectionProposals {
           });
         } else chosen.push(entry);
       }
-    } else chosen = offered.filter((entry) => entry.entry.action === "link");
+    } else {
+      // Link all leaves out a plugin turned off at the origin; it can still be linked by itself.
+      chosen = offered.filter(
+        (entry) => entry.entry.action === "link" && !entry.entry.pluginDisabled,
+      );
+    }
     const pending: PendingDefinition[] = [];
     for (const entry of chosen) {
       const problem = linkProblem(entry);
@@ -522,6 +528,11 @@ export class ConnectionProposals {
     );
   }
 
+  /** A path as the screen shows it: ~/… inside the home folder. */
+  #shown(path: string): string {
+    return this.#options.programs?.shown(path) ?? path;
+  }
+
   #showReview(program: ProgramProposal, rejected: ConnectionPreviewRejection[]): ConnectionPreview {
     this.#replace({
       preview: {
@@ -529,13 +540,19 @@ export class ConnectionProposals {
         origin: "program",
         via: viaProgram(program.label),
         phase: "review-commands",
-        commands: program.pending.map((pending) => ({
-          name: pending.entry.entry.name,
-          transport: pending.definition.transport,
-          command: pending.display,
-          source: program.source,
-          scope: pending.entry.entry.scope ?? null,
-        })),
+        commands: program.pending.map((pending) => {
+          const cwd = definitionReview(pending.definition);
+          const entry = pending.entry.entry;
+          return {
+            name: entry.name,
+            transport: pending.definition.transport,
+            command: pending.display,
+            source: this.#shown(pending.entry.source ?? program.source),
+            scope: entry.plugin ? null : (entry.scope ?? null),
+            ...(cwd ? { cwd: this.#shown(cwd) } : {}),
+            ...(entry.plugin ? { plugin: entry.plugin } : {}),
+          };
+        }),
         ...(program.reviewOf ? { reviewOf: program.reviewOf } : {}),
         items: [],
         rejected,
@@ -608,23 +625,32 @@ export class ConnectionProposals {
     const pool = this.#options.connections.pool;
     if (!programs || !pool) throw new Error("This build of Bastion cannot run these commands.");
     program.starting = true;
+    try {
+      return await this.#startCommands(proposal, program);
+    } finally {
+      // Released whatever happens (a failed read or save leaves the review to retry or cancel).
+      program.starting = false;
+    }
+  }
+
+  async #startCommands(
+    proposal: Proposal,
+    program: ProgramProposal,
+  ): Promise<ConnectionPreview | null> {
+    const programs = this.#options.programs as ProgramOrigins;
+    const pool = this.#options.connections.pool as NonNullable<ConnectionsService["pool"]>;
     const rejected = [...proposal.preview.rejected];
     const current: PendingDefinition[] = [];
-    try {
-      const read = await programs.read(program.originId);
-      if (read.status !== "ok") throw new Error(read.reason ?? "This origin cannot be read now.");
-      for (const pending of program.pending) {
-        const now = read.entries.find((entry) => entry.entry.key === pending.entry.entry.key);
-        if (!now?.definition || definitionFingerprint(now.definition) !== pending.fingerprint) {
-          rejected.push({
-            name: pending.entry.entry.name,
-            reason: `${program.label} changed it after you reviewed it. Link it again to review the new command.`,
-          });
-        } else current.push(pending);
-      }
-    } catch (error) {
-      program.starting = false;
-      throw error;
+    const read = await programs.read(program.originId, { probe: "none" });
+    if (read.status !== "ok") throw new Error(read.reason ?? "This origin cannot be read now.");
+    for (const pending of program.pending) {
+      const now = read.entries.find((entry) => entry.entry.key === pending.entry.entry.key);
+      if (!now?.definition || definitionFingerprint(now.definition) !== pending.fingerprint) {
+        rejected.push({
+          name: pending.entry.entry.name,
+          reason: `${program.label} changed it after you reviewed it. Link it again to review the new command.`,
+        });
+      } else current.push(pending);
     }
     if (this.#proposal !== proposal) throw new Error(STALE_PREVIEW);
     if (program.reviewOf) {
@@ -690,7 +716,8 @@ export class ConnectionProposals {
         testReadSource: "bastion",
         needsSignIn: false,
         originLabel: program.label,
-        defaultSelected: risk === null,
+        ...(entry.plugin ? { plugin: entry.plugin } : {}),
+        defaultSelected: risk === null && !entry.pluginDisabled,
         ...(risk ? { risk } : {}),
         ...(writeTools.length ? { writeTools } : {}),
       });
@@ -700,6 +727,7 @@ export class ConnectionProposals {
         program: program.program,
         source: program.source,
         ...(entry.scope ? { scope: entry.scope } : {}),
+        ...(entry.plugin ? { plugin: entry.plugin } : {}),
         server: entry.server,
         transport: pending.definition.transport,
         display: pending.stored,
@@ -708,7 +736,6 @@ export class ConnectionProposals {
     }
     // Cancelled while the commands started: #replace already stopped them.
     if (this.#proposal !== proposal) throw new Error(STALE_PREVIEW);
-    program.starting = false;
     if (!items.length) {
       this.#replace(null);
       throw new Error(
@@ -855,7 +882,9 @@ function codexEntry(
   let reason: string | null = null;
   if (server.needsSignIn) {
     action = "sign-in";
-    reason = `Codex reports it needs sign-in. Sign in at Codex (for example \`codex mcp login ${redactText(server.name)}\`), then link it here.`;
+    reason = plugin
+      ? `It comes with the ${redactText(plugin.name)} plugin of Codex, which reports it needs sign-in. Sign in at Codex (open the plugin there and sign in), then link it here.${urls.has(server.name) ? ' Or use "Set up directly" with the address Codex declares.' : " Codex declares no address Bastion could use to set it up directly."}`
+      : `Codex reports it needs sign-in. Sign in at Codex (for example \`codex mcp login ${redactText(server.name)}\`), then link it here.`;
   } else if (server.toolsError) {
     action = "explain";
     reason = `Codex could not list its tools: ${server.toolsError}`;
