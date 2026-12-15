@@ -56,9 +56,11 @@ import {
   DirectTargetError,
   type FetchFn,
   guardedFetch,
+  INSECURE_SECRET_ADDRESS,
   INSECURE_SECRET_REFUSED,
   INSECURE_WARNING,
   isLocalTarget,
+  maskSecretPath,
   normalizeTarget,
 } from "./direct-url";
 import { saveRenewedSecret } from "./direct-wiring";
@@ -287,7 +289,7 @@ export class DirectAddFlow {
       target = normalizeTarget(text);
     } catch (error) {
       // What was typed may hold a credential: the snapshot keeps only a masked copy.
-      flow.target = redactText(flow.target);
+      flow.target = redactText(maskSecretPath(flow.target).display);
       flow.stage = "failed";
       flow.error =
         error instanceof DirectTargetError ? error.message : "Bastion could not read this address.";
@@ -532,6 +534,7 @@ export class DirectAddFlow {
       return this.#emit(flow);
     }
     const custom = header && header.toLowerCase() !== "authorization" ? header : null;
+    flow.reusedSignIn = false;
     flow.pending = custom
       ? { kind: "key", header: custom, value: raw }
       : {
@@ -692,6 +695,8 @@ export class DirectAddFlow {
     }
     if (this.#flow !== flow || flow.login !== attempt) return this.#snapshot(flow);
     flow.login = null;
+    // A new sign-in: no longer the edited connection's saved one.
+    flow.reusedSignIn = false;
     flow.pending = secret;
     flow.scrub = [...oauthScrubValues(secret), ...headerScrub(flow.pendingHeaders)];
     const typed = {
@@ -741,6 +746,7 @@ export class DirectAddFlow {
     flow.error = null;
     flow.errorStep = null;
     flow.pending = null;
+    flow.reusedSignIn = false;
     if (parsed.kind === "error") {
       flow.config = this.#configView(flow, form);
       return this.#configError(flow, parsed.message, parsed.step);
@@ -751,7 +757,6 @@ export class DirectAddFlow {
       flow.config = this.#configView(flow, form, []);
       return this.#configError(flow, INSECURE_SECRET_REFUSED, "address");
     }
-    flow.reusedSignIn = false;
     if (address.kind === "new" && flow.edit) {
       // A new address: what the old one's challenge said about its sign-in no longer applies.
       const { oauth: _old, ...rest } = flow.http;
@@ -1028,9 +1033,24 @@ export class DirectAddFlow {
     const names = Object.keys(headers);
     const base = { ...http, header: undefined, login: undefined, headers: names };
     switch (result.kind) {
-      case "open":
+      case "open": {
+        const key = savedKeyKept(flow.edit, headers);
+        if (key) {
+          // An older key connection whose header is unchanged stays a key connection.
+          flow.http = {
+            ...base,
+            auth: "key",
+            header: key.header === "Authorization" ? undefined : key.header,
+            headers: undefined,
+            transport: result.transport,
+          };
+          flow.pending = key;
+          flow.pendingHeaders = null;
+          return this.#list(flow);
+        }
         flow.http = { ...base, auth: "headers", transport: result.transport };
         return this.#list(flow);
+      }
       case "oauth":
         flow.http = {
           ...base,
@@ -1404,6 +1424,7 @@ export class DirectAddFlow {
           flow.errorStep = networkStep ?? "sign-in";
         }
         flow.pending = null;
+        flow.reusedSignIn = false;
         flow.scrub = [
           ...headerScrub(flow.pendingHeaders),
           ...(flow.ownClient?.client_secret ? [flow.ownClient.client_secret] : []),
@@ -1560,7 +1581,14 @@ export class DirectAddFlow {
     const previous = existing?.reference.kind === "direct" ? existing : null;
     const id = previous ? previous.id : `conn_${randomUUID()}`;
     const http = flow.http;
-    const writes: Array<[string, DirectSecret | null]> = [[id, flow.pending]];
+    const writes: Array<[string, DirectSecret | null]> = [];
+    // The saved sign-in, re-tested unchanged, is already in the vault: whatever renewal landed
+    // there since (this flow's own, or the live connection's) is never overwritten by older tokens.
+    const keepSaved =
+      edit !== null &&
+      flow.reusedSignIn &&
+      (await secrets.get(id).catch(() => null))?.kind === "oauth";
+    if (!keepSaved) writes.push([id, flow.pending]);
     writes.push([addressSecretId(id), http?.secretAddress ? { kind: "url", url: http.url } : null]);
     if (http) {
       writes.push([
@@ -1727,6 +1755,24 @@ function canChooseMethod(flow: FlowState): boolean {
 }
 
 /**
+ * The saved key of an edited key connection when the headers entered are exactly its one header
+ * (same name, same value); null otherwise.
+ */
+function savedKeyKept(
+  edit: EditBase | null,
+  headers: Record<string, string>,
+): Extract<DirectSecret, { kind: "key" }> | null {
+  if (edit?.reference.auth !== "key") return null;
+  const saved = Object.entries(edit.access.headers ?? {});
+  const given = Object.entries(headers);
+  if (saved.length !== 1 || given.length !== 1) return null;
+  const [[savedName, savedValue]] = saved as [[string, string]];
+  const [[name, value]] = given as [[string, string]];
+  if (name.toLowerCase() !== savedName.toLowerCase() || value !== savedValue) return null;
+  return { kind: "key", header: savedName, value: savedValue };
+}
+
+/**
  * Whether a typed address or command carries a credential: something redactText would mask, a
  * user name or password, a credential-looking query parameter, a secret path segment, or an inline
  * secret value in a command. Such a target must come only from the person's own field, never
@@ -1739,7 +1785,8 @@ export function targetCarriesSecret(text: string): boolean {
   } catch (error) {
     return (
       error instanceof DirectTargetError &&
-      /user name or password|looks like a credential/.test(error.message)
+      (/user name or password|looks like a credential/.test(error.message) ||
+        error.message === INSECURE_SECRET_ADDRESS)
     );
   }
   if (target.kind === "http") return target.secrets.length > 0 || redactText(text) !== text;

@@ -71,11 +71,14 @@ export function normalizeTarget(text: string): DirectTarget {
   }
   url.hash = "";
   const { display, secrets } = maskSecretPath(url.href);
+  const insecure = isInsecureUrl(url);
+  // A secret in the path would cross the network readable: refused before anything is sent.
+  if (insecure && secrets.length) throw new DirectTargetError(INSECURE_SECRET_ADDRESS);
   return {
     kind: "http",
     url: url.href,
     local: isLocalTarget(url.hostname),
-    insecure: isInsecureUrl(url),
+    insecure,
     display,
     secrets,
   };
@@ -90,6 +93,10 @@ export const INSECURE_WARNING = "Traffic to this address is not encrypted.";
  */
 export const INSECURE_SECRET_REFUSED =
   "This address uses plain http on another computer, so traffic to it is not encrypted. Bastion connects to it only as an open server: header values, keys and sign-ins would travel readable on the network, so it won't send them. Use the server's https:// address for those.";
+
+/** Why a plain http address off this computer that carries a key in its path is refused. */
+export const INSECURE_SECRET_ADDRESS =
+  "This address uses plain http on another computer and carries what looks like a key in its path. Bastion won't send it, because it would travel unencrypted on the network. Use the server's https:// address.";
 
 /** The same refusal where an agent uses a saved connection (nothing is being added). */
 export const INSECURE_SECRET_BLOCKED =

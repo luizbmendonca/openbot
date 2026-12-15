@@ -1640,7 +1640,7 @@ describe("edit without recreating", () => {
     expect(service.list()).toHaveLength(1);
   });
 
-  it("turns a 02A key into a header and drops a secret address no longer used", async () => {
+  it("keeps an unchanged 02A key, turns a changed one into headers, drops an unused secret address", async () => {
     const harness = await createService();
     const { service } = harness;
     const keyed = await fakeServer({
@@ -1672,24 +1672,35 @@ describe("edit without recreating", () => {
       }),
     ).resolves.toMatchObject({ stage: "preview" });
     let saved = await service.direct.confirm(edit.flowId);
-    expect(saved.connection).toMatchObject({
-      id,
-      reference: { auth: "headers", headers: ["Authorization"] },
+    // Unchanged (same header, same value): it stays the key connection it was.
+    expect(saved.connection?.id).toBe(id);
+    expect(saved.connection?.reference).toMatchObject({ auth: "key" });
+    expect(saved.connection?.reference).not.toHaveProperty("headers");
+    expect(await secretIds()).toEqual([id, addressSecretId(id)].sort());
+    await expect(harness.secrets.get(id)).resolves.toEqual({
+      kind: "key",
+      header: "Authorization",
+      value: `Bearer ${keyed.key}`,
     });
-    expect(await secretIds()).toEqual([addressSecretId(id), headersSecretId(id)].sort());
     expect((await call(service, id)).success).toBe(true);
 
-    // Now a plain address on another server: the secret address entry goes after the save.
+    // Now a plain address on another server, and one more header: the key becomes headers, and
+    // the key and secret address entries go after the save.
     const plain = await fakeServer({ mode: "key", key: keyed.key });
     const second = await service.editDirect(id);
     await service.direct.configure(second.flowId, {
       form: "headers",
       address: plain.url,
-      headers: [{ name: "Authorization" }],
+      headers: [{ name: "Authorization" }, { name: "X-Extra", value: "extra-SYNTH" }],
     });
     saved = await service.direct.confirm(second.flowId);
+    expect(saved.connection?.reference).toMatchObject({
+      auth: "headers",
+      headers: ["Authorization", "X-Extra"],
+    });
     expect(saved.connection?.reference).not.toHaveProperty("secretAddress");
     expect(await secretIds()).toEqual([headersSecretId(id)]);
+    expect((await call(service, id)).success).toBe(true);
     expect(JSON.stringify(harness.flows)).not.toContain("sk_live_SYNTH");
     expect(await readText("connections.json")).not.toContain("sk_live_SYNTH");
   });

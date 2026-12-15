@@ -34,6 +34,7 @@ import {
   guardedFetch,
   INSECURE_SECRET_BLOCKED,
   isInsecureUrl,
+  maskSecretPath,
 } from "./direct-url";
 import { redactText } from "./redact";
 
@@ -419,6 +420,8 @@ export class DirectClientPool {
    */
   #authorizedFetch(id: string, target: DirectHttpTarget, access: Access): FetchFn {
     const guarded = guardedFetch({ allowLocal: target.local, fetch: this.#options.fetch });
+    // An address with a key in its path is itself a credential.
+    const secretPath = maskSecretPath(target.url).secrets.length > 0;
     const send = (
       input: string | URL,
       init: RequestInit | undefined,
@@ -438,7 +441,10 @@ export class DirectClientPool {
       }
       // Defence in depth: a credential never travels unencrypted to another computer.
       const credentialed =
-        (target.headers?.length ?? 0) > 0 || target.auth === "key" || target.auth === "oauth";
+        (target.headers?.length ?? 0) > 0 ||
+        target.auth === "key" ||
+        target.auth === "oauth" ||
+        secretPath;
       if (credentialed && isInsecureUrl(String(input instanceof URL ? input.href : input))) {
         throw new DirectTargetError(INSECURE_SECRET_BLOCKED);
       }

@@ -21,12 +21,14 @@ import {
   directErrorStep,
   wasNotSent,
 } from "./direct-errors";
+import { targetCarriesSecret } from "./direct-flow";
 import { redirectRefusedMessage } from "./direct-oauth";
 import { probeServer } from "./direct-probe";
 import { CONNECTION_SECRETS_FILE, DirectSecretStore } from "./direct-secrets";
 import {
   type FetchFn,
   guardedFetch,
+  INSECURE_SECRET_ADDRESS,
   INSECURE_SECRET_BLOCKED,
   INSECURE_SECRET_REFUSED,
   INSECURE_WARNING,
@@ -346,6 +348,58 @@ describe("plain http off this computer", () => {
     expect(server.requests).toHaveLength(0);
   });
 
+  it("refuses an address with a key in its path there before anything is sent", async () => {
+    const secretPath = "/api/mcp/s/sk_live_SYNTH1234567890abcdef/mcp";
+    const server = await fakeServer({ mode: "open", path: secretPath });
+    const { service, flows } = await createService({ fetch: lanNetwork });
+    const lan = lanUrl(server);
+    expect(targetCarriesSecret(lan)).toBe(true);
+    const started = await service.direct.start(lan);
+    expect(started).toMatchObject({ stage: "failed", error: INSECURE_SECRET_ADDRESS });
+    expect(server.requests).toHaveLength(0);
+    expect(service.list()).toHaveLength(0);
+    expect(JSON.stringify(flows)).not.toContain("sk_live_SYNTH");
+    expect(await files()).not.toContain(CONNECTION_SECRETS_FILE);
+    // The same address on this computer is fine (nothing crosses the network).
+    const local = await service.direct.start(server.url);
+    expect(local).toMatchObject({ stage: "confirm-open", error: null });
+    await service.direct.cancel(local.flowId);
+
+    // An edit cannot move a connection to it either.
+    const open = await fakeServer({ mode: "open" });
+    const first = await service.direct.start(open.url);
+    await service.direct.confirm(first.flowId);
+    const id = (await service.direct.confirm(first.flowId)).connection?.id ?? "";
+    const contacted = server.requests.length;
+    const edit = await service.editDirect(id);
+    const moved = await service.direct.configure(edit.flowId, { form: "open", address: lan });
+    expect(moved).toMatchObject({
+      stage: "choose-method",
+      error: INSECURE_SECRET_ADDRESS,
+      errorStep: "address",
+    });
+    expect(server.requests).toHaveLength(contacted);
+    expect(service.list()[0]?.reference).toMatchObject({ url: open.url });
+    expect(JSON.stringify([moved, ...flows])).not.toContain("sk_live_SYNTH");
+  });
+
+  it("never sends a secret address over plain http off this computer, even from the pool", async () => {
+    const server = await fakeServer({
+      mode: "open",
+      path: "/api/mcp/s/sk_live_SYNTH1234567890abcdef/mcp",
+    });
+    const pool = new DirectClientPool({ secretFor: async () => null, fetch: lanNetwork });
+    closers.push(() => pool.closeAll());
+    await expect(
+      pool.listTools(
+        "conn_lan_secret",
+        { url: lanUrl(server), transport: "streamable-http", auth: "open", local: true },
+        { secret: null },
+      ),
+    ).rejects.toThrow(INSECURE_SECRET_BLOCKED);
+    expect(server.requests).toHaveLength(0);
+  });
+
   it("follows discovered http only on this computer, never on the local network", async () => {
     expect(isAllowedDiscoveredUrl(new URL("http://127.0.0.1:7405/"), true)).toBe(true);
     expect(isAllowedDiscoveredUrl(new URL("http://localhost:7405/"), true)).toBe(true);
@@ -569,6 +623,57 @@ describe("a sign-in renewed during an edit", () => {
     harness.clock.now += 2 * 60 * 60 * 1000;
     expect((await call(service, id)).success).toBe(true);
     expect(server.oauth.refreshes).toBe(2);
+  });
+
+  it("never saves the edit's older tokens over ones the connection renewed meanwhile", async () => {
+    const harness = await createService();
+    const { service, secrets } = harness;
+    const { server, id } = await savedSignIn(harness);
+    const edit = await service.editDirect(id);
+    const listed = await service.direct.configure(edit.flowId, {
+      form: "login",
+      clientId: "own-client-SYNTH",
+    });
+    expect(listed).toMatchObject({ stage: "preview", error: null });
+    expect(server.oauth.refreshes).toBe(0);
+    const tested = await secrets.get(id);
+
+    // While the preview is open, the saved connection renews (rotating the refresh token).
+    harness.clock.now += 2 * 60 * 60 * 1000;
+    expect((await call(service, id)).success).toBe(true);
+    expect(server.oauth.refreshes).toBe(1);
+    const renewed = await secrets.get(id);
+    if (renewed?.kind !== "oauth" || tested?.kind !== "oauth") throw new Error("sign-in lost");
+    expect(renewed.tokens.refresh_token).not.toBe(tested.tokens.refresh_token);
+
+    const saved = await service.direct.confirm(edit.flowId);
+    expect(saved.connection?.id).toBe(id);
+    await expect(secrets.get(id)).resolves.toEqual(renewed);
+    // The connection keeps renewing with the refresh token it rotated to.
+    harness.clock.now += 2 * 60 * 60 * 1000;
+    expect((await call(service, id)).success).toBe(true);
+    expect(server.oauth.refreshes).toBe(2);
+  });
+
+  it("saves the new sign-in after the saved one failed its re-test", async () => {
+    const harness = await createService();
+    const { service, secrets } = harness;
+    const { server, id } = await savedSignIn(harness);
+    // The service revoked the saved sign-in: the re-test fails and the person signs in again.
+    server.oauth.accessTokens.clear();
+    server.oauth.refreshTokens.clear();
+    const edit = await service.editDirect(id);
+    const failed = await service.direct.configure(edit.flowId, {
+      form: "login",
+      clientId: "own-client-SYNTH",
+    });
+    expect(failed.stage).toBe("needs-login");
+    expect((await service.direct.login(edit.flowId)).stage).toBe("preview");
+    expect((await service.direct.confirm(edit.flowId)).connection?.id).toBe(id);
+    const after = await secrets.get(id);
+    if (after?.kind !== "oauth") throw new Error("sign-in lost");
+    expect(server.oauth.refreshTokens.has(String(after.tokens.refresh_token))).toBe(true);
+    expect((await call(service, id)).success).toBe(true);
   });
 
   it("never keeps tokens of a new sign-in the edit did not save", async () => {
