@@ -198,6 +198,7 @@ beforeEach(() => {
         previewOrigin: vi.fn(),
         cancelProposal: vi.fn().mockResolvedValue(undefined),
         directFromOrigin: vi.fn().mockResolvedValue({ flowId: "flow_synthetic" }),
+        discoverOrigins: vi.fn(),
       },
     },
   });
@@ -783,6 +784,80 @@ describe("ConnectionsPanel origins", () => {
     expect(window.openbot.connections.directFromOrigin).toHaveBeenCalledWith(
       "codex",
       JSON.stringify(["calendar", null]),
+    );
+  });
+  it("looks in other programs and shows each program origin with its entries", async () => {
+    const program = {
+      originId: "claude-desktop",
+      label: "Claude Desktop",
+      kind: "program" as const,
+      program: "claude-desktop" as const,
+      source: "/Users/me/Library/Application Support/Claude/claude_desktop_config.json",
+      status: "ok" as const,
+      reason: null,
+      linked: 0,
+      plugins: {},
+      entries: [
+        originEntry({
+          key: "k-files",
+          name: "files",
+          server: "files",
+          tools: 0,
+          transport: "stdio",
+          display: "npx -y files@1.0.0",
+          reason:
+            "Linking from Claude Desktop comes in a next update. You can set it up directly now.",
+          canSetUpDirectly: true,
+        }),
+        originEntry({
+          key: "k-secret",
+          name: "acme",
+          server: "acme",
+          tools: 0,
+          action: "direct",
+          transport: "stdio",
+          display: "API_KEY=•••• npx -y acme@2.0.0",
+          secretNames: ["API_KEY"],
+          reason: "Claude Desktop keeps API_KEY for it.",
+          canSetUpDirectly: true,
+        }),
+        originEntry({
+          key: "k-reserved",
+          name: "reserved",
+          server: "reserved",
+          tools: 0,
+          action: "explain",
+          reason: "It sets PATH, which Bastion sets itself.",
+        }),
+      ],
+    };
+    vi.mocked(window.openbot.connections.discoverOrigins).mockResolvedValueOnce({
+      snapshot: { origins: [ORIGINS.origins[0], program] },
+      searched: [
+        { label: "Claude Desktop", path: program.source, result: "found", servers: 3 },
+        { label: "Cursor", path: "/Users/me/.cursor/mcp.json", result: "missing", servers: 0 },
+      ],
+    });
+    renderPanel();
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Look in other programs" }));
+
+    const card = await screen.findByRole("region", { name: "Available at Claude Desktop" });
+    expect(within(card).getByText(`3 MCP servers in ${program.source}`)).toBeInTheDocument();
+    expect(
+      within(card).getByText("Claude Desktop · API_KEY=•••• npx -y acme@2.0.0"),
+    ).toBeInTheDocument();
+    expect(within(card).getByText(/It sets PATH/)).toBeInTheDocument();
+    // Linking by reference is not offered yet for program origins.
+    expect(within(card).queryByRole("button", { name: /^Link/ })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Set up reserved directly" })).toBeNull();
+    const searched = screen.getByRole("list", { name: "Places Bastion looked" });
+    expect(within(searched).getByText(/Cursor: not found/)).toBeInTheDocument();
+
+    await fireEvent.click(within(card).getByRole("button", { name: "Set up acme directly" }));
+    expect(window.openbot.connections.directFromOrigin).toHaveBeenCalledWith(
+      "claude-desktop",
+      "k-secret",
     );
   });
 });

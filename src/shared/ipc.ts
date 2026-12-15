@@ -58,6 +58,7 @@ export const IPC_CHANNELS = {
   connectionsPreviewOrigin: "connections:preview-origin",
   connectionsCancelProposal: "connections:cancel-proposal",
   connectionsDirectFromOrigin: "connections:direct-from-origin",
+  connectionsDiscoverOrigins: "connections:discover-origins",
   connectionsDirectStart: "connections:direct-start",
   connectionsDirectSubmitSecret: "connections:direct-submit-secret",
   connectionsDirectLogin: "connections:direct-login",
@@ -1152,7 +1153,10 @@ export interface OriginPlugin {
  * What an origin entry offers on the Connections screen: link it, sign in at the origin first,
  * or only an explanation of why Bastion cannot link it.
  */
-export type OriginEntryAction = "link" | "sign-in" | "explain";
+export type OriginEntryAction = "link" | "sign-in" | "direct" | "explain";
+
+/** Another program whose MCP configuration Bastion reads (never writes). */
+export type OriginProgram = "claude-desktop" | "claude-code" | "cursor" | "vscode" | "file";
 
 /**
  * One MCP server (or one app of a server that bundles several) an origin offers and Bastion has
@@ -1170,6 +1174,13 @@ export interface OriginEntry {
   reason: string | null;
   /** Whether Bastion knows an address to set the server up directly instead. */
   canSetUpDirectly: boolean;
+  /** Program origins: how the server runs, its command or address with secrets masked. */
+  transport?: "stdio" | "streamable-http" | "sse";
+  display?: string;
+  /** Program origins: the names (never values) of the secrets asked again in Bastion. */
+  secretNames?: string[];
+  /** Program origins: where the entry is declared inside the file (a project), when scoped. */
+  scope?: string | null;
   /** Why linking it is risky (it starts unchecked in a preview). */
   risk?: string;
   tools: number;
@@ -1191,10 +1202,27 @@ export interface OriginSummary {
   linked: number;
   /** Plugins of linked servers, by server name, to label linked connections. */
   plugins: Record<string, OriginPlugin>;
+  /** Program origins: which program and the file Bastion reads. */
+  program?: OriginProgram;
+  source?: string;
 }
 
 export interface OriginsSnapshot {
   origins: OriginSummary[];
+}
+
+/** One place "Look in other programs" searched, and what it found there. */
+export interface OriginSearch {
+  label: string;
+  path: string;
+  /** found: MCP servers there; empty: the file has none; missing; unreadable (not valid JSON…). */
+  result: "found" | "empty" | "missing" | "unreadable";
+  servers: number;
+}
+
+export interface OriginDiscovery {
+  snapshot: OriginsSnapshot;
+  searched: OriginSearch[];
 }
 
 export interface ConnectionSetupMessage {
@@ -1234,6 +1262,8 @@ export interface ConnectionsDesktopApi {
   cancelProposal: (proposalId: string) => Promise<void>;
   /** Opens the add dialog, prefilled with the address the origin declares for an entry. */
   directFromOrigin: (originId: string, key: string) => Promise<DirectAddSnapshot>;
+  /** Looks for MCP servers in other programs (Claude Desktop, Claude Code, Cursor, VS Code). */
+  discoverOrigins: () => Promise<OriginDiscovery>;
   /** Starts adding a server by address (or command); replaces any flow in progress. */
   startDirect: (target: string) => Promise<DirectAddSnapshot>;
   /** Sends a key from the secure field; it goes to the vault on save and never comes back. */

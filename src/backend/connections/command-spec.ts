@@ -27,9 +27,9 @@ export const INLINE_SECRET_MESSAGE =
 
 const MAX_COMMAND = 2_000;
 const MAX_ARGS = 100;
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** Names that steer how the command runs, not what it reads: never taken from the person. */
-const RESERVED_ENV =
+export const RESERVED_ENV =
   /^(?:PATH|HOME|USER|LOGNAME|SHELL|TERM|PWD|TMPDIR|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|LD_\w+|DYLD_\w+)$/;
 /** A value that only names a variable, or leaves it to fill in: not a secret. */
 const PLACEHOLDER = /^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^<>]*>|\.\.\.|…)$/;

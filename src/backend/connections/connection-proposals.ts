@@ -7,6 +7,7 @@ import type {
   ConnectionTestRead,
   DirectAddSnapshot,
   McpConnection,
+  OriginDiscovery,
   OriginEntry,
   OriginPlugin,
   OriginSummary,
@@ -27,6 +28,7 @@ import {
 } from "./codex-origin";
 import type { ConnectionsService } from "./connections-service";
 import { targetCarriesSecret } from "./direct-flow";
+import type { ProgramOrigins } from "./origins/program-origins";
 import { findCredentialArgument, redactError, redactSecrets, redactText } from "./redact";
 import { hasWriteName, MAX_TEST_CANDIDATES, pickTestCandidates } from "./test-candidates";
 
@@ -64,6 +66,8 @@ export interface ConnectionProposalsOptions {
   connections: ConnectionsService;
   /** Where Codex reads its configuration (for the addresses of declared servers). */
   cwd: string;
+  /** Other programs whose MCP configuration Bastion reads (Claude Desktop, Cursor…). */
+  programs?: ProgramOrigins;
 }
 
 /**
@@ -158,9 +162,28 @@ export class ConnectionProposals {
     return structuredClone(this.#proposal.preview);
   }
 
-  /** Every origin and what it offers that is not linked yet. Codex is the only origin so far. */
+  /** Every origin and what it offers that is not linked yet: Codex, then the known programs. */
   async listOrigins(): Promise<OriginsSnapshot> {
-    return { origins: [await this.#codexOrigin()] };
+    const [codex, programs] = await Promise.all([
+      this.#codexOrigin(),
+      this.#options.programs?.summaries() ?? Promise.resolve([]),
+    ]);
+    return { origins: [codex, ...programs] };
+  }
+
+  /**
+   * "Look in other programs": reads each known program's usual file; the ones that declare MCP
+   * servers become known origins. Returns where it looked and the new list of origins.
+   */
+  async discoverOrigins(): Promise<OriginDiscovery> {
+    const programs = this.#options.programs;
+    if (!programs) throw new Error("This build of Bastion cannot read other programs.");
+    const searched = await programs.discover();
+    return { searched, snapshot: await this.listOrigins() };
+  }
+
+  get programs(): ProgramOrigins | null {
+    return this.#options.programs ?? null;
   }
 
   async #codexOrigin(): Promise<OriginSummary> {
@@ -205,7 +228,15 @@ export class ConnectionProposals {
    * linked, that need sign-in at the origin or that Bastion cannot test are not offered.
    */
   async previewOrigin(originId: string, keys?: readonly string[]): Promise<ConnectionPreview> {
-    if (originId !== CODEX_ORIGIN_ID) throw new Error("Bastion does not know this origin.");
+    if (originId !== CODEX_ORIGIN_ID) {
+      const program = this.#options.programs
+        ? await this.#options.programs.read(originId).catch(() => null)
+        : null;
+      if (!program) throw new Error("Bastion does not know this origin.");
+      throw new Error(
+        `Linking from ${program.origin.label} comes in a next update. Use "Set up directly" for now.`,
+      );
+    }
     let servers: OriginServer[];
     try {
       servers = await this.#options.bridge.listServers();
@@ -254,7 +285,20 @@ export class ConnectionProposals {
    * sign-in, so the person can set it up directly in Bastion instead.
    */
   async directFromOrigin(originId: string, key: string): Promise<DirectAddSnapshot> {
-    if (originId !== CODEX_ORIGIN_ID) throw new Error("Bastion does not know this origin.");
+    if (originId !== CODEX_ORIGIN_ID) {
+      const programs = this.#options.programs;
+      if (!programs) throw new Error("Bastion does not know this origin.");
+      // The target names the secrets only; the person enters their values in the secure field,
+      // and the connection is saved as configured directly in Bastion.
+      const { target, headerNames } = await programs.directTarget(originId, key);
+      if (targetCarriesSecret(target)) {
+        throw new Error("Bastion cannot separate this server's secrets from its definition.");
+      }
+      return this.#options.connections.direct.start(target, null, {
+        confirmLocal: true,
+        headerNames,
+      });
+    }
     const server = parseEntryKey(key)?.server ?? "";
     const urls = await this.#options.bridge.declaredServerUrls(this.#options.cwd);
     const url = urls.get(server);

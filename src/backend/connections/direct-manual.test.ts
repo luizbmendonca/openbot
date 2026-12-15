@@ -1073,6 +1073,24 @@ describe("fixes on the manual method", () => {
     expect(JSON.stringify(harness.flows)).not.toContain(raw);
   });
 
+  it("prefills header names another program sends, never their values", async () => {
+    const harness = await createService({ probe: async () => ({ kind: "key" }) });
+    const started = await harness.service.direct.start("https://mcp.example.test/mcp", null, {
+      confirmLocal: true,
+      headerNames: ["Authorization", "X-Team", "Cookie", "bad name"],
+    });
+    expect(started).toMatchObject({
+      stage: "choose-method",
+      config: {
+        form: "headers",
+        headers: [
+          { name: "Authorization", hasValue: false },
+          { name: "X-Team", hasValue: false },
+        ],
+      },
+    });
+  });
+
   it("returns an open choice the server refuses to the headers step", async () => {
     const server = await twoHeaderServer();
     const { service } = await createService();

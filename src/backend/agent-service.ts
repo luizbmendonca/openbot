@@ -30,6 +30,7 @@ import type {
   DraftAttachment,
   FallbackOffer,
   McpConnection,
+  OriginDiscovery,
   OriginsSnapshot,
   QueuedMessageReceipt,
   QueueSnapshot,
@@ -87,6 +88,13 @@ import {
   ConnectionsService,
 } from "./connections/connections-service";
 import { type DirectConnectionsOptions, directConnectionsDeps } from "./connections/direct-wiring";
+import { KnownOriginsStore } from "./connections/origins/known-origins";
+import type { ProgramContext } from "./connections/origins/paths";
+import {
+  currentProgramContext,
+  openServerProbe,
+  ProgramOrigins,
+} from "./connections/origins/program-origins";
 import { BASTION_SETUP_NAMESPACE, ConnectionSetupSession } from "./connections/setup-session";
 import { ConversationLogStore } from "./conversation-log-store";
 import {
@@ -428,6 +436,8 @@ export interface AgentServiceOptions {
   providerRetryCooldownMs?: number;
   /** MCP servers configured directly in Bastion; without it they are not offered. */
   directConnections?: DirectConnectionsOptions;
+  /** Where other programs keep their MCP configuration; tests pass a temporary home. */
+  programContext?: ProgramContext;
 }
 
 /**
@@ -633,6 +643,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       bridge: this.#connections.bridge,
       connections: this.#connections,
       cwd: store.sharedRoot,
+      programs: new ProgramOrigins({
+        store: new KnownOriginsStore(store.userDataPath),
+        context: options.programContext ?? currentProgramContext(),
+        // Only the app (with Electron's fetch) contacts addresses found in other programs.
+        ...(options.directConnections?.fetch
+          ? { probeOpen: openServerProbe(options.directConnections.fetch) }
+          : {}),
+      }),
     });
     this.#connectionProposals.onChanged((preview) =>
       this.#emit({ type: "connection-preview", preview }),
@@ -772,6 +790,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   directConnectionFromOrigin(originId: string, key: string): Promise<DirectAddSnapshot> {
     return this.#connectionProposals.directFromOrigin(originId, key);
+  }
+
+  /** "Look in other programs": programs that declare MCP servers become known origins. */
+  discoverConnectionOrigins(): Promise<OriginDiscovery> {
+    return this.#connectionProposals.discoverOrigins();
   }
 
   closeConnectionSetup(): Promise<void> {

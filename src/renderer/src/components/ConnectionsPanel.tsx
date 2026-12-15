@@ -21,6 +21,7 @@ import type {
   McpConnection,
   OriginEntry,
   OriginPlugin,
+  OriginSearch,
   OriginSummary,
   OriginsSnapshot,
 } from "../../../shared/ipc";
@@ -144,6 +145,8 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   const [removedNote, setRemovedNote] = createSignal("");
   const [origins, setOrigins] = createSignal<OriginsSnapshot | null>(null);
   const [originsError, setOriginsError] = createSignal("");
+  const [discovering, setDiscovering] = createSignal(false);
+  const [searched, setSearched] = createSignal<OriginSearch[] | null>(null);
   // The origin entry (or "all:<origin>") being turned into a preview or a direct flow.
   const [linking, setLinking] = createSignal<string | null>(null);
   // A preview the screen opened, until the shared preview (connection-preview) reports it.
@@ -232,6 +235,23 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     window.addEventListener("focus", refresh);
     onCleanup(() => window.removeEventListener("focus", refresh));
   });
+
+  /** "Look in other programs": the programs that declare MCP servers join the origins. */
+  async function discover(): Promise<void> {
+    if (discovering()) return;
+    setDiscovering(true);
+    setError("");
+    try {
+      const result = await window.openbot.connections.discoverOrigins();
+      setOrigins(result.snapshot);
+      setOriginsError("");
+      setSearched(result.searched);
+    } catch (cause) {
+      setError(errorMessage(cause, "Bastion could not look in other programs."));
+    } finally {
+      setDiscovering(false);
+    }
+  }
 
   /** Opens a preview for one entry, or for every entry of an origin ("Link all"). */
   async function link(origin: OriginSummary, entry?: OriginEntry): Promise<void> {
@@ -712,7 +732,32 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                   </ul>
                 </Show>
 
-                <h2 class="connections-group-title">Available at origins</h2>
+                <div class="connections-group-header">
+                  <h2 class="connections-group-title">Available at origins</h2>
+                  <button
+                    type="button"
+                    class="mac-permission-action"
+                    disabled={discovering()}
+                    onClick={() => void discover()}
+                  >
+                    {discovering() ? "Looking…" : "Look in other programs"}
+                  </button>
+                </div>
+                <Show when={searched()}>
+                  {(places) => (
+                    <ul class="connection-searched" aria-label="Places Bastion looked">
+                      <For each={places()}>
+                        {(place) => (
+                          <li>
+                            <small>
+                              {place.label}: {searchResult(place)} · {place.path}
+                            </small>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  )}
+                </Show>
                 <Show
                   when={origins()}
                   fallback={
@@ -891,6 +936,19 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   );
 }
 
+function searchResult(place: OriginSearch): string {
+  switch (place.result) {
+    case "found":
+      return place.servers === 1 ? "1 MCP server" : `${place.servers} MCP servers`;
+    case "empty":
+      return "no MCP servers";
+    case "missing":
+      return "not found";
+    case "unreadable":
+      return "could not be read";
+  }
+}
+
 interface OriginCardProps {
   origin: OriginSummary;
   /** The entries still offered (already linked ones are left out). */
@@ -903,10 +961,18 @@ interface OriginCardProps {
 
 /** One origin app and the MCP servers it offers that Bastion has not linked yet. */
 function OriginCard(props: OriginCardProps) {
-  const linkable = () => props.entries.filter((entry) => entry.action === "link");
+  // Program origins are not linked by reference yet: their entries are set up directly.
+  const isProgram = () => props.origin.kind === "program";
+  const linkable = () =>
+    isProgram() ? [] : props.entries.filter((entry) => entry.action === "link");
   const status = () => {
     if (props.origin.status !== "ok") {
       return props.origin.reason ?? `${props.origin.label} cannot be read right now.`;
+    }
+    if (isProgram()) {
+      const count = props.entries.length;
+      const servers = count === 1 ? "1 MCP server" : `${count} MCP servers`;
+      return `${count ? servers : "No MCP servers"} in ${props.origin.source ?? "its configuration"}`;
     }
     const count = linkable().length;
     const linked = props.origin.linked;
@@ -946,7 +1012,9 @@ function OriginCard(props: OriginCardProps) {
                 <span class="connection-copy">
                   <strong>{entry.name}</strong>
                   <small>
-                    {originLabel(entry.server, entry.app, entry.plugin, props.origin.label)}
+                    {isProgram()
+                      ? `${props.origin.label}${entry.scope ? ` · project ${entry.scope}` : ""}${entry.display ? ` · ${entry.display}` : ""}`
+                      : originLabel(entry.server, entry.app, entry.plugin, props.origin.label)}
                   </small>
                   <Show when={entry.risk}>
                     {(risk) => (
@@ -955,11 +1023,22 @@ function OriginCard(props: OriginCardProps) {
                       </small>
                     )}
                   </Show>
-                  <Show when={entry.action !== "link" && entry.reason}>
+                  <Show when={(isProgram() || entry.action !== "link") && entry.reason}>
                     {(reason) => <small class="connection-reason">{reason()}</small>}
                   </Show>
                 </span>
-                <Show when={entry.action === "link"}>
+                <Show when={isProgram() && entry.canSetUpDirectly}>
+                  <button
+                    type="button"
+                    class="mac-permission-action"
+                    aria-label={`Set up ${entry.name} directly`}
+                    disabled={props.linking !== null}
+                    onClick={() => props.onSetUpDirectly(entry)}
+                  >
+                    {props.linking === entry.key ? "Opening…" : "Set up directly"}
+                  </button>
+                </Show>
+                <Show when={!isProgram() && entry.action === "link"}>
                   <button
                     type="button"
                     class="mac-permission-action"

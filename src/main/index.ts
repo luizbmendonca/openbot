@@ -360,6 +360,7 @@ function registerIpcHandlers(
       requireString(key, "key"),
     ),
   );
+  handleTrusted(IPC_CHANNELS.connectionsDiscoverOrigins, () => service.discoverConnectionOrigins());
   // A key typed in the secure field reaches main only here and goes to the vault on save.
   handleTrusted(IPC_CHANNELS.connectionsDirectStart, (target: unknown) =>
     service.startDirectConnection(requireString(target, "target")),

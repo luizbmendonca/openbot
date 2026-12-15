@@ -188,6 +188,8 @@ interface FlowState {
   keeping: Promise<void> | null;
   /** The method of the connection this flow connects again, to preselect it; null otherwise. */
   savedForm: DirectConfigView["form"] | null;
+  /** Header names another program sends to this server (never their values), to prefill. */
+  presetHeaders: string[] | null;
   errorStep: DirectErrorStep | null;
   /** Set by cancel: a save in progress then undoes what it wrote. */
   cancelled: boolean;
@@ -274,16 +276,21 @@ export class DirectAddFlow {
   /**
    * Starts a flow for a typed address; a flow in progress is cancelled first. With
    * confirmLocal (an assistant's proposal), an address on this computer or the local network is
-   * not contacted until the person continues in the dialog.
+   * not contacted until the person continues in the dialog. headerNames (from another program's
+   * configuration) prefill the header form's names when the server asks for headers or a key.
    */
   async start(
     text: string,
     reconnectOf: string | null = null,
-    options: { confirmLocal?: boolean } = {},
+    options: { confirmLocal?: boolean; headerNames?: readonly string[] } = {},
   ): Promise<DirectAddSnapshot> {
     if (this.#flow) await this.cancel(this.#flow.flowId);
     const flow = newFlow(typeof text === "string" ? text.trim().slice(0, 2_000) : "", reconnectOf);
     this.#flow = flow;
+    const preset = (options.headerNames ?? []).filter(
+      (name) => HEADER_NAME.test(name) && !RESERVED_HEADERS.has(name.toLowerCase()),
+    );
+    if (preset.length) flow.presetHeaders = [...new Set(preset)].slice(0, MAX_HEADERS);
     let target: ReturnType<typeof normalizeTarget>;
     try {
       target = normalizeTarget(text);
@@ -1281,7 +1288,7 @@ export class DirectAddFlow {
         flow.config =
           flow.savedForm && flow.savedForm !== "open"
             ? this.#configView(flow, flow.savedForm)
-            : this.#configView(flow, "headers", ["Authorization"]);
+            : this.#configView(flow, "headers", flow.presetHeaders ?? ["Authorization"]);
         flow.explanation = CHOOSE_METHOD_EXPLANATION;
         return;
       case "oauth":
@@ -1310,10 +1317,12 @@ export class DirectAddFlow {
         if (result.failure === "authorization") {
           flow.http = plan("open");
           flow.stage = "choose-method";
-          flow.config = this.#configView(
-            flow,
-            flow.savedForm && flow.savedForm !== "open" ? flow.savedForm : "headers",
-          );
+          flow.config = flow.presetHeaders
+            ? this.#configView(flow, "headers", flow.presetHeaders)
+            : this.#configView(
+                flow,
+                flow.savedForm && flow.savedForm !== "open" ? flow.savedForm : "headers",
+              );
           flow.explanation = CHOOSE_METHOD_EXPLANATION;
           flow.error = scrubText(result.reason, flow.addressScrub);
           return;
@@ -1827,6 +1836,7 @@ function newFlow(target: string, reconnectOf: string | null): FlowState {
     reusedSignIn: false,
     keeping: null,
     savedForm: null,
+    presetHeaders: null,
     errorStep: null,
     cancelled: false,
     saving: null,
