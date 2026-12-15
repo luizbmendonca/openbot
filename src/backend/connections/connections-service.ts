@@ -25,7 +25,12 @@ import {
   toConnectionTool,
 } from "./codex-origin";
 import { commandLine } from "./command-spec";
-import type { ConnectionInput, ConnectionStore, OriginConnectionInput } from "./connection-store";
+import type {
+  ConnectionInput,
+  ConnectionStatePatch,
+  ConnectionStore,
+  OriginConnectionInput,
+} from "./connection-store";
 import type { DirectClientPool, DirectPoolTarget } from "./direct-client";
 import {
   classifyDirectError,
@@ -92,6 +97,25 @@ export const NO_TEST_READ_REASON =
  * Failures of one test read that let the next candidate run (see #tryCandidates). not-found does
  * so only when the server no longer offers that one tool, not when the whole server is gone.
  */
+/** How long stopping waits for the test reads still running before it closes their clients. */
+export const STOP_DEADLINE_MS = 3_000;
+
+/** Raised by test() and save() once Bastion is closing: nothing new may start or write. */
+export class ConnectionsClosedError extends Error {
+  constructor() {
+    super("Bastion is closing; the connection was not changed.");
+    this.name = "ConnectionsClosedError";
+  }
+}
+
+function stopSignal(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 const NEXT_CANDIDATE_FAILURES: ReadonlySet<ConnectionFailure | null> =
   new Set<ConnectionFailure | null>(["tool-error", "invalid-arguments", "not-found"]);
 
@@ -134,6 +158,17 @@ export class ConnectionsService {
   readonly #bridge: CodexOriginBridge;
   readonly #onChanged: (connections: McpConnection[]) => void;
   readonly #inFlight = new Map<string, Promise<McpConnection>>();
+  /**
+   * Bumped by every stop: a test read started before it never writes its outcome (a read cut off
+   * by closing says nothing about the server), and its "testing" state is undone (see #previous).
+   */
+  #epoch = 0;
+  /** Settles at the next stop, so reads queued behind a hung one end then instead of never. */
+  #stopSignal = stopSignal();
+  /** Set by stop() (app quit) until initialize(): no test read or save starts. */
+  #closed = false;
+  /** The state each running test read replaced with "testing", to put back if it is stopped. */
+  readonly #previous = new Map<string, ConnectionStatePatch>();
   /** The tail of each server's test-read queue (see #onServer). */
   readonly #serverQueues = new Map<string, Promise<unknown>>();
   readonly #direct: DirectConnectionsDeps | null;
@@ -309,20 +344,55 @@ export class ConnectionsService {
   }
 
   /**
-   * Cancels the add flow, closes every direct client and waits for the test reads still running
-   * (a saved connection's background test writes its state), so nothing writes after app quit.
+   * App quit: like stopDirect, and afterwards no test read or save starts (they reject), so
+   * nothing opens a client or writes once the stores are flushed. Start it before stopping the
+   * Codex clients, so the Codex test reads those stops cut off write nothing either.
    */
-  async stopDirect(): Promise<void> {
+  stop(deadlineMs = STOP_DEADLINE_MS): Promise<void> {
+    this.#closed = true;
+    return this.stopDirect(deadlineMs);
+  }
+
+  /**
+   * Cancels the add flow and closes every direct client. A test read still running keeps the
+   * state its connection had before it (being stopped says nothing about the server); the wait
+   * for those reads is bounded, so a hung server or vault never holds the app open.
+   */
+  async stopDirect(deadlineMs = STOP_DEADLINE_MS): Promise<void> {
+    this.#epoch += 1;
+    this.#stopSignal.resolve();
+    this.#stopSignal = stopSignal();
+    const running = [...this.#inFlight.values()];
+    this.#inFlight.clear();
+    this.#serverQueues.clear();
+    const undo = [...this.#previous];
+    this.#previous.clear();
+    let restored = false;
+    for (const [id, patch] of undo) {
+      if (!this.#store.get(id)) continue;
+      await this.#store.setState(id, patch).catch(() => undefined);
+      restored = true;
+    }
+    if (restored) this.#emit();
     const flow = this.#directFlow?.snapshot();
-    if (flow) await this.#directFlow?.cancel(flow.flowId);
+    if (flow) await this.#directFlow?.cancel(flow.flowId).catch(() => undefined);
     // Closing first ends the running reads at once instead of at their timeout.
     await this.#direct?.pool.closeAll();
-    while (this.#inFlight.size) await Promise.allSettled([...this.#inFlight.values()]);
-    // A test that was still queued may have opened a client again.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(running),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, deadlineMs);
+      }),
+    ]);
+    clearTimeout(timer);
+    // A read that was between steps may have opened a client again.
     await this.#direct?.pool.closeAll();
   }
 
   async initialize(): Promise<void> {
+    // Starting again after stop() (the agent service restarts in place) reopens the service.
+    this.#closed = false;
     await this.#store.initialize();
     await this.#markMissingAccess();
   }
@@ -364,6 +434,7 @@ export class ConnectionsService {
 
   /** Stores a confirmed connection in the "testing" state; call test() to run its test read. */
   async add(input: ConnectionInput): Promise<McpConnection> {
+    if (this.#closed) throw new ConnectionsClosedError();
     const saved = await this.#store.upsert(input);
     this.#emit();
     return saved;
@@ -380,6 +451,7 @@ export class ConnectionsService {
    * elicitations per server: two concurrent reads of apps of one bundle server would share it.
    */
   test(connectionId: string): Promise<McpConnection> {
+    if (this.#closed) return Promise.reject(new ConnectionsClosedError());
     const running = this.#inFlight.get(connectionId);
     if (running) return running;
     const connection = this.#store.get(connectionId);
@@ -389,8 +461,10 @@ export class ConnectionsService {
       connection.reference.kind === "origin-app-server"
         ? connection.reference.server
         : `${connection.reference.kind}:${connection.id}`;
-    const test = this.#onServer(queue, () => this.#runTest(connectionId)).finally(() => {
+    const epoch = this.#epoch;
+    const test = this.#onServer(queue, () => this.#runTest(connectionId, epoch)).finally(() => {
       if (this.#inFlight.get(connectionId) === test) this.#inFlight.delete(connectionId);
+      if (!this.#stale(epoch)) this.#previous.delete(connectionId);
     });
     this.#inFlight.set(connectionId, test);
     return test;
@@ -399,7 +473,7 @@ export class ConnectionsService {
   /** Runs a task after the server's earlier queued tasks settle, whether they failed or not. */
   #onServer<T>(server: string, task: () => Promise<T>): Promise<T> {
     const previous = this.#serverQueues.get(server) ?? Promise.resolve();
-    const run = previous.then(task);
+    const run = Promise.race([previous, this.#stopSignal.promise]).then(task);
     const tail = run.catch(() => undefined);
     this.#serverQueues.set(server, tail);
     void tail.then(() => {
@@ -408,18 +482,51 @@ export class ConnectionsService {
     return run;
   }
 
-  async #runTest(connectionId: string): Promise<McpConnection> {
+  /** Whether a test read started at this epoch was stopped since (it then writes nothing). */
+  #stale(epoch: number): boolean {
+    return epoch !== this.#epoch;
+  }
+
+  /** The connection as stored, for a stopped test read, which leaves it as it was. */
+  #unchanged(connectionId: string): McpConnection {
+    const connection = this.#store.get(connectionId);
+    if (!connection) throw new Error(`Unknown connection: ${connectionId}`);
+    return connection;
+  }
+
+  /** Writes a test read's outcome unless the read was stopped; it then no longer needs undoing. */
+  async #finishTest(
+    connectionId: string,
+    epoch: number,
+    patch: ConnectionStatePatch,
+  ): Promise<McpConnection> {
+    if (this.#stale(epoch)) return this.#unchanged(connectionId);
+    this.#previous.delete(connectionId);
+    const updated = await this.#store.setState(connectionId, patch);
+    this.#emit();
+    return updated;
+  }
+
+  async #runTest(connectionId: string, epoch: number): Promise<McpConnection> {
+    // A read still queued when a stop came never starts.
+    if (this.#stale(epoch)) return this.#unchanged(connectionId);
     const connection = this.#store.get(connectionId);
     if (!connection) throw new Error(`Unknown connection: ${connectionId}`);
     if (connection.state !== "testing") {
+      this.#previous.set(connection.id, {
+        state: connection.state,
+        failure: connection.failure,
+        reason: connection.reason,
+      });
       await this.#store.setState(connection.id, { state: "testing", failure: null, reason: null });
       this.#emit();
+      if (this.#stale(epoch)) return this.#unchanged(connectionId);
     }
     if (connection.reference.kind === "direct") {
-      return this.#runDirectTest(connection, connection.reference);
+      return this.#runDirectTest(connection, connection.reference, epoch);
     }
     if (connection.reference.kind === "origin-definition") {
-      return this.#runOriginTest(connection, connection.reference);
+      return this.#runOriginTest(connection, connection.reference, epoch);
     }
     const server = connection.reference.server;
     const app = connection.reference.app ?? null;
@@ -457,19 +564,18 @@ export class ConnectionsService {
     if (this.#bridge.takeElicitation(server) && outcome.state !== "available") {
       outcome = needsOriginInteraction(server);
     }
-    const updated = await this.#store.setState(connection.id, {
+    return this.#finishTest(connection.id, epoch, {
       ...outcome,
       tools,
       testedAt: new Date().toISOString(),
       ...(winner ? { testRead: winner } : {}),
     });
-    this.#emit();
-    return updated;
   }
 
   async #runDirectTest(
     connection: McpConnection,
     reference: DirectReference,
+    epoch: number,
   ): Promise<McpConnection> {
     let outcome: ConnectionOutcome;
     let winner: ConnectionTestRead | null = null;
@@ -486,6 +592,11 @@ export class ConnectionsService {
         const pool = this.#direct.pool;
         // A local command is started here, on its first test or use, not when Bastion starts.
         const target = await this.#directTarget(connection.id, reference);
+        // Once stopped, a read never opens a client again (a local command would outlive the app).
+        const open = () => {
+          if (this.#stale(epoch)) throw new ConnectionsClosedError();
+        };
+        open();
         const listed = await pool.listTools(connection.id, target);
         // As for Codex: a retest keeps only the tools saved at confirm time.
         const saved = new Set(connection.tools.map((tool) => tool.name));
@@ -493,7 +604,10 @@ export class ConnectionsService {
         if (current.length) tools = current.map(toConnectionTool);
         const run = await this.#tryCandidates(connection, tools, {
           label,
-          call: (tool, args) => pool.callTool(connection.id, target, tool, args),
+          call: async (tool, args) => {
+            open();
+            return pool.callTool(connection.id, target, tool, args);
+          },
           classifyResult: (result) => classifyDirectResult(result, label),
           classifyError: (error) => classifyDirectError(error, label),
           takeInteraction: () => false,
@@ -509,14 +623,12 @@ export class ConnectionsService {
     } catch (error) {
       outcome = classifyDirectError(error, label);
     }
-    const updated = await this.#store.setState(connection.id, {
+    return this.#finishTest(connection.id, epoch, {
       ...outcome,
       tools,
       testedAt: new Date().toISOString(),
       ...(winner ? { testRead: winner } : {}),
     });
-    this.#emit();
-    return updated;
   }
 
   /**
@@ -526,6 +638,7 @@ export class ConnectionsService {
   async #runOriginTest(
     connection: McpConnection,
     reference: OriginDefinitionReference,
+    epoch: number,
   ): Promise<McpConnection> {
     let outcome: ConnectionOutcome;
     let winner: ConnectionTestRead | null = null;
@@ -546,15 +659,23 @@ export class ConnectionsService {
       } else {
         label = resolved.label;
         const target = resolved.target;
+        // Once stopped, a read never opens a client again (a local command would outlive the app).
+        const open = () => {
+          if (this.#stale(epoch)) throw new ConnectionsClosedError();
+        };
+        open();
         const listed = await pool.listTools(connection.id, target);
         const saved = new Set(connection.tools.map((tool) => tool.name));
         const current = listed.tools.filter((tool) => saved.has(tool.name));
         if (current.length) tools = current.map(toConnectionTool);
-        const run = await this.#tryCandidates(
-          connection,
-          tools,
-          this.#poolCaller(connection.id, target, label),
-        );
+        const caller = this.#poolCaller(connection.id, target, label);
+        const run = await this.#tryCandidates(connection, tools, {
+          ...caller,
+          call: async (tool, args) => {
+            open();
+            return caller.call(tool, args);
+          },
+        });
         outcome = run.outcome;
         winner = run.winner;
       }
@@ -562,14 +683,12 @@ export class ConnectionsService {
       outcome = classifyDirectError(error, label);
       if (outcome.state === "needs-connect") outcome = originAuthOutcome(label);
     }
-    const updated = await this.#store.setState(connection.id, {
+    return this.#finishTest(connection.id, epoch, {
       ...outcome,
       tools,
       testedAt: new Date().toISOString(),
       ...(winner ? { testRead: winner } : {}),
     });
-    this.#emit();
-    return updated;
   }
 
   #poolCaller(id: string, target: DirectPoolTarget, label: string): CandidateCaller {

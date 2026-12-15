@@ -289,6 +289,8 @@ describe("plain http off this computer", () => {
       headers: [{ name: "X-Proxy-Token", value: PROXY_TOKEN }],
     });
     const headersId = (await service.direct.confirm(second.flowId)).connection?.id ?? "";
+    // Let the background test reads after confirm land before taking the snapshot.
+    await Promise.all([service.test(openId), service.test(headersId)]);
     const records = await readText("connections.json");
     const vault = await readText(CONNECTION_SECRETS_FILE);
     const requests = proxied.requests.length;

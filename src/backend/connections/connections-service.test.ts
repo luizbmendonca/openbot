@@ -16,7 +16,7 @@ import {
   toolApp,
 } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
-import { ConnectionsService } from "./connections-service";
+import { ConnectionsClosedError, ConnectionsService } from "./connections-service";
 import { hasWriteName, isAutoTestTool, pickTestCandidates } from "./test-candidates";
 
 let root: string;
@@ -313,6 +313,80 @@ describe("ConnectionsService test reads", () => {
     expect(calls).toEqual(["docs.read_document"]);
     await expect(service.test(saved.id)).resolves.toMatchObject({ state: "available" });
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("ConnectionsService stop", () => {
+  it("returns within its deadline and keeps the state a cut-off test read replaced", async () => {
+    const calls: string[] = [];
+    let gate: Promise<void> = Promise.resolve();
+    const service = await createService(calls, () => gate);
+    const saved = await service.save(DOCS);
+    expect(saved).toMatchObject({ state: "available" });
+    const before = service.list()[0];
+
+    // The next read hangs until the Codex client it runs on is stopped, which fails it.
+    let cutOff: (error: Error) => void = () => undefined;
+    gate = new Promise<void>((_resolve, reject) => {
+      cutOff = reject;
+    });
+    const running = service.test(saved.id);
+    await waitFor(() => calls.length === 2);
+    expect(service.list()[0]?.state).toBe("testing");
+
+    const started = Date.now();
+    await service.stop(100);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(service.list()[0]).toEqual(before);
+
+    cutOff(new Error("Codex app-server closed"));
+    await expect(running).resolves.toEqual(before);
+    expect(service.list()[0]).toEqual(before);
+    const reopened = new ConnectionStore(root);
+    await reopened.initialize();
+    expect(reopened.list()[0]).toEqual(before);
+  });
+
+  it("starts no test read or save once stopped", async () => {
+    const calls: string[] = [];
+    const service = await createService(calls);
+    const saved = await service.save(DOCS);
+    await service.stop(100);
+    calls.length = 0;
+
+    await expect(service.test(saved.id)).rejects.toBeInstanceOf(ConnectionsClosedError);
+    await expect(service.save({ ...DOCS, name: "Other" })).rejects.toBeInstanceOf(
+      ConnectionsClosedError,
+    );
+    expect(calls).toEqual([]);
+    expect(service.list()).toEqual([expect.objectContaining({ id: saved.id, state: "available" })]);
+  });
+
+  it("drops a test read still queued behind a stopped one", async () => {
+    const calls: string[] = [];
+    const gate = new Promise<void>(() => undefined);
+    const service = await createService(calls, gate, { servers: [appsOrigin()] });
+    const drive = await service.add({
+      name: "Google Drive",
+      server: "codex_apps",
+      app: { id: "connector_drive", name: "Google Drive" },
+      tools: [{ name: "google_drive_search", description: "Search Drive" }],
+      testRead: { tool: "google_drive_search", arguments: { query: "synthetic" } },
+    });
+    const gmail = await service.add({
+      name: "Gmail",
+      server: "codex_apps",
+      app: { id: "connector_gmail", name: "Gmail" },
+      tools: [{ name: "gmail_search", description: "Search mail" }],
+      testRead: { tool: "gmail_search", arguments: { query: "synthetic" } },
+    });
+    void service.test(drive.id).catch(() => undefined);
+    const queued = service.test(gmail.id);
+    await waitFor(() => calls.length === 1);
+
+    await service.stop(50);
+    await expect(queued).resolves.toMatchObject({ id: gmail.id, state: "testing" });
+    expect(calls).toEqual(["codex_apps.google_drive_search"]);
   });
 });
 
@@ -759,7 +833,7 @@ function appsOrigin(): OriginServer {
 
 async function createService(
   calls: string[],
-  gate?: Promise<void>,
+  gate?: Promise<void> | (() => Promise<void>),
   options: { result?: McpCallResult; servers?: OriginServer[] } = {},
 ): Promise<ConnectionsService> {
   const bridge = {
@@ -778,13 +852,20 @@ async function createService(
     takeElicitation: () => false,
     callTool: async (server: string, tool: string): Promise<McpCallResult> => {
       calls.push(`${server}.${tool}`);
-      await gate;
+      await (typeof gate === "function" ? gate() : gate);
       return options.result ?? { content: [{ type: "text", text: "DOC-SYNTH-42 body" }] };
     },
   } as unknown as CodexOriginBridge;
   const service = new ConnectionsService(new ConnectionStore(root), bridge, () => undefined);
   await service.initialize();
   return service;
+}
+
+async function waitFor(check: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 200 && !check(); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(check()).toBe(true);
 }
 
 function toolCall(tool: string, args: Record<string, unknown>) {

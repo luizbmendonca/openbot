@@ -1426,10 +1426,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#scheduledDrains.clear();
     this.#browser.clearControls();
     for (const runtime of Object.values(this.#providerRuntimes)) runtime.cancel?.();
+    // Connections stop first (synchronously): the test reads that stopping Codex cuts off keep
+    // their connection's previous state instead of saving a false failure, and none starts again.
+    const connectionsStopped = this.#connections.stop().catch(() => undefined);
     const clients = [...this.#clients.values()];
     this.#clients.clear();
     await Promise.all(clients.map((client) => client.stop().catch(() => undefined)));
-    await this.#connections.stopDirect().catch(() => undefined);
+    await connectionsStopped;
     // Background turn bookkeeping writes bot and mailbox state. Let it settle, then wait for the
     // stores to finish writing, so stopping never leaves a state file half-replaced.
     await Promise.allSettled([
