@@ -386,7 +386,7 @@ function needsVersion3(reference: McpConnection["reference"]): boolean {
 function isLoginReference(value: unknown): boolean {
   return (
     isRecord(value) &&
-    value.client === "own" &&
+    (value.client === "own" || value.client === "registered") &&
     typeof value.clientId === "string" &&
     (value.authorizationServer === undefined || typeof value.authorizationServer === "string") &&
     (value.scopes === undefined || typeof value.scopes === "string")
@@ -470,7 +470,8 @@ function cleanDirectReference(reference: DirectReference): DirectReference {
     ...(reference.login && reference.auth === "oauth"
       ? {
           login: {
-            client: "own" as const,
+            client:
+              reference.login.client === "registered" ? ("registered" as const) : ("own" as const),
             clientId: requiredText(reference.login.clientId, "Client ID", 512),
             ...(reference.login.authorizationServer
               ? { authorizationServer: reference.login.authorizationServer.slice(0, 2_000) }

@@ -30,6 +30,7 @@ import {
   type FetchFn,
   guardedFetch,
   isAllowedDiscoveredUrl,
+  isLocalHost,
 } from "./direct-url";
 
 /** A direct connection's browser sign-in, as the vault keeps it. */
@@ -80,6 +81,18 @@ export const LOGIN_CLIENT_REFUSED =
   "The service did not accept the Client ID or client secret. Check them in the app you created on the service and try again.";
 export const LOGIN_SCOPE_REFUSED =
   "The service refused the permissions (scopes) Bastion asked for. Check which scopes your app may request at the service.";
+
+export const LOGIN_UNSUPPORTED_MACHINE =
+  "This service's sign-in only offers machine credentials (client_credentials), not a sign-in in the browser. Bastion does not support that form yet, so nothing was saved.";
+export const LOGIN_UNSUPPORTED_CLIENT_AUTH =
+  "This service only accepts clients that authenticate with a certificate or a signed key (mTLS or private_key_jwt). Bastion does not support that form yet, so nothing was saved.";
+export const PROVIDER_ADDRESS_REFUSED =
+  "The provider address must start with https:// (http:// only for an address on this computer) and carry no user name or password.";
+
+/** Bastion found no sign-in settings at the provider address the person typed. */
+export function providerNotFoundMessage(host: string): string {
+  return `Bastion found no sign-in settings (OAuth metadata) at ${host}. Enter the provider's issuer address or the full address of its metadata document.`;
+}
 
 /** The person's own client's redirect port is taken by another program. */
 export function portBusyMessage(port: number): string {
@@ -239,6 +252,41 @@ export class LoopbackCallback {
   }
 }
 
+/** Client authentication methods Bastion cannot use (a certificate or a signed key). */
+const UNSUPPORTED_CLIENT_AUTH = new Set([
+  "tls_client_auth",
+  "self_signed_tls_client_auth",
+  "private_key_jwt",
+]);
+
+/**
+ * Refuses an authorization server Bastion cannot sign in with: one that offers only machine
+ * credentials, accepts only certificate or signed-key clients (both named, out of scope), or does
+ * not declare S256 PKCE (MCP requires it).
+ */
+export function checkAuthorizationServer(metadata: Record<string, unknown> | undefined): void {
+  const grants = metadata?.grant_types_supported;
+  if (
+    Array.isArray(grants) &&
+    !grants.includes("authorization_code") &&
+    grants.includes("client_credentials")
+  ) {
+    throw new DirectLoginError(LOGIN_UNSUPPORTED_MACHINE, "unsupported");
+  }
+  const methods = metadata?.token_endpoint_auth_methods_supported;
+  if (
+    Array.isArray(methods) &&
+    methods.length > 0 &&
+    methods.every((method) => typeof method === "string" && UNSUPPORTED_CLIENT_AUTH.has(method))
+  ) {
+    throw new DirectLoginError(LOGIN_UNSUPPORTED_CLIENT_AUTH, "unsupported");
+  }
+  const pkce = metadata?.code_challenge_methods_supported;
+  if (!Array.isArray(pkce) || !pkce.includes("S256")) {
+    throw new DirectLoginError(LOGIN_NO_PKCE);
+  }
+}
+
 /** Keeps one sign-in's client, verifier and tokens in memory; nothing reaches disk from here. */
 class MemoryOAuthProvider implements OAuthClientProvider {
   readonly #redirectUrl: string;
@@ -303,16 +351,13 @@ class MemoryOAuthProvider implements OAuthClientProvider {
   }
 
   /**
-   * Called once discovery is done and before any registration: an authorization server that does
-   * not declare S256 PKCE is refused here, so nothing is registered with it (MCP requires it).
+   * Called once discovery is done and before any registration: an authorization server Bastion
+   * cannot sign in with (machine credentials only, no S256 PKCE...) is refused here, so nothing is
+   * registered with it.
    */
   saveDiscoveryState(state: OAuthDiscoveryState): void {
     this.discovery = state;
-    const methods = (state.authorizationServerMetadata as Record<string, unknown> | undefined)
-      ?.code_challenge_methods_supported;
-    if (!Array.isArray(methods) || !methods.includes("S256")) {
-      throw new DirectLoginError(LOGIN_NO_PKCE);
-    }
+    checkAuthorizationServer(state.authorizationServerMetadata as Record<string, unknown>);
   }
 
   discoveryState(): OAuthDiscoveryState | undefined {
@@ -352,6 +397,46 @@ export interface BrowserLoginOptions {
   client?: { client_id: string; client_secret?: string };
   /** The fixed callback port of an own client (tests use a free one). */
   redirectPort?: number;
+  /**
+   * The provider the person typed (an issuer, or the full address of its metadata): used instead
+   * of what the server advertises.
+   */
+  authorizationServer?: string;
+  /** Scopes the person pinned: only these are asked for. */
+  pinnedScope?: string;
+  /**
+   * Header values that gate the server: sent (all but Authorization) on sign-in requests to the
+   * server's own origin, never to another one.
+   */
+  gateHeaders?: Record<string, string>;
+}
+
+/** Headers that gate a server, sent only to its own origin and never as Authorization. */
+export interface GateHeaders {
+  origin: string;
+  headers: Record<string, string>;
+}
+
+/** The gate for a server address; null without header values. */
+export function gateFor(
+  serverUrl: string,
+  headers: Record<string, string> | null | undefined,
+): GateHeaders | null {
+  const names = Object.keys(headers ?? {}).filter((name) => name.toLowerCase() !== "authorization");
+  if (!headers || !names.length) return null;
+  return {
+    origin: new URL(serverUrl).origin,
+    headers: Object.fromEntries(names.map((name) => [name, headers[name] as string])),
+  };
+}
+
+/**
+ * Whether the person may type this provider address: https, or http on this computer, without a
+ * user name or password.
+ */
+export function isAllowedProviderUrl(url: URL): boolean {
+  if (url.username || url.password) return false;
+  return url.protocol === "https:" || (url.protocol === "http:" && isLocalHost(url.hostname));
 }
 
 /**
@@ -362,11 +447,18 @@ export function discoveredFetch(options: {
   local: boolean;
   fetch?: FetchFn;
   signal?: AbortSignal;
+  /** Origins the person typed (a provider address): allowed even on a private address. */
+  trustedOrigins?: readonly string[];
+  /** Headers that gate the server, added only to requests to its own origin. */
+  gate?: GateHeaders | null;
 }): FetchFn {
   const guarded = guardedFetch({ allowLocal: options.local, fetch: options.fetch });
+  const trusted = guardedFetch({ allowLocal: true, fetch: options.fetch });
+  const trustedOrigins = new Set(options.trustedOrigins ?? []);
   return (input, init) => {
     const url = new URL(String(input instanceof URL ? input.href : input));
-    if (!isAllowedDiscoveredUrl(url, options.local)) {
+    const typed = trustedOrigins.has(url.origin) && isAllowedProviderUrl(url);
+    if (!typed && !isAllowedDiscoveredUrl(url, options.local)) {
       throw new DirectTargetError(
         "The server's sign-in uses an address Bastion does not trust (it must be https).",
       );
@@ -376,8 +468,104 @@ export function discoveredFetch(options: {
         ? AbortSignal.any([options.signal, init.signal])
         : options.signal
       : init?.signal;
-    return guarded(url, { ...init, ...(signal ? { signal } : {}) });
+    let headers = init?.headers;
+    const gate = options.gate;
+    if (gate && url.origin === gate.origin) {
+      const merged = new Headers(init?.headers);
+      for (const [name, value] of Object.entries(gate.headers)) {
+        if (name.toLowerCase() !== "authorization") merged.set(name, value);
+      }
+      headers = merged;
+    }
+    return (typed ? trusted : guarded)(url, {
+      ...init,
+      ...(headers ? { headers } : {}),
+      ...(signal ? { signal } : {}),
+    });
   };
+}
+
+/** Reads an authorization server's metadata document; null when absent or unreadable. */
+async function readMetadata(
+  url: URL,
+  fetchFn: FetchFn,
+): Promise<{ found: Record<string, unknown> } | { found: null; unreachable: unknown }> {
+  let response: Response;
+  try {
+    response = await fetchFn(url, { headers: { accept: "application/json" } });
+  } catch (error) {
+    if (isRecord(error) && error.name === "AbortError") throw error;
+    return { found: null, unreachable: error };
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { found: null, unreachable: null };
+  }
+  try {
+    const text = await response.text();
+    const parsed: unknown = JSON.parse(text.slice(0, 256 * 1024));
+    return isRecord(parsed) &&
+      typeof parsed.authorization_endpoint === "string" &&
+      typeof parsed.token_endpoint === "string"
+      ? { found: parsed }
+      : { found: null, unreachable: null };
+  } catch {
+    return { found: null, unreachable: null };
+  }
+}
+
+/**
+ * The provider the person typed, as the SDK's discovery would have found it: a full metadata
+ * address is read as is; an issuer is tried with RFC 8414, then OpenID Connect discovery, then as
+ * the metadata address itself. The metadata is checked (PKCE S256, supported forms) before use.
+ */
+export async function resolveAuthorizationServer(
+  text: string,
+  fetchFn: FetchFn,
+): Promise<{ authorizationServerUrl: string; metadata: Record<string, unknown> }> {
+  let typed: URL;
+  try {
+    typed = new URL(text.trim());
+  } catch {
+    throw new DirectLoginError(PROVIDER_ADDRESS_REFUSED, "sign-in");
+  }
+  if (!isAllowedProviderUrl(typed)) throw new DirectLoginError(PROVIDER_ADDRESS_REFUSED, "sign-in");
+  const path = typed.pathname.replace(/\/$/, "");
+  const candidates: URL[] = [];
+  if (path.includes("/.well-known/")) {
+    candidates.push(typed);
+  } else {
+    candidates.push(new URL(`/.well-known/oauth-authorization-server${path}`, typed));
+    candidates.push(new URL(`/.well-known/openid-configuration${path}`, typed));
+    if (path) candidates.push(new URL(`${path}/.well-known/openid-configuration`, typed));
+    if (path) candidates.push(typed);
+  }
+  let unreachable: unknown = null;
+  for (const candidate of candidates) {
+    const read = await readMetadata(candidate, fetchFn);
+    if (read.found) {
+      checkAuthorizationServer(read.found);
+      const issuer = typeof read.found.issuer === "string" ? read.found.issuer : null;
+      let authorizationServerUrl = path.includes("/.well-known/") ? typed.origin : typed.href;
+      if (issuer) {
+        try {
+          if (isAllowedProviderUrl(new URL(issuer))) authorizationServerUrl = issuer;
+        } catch {
+          // An unreadable issuer keeps the typed address.
+        }
+      }
+      return { authorizationServerUrl, metadata: read.found };
+    }
+    unreachable ??= read.unreachable;
+  }
+  if (unreachable instanceof DirectTargetError) throw unreachable;
+  if (unreachable) {
+    throw new DirectLoginError(
+      `Bastion could not reach the provider at ${typed.host}; check its address and the network.`,
+      "address",
+    );
+  }
+  throw new DirectLoginError(providerNotFoundMessage(typed.host), "sign-in");
 }
 
 /**
@@ -392,11 +580,25 @@ export async function loginWithBrowser(
   options: BrowserLoginOptions,
 ): Promise<OAuthSecret> {
   const now = options.now ?? Date.now;
+  let typedOrigin: string | null = null;
+  if (options.authorizationServer) {
+    try {
+      typedOrigin = new URL(options.authorizationServer).origin;
+    } catch {
+      throw new DirectLoginError(PROVIDER_ADDRESS_REFUSED, "sign-in");
+    }
+  }
   const discovered = discoveredFetch({
     local: options.local,
     fetch: options.fetch,
     signal: options.signal,
+    ...(typedOrigin ? { trustedOrigins: [typedOrigin] } : {}),
+    gate: gateFor(serverUrl, options.gateHeaders),
   });
+  // The provider the person typed is read (and checked) before anything else happens.
+  const manual = options.authorizationServer
+    ? await resolveAuthorizationServer(options.authorizationServer, discovered)
+    : null;
   // Whether the registration endpoint refused Bastion (a 4xx answer to the registration request).
   let registrationRefused = false;
   let provider: MemoryOAuthProvider | null = null;
@@ -436,7 +638,8 @@ export async function loginWithBrowser(
         token_endpoint_auth_method: options.client?.client_secret ? "client_secret_basic" : "none",
       },
       async (url) => {
-        if (!isAllowedDiscoveredUrl(url, options.local)) {
+        const typed = url.origin === typedOrigin && isAllowedProviderUrl(url);
+        if (!typed && !isAllowedDiscoveredUrl(url, options.local)) {
           throw new DirectTargetError(
             "The server's sign-in page is not on an https address, so Bastion did not open it.",
           );
@@ -454,11 +657,22 @@ export async function loginWithBrowser(
         ...(options.client.client_secret ? { client_secret: options.client.client_secret } : {}),
       };
     }
+    // The typed provider replaces discovery: the SDK then skips Protected Resource Metadata's
+    // authorization server and its metadata lookup.
+    if (manual) {
+      signIn.discovery = {
+        authorizationServerUrl: manual.authorizationServerUrl,
+        authorizationServerMetadata:
+          manual.metadata as unknown as OAuthDiscoveryState["authorizationServerMetadata"],
+      };
+    }
+    // Pinned scopes are the only ones asked for; otherwise the challenge's, then the metadata's.
+    const scope = options.pinnedScope || options.scope;
     const discovery = {
       ...(options.resourceMetadataUrl
         ? { resourceMetadataUrl: new URL(options.resourceMetadataUrl) }
         : {}),
-      ...(options.scope ? { scope: options.scope } : {}),
+      ...(scope ? { scope } : {}),
     };
     let first: Awaited<ReturnType<typeof auth>>;
     try {
@@ -565,7 +779,7 @@ export function expiresSoon(secret: OAuthSecret, now: number): boolean {
  */
 export async function refreshOAuthSecret(
   secret: OAuthSecret,
-  options: { fetch?: FetchFn; local: boolean; now?: () => number },
+  options: { fetch?: FetchFn; local: boolean; now?: () => number; gate?: GateHeaders | null },
 ): Promise<OAuthSecret> {
   const refreshToken = secret.tokens.refresh_token;
   if (typeof refreshToken !== "string" || !refreshToken) {
@@ -578,7 +792,13 @@ export async function refreshOAuthSecret(
       clientInformation: secret.client as unknown as OAuthClientInformationMixed,
       refreshToken,
       resource: new URL(secret.resource),
-      fetchFn: discoveredFetch({ local: options.local, fetch: options.fetch }),
+      fetchFn: discoveredFetch({
+        local: options.local,
+        fetch: options.fetch,
+        // The provider was checked when the person signed in (a typed one may be private).
+        trustedOrigins: trustedProviderOrigins(secret.authorizationServer),
+        gate: options.gate ?? null,
+      }),
     });
   } catch (error) {
     if (error instanceof OAuthError && !(error instanceof ServerError)) {
@@ -591,6 +811,15 @@ export async function refreshOAuthSecret(
     tokens: { ...tokens },
     expiresAt: expiresAt(tokens, options.now ?? Date.now),
   };
+}
+
+function trustedProviderOrigins(authorizationServer: string): string[] {
+  try {
+    const url = new URL(authorizationServer);
+    return isAllowedProviderUrl(url) ? [url.origin] : [];
+  } catch {
+    return [];
+  }
 }
 
 /** Values of a sign-in that must never appear in a reason. */

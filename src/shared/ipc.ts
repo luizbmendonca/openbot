@@ -908,9 +908,13 @@ export interface OriginAppServerReference {
  */
 export type DirectAuth = "oauth" | "key" | "open" | "headers";
 
-/** A browser sign-in with the person's own OAuth client (an app they created at the service). */
+/**
+ * How a browser sign-in was set up by hand: with the person's own OAuth client (an app they
+ * created at the service), or a client Bastion registered with a provider or scopes the person
+ * gave.
+ */
 export interface DirectLoginReference {
-  client: "own";
+  client: "own" | "registered";
   clientId: string;
   /** The provider address the person typed (only when they typed one). */
   authorizationServer?: string;

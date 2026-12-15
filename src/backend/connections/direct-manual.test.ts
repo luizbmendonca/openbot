@@ -11,20 +11,32 @@ import type { DirectAddSnapshot } from "../../shared/ipc";
 import type { SecretVault } from "../secret-vault";
 import type { CodexOriginBridge } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
-import { ConnectionsService, REMOVE_REVOKE_HINT } from "./connections-service";
+import {
+  ConnectionsService,
+  type DirectConnectionsDeps,
+  REMOVE_REVOKE_HINT,
+} from "./connections-service";
 import { DirectClientPool } from "./direct-client";
 import {
   HEADERS_REFUSED,
+  HEADERS_THEN_LOGIN_EXPLANATION,
   NO_REGISTRATION_EXPLANATION,
+  OPEN_REFUSED,
   OWN_CLIENT_EXPLANATION,
   REGISTRATION_REFUSED_EXPLANATION,
 } from "./direct-flow";
 import {
+  DirectLoginError,
   LOGIN_CLIENT_REFUSED,
+  LOGIN_NO_PKCE,
   LOGIN_REFUSED,
   LOGIN_SCOPE_REFUSED,
   LOGIN_TIMEOUT,
+  LOGIN_UNSUPPORTED_CLIENT_AUTH,
+  LOGIN_UNSUPPORTED_MACHINE,
+  PROVIDER_ADDRESS_REFUSED,
   portBusyMessage,
+  providerNotFoundMessage,
 } from "./direct-oauth";
 import { CONNECTION_SECRETS_FILE, DirectSecretStore, headersSecretId } from "./direct-secrets";
 import { saveRenewedSecret } from "./direct-wiring";
@@ -90,7 +102,12 @@ interface Harness {
 }
 
 async function createService(
-  options: { redirectPort?: number; timeoutMs?: number } = {},
+  options: {
+    redirectPort?: number;
+    timeoutMs?: number;
+    login?: DirectConnectionsDeps["login"];
+    probe?: DirectConnectionsDeps["probe"];
+  } = {},
 ): Promise<Harness> {
   const flows: Array<DirectAddSnapshot | null> = [];
   const opened: string[] = [];
@@ -114,6 +131,8 @@ async function createService(
     secrets,
     openExternal: approvingBrowser(opened),
     loginOptions: { timeoutMs: options.timeoutMs ?? 10_000, redirectPort },
+    ...(options.login ? { login: options.login } : {}),
+    ...(options.probe ? { probe: options.probe } : {}),
     onFlowChanged: (flow) => flows.push(flow),
   });
   await service.initialize();
@@ -547,5 +566,558 @@ describe("choose method: login with the person's own client", () => {
     expect(redirect).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
     expect(redirect).not.toBe(directRedirectUrl(harness.redirectPort));
     expect(other.oauth.registrations).toBe(1);
+  });
+});
+
+const OWN_CLIENT = "own-client-SYNTH";
+const GATE = { "X-Proxy-Client": PROXY_CLIENT, "X-Proxy-Token": PROXY_TOKEN };
+
+function ownClient(harness: Harness, secret?: string) {
+  return {
+    client_id: OWN_CLIENT,
+    ...(secret ? { client_secret: secret } : {}),
+    redirect_uris: [directRedirectUrl(harness.redirectPort)],
+  };
+}
+
+describe("choose method: provider the person types, pinned scopes", () => {
+  it("signs in with a typed issuer when the server names none, and reuses it to connect again", async () => {
+    const harness = await createService();
+    const { service } = harness;
+    const server = await fakeServer({
+      mode: "oauth-preregistered",
+      noPrm: true,
+      clients: [ownClient(harness)],
+    });
+    const started = await service.direct.start(server.url);
+    expect(started.stage).toBe("choose-method");
+
+    const ready = await service.direct.configure(started.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+      authorizationServer: ` ${server.asOrigin} `,
+    });
+    expect(ready).toMatchObject({
+      stage: "needs-login",
+      config: { form: "login", authorizationServer: server.asOrigin, scopes: null },
+    });
+    await expect(service.direct.login(started.flowId)).resolves.toMatchObject({
+      stage: "preview",
+    });
+    expect(
+      server.requests.some(
+        (request) =>
+          request.listener === "as" && request.path === "/.well-known/oauth-authorization-server",
+      ),
+    ).toBe(true);
+    expect(server.oauth.authorizeRequests[0]?.get("client_id")).toBe(OWN_CLIENT);
+
+    const saved = await service.direct.confirm(started.flowId);
+    const id = saved.connection?.id ?? "";
+    expect(saved.connection?.reference).toMatchObject({
+      auth: "oauth",
+      login: { client: "own", clientId: OWN_CLIENT, authorizationServer: server.asOrigin },
+    });
+    expect(JSON.parse(await readText("connections.json")).version).toBe(3);
+    await expect(service.test(id)).resolves.toMatchObject({ state: "available" });
+
+    // The token expires: the renewal goes to the typed provider's token endpoint.
+    harness.clock.now += 2 * 60 * 60 * 1000;
+    expect((await call(service, id)).success).toBe(true);
+    expect(server.oauth.refreshes).toBe(1);
+
+    // Connecting again starts from the saved client and provider.
+    const again = await service.reconnect(id);
+    expect(again).toMatchObject({
+      stage: "choose-method",
+      reconnectOf: id,
+      config: { form: "login", clientId: OWN_CLIENT, authorizationServer: server.asOrigin },
+    });
+    await service.direct.configure(again.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+      authorizationServer: server.asOrigin,
+    });
+    await expect(service.direct.login(again.flowId)).resolves.toMatchObject({ stage: "preview" });
+    const resaved = await service.direct.confirm(again.flowId);
+    expect(resaved.connection?.id).toBe(id);
+  });
+
+  it("reads a full metadata address or OpenID discovery, and keeps a registered client's provider", async () => {
+    const harness = await createService();
+    const custom = await fakeServer({
+      mode: "oauth",
+      noPrm: true,
+      asMetadataPath: "/tenant/oauth-metadata.json",
+    });
+    const started = await harness.service.direct.start(custom.url);
+    const metadataUrl = `${custom.asOrigin}/tenant/oauth-metadata.json`;
+    await harness.service.direct.configure(started.flowId, {
+      form: "login",
+      authorizationServer: metadataUrl,
+    });
+    await expect(harness.service.direct.login(started.flowId)).resolves.toMatchObject({
+      stage: "preview",
+    });
+    expect(custom.oauth.registrations).toBe(1);
+    const saved = await harness.service.direct.confirm(started.flowId);
+    expect(saved.connection?.reference).toMatchObject({
+      auth: "oauth",
+      login: { client: "registered", clientId: "client-SYNTH-1", authorizationServer: metadataUrl },
+    });
+
+    const oidc = await fakeServer({
+      mode: "oauth-preregistered",
+      noPrm: true,
+      asMetadataPath: "/.well-known/openid-configuration",
+      clients: [ownClient(harness)],
+    });
+    const second = await harness.service.direct.start(oidc.url);
+    await harness.service.direct.configure(second.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+      authorizationServer: oidc.asOrigin,
+    });
+    await expect(harness.service.direct.login(second.flowId)).resolves.toMatchObject({
+      stage: "preview",
+    });
+  });
+
+  it("refuses a provider over http off this computer, one with nothing to read, and one without PKCE", async () => {
+    const harness = await createService();
+    const server = await fakeServer({
+      mode: "oauth-preregistered",
+      noPrm: true,
+      clients: [ownClient(harness)],
+    });
+    const started = await harness.service.direct.start(server.url);
+    const http = await harness.service.direct.configure(started.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+      authorizationServer: "http://auth.example.test",
+    });
+    expect(http).toMatchObject({
+      stage: "choose-method",
+      error: PROVIDER_ADDRESS_REFUSED,
+      errorStep: "sign-in",
+    });
+
+    const credential = await harness.service.direct.configure(started.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+      authorizationServer: "https://auth.example.test/?access_token=tok-SYNTH-91f2a7c3d4e5",
+    });
+    expect(credential).toMatchObject({ error: PROVIDER_ADDRESS_REFUSED, errorStep: "sign-in" });
+    expect(JSON.stringify(harness.flows)).not.toContain("tok-SYNTH-91f2a7c3d4e5");
+
+    await harness.service.direct.configure(started.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+      authorizationServer: `${server.origin}/nothing-here`,
+    });
+    await expect(harness.service.direct.login(started.flowId)).resolves.toMatchObject({
+      stage: "needs-login",
+      error: providerNotFoundMessage(new URL(server.origin).host),
+      errorStep: "sign-in",
+    });
+
+    server.oauth.pkce = false;
+    await harness.service.direct.configure(started.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+      authorizationServer: server.asOrigin,
+    });
+    await expect(harness.service.direct.login(started.flowId)).resolves.toMatchObject({
+      stage: "needs-login",
+      error: LOGIN_NO_PKCE,
+    });
+    expect(harness.opened).toEqual([]);
+    expect(await files()).toEqual([]);
+  });
+
+  it("asks only for pinned scopes and names a scope the server is missing", async () => {
+    const harness = await createService();
+    const { service } = harness;
+    const server = await fakeServer({
+      mode: "oauth-preregistered",
+      scopesSupported: ["read", "write", "admin"],
+      clients: [ownClient(harness)],
+    });
+    const started = await service.direct.start(server.url);
+    const bad = await service.direct.configure(started.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+      scopes: 'read "write"',
+    });
+    expect(bad).toMatchObject({ stage: "choose-method", errorStep: "scope" });
+    const ready = await service.direct.configure(started.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+      scopes: " read  write read ",
+    });
+    expect(ready.config).toMatchObject({ scopes: "read write" });
+    await service.direct.login(started.flowId);
+    expect(server.oauth.authorizeRequests[0]?.get("scope")).toBe("read write");
+    const saved = await service.direct.confirm(started.flowId);
+    const id = saved.connection?.id ?? "";
+    expect(saved.connection?.reference).toMatchObject({
+      login: { client: "own", clientId: OWN_CLIENT, scopes: "read write" },
+    });
+    await expect(service.test(id)).resolves.toMatchObject({ state: "available" });
+
+    // The server now wants a scope the sign-in did not get: the test names it.
+    server.oauth.requiredScope = "admin";
+    const tested = await service.test(id);
+    expect(tested).toMatchObject({ state: "needs-connect", failure: "authorization" });
+    expect(tested.reason).toContain('"admin"');
+
+    // Listing in a new flow names it on the scope step; nothing is saved.
+    const other = await service.direct.start(server.url);
+    await service.direct.configure(other.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+      scopes: "read",
+    });
+    const listed = await service.direct.login(other.flowId);
+    expect(listed).toMatchObject({ stage: "needs-login", errorStep: "scope" });
+    expect(listed.error).toContain('"admin"');
+    await service.direct.cancel(other.flowId);
+    expect(service.list()).toHaveLength(1);
+  });
+
+  it("names a sign-in form Bastion does not support and saves nothing", async () => {
+    const harness = await createService();
+    const server = await fakeServer({
+      mode: "oauth-preregistered",
+      clients: [ownClient(harness)],
+      metadataOverrides: { grant_types_supported: ["client_credentials"] },
+    });
+    const started = await harness.service.direct.start(server.url);
+    await harness.service.direct.configure(started.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+    });
+    await expect(harness.service.direct.login(started.flowId)).resolves.toMatchObject({
+      stage: "needs-login",
+      error: LOGIN_UNSUPPORTED_MACHINE,
+      errorStep: "unsupported",
+    });
+
+    server.oauth.metadataOverrides = {
+      token_endpoint_auth_methods_supported: ["private_key_jwt", "tls_client_auth"],
+    };
+    await expect(harness.service.direct.login(started.flowId)).resolves.toMatchObject({
+      error: LOGIN_UNSUPPORTED_CLIENT_AUTH,
+      errorStep: "unsupported",
+    });
+
+    // The same check applies to a provider the person types.
+    const typed = await fakeServer({
+      mode: "oauth-preregistered",
+      noPrm: true,
+      clients: [ownClient(harness)],
+      metadataOverrides: { grant_types_supported: ["client_credentials"] },
+    });
+    const second = await harness.service.direct.start(typed.url);
+    await harness.service.direct.configure(second.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+      authorizationServer: typed.asOrigin,
+    });
+    await expect(harness.service.direct.login(second.flowId)).resolves.toMatchObject({
+      error: LOGIN_UNSUPPORTED_MACHINE,
+      errorStep: "unsupported",
+    });
+    expect(harness.opened).toEqual([]);
+    expect(server.oauth.authorizeRequests).toEqual([]);
+    expect(await files()).toEqual([]);
+  });
+});
+
+describe("choose method: headers that gate a sign-in", () => {
+  it("finds the sign-in behind the headers and sends them only to the server's origin", async () => {
+    const harness = await createService();
+    const { service } = harness;
+    const server = await fakeServer({ mode: "oauth", gate: GATE });
+    const started = await service.direct.start(server.url);
+    expect(started.stage).toBe("choose-method");
+    const from = server.requests.length;
+
+    const gated = await service.direct.configure(started.flowId, {
+      form: "headers",
+      headers: HEADERS,
+    });
+    expect(gated).toMatchObject({
+      stage: "needs-login",
+      explanation: HEADERS_THEN_LOGIN_EXPLANATION,
+      config: {
+        headers: [
+          { name: "X-Proxy-Client", hasValue: true },
+          { name: "X-Proxy-Token", hasValue: true },
+        ],
+      },
+    });
+    await expect(service.direct.login(started.flowId)).resolves.toMatchObject({
+      stage: "preview",
+    });
+    const saved = await service.direct.confirm(started.flowId);
+    const id = saved.connection?.id ?? "";
+    expect(saved.connection?.reference).toMatchObject({
+      auth: "oauth",
+      headers: ["X-Proxy-Client", "X-Proxy-Token"],
+    });
+    expect(await secretIds()).toEqual([id, headersSecretId(id)].sort());
+
+    // Every request but the browser's carried the gate; none to the sign-in paths carried a token.
+    const after = server.requests.slice(from).filter((request) => request.path !== "/authorize");
+    expect(after.map((request) => request.path)).toEqual(
+      expect.arrayContaining([
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server",
+        "/register",
+        "/token",
+        "/mcp",
+      ]),
+    );
+    for (const request of after) {
+      expect(request.headers["x-proxy-client"]).toBe(PROXY_CLIENT);
+      expect(request.headers["x-proxy-token"]).toBe(PROXY_TOKEN);
+      if (request.path !== "/mcp") expect(request.headers.authorization).toBeUndefined();
+    }
+
+    // The renewal passes the gate too.
+    harness.clock.now += 2 * 60 * 60 * 1000;
+    const before = server.requests.length;
+    expect((await call(service, id)).success).toBe(true);
+    expect(server.oauth.refreshes).toBe(1);
+    const renewal = server.requests.slice(before).find((request) => request.path === "/token");
+    expect(renewal?.headers["x-proxy-token"]).toBe(PROXY_TOKEN);
+
+    const visible = [
+      await readText("connections.json"),
+      await readText(CONNECTION_SECRETS_FILE),
+      JSON.stringify(harness.flows),
+      JSON.stringify(service.list()),
+      JSON.stringify(await listConnections(service)),
+    ].join("\n");
+    for (const secret of [PROXY_CLIENT, PROXY_TOKEN]) expect(visible).not.toContain(secret);
+
+    await service.remove(id);
+    expect(await files()).toEqual(["connections.json"]);
+  });
+
+  it("never sends the gate to a provider on another origin, and remove deletes both entries", async () => {
+    const harness = await createService();
+    const { service } = harness;
+    const server = await fakeServer({
+      mode: "oauth-preregistered",
+      noPrm: true,
+      gate: GATE,
+      clients: [ownClient(harness, CLIENT_SECRET)],
+    });
+    const started = await service.direct.start(server.url);
+    const rejected = await service.direct.configure(started.flowId, {
+      form: "login",
+      headers: [{ name: "Authorization", value: "x" }],
+      clientId: OWN_CLIENT,
+    });
+    expect(rejected).toMatchObject({ errorStep: "headers" });
+    expect(rejected.error).toMatch(/Authorization carries the sign-in/);
+
+    await service.direct.configure(started.flowId, {
+      form: "login",
+      headers: HEADERS,
+      clientId: OWN_CLIENT,
+      clientSecret: CLIENT_SECRET,
+      authorizationServer: server.asOrigin,
+    });
+    await expect(service.direct.login(started.flowId)).resolves.toMatchObject({
+      stage: "preview",
+    });
+    const saved = await service.direct.confirm(started.flowId);
+    const id = saved.connection?.id ?? "";
+    expect(saved.connection?.reference).toMatchObject({
+      auth: "oauth",
+      headers: ["X-Proxy-Client", "X-Proxy-Token"],
+      login: { client: "own", clientId: OWN_CLIENT, authorizationServer: server.asOrigin },
+    });
+    harness.clock.now += 2 * 60 * 60 * 1000;
+    expect((await call(service, id)).success).toBe(true);
+    expect(server.oauth.refreshes).toBe(1);
+    expect(server.oauth.tokenAuth).toEqual(["basic", "basic"]);
+
+    const toProvider = server.requests.filter((request) => request.listener === "as");
+    expect(toProvider.length).toBeGreaterThan(0);
+    for (const request of toProvider) {
+      expect(request.headers["x-proxy-client"]).toBeUndefined();
+      expect(request.headers["x-proxy-token"]).toBeUndefined();
+    }
+    const mcp = server.requests.filter(
+      (request) => request.listener === "mcp" && request.path === "/mcp",
+    );
+    expect(mcp.at(-1)?.headers["x-proxy-token"]).toBe(PROXY_TOKEN);
+
+    expect(await secretIds()).toEqual([id, headersSecretId(id)].sort());
+    await service.remove(id);
+    expect(await secretIds()).toEqual([]);
+    expect(await files()).toEqual(["connections.json"]);
+  });
+});
+
+describe("fixes on the manual method", () => {
+  it("keeps the key offer after a manual sign-in whose registration was refused", async () => {
+    const harness = await createService();
+    const server = await fakeServer({ mode: "oauth" });
+    server.oauth.registrationError = "invalid_client_metadata";
+    const started = await harness.service.direct.start(server.url);
+    expect(started).toMatchObject({ stage: "needs-login", canUseKey: true });
+    const ready = await harness.service.direct.configure(started.flowId, { form: "login" });
+    expect(ready).toMatchObject({ stage: "needs-login", canUseKey: true });
+    const refused = await harness.service.direct.login(started.flowId);
+    expect(refused).toMatchObject({
+      stage: "choose-method",
+      explanation: REGISTRATION_REFUSED_EXPLANATION,
+      canUseKey: true,
+    });
+    await expect(
+      harness.service.direct.submitSecret(started.flowId, { value: server.key }),
+    ).resolves.toMatchObject({ stage: "preview" });
+  });
+
+  it("re-sends the code once when the service refuses the client at the token endpoint", async () => {
+    const harness = await createService();
+    const server = await fakeServer({
+      mode: "oauth-preregistered",
+      clients: [ownClient(harness, CLIENT_SECRET)],
+    });
+    const started = await harness.service.direct.start(server.url);
+    await harness.service.direct.configure(started.flowId, {
+      form: "login",
+      clientId: OWN_CLIENT,
+      clientSecret: "wrong-secret-SYNTH",
+    });
+    await expect(harness.service.direct.login(started.flowId)).resolves.toMatchObject({
+      error: LOGIN_CLIENT_REFUSED,
+      errorStep: "client",
+    });
+    // The SDK retries an invalid_client once with the same code; the service refuses both.
+    expect(server.oauth.codeExchanges).toHaveLength(2);
+    expect(server.oauth.codeExchanges[0]).toBe(server.oauth.codeExchanges[1]);
+    expect(server.oauth.tokenAuth).toEqual(["basic", "basic"]);
+    expect(server.oauth.accessTokens.size).toBe(0);
+  });
+
+  it("keeps the client secret and header values out of a sign-in error", async () => {
+    let attempt = 0;
+    const harness = await createService({
+      login: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new Error(`token endpoint echoed ${CLIENT_SECRET} with ${PROXY_TOKEN}`);
+        }
+        throw new DirectLoginError(`The service said ${CLIENT_SECRET} is wrong.`, "client");
+      },
+    });
+    const server = await fakeServer({ mode: "oauth-preregistered", clients: [] });
+    const started = await harness.service.direct.start(server.url);
+    await harness.service.direct.configure(started.flowId, {
+      form: "login",
+      headers: [{ name: "X-Proxy-Token", value: PROXY_TOKEN }],
+      clientId: OWN_CLIENT,
+      clientSecret: CLIENT_SECRET,
+    });
+    const first = await harness.service.direct.login(started.flowId);
+    expect(first.stage).toBe("needs-login");
+    expect(first.error).toBeTruthy();
+    const second = await harness.service.direct.login(started.flowId);
+    expect(second).toMatchObject({ errorStep: "client" });
+    const visible = JSON.stringify(harness.flows);
+    expect(visible).not.toContain(CLIENT_SECRET);
+    expect(visible).not.toContain(PROXY_TOKEN);
+  });
+
+  it("keeps a bare Authorization value out of errors, though it is sent as Bearer", async () => {
+    const raw = "raw-token-SYNTH-31d0c9";
+    const harness = await createService({
+      probe: async (_url, options) =>
+        options.headers
+          ? { kind: "failed", failure: "transport", reason: `The proxy refused ${raw}.` }
+          : { kind: "key" },
+    });
+    const started = await harness.service.direct.start("https://mcp.example.test/mcp");
+    const refused = await harness.service.direct.configure(started.flowId, {
+      form: "headers",
+      headers: [{ name: "Authorization", value: raw }],
+    });
+    expect(refused).toMatchObject({ stage: "choose-method", errorStep: "headers" });
+    expect(JSON.stringify(harness.flows)).not.toContain(raw);
+  });
+
+  it("returns an open choice the server refuses to the headers step", async () => {
+    const server = await twoHeaderServer();
+    const { service } = await createService();
+    const started = await service.direct.start(server.url);
+    const refused = await service.direct.configure(started.flowId, { form: "open" });
+    expect(refused).toMatchObject({
+      stage: "choose-method",
+      error: OPEN_REFUSED,
+      errorStep: "headers",
+    });
+  });
+
+  it("checks the method before changing the flow", async () => {
+    const server = await twoHeaderServer();
+    const { service } = await createService();
+    const started = await service.direct.start(server.url);
+    await expect(
+      service.direct.configure(started.flowId, { form: "bogus" } as never),
+    ).rejects.toThrow(/Choose how the server connects/);
+    expect(service.direct.snapshot()).toMatchObject({
+      stage: "choose-method",
+      explanation: started.explanation,
+      config: started.config,
+    });
+  });
+
+  it("connects a header connection again with its saved values, or as open, dropping them", async () => {
+    const server = await twoHeaderServer();
+    const harness = await createService();
+    const { service } = harness;
+    const started = await service.direct.start(server.url);
+    await service.direct.configure(started.flowId, { form: "headers", headers: HEADERS });
+    const id = (await service.direct.confirm(started.flowId)).connection?.id ?? "";
+
+    const again = await service.reconnect(id);
+    expect(again).toMatchObject({
+      stage: "choose-method",
+      reconnectOf: id,
+      config: {
+        form: "headers",
+        headers: [
+          { name: "X-Proxy-Client", hasValue: true },
+          { name: "X-Proxy-Token", hasValue: true },
+        ],
+      },
+    });
+    // Empty values keep the saved ones.
+    await expect(
+      service.direct.configure(again.flowId, {
+        form: "headers",
+        headers: [{ name: "X-Proxy-Client" }, { name: "X-Proxy-Token" }],
+      }),
+    ).resolves.toMatchObject({ stage: "preview" });
+    expect((await service.direct.confirm(again.flowId)).connection?.id).toBe(id);
+    expect(await secretIds()).toEqual([headersSecretId(id)]);
+    expect(JSON.stringify(harness.flows)).not.toContain(PROXY_TOKEN);
+
+    // The server dropped its headers: connected again as open, the saved values go.
+    server.requiredHeaders = {};
+    const open = await service.reconnect(id);
+    expect(open.stage).toBe("confirm-open");
+    await service.direct.confirm(open.flowId);
+    const saved = await service.direct.confirm(open.flowId);
+    expect(saved.connection).toMatchObject({ id, reference: { auth: "open" } });
+    expect(saved.connection?.reference).not.toHaveProperty("headers");
+    expect(await secretIds()).toEqual([]);
   });
 });

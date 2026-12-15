@@ -532,4 +532,138 @@ describe("DirectAddDialog", () => {
     expect(api().configureDirect).toHaveBeenCalledWith("flow_synthetic", { form: "open" });
     expect(await screen.findByText("Listing the server's tools…")).toBeInTheDocument();
   });
+  const CHOOSE: DirectAddSnapshot = {
+    ...BASE,
+    stage: "choose-method",
+    canChooseMethod: true,
+    redirectUrl: "http://127.0.0.1:27180/callback",
+    config: {
+      form: "headers",
+      headers: [],
+      clientId: null,
+      hasClientSecret: false,
+      authorizationServer: null,
+      scopes: null,
+    },
+  };
+
+  it("keeps header values when a name is wrong, and clears them once sent", async () => {
+    renderDialog(CHOOSE);
+    const name = screen.getByLabelText("Header 1 name") as HTMLInputElement;
+    const value = screen.getByLabelText("Header 1 value") as HTMLInputElement;
+    await fireEvent.input(name, { target: { value: "Content-Type" } });
+    await fireEvent.input(value, { target: { value: SECRET } });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(api().configureDirect).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/valid header name/);
+    expect(value.value).toBe(SECRET);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Add header" }));
+    await fireEvent.input(name, { target: { value: "X-Proxy-Token" } });
+    await fireEvent.input(screen.getByLabelText("Header 2 name"), {
+      target: { value: "x-proxy-token" },
+    });
+    await fireEvent.input(screen.getByLabelText("Header 2 value"), { target: { value: "b" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(api().configureDirect).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/listed twice/);
+    expect(value.value).toBe(SECRET);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Remove header 2" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(api().configureDirect).toHaveBeenCalledWith("flow_synthetic", {
+      form: "headers",
+      headers: [{ name: "X-Proxy-Token", value: SECRET }],
+    });
+    expect(value.value).toBe("");
+  });
+
+  it("shows the names and saved values Bastion answers with", async () => {
+    renderDialog(CHOOSE);
+    expect((screen.getByLabelText("Header 1 value") as HTMLInputElement).placeholder).toBe("");
+    setFlow({
+      ...CHOOSE,
+      error: "The server did not accept these headers.",
+      config: {
+        ...(CHOOSE.config as NonNullable<DirectAddSnapshot["config"]>),
+        headers: [
+          { name: "X-Proxy-Client", hasValue: true },
+          { name: "X-Proxy-Token", hasValue: false },
+        ],
+      },
+    });
+    await waitFor(() =>
+      expect((screen.getByLabelText("Header 1 name") as HTMLInputElement).value).toBe(
+        "X-Proxy-Client",
+      ),
+    );
+    expect((screen.getByLabelText("Header 1 value") as HTMLInputElement).placeholder).toBe(
+      "Saved; leave empty to keep",
+    );
+    expect((screen.getByLabelText("Header 2 value") as HTMLInputElement).placeholder).toBe("");
+    // A saved value may stay empty; one Bastion does not hold may not.
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByText(/Enter a value for X-Proxy-Token/)).toBeInTheDocument();
+    expect(api().configureDirect).not.toHaveBeenCalled();
+  });
+
+  it("disables header values and the client secret without secure storage", async () => {
+    renderDialog({ ...CHOOSE, secretStorageUnavailable: true });
+    expect(screen.getByLabelText("Header 1 value")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    expect(screen.getByText(/offers no secure storage/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("radio", { name: "Sign in through the browser" }));
+    expect(screen.getByLabelText("Client secret")).toBeDisabled();
+    expect(screen.getByLabelText("Client ID")).not.toBeDisabled();
+  });
+
+  it("sends a provider, pinned scopes and headers in front of the sign-in", async () => {
+    renderDialog({
+      ...CHOOSE,
+      config: {
+        form: "login",
+        headers: [{ name: "Authorization", hasValue: false }],
+        clientId: null,
+        hasClientSecret: false,
+        authorizationServer: "https://login.example.test",
+        scopes: "read",
+      },
+    });
+    expect(screen.getByLabelText("Provider address")).toHaveValue("https://login.example.test");
+    expect(screen.getByLabelText("Scopes")).toHaveValue("read");
+    await fireEvent.input(screen.getByLabelText("Client ID"), {
+      target: { value: "own-client-SYNTH" },
+    });
+    await fireEvent.input(screen.getByLabelText("Scopes"), { target: { value: " read write " } });
+    await fireEvent.click(screen.getByRole("button", { name: "Add header" }));
+    await fireEvent.input(screen.getByLabelText("Header 2 name"), {
+      target: { value: "X-Proxy-Token" },
+    });
+    const gate = screen.getByLabelText("Header 2 value") as HTMLInputElement;
+    await fireEvent.input(gate, { target: { value: SECRET } });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    // The Authorization row left empty is not sent with a sign-in.
+    expect(api().configureDirect).toHaveBeenCalledWith("flow_synthetic", {
+      form: "login",
+      headers: [{ name: "X-Proxy-Token", value: SECRET }],
+      clientId: "own-client-SYNTH",
+      authorizationServer: "https://login.example.test",
+      scopes: "read write",
+    });
+    expect(gate.value).toBe("");
+  });
+
+  it("keeps the Copy label when the clipboard refuses", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    renderDialog({
+      ...CHOOSE,
+      config: { ...(CHOOSE.config as NonNullable<DirectAddSnapshot["config"]>), form: "login" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(writeText).toHaveBeenCalledWith("http://127.0.0.1:27180/callback");
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+  });
 });

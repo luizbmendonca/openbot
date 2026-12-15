@@ -128,6 +128,43 @@ describe("ConnectionStore", () => {
     expect(JSON.parse(await readFile(store.path, "utf8")).connections[0].state).toBe("unavailable");
   });
 
+  it("keeps a version 2 file with a key record at version 2 when it is rewritten", async () => {
+    const record = {
+      id: "conn_key",
+      name: "Keyed",
+      origin: "direct",
+      reference: {
+        kind: "direct",
+        transport: "streamable-http",
+        url: "https://mcp.example.test/mcp",
+        auth: "key",
+        header: "X-API-Key",
+      },
+      tools: [],
+      testRead: null,
+      state: "available",
+      failure: null,
+      reason: null,
+      createdAt: "2026-12-13T00:00:00.000Z",
+      testedAt: "2026-12-13T00:00:00.000Z",
+    };
+    await writeFile(
+      join(root, "connections.json"),
+      JSON.stringify({ version: 2, connections: [record] }),
+    );
+    const store = new ConnectionStore(root);
+    await store.initialize();
+    await store.setState("conn_key", {
+      state: "unavailable",
+      failure: "transport",
+      reason: "The server did not answer.",
+      testedAt: "2026-12-14T00:00:00.000Z",
+    });
+    const raw = JSON.parse(await readFile(store.path, "utf8"));
+    expect(raw.version).toBe(2);
+    expect(raw.connections[0].reference).toEqual(record.reference);
+  });
+
   it("refuses to overwrite a corrupt state file", async () => {
     await writeFile(join(root, "connections.json"), JSON.stringify({ version: 9 }));
     await expect(new ConnectionStore(root).initialize()).rejects.toThrow(/corrupt/);

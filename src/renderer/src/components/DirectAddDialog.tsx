@@ -657,6 +657,7 @@ interface MethodFormProps {
 
 interface HeaderRow {
   id: number;
+  /** The name Bastion gave the row; what the person types is kept apart (see names). */
   name: string;
   /** Bastion already holds a value for this name: an empty field keeps it. */
   hasValue: boolean;
@@ -668,15 +669,59 @@ const METHOD_LABELS: Record<DirectConfigForm, string> = {
   login: "Sign in through the browser",
 };
 
+/** Header names Bastion checks before anything leaves the form (the backend checks them again). */
+const HEADER_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+const RESERVED_HEADERS = new Set([
+  "accept",
+  "content-type",
+  "content-length",
+  "host",
+  "connection",
+  "mcp-session-id",
+  "mcp-protocol-version",
+  "last-event-id",
+  "cookie",
+  "transfer-encoding",
+]);
+
+/**
+ * Checks the header rows before their values leave the fields: a mistake in a name keeps the
+ * values the person typed. Returns the error, or null.
+ */
+function checkHeaderRows(
+  rows: Array<{ name: string; value: string; hasValue: boolean }>,
+  withLogin: boolean,
+): string | null {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const name = row.name.trim();
+    if (!name && !row.value) continue;
+    // With a sign-in the headers are optional: a row left without a value is not sent.
+    if (withLogin && !row.value && !row.hasValue) continue;
+    if (!HEADER_NAME.test(name) || RESERVED_HEADERS.has(name.toLowerCase())) {
+      return `Enter a valid header name, such as X-API-Key${name ? ` (not ${name.slice(0, 64)})` : ""}.`;
+    }
+    if (withLogin && name.toLowerCase() === "authorization") {
+      return "With a browser sign-in, Authorization carries the sign-in; remove that header.";
+    }
+    if (seen.has(name.toLowerCase())) return `The header ${name} is listed twice.`;
+    seen.add(name.toLowerCase());
+    if (!row.value && !row.hasValue) return `Enter a value for ${name}.`;
+  }
+  return null;
+}
+
 /**
  * How the server connects, chosen by the person: no sign-in, one or more headers, or a browser
- * sign-in (with their own app's Client ID when they give one). Header values and the client secret
- * go only through password fields, which are cleared as soon as they are sent.
+ * sign-in (with their own app's Client ID, a provider address and pinned scopes when they give
+ * them, and optional headers that gate the server). Header values and the client secret go only
+ * through password fields, which are cleared as soon as they are sent; a mistake found before
+ * sending keeps them.
  */
 function MethodForm(props: MethodFormProps) {
   let nextId = 0;
-  const initialRows = (): HeaderRow[] => {
-    const headers = props.config?.headers ?? [];
+  const rowsOf = (config: DirectConfigView | null): HeaderRow[] => {
+    const headers = config?.headers ?? [];
     const rows = headers.map((header) => ({
       id: nextId++,
       name: header.name,
@@ -685,43 +730,159 @@ function MethodForm(props: MethodFormProps) {
     return rows.length ? rows : [{ id: nextId++, name: "", hasValue: false }];
   };
   const [form, setForm] = createSignal<DirectConfigForm>(props.config?.form ?? "headers");
-  const [rows, setRows] = createSignal<HeaderRow[]>(initialRows());
+  const [rows, setRows] = createSignal<HeaderRow[]>(rowsOf(props.config));
+  // Typed names by row id, apart from the rows: renaming must not re-create a row (and its value
+  // field, which holds what the person typed).
+  const [names, setNames] = createSignal<Record<number, string>>({});
+  const nameOf = (row: HeaderRow) => names()[row.id] ?? row.name;
   const [clientId, setClientId] = createSignal(props.config?.clientId ?? "");
+  const [provider, setProvider] = createSignal(props.config?.authorizationServer ?? "");
+  const [scopes, setScopes] = createSignal(props.config?.scopes ?? "");
+  const [localError, setLocalError] = createSignal("");
   const valueInputs = new Map<number, HTMLInputElement>();
   let secretInput: HTMLInputElement | undefined;
 
+  // A new method from Bastion (after a check) replaces the form: names, which values it holds.
+  createEffect(
+    on(
+      () => props.config,
+      (config) => {
+        valueInputs.clear();
+        setForm(config?.form ?? "headers");
+        setRows(rowsOf(config));
+        setNames({});
+        setClientId(config?.clientId ?? "");
+        setProvider(config?.authorizationServer ?? "");
+        setScopes(config?.scopes ?? "");
+        setLocalError("");
+      },
+      { defer: true },
+    ),
+  );
+
   function rename(id: number, name: string): void {
-    setRows(rows().map((row) => (row.id === id ? { ...row, name } : row)));
+    setNames({ ...names(), [id]: name });
+  }
+
+  /** The header rows with what their fields hold; nothing is cleared yet. */
+  function readRows() {
+    return rows().map((row) => ({
+      ...row,
+      name: nameOf(row),
+      input: valueInputs.get(row.id),
+      value: valueInputs.get(row.id)?.value ?? "",
+    }));
+  }
+
+  /** Takes the headers out of their fields (cleared at once); rows left empty are skipped. */
+  function takeHeaders(
+    read: ReturnType<typeof readRows>,
+    withLogin: boolean,
+  ): NonNullable<DirectConfigureInput["headers"]> {
+    const headers: NonNullable<DirectConfigureInput["headers"]> = [];
+    for (const row of read) {
+      // The value leaves the field at once: it is never kept in state or shown again.
+      if (row.input) row.input.value = "";
+      const name = row.name.trim();
+      if (!name && !row.value) continue;
+      if (withLogin && !row.value && !row.hasValue) continue;
+      headers.push(row.value ? { name, value: row.value } : { name });
+    }
+    return headers;
   }
 
   function submit(): void {
+    setLocalError("");
     if (form() === "open") {
       props.onSubmit({ form: "open" });
       return;
     }
-    if (form() === "headers") {
-      const headers: NonNullable<DirectConfigureInput["headers"]> = [];
-      for (const row of rows()) {
-        const input = valueInputs.get(row.id);
-        const value = input?.value ?? "";
-        // The value leaves the field at once: it is never kept in state or shown again.
-        if (input) input.value = "";
-        const name = row.name.trim();
-        if (!name && !value) continue;
-        headers.push(value ? { name, value } : { name });
-      }
-      props.onSubmit({ form: "headers", headers });
+    const read = readRows();
+    const problem = checkHeaderRows(read, form() === "login");
+    if (problem) {
+      setLocalError(problem);
       return;
     }
+    if (form() === "headers") {
+      props.onSubmit({ form: "headers", headers: takeHeaders(read, false) });
+      return;
+    }
+    const headers = takeHeaders(read, true);
     const secret = secretInput?.value ?? "";
     if (secretInput) secretInput.value = "";
     const id = clientId().trim();
+    const server = provider().trim();
+    const pinned = scopes().trim();
     props.onSubmit({
       form: "login",
+      ...(headers.length ? { headers } : {}),
       ...(id ? { clientId: id } : {}),
       ...(secret ? { clientSecret: secret } : {}),
+      ...(server ? { authorizationServer: server } : {}),
+      ...(pinned ? { scopes: pinned } : {}),
     });
   }
+
+  const HeaderRows = (rowProps: { legend: string; note: string }) => (
+    <fieldset class="direct-add-headers">
+      <legend>{rowProps.legend}</legend>
+      <For each={rows()}>
+        {(row, index) => (
+          <div class="direct-add-header-row">
+            <label>
+              <span>Name</span>
+              <input
+                type="text"
+                autocomplete="off"
+                spellcheck={false}
+                aria-label={`Header ${index() + 1} name`}
+                placeholder="X-API-Key"
+                value={nameOf(row)}
+                disabled={props.busy || props.storageBlocked}
+                onInput={(event) => rename(row.id, event.currentTarget.value)}
+              />
+            </label>
+            <label>
+              <span>Value</span>
+              <input
+                ref={(input) => valueInputs.set(row.id, input)}
+                type="password"
+                autocomplete="off"
+                spellcheck={false}
+                aria-label={`Header ${index() + 1} value`}
+                placeholder={row.hasValue ? "Saved; leave empty to keep" : ""}
+                disabled={props.busy || props.storageBlocked}
+              />
+            </label>
+            <Show when={rows().length > 1}>
+              <button
+                type="button"
+                class="initial-setup-secondary"
+                aria-label={`Remove header ${index() + 1}`}
+                disabled={props.busy}
+                onClick={() => {
+                  valueInputs.delete(row.id);
+                  setRows(rows().filter((other) => other.id !== row.id));
+                }}
+              >
+                Remove
+              </button>
+            </Show>
+          </div>
+        )}
+      </For>
+      <button
+        type="button"
+        class="initial-setup-secondary"
+        disabled={props.busy || props.storageBlocked || rows().length >= 20}
+        onClick={() => setRows([...rows(), { id: nextId++, name: "", hasValue: false }])}
+      >
+        Add header
+      </button>
+      <small class="connections-note">{rowProps.note}</small>
+      <StorageWarning blocked={props.storageBlocked} />
+    </fieldset>
+  );
 
   return (
     <Show when={!props.useKey} fallback={props.keyForm}>
@@ -747,7 +908,10 @@ function MethodForm(props: MethodFormProps) {
                   value={option}
                   checked={form() === option}
                   disabled={props.busy}
-                  onChange={() => setForm(option)}
+                  onChange={() => {
+                    setLocalError("");
+                    setForm(option);
+                  }}
                 />
                 <span>{METHOD_LABELS[option]}</span>
               </label>
@@ -762,67 +926,10 @@ function MethodForm(props: MethodFormProps) {
         </Show>
 
         <Show when={form() === "headers"}>
-          <fieldset class="direct-add-headers">
-            <legend>Headers Bastion sends on every request</legend>
-            <For each={rows()}>
-              {(row, index) => (
-                <div class="direct-add-header-row">
-                  <label>
-                    <span>Name</span>
-                    <input
-                      type="text"
-                      autocomplete="off"
-                      spellcheck={false}
-                      aria-label={`Header ${index() + 1} name`}
-                      placeholder="X-API-Key"
-                      value={row.name}
-                      disabled={props.busy || props.storageBlocked}
-                      onInput={(event) => rename(row.id, event.currentTarget.value)}
-                    />
-                  </label>
-                  <label>
-                    <span>Value</span>
-                    <input
-                      ref={(input) => valueInputs.set(row.id, input)}
-                      type="password"
-                      autocomplete="off"
-                      spellcheck={false}
-                      aria-label={`Header ${index() + 1} value`}
-                      placeholder={row.hasValue ? "Saved; leave empty to keep" : ""}
-                      disabled={props.busy || props.storageBlocked}
-                    />
-                  </label>
-                  <Show when={rows().length > 1}>
-                    <button
-                      type="button"
-                      class="initial-setup-secondary"
-                      aria-label={`Remove header ${index() + 1}`}
-                      disabled={props.busy}
-                      onClick={() => {
-                        valueInputs.delete(row.id);
-                        setRows(rows().filter((other) => other.id !== row.id));
-                      }}
-                    >
-                      Remove
-                    </button>
-                  </Show>
-                </div>
-              )}
-            </For>
-            <button
-              type="button"
-              class="initial-setup-secondary"
-              disabled={props.busy || props.storageBlocked || rows().length >= 20}
-              onClick={() => setRows([...rows(), { id: nextId++, name: "", hasValue: false }])}
-            >
-              Add header
-            </button>
-            <small class="connections-note">
-              Values are stored encrypted on this computer and never shown again. For an access key
-              in Authorization, a value without a scheme is sent as Bearer.
-            </small>
-            <StorageWarning blocked={props.storageBlocked} />
-          </fieldset>
+          <HeaderRows
+            legend="Headers Bastion sends on every request"
+            note="Values are stored encrypted on this computer and never shown again. For an access key in Authorization, a value without a scheme is sent as Bearer."
+          />
         </Show>
 
         <Show when={form() === "login"}>
@@ -858,7 +965,49 @@ function MethodForm(props: MethodFormProps) {
               Client ID empty to let Bastion register itself, if the service allows it. The secret
               is stored encrypted on this computer and never shown again.
             </small>
+            <StorageWarning blocked={props.storageBlocked} />
+            <label>
+              <span>Provider address (optional)</span>
+              <input
+                type="url"
+                autocomplete="off"
+                spellcheck={false}
+                aria-label="Provider address"
+                placeholder="https://login.example.com"
+                value={provider()}
+                disabled={props.busy}
+                onInput={(event) => setProvider(event.currentTarget.value)}
+              />
+            </label>
+            <label>
+              <span>Scopes (optional)</span>
+              <input
+                type="text"
+                autocomplete="off"
+                spellcheck={false}
+                aria-label="Scopes"
+                placeholder="read write"
+                value={scopes()}
+                disabled={props.busy}
+                onInput={(event) => setScopes(event.currentTarget.value)}
+              />
+            </label>
+            <small class="connections-note">
+              Enter the provider's issuer or the address of its metadata when the server does not
+              name one. Scopes, separated by spaces, are the only ones Bastion asks for; leave them
+              empty to ask for what the server suggests.
+            </small>
           </fieldset>
+          <HeaderRows
+            legend="Headers in front of the sign-in (optional)"
+            note="For a server behind an access proxy: these headers go with every request to the server's own address, never to another one. Values are stored encrypted on this computer and never shown again."
+          />
+        </Show>
+
+        <Show when={localError()}>
+          <p class="initial-setup-error" role="alert">
+            {localError()}
+          </p>
         </Show>
 
         <div class="initial-setup-actions">

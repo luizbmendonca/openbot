@@ -15,10 +15,18 @@ import {
   DirectIncompatibleError,
   DirectMissingSecretError,
   DirectProcessError,
+  DirectScopeError,
   httpStatus,
+  insufficientScope,
   scrubText,
 } from "./direct-errors";
-import { accessToken, expiresSoon, type OAuthSecret, refreshOAuthSecret } from "./direct-oauth";
+import {
+  accessToken,
+  expiresSoon,
+  gateFor,
+  type OAuthSecret,
+  refreshOAuthSecret,
+} from "./direct-oauth";
 import { type DirectSecret, headersSecretId } from "./direct-secrets";
 import { type FetchFn, guardedFetch } from "./direct-url";
 import { redactText } from "./redact";
@@ -424,13 +432,22 @@ export class DirectClientPool {
       }
       return guarded(input, { ...init, headers });
     };
+    // A 403 insufficient_scope names the permission the server wants: retrying cannot help.
+    const checkScope = async (response: Response): Promise<Response> => {
+      const scope = insufficientScope(response);
+      if (scope === undefined) return response;
+      await response.body?.cancel().catch(() => undefined);
+      throw new DirectScopeError(new URL(target.url).host, scope);
+    };
     return async (input, init) => {
-      if (target.auth !== "oauth") return send(input, init, access.secret);
+      if (target.auth !== "oauth") return checkScope(await send(input, init, access.secret));
       const secret = await this.#fresh(id, target, access, null);
       const response = await send(input, init, secret);
-      if (response.status !== 401) return response;
+      if (response.status !== 401) return checkScope(response);
       await response.body?.cancel().catch(() => undefined);
-      return send(input, init, await this.#fresh(id, target, access, accessToken(secret)));
+      return checkScope(
+        await send(input, init, await this.#fresh(id, target, access, accessToken(secret))),
+      );
     };
   }
 
@@ -457,6 +474,8 @@ export class DirectClientPool {
         fetch: this.#options.fetch,
         local: target.local,
         now,
+        // The gate's headers reach the token endpoint only on the server's own origin.
+        gate: gateFor(target.url, access.headers),
       });
       // Closed meanwhile (removed, or a reconnect saved a new access): the request in flight may
       // finish with it, but it is neither kept nor reported.

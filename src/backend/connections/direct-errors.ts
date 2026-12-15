@@ -33,6 +33,43 @@ export class DirectMissingSecretError extends DirectAuthError {
   }
 }
 
+/**
+ * The server refused the sign-in's token for lacking a permission (403 insufficient_scope): the
+ * message names the scope the server asked for.
+ */
+export class DirectScopeError extends DirectAuthError {
+  readonly scope: string | null;
+
+  constructor(label: string, scope: string | null) {
+    super(
+      scope
+        ? `${label} needs the permission (scope) "${scope}", which this sign-in did not get. Sign in again asking for it (pin it in Scopes if you pinned scopes).`
+        : `${label} refused this sign-in for missing permissions (scopes). Sign in again with the scopes the service needs.`,
+    );
+    this.name = "DirectScopeError";
+    this.scope = scope;
+  }
+}
+
+/**
+ * The scope a 403 insufficient_scope challenge names; undefined when the answer is not one. Only
+ * scope-token characters are kept (RFC 6749), and at most 200 of them.
+ */
+export function insufficientScope(response: Response): string | null | undefined {
+  if (response.status !== 403) return undefined;
+  const challenge = response.headers.get("www-authenticate") ?? "";
+  if (!/error="?insufficient_scope"?/i.test(challenge)) return undefined;
+  const match =
+    /(?:^|[\s,])scope="([^"]*)"/i.exec(challenge) ?? /(?:^|[\s,])scope=([^\s,"]+)/i.exec(challenge);
+  const scope = (match?.[1] ?? "")
+    .split(/\s+/)
+    .filter((token) => /^[\x21\x23-\x5b\x5d-\x7e]{1,100}$/.test(token))
+    .join(" ")
+    .slice(0, 200)
+    .trim();
+  return scope || null;
+}
+
 /** The server does not speak MCP the way Bastion needs (no tools, HTML, unknown protocol). */
 export class DirectIncompatibleError extends Error {
   constructor(message: string) {
@@ -151,6 +188,9 @@ export function classifyDirectError(
   scrub: readonly string[] = [],
 ): ConnectionOutcome {
   if (error instanceof DirectMissingSecretError) return missingSecret(label);
+  if (error instanceof DirectScopeError) {
+    return { state: "needs-connect", failure: "authorization", reason: error.message };
+  }
   if (error instanceof DirectAuthError || error instanceof UnauthorizedError) {
     return needsConnect(label);
   }

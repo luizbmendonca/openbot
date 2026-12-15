@@ -35,7 +35,10 @@ export interface ProbeOptions {
   label: string;
   signal?: AbortSignal;
   timeoutMs?: number;
-  /** Headers the person entered, sent with the requests to the server's own address. */
+  /**
+   * Headers the person entered, sent with the requests to the server's own address. Its sign-in
+   * metadata on the same origin gets them too, except Authorization; another origin never does.
+   */
   headers?: Record<string, string>;
 }
 
@@ -158,7 +161,7 @@ async function discoverAuth(
   candidates.push(new URL("/.well-known/oauth-protected-resource", server));
   let authorizationServer: URL | null = null;
   for (const candidate of candidates) {
-    const read = await readJson(candidate, options, signal);
+    const read = await readJson(candidate, { ...options, server }, signal);
     if (read.kind !== "ok") continue;
     const metadata = read.value;
     const issuer = Array.isArray(metadata.authorization_servers)
@@ -191,7 +194,7 @@ async function discoverAuth(
   }
   // Servers from before Protected Resource Metadata keep the authorization server at their origin.
   const issuer = authorizationServer ?? new URL(server.origin);
-  const found = await authorizationMetadata(issuer, options, signal);
+  const found = await authorizationMetadata(issuer, { ...options, server }, signal);
   if (found.kind === "ok") {
     return typeof found.value.registration_endpoint === "string"
       ? { kind: "oauth", authorizationServer: issuer.href, ...discovery }
@@ -228,7 +231,7 @@ function resourceMatches(server: URL, resource: string): boolean {
  */
 async function authorizationMetadata(
   issuer: URL,
-  options: ProbeOptions,
+  options: ProbeOptions & { server: URL },
   signal: AbortSignal,
 ): Promise<JsonRead> {
   const path = issuer.pathname.replace(/\/$/, "");
@@ -251,12 +254,22 @@ async function authorizationMetadata(
   return unreachable && !answered ? unreachable : { kind: "missing" };
 }
 
-async function readJson(url: URL, options: ProbeOptions, signal: AbortSignal): Promise<JsonRead> {
+async function readJson(
+  url: URL,
+  options: ProbeOptions & { server: URL },
+  signal: AbortSignal,
+): Promise<JsonRead> {
   if (!isAllowedDiscoveredUrl(url, options.local)) return { kind: "blocked" };
+  const gate: Record<string, string> = {};
+  if (url.origin === options.server.origin) {
+    for (const [name, value] of Object.entries(options.headers ?? {})) {
+      if (name.toLowerCase() !== "authorization") gate[name] = value;
+    }
+  }
   let response: Response;
   try {
     response = await options.fetch(url.href, {
-      headers: { accept: "application/json" },
+      headers: { ...gate, accept: "application/json" },
       signal,
     });
   } catch (error) {
