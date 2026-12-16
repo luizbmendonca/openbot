@@ -421,7 +421,6 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
         ref={dialog}
         class="initial-setup providers-panel"
         role="dialog"
-        aria-modal="true"
         aria-labelledby="providers-title"
         aria-describedby="providers-description"
         tabIndex={-1}

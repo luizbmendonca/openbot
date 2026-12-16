@@ -64,7 +64,6 @@ export function EmailConnectorPanel(props: EmailConnectorPanelProps) {
       <section
         class="initial-setup connections-panel routines-panel email-panel"
         role="dialog"
-        aria-modal="true"
         aria-labelledby="email-title"
       >
         <header class="initial-setup-header">

@@ -59,7 +59,7 @@ export function EmailSendDialog(props: EmailSendDialogProps) {
   }
 
   return (
-    <main class="initial-setup-screen">
+    <main class="initial-setup-screen email-send-screen">
       <section
         class="initial-setup connections-panel routines-panel email-panel"
         role="dialog"

@@ -14,6 +14,11 @@ import type {
 } from "../../shared/ipc";
 import { App } from "./App";
 
+function railButton(name: string): HTMLElement {
+  const nav = screen.getByRole("navigation", { name: "Main navigation" });
+  return within(nav).getByRole("button", { name });
+}
+
 let emitAgentEvent: ((event: AgentEvent) => void) | undefined;
 let emitAttachmentImport: ((event: AttachmentImportEvent) => void) | undefined;
 let emitUpdateStatus: ((status: UpdateStatus) => void) | undefined;
@@ -513,7 +518,7 @@ describe("OpenBot connected desktop shell", () => {
     expect(window.openbot.saveSetup).toHaveBeenCalledWith({ preferredProvider: "claude" });
   });
 
-  it("opens Providers from the account menu and changes the default for new agents", async () => {
+  it("opens Providers from the navigation rail and changes the default for new agents", async () => {
     vi.mocked(window.openbot.saveSetup).mockResolvedValue({
       completed: true,
       preferredProvider: "claude",
@@ -521,8 +526,7 @@ describe("OpenBot connected desktop shell", () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Providers" }));
+    await fireEvent.click(railButton("Providers"));
 
     const dialog = screen.getByRole("dialog", { name: "Providers" });
     const connected = within(dialog).getByRole("region", { name: "Connected" });
@@ -584,8 +588,7 @@ describe("OpenBot connected desktop shell", () => {
     Object.assign(window.openbot, { routines: { board } });
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
-    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-    await fireEvent.click(screen.getByRole("menuitem", { name: /Routines/ }));
+    await fireEvent.click(railButton("Routines"));
     await screen.findByRole("dialog", { name: "Routines" });
     expect(screen.queryByRole("region", { name: "Missed runs" })).not.toBeInTheDocument();
 
@@ -730,8 +733,7 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.queryByRole("status", { name: "Missed routine runs" })).not.toBeInTheDocument();
 
     // Opening and closing the Routines panel does not bring the dismissed notice back.
-    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-    await fireEvent.click(screen.getByRole("menuitem", { name: /Routines/ }));
+    await fireEvent.click(railButton("Routines"));
     await screen.findByRole("dialog", { name: "Routines" });
     await fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() =>
@@ -753,7 +755,7 @@ describe("OpenBot connected desktop shell", () => {
     );
   });
 
-  it("opens Workflows from the account menu, and from a routine's Use in workflow", async () => {
+  it("opens Workflows from the navigation rail, and from a routine's Use in workflow", async () => {
     const routine = {
       id: "11111111-1111-4111-8111-111111111111",
       name: "Daily survey",
@@ -803,14 +805,12 @@ describe("OpenBot connected desktop shell", () => {
     });
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
-    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-    const entry = screen.getByRole("menuitem", { name: "Workflows" });
-    await fireEvent.click(entry);
+    await fireEvent.click(railButton("Workflows"));
     const panel = await screen.findByRole("dialog", { name: "Workflows" });
     expect(await within(panel).findByText("After the survey")).toBeInTheDocument();
     expect(within(panel).getByTestId("workflow-state-w1")).toHaveTextContent("Active");
 
-    // The service found the step agent deleted: the list and the menu entry show it.
+    // The service found the step agent deleted: the list and the rail entry show it.
     emitAgentEvent?.({
       type: "workflows-changed",
       board: {
@@ -827,10 +827,10 @@ describe("OpenBot connected desktop shell", () => {
       expect(within(panel).getByTestId("workflow-state-w1")).toHaveTextContent("Needs review"),
     );
     await fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-    expect(screen.getByRole("menuitem", { name: /Workflows/ })).toHaveTextContent("1");
+    expect(railButton("Workflows")).toHaveTextContent("1");
+    expect(railButton("Workflows")).toHaveAccessibleDescription("1 workflows need you");
 
-    await fireEvent.click(screen.getByRole("menuitem", { name: /Routines/ }));
+    await fireEvent.click(railButton("Routines"));
     const routines = await screen.findByRole("dialog", { name: "Routines" });
     await fireEvent.click(
       await within(routines).findByRole("button", { name: "Use Daily survey in a workflow" }),
@@ -929,8 +929,7 @@ describe("OpenBot connected desktop shell", () => {
     await screen.findByRole("heading", { name: "Chief" });
 
     const openRun = async () => {
-      await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-      await fireEvent.click(screen.getByRole("menuitem", { name: "Workflows" }));
+      await fireEvent.click(railButton("Workflows"));
       const panel = await screen.findByRole("dialog", { name: "Workflows" });
       await fireEvent.click(
         await within(panel).findByRole("button", { name: "Runs of After the survey" }),
@@ -986,7 +985,7 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.getByRole("heading", { name: "Chief" })).toBeInTheDocument();
   });
 
-  it("opens Results from the account menu, with the e-mail of a result, and goes to its run", async () => {
+  it("opens Results from the navigation rail, with the e-mail of a result, and goes to its run", async () => {
     const stamp = "2026-12-14T12:00:00.000Z";
     const version = {
       input: { kind: "routine-result" as const, routineId: "routine-1" },
@@ -1050,8 +1049,7 @@ describe("OpenBot connected desktop shell", () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Results" }));
+    await fireEvent.click(railButton("Results"));
     const panel = await screen.findByRole("dialog", { name: "Results" });
     expect(await within(panel).findByText("RESULT-SYNTH-77")).toBeInTheDocument();
     expect(within(panel).getByTestId("result-email")).toHaveTextContent("Email: being prepared");
@@ -1110,14 +1108,107 @@ describe("OpenBot connected desktop shell", () => {
     expect(within(view).getByTestId("workflow-run-email")).toHaveTextContent("Gmail id 4242");
   });
 
-  it("opens Connections from the account menu next to Providers", async () => {
+  it("opens a deleted agent's saved step session beside the rail and goes back to Results", async () => {
+    const stamp = "2026-12-14T12:00:00.000Z";
+    const session = {
+      id: "run-1-step-1",
+      runId: "run-1",
+      workflowId: "w1",
+      botId: "gone",
+      attempt: 1,
+      title: "After the survey",
+      status: "completed" as const,
+      createdAt: stamp,
+      finishedAt: stamp,
+    };
+    const workflowBoard = {
+      workflows: [],
+      runs: [
+        {
+          id: "run-1",
+          workflowId: "w1",
+          workflowName: "After the survey",
+          version: {
+            input: { kind: "routine-result" as const, routineId: "routine-1" },
+            step: { kind: "ask-agent" as const, botId: "gone", request: "Summarize" },
+            emailResult: false,
+            number: 1,
+            activatedAt: stamp,
+          },
+          sourceKey: "routine.routine-1.occurrence-1",
+          input: {
+            routineId: "routine-1",
+            routineName: "Daily survey",
+            occurrenceId: "occurrence-1",
+            trigger: "manual",
+            botId: "chief",
+            state: "completed" as const,
+            openedAt: stamp,
+            endedAt: stamp,
+            replyMessageId: "reply-1",
+            text: "The survey.",
+          },
+          step: {
+            botId: "gone",
+            state: "completed" as const,
+            attempt: 1,
+            sessionId: session.id,
+            threadId: "step-thread",
+            startedAt: stamp,
+            endedAt: stamp,
+          },
+          sessions: [session],
+          result: { text: "RESULT-SAVED-11", at: stamp, sessionId: session.id },
+          emailKey: null,
+          createdAt: stamp,
+        },
+      ],
+    };
+    Object.assign(window.openbot, {
+      workflows: {
+        board: vi.fn().mockResolvedValue(workflowBoard),
+        session: vi.fn().mockResolvedValue({
+          botId: "gone",
+          threadId: "step-thread",
+          title: "After the survey",
+          messages: [],
+        }),
+      },
+    });
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-    const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
-    expect(items.indexOf("Connections")).toBe(items.indexOf("Providers") + 1);
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Connections" }));
+    await fireEvent.click(railButton("Results"));
+    const results = await screen.findByRole("dialog", { name: "Results" });
+    await fireEvent.click(
+      await within(results).findByRole("button", { name: "Open step session" }),
+    );
+    expect(await screen.findByRole("dialog", { name: "Saved step session" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Results" })).not.toBeInTheDocument();
+    expect(railButton("Results")).toHaveAttribute("aria-current", "page");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Back to the run" }));
+    const back = await screen.findByRole("dialog", { name: "Results" });
+    expect(screen.queryByRole("dialog", { name: "Saved step session" })).not.toBeInTheDocument();
+
+    // Another section from the rail closes the saved session too.
+    await fireEvent.click(await within(back).findByRole("button", { name: "Open step session" }));
+    await screen.findByRole("dialog", { name: "Saved step session" });
+    await fireEvent.click(railButton("Workflows"));
+    expect(await screen.findByRole("dialog", { name: "Workflows" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Saved step session" })).not.toBeInTheDocument();
+  });
+
+  it("opens Connections from the navigation rail next to Providers", async () => {
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    const nav = screen.getByRole("navigation", { name: "Main navigation" });
+    const items = within(nav)
+      .getAllByRole("button")
+      .map((item) => item.getAttribute("aria-label"));
+    expect(items.indexOf("Providers")).toBe(items.indexOf("Connections") + 1);
+    await fireEvent.click(railButton("Connections"));
 
     expect(await screen.findByRole("dialog", { name: "Connections" })).toBeInTheDocument();
     expect(screen.getByText("No connections yet.")).toBeInTheDocument();
@@ -1140,6 +1231,68 @@ describe("OpenBot connected desktop shell", () => {
     expect(window.openbot.connections.closeSetup).toHaveBeenCalledOnce();
     await fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog", { name: "Connections" })).not.toBeInTheDocument();
+  });
+
+  it("switches sections from the navigation rail and keeps them out of the account menu", async () => {
+    const board = {
+      routines: [],
+      occurrences: [],
+      webhook: { origin: null, error: null },
+      started: true,
+      revision: 0,
+    };
+    Object.assign(window.openbot, {
+      routines: { board: vi.fn().mockResolvedValue(board) },
+      workflows: {
+        board: vi.fn().mockResolvedValue({ workflows: [], runs: [] }),
+        session: vi.fn(),
+      },
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    expect(railButton("Agents")).toHaveAttribute("aria-current", "page");
+    await fireEvent.click(railButton("Connections"));
+    expect(await screen.findByRole("dialog", { name: "Connections" })).toBeInTheDocument();
+    expect(railButton("Connections")).toHaveAttribute("aria-current", "page");
+    expect(railButton("Agents")).not.toHaveAttribute("aria-current");
+
+    await fireEvent.click(railButton("Routines"));
+    expect(await screen.findByRole("dialog", { name: "Routines" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Connections" })).not.toBeInTheDocument();
+    expect(railButton("Routines")).toHaveAttribute("aria-current", "page");
+    expect(railButton("Connections")).not.toHaveAttribute("aria-current");
+
+    await fireEvent.click(railButton("Workflows"));
+    expect(await screen.findByRole("dialog", { name: "Workflows" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Routines" })).not.toBeInTheDocument();
+    expect(railButton("Workflows")).toHaveAttribute("aria-current", "page");
+
+    await fireEvent.click(railButton("Results"));
+    expect(await screen.findByRole("dialog", { name: "Results" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Workflows" })).not.toBeInTheDocument();
+    expect(railButton("Results")).toHaveAttribute("aria-current", "page");
+    expect(railButton("Workflows")).not.toHaveAttribute("aria-current");
+
+    // Agents closes the open panel, then hides and shows the agent sidebar.
+    await fireEvent.click(railButton("Agents"));
+    expect(screen.queryByRole("dialog", { name: "Results" })).not.toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "Bot navigation" })).toBeInTheDocument();
+    expect(railButton("Agents")).toHaveAttribute("aria-current", "page");
+    expect(railButton("Agents")).toHaveAttribute("aria-expanded", "true");
+    await fireEvent.click(railButton("Agents"));
+    expect(screen.queryByRole("complementary", { name: "Bot navigation" })).not.toBeInTheDocument();
+    expect(railButton("Agents")).not.toHaveAttribute("aria-current");
+    expect(railButton("Agents")).toHaveAttribute("aria-expanded", "false");
+    await fireEvent.click(railButton("Agents"));
+    expect(screen.getByRole("complementary", { name: "Bot navigation" })).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
+    const menu = screen.getByRole("menu", { name: "Account menu" });
+    for (const name of ["Providers", "Connections", "Routines", "Email", "Workflows", "Results"]) {
+      expect(within(menu).queryByRole("menuitem", { name })).not.toBeInTheDocument();
+    }
+    expect(within(menu).getByRole("menuitem", { name: "Send feedback" })).toBeInTheDocument();
   });
 
   it("opens the create-agent picker for a new user with no agents", async () => {
@@ -2772,8 +2925,7 @@ describe("OpenBot connected desktop shell", () => {
     expect(window.openbot.agent.retryProvider).toHaveBeenLastCalledWith("copilot");
     await fireEvent.keyDown(document, { key: "Escape" });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Open account menu" }));
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Providers" }));
+    await fireEvent.click(railButton("Providers"));
     const dialog = screen.getByRole("dialog", { name: "Providers" });
     const add = within(dialog).getByRole("region", { name: "Add a provider" });
     const copilot = within(add).getByRole("listitem", { name: "GitHub Copilot" });
@@ -3089,7 +3241,7 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.getByText("Usage not reported by Claude")).toBeInTheDocument();
     expect(screen.getByText("59%")).toBeInTheDocument();
 
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Providers" }));
+    await fireEvent.click(railButton("Providers"));
     const connected = screen.getByRole("region", { name: "Connected" });
     const copilot = within(connected).getByRole("listitem", { name: "GitHub Copilot" });
     expect(within(copilot).getByText("Default for new agents")).toBeInTheDocument();
