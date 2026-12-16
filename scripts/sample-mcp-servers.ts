@@ -1,6 +1,7 @@
 /**
  * Sample MCP servers for trying Bastion's direct connections by hand: `bun run sample:mcp`
- * (add `--lan` to also listen on this computer's local network address). Ctrl-C stops them.
+ * (add `--lan` to also listen on this computer's local network address, and `--auto-approve` to
+ * skip the consent page in an unattended run). Ctrl-C stops them.
  *
  * Every value (header values, client IDs and secrets) is generated at start and printed below;
  * all are synthetic and live only in memory. Each server offers read_document (reads a synthetic
@@ -28,10 +29,11 @@ import { sampleTable, startSampleServers } from "../src/backend/connections/test
 import { DIRECT_REDIRECT_URL } from "../src/shared/connections";
 
 const lan = process.argv.includes("--lan");
+const autoApprove = process.argv.includes("--auto-approve");
 
 let set: Awaited<ReturnType<typeof startSampleServers>>;
 try {
-  set = await startSampleServers({ lan });
+  set = await startSampleServers({ lan, autoApprove });
 } catch (error) {
   const code = (error as { code?: string } | null)?.code;
   console.error(

@@ -56,7 +56,7 @@ function random(prefix: string): string {
  * another computer (or this one by its network address) can reach them over plain http.
  */
 export async function startSampleServers(
-  options: { ephemeral?: boolean; lan?: boolean; redirectUrl?: string } = {},
+  options: { ephemeral?: boolean; lan?: boolean; redirectUrl?: string; autoApprove?: boolean } = {},
 ): Promise<SampleServers> {
   const redirectUrl = options.redirectUrl ?? DIRECT_REDIRECT_URL;
   const started: FakeMcpServer[] = [];
@@ -64,7 +64,8 @@ export async function startSampleServers(
   const common: Partial<FakeMcpOptions> = {
     host: options.lan ? "0.0.0.0" : "127.0.0.1",
     originFromHost: true,
-    interactive: true,
+    // --auto-approve skips the consent page (an unattended run); the redirect URL is still checked.
+    interactive: !options.autoApprove,
     documents: DOCUMENTS,
   };
   const start = async (config: FakeMcpOptions): Promise<FakeMcpServer> => {
