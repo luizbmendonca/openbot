@@ -289,6 +289,50 @@ describe("linking a program origin's entry by reference", () => {
     expect(call.success).toBe(true);
   });
 
+  it("shows a changed origin when the screen reads the origins, without running anything", async () => {
+    await writeConfig();
+    const probe = vi.fn(async () => true);
+    const h = await harness(probe);
+    const linked = await link(h);
+    const before = await pidCount();
+    const listTools = vi.spyOn(h.pool, "listTools");
+    const callTool = vi.spyOn(h.pool, "callTool");
+
+    // Unchanged: reading the origins leaves the link as it is.
+    await h.proposals.listOrigins();
+    expect(h.service.get(linked.id)).toMatchObject({ state: "available", failure: null });
+
+    await writeConfig({
+      args: [FAKE_SERVER, "--report", paths().report, "--pids", paths().pids, "--schemaless"],
+    });
+    probe.mockClear();
+    await expect(h.service.recheckOriginLinks()).resolves.toBe(1);
+
+    expect(h.service.get(linked.id)).toMatchObject({
+      state: "unavailable",
+      failure: "origin-changed",
+      reason: expect.stringContaining("changed the command or address of fake"),
+    });
+    // File only: no process, no tool call, no address probe.
+    expect(listTools).not.toHaveBeenCalled();
+    expect(callTool).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
+    expect(await pidCount()).toBe(before);
+    // Already marked: nothing changes again.
+    await expect(h.service.recheckOriginLinks()).resolves.toBe(0);
+
+    // The screen's read of the origins does the same check: a removed entry shows at once.
+    await writeConfig(null, { other: { command: "npx", args: ["-y", "other@1.0.0"] } });
+    await h.proposals.listOrigins();
+    expect(h.service.get(linked.id)).toMatchObject({
+      state: "unavailable",
+      failure: "not-found",
+      reason: "Claude Desktop no longer declares fake.",
+    });
+    expect(callTool).not.toHaveBeenCalled();
+    expect(await pidCount()).toBe(before);
+  });
+
   it("makes a removed entry, or one that gained a secret, unavailable", async () => {
     await writeConfig();
     const h = await harness();

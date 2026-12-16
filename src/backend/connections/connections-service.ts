@@ -68,8 +68,24 @@ export const BASTION_CONNECTIONS_DYNAMIC_TOOLS = {
       type: "function",
       name: "list_connections",
       description:
-        "List the MCP connections the user linked in Bastion, with their state, app scope and tools (with input schemas).",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        "List the MCP connections the user linked in Bastion: state, app scope and each tool's name, short description and required inputs. Pass connectionId to list every tool of one connection. Use describe_connection_tool for a tool's full input schema.",
+      inputSchema: {
+        type: "object",
+        properties: { connectionId: { type: "string" } },
+        additionalProperties: false,
+      },
+    },
+    {
+      type: "function",
+      name: "describe_connection_tool",
+      description:
+        "Return one tool of a Bastion MCP connection with its full description and input schema. Use a connectionId and tool name from list_connections before calling a tool whose inputs you do not know.",
+      inputSchema: {
+        type: "object",
+        properties: { connectionId: { type: "string" }, tool: { type: "string" } },
+        required: ["connectionId", "tool"],
+        additionalProperties: false,
+      },
     },
     {
       type: "function",
@@ -122,7 +138,7 @@ function stopSignal(): { promise: Promise<void>; resolve: () => void } {
 const NEXT_CANDIDATE_FAILURES: ReadonlySet<ConnectionFailure | null> =
   new Set<ConnectionFailure | null>(["tool-error", "invalid-arguments", "not-found"]);
 
-export const BASTION_CONNECTIONS_INSTRUCTIONS = `Use ${BASTION_CONNECTIONS_NAMESPACE}.list_connections to find MCP connections the user linked in Bastion and ${BASTION_CONNECTIONS_NAMESPACE}.call_connection_tool to use them. Their origin app, or Bastion itself for connections configured directly, keeps the sign-in; never ask the user for credentials for them.`;
+export const BASTION_CONNECTIONS_INSTRUCTIONS = `Use ${BASTION_CONNECTIONS_NAMESPACE}.list_connections to find MCP connections the user linked in Bastion, ${BASTION_CONNECTIONS_NAMESPACE}.describe_connection_tool to read a tool's input schema and ${BASTION_CONNECTIONS_NAMESPACE}.call_connection_tool to use them. Their origin app, or Bastion itself for connections configured directly, keeps the sign-in; never ask the user for credentials for them.`;
 
 /** What a ConnectionsService needs to reach servers configured directly in Bastion. */
 export interface DirectConnectionsDeps {
@@ -435,6 +451,35 @@ export class ConnectionsService {
 
   list(): McpConnection[] {
     return this.#store.list();
+  }
+
+  /**
+   * Reads the origin file of every linked program entry again, with the same rules as a test or
+   * call (entry, classification, fingerprint) but without running or contacting anything, so the
+   * screen shows a changed, removed or secret-bearing origin before the next Retest. Connections
+   * being tested are left alone. Returns how many changed state.
+   */
+  async recheckOriginLinks(): Promise<number> {
+    const origins = this.#origins;
+    if (!origins || this.#closed) return 0;
+    const epoch = this.#epoch;
+    let changed = 0;
+    for (const connection of this.#store.list()) {
+      const reference = connection.reference;
+      if (reference.kind !== "origin-definition") continue;
+      if (connection.state === "testing" || this.#inFlight.has(connection.id)) continue;
+      const resolved = await origins.resolve(reference, { fileOnly: true });
+      if (resolved.kind !== "blocked" || this.#stale(epoch)) continue;
+      const outcome = resolved.outcome;
+      const current = this.#store.get(connection.id);
+      if (!current || current.state === "testing" || this.#inFlight.has(connection.id)) continue;
+      if (current.state === outcome.state && current.failure === outcome.failure) continue;
+      await this.#direct?.pool.close(connection.id).catch(() => undefined);
+      await this.#store.setState(connection.id, outcome).catch(() => undefined);
+      changed += 1;
+    }
+    if (changed && !this.#stale(epoch)) this.#emit();
+    return changed;
   }
 
   /** Stores a confirmed connection in the "testing" state; call test() to run its test read. */
@@ -795,24 +840,49 @@ export class ConnectionsService {
   async handleTool(params: DynamicToolCallParams): Promise<DynamicToolResult> {
     if (this.#closed) return textResult(false, CLOSING_RESULT);
     if (params.tool === "list_connections") {
-      const connections = this.#store.list().map((connection) => ({
-        connectionId: connection.id,
-        name: connection.name,
-        origin: connection.origin,
-        state: connection.state,
-        reason: connection.reason,
-        ...(connection.reference.kind === "origin-app-server" && connection.reference.app
-          ? { app: connection.reference.app.name }
-          : {}),
-        ...(connection.reference.kind === "direct"
-          ? { address: directAddress(connection.reference) }
-          : {}),
-        ...(connection.reference.kind === "origin-definition"
-          ? { program: originConnectionLabel(connection.reference) }
-          : {}),
-        tools: connection.tools,
-      }));
-      return textResult(true, JSON.stringify({ connections }));
+      const args = isRecord(params.arguments) ? params.arguments : {};
+      const only = typeof args.connectionId === "string" ? args.connectionId : "";
+      if (only) {
+        const connection = this.#store.get(only);
+        if (!connection) {
+          return textResult(false, `Unknown connection: ${only}. Use list_connections.`);
+        }
+        return textResult(true, listText([connection], LIST_BUDGET_CHARS, true));
+      }
+      return textResult(true, listText(this.#store.list(), LIST_BUDGET_CHARS, false));
+    }
+    if (params.tool === "describe_connection_tool") {
+      const args = isRecord(params.arguments) ? params.arguments : {};
+      const connectionId = typeof args.connectionId === "string" ? args.connectionId : "";
+      const toolName = typeof args.tool === "string" ? args.tool : "";
+      const connection = this.#store.get(connectionId);
+      if (!connection) {
+        return textResult(
+          false,
+          `Unknown connection: ${connectionId || "(missing)"}. Use list_connections.`,
+        );
+      }
+      const found = connection.tools.find((tool) => tool.name === toolName);
+      if (!found) {
+        return textResult(
+          false,
+          `Connection ${connection.name} has no tool named ${toolName || "(missing)"}. Use list_connections with this connectionId.`,
+        );
+      }
+      return textResult(
+        true,
+        JSON.stringify({
+          connectionId: connection.id,
+          name: connection.name,
+          state: connection.state,
+          tool: {
+            name: found.name,
+            description: found.description,
+            ...(found.writes ? { writes: true } : {}),
+            inputSchema: found.inputSchema ?? { type: "object" },
+          },
+        }),
+      );
     }
     if (params.tool !== "call_connection_tool") {
       return textResult(false, `Unsupported ${BASTION_CONNECTIONS_NAMESPACE} tool: ${params.tool}`);
@@ -1006,7 +1076,110 @@ function directLabel(reference: DirectReference): string {
 }
 
 function rejectedArguments(message: string): string {
-  return `The tool rejected its arguments: ${message.slice(0, 500)}. Check the tool's inputSchema in list_connections and call it again.`;
+  return `The tool rejected its arguments: ${message.slice(0, 500)}. Check the tool's inputSchema with describe_connection_tool and call it again.`;
+}
+
+/** The most characters list_connections returns, well under the agents' tool-result limits. */
+export const LIST_BUDGET_CHARS = 40_000;
+/** A tool description in the list is cut to this many characters. */
+const LIST_DESCRIPTION_CHARS = 160;
+
+function oneLine(text: string, max: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+}
+
+function requiredInputs(schema: Record<string, unknown> | undefined): string[] {
+  if (!schema || !Array.isArray(schema.required)) return [];
+  return schema.required.filter((key): key is string => typeof key === "string");
+}
+
+function connectionSummary(connection: McpConnection): Record<string, unknown> {
+  return {
+    connectionId: connection.id,
+    name: connection.name,
+    origin: connection.origin,
+    state: connection.state,
+    ...(connection.reason ? { reason: connection.reason } : {}),
+    ...(connection.reference.kind === "origin-app-server" && connection.reference.app
+      ? { app: connection.reference.app.name }
+      : {}),
+    ...(connection.reference.kind === "direct"
+      ? { address: directAddress(connection.reference) }
+      : {}),
+    ...(connection.reference.kind === "origin-definition"
+      ? { program: originConnectionLabel(connection.reference) }
+      : {}),
+  };
+}
+
+function toolSummary(tool: ConnectionTool): Record<string, unknown> {
+  const required = requiredInputs(tool.inputSchema);
+  return {
+    name: tool.name,
+    description: oneLine(tool.description ?? "", LIST_DESCRIPTION_CHARS),
+    ...(tool.writes ? { writes: true } : {}),
+    ...(required.length ? { required } : {}),
+  };
+}
+
+/**
+ * The compact list agents read: no input schemas (describe_connection_tool returns one), short
+ * descriptions, and at most about `budget` characters. Every connection that fits is listed first;
+ * the room left is shared fairly among their tools. Tools past a connection's share are left out
+ * (their count stays), with a note on how to read the rest.
+ */
+export function listText(
+  connections: readonly McpConnection[],
+  budget: number,
+  single: boolean,
+): string {
+  // Room kept for the wrapper and the notes.
+  let room = budget - 600;
+  const summaries: Record<string, unknown>[] = [];
+  for (const connection of connections) {
+    const summary = connectionSummary(connection);
+    const size = JSON.stringify(summary).length + 64;
+    if (size > room) break;
+    summaries.push(summary);
+    room -= size;
+  }
+  const omitted = connections.length - summaries.length;
+  let toolsCut = false;
+  const entries = summaries.map((summary, index) => {
+    const connection = connections[index] as McpConnection;
+    const share = Math.floor(room / (summaries.length - index));
+    const tools: Record<string, unknown>[] = [];
+    let size = 0;
+    for (const tool of connection.tools) {
+      const item = toolSummary(tool);
+      const length = JSON.stringify(item).length + 1;
+      if (size + length > share) break;
+      tools.push(item);
+      size += length;
+    }
+    room -= size;
+    if (tools.length === connection.tools.length) return { ...summary, tools };
+    toolsCut = true;
+    return {
+      ...summary,
+      tools,
+      toolsOmitted: connection.tools.length - tools.length,
+    };
+  });
+  const notes: string[] = [];
+  if (toolsCut) {
+    notes.push(
+      single
+        ? "Some tools were left out to keep this answer short; use describe_connection_tool with a tool name you know."
+        : "Some tools were left out to keep this answer short; call list_connections with a connectionId to list that connection's tools.",
+    );
+  }
+  if (omitted) {
+    notes.push(`${omitted} more connection(s) were left out to keep this answer short.`);
+  }
+  notes.push("Use describe_connection_tool for a tool's full input schema before calling it.");
+  return JSON.stringify({ connections: entries, note: notes.join(" ") });
 }
 
 function textResult(success: boolean, text: string): DynamicToolResult {

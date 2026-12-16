@@ -16,7 +16,11 @@ import {
   toolApp,
 } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
-import { ConnectionsClosedError, ConnectionsService } from "./connections-service";
+import {
+  ConnectionsClosedError,
+  ConnectionsService,
+  LIST_BUDGET_CHARS,
+} from "./connections-service";
 import { hasWriteName, isAutoTestTool, pickTestCandidates } from "./test-candidates";
 
 let root: string;
@@ -82,6 +86,7 @@ describe("ConnectionsService agent tools", () => {
           state: "available",
         }),
       ],
+      note: expect.stringContaining("describe_connection_tool"),
     });
     const read = await service.handleTool(
       toolCall("call_connection_tool", {
@@ -94,6 +99,127 @@ describe("ConnectionsService agent tools", () => {
       success: true,
       contentItems: [{ type: "inputText", text: "DOC-SYNTH-42 body" }],
     });
+  });
+});
+
+describe("ConnectionsService list size", () => {
+  function bigTool(server: number, index: number) {
+    return {
+      name: `tool_${server}_${index}`,
+      description: `Synthetic tool ${index} of server ${server}. ${"Explains a lot. ".repeat(60)}`,
+      inputSchema: {
+        type: "object",
+        properties: Object.fromEntries(
+          Array.from({ length: 12 }, (_, key) => [
+            `field_${key}`,
+            { type: "string", description: `Field ${key}. ${"Long text. ".repeat(12)}` },
+          ]),
+        ),
+        required: ["field_0", "field_1"],
+      },
+    };
+  }
+
+  it("keeps list_connections compact and bounded, and describes one tool in full", async () => {
+    const calls: string[] = [];
+    const servers: OriginServer[] = Array.from({ length: 25 }, (_, server) => ({
+      name: `server_${server}`,
+      title: `Server ${server}`,
+      tools: [],
+      unsafeTools: [],
+      needsSignIn: false,
+      toolsError: null,
+    })) as unknown as OriginServer[];
+    const service = await createService(calls, undefined, { servers });
+    const ids: string[] = [];
+    for (let server = 0; server < 25; server += 1) {
+      const saved = await service.save({
+        name: `Server ${server}`,
+        server: `server_${server}`,
+        tools: Array.from({ length: 60 }, (_, index) => bigTool(server, index)),
+        testRead: { tool: `tool_${server}_0`, arguments: {} },
+      });
+      ids.push(saved.id);
+    }
+    // The full records are far larger than what an agent may receive in one tool result.
+    expect(JSON.stringify(service.list()).length).toBeGreaterThan(1_000_000);
+
+    const listed = await service.handleTool(toolCall("list_connections", {}));
+    const raw = (listed.contentItems[0] as { text: string }).text;
+    expect(listed.success).toBe(true);
+    expect(raw.length).toBeLessThanOrEqual(LIST_BUDGET_CHARS);
+    expect(raw).not.toContain("inputSchema");
+    expect(raw).not.toContain("field_5");
+    const parsed = JSON.parse(raw);
+    // Every connection is there, each with some of its tools and a count of the rest.
+    expect(parsed.connections.map((item: { connectionId: string }) => item.connectionId)).toEqual(
+      ids,
+    );
+    for (const item of parsed.connections) {
+      expect(item.tools.length).toBeGreaterThan(0);
+      expect(item.tools.length + (item.toolsOmitted ?? 0)).toBe(60);
+      expect(item.tools[0]).toMatchObject({ required: ["field_0", "field_1"] });
+      expect(item.tools[0].description.length).toBeLessThanOrEqual(160);
+    }
+    expect(parsed.note).toContain("list_connections with a connectionId");
+    expect(parsed.note).toContain("describe_connection_tool");
+
+    // One connection: its own list, still bounded, with more of its tools.
+    const one = await service.handleTool(
+      toolCall("list_connections", { connectionId: ids[3] as string }),
+    );
+    const oneRaw = (one.contentItems[0] as { text: string }).text;
+    expect(oneRaw.length).toBeLessThanOrEqual(LIST_BUDGET_CHARS);
+    const oneParsed = JSON.parse(oneRaw);
+    expect(oneParsed.connections).toHaveLength(1);
+    expect(oneParsed.connections[0].tools).toHaveLength(60);
+
+    // The full schema of one tool, so the agent calls it with the right inputs.
+    const described = await service.handleTool(
+      toolCall("describe_connection_tool", { connectionId: ids[3] as string, tool: "tool_3_42" }),
+    );
+    expect(described.success).toBe(true);
+    const tool = JSON.parse((described.contentItems[0] as { text: string }).text);
+    expect(tool).toMatchObject({
+      connectionId: ids[3],
+      tool: {
+        name: "tool_3_42",
+        inputSchema: { type: "object", required: ["field_0", "field_1"] },
+      },
+    });
+    expect(Object.keys(tool.tool.inputSchema.properties)).toHaveLength(12);
+    expect(tool.tool.description).toContain("Synthetic tool 42 of server 3.");
+
+    const missing = await service.handleTool(
+      toolCall("describe_connection_tool", { connectionId: ids[3] as string, tool: "nope" }),
+    );
+    expect(missing).toMatchObject({ success: false });
+    expect(JSON.stringify(missing)).toContain("no tool named nope");
+    const unknown = await service.handleTool(
+      toolCall("list_connections", { connectionId: "conn_missing" }),
+    );
+    expect(unknown).toMatchObject({ success: false });
+  });
+
+  it("points a rejected call at describe_connection_tool", async () => {
+    const calls: string[] = [];
+    const service = await createService(calls, undefined, {
+      result: {
+        isError: true,
+        content: [{ type: "text", text: "Invalid arguments: missing required field id" }],
+      },
+    });
+    const saved = await service.save({
+      name: "Docs",
+      server: "docs",
+      tools: [{ name: "read_document", description: "Read a document" }],
+      testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+    });
+    const result = await service.handleTool(
+      toolCall("call_connection_tool", { connectionId: saved.id, tool: "read_document" }),
+    );
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result)).toContain("describe_connection_tool");
   });
 });
 

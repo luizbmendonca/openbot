@@ -126,6 +126,17 @@ const STATE_LABELS: Record<ConnectionState, string> = {
   unavailable: "Unavailable",
 };
 
+/** The state a connection shows; a changed origin has its own label, next to Review. */
+function stateLabel(connection: McpConnection): string {
+  if (connection.failure === "origin-changed") return "Origin changed";
+  return STATE_LABELS[connection.state];
+}
+
+function stateClass(connection: McpConnection): string {
+  const base = `connection-state connection-state-${connection.state}`;
+  return connection.failure === "origin-changed" ? `${base} connection-state-origin-changed` : base;
+}
+
 export function ConnectionsPanel(props: ConnectionsPanelProps) {
   const [error, setError] = createSignal("");
   const [starting, setStarting] = createSignal(false);
@@ -162,6 +173,16 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   const directConnections = createMemo(() =>
     props.connections.filter((connection) => connection.origin === "direct"),
   );
+  /** Names two or more direct connections share: their rows add the host to tell them apart. */
+  const sharedNames = createMemo(() => {
+    const seen = new Set<string>();
+    const shared = new Set<string>();
+    for (const connection of directConnections()) {
+      if (seen.has(connection.name)) shared.add(connection.name);
+      seen.add(connection.name);
+    }
+    return shared;
+  });
 
   const codexBlocker = createMemo(() => {
     const codex = props.agentStatus.providers?.find((provider) => provider.id === "codex");
@@ -283,6 +304,17 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
       linkBaseline = key;
       void loadOrigins();
     }),
+  );
+
+  // The assistant saved a new origin (find_origin): its card appears without another search.
+  createEffect(
+    on(
+      () => props.setup?.originsRevision ?? 0,
+      (revision, previous) => {
+        if (previous === undefined || revision === previous) return;
+        void loadOrigins();
+      },
+    ),
   );
 
   /** "Look in other programs": the programs that declare MCP servers join the origins. */
@@ -891,9 +923,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                               {(reason) => <small class="connection-reason">{reason()}</small>}
                             </Show>
                           </span>
-                          <span class={`connection-state connection-state-${connection.state}`}>
-                            {STATE_LABELS[connection.state]}
-                          </span>
+                          <span class={stateClass(connection)}>{stateLabel(connection)}</span>
                           <Show
                             when={connection.failure === "origin-changed"}
                             fallback={
@@ -983,6 +1013,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                       {(connection) => (
                         <DirectRow
                           connection={connection}
+                          sharedName={sharedNames().has(connection.name)}
                           retesting={retesting()}
                           reconnecting={reconnecting()}
                           editing={editingId()}
@@ -1283,6 +1314,8 @@ function OriginCard(props: OriginCardProps) {
 
 interface DirectRowProps {
   connection: McpConnection;
+  /** Another direct connection has the same name: the host is added to it. */
+  sharedName?: boolean;
   retesting: string | null;
   reconnecting: string | null;
   editing: string | null;
@@ -1296,9 +1329,22 @@ interface DirectRowProps {
   onRemove: () => void;
 }
 
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+}
+
 /** A connection configured directly in Bastion: its address or command, state and actions. */
 function DirectRow(props: DirectRowProps) {
-  const name = () => props.connection.name;
+  const name = () => {
+    const reference = props.connection.reference;
+    if (!props.sharedName || reference.kind !== "direct") return props.connection.name;
+    const where = reference.transport === "stdio" ? reference.command : hostOf(reference.url);
+    return where ? `${props.connection.name} (${where})` : props.connection.name;
+  };
   const address = () =>
     props.connection.reference.kind === "direct" ? directAddress(props.connection.reference) : "";
   const needsConnect = () => props.connection.state === "needs-connect";

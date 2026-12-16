@@ -220,6 +220,8 @@ export class ConnectionProposals {
 
   /** Every origin and what it offers that is not linked yet: Codex, then the known programs. */
   async listOrigins(): Promise<OriginsSnapshot> {
+    // A linked entry whose origin file changed shows so now, not only at its next Retest.
+    await this.#options.connections.recheckOriginLinks().catch(() => 0);
     const [codex, programs] = await Promise.all([
       this.#codexOrigin(),
       this.#options.programs?.summaries() ?? Promise.resolve([]),

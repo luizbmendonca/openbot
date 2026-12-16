@@ -752,6 +752,66 @@ describe("DirectAddDialog", () => {
     expect(screen.getByRole("heading", { name: "Edit connection" })).toBeInTheDocument();
   });
 
+  it("drops the suggested Authorization row, still empty, when switching to the sign-in", async () => {
+    renderDialog({
+      ...CHOOSE,
+      config: {
+        ...(CHOOSE.config as NonNullable<DirectAddSnapshot["config"]>),
+        headers: [
+          { name: "Authorization", hasValue: false },
+          { name: "X-Proxy-Token", hasValue: false },
+        ],
+      },
+    });
+    expect(screen.getByLabelText("Header 1 name")).toHaveValue("Authorization");
+    await fireEvent.click(screen.getByRole("radio", { name: "Sign in through the browser" }));
+
+    expect(screen.getByText("Headers in front of the sign-in (optional)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Header 1 name")).toHaveValue("X-Proxy-Token");
+    expect(screen.queryByLabelText("Header 2 name")).toBeNull();
+  });
+
+  it("keeps an Authorization row the person filled in when switching to the sign-in", async () => {
+    renderDialog({
+      ...CHOOSE,
+      config: {
+        ...(CHOOSE.config as NonNullable<DirectAddSnapshot["config"]>),
+        headers: [{ name: "Authorization", hasValue: false }],
+      },
+    });
+    await fireEvent.input(screen.getByLabelText("Header 1 value"), { target: { value: SECRET } });
+    await fireEvent.click(screen.getByRole("radio", { name: "Sign in through the browser" }));
+    expect(screen.getByLabelText("Header 1 name")).toHaveValue("Authorization");
+    expect(screen.getByLabelText("Header 1 value")).toHaveValue(SECRET);
+  });
+
+  it("shows the provider and pinned scopes in an edit's preview", () => {
+    const item = PREVIEW.items[0] as ConnectionPreview["items"][number];
+    renderDialog({
+      ...EDIT,
+      stage: "preview",
+      preview: {
+        ...PREVIEW,
+        items: [
+          {
+            ...item,
+            direct: {
+              auth: "oauth",
+              transport: "streamable-http",
+              address: BASE.target,
+              authorizationServer: "https://login.example.test",
+              scopes: "read write:notes",
+            },
+          },
+        ],
+      },
+    });
+    const preview = screen.getByRole("region", { name: "Connection preview" });
+    expect(within(preview).getByText("Scopes")).toBeInTheDocument();
+    expect(within(preview).getByText("read write:notes")).toBeInTheDocument();
+    expect(within(preview).getByText("https://login.example.test")).toBeInTheDocument();
+  });
+
   it("names the step each error stopped at", () => {
     const labels = {
       address: "address",

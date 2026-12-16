@@ -1154,6 +1154,9 @@ export interface ConnectionPreviewItem {
     envNames?: string[];
     /** Names of the headers Bastion sends (never their values). */
     headers?: string[];
+    /** A browser sign-in's provider and pinned scopes, when the person gave them. */
+    authorizationServer?: string;
+    scopes?: string;
   };
   /** Tools that write or delete (annotations or name); a direct server is accepted whole. */
   writeTools?: string[];
@@ -1302,6 +1305,8 @@ export interface ConnectionSetupSnapshot {
   messages: ConnectionSetupMessage[];
   preview: ConnectionPreview | null;
   error: string | null;
+  /** Changes when the assistant saved a new origin: the screen reads the origins again. */
+  originsRevision?: number;
 }
 
 export interface ConnectionsDesktopApi {

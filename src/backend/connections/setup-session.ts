@@ -362,6 +362,8 @@ export class ConnectionSetupSession {
   readonly #proposals: ConnectionProposals;
   #error: string | null = null;
   #serversLeftEnabled: string[] = [];
+  /** Bumped when the assistant saves a new origin (find_origin), so the screen reads them again. */
+  #originsRevision = 0;
 
   constructor(options: SetupSessionOptions) {
     this.#options = options;
@@ -398,6 +400,7 @@ export class ConnectionSetupSession {
       // Mirrors the shared preview, whether the screen or the assistant opened it.
       preview: this.#proposals.current(),
       error: this.#error,
+      ...(this.#originsRevision ? { originsRevision: this.#originsRevision } : {}),
     };
   }
 
@@ -727,6 +730,9 @@ export class ConnectionSetupSession {
         `${result.message}\nSearched:\n${searched}\nOffer to add the server directly by its address or command, or ask the user for the path of the program's .json configuration file.`,
       );
     }
+    // The screen shows the new origin's card without "Look in other programs".
+    this.#originsRevision += 1;
+    this.#emit();
     const summary = {
       originId: result.origin.id,
       label: result.origin.label,

@@ -1482,6 +1482,10 @@ export class DirectAddFlow {
           transport: (http as HttpPlan).transport,
           address: (http as HttpPlan).display,
           ...(http?.headers?.length ? { headers: [...http.headers] } : {}),
+          ...(http?.auth === "oauth" && http.login?.authorizationServer
+            ? { authorizationServer: http.login.authorizationServer }
+            : {}),
+          ...(http?.auth === "oauth" && http.login?.scopes ? { scopes: http.login.scopes } : {}),
         };
     return {
       proposalId: flow.flowId,

@@ -418,7 +418,8 @@ describe("ProgramOrigins.find", () => {
 
     expect(result.found).toBe(true);
     if (!result.found) return;
-    expect(result.origin).toMatchObject({ program: "file", label: "Acme Tool" });
+    // Shown by its file name, not the name the assistant gave it.
+    expect(result.origin).toMatchObject({ program: "file", label: "servers.json" });
     expect(result.read.entries[0]?.entry).toMatchObject({
       server: "gateway",
       action: "direct",
@@ -462,6 +463,7 @@ describe("direct fallback from a program origin", () => {
     );
     const connections = {
       list: () => [],
+      recheckOriginLinks: async () => 0,
       direct: { start, snapshot: () => null },
     } as unknown as ConnectionsService;
     return { connections, start };
@@ -568,7 +570,7 @@ describe("assistant tools for program origins", () => {
         tool,
         arguments: args,
       });
-    return { call, start, proposals, origins };
+    return { call, start, proposals, origins, setup };
   }
 
   function text(result: { contentItems: Array<{ type: string; text?: string }> }): string {
@@ -633,6 +635,17 @@ describe("assistant tools for program origins", () => {
     expect(SETUP_INSTRUCTIONS).toMatch(
       /never uses its skills, commands, hooks, agents or instructions/,
     );
+  });
+
+  it("tells the screen to read the origins again only when find_origin saved one", async () => {
+    const { call, setup } = await session();
+    expect(setup.snapshot().originsRevision).toBeUndefined();
+
+    await call("find_origin", { program: "Acme Tool" });
+    expect(setup.snapshot().originsRevision).toBeUndefined();
+
+    await call("find_origin", { program: "Claude Desktop" });
+    expect(setup.snapshot().originsRevision).toBe(1);
   });
 
   it("tells what it searched for an unknown program and saves nothing", async () => {

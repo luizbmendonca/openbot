@@ -72,13 +72,22 @@ export class OriginDefinitions {
     return this.#programs;
   }
 
-  async resolve(reference: OriginDefinitionReference): Promise<OriginResolution> {
+  /**
+   * `fileOnly` reads the origin file and nothing else (no address probe): the Connections screen
+   * uses it to show a changed origin before anything runs. The outcome does not depend on the
+   * probe: it only decides whether an address entry is offered, never its definition.
+   */
+  async resolve(
+    reference: OriginDefinitionReference,
+    options: { fileOnly?: boolean } = {},
+  ): Promise<OriginResolution> {
     const fallback = originConnectionLabel(reference);
     let found: Awaited<ReturnType<ProgramOrigins["entry"]>>;
     try {
       found = await this.#programs.entry(
         reference.originId,
         programEntryKey(reference.scope ?? null, reference.server),
+        options.fileOnly ? { probe: false } : {},
       );
     } catch (error) {
       return {

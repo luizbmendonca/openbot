@@ -767,8 +767,13 @@ describe("choose method: provider the person types, pinned scopes", () => {
       scopes: " read  write read ",
     });
     expect(ready.config).toMatchObject({ scopes: "read write" });
-    await service.direct.login(started.flowId);
+    const previewed = await service.direct.login(started.flowId);
     expect(server.oauth.authorizeRequests[0]?.get("scope")).toBe("read write");
+    // The preview names the pinned scopes the connection will keep.
+    expect(previewed.preview?.items[0]?.direct).toMatchObject({
+      auth: "oauth",
+      scopes: "read write",
+    });
     const saved = await service.direct.confirm(started.flowId);
     const id = saved.connection?.id ?? "";
     expect(saved.connection?.reference).toMatchObject({

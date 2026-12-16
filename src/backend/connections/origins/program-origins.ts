@@ -281,8 +281,14 @@ export class ProgramOrigins {
         ? await realpath(programConfigPath(known, this.#options.context)).catch(() => null)
         : null;
       const program: OriginProgram = known && usual === checked.path ? known : "file";
+      // A file the person named is shown by its file name: the name the assistant gave it ("a
+      // corporate tool") says less than the file itself.
       const fileLabel =
-        program === "file" && known ? `${label} (${basename(checked.path)})` : label;
+        program !== "file"
+          ? label
+          : known
+            ? `${label} (${basename(checked.path)})`
+            : cleanLabel(basename(checked.path));
       const search = await this.#search(program, checked.path, fileLabel);
       return this.#hit(program, checked.path, fileLabel, [search.search], search.search);
     }
@@ -378,9 +384,14 @@ export class ProgramOrigins {
   async entry(
     originId: string,
     key: string,
+    options: { probe?: false } = {},
   ): Promise<{ read: OriginRead; entry: ClassifiedEntry | null }> {
-    // Only this entry's address is probed: a link's test or call never contacts the others.
-    const read = await this.read(originId, { probe: "key", key });
+    // Only this entry's address is probed: a link's test or call never contacts the others. A
+    // file-only check (probe: false) contacts nothing.
+    const read = await this.read(
+      originId,
+      options.probe === false ? { probe: "none" } : { probe: "key", key },
+    );
     if (read.status !== "ok") throw new Error(read.reason ?? "This origin cannot be read now.");
     return { read, entry: read.entries.find((candidate) => candidate.entry.key === key) ?? null };
   }

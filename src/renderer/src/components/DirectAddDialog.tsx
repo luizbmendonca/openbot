@@ -814,6 +814,24 @@ function MethodForm(props: MethodFormProps) {
     ),
   );
 
+  /**
+   * A browser sign-in carries Authorization itself: the row Bastion suggested for an access key,
+   * still without a value (typed or saved), would only be refused, so switching to the sign-in
+   * drops it. A row the person filled stays, and the check explains it.
+   */
+  function dropUntouchedAuthorization(): void {
+    const kept = rows().filter((row) => {
+      const untouched =
+        nameOf(row).trim().toLowerCase() === "authorization" &&
+        !row.hasValue &&
+        !(valueInputs.get(row.id)?.value ?? "");
+      if (untouched) valueInputs.delete(row.id);
+      return !untouched;
+    });
+    if (kept.length === rows().length) return;
+    setRows(kept.length ? kept : [{ id: nextId++, name: "", hasValue: false }]);
+  }
+
   function rename(id: number, name: string): void {
     setNames({ ...names(), [id]: name });
   }
@@ -994,6 +1012,7 @@ function MethodForm(props: MethodFormProps) {
                   disabled={props.busy}
                   onChange={() => {
                     setLocalError("");
+                    if (option === "login") dropUntouchedAuthorization();
                     setForm(option);
                   }}
                 />
@@ -1261,6 +1280,26 @@ function DirectPreview(props: DirectPreviewProps) {
                 {AUTH_LABELS[direct().auth] ?? direct().auth}
                 <Show when={direct().headers?.length}> ({direct().headers?.join(", ")})</Show>
               </dd>
+              <Show when={direct().authorizationServer}>
+                {(provider) => (
+                  <>
+                    <dt>Provider</dt>
+                    <dd>
+                      <code>{provider()}</code>
+                    </dd>
+                  </>
+                )}
+              </Show>
+              <Show when={direct().scopes}>
+                {(scopes) => (
+                  <>
+                    <dt>Scopes</dt>
+                    <dd>
+                      <code>{scopes()}</code>
+                    </dd>
+                  </>
+                )}
+              </Show>
             </>
           )}
         </Show>

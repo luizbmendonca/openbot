@@ -669,6 +669,10 @@ textarea {
   color: #ff8278;
 }
 
+.connection-state-origin-changed {
+  color: #e7c27a;
+}
+
 .connections-messages {
   display: flex;
   flex-direction: column;
@@ -6851,6 +6855,36 @@ textarea {
 
 .direct-remove-actions {
   justify-content: flex-start;
+}
+
+/*
+ * A direct row has up to four actions. Beside the text they took the auto column's full width
+ * first and squeezed the text to a few letters, so they sit on their own line under it.
+ */
+.direct-connection-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "copy state"
+    "actions actions";
+  align-items: start;
+  row-gap: 8px;
+}
+
+.direct-connection-row > .connection-copy {
+  grid-area: copy;
+}
+
+.direct-connection-row > .connection-state {
+  grid-area: state;
+}
+
+.direct-connection-row > .direct-connection-actions {
+  grid-area: actions;
+  justify-content: flex-start;
+}
+
+.direct-connection-access {
+  overflow-wrap: anywhere;
 }
 
 .direct-remove-button {

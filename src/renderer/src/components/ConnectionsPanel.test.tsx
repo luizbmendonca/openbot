@@ -1004,6 +1004,9 @@ describe("ConnectionsPanel program origins", () => {
     const linked = await screen.findByRole("list", { name: "Linked to Bastion" });
     const row = (await within(linked).findByText("fake")).closest("li") as HTMLElement;
     expect(within(row).getByText("Origin: Claude Desktop · fake")).toBeInTheDocument();
+    // Its own label, not "Unavailable", next to Review.
+    expect(within(row).getByText("Origin changed")).toHaveClass("connection-state-origin-changed");
+    expect(within(row).queryByText("Unavailable")).toBeNull();
     expect(within(row).queryByRole("button", { name: "Retest fake" })).toBeNull();
     expect(within(row).queryByRole("button", { name: /Remove/ })).toBeNull();
 
@@ -1017,6 +1020,21 @@ describe("ConnectionsPanel program origins", () => {
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "Review commands" })).toBeNull(),
     );
+  });
+});
+
+describe("ConnectionsPanel origins refresh", () => {
+  it("reads the origins again when the assistant saved a new origin", async () => {
+    renderPanel();
+    await waitFor(() => expect(window.openbot.connections.listOrigins).toHaveBeenCalledTimes(1));
+
+    setSetup({ ...PREVIEW_SESSION, preview: null, messages: [] });
+    await Promise.resolve();
+    expect(window.openbot.connections.listOrigins).toHaveBeenCalledTimes(1);
+
+    // find_origin found servers: the snapshot's revision changes.
+    setSetup({ ...PREVIEW_SESSION, preview: null, messages: [], originsRevision: 1 });
+    await waitFor(() => expect(window.openbot.connections.listOrigins).toHaveBeenCalledTimes(2));
   });
 });
 

@@ -190,6 +190,73 @@ describe("ConnectionsPanel direct connections", () => {
     expect(api().test).toHaveBeenCalledWith("conn_files");
   });
 
+  it("lays out a direct row with its actions under the text, so the text keeps the width", async () => {
+    renderPanel(CODEX_MISSING, [DIRECT_HTTP]);
+    const direct = screen.getByRole("list", { name: "Configured directly in Bastion" });
+    const row = within(direct).getByText("Synthetic Notes").closest("li") as HTMLElement;
+    expect(row).toHaveClass("connection-row", "direct-connection-row");
+    const children = Array.from(row.children).map((child) => child.className);
+    expect(children).toEqual([
+      "connection-copy",
+      expect.stringContaining("connection-state"),
+      "direct-connection-actions",
+    ]);
+
+    // jsdom does not lay out: check the rules that keep the text column wide.
+    // Vitest does not load CSS (even ?raw): read the file itself (tests run under Node).
+    const fsModule = "node:fs";
+    const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
+      readFileSync: (path: string, encoding: "utf8") => string;
+    };
+    const cwd = (globalThis as unknown as { process: { cwd: () => string } }).process.cwd();
+    const css = readFileSync(`${cwd}/src/renderer/src/styles.css`, "utf8");
+    const rule = (selector: string) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`(^|\\n)${escaped}\\s*\\{([^}]*)\\}`).exec(css)?.[2] ?? "";
+    };
+    const rowRule = rule(".direct-connection-row");
+    expect(rowRule).toContain("grid-template-columns: minmax(0, 1fr) auto;");
+    expect(rowRule).toMatch(/"copy state"\s*"actions actions"/);
+    expect(rule(".direct-connection-row > .direct-connection-actions")).toContain(
+      "grid-area: actions;",
+    );
+    expect(rule(".connection-copy")).toContain("min-width: 0;");
+  });
+
+  it("adds the host to direct connections that share a name", () => {
+    const loopback: McpConnection = {
+      ...DIRECT_HTTP,
+      id: "conn_loop",
+      name: "sample-open",
+      state: "available",
+      failure: null,
+      reason: null,
+      reference: {
+        kind: "direct",
+        transport: "streamable-http",
+        url: "http://127.0.0.1:7402/mcp",
+        auth: "open",
+      },
+    };
+    const lan: McpConnection = {
+      ...loopback,
+      id: "conn_lan",
+      reference: {
+        ...loopback.reference,
+        url: "http://192.168.1.20:7402/mcp",
+      } as typeof loopback.reference,
+    };
+    renderPanel(CODEX_MISSING, [loopback, lan, DIRECT_COMMAND]);
+    const direct = screen.getByRole("list", { name: "Configured directly in Bastion" });
+    expect(within(direct).getByText("sample-open (127.0.0.1:7402)")).toBeInTheDocument();
+    expect(within(direct).getByText("sample-open (192.168.1.20:7402)")).toBeInTheDocument();
+    expect(
+      within(direct).getByRole("button", { name: "Retest sample-open (192.168.1.20:7402)" }),
+    ).toBeInTheDocument();
+    // A unique name stays as it is.
+    expect(within(direct).getByText("Synthetic Files")).toBeInTheDocument();
+  });
+
   it("opens Add even when Codex is not ready", async () => {
     renderPanel(CODEX_MISSING, []);
     expect(screen.getByRole("button", { name: "Configure" })).toBeDisabled();
