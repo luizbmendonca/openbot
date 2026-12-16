@@ -100,7 +100,13 @@ import { resolveUserDataPath } from "./user-data";
 import { registerWorkflowHandlers } from "./workflow-ipc";
 import { WorkflowStartGate } from "./workflow-start";
 
-app.setName(APP_NAME);
+// Unpackaged only: OPENBOT_DEV_APP_NAME gives a dev copy its own name, and with it its own
+// keychain item ("<name> Safe Storage"), so it never asks for the installed app's key.
+app.setName(
+  !app.isPackaged && process.env.OPENBOT_DEV_APP_NAME?.trim()
+    ? process.env.OPENBOT_DEV_APP_NAME.trim()
+    : APP_NAME,
+);
 // Pin userData before anything reads it: the default would follow the new product name.
 // Unpackaged only: --user-data-dir and OPENBOT_USER_DATA_DIR select another folder (tests, E2E).
 app.setPath(
