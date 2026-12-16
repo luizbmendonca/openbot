@@ -3076,10 +3076,9 @@ describe("OpenBot connected desktop shell", () => {
     emitAgentEvent?.({ type: "status", status: progress });
     await waitFor(() =>
       expect(
-        within(within(setup).getByRole("region", { name: "Not checked yet" })).getByRole(
-          "listitem",
-          { name: "GitHub Copilot" },
-        ),
+        within(within(setup).getByRole("region", { name: "Checking" })).getByRole("listitem", {
+          name: "GitHub Copilot",
+        }),
       ).toHaveTextContent("Downloading the Copilot runtime (85 MB)… 40%"),
     );
   });

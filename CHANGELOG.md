@@ -24,6 +24,8 @@ All notable changes to Bastion will be documented here. The project follows
 - First-run setup asks you to add your providers instead of choosing one. Connect at least one
   to start, add as many as you like, and pick which one new agents use. Each provider connects
   with the same steps as the Providers screen.
+- Providers being checked are listed under "Checking", apart from those not checked yet, and
+  commands quoted in a provider's message show as code.
 
 ## [0.3.0] - 2026-12-14
 

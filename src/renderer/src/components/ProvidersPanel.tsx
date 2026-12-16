@@ -57,7 +57,7 @@ interface ProvidersPanelProps {
 }
 
 /** Where a provider's card is listed. */
-type ProviderSection = "connected" | "not-checked" | "add";
+type ProviderSection = "connected" | "checking" | "not-checked" | "add";
 
 interface ProviderEntry {
   id: AgentProviderId;
@@ -74,7 +74,9 @@ const COPY_FEEDBACK_MS = 1_400;
 function sectionOf(state: AgentProviderState): ProviderSection {
   if (state === "available") return "connected";
   // Installed or not, Bastion has not looked at these yet: it checks them when an agent uses one.
-  if (state === "not-started" || state === "checking") return "not-checked";
+  // Bastion is checking these now, at start or because an agent uses one.
+  if (state === "checking") return "checking";
+  if (state === "not-started") return "not-checked";
   return "add";
 }
 
@@ -125,6 +127,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
         .map((entry) => entry.id),
     );
   const connected = idsIn("connected");
+  const checkingNow = idsIn("checking");
   const notChecked = idsIn("not-checked");
   const toAdd = idsIn("add");
   const entryOf = (id: AgentProviderId) =>
@@ -241,6 +244,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
     const label = AGENT_PROVIDERS[id].label;
     const isConnected = () => entry().state === "available";
     const notCheckedYet = () => sectionOfEntry(entry()) === "not-checked";
+    const inChecking = () => sectionOfEntry(entry()) === "checking";
     const isDefault = () => props.preferredProvider === id;
     const open = () => !isConnected() && expanded().has(id);
     const busy = () => checking().has(id) || entry().state === "checking";
@@ -320,7 +324,11 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
               {capabilitySummary(entry().status?.capabilities ?? entry().definition.capabilities)}
             </small>
             <Show when={!isConnected() && entry().status?.message}>
-              {(message) => <small class="provider-card-message">{message()}</small>}
+              {(message) => (
+                <small class="provider-card-message">
+                  <MessageWithCode text={message()} />
+                </small>
+              )}
             </Show>
             <Show when={notCheckedYet()}>
               <small class="provider-card-message">
@@ -370,7 +378,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
               {open() ? "Hide steps" : "How to connect"}
             </button>
           </Show>
-          <Show when={!isConnected() && !notCheckedYet()}>
+          <Show when={!isConnected() && !notCheckedYet() && !inChecking()}>
             <button
               type="button"
               class="provider-card-action provider-card-connect"
@@ -500,6 +508,15 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
           </Show>
         </section>
 
+        <Show when={checkingNow().length}>
+          <section class="providers-section" aria-labelledby="providers-checking-title">
+            <h2 id="providers-checking-title">Checking</h2>
+            <ul class="provider-card-list">
+              <For each={checkingNow()}>{(id) => <ProviderCard id={id} />}</For>
+            </ul>
+          </section>
+        </Show>
+
         <Show when={notChecked().length}>
           <section class="providers-section" aria-labelledby="providers-not-checked-title">
             <h2 id="providers-not-checked-title">Not checked yet</h2>
@@ -517,7 +534,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
             when={toAdd().length}
             fallback={
               <p class="connections-empty">
-                {notChecked().length
+                {notChecked().length || checkingNow().length
                   ? "Every other provider is connected or not checked yet."
                   : "Every provider is connected."}
               </p>
@@ -562,6 +579,16 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
         </Show>
       </section>
     </main>
+  );
+}
+
+/** A provider message, with its `quoted` commands shown as code. */
+function MessageWithCode(props: { text: string }) {
+  const parts = () => props.text.split("`");
+  return (
+    <Show when={parts().length % 2 === 1} fallback={props.text}>
+      <For each={parts()}>{(part, index) => (index() % 2 === 1 ? <code>{part}</code> : part)}</For>
+    </Show>
   );
 }
 

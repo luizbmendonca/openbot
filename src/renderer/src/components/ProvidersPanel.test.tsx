@@ -560,4 +560,29 @@ describe("ProvidersPanel", () => {
       window.removeEventListener("keydown", otherHandler);
     }
   });
+
+  it("lists a provider being checked under Checking, without connect actions", () => {
+    renderPanel({
+      providers: PROVIDERS.map((item) =>
+        item.id === "codex" ? { ...item, state: "checking", email: undefined } : item,
+      ),
+      preferred: null,
+    });
+    const codex = card("Checking", "Codex");
+    expect(codex).toHaveTextContent("Checking");
+    expect(within(codex).queryByRole("button", { name: "Connect Codex" })).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "Not checked yet" })).queryByRole("listitem", {
+        name: "Codex",
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the quoted commands of a provider message as code", () => {
+    renderPanel();
+    const gemini = card("Add more providers", "Gemini");
+    const code = gemini.querySelector(".provider-card-message code");
+    expect(code).toHaveTextContent(/^agy$/);
+    expect(gemini).toHaveTextContent("Run agy in a terminal and sign in with your Google account.");
+  });
 });
