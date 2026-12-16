@@ -507,6 +507,27 @@ describe("ClaudeAgentClient generateOnce", () => {
     await client.stop();
   });
 
+  it("lists Haiku and sends it no effort level, which the model does not take", async () => {
+    const { client, queries } = await createMultiQueryHarness();
+    const models = await client.request<{ data: Array<{ model: string }> }>("model/list", {});
+    expect(models.data.map((entry) => entry.model)).toContain("claude-haiku-4-5");
+
+    const answer = client.generateOnce({
+      model: "claude-haiku-4-5",
+      effort: "medium",
+      system: "s",
+      prompt: "p",
+      cwd: root as string,
+    });
+    await waitFor(() => queries.length === 2);
+    const query = queries[1] as RecordedQuery;
+    expect(query.options).toMatchObject({ model: "claude-haiku-4-5" });
+    expect(query.options).not.toHaveProperty("effort");
+    query.output.push(resultMessage("s", "t1", "ok"));
+    expect(await answer).toBe("ok");
+    await client.stop();
+  });
+
   it("rejects an unsuccessful result and stops on abort", async () => {
     const { client, queries } = await createMultiQueryHarness();
     const failed = client.generateOnce({
