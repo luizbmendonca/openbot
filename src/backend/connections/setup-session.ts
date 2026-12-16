@@ -670,12 +670,15 @@ export class ConnectionSetupSession {
 
   /** Paths in an origin tool's result as ~/…: the model never sees the user's home folder. */
   #forModel(result: DynamicToolResult): DynamicToolResult {
-    const home = this.#programs()?.context.home;
-    if (!home || home.length < 2) return result;
-    const folder = home.replace(/[\\/]+$/, "");
+    // The home folder under every name it has (as configured and its real path), longest first.
+    const folders = (this.#programs()?.homes ?? [])
+      .map((home) => home.replace(/[\\/]+$/, ""))
+      .filter((folder) => folder.length >= 2)
+      .sort((a, b) => b.length - a.length);
+    if (!folders.length) return result;
     // The home folder itself or a path inside it, never a longer name (/home/me vs /home/meg).
     const pattern = new RegExp(
-      `${folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=[\\\\/]|$|[^A-Za-z0-9_.-])`,
+      `(?:${folders.map((folder) => folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?=[\\\\/]|$|[^A-Za-z0-9_.-])`,
       "g",
     );
     return {

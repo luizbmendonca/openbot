@@ -40,16 +40,22 @@ async function readJson(path: string): Promise<JsonRead> {
   }
 }
 
-/** The real path of `path` when it is inside `root` (links resolved), else null. */
+/**
+ * The real path of `path` when it is inside `root` (links resolved on both sides, so a home folder
+ * reached through a link, like macOS's /var → /private/var, still holds its files), else null.
+ */
 async function inside(path: string, root: string): Promise<string | null> {
   try {
     const real = await realpath(path);
     const realRoot = await realpath(root);
-    const prefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`;
-    return real === realRoot || real.startsWith(prefix) ? real : null;
+    return real === realRoot || real.startsWith(withSep(realRoot)) ? real : null;
   } catch {
     return null;
   }
+}
+
+function withSep(folder: string): string {
+  return folder.endsWith(sep) ? folder : `${folder}${sep}`;
 }
 
 function explanation(
@@ -158,6 +164,15 @@ export async function readClaudePlugins(home: string): Promise<RawEntry[]> {
       // A plugin that is not installed anymore, or one outside the home folder, is not read.
       continue;
     }
+    // Files are read at their real paths (checked above); the plugin's folder, its commands'
+    // ${CLAUDE_PLUGIN_ROOT} and its files are shown as Claude Code records them.
+    const folder = resolve(installPath);
+    const shownPath = (real: string) =>
+      real === root
+        ? folder
+        : real.startsWith(withSep(root))
+          ? join(folder, real.slice(root.length))
+          : real;
     const blocks: Array<{ block: Record<string, unknown>; source: string }> = [];
     let problem: string | null = null;
     const manifestPath = join(root, ".claude-plugin", "plugin.json");
@@ -176,11 +191,11 @@ export async function readClaudePlugins(home: string): Promise<RawEntry[]> {
           }
           const file = await readJson(target);
           const servers = file.status === "ok" ? serversOf(file.json) : null;
-          if (servers) blocks.push({ block: servers, source: target });
+          if (servers) blocks.push({ block: servers, source: shownPath(target) });
           else if (file.status !== "missing") problem = "its MCP file is not in a known format";
         } else if (isRecord(part)) {
           const servers = serversOf(part);
-          if (servers) blocks.push({ block: servers, source: manifestPath });
+          if (servers) blocks.push({ block: servers, source: shownPath(manifestPath) });
           else problem = "its plugin.json declares MCP servers in an unknown format";
         } else problem = "its plugin.json declares MCP servers in an unknown format";
       }
@@ -190,15 +205,15 @@ export async function readClaudePlugins(home: string): Promise<RawEntry[]> {
     if (mcp.status === "unreadable") problem = `its .mcp.json: ${mcp.why}`;
     if (mcp.status === "ok") {
       const servers = serversOf(mcp.json);
-      if (servers) blocks.push({ block: servers, source: mcpPath });
+      if (servers) blocks.push({ block: servers, source: shownPath(mcpPath) });
       else problem = "its .mcp.json is not in a known format";
     }
     const seen = new Set<string>();
     for (const { block, source } of blocks) {
-      for (const raw of serverBlock(expandRoot(block, root), scopeOf)) {
+      for (const raw of serverBlock(expandRoot(block, folder), scopeOf)) {
         if (seen.has(raw.server)) continue;
         seen.add(raw.server);
-        entries.push({ ...raw, cwd: raw.cwd ?? root, source, plugin });
+        entries.push({ ...raw, cwd: raw.cwd ?? folder, source, plugin });
       }
     }
     if (problem && !seen.size) {

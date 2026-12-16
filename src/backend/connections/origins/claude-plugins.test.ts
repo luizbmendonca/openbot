@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -19,16 +19,18 @@ const INSTRUCTIONS = "plugin-instructions-never-read";
 /** The plugin-root reference as plugin files write it. */
 const ROOT = `$${"{"}CLAUDE_PLUGIN_ROOT}`;
 
+let base: string;
 let home: string;
 let userData: string;
 
 beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), "bastion-plugins-home-"));
+  base = await mkdtemp(join(tmpdir(), "bastion-plugins-home-"));
+  home = base;
   userData = await mkdtemp(join(tmpdir(), "bastion-plugins-data-"));
 });
 
 afterEach(async () => {
-  await rm(home, { recursive: true, force: true });
+  await rm(base, { recursive: true, force: true });
   await rm(userData, { recursive: true, force: true });
 });
 
@@ -123,7 +125,18 @@ const ENTRY_FIELDS = new Set([
   "tools",
 ]);
 
-describe("Claude Code plugins", () => {
+// The home folder as given, and reached through a link (as macOS's /var → /private/var).
+describe.each([
+  { variant: "home", linked: false },
+  { variant: "home through a link", linked: true },
+])("Claude Code plugins ($variant)", ({ linked }) => {
+  beforeEach(async () => {
+    if (!linked) return;
+    await mkdir(join(base, "real"));
+    await symlink(join(base, "real"), join(base, "link"));
+    home = join(base, "link");
+  });
+
   it("lists each plugin's MCP servers, labelled, with the plugin root as its folder", async () => {
     await plantPlugins();
     const { origins } = programs();

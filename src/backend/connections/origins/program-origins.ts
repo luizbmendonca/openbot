@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, resolve, sep } from "node:path";
@@ -75,6 +76,7 @@ export type FindResult =
 export class ProgramOrigins {
   readonly #options: ProgramOriginsOptions;
   readonly #probes = new Map<string, { open: boolean; at: number }>();
+  #realHome: string | null = null;
 
   constructor(options: ProgramOriginsOptions) {
     this.#options = options;
@@ -84,11 +86,29 @@ export class ProgramOrigins {
     return this.#options.context;
   }
 
+  /**
+   * The home folder as configured and as its real path (links resolved, cached): a home reached
+   * through a link (macOS's /var → /private/var, a moved /home) is the same folder under both names.
+   */
+  get homes(): string[] {
+    const home = this.#options.context.home;
+    if (!home) return [];
+    if (this.#realHome === null) {
+      try {
+        this.#realHome = realpathSync(home);
+      } catch {
+        // Not there yet: tried again next time.
+        return [home];
+      }
+    }
+    return this.#realHome === home ? [home] : [home, this.#realHome];
+  }
+
   /** Every known program origin as the screen shows it. */
   async summaries(): Promise<OriginSummary[]> {
     const origins = await this.#options.store.list();
-    const home = this.#options.context.home;
-    return Promise.all(origins.map(async (origin) => summaryOf(await this.read(origin), home)));
+    const homes = this.homes;
+    return Promise.all(origins.map(async (origin) => summaryOf(await this.read(origin), homes)));
   }
 
   async snapshot(): Promise<OriginsSnapshot> {
@@ -131,7 +151,7 @@ export class ProgramOrigins {
 
   /** A path as shown to the person and the assistant: ~/… inside the home folder. */
   shown(path: string): string {
-    return homeRelative(path, this.#options.context.home);
+    return homeRelative(path, this.homes);
   }
 
   /**
@@ -322,7 +342,7 @@ export class ProgramOrigins {
       input === "~" || input.startsWith("~/") || input.startsWith("~\\")
         ? `${home}${input.slice(1)}`
         : input;
-    const shown = redactText(homeRelative(expanded, home)).slice(0, 500);
+    const shown = redactText(homeRelative(expanded, this.homes)).slice(0, 500);
     if (!isAbsolute(expanded)) {
       return { error: "Give the full path of the file (or one starting with ~/).", shown };
     }
@@ -381,13 +401,13 @@ export class ProgramOrigins {
   }
 }
 
-function summaryOf(read: OriginRead, home: string): OriginSummary {
+function summaryOf(read: OriginRead, homes: readonly string[]): OriginSummary {
   return {
     originId: read.origin.id,
     label: read.origin.label,
     kind: "program",
     program: read.origin.program,
-    source: homeRelative(read.origin.path, home),
+    source: homeRelative(read.origin.path, homes),
     status: read.status,
     reason: read.reason,
     entries: read.entries.map((entry) => entry.entry),
@@ -410,12 +430,21 @@ function isInside(path: string, folder: string): boolean {
   return path.startsWith(folder.endsWith(sep) ? folder : `${folder}${sep}`);
 }
 
-/** A path as ~/… when it is inside the home folder (no user name shown to the assistant). */
-export function homeRelative(path: string, home: string): string {
-  if (!home) return path;
-  const trimmed = home.endsWith(sep) ? home.slice(0, -1) : home;
-  if (path === trimmed) return "~";
-  return path.startsWith(`${trimmed}${sep}`) ? `~${path.slice(trimmed.length)}` : path;
+/**
+ * A path as ~/… when it is inside the home folder (no user name shown to the assistant). Several
+ * names of the home folder may be given (as configured and its real path): the longest that holds
+ * the path is used.
+ */
+export function homeRelative(path: string, home: string | readonly string[]): string {
+  const homes = (typeof home === "string" ? [home] : [...home])
+    .filter(Boolean)
+    .map((folder) => (folder.length > 1 && folder.endsWith(sep) ? folder.slice(0, -1) : folder))
+    .sort((a, b) => b.length - a.length);
+  for (const trimmed of homes) {
+    if (path === trimmed) return "~";
+    if (path.startsWith(`${trimmed}${sep}`)) return `~${path.slice(trimmed.length)}`;
+  }
+  return path;
 }
 
 /**

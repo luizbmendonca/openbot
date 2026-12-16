@@ -27,16 +27,18 @@ const CANARY = "canary-value-do-not-leak";
 /** A ${NAME} reference as other programs write it. */
 const ref = (name: string) => `$${"{"}${name}}`;
 
+let base: string;
 let home: string;
 let userData: string;
 
 beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), "bastion-origins-home-"));
+  base = await mkdtemp(join(tmpdir(), "bastion-origins-home-"));
+  home = base;
   userData = await mkdtemp(join(tmpdir(), "bastion-origins-data-"));
 });
 
 afterEach(async () => {
-  await rm(home, { recursive: true, force: true });
+  await rm(base, { recursive: true, force: true });
   await rm(userData, { recursive: true, force: true });
 });
 
@@ -827,29 +829,43 @@ describe("S2 safety rules", () => {
     expect(usual.found && usual.origin.id).toBe("cursor");
   });
 
-  it("refuses a named file swapped for a link to a file outside home", async () => {
-    const path = join(home, "corp", "mcp.json");
-    await put(path, { mcpServers: { tool: { command: "npx", args: ["-y", "corp@1.0.0"] } } });
-    const outside = await mkdtemp(join(tmpdir(), "bastion-origins-outside-"));
-    try {
-      await put(join(outside, "mcp.json"), {
-        mcpServers: { swapped: { command: "npx", args: ["-y", "swapped@1.0.0"] } },
-      });
-      const { origins } = programs();
-      const found = await origins.find("Corp Tool", path);
-      if (!found.found) throw new Error("expected the file to be found");
-      await rm(path);
-      await symlink(join(outside, "mcp.json"), path);
+  it.each([
+    { variant: "home", linked: false },
+    { variant: "home through a link", linked: true },
+  ])(
+    "refuses a named file swapped for a link to a file outside home ($variant)",
+    async ({ linked }) => {
+      if (linked) {
+        // A home reached through a link, as macOS's /var → /private/var.
+        await mkdir(join(home, "real"));
+        await symlink(join(home, "real"), join(home, "link"));
+        home = join(home, "link");
+      }
+      const path = join(home, "corp", "mcp.json");
+      await put(path, { mcpServers: { tool: { command: "npx", args: ["-y", "corp@1.0.0"] } } });
+      const outside = await mkdtemp(join(tmpdir(), "bastion-origins-outside-"));
+      try {
+        await put(join(outside, "mcp.json"), {
+          mcpServers: { swapped: { command: "npx", args: ["-y", "swapped@1.0.0"] } },
+        });
+        const { origins } = programs();
+        const found = await origins.find("Corp Tool", path);
+        if (!found.found) throw new Error("expected the file to be found");
+        expect(found.searched[0]?.path).toBe("~/corp/mcp.json");
+        expect((await origins.summaries())[0]?.source).toBe("~/corp/mcp.json");
+        await rm(path);
+        await symlink(join(outside, "mcp.json"), path);
 
-      const read = await origins.read(found.origin.id);
+        const read = await origins.read(found.origin.id);
 
-      expect(read.status).toBe("unreadable");
-      expect(read.entries).toEqual([]);
-      expect(read.reason).toContain("~/corp/mcp.json");
-    } finally {
-      await rm(outside, { recursive: true, force: true });
-    }
-  });
+        expect(read.status).toBe("unreadable");
+        expect(read.entries).toEqual([]);
+        expect(read.reason).toContain("~/corp/mcp.json");
+      } finally {
+        await rm(outside, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("probes only the linked entry's address when a link reads its origin", async () => {
     await put(programConfigPath("cursor", context()), {
