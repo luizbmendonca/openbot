@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ConnectionTool, McpConnection } from "../../shared/ipc";
 import { AppServerError } from "../app-server-client";
 import {
   type CodexOriginBridge,
@@ -19,6 +20,8 @@ import { ConnectionStore } from "./connection-store";
 import {
   ConnectionsClosedError,
   ConnectionsService,
+  DESCRIBE_BUDGET_CHARS,
+  describeText,
   LIST_BUDGET_CHARS,
 } from "./connections-service";
 import { hasWriteName, isAutoTestTool, pickTestCandidates } from "./test-candidates";
@@ -199,6 +202,39 @@ describe("ConnectionsService list size", () => {
       toolCall("list_connections", { connectionId: "conn_missing" }),
     );
     expect(unknown).toMatchObject({ success: false });
+  });
+
+  it("caps describe_connection_tool's answer and says it was cut", () => {
+    const properties: Record<string, unknown> = {};
+    for (let index = 0; index < 3_000; index += 1) {
+      properties[`field_${index}`] = { type: "string", description: `"quoted" ${"x".repeat(40)}` };
+    }
+    const connection = {
+      id: "conn_big",
+      name: "Big",
+      state: "available",
+    } as unknown as McpConnection;
+    const text = describeText(connection, {
+      name: "huge",
+      description: "d".repeat(50_000),
+      inputSchema: { type: "object", properties },
+    } as ConnectionTool);
+    expect(text.length).toBeLessThanOrEqual(DESCRIBE_BUDGET_CHARS);
+    const parsed = JSON.parse(text);
+    expect(parsed.note).toMatch(/^Truncated/);
+    expect(parsed.tool.name).toBe("huge");
+    expect(parsed.tool.inputSchemaText.length).toBeGreaterThan(20_000);
+    expect(parsed.tool.inputSchema).toBeUndefined();
+    // A small tool comes whole, with no note.
+    const small = JSON.parse(
+      describeText(connection, {
+        name: "s",
+        description: "ok",
+        inputSchema: { type: "object" },
+      } as ConnectionTool),
+    );
+    expect(small.note).toBeUndefined();
+    expect(small.tool.inputSchema).toEqual({ type: "object" });
   });
 
   it("points a rejected call at describe_connection_tool", async () => {

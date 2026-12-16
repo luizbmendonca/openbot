@@ -11,7 +11,7 @@ import {
   programEntryKey,
 } from "./classify";
 import { PROGRAM_LABELS } from "./paths";
-import type { ProgramOrigins } from "./program-origins";
+import type { OriginRead, ProgramOrigins } from "./program-origins";
 
 /** How a linked program entry is reached now, or why it must not run. */
 export type OriginResolution =
@@ -23,7 +23,15 @@ export type OriginResolution =
       /** "<server> at <program>", for reasons. */
       label: string;
     }
-  | { kind: "blocked"; outcome: ConnectionOutcome };
+  | {
+      kind: "blocked";
+      outcome: ConnectionOutcome;
+      /**
+       * The origin could not be read or parsed now (missing, unreadable, mid-save): says nothing
+       * about the entry itself, so a file-only recheck leaves the link's state alone.
+       */
+      readFailed?: true;
+    };
 
 /** "<server> at <program>": how a linked program entry is named in reasons and results. */
 export function originConnectionLabel(
@@ -81,7 +89,6 @@ export class OriginDefinitions {
     reference: OriginDefinitionReference,
     options: { fileOnly?: boolean } = {},
   ): Promise<OriginResolution> {
-    const fallback = originConnectionLabel(reference);
     let found: Awaited<ReturnType<ProgramOrigins["entry"]>>;
     try {
       found = await this.#programs.entry(
@@ -90,57 +97,105 @@ export class OriginDefinitions {
         options.fileOnly ? { probe: false } : {},
       );
     } catch (error) {
-      return {
-        kind: "blocked",
-        outcome: {
-          state: "unavailable",
-          failure: "not-found",
-          reason: `${fallback}: ${redactError(error)}`,
-        },
-      };
+      return readFailure(reference, error);
     }
-    const program = found.read.origin.label;
-    const label = originConnectionLabel(reference, program);
-    const entry = found.entry;
-    if (!entry) {
-      return {
-        kind: "blocked",
-        outcome: {
-          state: "unavailable",
-          failure: "not-found",
-          reason: `${program} no longer declares ${reference.server}.`,
-        },
-      };
+    return evaluate(reference, found);
+  }
+
+  /**
+   * File-only resolution of many links: each origin file is read once per call, whatever the
+   * number of links to it. Results come in the order of `references`.
+   */
+  async resolveFileOnly(
+    references: readonly OriginDefinitionReference[],
+  ): Promise<OriginResolution[]> {
+    const reads = new Map<string, Promise<OriginRead>>();
+    for (const reference of references) {
+      if (!reads.has(reference.originId)) {
+        reads.set(reference.originId, this.#programs.read(reference.originId, { probe: "none" }));
+      }
     }
-    if (!entry.definition) {
-      const secrets = entry.entry.secretNames?.length ?? 0;
-      return {
-        kind: "blocked",
-        outcome: {
-          state: "unavailable",
-          failure: "authorization",
-          reason: secrets
-            ? `${program} now keeps a secret for ${reference.server} (${entry.entry.secretNames?.join(", ")}). Bastion never copies secrets: link it again directly with "Set up directly".`
-            : `${program} changed ${reference.server} so Bastion can no longer link it: ${entry.entry.reason ?? "it cannot run from Bastion"}. Link it again directly with "Set up directly".`,
-        },
-      };
-    }
-    if (definitionFingerprint(entry.definition) !== reference.fingerprint) {
-      return {
-        kind: "blocked",
-        outcome: {
-          state: "unavailable",
-          failure: "origin-changed",
-          reason: `${program} changed the command or address of ${reference.server}. Bastion runs nothing until you review it. ${REVIEW_HINT}`,
-        },
-      };
-    }
+    return Promise.all(
+      references.map(async (reference) => {
+        let read: OriginRead;
+        try {
+          read = await (reads.get(reference.originId) as Promise<OriginRead>);
+        } catch (error) {
+          return readFailure(reference, error);
+        }
+        if (read.status !== "ok") {
+          return readFailure(
+            reference,
+            new Error(read.reason ?? "This origin cannot be read now."),
+          );
+        }
+        const key = programEntryKey(reference.scope ?? null, reference.server);
+        return evaluate(reference, {
+          read,
+          entry: read.entries.find((candidate) => candidate.entry.key === key) ?? null,
+        });
+      }),
+    );
+  }
+}
+
+function readFailure(reference: OriginDefinitionReference, error: unknown): OriginResolution {
+  return {
+    kind: "blocked",
+    readFailed: true,
+    outcome: {
+      state: "unavailable",
+      failure: "not-found",
+      reason: `${originConnectionLabel(reference)}: ${redactError(error)}`,
+    },
+  };
+}
+
+function evaluate(
+  reference: OriginDefinitionReference,
+  found: { read: OriginRead; entry: ClassifiedEntry | null },
+): OriginResolution {
+  const program = found.read.origin.label;
+  const label = originConnectionLabel(reference, program);
+  const entry = found.entry;
+  if (!entry) {
     return {
-      kind: "ok",
-      target: definitionTarget(entry.definition),
-      definition: entry.definition,
-      entry,
-      label,
+      kind: "blocked",
+      outcome: {
+        state: "unavailable",
+        failure: "not-found",
+        reason: `${program} no longer declares ${reference.server}.`,
+      },
     };
   }
+  if (!entry.definition) {
+    const secrets = entry.entry.secretNames?.length ?? 0;
+    return {
+      kind: "blocked",
+      outcome: {
+        state: "unavailable",
+        failure: "authorization",
+        reason: secrets
+          ? `${program} now keeps a secret for ${reference.server} (${entry.entry.secretNames?.join(", ")}). Bastion never copies secrets: link it again directly with "Set up directly".`
+          : `${program} changed ${reference.server} so Bastion can no longer link it: ${entry.entry.reason ?? "it cannot run from Bastion"}. Link it again directly with "Set up directly".`,
+      },
+    };
+  }
+  if (definitionFingerprint(entry.definition) !== reference.fingerprint) {
+    return {
+      kind: "blocked",
+      outcome: {
+        state: "unavailable",
+        failure: "origin-changed",
+        reason: `${program} changed the command or address of ${reference.server}. Bastion runs nothing until you review it. ${REVIEW_HINT}`,
+      },
+    };
+  }
+  return {
+    kind: "ok",
+    target: definitionTarget(entry.definition),
+    definition: entry.definition,
+    entry,
+    label,
+  };
 }

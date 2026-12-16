@@ -188,6 +188,15 @@ export class ConnectionsService {
   #closed = false;
   /** The state each running test read replaced with "testing", to put back if it is stopped. */
   readonly #previous = new Map<string, ConnectionStatePatch>();
+  /**
+   * The states recheckOriginLinks set and what each replaced, so a link marked while its origin
+   * file was briefly changed comes back once the file reads as reviewed again. An entry counts
+   * only while the connection still shows exactly that state.
+   */
+  readonly #recheckSet = new Map<
+    string,
+    { previous: ConnectionStatePatch; set: ConnectionStatePatch }
+  >();
   /** The tail of each server's test-read queue (see #onServer). */
   readonly #serverQueues = new Map<string, Promise<unknown>>();
   readonly #direct: DirectConnectionsDeps | null;
@@ -454,28 +463,64 @@ export class ConnectionsService {
   }
 
   /**
-   * Reads the origin file of every linked program entry again, with the same rules as a test or
-   * call (entry, classification, fingerprint) but without running or contacting anything, so the
-   * screen shows a changed, removed or secret-bearing origin before the next Retest. Connections
-   * being tested are left alone. Returns how many changed state.
+   * Reads the origin file of every linked program entry again (each file once), with the same
+   * rules as a test or call (entry, classification, fingerprint) but without running or
+   * contacting anything, so the screen shows a changed, removed or secret-bearing origin before
+   * the next Retest. A file that cannot be read or parsed now (the owner may be mid-save) changes
+   * nothing; a state this recheck set is undone once the entry reads as reviewed again.
+   * Connections being tested are left alone. Returns how many changed state.
    */
   async recheckOriginLinks(): Promise<number> {
     const origins = this.#origins;
     if (!origins || this.#closed) return 0;
     const epoch = this.#epoch;
+    const links = this.#store
+      .list()
+      .filter(
+        (connection): connection is McpConnection & { reference: OriginDefinitionReference } =>
+          connection.reference.kind === "origin-definition" &&
+          connection.state !== "testing" &&
+          !this.#inFlight.has(connection.id),
+      );
+    if (!links.length) return 0;
+    const resolutions = await origins.resolveFileOnly(links.map((link) => link.reference));
+    if (this.#stale(epoch)) return 0;
     let changed = 0;
-    for (const connection of this.#store.list()) {
-      const reference = connection.reference;
-      if (reference.kind !== "origin-definition") continue;
-      if (connection.state === "testing" || this.#inFlight.has(connection.id)) continue;
-      const resolved = await origins.resolve(reference, { fileOnly: true });
-      if (resolved.kind !== "blocked" || this.#stale(epoch)) continue;
+    for (const [index, link] of links.entries()) {
+      const resolved = resolutions[index];
+      if (!resolved || (resolved.kind === "blocked" && resolved.readFailed)) continue;
+      const settled = (): McpConnection | null => {
+        const current = this.#store.get(link.id);
+        if (!current || current.state === "testing" || this.#inFlight.has(link.id)) return null;
+        return this.#stale(epoch) ? null : current;
+      };
+      const current = settled();
+      if (!current) continue;
+      const recorded = this.#recheckSet.get(link.id);
+      if (recorded && !samePatch(current, recorded.set)) this.#recheckSet.delete(link.id);
+      if (resolved.kind === "ok") {
+        // The entry reads as reviewed again: undo only a state this recheck itself set.
+        const own = this.#recheckSet.get(link.id);
+        if (!own) continue;
+        this.#recheckSet.delete(link.id);
+        await this.#store.setState(link.id, own.previous).catch(() => undefined);
+        changed += 1;
+        continue;
+      }
       const outcome = resolved.outcome;
-      const current = this.#store.get(connection.id);
-      if (!current || current.state === "testing" || this.#inFlight.has(connection.id)) continue;
-      if (current.state === outcome.state && current.failure === outcome.failure) continue;
-      await this.#direct?.pool.close(connection.id).catch(() => undefined);
-      await this.#store.setState(connection.id, outcome).catch(() => undefined);
+      if (samePatch(current, outcome)) continue;
+      await this.#direct?.pool.close(link.id).catch(() => undefined);
+      // A test may have started while the client closed: it owns the state then.
+      const after = settled();
+      if (!after || samePatch(after, outcome)) continue;
+      const previous = this.#recheckSet.get(link.id)?.previous ?? patchOf(after);
+      const patch = { state: outcome.state, failure: outcome.failure, reason: outcome.reason };
+      const written = await this.#store
+        .setState(link.id, outcome)
+        .then(() => true)
+        .catch(() => false);
+      if (!written) continue;
+      this.#recheckSet.set(link.id, { previous, set: patch });
       changed += 1;
     }
     if (changed && !this.#stale(epoch)) this.#emit();
@@ -562,6 +607,8 @@ export class ConnectionsService {
     if (this.#stale(epoch)) return this.#unchanged(connectionId);
     const connection = this.#store.get(connectionId);
     if (!connection) throw new Error(`Unknown connection: ${connectionId}`);
+    // A test read owns the state from here: a recheck no longer undoes what it set before.
+    this.#recheckSet.delete(connection.id);
     if (connection.state !== "testing") {
       this.#previous.set(connection.id, {
         state: connection.state,
@@ -869,20 +916,7 @@ export class ConnectionsService {
           `Connection ${connection.name} has no tool named ${toolName || "(missing)"}. Use list_connections with this connectionId.`,
         );
       }
-      return textResult(
-        true,
-        JSON.stringify({
-          connectionId: connection.id,
-          name: connection.name,
-          state: connection.state,
-          tool: {
-            name: found.name,
-            description: found.description,
-            ...(found.writes ? { writes: true } : {}),
-            inputSchema: found.inputSchema ?? { type: "object" },
-          },
-        }),
-      );
+      return textResult(true, describeText(connection, found));
     }
     if (params.tool !== "call_connection_tool") {
       return textResult(false, `Unsupported ${BASTION_CONNECTIONS_NAMESPACE} tool: ${params.tool}`);
@@ -1081,6 +1115,68 @@ function rejectedArguments(message: string): string {
 
 /** The most characters list_connections returns, well under the agents' tool-result limits. */
 export const LIST_BUDGET_CHARS = 40_000;
+
+/** describe_connection_tool's answer, at most DESCRIBE_BUDGET_CHARS long. */
+export const DESCRIBE_BUDGET_CHARS = 40_000;
+
+export function describeText(connection: McpConnection, tool: ConnectionTool): string {
+  const head = { connectionId: connection.id, name: connection.name, state: connection.state };
+  const full = JSON.stringify({
+    ...head,
+    tool: {
+      name: tool.name,
+      description: tool.description,
+      ...(tool.writes ? { writes: true } : {}),
+      inputSchema: tool.inputSchema ?? { type: "object" },
+    },
+  });
+  if (full.length <= DESCRIBE_BUDGET_CHARS) return full;
+  // Too long for one answer: the description and schema are cut, and the cut is said.
+  const note = `Truncated: this tool's description and input schema are longer than ${DESCRIBE_BUDGET_CHARS} characters. The schema below is its JSON text, cut; pass only the inputs you can read here.`;
+  const description = (tool.description ?? "").slice(0, 4_000);
+  const schema = JSON.stringify(tool.inputSchema ?? { type: "object" });
+  const shell = JSON.stringify({
+    ...head,
+    note,
+    tool: {
+      name: tool.name,
+      description,
+      ...(tool.writes ? { writes: true } : {}),
+      inputSchemaText: "",
+    },
+  });
+  // JSON escaping can grow the text; shrink until the answer fits.
+  let room = Math.max(0, DESCRIBE_BUDGET_CHARS - shell.length);
+  for (;;) {
+    const text = JSON.stringify({
+      ...head,
+      note,
+      tool: {
+        name: tool.name,
+        description,
+        ...(tool.writes ? { writes: true } : {}),
+        inputSchemaText: schema.slice(0, room),
+      },
+    });
+    if (text.length <= DESCRIBE_BUDGET_CHARS || room === 0) return text;
+    room = Math.max(0, room - (text.length - DESCRIBE_BUDGET_CHARS));
+  }
+}
+
+function samePatch(
+  current: Pick<ConnectionStatePatch, "state" | "failure" | "reason">,
+  patch: Pick<ConnectionStatePatch, "state" | "failure" | "reason">,
+): boolean {
+  return (
+    current.state === patch.state &&
+    current.failure === patch.failure &&
+    current.reason === patch.reason
+  );
+}
+
+function patchOf(connection: McpConnection): ConnectionStatePatch {
+  return { state: connection.state, failure: connection.failure, reason: connection.reason };
+}
 /** A tool description in the list is cut to this many characters. */
 const LIST_DESCRIPTION_CHARS = 160;
 

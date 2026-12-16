@@ -785,6 +785,11 @@ function MethodForm(props: MethodFormProps) {
   const [address, setAddress] = createSignal(props.address ?? "");
   const [localError, setLocalError] = createSignal("");
   const valueInputs = new Map<number, HTMLInputElement>();
+  /** The suggested Authorization row(s) switching to the sign-in dropped, to restore on return. */
+  let droppedAuthorization: {
+    rows: Array<{ index: number; row: HeaderRow }>;
+    placeholder: number | null;
+  } | null = null;
   let secretInput: HTMLInputElement | undefined;
 
   // A new method from Bastion (after a check) replaces the form: names, which values it holds.
@@ -793,6 +798,7 @@ function MethodForm(props: MethodFormProps) {
       () => props.config,
       (config) => {
         valueInputs.clear();
+        droppedAuthorization = null;
         setForm(config?.form ?? "headers");
         setRows(rowsOf(config));
         setNames({});
@@ -820,16 +826,45 @@ function MethodForm(props: MethodFormProps) {
    * drops it. A row the person filled stays, and the check explains it.
    */
   function dropUntouchedAuthorization(): void {
-    const kept = rows().filter((row) => {
+    const dropped: Array<{ index: number; row: HeaderRow }> = [];
+    const kept = rows().filter((row, index) => {
       const untouched =
         nameOf(row).trim().toLowerCase() === "authorization" &&
         !row.hasValue &&
         !(valueInputs.get(row.id)?.value ?? "");
-      if (untouched) valueInputs.delete(row.id);
+      if (untouched) {
+        valueInputs.delete(row.id);
+        dropped.push({ index, row: { ...row, name: nameOf(row) } });
+      }
       return !untouched;
     });
-    if (kept.length === rows().length) return;
-    setRows(kept.length ? kept : [{ id: nextId++, name: "", hasValue: false }]);
+    if (!dropped.length) return;
+    const placeholder = kept.length ? null : { id: nextId++, name: "", hasValue: false };
+    droppedAuthorization = { rows: dropped, placeholder: placeholder?.id ?? null };
+    setRows(placeholder ? [placeholder] : kept);
+  }
+
+  /**
+   * Back to access keys: the Authorization row the sign-in dropped by itself comes back where it
+   * was, unless the person already added one. The empty row left in its place goes.
+   */
+  function restoreDroppedAuthorization(): void {
+    const dropped = droppedAuthorization;
+    droppedAuthorization = null;
+    if (!dropped) return;
+    const hasAuthorization = rows().some(
+      (row) => nameOf(row).trim().toLowerCase() === "authorization",
+    );
+    if (hasAuthorization) return;
+    const next = rows().filter(
+      (row) =>
+        row.id !== dropped.placeholder ||
+        Boolean(nameOf(row).trim() || row.hasValue || valueInputs.get(row.id)?.value),
+    );
+    for (const { index, row } of dropped.rows) {
+      next.splice(Math.min(index, next.length), 0, { ...row, id: nextId++ });
+    }
+    setRows(next);
   }
 
   function rename(id: number, name: string): void {
@@ -1013,6 +1048,7 @@ function MethodForm(props: MethodFormProps) {
                   onChange={() => {
                     setLocalError("");
                     if (option === "login") dropUntouchedAuthorization();
+                    if (option === "headers") restoreDroppedAuthorization();
                     setForm(option);
                   }}
                 />

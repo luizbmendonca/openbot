@@ -771,6 +771,40 @@ describe("DirectAddDialog", () => {
     expect(screen.queryByLabelText("Header 2 name")).toBeNull();
   });
 
+  it("restores the dropped Authorization row when switching back to access keys", async () => {
+    renderDialog({
+      ...CHOOSE,
+      config: {
+        ...(CHOOSE.config as NonNullable<DirectAddSnapshot["config"]>),
+        headers: [
+          { name: "Authorization", hasValue: false },
+          { name: "X-Proxy-Token", hasValue: false },
+        ],
+      },
+    });
+    await fireEvent.click(screen.getByRole("radio", { name: "Sign in through the browser" }));
+    expect(screen.getByLabelText("Header 1 name")).toHaveValue("X-Proxy-Token");
+    await fireEvent.click(screen.getByRole("radio", { name: "Headers" }));
+    expect(screen.getByLabelText("Header 1 name")).toHaveValue("Authorization");
+    expect(screen.getByLabelText("Header 2 name")).toHaveValue("X-Proxy-Token");
+    expect(screen.queryByLabelText("Header 3 name")).toBeNull();
+  });
+
+  it("restores a lone dropped Authorization row in place of the empty one", async () => {
+    renderDialog({
+      ...CHOOSE,
+      config: {
+        ...(CHOOSE.config as NonNullable<DirectAddSnapshot["config"]>),
+        headers: [{ name: "Authorization", hasValue: false }],
+      },
+    });
+    await fireEvent.click(screen.getByRole("radio", { name: "Sign in through the browser" }));
+    expect(screen.getByLabelText("Header 1 name")).toHaveValue("");
+    await fireEvent.click(screen.getByRole("radio", { name: "Headers" }));
+    expect(screen.getByLabelText("Header 1 name")).toHaveValue("Authorization");
+    expect(screen.queryByLabelText("Header 2 name")).toBeNull();
+  });
+
   it("keeps an Authorization row the person filled in when switching to the sign-in", async () => {
     renderDialog({
       ...CHOOSE,

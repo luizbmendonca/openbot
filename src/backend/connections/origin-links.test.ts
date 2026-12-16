@@ -333,6 +333,66 @@ describe("linking a program origin's entry by reference", () => {
     expect(await pidCount()).toBe(before);
   });
 
+  it("leaves a link alone while its origin file cannot be parsed, and undoes its own marks", async () => {
+    await writeConfig();
+    const h = await harness();
+    const linked = await link(h);
+
+    // The owner is mid-save: a half-written file says nothing about the entry.
+    await writeFile(paths().config, '{"mcpServers": {"fake": ');
+    await expect(h.service.recheckOriginLinks()).resolves.toBe(0);
+    expect(h.service.get(linked.id)).toMatchObject({ state: "available", failure: null });
+    // A missing file neither.
+    await rm(paths().config);
+    await expect(h.service.recheckOriginLinks()).resolves.toBe(0);
+    expect(h.service.get(linked.id)).toMatchObject({ state: "available", failure: null });
+
+    // A change the recheck marked comes back once the file holds the reviewed entry again.
+    await writeConfig({
+      args: [FAKE_SERVER, "--report", paths().report, "--pids", paths().pids, "--schemaless"],
+    });
+    await expect(h.service.recheckOriginLinks()).resolves.toBe(1);
+    expect(h.service.get(linked.id)).toMatchObject({ failure: "origin-changed" });
+    await writeConfig(null);
+    await expect(h.service.recheckOriginLinks()).resolves.toBe(1);
+    expect(h.service.get(linked.id)).toMatchObject({ failure: "not-found" });
+    await writeConfig();
+    await expect(h.service.recheckOriginLinks()).resolves.toBe(1);
+    expect(h.service.get(linked.id)).toMatchObject({ state: "available", failure: null });
+    await expect(h.service.recheckOriginLinks()).resolves.toBe(0);
+  });
+
+  it("does not undo a state a test read set", async () => {
+    await writeConfig();
+    const h = await harness();
+    const linked = await link(h);
+    await writeConfig({ args: [FAKE_SERVER, "--schemaless"] });
+    await expect(h.service.test(linked.id)).resolves.toMatchObject({ failure: "origin-changed" });
+    await writeConfig();
+    await expect(h.service.recheckOriginLinks()).resolves.toBe(0);
+    expect(h.service.get(linked.id)).toMatchObject({ failure: "origin-changed" });
+  });
+
+  it("leaves a link whose test started while its client closed to that test", async () => {
+    await writeConfig();
+    const h = await harness();
+    const linked = await link(h);
+    await writeConfig({ args: [FAKE_SERVER, "--schemaless"] });
+    let testing: Promise<unknown> | undefined;
+    const close = h.pool.close.bind(h.pool);
+    vi.spyOn(h.pool, "close").mockImplementationOnce(async (id: string) => {
+      testing = h.service.test(linked.id);
+      await close(id);
+    });
+    await expect(h.service.recheckOriginLinks()).resolves.toBe(0);
+    await testing;
+    expect(h.service.get(linked.id)).toMatchObject({ failure: "origin-changed" });
+    // The test set that state, not the recheck: it stays when the file is reviewed again.
+    await writeConfig();
+    await expect(h.service.recheckOriginLinks()).resolves.toBe(0);
+    expect(h.service.get(linked.id)).toMatchObject({ failure: "origin-changed" });
+  });
+
   it("makes a removed entry, or one that gained a secret, unavailable", async () => {
     await writeConfig();
     const h = await harness();

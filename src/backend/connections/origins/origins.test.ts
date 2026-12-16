@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DirectAddSnapshot } from "../../../shared/ipc";
+import type { DirectAddSnapshot, OriginDefinitionReference } from "../../../shared/ipc";
 import type { AgentClient } from "../../agent-client";
 import { CodexOriginBridge } from "../codex-origin";
 import { ConnectionProposals } from "../connection-proposals";
@@ -18,6 +18,7 @@ import {
   type OriginDefinition,
 } from "./classify";
 import { KnownOriginsStore, ORIGINS_FILE } from "./known-origins";
+import { OriginDefinitions } from "./origin-definitions";
 import { guessedPaths, type ProgramContext, programAlias, programConfigPath } from "./paths";
 import { MAX_ORIGIN_FILE_BYTES, MAX_PROGRAM_FILE_BYTES, ProgramOrigins } from "./program-origins";
 import { parseJsonc, serverBlock } from "./readers";
@@ -1071,5 +1072,44 @@ describe("names-only display and value-free direct targets", () => {
     expect(
       definitionDisplay({ transport: "streamable-http", url: "https://u:p@x.example.com/a?b=c" }),
     ).toBe("https://x.example.com/a?b=••••");
+  });
+});
+
+describe("OriginDefinitions.resolveFileOnly", () => {
+  const ref = (originId: string, server: string): OriginDefinitionReference => ({
+    kind: "origin-definition",
+    originId,
+    program: "claude-desktop",
+    source: "~/config.json",
+    server,
+    transport: "stdio",
+    display: "node",
+    fingerprint: "x",
+  });
+
+  it("reads each origin file once per pass and marks a read failure apart", async () => {
+    const read = vi.fn(async (originId: string) =>
+      originId === "broken"
+        ? { origin: { label: "Broken" }, status: "unreadable", reason: "half written", entries: [] }
+        : { origin: { label: "Claude Desktop" }, status: "ok", reason: null, entries: [] },
+    );
+    const definitions = new OriginDefinitions({ read } as unknown as ProgramOrigins);
+    const results = await definitions.resolveFileOnly([
+      ref("one", "a"),
+      ref("one", "b"),
+      ref("broken", "c"),
+      ref("one", "d"),
+    ]);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledWith("one", { probe: "none" });
+    expect(results.map((result) => result.kind === "blocked" && result.readFailed)).toEqual([
+      undefined,
+      undefined,
+      true,
+      undefined,
+    ]);
+    expect(results[0]).toMatchObject({
+      outcome: { failure: "not-found", reason: "Claude Desktop no longer declares a." },
+    });
   });
 });
