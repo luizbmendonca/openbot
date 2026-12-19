@@ -1,0 +1,257 @@
+import { isRecord } from "../protocol";
+
+/**
+ * The event model of an agent's memory record (the "registro"): what is kept for each thing said
+ * or done in a conversation, how its identity key is built and who may read it back. Pure code:
+ * no storage, no SQL.
+ */
+
+export const MEMORY_EVENT_KINDS = [
+  "message",
+  "answer",
+  "tool_call",
+  "tool_result",
+  "marker",
+] as const;
+export type MemoryEventKind = (typeof MEMORY_EVENT_KINDS)[number];
+
+/** Who said or did it. A routine, another agent and a research result are never `person`. */
+export const MEMORY_ACTORS = [
+  "person",
+  "agent",
+  "tool",
+  "bastion",
+  "other_agent",
+  "routine",
+  "research",
+] as const;
+export type MemoryActor = (typeof MEMORY_ACTORS)[number];
+
+/**
+ * Who may read an event back: `search` events are indexed and returned everywhere; `timeline`
+ * events show in a timeline and when opened, never in a search; `trace` events are never returned
+ * to the agent.
+ */
+export const MEMORY_VISIBILITIES = ["search", "timeline", "trace"] as const;
+export type MemoryVisibility = (typeof MEMORY_VISIBILITIES)[number];
+
+/** How an event reached the record. */
+export const MEMORY_ORIGINS = ["live", "import", "sweep", "seed"] as const;
+export type MemoryOrigin = (typeof MEMORY_ORIGINS)[number];
+
+export const MEMORY_MARKER_TYPES = [
+  "compaction",
+  "session_started",
+  "session_resumed",
+  "session_replaced",
+  "provider_switch",
+] as const;
+export type MemoryMarkerType = (typeof MEMORY_MARKER_TYPES)[number];
+
+/** The values of the `types` filter of the memory tools. */
+export const MEMORY_TYPES = ["person", "agent", "tool", "other"] as const;
+export type MemoryType = (typeof MEMORY_TYPES)[number];
+
+/** Small details of an event (sender, routine key, status, `sentAt`, marker numbers), as JSON. */
+export type MemoryMeta = Record<string, unknown>;
+
+/** An event to record. */
+export interface MemoryEventInput {
+  /** Identity: a second event with the same key writes nothing. See the key builders below. */
+  key: string;
+  /** Epoch milliseconds: the service clock at capture, the original time for an import. */
+  at: number;
+  kind: MemoryEventKind;
+  actor: MemoryActor;
+  visibility: MemoryVisibility;
+  /** Defaults to `live`. */
+  origin?: MemoryOrigin;
+  turnId?: string | null;
+  callId?: string | null;
+  /** The tool's name, for a tool call or result. */
+  tool?: string | null;
+  /** The provider the agent was on. */
+  provider?: string | null;
+  /** The full original text (a tool call's arguments as JSON), never Bastion's wrapping. */
+  text: string;
+  meta?: MemoryMeta | null;
+}
+
+/** A recorded event without its text. */
+export interface MemoryEventHead {
+  /** Increasing and never reused, not gapless. Shown as `#123`; never do arithmetic on it. */
+  id: number;
+  key: string;
+  at: number;
+  kind: MemoryEventKind;
+  actor: MemoryActor;
+  visibility: MemoryVisibility;
+  origin: MemoryOrigin;
+  turnId: string | null;
+  callId: string | null;
+  tool: string | null;
+  provider: string | null;
+  meta: MemoryMeta;
+  /** Characters of the full text. */
+  length: number;
+}
+
+/** A recorded event with its full text. */
+export interface MemoryEvent extends MemoryEventHead {
+  text: string;
+}
+
+/** A recorded event as a memory tool lists it: one line of its text instead of all of it. */
+export interface MemoryEntry extends MemoryEventHead {
+  excerpt: string;
+}
+
+/** What `normalizeMemoryEvent` returns: every field present, links as null when absent. */
+export interface NormalizedMemoryEvent {
+  key: string;
+  at: number;
+  kind: MemoryEventKind;
+  actor: MemoryActor;
+  visibility: MemoryVisibility;
+  origin: MemoryOrigin;
+  turnId: string | null;
+  callId: string | null;
+  tool: string | null;
+  provider: string | null;
+  text: string;
+  meta: MemoryMeta;
+}
+
+// --- Keys ----------------------------------------------------------------------------------------
+
+/** A message (by its delivery id) or an agent answer (by its item id). */
+export function messageKey(id: string): string {
+  return `msg:${id}`;
+}
+
+/** A prompt's question (`q`) or the person's answer to it (`a`). */
+export function promptKey(requestId: string | number, part: "q" | "a"): string {
+  return `prompt:${requestId}:${part}`;
+}
+
+export function toolCallKey(turnId: string, callId: string): string {
+  return `tc:${turnId}:${callId}`;
+}
+
+export function toolResultKey(turnId: string, callId: string): string {
+  return `tr:${turnId}:${callId}`;
+}
+
+/** A marker; the discriminator tells two markers of the same type apart (a time, a thread id). */
+export function markerKey(type: MemoryMarkerType, discriminator: string | number): string {
+  return `mk:${type}:${discriminator}`;
+}
+
+// --- Visibility ----------------------------------------------------------------------------------
+
+/**
+ * The visibility a new event gets: a marker shows in timelines only, a memory tool's own call and
+ * result are a trace, everything else is searchable.
+ */
+export function visibilityFor(
+  kind: MemoryEventKind,
+  options: { memoryTool?: boolean } = {},
+): MemoryVisibility {
+  if (kind === "marker") return "timeline";
+  if (options.memoryTool && (kind === "tool_call" || kind === "tool_result")) return "trace";
+  return "search";
+}
+
+/** Whether a search may return an event of this visibility. */
+export function isSearchable(visibility: MemoryVisibility): boolean {
+  return visibility === "search";
+}
+
+/** Whether a timeline, an opened entry or its neighbours may show an event of this visibility. */
+export function isShownToAgent(visibility: MemoryVisibility): boolean {
+  return visibility !== "trace";
+}
+
+// --- Types filter --------------------------------------------------------------------------------
+
+export interface MemoryTypeRule {
+  kinds: readonly MemoryEventKind[];
+  /** Absent: any actor. */
+  actors?: readonly MemoryActor[];
+}
+
+/**
+ * What each `types` value selects: `person` what the person said, `agent` what the agent answered,
+ * `tool` tool calls and results, `other` what other agents, routines and research sent. A marker
+ * has no type: it shows only when no type is asked for.
+ */
+export const MEMORY_TYPE_RULES: Readonly<Record<MemoryType, MemoryTypeRule>> = {
+  person: { kinds: ["message"], actors: ["person"] },
+  agent: { kinds: ["answer"] },
+  tool: { kinds: ["tool_call", "tool_result"] },
+  other: { kinds: ["message"], actors: ["other_agent", "routine", "research"] },
+};
+
+/** The `types` value that selects this event, or null when none does. */
+export function memoryTypeOf(event: {
+  kind: MemoryEventKind;
+  actor: MemoryActor;
+}): MemoryType | null {
+  for (const type of MEMORY_TYPES) {
+    const rule = MEMORY_TYPE_RULES[type];
+    if (!rule.kinds.includes(event.kind)) continue;
+    if (!rule.actors || rule.actors.includes(event.actor)) return type;
+  }
+  return null;
+}
+
+export function isMemoryType(value: unknown): value is MemoryType {
+  return typeof value === "string" && (MEMORY_TYPES as readonly string[]).includes(value);
+}
+
+// --- Validation ----------------------------------------------------------------------------------
+
+function oneOf<T extends string>(values: readonly T[], value: unknown, label: string): T {
+  if (typeof value === "string" && (values as readonly string[]).includes(value)) {
+    return value as T;
+  }
+  throw new TypeError(`Invalid memory event ${label}.`);
+}
+
+function optionalText(value: unknown, label: string): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string") throw new TypeError(`Invalid memory event ${label}.`);
+  return value;
+}
+
+/**
+ * Checks an event before it is recorded and fills what is optional. Throws a TypeError that names
+ * the field at fault, never its content.
+ */
+export function normalizeMemoryEvent(input: MemoryEventInput): NormalizedMemoryEvent {
+  if (!isRecord(input)) throw new TypeError("Invalid memory event.");
+  if (typeof input.key !== "string" || !input.key) {
+    throw new TypeError("Invalid memory event key.");
+  }
+  if (typeof input.at !== "number" || !Number.isFinite(input.at)) {
+    throw new TypeError("Invalid memory event time.");
+  }
+  if (typeof input.text !== "string") throw new TypeError("Invalid memory event text.");
+  if (input.meta !== undefined && input.meta !== null && !isRecord(input.meta)) {
+    throw new TypeError("Invalid memory event meta.");
+  }
+  return {
+    key: input.key,
+    at: Math.trunc(input.at),
+    kind: oneOf(MEMORY_EVENT_KINDS, input.kind, "kind"),
+    actor: oneOf(MEMORY_ACTORS, input.actor, "actor"),
+    visibility: oneOf(MEMORY_VISIBILITIES, input.visibility, "visibility"),
+    origin: oneOf(MEMORY_ORIGINS, input.origin ?? "live", "origin"),
+    turnId: optionalText(input.turnId, "turn id"),
+    callId: optionalText(input.callId, "call id"),
+    tool: optionalText(input.tool, "tool"),
+    provider: optionalText(input.provider, "provider"),
+    text: input.text,
+    meta: input.meta ?? {},
+  };
+}
