@@ -35,6 +35,16 @@ import {
 import type { AgentProvider } from "./agent-client";
 import { type AcpCliInfo, CodexCliError } from "./cli";
 import {
+  type AcpToolCallState,
+  acpNativeToolCall,
+  acpNativeToolResult,
+  isAcpToolCallFinished,
+  isAcpToolCallRunning,
+  isOwnAcpToolCall,
+  mergeAcpToolCall,
+  type NativeToolItem,
+} from "./memory/native-tools";
+import {
   type AppServerNotification,
   type AppServerRequest,
   getString,
@@ -175,6 +185,19 @@ interface ActiveTurn {
   paragraphBreak: boolean;
   messageId: string | null;
   transcript: TranscriptTurn;
+  /** The agent's own tool calls of the turn, by call id; followed only for a person's agent. */
+  toolCalls: Map<string, NativeToolCall>;
+}
+
+/** What the agent has said about one of its own tool calls, and what was reported of it. */
+interface NativeToolCall {
+  state: AcpToolCallState;
+  /** A session update told of it. A permission request alone does not say that it ran. */
+  announced: boolean;
+  /** The call was reported. */
+  reported: boolean;
+  /** Nothing more to report: its result was, or it is one of Bastion's own tools. */
+  closed: boolean;
 }
 
 interface TranscriptTurn {
@@ -958,6 +981,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       paragraphBreak: false,
       messageId: null,
       transcript,
+      toolCalls: new Map(),
     };
     const turn = runtime.activeTurn;
     // Recorded before the prompt is sent, so a reload after a crash still finds this turn.
@@ -1013,6 +1037,12 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     const turn = runtime.activeTurn;
     if (!turn) return;
     turn.transcript.status = status;
+    // A call the agent announced and never reported as running or ended is still what it asked.
+    for (const call of turn.toolCalls.values()) {
+      if (!call.announced || call.reported || call.closed) continue;
+      call.reported = true;
+      this.#emitNativeTool(runtime, turn, acpNativeToolCall(call.state));
+    }
     this.emit("notification", {
       method: "item/completed",
       params: {
@@ -1091,6 +1121,10 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       case "tool_call":
         turn.paragraphBreak = true;
         turn.transcript.endedWithAnswer = false;
+        this.#followToolCall(runtime, update, true);
+        return;
+      case "tool_call_update":
+        this.#followToolCall(runtime, update, true);
         return;
       case "usage_update":
         // The session's context use (`used` of `size` tokens) after each model call. It has no
@@ -1111,6 +1145,66 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       default:
         return;
     }
+  }
+
+  /**
+   * Follows one of the agent's own tool calls for the agent's memory. The call is reported once
+   * the agent says it runs (its input is complete by then) or how it ended, and its result when
+   * it ends; a call still waiting when the turn ends is reported then. Only in a turn of a
+   * person's agent: never for a research child or a workflow step, and never for Bastion's own
+   * tools, which are recorded where Bastion answers them. What session/load replays never gets
+   * here: it only rebuilds the transcript. An update that is not what ACP documents reports
+   * nothing.
+   */
+  #followToolCall(runtime: ThreadRuntime, update: unknown, announced: boolean): void {
+    const turn = runtime.activeTurn;
+    const config = runtime.config;
+    if (!turn || config?.toolProfile !== "agent" || config.ephemeral) return;
+    const known = turn.toolCalls.get(getString(update, "toolCallId") ?? "");
+    if (known?.closed) return;
+    const state = mergeAcpToolCall(known?.state, update);
+    if (!state) return;
+    const call = known ?? { state, announced: false, reported: false, closed: false };
+    call.state = state;
+    call.announced ||= announced;
+    turn.toolCalls.set(state.toolCallId, call);
+    // A permission request only adds what it knows (often the title) to a later update.
+    if (!call.announced) return;
+    const close = () => {
+      call.closed = true;
+      // Nothing more is read from it: what it carried (a long output) is let go.
+      call.state = { toolCallId: state.toolCallId };
+    };
+    if (this.#isOwnTool(runtime, state)) {
+      close();
+      return;
+    }
+    if (!call.reported && (isAcpToolCallRunning(state) || isAcpToolCallFinished(state))) {
+      call.reported = true;
+      this.#emitNativeTool(runtime, turn, acpNativeToolCall(state));
+    }
+    const result = acpNativeToolResult(state);
+    if (!result) return;
+    close();
+    this.#emitNativeTool(runtime, turn, result);
+  }
+
+  /** Whether the call is to a tool Bastion serves in the session (its MCP server, `ask_user`). */
+  #isOwnTool(runtime: ThreadRuntime, state: AcpToolCallState): boolean {
+    const server = runtime.mcpServerName;
+    return isOwnAcpToolCall(state, {
+      names: [...(this.#routes.get(runtime)?.keys() ?? []), ASK_USER_TOOL],
+      server,
+      // How this agent's model sees a tool of the server, and how other agents write one.
+      prefixes: [this.#profile.mcpToolName?.(server, "") ?? "", `${server}__`, `mcp__${server}__`],
+    });
+  }
+
+  #emitNativeTool(runtime: ThreadRuntime, turn: ActiveTurn, item: NativeToolItem): void {
+    this.emit("notification", {
+      method: "item/completed",
+      params: { threadId: runtime.id, turnId: turn.id, item },
+    });
   }
 
   /** Builds the transcript from the updates session/load replays. */
@@ -1235,6 +1329,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     };
     if (!runtime || runtime.oneShot) return reject();
     const toolCall = isRecord(params) && isRecord(params.toolCall) ? params.toolCall : {};
+    this.#followToolCall(runtime, toolCall, false);
     const refusal = this.#profile.refusePermission?.(toolCall);
     if (refusal) {
       this.emit("diagnostic", refusal);

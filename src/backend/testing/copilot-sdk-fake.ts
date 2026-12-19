@@ -189,3 +189,36 @@ export function copilotEvent(
     ...(agentId ? { agentId } : {}),
   } as unknown as SessionEvent;
 }
+
+/** Copilot starts one of its tools (`tool.execution_start`). */
+export function copilotToolStart(
+  toolCallId: string,
+  toolName: string,
+  args?: unknown,
+  extra: Record<string, unknown> = {},
+): SessionEvent {
+  return copilotEvent("tool.execution_start", {
+    toolCallId,
+    toolName,
+    ...(args === undefined ? {} : { arguments: args }),
+    ...extra,
+  });
+}
+
+/**
+ * A tool ended (`tool.execution_complete`): with the text the model is given, or with an error.
+ * The event names the call, not the tool.
+ */
+export function copilotToolComplete(
+  toolCallId: string,
+  outcome: { content: string } | { error: string },
+  extra: Record<string, unknown> = {},
+): SessionEvent {
+  return copilotEvent("tool.execution_complete", {
+    toolCallId,
+    ...("error" in outcome
+      ? { success: false, error: { message: outcome.error } }
+      : { success: true, result: { content: outcome.content } }),
+    ...extra,
+  });
+}

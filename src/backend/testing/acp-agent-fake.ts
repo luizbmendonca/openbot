@@ -7,6 +7,9 @@ import {
   RequestError,
   type SessionUpdate,
   type StopReason,
+  type ToolCall,
+  type ToolCallContent,
+  type ToolCallUpdate,
 } from "@agentclientprotocol/sdk";
 import type { AcpTransport } from "../acp-rpc";
 
@@ -196,7 +199,8 @@ export class FakeAcpAgent {
           update: async (update) => {
             if (
               update.sessionUpdate === "agent_message_chunk" ||
-              update.sessionUpdate === "tool_call"
+              update.sessionUpdate === "tool_call" ||
+              update.sessionUpdate === "tool_call_update"
             ) {
               session.history.push(update);
             }
@@ -247,6 +251,27 @@ export function userChunk(text: string): SessionUpdate {
 
 export function toolCallUpdate(id: string): SessionUpdate {
   return { sessionUpdate: "tool_call", toolCallId: id, title: "tool", status: "completed" };
+}
+
+/** The agent announces one of its tool calls (`tool_call`), as running unless told otherwise. */
+export function toolCallStarted(id: string, fields: Partial<ToolCall> = {}): SessionUpdate {
+  return {
+    sessionUpdate: "tool_call",
+    toolCallId: id,
+    title: "tool",
+    status: "in_progress",
+    ...fields,
+  };
+}
+
+/** What changed in a tool call (`tool_call_update`): only the fields given. */
+export function toolCallChanged(id: string, fields: Partial<ToolCallUpdate> = {}): SessionUpdate {
+  return { sessionUpdate: "tool_call_update", ...fields, toolCallId: id };
+}
+
+/** Text as the content of a tool call. */
+export function toolCallText(text: string): ToolCallContent {
+  return { type: "content", content: { type: "text", text } };
 }
 
 /** Speaks MCP Streamable HTTP to the session's bridge, as an agent's MCP client does. */

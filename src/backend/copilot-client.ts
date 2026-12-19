@@ -20,6 +20,11 @@ import { providerUpdateCommand, qualifyCopilotModel, unqualifyModel } from "../s
 import type { AgentProvider } from "./agent-client";
 import { CodexCliError, type CopilotCliInfo, copilotSpawnEnv } from "./cli";
 import {
+  copilotNativeToolCall,
+  copilotNativeToolResult,
+  type NativeToolItem,
+} from "./memory/native-tools";
+import {
   type AppServerNotification,
   type AppServerRequest,
   getString,
@@ -146,6 +151,8 @@ interface ActiveTurn {
   started: boolean;
   /** Errors naming a message before send() returned this turn's message id. */
   unmatchedErrors: Array<Extract<SessionEvent, { type: "session.error" }>>;
+  /** Copilot's own tool calls reported for this turn and still running: their names, by call id. */
+  nativeTools: Map<string, string>;
 }
 
 interface ThreadRuntime {
@@ -154,6 +161,8 @@ interface ThreadRuntime {
   config: ThreadConfig | null;
   session: CopilotSdkSession;
   activeTurn: ActiveTurn | null;
+  /** The names Bastion's tools have in the session; a call to one is not Copilot's own tool. */
+  ownTools: Set<string>;
 }
 
 interface PendingServerRequest {
@@ -168,6 +177,8 @@ interface ToolRoute {
 
 /** Between assistant messages of one turn, so they never run together. */
 const TEXT_SEPARATOR = "\n\n";
+/** Copilot's question tool. Bastion answers it (onUserInputRequest), like one of its own tools. */
+const ASK_USER_TOOL = "ask_user";
 const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 15_000;
 const SUPPORTED_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 /** Copilot's own model routing; every plan, Copilot Free included, offers it. */
@@ -560,6 +571,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       // Replaced below, before any event can reference it.
       session: null as unknown as CopilotSdkSession,
       activeTurn: null,
+      ownTools: new Set(),
     };
     const onPermissionRequest: PermissionHandler = (request) =>
       request.managedApprovalRequired === true
@@ -665,6 +677,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       messageId: null,
       started: false,
       unmatchedErrors: [],
+      nativeTools: new Map(),
     };
     const turn = runtime.activeTurn;
     this.emit("notification", {
@@ -771,9 +784,54 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       case "session.quota_observation":
         this.#emitUsageChanged();
         return;
+      case "tool.execution_start": {
+        const turn = this.#nativeToolTurn(runtime);
+        // What a sub-agent or a program calls is an internal of the tool that runs it.
+        if (!turn || event.data.parentToolCallId || event.data.programToolCallId) return;
+        // Bastion's own tools and questions to the person are recorded where Bastion answers them.
+        const name = event.data.toolName;
+        if (runtime.ownTools.has(name) || name === ASK_USER_TOOL) return;
+        const call = copilotNativeToolCall(event.data);
+        if (!call) return;
+        turn.nativeTools.set(call.id, call.name);
+        this.#emitNativeTool(runtime, turn, call);
+        return;
+      }
+      case "tool.execution_complete": {
+        const turn = this.#nativeToolTurn(runtime);
+        // Only the result of a call reported in this turn: the event itself names no tool.
+        const name = turn?.nativeTools.get(event.data.toolCallId);
+        if (!turn || name === undefined) return;
+        turn.nativeTools.delete(event.data.toolCallId);
+        const result = copilotNativeToolResult(event.data, name);
+        if (result) this.#emitNativeTool(runtime, turn, result);
+        return;
+      }
       default:
         return;
     }
+  }
+
+  /**
+   * The turn that Copilot's own tool calls are reported for: only in a person's agent, never in
+   * a research child, a workflow step or a session read for its history, and only once the
+   * turn's prompt runs, so a late event of an earlier turn is not taken for this one's.
+   */
+  #nativeToolTurn(runtime: ThreadRuntime): ActiveTurn | null {
+    const config = runtime.config;
+    if (config?.toolProfile !== "agent" || config.ephemeral) return null;
+    return runtime.activeTurn?.started ? runtime.activeTurn : null;
+  }
+
+  /**
+   * Reports one of Copilot's own tool calls, or its result, for the agent's memory. An
+   * interrupted turn leaves a call without a result.
+   */
+  #emitNativeTool(runtime: ThreadRuntime, turn: ActiveTurn, item: NativeToolItem): void {
+    this.emit("notification", {
+      method: "item/completed",
+      params: { threadId: runtime.id, turnId: turn.id, item },
+    });
   }
 
   #emitUsageChanged(): void {
@@ -915,6 +973,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         add(null, descriptor);
       }
     }
+    runtime.ownTools = new Set(routes.keys());
     return tools;
   }
 

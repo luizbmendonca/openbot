@@ -16,7 +16,15 @@ import {
 import { LoopbackMcpBridge } from "./acp-mcp-bridge";
 import { GEMINI_ACP_PROFILE } from "./gemini-agent";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
-import { FakeAcpAgent, textChunk, toolCallUpdate, userChunk } from "./testing/acp-agent-fake";
+import {
+  FakeAcpAgent,
+  textChunk,
+  toolCallChanged,
+  toolCallStarted,
+  toolCallText,
+  toolCallUpdate,
+  userChunk,
+} from "./testing/acp-agent-fake";
 
 const CLI = { executable: "/Users/person/.local/bin/agy", version: "1.5.28", args: ["acp"] };
 let root: string;
@@ -130,6 +138,25 @@ function promptTexts(agent: FakeAcpAgent): string[] {
   return agent.requests
     .filter((request) => request.method === "session/prompt")
     .map((request) => (request.params as { prompt: Array<{ text: string }> }).prompt[0].text);
+}
+
+/** What every item/completed notification carried, in order. */
+function completedItems(
+  h: Harness,
+): Array<{ threadId: string; turnId: string; item: Record<string, unknown> }> {
+  return h.notifications
+    .filter((notification) => notification.method === "item/completed")
+    .map(
+      (notification) =>
+        notification.params as { threadId: string; turnId: string; item: Record<string, unknown> },
+    );
+}
+
+/** The native tool calls and results reported, in order. */
+function toolItems(h: Harness): Array<Record<string, unknown>> {
+  return completedItems(h)
+    .map((params) => params.item)
+    .filter((item) => item.type === "toolCall" || item.type === "toolResult");
 }
 
 function completion(h: Harness, turnId: string): AppServerNotification | undefined {
@@ -944,6 +971,525 @@ describe("AcpAgentClient", () => {
     expect(h.agent.requests.find((r) => r.method === "session/new")?.params).toMatchObject({
       mcpServers: [],
     });
+  });
+});
+
+describe("AcpAgentClient native tools", () => {
+  const SHELL = "run_shell_command-1765700000000-1";
+  const PERMISSION_OPTIONS = [
+    { optionId: "proceed_once", name: "Once", kind: "allow_once" },
+    { optionId: "cancel", name: "Cancel", kind: "reject_once" },
+  ];
+
+  /** Runs one turn of a person's agent with this script and waits for its end. */
+  async function runTurn(
+    h: Harness,
+    script: FakeAcpAgent["onPrompt"],
+    overrides: Record<string, unknown> = {},
+  ): Promise<string> {
+    h.agent.onPrompt = script;
+    const threadId = await startThread(h, overrides);
+    await h.client.request("turn/start", turnStart(threadId, "Go", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    return threadId;
+  }
+
+  it("reports one of the agent's own tool calls and its result as two linked items", async () => {
+    const h = await harness();
+    const threadId = await runTurn(h, async (context) => {
+      await context.update(
+        toolCallStarted(SHELL, {
+          title: "ls -la",
+          kind: "execute",
+          rawInput: { command: "ls -la", description: "List files" },
+        }),
+      );
+      await context.update(
+        toolCallChanged(SHELL, { status: "completed", content: [toolCallText("file-a\nfile-b")] }),
+      );
+      await context.update(textChunk("Two files."));
+      return "end_turn";
+    });
+    // In the order they happened: the call, its result, then the answer.
+    expect(completedItems(h)).toEqual([
+      {
+        threadId,
+        turnId: "turn-1",
+        item: {
+          type: "toolCall",
+          id: SHELL,
+          name: "ls -la",
+          input: { command: "ls -la", description: "List files" },
+        },
+      },
+      {
+        threadId,
+        turnId: "turn-1",
+        item: {
+          type: "toolResult",
+          id: `${SHELL}:result`,
+          callId: SHELL,
+          name: "ls -la",
+          output: "file-a\nfile-b",
+          isError: false,
+        },
+      },
+      {
+        threadId,
+        turnId: "turn-1",
+        item: { id: "turn-1:assistant", type: "agentMessage", text: "Two files." },
+      },
+    ]);
+    expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "completed" } });
+  });
+
+  it("records an agent that sends no raw input by its title, kind and files", async () => {
+    const h = await harness();
+    const file = join(root, "notes.md");
+    await runTurn(h, async (context) => {
+      await context.update(
+        toolCallStarted("replace-1765700000000-2", {
+          title: "Edit notes.md",
+          kind: "edit",
+          locations: [{ path: file }],
+          content: [],
+        }),
+      );
+      await context.update(
+        toolCallChanged("replace-1765700000000-2", {
+          status: "completed",
+          content: [{ type: "diff", path: file, oldText: "milk", newText: "oat milk" }],
+        }),
+      );
+      return "end_turn";
+    });
+    expect(toolItems(h)).toEqual([
+      {
+        type: "toolCall",
+        id: "replace-1765700000000-2",
+        name: "Edit notes.md",
+        input: { title: "Edit notes.md", kind: "edit", locations: [{ path: file }] },
+      },
+      {
+        type: "toolResult",
+        id: "replace-1765700000000-2:result",
+        callId: "replace-1765700000000-2",
+        name: "Edit notes.md",
+        output: `[diff ${file}]\n--- before\nmilk\n+++ after\noat milk`,
+        isError: false,
+      },
+    ]);
+  });
+
+  it("waits for the input of a call that is still pending, and names it as the agent does", async () => {
+    const h = await harness();
+    await runTurn(h, async (context) => {
+      // The input is still streaming: nothing to record yet.
+      await context.update(
+        toolCallStarted("call_1", {
+          name: "bash",
+          title: "Run a command",
+          kind: "execute",
+          status: "pending",
+          rawInput: {},
+        }),
+      );
+      await context.update(
+        toolCallChanged("call_1", {
+          status: "in_progress",
+          title: "npm test",
+          rawInput: { command: "npm test" },
+        }),
+      );
+      // No content: the raw output is the result.
+      await context.update(
+        toolCallChanged("call_1", {
+          status: "completed",
+          rawOutput: { exitCode: 0, stdout: "12 passed\n" },
+        }),
+      );
+      return "end_turn";
+    });
+    expect(toolItems(h)).toEqual([
+      { type: "toolCall", id: "call_1", name: "bash", input: { command: "npm test" } },
+      {
+        type: "toolResult",
+        id: "call_1:result",
+        callId: "call_1",
+        name: "bash",
+        output: '{"exitCode":0,"stdout":"12 passed\n"}',
+        isError: false,
+      },
+    ]);
+  });
+
+  it("names a call that asked for permission by what the request said of it", async () => {
+    const h = await harness();
+    const file = join(root, "notes.md");
+    const call = "write_file-1765700000000-1";
+    let permission: unknown;
+    await runTurn(h, async (context) => {
+      // Antigravity asks first, and tells of the call itself only when it ends.
+      permission = await context.requestPermission(PERMISSION_OPTIONS, {
+        toolCallId: call,
+        title: "Write notes.md",
+        kind: "edit",
+        status: "pending",
+        locations: [{ path: file }],
+      });
+      await context.update(
+        toolCallChanged(call, {
+          status: "completed",
+          content: [{ type: "diff", path: file, oldText: null, newText: "remember the milk" }],
+        }),
+      );
+      return "end_turn";
+    });
+    expect(permission).toEqual({ outcome: { outcome: "selected", optionId: "proceed_once" } });
+    expect(toolItems(h)).toEqual([
+      {
+        type: "toolCall",
+        id: call,
+        name: "Write notes.md",
+        input: { title: "Write notes.md", kind: "edit", locations: [{ path: file }] },
+      },
+      {
+        type: "toolResult",
+        id: `${call}:result`,
+        callId: call,
+        name: "Write notes.md",
+        output: `[diff ${file}]\n+++ after\nremember the milk`,
+        isError: false,
+      },
+    ]);
+  });
+
+  it("records a call the agent tells of only when it ends", async () => {
+    const h = await harness();
+    await runTurn(h, async (context) => {
+      await context.update(
+        toolCallChanged("call_9", {
+          status: "completed",
+          title: "Search the web",
+          kind: "fetch",
+          rawInput: { query: "bastion memory" },
+          content: [toolCallText("3 results")],
+        }),
+      );
+      return "end_turn";
+    });
+    expect(toolItems(h)).toEqual([
+      {
+        type: "toolCall",
+        id: "call_9",
+        name: "Search the web",
+        input: { query: "bastion memory" },
+      },
+      {
+        type: "toolResult",
+        id: "call_9:result",
+        callId: "call_9",
+        name: "Search the web",
+        output: "3 results",
+        isError: false,
+      },
+    ]);
+  });
+
+  it("reports a failing tool as an error result with its error text", async () => {
+    const h = await harness();
+    await runTurn(h, async (context) => {
+      await context.update(toolCallStarted(SHELL, { title: "ls missing", kind: "execute" }));
+      await context.update(
+        toolCallChanged(SHELL, {
+          status: "failed",
+          content: [toolCallText("ls: cannot access 'missing': No such file or directory")],
+        }),
+      );
+      return "end_turn";
+    });
+    expect(toolItems(h)[1]).toEqual({
+      type: "toolResult",
+      id: `${SHELL}:result`,
+      callId: SHELL,
+      name: "ls missing",
+      output: "ls: cannot access 'missing': No such file or directory",
+      isError: true,
+    });
+  });
+
+  it("passes a 300,000-character output through in full", async () => {
+    const h = await harness();
+    const output = `${"a line of the log with words\n".repeat(11_000)}last line`;
+    expect(output.length).toBeGreaterThan(300_000);
+    await runTurn(h, async (context) => {
+      await context.update(toolCallStarted(SHELL, { title: "cat build.log", kind: "execute" }));
+      await context.update(
+        toolCallChanged(SHELL, { status: "completed", content: [toolCallText(output)] }),
+      );
+      return "end_turn";
+    });
+    const result = toolItems(h)[1] as { output: string; isError: boolean };
+    expect(result.output).toBe(output);
+    expect(result.isError).toBe(false);
+  });
+
+  it("keeps an image a tool returns as a placeholder, never as its data", async () => {
+    const h = await harness();
+    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ".repeat(60);
+    await runTurn(h, async (context) => {
+      await context.update(toolCallStarted("call_1", { title: "Take a screenshot" }));
+      await context.update(
+        toolCallChanged("call_1", {
+          status: "completed",
+          content: [
+            toolCallText("Screenshot taken."),
+            { type: "content", content: { type: "image", data, mimeType: "image/png" } },
+          ],
+        }),
+      );
+      return "end_turn";
+    });
+    expect(toolItems(h)[1]).toMatchObject({
+      output: "Screenshot taken.\n[image image/png]",
+      isError: false,
+    });
+    expect(JSON.stringify(h.notifications)).not.toContain(data.slice(0, 40));
+  });
+
+  it("reports each call and each result once, whatever the agent repeats", async () => {
+    const h = await harness();
+    await runTurn(h, async (context) => {
+      await context.update(toolCallStarted(SHELL, { title: "npm test", kind: "execute" }));
+      // Progress while it runs, then its end, told twice.
+      await context.update(
+        toolCallChanged(SHELL, { status: "in_progress", content: [toolCallText("1 of 12")] }),
+      );
+      await context.update(
+        toolCallChanged(SHELL, { status: "completed", content: [toolCallText("12 passed")] }),
+      );
+      await context.update(
+        toolCallChanged(SHELL, { status: "completed", content: [toolCallText("12 passed")] }),
+      );
+      await context.update(
+        toolCallStarted(SHELL, { title: "npm test", kind: "execute", status: "completed" }),
+      );
+      return "end_turn";
+    });
+    expect(toolItems(h)).toEqual([
+      {
+        type: "toolCall",
+        id: SHELL,
+        name: "npm test",
+        input: { title: "npm test", kind: "execute" },
+      },
+      {
+        type: "toolResult",
+        id: `${SHELL}:result`,
+        callId: SHELL,
+        name: "npm test",
+        output: "12 passed",
+        isError: false,
+      },
+    ]);
+  });
+
+  it("does not report Bastion's own tools, which reach it through item/tool/call", async () => {
+    const h = await harness();
+    h.client.on("request", (request) => {
+      if (request.method === "item/tool/call") {
+        h.client.respond(request.id, {
+          success: true,
+          contentItems: [{ type: "inputText", text: "Sent." }],
+        });
+      }
+      if (request.method === "item/tool/requestUserInput") {
+        h.client.respond(request.id, { answers: { "question-0": { answers: ["B"] } } });
+      }
+    });
+    await runTurn(h, async (context) => {
+      // Antigravity: the call's id starts with the name its model called; the title is the input.
+      const send = "mcp_bastion_openbot__send_message-1765700000000-1";
+      await context.update(toolCallStarted(send, { title: '{"text":"hi"}', kind: "other" }));
+      await context.callTool("openbot__send_message", { text: "hi" });
+      await context.update(
+        toolCallChanged(send, { status: "completed", content: [toolCallText("Sent.")] }),
+      );
+      // Grok Build: the name may come only in the title.
+      await context.update(toolCallStarted("call_7", { title: "bastion__openbot_browser__open" }));
+      await context.update(
+        toolCallChanged("call_7", { status: "failed", content: [toolCallText("No page.")] }),
+      );
+      // The question tool Bastion serves: the prompt records the question and the answer.
+      const ask = "mcp_bastion_ask_user-1765700000000-2";
+      await context.update(toolCallStarted(ask, { title: "Which one?", status: "pending" }));
+      await context.callTool("ask_user", { question: "Which one?" });
+      await context.update(
+        toolCallChanged(ask, { status: "completed", content: [toolCallText("B")] }),
+      );
+      // Asked for, never run: not reported at the end of the turn either.
+      await context.update(
+        toolCallStarted("mcp_bastion_openbot_browser__open-1765700000000-3", {
+          title: "{}",
+          status: "pending",
+        }),
+      );
+      // One of the agent's own is still reported, also when its command mentions such a tool.
+      const grep = "run_shell_command-1765700000000-4";
+      await context.update(
+        toolCallStarted(grep, { title: "grep -rn ask_user src", kind: "execute" }),
+      );
+      await context.update(
+        toolCallChanged(grep, { status: "completed", content: [toolCallText("src/a.ts:3")] }),
+      );
+      return "end_turn";
+    });
+    expect(toolItems(h).map((item) => item.id)).toEqual([
+      "run_shell_command-1765700000000-4",
+      "run_shell_command-1765700000000-4:result",
+    ]);
+    // Bastion's own tools went the way they are recorded.
+    expect(h.requests.map((request) => request.method)).toEqual([
+      "item/tool/call",
+      "item/tool/requestUserInput",
+    ]);
+  });
+
+  it("reports nothing for a research child, a workflow step or any other one-turn session", async () => {
+    for (const profile of [
+      { toolProfile: "research-child" },
+      { toolProfile: "workflow-step" },
+      {},
+    ]) {
+      const h = await harness();
+      const threadId = await runTurn(
+        h,
+        async (context) => {
+          await context.update(toolCallStarted(SHELL, { title: "ls", kind: "execute" }));
+          await context.update(
+            toolCallChanged(SHELL, { status: "completed", content: [toolCallText("file-a")] }),
+          );
+          // Still waiting when the turn ends.
+          await context.update(
+            toolCallStarted("read_file-1765700000000-2", {
+              title: "Read a.md",
+              kind: "read",
+              status: "pending",
+            }),
+          );
+          await context.update(textChunk("Done."));
+          return "end_turn";
+        },
+        { ...profile, ephemeral: true },
+      );
+      expect(completedItems(h)).toEqual([
+        {
+          threadId,
+          turnId: "turn-1",
+          item: { id: "turn-1:assistant", type: "agentMessage", text: "Done." },
+        },
+      ]);
+    }
+  });
+
+  it("reports nothing while session/load replays a history", async () => {
+    const agent = new FakeAcpAgent();
+    const first = await harness({ agent });
+    const threadId = await runTurn(first, async (context) => {
+      await context.update(toolCallStarted(SHELL, { title: "ls", kind: "execute" }));
+      await context.update(
+        toolCallChanged(SHELL, { status: "completed", content: [toolCallText("file-a")] }),
+      );
+      await context.update(textChunk("One file."));
+      return "end_turn";
+    });
+    expect(toolItems(first).map((item) => item.id)).toEqual([SHELL, `${SHELL}:result`]);
+    await first.client.stop();
+
+    // After a restart the agent replays the conversation, tool calls included: history, not news.
+    const second = await harness({ agent });
+    expect(agent.sessions.get(threadId)?.history.map((update) => update.sessionUpdate)).toEqual([
+      "user_message_chunk",
+      "tool_call",
+      "tool_call_update",
+      "agent_message_chunk",
+    ]);
+    await second.client.request("thread/read", { threadId, includeTurns: true });
+    await second.client.request("thread/resume", { threadId, ...startParams() });
+    expect(agent.requests.filter((request) => request.method === "session/load")).toHaveLength(2);
+    expect(completedItems(second)).toEqual([]);
+
+    // A tool call of the next turn is reported as usual.
+    const next = "run_shell_command-1765700000000-9";
+    agent.onPrompt = async (context) => {
+      await context.update(toolCallStarted(next, { title: "pwd", kind: "execute" }));
+      await context.update(
+        toolCallChanged(next, { status: "completed", content: [toolCallText(root)] }),
+      );
+      return "end_turn";
+    };
+    await second.client.request("turn/start", turnStart(threadId, "Where", "turn-2"));
+    await waitFor(() => Boolean(completion(second, "turn-2")));
+    expect(toolItems(second).map((item) => item.id)).toEqual([next, `${next}:result`]);
+  });
+
+  it("leaves a call without a result when the turn is interrupted", async () => {
+    const h = await harness();
+    h.agent.onPrompt = async (context) => {
+      await context.update(toolCallStarted(SHELL, { title: "sleep 600", kind: "execute" }));
+      // Announced, and still waiting for its turn to run.
+      await context.update(
+        toolCallStarted("read_file-1765700000000-2", {
+          title: "Read notes.md",
+          kind: "read",
+          status: "pending",
+        }),
+      );
+      await context.cancelled;
+      return "cancelled";
+    };
+    const threadId = await startThread(h);
+    await h.client.request("turn/start", turnStart(threadId, "Wait", "turn-1"));
+    await waitFor(() => toolItems(h).length === 1);
+    await h.client.request("turn/interrupt", { threadId, turnId: "turn-1" });
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "interrupted" } });
+    // The running call as soon as it ran, the waiting one when the turn ended; no result.
+    expect(completedItems(h).map((params) => params.item)).toEqual([
+      {
+        type: "toolCall",
+        id: SHELL,
+        name: "sleep 600",
+        input: { title: "sleep 600", kind: "execute" },
+      },
+      {
+        type: "toolCall",
+        id: "read_file-1765700000000-2",
+        name: "Read notes.md",
+        input: { title: "Read notes.md", kind: "read" },
+      },
+      { id: "turn-1:assistant", type: "agentMessage", text: "" },
+    ]);
+  });
+
+  it("ignores tool call updates that are not what ACP documents", async () => {
+    const h = await harness();
+    await runTurn(h, async (context) => {
+      await context.update({ sessionUpdate: "tool_call_update" } as never);
+      await context.update({ sessionUpdate: "tool_call_update", toolCallId: 7 } as never);
+      await context.update({
+        sessionUpdate: "tool_call",
+        toolCallId: "",
+        title: "No id",
+        status: "completed",
+      } as never);
+      await context.update(textChunk("Fine."));
+      return "end_turn";
+    });
+    expect(completedItems(h).map((params) => params.item)).toEqual([
+      { id: "turn-1:assistant", type: "agentMessage", text: "Fine." },
+    ]);
+    expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "completed" } });
   });
 });
 
