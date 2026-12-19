@@ -1,4 +1,13 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  children,
+  createMemo,
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { APP_NAME } from "../../../shared/branding";
 import type {
   AgentProviderId,
@@ -21,8 +30,9 @@ import {
   fallbackProviderState,
   providerAccountLabel,
 } from "../provider-display";
+import { BastionMark } from "./BastionMark";
 import { MacPermissions } from "./MacPermissions";
-import { BetaBadge, providerStatusLabel } from "./ProviderPicker";
+import { BetaBadge, providerStatusLabel } from "./ProviderBadges";
 
 interface ProvidersPanelProps {
   agentStatus: AgentStatus;
@@ -33,11 +43,21 @@ interface ProvidersPanelProps {
   onSetDefault: (provider: AgentProviderId) => Promise<void>;
   /** Checks a provider again, bypassing its retry cooldown. */
   onRetryProvider: (provider: AgentProviderId) => Promise<void>;
-  onClose: () => void;
+  /**
+   * "manage" is the Providers screen. "setup" is first-run setup: the person adds one or more
+   * providers before starting, and `footer` holds its Continue button.
+   */
+  variant?: "manage" | "setup";
+  /** Closes the Providers screen; Escape calls it too. Setup has no close. */
+  onClose?: () => void;
+  /** Replaces the Close button. */
+  footer?: JSX.Element;
+  /** While the owner of the panel saves, the cards take no action. */
+  locked?: boolean;
 }
 
 /** Where a provider's card is listed. */
-type ProviderSection = "connected" | "not-checked" | "add";
+type ProviderSection = "connected" | "checking" | "not-checked" | "add";
 
 interface ProviderEntry {
   id: AgentProviderId;
@@ -54,7 +74,9 @@ const COPY_FEEDBACK_MS = 1_400;
 function sectionOf(state: AgentProviderState): ProviderSection {
   if (state === "available") return "connected";
   // Installed or not, Bastion has not looked at these yet: it checks them when an agent uses one.
-  if (state === "not-started" || state === "checking") return "not-checked";
+  // Bastion is checking these now, at start or because an agent uses one.
+  if (state === "checking") return "checking";
+  if (state === "not-started") return "not-checked";
   return "add";
 }
 
@@ -64,6 +86,8 @@ function sectionOf(state: AgentProviderState): ProviderSection {
  * Each section is a list of provider cards, so other kinds of provider can get their own section.
  */
 export function ProvidersPanel(props: ProvidersPanelProps) {
+  const setup = () => props.variant === "setup";
+  const footer = children(() => props.footer);
   const [expanded, setExpanded] = createSignal<ReadonlySet<AgentProviderId>>(new Set());
   const [checking, setChecking] = createSignal<ReadonlySet<AgentProviderId>>(new Set());
   const [cardErrors, setCardErrors] = createSignal<Partial<Record<AgentProviderId, string>>>({});
@@ -103,6 +127,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
         .map((entry) => entry.id),
     );
   const connected = idsIn("connected");
+  const checkingNow = idsIn("checking");
   const notChecked = idsIn("not-checked");
   const toAdd = idsIn("add");
   const entryOf = (id: AgentProviderId) =>
@@ -151,7 +176,8 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
     setNotice("");
     try {
       await props.onSetDefault(id);
-      setNotice(`New agents will use ${AGENT_PROVIDERS[id].label}.`);
+      // Setup states the default in its own summary.
+      if (!setup()) setNotice(`New agents will use ${AGENT_PROVIDERS[id].label}.`);
     } catch (cause) {
       setError(errorMessage(cause, `${APP_NAME} could not save your default provider.`));
     } finally {
@@ -197,10 +223,10 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
     // Escape closes this panel only: caught first, it never reaches the window's other handlers
     // (the conversation's browser panel, the sidebar's menus).
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || !props.onClose) return;
       event.stopImmediatePropagation();
       event.preventDefault();
-      props.onClose();
+      props.onClose?.();
     };
     window.addEventListener("focus", handleFocus);
     window.addEventListener("keydown", handleKeyDown, { capture: true });
@@ -218,6 +244,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
     const label = AGENT_PROVIDERS[id].label;
     const isConnected = () => entry().state === "available";
     const notCheckedYet = () => sectionOfEntry(entry()) === "not-checked";
+    const inChecking = () => sectionOfEntry(entry()) === "checking";
     const isDefault = () => props.preferredProvider === id;
     const open = () => !isConnected() && expanded().has(id);
     const busy = () => checking().has(id) || entry().state === "checking";
@@ -260,7 +287,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
         class="provider-card-action"
         classList={{ "provider-card-connect": notCheckedYet() }}
         aria-label={notCheckedYet() ? `Check ${label} now` : `Check ${label} again`}
-        disabled={busy()}
+        disabled={busy() || props.locked}
         onClick={() => void check(id)}
       >
         {busy() ? "Checking…" : notCheckedYet() ? "Check now" : "Check again"}
@@ -297,13 +324,19 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
               {capabilitySummary(entry().status?.capabilities ?? entry().definition.capabilities)}
             </small>
             <Show when={!isConnected() && entry().status?.message}>
-              {(message) => <small class="provider-card-message">{message()}</small>}
+              {(message) => (
+                <small class="provider-card-message">
+                  <MessageWithCode text={message()} />
+                </small>
+              )}
             </Show>
             <Show when={notCheckedYet()}>
               <small class="provider-card-message">
                 {busy()
                   ? `${APP_NAME} is checking ${label}…`
-                  : `${APP_NAME} checks ${label} when an agent uses it.`}
+                  : setup()
+                    ? `Check ${label} now to add it.`
+                    : `${APP_NAME} checks ${label} when an agent uses it.`}
               </small>
             </Show>
           </span>
@@ -322,7 +355,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
                   type="button"
                   class="provider-card-action"
                   aria-label={`Make ${label} the default for new agents`}
-                  disabled={savingDefault() !== null}
+                  disabled={savingDefault() !== null || props.locked}
                   onClick={() => void makeDefault(id)}
                 >
                   {savingDefault() === id ? "Saving…" : "Make default"}
@@ -345,7 +378,7 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
               {open() ? "Hide steps" : "How to connect"}
             </button>
           </Show>
-          <Show when={!isConnected() && !notCheckedYet()}>
+          <Show when={!isConnected() && !notCheckedYet() && !inChecking()}>
             <button
               type="button"
               class="provider-card-action provider-card-connect"
@@ -426,20 +459,46 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
         tabIndex={-1}
       >
         <header class="initial-setup-header">
-          <p class="initial-setup-eyebrow">{APP_NAME}</p>
-          <h1 id="providers-title">Providers</h1>
-          <p id="providers-description" class="initial-setup-intro">
-            The AI providers your agents run on. {APP_NAME} uses each provider's own app on this
-            computer and the account you signed in with there.
-          </p>
+          <Show when={setup()} fallback={<p class="initial-setup-eyebrow">{APP_NAME}</p>}>
+            <p class="initial-setup-eyebrow">
+              <BastionMark />
+              {APP_NAME} setup
+            </p>
+          </Show>
+          <h1 id="providers-title">{setup() ? "Add your providers" : "Providers"}</h1>
+          <Show
+            when={setup()}
+            fallback={
+              <p id="providers-description" class="initial-setup-intro">
+                The AI providers your agents run on. {APP_NAME} uses each provider's own app on this
+                computer and the account you signed in with there.
+              </p>
+            }
+          >
+            <p id="providers-description" class="initial-setup-intro">
+              The AI providers your agents run on. Connect at least one to start. You can add as
+              many as you like, now or later from Providers, and each agent can use a different one.
+            </p>
+          </Show>
         </header>
 
         <section class="providers-section" aria-labelledby="providers-connected-title">
-          <h2 id="providers-connected-title">Connected</h2>
+          <h2>
+            <span id="providers-connected-title">Connected</span>
+            <Show when={connected().length}>
+              <span class="providers-section-count" aria-hidden="true">
+                {connected().length}
+              </span>
+            </Show>
+          </h2>
           <Show
             when={connected().length}
             fallback={
-              <p class="connections-empty">No provider is connected yet. Connect one below.</p>
+              <p class="connections-empty">
+                {setup()
+                  ? "No provider is connected yet. Connect at least one below to continue."
+                  : "No provider is connected yet. Connect one below."}
+              </p>
             }
           >
             <ul class="provider-card-list">
@@ -447,6 +506,15 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
             </ul>
           </Show>
         </section>
+
+        <Show when={checkingNow().length}>
+          <section class="providers-section" aria-labelledby="providers-checking-title">
+            <h2 id="providers-checking-title">Checking</h2>
+            <ul class="provider-card-list">
+              <For each={checkingNow()}>{(id) => <ProviderCard id={id} />}</For>
+            </ul>
+          </section>
+        </Show>
 
         <Show when={notChecked().length}>
           <section class="providers-section" aria-labelledby="providers-not-checked-title">
@@ -458,12 +526,14 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
         </Show>
 
         <section class="providers-section" aria-labelledby="providers-add-title">
-          <h2 id="providers-add-title">Add a provider</h2>
+          <h2 id="providers-add-title">
+            {connected().length ? "Add more providers" : "Add a provider"}
+          </h2>
           <Show
             when={toAdd().length}
             fallback={
               <p class="connections-empty">
-                {notChecked().length
+                {notChecked().length || checkingNow().length
                   ? "Every other provider is connected or not checked yet."
                   : "Every provider is connected."}
               </p>
@@ -490,13 +560,34 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
           </p>
         </Show>
 
-        <div class="initial-setup-actions">
-          <button type="button" class="initial-setup-secondary" onClick={() => props.onClose()}>
-            Close
-          </button>
-        </div>
+        <Show
+          when={footer()}
+          fallback={
+            <div class="initial-setup-actions">
+              <button
+                type="button"
+                class="initial-setup-secondary"
+                onClick={() => props.onClose?.()}
+              >
+                Close
+              </button>
+            </div>
+          }
+        >
+          {footer()}
+        </Show>
       </section>
     </main>
+  );
+}
+
+/** A provider message, with its `quoted` commands shown as code. */
+function MessageWithCode(props: { text: string }) {
+  const parts = () => props.text.split("`");
+  return (
+    <Show when={parts().length % 2 === 1} fallback={props.text}>
+      <For each={parts()}>{(part, index) => (index() % 2 === 1 ? <code>{part}</code> : part)}</For>
+    </Show>
   );
 }
 
