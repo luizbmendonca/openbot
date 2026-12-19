@@ -1,4 +1,7 @@
 import type { ConversationSnapshot } from "./ipc";
+import type { Routine } from "./routines";
+import { isTimeZone, minuteOfDay } from "./schedule-time";
+import { roundPlan, roundSourceIssue } from "./workflow-rounds";
 
 /**
  * What the list shows for a workflow. It is derived (see workflowState): a workflow that asks for
@@ -46,7 +49,7 @@ export interface WorkflowVersion extends WorkflowDefinition {
   activatedAt: string;
 }
 
-export type WorkflowReviewReason = "routine-deleted" | "agent-deleted";
+export type WorkflowReviewReason = "routine-deleted" | "agent-deleted" | "routine-ineligible";
 
 export interface Workflow {
   id: string;
@@ -236,6 +239,8 @@ export const WORKFLOW_RUN_STATE_LABELS: Record<WorkflowRunState, string> = {
 export const WORKFLOW_REVIEW_REASONS: Record<WorkflowReviewReason, string> = {
   "routine-deleted": "The routine this workflow uses was deleted. Choose another and activate.",
   "agent-deleted": "The agent this workflow asks was deleted. Choose another and activate.",
+  "routine-ineligible":
+    "A routine this workflow waits for no longer runs once a day at one time. Change its schedule, or choose another and activate.",
 };
 
 /** What the editor says of a draft that names something deleted; its activation is blocked. */
@@ -244,9 +249,13 @@ export const WORKFLOW_DRAFT_PROBLEMS: Record<WorkflowReviewReason, string> = {
     "The routine this draft uses was deleted. Choose another before activating; the active version is not affected.",
   "agent-deleted":
     "The agent this draft asks was deleted. Choose another before activating; the active version is not affected.",
+  "routine-ineligible":
+    "A routine this draft waits for no longer runs once a day at one time. Change its schedule or choose another before activating; the active version is not affected.",
 };
 
 export const WORKFLOW_NAME_MAX = 120;
+/** Most routines one workflow waits for. */
+export const WORKFLOW_INPUTS_MAX = 8;
 export const WORKFLOW_REQUEST_MAX = 100_000;
 
 export function emptyWorkflowDefinition(routineId = "", botId = ""): WorkflowDefinition {
@@ -299,25 +308,41 @@ export function workflowState(
   return workflow.paused ? "paused" : "active";
 }
 
+/** What a workflow with several inputs reads of a routine: its name, schedule and end. */
+export type WorkflowRoutineInfo = Pick<Routine, "name" | "schedule" | "endsAt">;
+
 /** What exists right now, as the definition's ids see it. */
 export interface WorkflowOwners {
   routineExists: (routineId: string) => boolean;
   botExists: (botId: string) => boolean;
+  /**
+   * The routine's name and schedule, or null when it does not exist. Needed to check a workflow
+   * that waits for several routines; without it such a workflow cannot be activated.
+   */
+  routineOf?: (routineId: string) => WorkflowRoutineInfo | null;
 }
 
 /**
  * Why a definition cannot be activated, in words for the person; null when it can. The service
- * enforces it and the editor shows it next to Activate.
+ * enforces it and the editor shows it next to Activate. With several inputs each must be a
+ * different routine that runs once a day at one time, and the rounds need a reference zone and
+ * a deadline that leave them a day to meet (see roundPlan).
  */
 export function activationBlock(
   definition: WorkflowDefinition,
   owners: WorkflowOwners,
+  now: number = Date.now(),
 ): string | null {
+  if (!definition.inputs.length) return "Choose the routine whose result this workflow uses.";
   for (const { routineId } of definition.inputs) {
     if (!routineId) return "Choose the routine whose result this workflow uses.";
     if (!owners.routineExists(routineId)) {
       return "The routine this workflow uses no longer exists. Choose another.";
     }
+  }
+  if (isMultiInput(definition)) {
+    const blocked = roundsBlock(definition, owners, now);
+    if (blocked) return blocked;
   }
   if (!definition.step.botId) return "Choose the agent to ask.";
   if (!owners.botExists(definition.step.botId)) {
@@ -327,16 +352,58 @@ export function activationBlock(
   return null;
 }
 
-/** The review a definition calls for: something it names was deleted. Unset ids ask for none. */
+/** Why the inputs of a multi-input definition cannot wait for each other in rounds, or null. */
+function roundsBlock(
+  definition: WorkflowDefinition,
+  owners: WorkflowOwners,
+  now: number,
+): string | null {
+  if (definition.inputs.length > WORKFLOW_INPUTS_MAX) {
+    return `A workflow waits for at most ${WORKFLOW_INPUTS_MAX} routines.`;
+  }
+  const routineOf = owners.routineOf;
+  if (!routineOf) return "Bastion cannot read the routines' schedules right now. Try again.";
+  const seen = new Set<string>();
+  const sources = [];
+  for (const { routineId } of definition.inputs) {
+    const routine = routineOf(routineId);
+    if (!routine) return "The routine this workflow uses no longer exists. Choose another.";
+    if (seen.has(routineId)) {
+      return `“${routine.name}” is chosen twice. Each routine can be waited for once.`;
+    }
+    seen.add(routineId);
+    const issue = roundSourceIssue(routine, now);
+    if (issue || routine.schedule?.kind !== "daily") {
+      return `“${routine.name}” cannot be one of several routines to wait for. ${issue ?? ""}`.trim();
+    }
+    sources.push({ routineId, name: routine.name, schedule: routine.schedule });
+  }
+  const round = definition.round;
+  if (!round?.zone || !isTimeZone(round.zone)) return "Choose the reference time zone.";
+  if (!round.deadline || Number.isNaN(minuteOfDay(round.deadline))) return "Choose the deadline.";
+  return roundPlan(sources, round, now).block;
+}
+
+/**
+ * The review a definition calls for: something it names was deleted, or, when it waits for
+ * several routines, one of them no longer runs once a day at one time. Unset ids ask for none.
+ */
 export function reviewReason(
   definition: WorkflowDefinition,
   owners: WorkflowOwners,
+  now: number = Date.now(),
 ): WorkflowReviewReason | null {
   for (const { routineId } of definition.inputs) {
     if (routineId && !owners.routineExists(routineId)) return "routine-deleted";
   }
   const { botId } = definition.step;
   if (botId && !owners.botExists(botId)) return "agent-deleted";
+  if (isMultiInput(definition) && owners.routineOf) {
+    for (const { routineId } of definition.inputs) {
+      const routine = routineId ? owners.routineOf(routineId) : null;
+      if (routine && roundSourceIssue(routine, now)) return "routine-ineligible";
+    }
+  }
   return null;
 }
 
@@ -347,13 +414,19 @@ export function reviewReason(
 export function draftProblem(
   workflow: Pick<Workflow, "draft">,
   owners: WorkflowOwners,
+  now: number = Date.now(),
 ): WorkflowReviewReason | null {
-  return workflow.draft ? reviewReason(workflow.draft, owners) : null;
+  return workflow.draft ? reviewReason(workflow.draft, owners, now) : null;
 }
 
 export interface WorkflowPlanContext {
   /** Null when the routine is not chosen or no longer exists. */
   routineName: string | null;
+  /**
+   * With several inputs: the name of each routine, in the definition's order; null for one not
+   * chosen or deleted. Absent or with one entry, the plan is the single-input one.
+   */
+  routineNames?: (string | null)[];
   /** Null when the agent is not chosen or no longer exists. */
   agentName: string | null;
   /** The connected Gmail account; null when none is connected. */
@@ -379,9 +452,10 @@ export function workflowPlanPreview(
   definition: WorkflowDefinition,
   context: WorkflowPlanContext,
 ): WorkflowPlan {
-  const routine = context.routineName ? `the routine “${context.routineName}”` : "the routine";
   const agent = context.agentName ? `the agent “${context.agentName}”` : "the agent";
   const request = definition.step.request.trim();
+  if (isMultiInput(definition)) return multiInputPlan(definition, context, agent, request);
+  const routine = context.routineName ? `the routine “${context.routineName}”` : "the routine";
   const lines = [
     `Each time ${routine} gets its agent's reply, this workflow starts one run. It only observes the routine: it never triggers it, and the routine keeps its own conversation, schedule and e-mail.`,
     `${capitalize(agent)} receives ${
@@ -389,6 +463,39 @@ export function workflowPlanPreview(
     } and the routine's reply, marked as data. It works in a session of its own, with its instructions and connections; its main conversation receives nothing.`,
     "The result appears in Results, with links to the routine's reply and to the step session.",
   ];
+  return { lines, warnings: emailLine(definition, context, lines) };
+}
+
+/** The plan of a workflow that waits for several routines. */
+function multiInputPlan(
+  definition: WorkflowDefinition,
+  context: WorkflowPlanContext,
+  agent: string,
+  request: string,
+): WorkflowPlan {
+  const names = (context.routineNames ?? []).filter((name): name is string => Boolean(name));
+  const routines =
+    names.length === definition.inputs.length
+      ? `the ${routinesLabel(names)}`
+      : `${definition.inputs.length} routines`;
+  const deadline = definition.round?.deadline;
+  const lines = [
+    `This workflow waits for all of ${routines}. Each day they all run, it gathers their replies in one round, which opens at the first scheduled time. It only observes the routines: it never triggers them, and each keeps its own conversation, schedule and e-mail.`,
+    `As soon as the last reply arrives, ${agent} receives ${
+      request ? `your request (“${shorten(request)}”)` : "your request"
+    } and every reply of the round, once, each marked as data. It works in a session of its own, with its instructions and connections; its main conversation receives nothing.`,
+    `A round still missing a reply${deadline ? ` at the deadline (${deadline})` : " at the deadline"} shows as incomplete, with what is missing. A reply from another day never fills it.`,
+    "The result appears in Results, with links to each routine's reply and to the step session.",
+  ];
+  return { lines, warnings: emailLine(definition, context, lines) };
+}
+
+/** Adds the e-mail line to a plan; returns its warnings. */
+function emailLine(
+  definition: WorkflowDefinition,
+  context: WorkflowPlanContext,
+  lines: string[],
+): string[] {
   const warnings: string[] = [];
   if (definition.emailResult) {
     lines.push(
@@ -402,7 +509,7 @@ export function workflowPlanPreview(
   } else {
     lines.push("The result is not sent by e-mail.");
   }
-  return { lines, warnings };
+  return warnings;
 }
 
 /**

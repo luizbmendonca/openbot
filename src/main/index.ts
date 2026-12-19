@@ -706,6 +706,8 @@ if (!hasSingleInstanceLock) {
       workflowService = new WorkflowService(workflowStore, {
         routineExists: (routineId) =>
           routineStore.state.routines.some((routine) => routine.id === routineId),
+        routineOf: (routineId) =>
+          routineStore.state.routines.find((routine) => routine.id === routineId) ?? null,
         botExists,
         steps: service.attachWorkflowSteps(stepSessions),
         forgetSessions: (sessionIds) => stepSessions.forget(sessionIds),

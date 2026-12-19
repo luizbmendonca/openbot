@@ -58,7 +58,11 @@ const SESSION_STATUSES: readonly WorkflowStepSession["status"][] = [
   "failed",
   "interrupted",
 ];
-const REVIEW_REASONS: readonly WorkflowReviewReason[] = ["routine-deleted", "agent-deleted"];
+const REVIEW_REASONS: readonly WorkflowReviewReason[] = [
+  "routine-deleted",
+  "agent-deleted",
+  "routine-ineligible",
+];
 
 function emptyState(): WorkflowStoreState {
   return { version: WORKFLOW_STATE_VERSION, workflows: [], runs: [] };

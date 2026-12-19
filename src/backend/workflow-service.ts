@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { minuteOfDay } from "../shared/schedule-time";
 import {
   activationBlock,
   allInputsCompleted,
@@ -14,6 +15,7 @@ import {
   sameDefinition,
   stepQueueOrder,
   stepSessionId,
+  WORKFLOW_INPUTS_MAX,
   WORKFLOW_NAME_MAX,
   WORKFLOW_REQUEST_MAX,
   WORKFLOW_REVIEW_REASONS,
@@ -21,6 +23,7 @@ import {
   type WorkflowBoard,
   type WorkflowDefinition,
   type WorkflowInputDefinition,
+  type WorkflowRoutineInfo,
   type WorkflowRun,
   type WorkflowRunInput,
   type WorkflowSaveInput,
@@ -58,6 +61,11 @@ export interface WorkflowPorts {
   routineExists: (routineId: string) => boolean;
   /** Whether an agent with this id exists now. */
   botExists: (botId: string) => boolean;
+  /**
+   * A routine's name, schedule and end, or null when it does not exist: what a workflow that
+   * waits for several routines checks. Without it such a workflow cannot be activated.
+   */
+  routineOf?: (routineId: string) => WorkflowRoutineInfo | null;
   /** Runs the steps. Without it a step stays queued. */
   steps?: WorkflowStepRunner;
   /**
@@ -285,7 +293,7 @@ export class WorkflowService {
       const workflow = requireWorkflow(state, id);
       if (workflow.revision !== expectedRevision) throw new Error(STALE_REVISION_MESSAGE);
       if (!workflow.draft) throw new Error("This workflow has no changes to activate.");
-      const blocked = activationBlock(workflow.draft, this.#ports);
+      const blocked = activationBlock(workflow.draft, this.#ports, this.#clock());
       if (blocked) throw new Error(blocked);
       workflow.active = {
         ...definitionOf(workflow.draft),
@@ -741,7 +749,7 @@ export class WorkflowService {
    * deleted stops nothing; activationBlock refuses to activate it, with the reason.
    */
   #reviewOf(workflow: Workflow) {
-    return workflow.active ? reviewReason(workflow.active, this.#ports) : null;
+    return workflow.active ? reviewReason(workflow.active, this.#ports, this.#clock()) : null;
   }
 
   #applyReview(workflow: Workflow, stamp: string): void {
@@ -896,13 +904,40 @@ function optionalId(value: unknown, label: string): string {
   return value.trim();
 }
 
+/**
+ * A definition from the renderer. A draft may leave ids unset, repeat a routine or miss its round
+ * settings: activationBlock refuses to activate it, with the reason. Round settings are kept only
+ * with two or more inputs, so a single-input definition stays what it was in phase 01.
+ */
 function validateDefinition(value: unknown): WorkflowDefinition {
   if (!isRecord(value) || !Array.isArray(value.inputs) || !isRecord(value.step)) {
     throw new Error("Invalid workflow.");
   }
-  const [input] = value.inputs;
-  if (value.inputs.length !== 1 || !isRecord(input) || input.kind !== "routine-result") {
-    throw new Error("A workflow uses the result of one routine.");
+  if (
+    !value.inputs.length ||
+    !value.inputs.every((input) => isRecord(input) && input.kind === "routine-result")
+  ) {
+    throw new Error("A workflow uses the results of routines.");
+  }
+  if (value.inputs.length > WORKFLOW_INPUTS_MAX) {
+    throw new Error(`A workflow waits for at most ${WORKFLOW_INPUTS_MAX} routines.`);
+  }
+  const inputs = (value.inputs as Record<string, unknown>[]).map((input) => ({
+    kind: "routine-result" as const,
+    routineId: optionalId(input.routineId, "routine"),
+  }));
+  let round: WorkflowDefinition["round"];
+  if (inputs.length > 1 && value.round !== undefined) {
+    if (
+      !isRecord(value.round) ||
+      typeof value.round.zone !== "string" ||
+      value.round.zone.length > MAX_ID ||
+      typeof value.round.deadline !== "string" ||
+      (value.round.deadline !== "" && Number.isNaN(minuteOfDay(value.round.deadline)))
+    ) {
+      throw new Error("Invalid round settings.");
+    }
+    round = { zone: value.round.zone.trim(), deadline: value.round.deadline };
   }
   if (value.step.kind !== "ask-agent") throw new Error("A workflow has one “Ask the agent” step.");
   if (typeof value.step.request !== "string") throw new Error("Invalid request.");
@@ -910,9 +945,10 @@ function validateDefinition(value: unknown): WorkflowDefinition {
   if (request.length > WORKFLOW_REQUEST_MAX) throw new Error("The request is too long.");
   if (typeof value.emailResult !== "boolean") throw new Error("Invalid e-mail option.");
   return {
-    inputs: [{ kind: "routine-result", routineId: optionalId(input.routineId, "routine") }],
+    inputs,
     step: { kind: "ask-agent", botId: optionalId(value.step.botId, "agent"), request },
     emailResult: value.emailResult,
+    ...(round ? { round } : {}),
   };
 }
 

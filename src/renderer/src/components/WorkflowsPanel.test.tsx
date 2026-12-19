@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EmailSend } from "../../../shared/email";
 import type { Routine } from "../../../shared/routines";
 import type {
@@ -529,6 +529,168 @@ function run(patch: Partial<WorkflowRun> = {}): WorkflowRun {
     ...patch,
   };
 }
+
+describe("WorkflowsPanel with several routines", () => {
+  const zone = "America/Sao_Paulo";
+  const daily = (time: string, days?: number[]) => ({
+    kind: "daily" as const,
+    times: [time],
+    zone,
+    ...(days ? { days } : {}),
+    missed: "ask" as const,
+  });
+  const SCHEDULED = [
+    { ...routine("routine-1", "Morning news"), schedule: daily("07:00") },
+    { ...routine("routine-2", "Inbox digest"), schedule: daily("08:00", [1, 3, 5]) },
+    {
+      ...routine("routine-3", "Hourly check"),
+      schedule: { kind: "interval" as const, everyMinutes: 60, zone, missed: "ask" as const },
+    },
+  ];
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // Monday Dec 21 2026, 06:00 in São Paulo.
+    vi.setSystemTime(new Date("2026-12-21T09:00:00Z"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function twoRoutines(): Promise<HTMLElement> {
+    renderPanel({ routines: SCHEDULED });
+    await fireEvent.click(await screen.findByRole("button", { name: "New workflow" }));
+    const form = screen.getByRole("form", { name: "New workflow" });
+    await fireEvent.input(within(form).getByLabelText("Name"), { target: { value: "Morning" } });
+    await fireEvent.change(within(form).getByLabelText("Routine"), {
+      target: { value: "routine-1" },
+    });
+    expect(within(form).queryByRole("listitem", { name: "Wait for all" })).toBeNull();
+    await fireEvent.click(within(form).getByRole("button", { name: "+ Add routine" }));
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-2" },
+    });
+    await fireEvent.change(within(form).getByLabelText("Agent"), { target: { value: "writer" } });
+    await fireEvent.input(within(form).getByLabelText("Request"), {
+      target: { value: "Combine them" },
+    });
+    return form;
+  }
+
+  it("adds a routine, waits for all with default zone and deadline, previews the next round and activates", async () => {
+    const form = await twoRoutines();
+    expect(within(form).getAllByRole("heading", { name: "Use routine result" })).toHaveLength(2);
+    const wait = within(form).getByRole("listitem", { name: "Wait for all" });
+    expect(within(wait).getByRole("heading", { name: "Wait for all" })).toBeInTheDocument();
+    // The first routine's zone; the latest time plus an hour.
+    expect(within(wait).getByLabelText("Reference time zone")).toHaveValue(zone);
+    expect(within(wait).getByLabelText("Deadline")).toHaveValue("09:00");
+    expect(within(wait).getByText(/^Next round:/)).toHaveTextContent(
+      "Next round: Mon, Dec 21 — “Morning news” 07:00, “Inbox digest” 08:00 · deadline 09:00",
+    );
+    expect(within(wait).getByText(/do not run on the same days/)).toHaveTextContent(
+      "Mon, Wed and Fri",
+    );
+    const plan = within(form).getByRole("region", { name: "Plan preview" });
+    expect(plan).toHaveTextContent(
+      "waits for all of the routines “Morning news” and “Inbox digest”",
+    );
+    expect(within(form).queryByText(/To activate:/)).not.toBeInTheDocument();
+
+    await fireEvent.click(within(form).getByRole("button", { name: "Activate" }));
+    await waitFor(() => expect(window.openbot.workflows.activate).toHaveBeenCalled());
+    expect(window.openbot.workflows.save).toHaveBeenCalledWith({
+      name: "Morning",
+      definition: {
+        inputs: [
+          { kind: "routine-result", routineId: "routine-1" },
+          { kind: "routine-result", routineId: "routine-2" },
+        ],
+        step: { kind: "ask-agent", botId: "writer", request: "Combine them" },
+        emailResult: false,
+        round: { zone, deadline: "09:00" },
+      },
+    });
+    const list = await screen.findByRole("region", { name: "Workflows" });
+    expect(
+      within(list).getByText("After routines: Morning news, Inbox digest · Ask: Writer"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows why a routine cannot be waited for, a repeated routine and a deadline too early", async () => {
+    const form = await twoRoutines();
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-3" },
+    });
+    const second = within(form).getAllByTestId("workflow-input-block")[1];
+    expect(
+      within(second).getByText(/“Hourly check” cannot be one of several routines to wait for/),
+    ).toHaveTextContent("It runs at intervals");
+    expect(within(form).getByText(/To activate: “Hourly check” cannot be/)).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Activate" })).toBeDisabled();
+
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-1" },
+    });
+    expect(
+      within(within(form).getAllByTestId("workflow-input-block")[1]).getByText(/is chosen twice/),
+    ).toBeInTheDocument();
+    expect(
+      within(form).getByText(/To activate: “Morning news” is chosen twice/),
+    ).toBeInTheDocument();
+
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-2" },
+    });
+    await fireEvent.change(within(form).getByLabelText("Deadline"), {
+      target: { value: "06:30" },
+    });
+    expect(
+      within(form).getByText(
+        "To activate: The deadline (06:30) must be after the first scheduled time (07:00).",
+      ),
+    ).toBeInTheDocument();
+    await fireEvent.change(within(form).getByLabelText("Deadline"), {
+      target: { value: "08:00" },
+    });
+    expect(
+      within(form).getByText(/“Inbox digest” runs at 08:00, at or after the deadline/),
+    ).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Activate" })).toBeEnabled();
+
+    await fireEvent.click(within(form).getByRole("button", { name: "Remove routine 2" }));
+    expect(within(form).queryByLabelText("Routine 2")).toBeNull();
+    expect(within(form).queryByRole("listitem", { name: "Wait for all" })).toBeNull();
+  });
+
+  it("edits a saved multi-input workflow with its zone and deadline as saved", async () => {
+    stored = [
+      workflow({
+        active: {
+          inputs: [
+            { kind: "routine-result", routineId: "routine-1" },
+            { kind: "routine-result", routineId: "routine-2" },
+          ],
+          step: { kind: "ask-agent", botId: "writer", request: "Combine them" },
+          emailResult: false,
+          round: { zone: "UTC", deadline: "13:00" },
+          number: 1,
+          activatedAt: STAMP,
+        },
+      }),
+    ];
+    renderPanel({ routines: SCHEDULED });
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit After the survey" }));
+    const form = screen.getByRole("form", { name: "Edit workflow" });
+    expect(within(form).getByLabelText("Routine")).toHaveValue("routine-1");
+    expect(within(form).getByLabelText("Routine 2")).toHaveValue("routine-2");
+    expect(within(form).getByLabelText("Reference time zone")).toHaveValue("UTC");
+    expect(within(form).getByLabelText("Deadline")).toHaveValue("13:00");
+    expect(within(form).getByRole("button", { name: "Activate" })).toBeDisabled();
+    expect(within(form).getByText("Version 1 active.")).toBeInTheDocument();
+  });
+});
 
 function stepSession(attempt: number, status: "running" | "completed" | "failed" | "interrupted") {
   return {

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DailySchedule } from "../shared/routines";
 import {
   draftProblem,
   RETRY_WORKFLOW_REMOVED,
@@ -144,7 +145,7 @@ describe("WorkflowService definitions", () => {
         name: "A",
         definition: { ...definition(), inputs: [{ kind: "webhook", routineId: "r" }] } as never,
       }),
-    ).rejects.toThrow("result of one routine");
+    ).rejects.toThrow("results of routines");
     await expect(
       service.save({
         name: "A",
@@ -318,6 +319,125 @@ describe("WorkflowService definitions", () => {
   it("does not retry a run that does not exist", async () => {
     const { service } = await setup();
     await expect(service.retryStep("run-1")).rejects.toThrow("Unknown run");
+  });
+});
+
+describe("WorkflowService with several routines", () => {
+  const zone = "America/Sao_Paulo";
+  let schedules: Record<string, DailySchedule | null>;
+
+  beforeEach(() => {
+    now = Date.parse("2026-12-21T09:00:00.000Z");
+    routines = new Set(["routine-1", "routine-2", "routine-3"]);
+    schedules = {
+      "routine-1": { kind: "daily", times: ["07:00"], zone, missed: "ask" },
+      "routine-2": { kind: "daily", times: ["08:00"], zone, missed: "ask" },
+      "routine-3": { kind: "interval", everyMinutes: 60, zone, missed: "ask" } as never,
+    };
+  });
+
+  async function setupMany() {
+    const store = new WorkflowStore(root);
+    await store.load();
+    const service = new WorkflowService(
+      store,
+      {
+        routineExists: (id) => routines.has(id),
+        botExists: (id) => bots.has(id),
+        routineOf: (id) =>
+          routines.has(id)
+            ? { name: `Routine ${id}`, schedule: schedules[id], endsAt: null }
+            : null,
+      },
+      { clock: () => now },
+    );
+    await service.start();
+    return { store, service };
+  }
+
+  const many = (ids: string[], round = { zone, deadline: "09:00" }) =>
+    definition({
+      inputs: ids.map((routineId) => ({ kind: "routine-result" as const, routineId })),
+      round,
+    });
+
+  it("saves and activates two distinct qualifying routines with their round settings", async () => {
+    const { service, store } = await setupMany();
+    const saved = await service.save({
+      name: "Both",
+      definition: many(["routine-1", "routine-2"]),
+    });
+    const active = await service.activate(saved.id, saved.revision);
+    expect(active.active).toMatchObject({
+      number: 1,
+      inputs: [{ routineId: "routine-1" }, { routineId: "routine-2" }],
+      round: { zone, deadline: "09:00" },
+    });
+    const persisted = JSON.parse(await readFile(store.path, "utf8"));
+    expect(persisted.workflows[0].active.round).toEqual({ zone, deadline: "09:00" });
+    // A multi-input workflow collects its routines in rounds: no run per occurrence.
+    expect(await service.openRuns(source())).toEqual([]);
+  });
+
+  it("refuses to activate a routine that does not qualify, a repeated one or a deadline before the first time", async () => {
+    const { service } = await setupMany();
+    const cases: [WorkflowDefinition, string][] = [
+      [many(["routine-1", "routine-3"]), "“Routine routine-3” cannot be one of several"],
+      [many(["routine-1", "routine-1"]), "is chosen twice"],
+      [many(["routine-1", "routine-2"], { zone, deadline: "07:00" }), "must be after the first"],
+      [many(["routine-1", "routine-2"], { zone: "", deadline: "09:00" }), "reference time zone"],
+    ];
+    for (const [value, reason] of cases) {
+      const saved = await service.save({ name: "Both", definition: value });
+      await expect(service.activate(saved.id, saved.revision)).rejects.toThrow(reason);
+      expect(service.get(saved.id)?.active).toBeNull();
+    }
+  });
+
+  it("keeps round settings only with several inputs, and checks their shape", async () => {
+    const { service } = await setupMany();
+    const single = await service.save({
+      name: "One",
+      definition: { ...definition(), round: { zone, deadline: "09:00" } },
+    });
+    expect(single.draft).toEqual(definition());
+    await expect(
+      service.save({
+        name: "Bad",
+        definition: many(["routine-1", "routine-2"], { zone, deadline: "9 am" }),
+      }),
+    ).rejects.toThrow("Invalid round settings");
+    await expect(
+      service.save({
+        name: "Too many",
+        definition: many(Array.from({ length: 9 }, () => "routine-1")),
+      }),
+    ).rejects.toThrow("at most 8 routines");
+    // A draft may be unfinished: no round yet, a routine not chosen.
+    const draft = await service.save({
+      name: "Draft",
+      definition: { ...many(["routine-1", ""]), round: undefined },
+    });
+    expect(draft.draft?.inputs).toHaveLength(2);
+    expect(draft.draft?.round).toBeUndefined();
+  });
+
+  it("asks for review when a routine it waits for no longer qualifies, and stops when fixed", async () => {
+    const { service } = await setupMany();
+    const saved = await service.save({
+      name: "Both",
+      definition: many(["routine-1", "routine-2"]),
+    });
+    await service.activate(saved.id, saved.revision);
+    schedules["routine-2"] = { kind: "daily", times: ["08:00", "20:00"], zone, missed: "ask" };
+    await service.ownersChanged();
+    expect(service.get(saved.id)?.review?.reason).toBe("routine-ineligible");
+    schedules["routine-2"] = { kind: "daily", times: ["08:00"], zone, missed: "ask" };
+    await service.ownersChanged();
+    expect(service.get(saved.id)?.review).toBeNull();
+    routines.delete("routine-2");
+    await service.ownersChanged();
+    expect(service.get(saved.id)?.review?.reason).toBe("routine-deleted");
   });
 });
 

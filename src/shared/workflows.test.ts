@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { DailySchedule } from "./routines";
 import {
   activationBlock,
   canRetryStep,
@@ -10,6 +11,7 @@ import {
   reviewReason,
   routinesLabel,
   runState,
+  WORKFLOW_REVIEW_REASONS,
   WORKFLOW_STATE_LABELS,
   type Workflow,
   type WorkflowDefinition,
@@ -72,6 +74,110 @@ describe("activationBlock and reviewReason", () => {
     expect(reviewReason(deletedAgent, owners)).toBe("agent-deleted");
     const noRequest = { ...DEFINITION, step: { ...DEFINITION.step, request: " \n" } };
     expect(activationBlock(noRequest, owners)).toContain("Write what to ask");
+  });
+});
+
+describe("activationBlock and reviewReason with several routines", () => {
+  const zone = "America/Sao_Paulo";
+  const now = Date.parse("2026-12-21T09:00:00Z");
+  const schedules: Record<string, DailySchedule | null> = {
+    a: { kind: "daily", times: ["07:00"], zone, missed: "ask" },
+    b: { kind: "daily", times: ["08:00"], zone, missed: "ask" },
+    twice: { kind: "daily", times: ["07:00", "19:00"], zone, missed: "ask" },
+    monday: { kind: "daily", times: ["07:00"], zone, days: [1], missed: "ask" },
+    tuesday: { kind: "daily", times: ["08:00"], zone, days: [2], missed: "ask" },
+    manual: null,
+  };
+  const names: Record<string, string> = {
+    a: "A",
+    b: "B",
+    twice: "Twice",
+    monday: "Monday",
+    tuesday: "Tuesday",
+    manual: "By hand",
+  };
+  const many = {
+    routineExists: (id: string) => id in schedules,
+    botExists: (id: string) => id === "writer",
+    routineOf: (id: string) =>
+      id in schedules ? { name: names[id], schedule: schedules[id], endsAt: null } : null,
+  };
+  const two = (ids: string[], round = { zone, deadline: "09:00" }): WorkflowDefinition => ({
+    ...DEFINITION,
+    inputs: ids.map((routineId) => ({ kind: "routine-result", routineId })),
+    round,
+  });
+
+  it("allows distinct daily one-time routines that meet before the deadline", () => {
+    expect(activationBlock(two(["a", "b"]), many, now)).toBeNull();
+    expect(reviewReason(two(["a", "b"]), many, now)).toBeNull();
+  });
+
+  it("names the routine that cannot be waited for, and why", () => {
+    expect(activationBlock(two(["a", "twice"]), many, now)).toBe(
+      "“Twice” cannot be one of several routines to wait for. It runs 2 times a day. Waiting for several routines needs one time a day each.",
+    );
+    expect(activationBlock(two(["manual", "a"]), many, now)).toContain(
+      "“By hand” cannot be one of several routines to wait for. It has no schedule",
+    );
+    expect(activationBlock(two(["a", "a"]), many, now)).toBe(
+      "“A” is chosen twice. Each routine can be waited for once.",
+    );
+    expect(activationBlock(two(["a", ""]), many, now)).toContain("Choose the routine");
+  });
+
+  it("needs a zone and a deadline after the first time, on days the routines share", () => {
+    expect(activationBlock(two(["a", "b"], { zone: "", deadline: "09:00" }), many, now)).toBe(
+      "Choose the reference time zone.",
+    );
+    expect(
+      activationBlock(two(["a", "b"], { zone: "Nowhere/Else", deadline: "09:00" }), many, now),
+    ).toBe("Choose the reference time zone.");
+    expect(activationBlock(two(["a", "b"], { zone, deadline: "" }), many, now)).toBe(
+      "Choose the deadline.",
+    );
+    expect(activationBlock(two(["a", "b"], { zone, deadline: "06:30" }), many, now)).toBe(
+      "The deadline (06:30) must be after the first scheduled time (07:00).",
+    );
+    expect(activationBlock(two(["monday", "tuesday"]), many, now)).toContain(
+      "never run on the same day",
+    );
+    const { round: _round, ...noRound } = two(["a", "b"]);
+    expect(activationBlock(noRound, many, now)).toBe("Choose the reference time zone.");
+    // Without the routines' schedules nothing with several inputs is activated.
+    expect(activationBlock(two(["a", "b"]), owners, now)).toContain("no longer exists");
+    expect(activationBlock(two(["a", "b"]), { ...many, routineOf: undefined }, now)).toContain(
+      "cannot read the routines' schedules",
+    );
+  });
+
+  it("asks for review when a routine waited for no longer qualifies, and only then", () => {
+    expect(reviewReason(two(["a", "twice"]), many, now)).toBe("routine-ineligible");
+    expect(reviewReason(two(["a", "gone"]), many, now)).toBe("routine-deleted");
+    // One input: any routine qualifies, as in phase 01.
+    expect(
+      reviewReason(
+        { ...DEFINITION, inputs: [{ kind: "routine-result", routineId: "twice" }] },
+        many,
+        now,
+      ),
+    ).toBeNull();
+    expect(WORKFLOW_REVIEW_REASONS["routine-ineligible"]).toContain("no longer runs once a day");
+  });
+
+  it("previews a round of several routines in plain words", () => {
+    const plan = workflowPlanPreview(two(["a", "b"]), {
+      routineName: "A",
+      routineNames: ["A", "B"],
+      agentName: "Writer",
+      emailAccount: null,
+    });
+    expect(plan.lines[0]).toContain("waits for all of the routines “A” and “B”");
+    expect(plan.lines[0]).toContain("never triggers them");
+    expect(plan.lines[1]).toContain("As soon as the last reply arrives, the agent “Writer”");
+    expect(plan.lines[1]).toContain("every reply of the round, once");
+    expect(plan.lines[2]).toContain("at the deadline (09:00) shows as incomplete");
+    expect(plan.lines[4]).toBe("The result is not sent by e-mail.");
   });
 });
 

@@ -1,6 +1,13 @@
-import { createEffect, createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Index, onMount, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
-import type { Routine } from "../../../shared/routines";
+import type { DailySchedule, Routine } from "../../../shared/routines";
+import {
+  defaultRoundSettings,
+  describeNextRound,
+  type NamedRoundSource,
+  roundPlan,
+  roundSourceIssue,
+} from "../../../shared/workflow-rounds";
 import {
   activationBlock,
   draftProblem,
@@ -12,6 +19,7 @@ import {
   WORKFLOW_APP_OPEN_NOTICE,
   WORKFLOW_DRAFT_PROBLEMS,
   WORKFLOW_EMAIL_NOT_CONNECTED,
+  WORKFLOW_INPUTS_MAX,
   WORKFLOW_NAME_MAX,
   WORKFLOW_REVIEW_REASONS,
   WORKFLOW_RUN_STATE_LABELS,
@@ -60,18 +68,41 @@ interface Form {
   id: string | null;
   revision: number;
   name: string;
-  routineId: string;
+  /** One per input, in order; "" for one not chosen yet. */
+  routineIds: string[];
+  /** With two or more routines: the reference zone and deadline of each round. */
+  zone: string;
+  deadline: string;
+  /**
+   * The person set the zone or the deadline (or they were saved): they stay as set. Until then
+   * they follow the routines chosen: the first one's zone, the latest time plus an hour.
+   */
+  roundEdited: boolean;
   botId: string;
   request: string;
   emailResult: boolean;
 }
 
-function definitionOfForm(form: Form): WorkflowDefinition {
+function definitionOfForm(
+  form: Form,
+  round: WorkflowDefinition["round"] | undefined,
+): WorkflowDefinition {
   return {
-    inputs: [{ kind: "routine-result", routineId: form.routineId }],
+    inputs: form.routineIds.map((routineId) => ({ kind: "routine-result", routineId })),
     step: { kind: "ask-agent", botId: form.botId, request: form.request.trim() },
     emailResult: form.emailResult,
+    ...(form.routineIds.length > 1 && round ? { round } : {}),
   };
+}
+
+/** Every IANA zone this runtime knows, for the reference zone's suggestions. */
+function knownZones(): string[] {
+  const intl = Intl as unknown as { supportedValuesOf?: (key: string) => string[] };
+  try {
+    return intl.supportedValuesOf?.("timeZone") ?? [];
+  } catch {
+    return [];
+  }
 }
 
 /** What the workflow would do next: its draft, else its active version. */
@@ -145,9 +176,32 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
   const routineName = (routineId: string) =>
     routines().find((routine) => routine.id === routineId)?.name ?? null;
   const agentName = (botId: string) => props.bots.find((bot) => bot.id === botId)?.name ?? null;
+  const routineOf = (routineId: string) =>
+    routines().find((routine) => routine.id === routineId) ?? null;
   const owners = {
     routineExists: (routineId: string) => routineName(routineId) !== null,
     botExists: (botId: string) => agentName(botId) !== null,
+    routineOf,
+  };
+  /** The chosen routines that can wait for each other, with their names, in order. */
+  const roundSources = (routineIds: readonly string[]): NamedRoundSource[] | null => {
+    const sources: NamedRoundSource[] = [];
+    for (const routineId of routineIds) {
+      const routine = routineOf(routineId);
+      if (!routine || roundSourceIssue(routine, Date.now()) || routine.schedule?.kind !== "daily") {
+        return null;
+      }
+      sources.push({ routineId, name: routine.name, schedule: routine.schedule as DailySchedule });
+    }
+    return sources;
+  };
+  /** The round settings a form stands for: as set, else the defaults of its routines. */
+  const roundOfForm = (current: Form): WorkflowDefinition["round"] | undefined => {
+    if (current.routineIds.length < 2) return undefined;
+    if (current.roundEdited) return { zone: current.zone, deadline: current.deadline };
+    const sources = roundSources(current.routineIds.filter(Boolean));
+    const defaults = sources?.length ? defaultRoundSettings(sources, Date.now()) : null;
+    return defaults ?? { zone: current.zone, deadline: current.deadline };
   };
   const editing = createMemo(() => {
     const id = form()?.id;
@@ -160,7 +214,10 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
       id: null,
       revision: 0,
       name: name ? `After ${name}`.slice(0, WORKFLOW_NAME_MAX) : "",
-      routineId,
+      routineIds: [routineId],
+      zone: "",
+      deadline: "",
+      roundEdited: false,
       botId: "",
       request: "",
       emailResult: false,
@@ -169,14 +226,17 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
 
   function formFor(workflow: Workflow): Form {
     const definition = editable(workflow);
-    const routineId = definition?.inputs[0]?.routineId ?? "";
+    const routineIds = definition?.inputs.map((input) => input.routineId) ?? [""];
     const botId = definition?.step.botId ?? "";
     return {
       id: workflow.id,
       revision: workflow.revision,
       name: workflow.name,
       // A deleted routine or agent shows as not chosen, so the person picks another.
-      routineId: owners.routineExists(routineId) ? routineId : "",
+      routineIds: routineIds.map((routineId) => (owners.routineExists(routineId) ? routineId : "")),
+      zone: definition?.round?.zone ?? "",
+      deadline: definition?.round?.deadline ?? "",
+      roundEdited: Boolean(definition?.round),
       botId: owners.botExists(botId) ? botId : "",
       request: definition?.step.request ?? "",
       emailResult: definition?.emailResult ?? false,
@@ -208,7 +268,7 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
     { equals: sameIds },
   );
 
-  let routineSelect: HTMLSelectElement | undefined;
+  const routineSelects: HTMLSelectElement[] = [];
   let agentSelect: HTMLSelectElement | undefined;
   // After any change to the options, each select shows the form's choice again.
   createEffect(() => {
@@ -216,9 +276,10 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
     routineOptions();
     agentOptions();
     if (!current) return;
-    if (routineSelect?.isConnected && routineSelect.value !== current.routineId) {
-      routineSelect.value = current.routineId;
-    }
+    current.routineIds.forEach((routineId, index) => {
+      const select = routineSelects[index];
+      if (select?.isConnected && select.value !== routineId) select.value = routineId;
+    });
     if (agentSelect?.isConnected && agentSelect.value !== current.botId) {
       agentSelect.value = current.botId;
     }
@@ -278,7 +339,7 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
     return window.openbot.workflows.save({
       ...(current.id ? { id: current.id, expectedRevision: current.revision } : {}),
       name: current.name,
-      definition: definitionOfForm(current),
+      definition: definitionOfForm(current, roundOfForm(current)),
     });
   }
 
@@ -331,7 +392,7 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
     const agent = definition.step.botId
       ? (agentName(definition.step.botId) ?? "Deleted agent")
       : "no agent chosen";
-    return `After routine: ${routine} · Ask: ${agent}${
+    return `After routine${definition.inputs.length > 1 ? "s" : ""}: ${routine} · Ask: ${agent}${
       definition.emailResult ? " · result by e-mail" : ""
     }`;
   }
@@ -681,15 +742,77 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
   }
 
   function editor(current: () => Form) {
-    const definition = createMemo(() => definitionOfForm(current()));
-    const blocked = createMemo(() => activationBlock(definition(), owners));
+    const round = createMemo(() => roundOfForm(current()));
+    const definition = createMemo(() => definitionOfForm(current(), round()));
+    const blocked = createMemo(() => activationBlock(definition(), owners, Date.now()));
     const plan = createMemo(() =>
       workflowPlanPreview(definition(), {
-        routineName: routineName(current().routineId),
+        routineName: routineName(current().routineIds[0] ?? ""),
+        routineNames: current().routineIds.map((routineId) => routineName(routineId)),
         agentName: agentName(current().botId),
         emailAccount: props.emailAccount,
       }),
     );
+    const multi = () => current().routineIds.length > 1;
+    /** Why a chosen routine cannot be one of several; null when it can or is not chosen. */
+    const issueOf = (routineId: string) => {
+      const routine = routineId ? routineOf(routineId) : null;
+      return routine ? roundSourceIssue(routine, Date.now()) : null;
+    };
+    const duplicated = (routineId: string, index: number) =>
+      Boolean(routineId) && current().routineIds.indexOf(routineId) !== index;
+    /** The next round and its warnings, once every routine chosen can wait for the others. */
+    const rounds = createMemo(() => {
+      const settings = round();
+      if (!multi() || !settings?.zone || !settings.deadline) return null;
+      const ids = current().routineIds;
+      if (ids.some((id) => !id) || new Set(ids).size !== ids.length) return null;
+      const sources = roundSources(ids);
+      if (!sources) return null;
+      try {
+        const result = roundPlan(sources, settings, Date.now());
+        return {
+          ...result,
+          preview: result.next
+            ? describeNextRound(
+                result.next,
+                sources.map((source) => source.name),
+                settings,
+              )
+            : null,
+        };
+      } catch {
+        // An unknown zone typed by hand: activationBlock names it.
+        return null;
+      }
+    });
+    function setRoutine(index: number, routineId: string): void {
+      const routineIds = [...current().routineIds];
+      routineIds[index] = routineId;
+      update({ routineIds });
+    }
+    function addRoutine(): void {
+      update({ routineIds: [...current().routineIds, ""] });
+    }
+    function removeRoutine(index: number): void {
+      const routineIds = current().routineIds.filter((_, at) => at !== index);
+      update({ routineIds: routineIds.length ? routineIds : [""] });
+    }
+    function setRound(patch: { zone?: string; deadline?: string }): void {
+      const settings = round();
+      update({
+        zone: settings?.zone ?? current().zone,
+        deadline: settings?.deadline ?? current().deadline,
+        ...patch,
+        roundEdited: true,
+      });
+    }
+    const zoneOptions = createMemo(() => [
+      ...new Set([
+        ...routines().flatMap((routine) => (routine.schedule ? [routine.schedule.zone] : [])),
+        ...knownZones(),
+      ]),
+    ]);
     /** The form matches what already runs: there is nothing to activate. */
     const unchanged = createMemo(() => {
       const active = editing()?.active;
@@ -710,7 +833,7 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
       const workflow = editing();
       if (!workflow?.draft) return null;
       const problem = draftProblem(workflow, owners);
-      if (problem === "routine-deleted" && current().routineId) return null;
+      if (problem === "routine-deleted" && current().routineIds.every(Boolean)) return null;
       if (problem === "agent-deleted" && current().botId) return null;
       return problem;
     });
@@ -750,37 +873,138 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
         </label>
 
         <ol class="workflow-blocks">
-          <li class="workflow-block">
-            <h2>Use routine result</h2>
-            <label>
-              <span>Routine</span>
-              <select
-                ref={routineSelect}
-                value={current().routineId}
-                onChange={(event) => update({ routineId: event.currentTarget.value })}
-              >
-                <option value="" disabled>
-                  Choose a routine
-                </option>
-                <For each={routineOptions()}>
-                  {(routineId) => (
-                    <option value={routineId} selected={routineId === current().routineId}>
-                      {routineName(routineId)}
+          <Index each={current().routineIds}>
+            {(routineId, index) => (
+              <li class="workflow-block" data-testid="workflow-input-block">
+                <h2>Use routine result</h2>
+                <label>
+                  <span>{index === 0 ? "Routine" : `Routine ${index + 1}`}</span>
+                  <select
+                    ref={(element) => {
+                      routineSelects[index] = element;
+                    }}
+                    value={routineId()}
+                    onChange={(event) => setRoutine(index, event.currentTarget.value)}
+                  >
+                    <option value="" disabled>
+                      Choose a routine
                     </option>
+                    <For each={routineOptions()}>
+                      {(option) => (
+                        <option value={option} selected={option === routineId()}>
+                          {routineName(option)}
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                </label>
+                <Show when={multi() && issueOf(routineId())}>
+                  {(issue) => (
+                    <p class="connection-reason workflow-input-issue" role="status">
+                      “{routineName(routineId())}” cannot be one of several routines to wait for.{" "}
+                      {issue()}
+                    </p>
                   )}
-                </For>
-              </select>
-            </label>
+                </Show>
+                <Show when={multi() && duplicated(routineId(), index)}>
+                  <p class="connection-reason workflow-input-issue" role="status">
+                    “{routineName(routineId())}” is chosen twice. Each routine can be waited for
+                    once.
+                  </p>
+                </Show>
+                <Show when={multi()}>
+                  <div class="routine-row-actions">
+                    <button
+                      type="button"
+                      class="mac-permission-action"
+                      aria-label={`Remove routine ${index + 1}`}
+                      onClick={() => removeRoutine(index)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </Show>
+              </li>
+            )}
+          </Index>
+          <li class="workflow-block-add">
             <p class="connections-note">
-              Any run of the routine counts: by hand, on schedule or from its webhook. The workflow
-              only observes the routine and never triggers it.
+              <Show
+                when={multi()}
+                fallback={
+                  <>
+                    Any run of the routine counts: by hand, on schedule or from its webhook. The
+                    workflow only observes the routine and never triggers it.
+                  </>
+                }
+              >
+                Only the run scheduled for the round's day counts for each routine. The workflow
+                only observes the routines and never triggers them.
+              </Show>
             </p>
             <Show when={props.routines !== null && routines().length === 0}>
               <p class="connection-reason">
                 There are no routines yet. Create one in Routines first.
               </p>
             </Show>
+            <button
+              type="button"
+              class="mac-permission-action"
+              disabled={current().routineIds.length >= WORKFLOW_INPUTS_MAX}
+              onClick={addRoutine}
+            >
+              + Add routine
+            </button>
           </li>
+          <Show when={multi()}>
+            <li class="workflow-block workflow-wait-all" aria-label="Wait for all">
+              <h2>Wait for all</h2>
+              <p class="connections-note">
+                A round gathers the reply each routine gets on the same day, in the reference time
+                zone. It opens at the first scheduled time, and the step runs once all replies
+                arrived. Past the deadline the round shows as incomplete.
+              </p>
+              <label>
+                <span>Reference time zone</span>
+                <input
+                  value={round()?.zone ?? ""}
+                  list="workflow-zones"
+                  onChange={(event) => setRound({ zone: event.currentTarget.value.trim() })}
+                />
+              </label>
+              <datalist id="workflow-zones">
+                <For each={zoneOptions()}>{(zone) => <option value={zone} />}</For>
+              </datalist>
+              <label>
+                <span>Deadline</span>
+                <input
+                  type="time"
+                  value={round()?.deadline ?? ""}
+                  onChange={(event) => setRound({ deadline: event.currentTarget.value })}
+                />
+              </label>
+              <Show when={rounds()}>
+                {(result) => (
+                  <>
+                    <Show when={result().preview}>
+                      {(preview) => (
+                        <p class="connections-note workflow-next-round" role="status">
+                          {preview()}
+                        </p>
+                      )}
+                    </Show>
+                    <For each={result().warnings}>
+                      {(warning) => (
+                        <p class="connection-reason workflow-warning" role="status">
+                          {warning}
+                        </p>
+                      )}
+                    </For>
+                  </>
+                )}
+              </Show>
+            </li>
+          </Show>
           <li class="workflow-block">
             <h2>Ask the agent</h2>
             <label>

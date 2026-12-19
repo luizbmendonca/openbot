@@ -49,6 +49,17 @@ export function formatWall(wall: number): string {
   return new Date(wall).toISOString().slice(0, 16).replace("T", " ");
 }
 
+/** True for an IANA time zone this runtime knows. */
+export function isTimeZone(zone: string): boolean {
+  if (!zone || zone.length > 100) return false;
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Minutes since midnight of an "HH:mm" time; NaN when invalid. */
 export function minuteOfDay(time: string): number {
   const match = TIME.exec(time);
