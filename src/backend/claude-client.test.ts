@@ -299,6 +299,7 @@ describe("ClaudeAgentClient bastion_connections", () => {
 
     expect((await mcp.listTools()).tools.map((tool) => tool.name)).toEqual([
       "list_connections",
+      "describe_connection_tool",
       "call_connection_tool",
     ]);
     const result = await mcp.callTool({

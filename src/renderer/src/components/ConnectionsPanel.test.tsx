@@ -1,7 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentStatus, ConnectionSetupSnapshot, McpConnection } from "../../../shared/ipc";
+import type {
+  AgentStatus,
+  ConnectionPreview,
+  ConnectionSetupSnapshot,
+  McpConnection,
+  OriginEntry,
+  OriginsSnapshot,
+} from "../../../shared/ipc";
 import { ConnectionsPanel } from "./ConnectionsPanel";
 
 const READY: AgentStatus = {
@@ -67,6 +74,89 @@ function singlePreview(item: Partial<PreviewItem>, preview: Partial<Preview> = {
   return { ...base, ...preview, items: [{ ...base.items[0], ...item } as PreviewItem] };
 }
 
+function originEntry(entry: Partial<OriginEntry> & Pick<OriginEntry, "name" | "server">) {
+  return {
+    key: JSON.stringify([entry.server, entry.app?.id ?? null]),
+    app: null,
+    plugin: null,
+    action: "link",
+    reason: null,
+    canSetUpDirectly: false,
+    tools: 1,
+    ...entry,
+  } as OriginEntry;
+}
+
+const ORIGINS: OriginsSnapshot = {
+  origins: [
+    {
+      originId: "codex",
+      label: "Codex",
+      kind: "codex",
+      status: "ok",
+      reason: null,
+      linked: 0,
+      plugins: { github: { id: "github@openai-curated", name: "github" } },
+      entries: [
+        originEntry({
+          name: "Gmail",
+          server: "codex_apps",
+          app: { id: "connector_gmail", name: "Gmail" },
+        }),
+        originEntry({
+          name: "Synthetic Bank",
+          server: "codex_apps",
+          app: { id: "connector_bank", name: "Synthetic Bank" },
+          risk: "Payments or finance",
+        }),
+        originEntry({
+          name: "GitHub",
+          server: "github",
+          plugin: { id: "github@openai-curated", name: "github" },
+        }),
+        originEntry({
+          name: "Calendar",
+          server: "calendar",
+          action: "sign-in",
+          reason: "Codex reports it needs sign-in.",
+          canSetUpDirectly: true,
+        }),
+        originEntry({
+          name: "Notes",
+          server: "notes",
+          action: "explain",
+          reason: "Bastion can't pick a safe test read for it.",
+        }),
+        // Already linked (CONNECTION): never offered again.
+        originEntry({ name: "Docs (origin)", server: "docs" }),
+      ],
+    },
+  ],
+};
+
+function screenPreview(names: Array<[string, string, boolean]>): ConnectionPreview {
+  return {
+    proposalId: "proposal_screen",
+    origin: "codex",
+    via: "Through origin: Codex App Server",
+    items: names.map(([itemId, name, selected]) => ({
+      itemId,
+      name,
+      server: "codex_apps",
+      app: { id: `connector_${itemId}`, name },
+      tools: [{ name: `${itemId}_list`, description: "List" }],
+      testRead: { tool: `${itemId}_list`, arguments: {} },
+      testCandidates: [{ tool: `${itemId}_list`, arguments: {} }],
+      testReadSource: "bastion",
+      needsSignIn: false,
+      originLabel: "Codex",
+      defaultSelected: selected,
+      ...(selected ? {} : { risk: "Payments or finance" }),
+    })),
+    rejected: [],
+  };
+}
+
 let setSetup: (value: ConnectionSetupSnapshot | null) => void = () => undefined;
 
 function renderPanel(status: AgentStatus = READY, initial: McpConnection[] = []) {
@@ -104,6 +194,14 @@ beforeEach(() => {
           .mockResolvedValue({ ...PREVIEW_SESSION, busy: true, preview: null }),
         confirmProposal: vi.fn().mockResolvedValue([{ ...CONNECTION, state: "available" }]),
         closeSetup: vi.fn().mockResolvedValue(undefined),
+        listOrigins: vi.fn().mockResolvedValue(ORIGINS),
+        previewOrigin: vi.fn(),
+        cancelProposal: vi.fn().mockResolvedValue(undefined),
+        directFromOrigin: vi.fn().mockResolvedValue({ flowId: "flow_synthetic" }),
+        discoverOrigins: vi.fn(),
+        currentProposal: vi.fn().mockResolvedValue(null),
+        confirmCommands: vi.fn(),
+        reviewOrigin: vi.fn(),
       },
     },
   });
@@ -565,5 +663,530 @@ describe("ConnectionsPanel", () => {
     ).toBeInTheDocument();
     await waitFor(() => expect(window.openbot.connections.list).toHaveBeenCalled());
     expect(window.openbot.connections.startSetup).not.toHaveBeenCalled();
+  });
+});
+
+describe("ConnectionsPanel origins", () => {
+  it("shows the three groups, with what each origin offers and nothing already linked", async () => {
+    renderPanel();
+
+    expect(await screen.findByRole("heading", { name: "Linked to Bastion" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Available at origins" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Configured directly in Bastion" }),
+    ).toBeInTheDocument();
+    const linked = await screen.findByRole("list", { name: "Linked to Bastion" });
+    expect(within(linked).getByText("Docs")).toBeInTheDocument();
+    // Origin links are retested, never removed here.
+    expect(within(linked).queryByRole("button", { name: /Remove/ })).toBeNull();
+
+    const codex = await screen.findByRole("region", { name: "Available at Codex" });
+    expect(within(codex).getByText("3 ready to link")).toBeInTheDocument();
+    expect(within(codex).getByRole("button", { name: "Link all from Codex" })).toBeEnabled();
+    expect(within(codex).queryByText("Docs (origin)")).toBeNull();
+    expect(within(codex).getByText("Codex · codex_apps · only Gmail")).toBeInTheDocument();
+    expect(within(codex).getByText("Codex · github · plugin github")).toBeInTheDocument();
+    expect(
+      within(codex).getByText("Risky: Payments or finance. Unchecked by default in a preview."),
+    ).toBeInTheDocument();
+
+    const calendar = within(codex).getByText("Calendar").closest("li") as HTMLElement;
+    expect(within(calendar).getByText("Sign in at Codex")).toBeInTheDocument();
+    expect(within(calendar).queryByRole("button", { name: "Link Calendar" })).toBeNull();
+    expect(
+      within(calendar).getByRole("button", { name: "Set up Calendar directly" }),
+    ).toBeEnabled();
+
+    const notes = within(codex).getByText("Notes").closest("li") as HTMLElement;
+    expect(within(notes).getByText(/can't pick a safe test read/)).toBeInTheDocument();
+    expect(within(notes).queryByRole("button", { name: "Link Notes" })).toBeNull();
+    // No safe automatic test read: Configure opens the assistant to choose one.
+    await fireEvent.click(within(notes).getByRole("button", { name: "Configure Notes" }));
+    await waitFor(() => expect(window.openbot.connections.startSetup).toHaveBeenCalled());
+  });
+
+  it("links one entry through a preview, with the assistant closed", async () => {
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce(
+      screenPreview([["gmail", "Gmail", true]]),
+    );
+    renderPanel();
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Link Gmail" }));
+
+    expect(window.openbot.connections.previewOrigin).toHaveBeenCalledWith("codex", [
+      JSON.stringify(["codex_apps", "connector_gmail"]),
+    ]);
+    expect(window.openbot.connections.startSetup).not.toHaveBeenCalled();
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(within(preview).getByText("Codex · codex_apps · only Gmail")).toBeInTheDocument();
+    expect(window.openbot.connections.confirmProposal).not.toHaveBeenCalled();
+    await fireEvent.click(within(preview).getByRole("button", { name: "Save" }));
+
+    expect(window.openbot.connections.confirmProposal).toHaveBeenCalledWith("proposal_screen");
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Connection preview" })).toBeNull(),
+    );
+  });
+
+  it("links all from an origin with risky items unchecked, and cancel saves nothing", async () => {
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce(
+      screenPreview([
+        ["gmail", "Gmail", true],
+        ["bank", "Synthetic Bank", false],
+      ]),
+    );
+    renderPanel();
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Link all from Codex" }));
+
+    expect(window.openbot.connections.previewOrigin).toHaveBeenCalledWith("codex", undefined);
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(within(preview).getByText("2 connections from Codex")).toBeInTheDocument();
+    expect(within(preview).getByRole("checkbox", { name: "Gmail" })).toBeChecked();
+    expect(within(preview).getByRole("checkbox", { name: "Synthetic Bank" })).not.toBeChecked();
+    expect(within(preview).getByRole("button", { name: "Save 1 connection" })).toBeEnabled();
+
+    await fireEvent.click(within(preview).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(window.openbot.connections.cancelProposal).toHaveBeenCalledWith("proposal_screen"),
+    );
+    expect(screen.queryByRole("region", { name: "Connection preview" })).toBeNull();
+    expect(window.openbot.connections.confirmProposal).not.toHaveBeenCalled();
+  });
+
+  it("explains an unavailable Codex origin and keeps the other groups working", async () => {
+    vi.mocked(window.openbot.connections.listOrigins).mockResolvedValueOnce({
+      origins: [
+        {
+          ...ORIGINS.origins[0],
+          status: "unavailable",
+          reason: "Codex is not available. Check that the Codex CLI is installed and running.",
+          entries: [],
+          plugins: {},
+        },
+      ],
+    });
+    renderPanel();
+
+    const codex = await screen.findByRole("region", { name: "Available at Codex" });
+    expect(
+      within(codex).getByText(
+        "Codex is not available. Check that the Codex CLI is installed and running.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(codex).queryByRole("button")).toBeNull();
+    const linked = await screen.findByRole("list", { name: "Linked to Bastion" });
+    await fireEvent.click(within(linked).getByRole("button", { name: "Retest Docs" }));
+    expect(window.openbot.connections.test).toHaveBeenCalledWith("conn_synthetic");
+    expect(screen.getByRole("button", { name: "Add by address or command" })).toBeEnabled();
+  });
+
+  it("opens the add dialog to set up an entry that needs sign-in directly", async () => {
+    renderPanel();
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Set up Calendar directly" }));
+
+    expect(window.openbot.connections.directFromOrigin).toHaveBeenCalledWith(
+      "codex",
+      JSON.stringify(["calendar", null]),
+    );
+  });
+  it("looks in other programs and shows each program origin with its entries", async () => {
+    const program = {
+      originId: "claude-desktop",
+      label: "Claude Desktop",
+      kind: "program" as const,
+      program: "claude-desktop" as const,
+      source: "/Users/me/Library/Application Support/Claude/claude_desktop_config.json",
+      status: "ok" as const,
+      reason: null,
+      linked: 0,
+      plugins: {},
+      entries: [
+        originEntry({
+          key: "k-files",
+          name: "files",
+          server: "files",
+          tools: 0,
+          transport: "stdio",
+          display: "npx -y files@1.0.0",
+          reason: null,
+          canSetUpDirectly: true,
+        }),
+        originEntry({
+          key: "k-secret",
+          name: "acme",
+          server: "acme",
+          tools: 0,
+          action: "direct",
+          transport: "stdio",
+          display: "API_KEY=•••• npx -y acme@2.0.0",
+          secretNames: ["API_KEY"],
+          reason: "Claude Desktop keeps API_KEY for it.",
+          canSetUpDirectly: true,
+        }),
+        originEntry({
+          key: "k-reserved",
+          name: "reserved",
+          server: "reserved",
+          tools: 0,
+          action: "explain",
+          reason: "It sets PATH, which Bastion sets itself.",
+        }),
+      ],
+    };
+    vi.mocked(window.openbot.connections.discoverOrigins).mockResolvedValueOnce({
+      snapshot: { origins: [ORIGINS.origins[0], program] },
+      searched: [
+        { label: "Claude Desktop", path: program.source, result: "found", servers: 3 },
+        { label: "Cursor", path: "/Users/me/.cursor/mcp.json", result: "missing", servers: 0 },
+      ],
+    });
+    renderPanel();
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Look in other programs" }));
+
+    const card = await screen.findByRole("region", { name: "Available at Claude Desktop" });
+    expect(within(card).getByText(`3 MCP servers in ${program.source}`)).toBeInTheDocument();
+    expect(
+      within(card).getByText("Claude Desktop · API_KEY=•••• npx -y acme@2.0.0"),
+    ).toBeInTheDocument();
+    expect(within(card).getByText(/It sets PATH/)).toBeInTheDocument();
+    // Only an entry without secrets is linked by reference; it can still be set up directly.
+    expect(within(card).getByRole("button", { name: "Link files" })).toBeEnabled();
+    expect(within(card).getByRole("button", { name: "Set up files directly" })).toBeEnabled();
+    expect(
+      within(card).getByRole("button", { name: "Link all from Claude Desktop" }),
+    ).toBeEnabled();
+    expect(within(card).queryByRole("button", { name: "Link acme" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Set up reserved directly" })).toBeNull();
+    const searched = screen.getByRole("list", { name: "Places Bastion looked" });
+    expect(within(searched).getByText(/Cursor: not found/)).toBeInTheDocument();
+
+    await fireEvent.click(within(card).getByRole("button", { name: "Set up acme directly" }));
+    expect(window.openbot.connections.directFromOrigin).toHaveBeenCalledWith(
+      "claude-desktop",
+      "k-secret",
+    );
+  });
+});
+
+const PROGRAM_LINK: McpConnection = {
+  id: "conn_fake",
+  name: "fake",
+  origin: "program",
+  reference: {
+    kind: "origin-definition",
+    originId: "claude-desktop",
+    program: "claude-desktop",
+    source: "/Users/me/Library/Application Support/Claude/claude_desktop_config.json",
+    server: "fake",
+    transport: "stdio",
+    display: "LOG_LEVEL= npx -y fake@1.0.0",
+    fingerprint: "a".repeat(64),
+  },
+  tools: [{ name: "list_items", description: "Lists items." }],
+  testRead: { tool: "list_items", arguments: {} },
+  state: "unavailable",
+  failure: "origin-changed",
+  reason: "Claude Desktop changed the command or address of fake.",
+  createdAt: "2026-12-15T00:00:00.000Z",
+  testedAt: "2026-12-15T00:00:00.000Z",
+};
+
+const REVIEW: ConnectionPreview = {
+  proposalId: "proposal_review",
+  origin: "program",
+  via: "Through origin: Claude Desktop's configuration",
+  phase: "review-commands",
+  commands: [
+    {
+      name: "fake",
+      transport: "stdio",
+      command: "LOG_LEVEL=info npx -y fake@1.0.0",
+      source: "/Users/me/Library/Application Support/Claude/claude_desktop_config.json",
+      scope: null,
+    },
+  ],
+  items: [],
+  rejected: [],
+};
+
+describe("ConnectionsPanel program origins", () => {
+  it("reviews every command before anything runs, then shows the preview to save", async () => {
+    const ready: ConnectionPreview = {
+      ...screenPreview([["fake", "fake", true]]),
+      proposalId: "proposal_review",
+      origin: "program",
+      phase: "ready",
+    };
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce(REVIEW);
+    vi.mocked(window.openbot.connections.confirmCommands).mockResolvedValueOnce(ready);
+    vi.mocked(window.openbot.connections.listOrigins).mockResolvedValue({
+      origins: [
+        ORIGINS.origins[0] as OriginsSnapshot["origins"][number],
+        {
+          originId: "claude-desktop",
+          label: "Claude Desktop",
+          kind: "program",
+          program: "claude-desktop",
+          source: REVIEW.commands?.[0]?.source,
+          status: "ok",
+          reason: null,
+          linked: 0,
+          plugins: {},
+          entries: [originEntry({ key: "k-fake", name: "fake", server: "fake", tools: 0 })],
+        },
+      ],
+    });
+    renderPanel();
+
+    const card = await screen.findByRole("region", { name: "Available at Claude Desktop" });
+    await fireEvent.click(within(card).getByRole("button", { name: "Link fake" }));
+    expect(window.openbot.connections.previewOrigin).toHaveBeenCalledWith("claude-desktop", [
+      "k-fake",
+    ]);
+    const review = await screen.findByRole("region", { name: "Review commands" });
+    expect(within(review).getByText("LOG_LEVEL=info npx -y fake@1.0.0")).toBeInTheDocument();
+    expect(within(review).getByText(/Command from \/Users\/me\/Library/)).toBeInTheDocument();
+    expect(within(review).queryByRole("button", { name: /^Save/ })).toBeNull();
+    expect(window.openbot.connections.confirmCommands).not.toHaveBeenCalled();
+
+    await fireEvent.click(within(review).getByRole("button", { name: "Run and list tools" }));
+
+    expect(window.openbot.connections.confirmCommands).toHaveBeenCalledWith("proposal_review");
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    await fireEvent.click(within(preview).getByRole("button", { name: "Save" }));
+    expect(window.openbot.connections.confirmProposal).toHaveBeenCalledWith("proposal_review");
+  });
+
+  it("cancels a command review without running anything", async () => {
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce(REVIEW);
+    vi.mocked(window.openbot.connections.listOrigins).mockResolvedValue({
+      origins: [
+        {
+          originId: "claude-desktop",
+          label: "Claude Desktop",
+          kind: "program",
+          status: "ok",
+          reason: null,
+          linked: 0,
+          plugins: {},
+          entries: [originEntry({ key: "k-fake", name: "fake", server: "fake", tools: 0 })],
+        },
+      ],
+    });
+    renderPanel();
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Link all from Claude Desktop" }),
+    );
+    const review = await screen.findByRole("region", { name: "Review commands" });
+
+    await fireEvent.click(within(review).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(window.openbot.connections.cancelProposal).toHaveBeenCalledWith("proposal_review"),
+    );
+    expect(screen.queryByRole("region", { name: "Review commands" })).toBeNull();
+    expect(window.openbot.connections.confirmCommands).not.toHaveBeenCalled();
+  });
+
+  it("shows a linked program entry with its origin and a Review action when it changed", async () => {
+    vi.mocked(window.openbot.connections.list).mockResolvedValue([CONNECTION, PROGRAM_LINK]);
+    vi.mocked(window.openbot.connections.reviewOrigin).mockResolvedValueOnce({
+      ...REVIEW,
+      reviewOf: "conn_fake",
+    });
+    vi.mocked(window.openbot.connections.confirmCommands).mockResolvedValueOnce(null);
+    renderPanel();
+
+    const linked = await screen.findByRole("list", { name: "Linked to Bastion" });
+    const row = (await within(linked).findByText("fake")).closest("li") as HTMLElement;
+    expect(within(row).getByText("Origin: Claude Desktop · fake")).toBeInTheDocument();
+    // Its own label, not "Unavailable", next to Review.
+    expect(within(row).getByText("Origin changed")).toHaveClass("connection-state-origin-changed");
+    expect(within(row).queryByText("Unavailable")).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Retest fake" })).toBeNull();
+    expect(within(row).queryByRole("button", { name: /Remove/ })).toBeNull();
+
+    await fireEvent.click(within(row).getByRole("button", { name: "Review fake" }));
+
+    expect(window.openbot.connections.reviewOrigin).toHaveBeenCalledWith("conn_fake");
+    const review = await screen.findByRole("region", { name: "Review commands" });
+    expect(within(review).getByText("Review the changed command")).toBeInTheDocument();
+    await fireEvent.click(within(review).getByRole("button", { name: "Run it and retest" }));
+    expect(window.openbot.connections.confirmCommands).toHaveBeenCalledWith("proposal_review");
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Review commands" })).toBeNull(),
+    );
+  });
+});
+
+describe("ConnectionsPanel origins refresh", () => {
+  it("reads the origins again when the assistant saved a new origin", async () => {
+    renderPanel();
+    await waitFor(() => expect(window.openbot.connections.listOrigins).toHaveBeenCalledTimes(1));
+
+    setSetup({ ...PREVIEW_SESSION, preview: null, messages: [] });
+    await Promise.resolve();
+    expect(window.openbot.connections.listOrigins).toHaveBeenCalledTimes(1);
+
+    // find_origin found servers: the snapshot's revision changes.
+    setSetup({ ...PREVIEW_SESSION, preview: null, messages: [], originsRevision: 1 });
+    await waitFor(() => expect(window.openbot.connections.listOrigins).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("ConnectionsPanel S2/S3 fixes and plugins", () => {
+  const programOrigin = (entries: OriginsSnapshot["origins"][number]["entries"]) => ({
+    origins: [
+      {
+        originId: "claude-code",
+        label: "Claude Code",
+        kind: "program" as const,
+        program: "claude-code" as const,
+        source: "~/.claude.json",
+        status: "ok" as const,
+        reason: null,
+        linked: 0,
+        plugins: {},
+        entries,
+      },
+    ],
+  });
+
+  it("drops the review on both sides when the commands cannot start", async () => {
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce(REVIEW);
+    vi.mocked(window.openbot.connections.confirmCommands).mockRejectedValueOnce(
+      new Error("Claude Code cannot be read now."),
+    );
+    vi.mocked(window.openbot.connections.listOrigins).mockResolvedValue(
+      programOrigin([originEntry({ key: "k-fake", name: "fake", server: "fake", tools: 0 })]),
+    );
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Link all from Claude Code" }));
+    const review = await screen.findByRole("region", { name: "Review commands" });
+
+    await fireEvent.click(within(review).getByRole("button", { name: "Run and list tools" }));
+
+    await waitFor(() =>
+      expect(window.openbot.connections.cancelProposal).toHaveBeenCalledWith("proposal_review"),
+    );
+    expect(screen.queryByRole("region", { name: "Review commands" })).toBeNull();
+    expect(await screen.findByText(/cannot be read now/)).toBeInTheDocument();
+  });
+
+  it("labels plugin entries, marks a turned-off plugin and shows where a command runs", async () => {
+    vi.mocked(window.openbot.connections.listOrigins).mockResolvedValue(
+      programOrigin([
+        originEntry({
+          key: "k-notes",
+          name: "notes-local",
+          server: "notes-local",
+          tools: 0,
+          plugin: { id: "notes@market", name: "notes" },
+          scope: "plugin:notes@market",
+        }),
+        originEntry({
+          key: "k-off",
+          name: "off-server",
+          server: "off-server",
+          tools: 0,
+          plugin: { id: "off@market", name: "off" },
+          pluginDisabled: true,
+        }),
+      ]),
+    );
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce({
+      ...REVIEW,
+      commands: [
+        {
+          name: "notes-local",
+          transport: "stdio",
+          command: "node /home/me/.claude/plugins/notes/server.js",
+          source: "~/.claude/plugins/notes/.mcp.json",
+          scope: null,
+          cwd: "~/.claude/plugins/notes",
+          plugin: { id: "notes@market", name: "notes" },
+        },
+      ],
+    });
+    renderPanel();
+
+    const card = await screen.findByRole("region", { name: "Available at Claude Code" });
+    expect(within(card).getByText(/Claude Code · plugin notes$/)).toBeInTheDocument();
+    expect(within(card).getByText(/plugin off \(turned off\)/)).toBeInTheDocument();
+    expect(within(card).queryByText(/project plugin:/)).toBeNull();
+    await fireEvent.click(within(card).getByRole("button", { name: "Link notes-local" }));
+    const review = await screen.findByRole("region", { name: "Review commands" });
+    expect(within(review).getByText(/· plugin notes/)).toBeInTheDocument();
+    expect(within(review).getByText("Runs in ~/.claude/plugins/notes")).toBeInTheDocument();
+  });
+});
+
+describe("ConnectionsPanel S1 fixes", () => {
+  it("reads the origins again on focus at most every 15 seconds", async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      renderPanel();
+      await waitFor(() => expect(window.openbot.connections.listOrigins).toHaveBeenCalledTimes(1));
+      await screen.findByRole("region", { name: "Available at Codex" });
+
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+      now += 5_000;
+      window.dispatchEvent(new Event("focus"));
+      expect(window.openbot.connections.listOrigins).toHaveBeenCalledTimes(1);
+
+      now += 15_000;
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => expect(window.openbot.connections.listOrigins).toHaveBeenCalledTimes(2));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("shows the risk of a single risky entry linked from the screen", async () => {
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce({
+      ...singlePreview({
+        name: "Synthetic Bank",
+        defaultSelected: false,
+        risk: "Payments or finance",
+      }),
+      proposalId: "proposal_bank",
+    });
+    renderPanel();
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Link Synthetic Bank" }));
+
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    expect(
+      within(preview).getByText("Risky: Payments or finance. Check it before you save."),
+    ).toBeInTheDocument();
+  });
+
+  it("reads the origins again after a link is saved", async () => {
+    vi.mocked(window.openbot.connections.previewOrigin).mockResolvedValueOnce({
+      ...singlePreview({}),
+      proposalId: "proposal_gmail",
+    });
+    vi.mocked(window.openbot.connections.confirmProposal).mockResolvedValueOnce([
+      { ...CONNECTION, id: "conn_gmail", name: "Gmail", state: "testing" },
+    ]);
+    renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Link Gmail" }));
+    const preview = await screen.findByRole("region", { name: "Connection preview" });
+    const before = vi.mocked(window.openbot.connections.listOrigins).mock.calls.length;
+
+    await fireEvent.click(within(preview).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(vi.mocked(window.openbot.connections.listOrigins).mock.calls.length).toBeGreaterThan(
+        before,
+      ),
+    );
   });
 });

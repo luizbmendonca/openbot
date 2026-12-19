@@ -15,12 +15,14 @@ import type {
   AttachmentDataInput,
   BotSummary,
   ConfirmAgentSetupInput,
+  ConnectionPreview,
   ConnectionRemoveResult,
   ConnectionSetupSnapshot,
   ConversationBreak,
   ConversationMessage,
   ConversationSnapshot,
   DirectAddSnapshot,
+  DirectConfigureInput,
   DirectConfirmResult,
   DirectSecretInput,
   DraftAgentSetupInput,
@@ -28,6 +30,8 @@ import type {
   DraftAttachment,
   FallbackOffer,
   McpConnection,
+  OriginDiscovery,
+  OriginsSnapshot,
   QueuedMessageReceipt,
   QueueSnapshot,
   RespondToPromptInput,
@@ -75,6 +79,7 @@ import {
   resolveGrokCli,
 } from "./cli";
 import { CodexOriginBridge, OriginUnavailableError } from "./connections/codex-origin";
+import { ConnectionProposals } from "./connections/connection-proposals";
 import { ConnectionStore } from "./connections/connection-store";
 import {
   BASTION_CONNECTIONS_DYNAMIC_TOOLS,
@@ -83,6 +88,14 @@ import {
   ConnectionsService,
 } from "./connections/connections-service";
 import { type DirectConnectionsOptions, directConnectionsDeps } from "./connections/direct-wiring";
+import { KnownOriginsStore } from "./connections/origins/known-origins";
+import { OriginDefinitions } from "./connections/origins/origin-definitions";
+import type { ProgramContext } from "./connections/origins/paths";
+import {
+  currentProgramContext,
+  openServerProbe,
+  ProgramOrigins,
+} from "./connections/origins/program-origins";
 import { BASTION_SETUP_NAMESPACE, ConnectionSetupSession } from "./connections/setup-session";
 import { ConversationLogStore } from "./conversation-log-store";
 import {
@@ -432,6 +445,8 @@ export interface AgentServiceOptions {
   providerRetryCooldownMs?: number;
   /** MCP servers configured directly in Bastion; without it they are not offered. */
   directConnections?: DirectConnectionsOptions;
+  /** Where other programs keep their MCP configuration; tests pass a temporary home. */
+  programContext?: ProgramContext;
 }
 
 /**
@@ -519,6 +534,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #browser: BrowserHost;
   readonly #connections: ConnectionsService;
   readonly #connectionSetup: ConnectionSetupSession;
+  /** The one connection preview, shared by the Connections screen and the setup assistant. */
+  readonly #connectionProposals: ConnectionProposals;
   readonly #setupDrafter: CodexSetupDrafter;
   readonly #setupDrafts = new Map<string, Promise<DraftAgentSetupResult>>();
   readonly #computerUsePrerequisites: (() => ComputerUsePrerequisites) | null;
@@ -623,6 +640,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#now = options.now ?? Date.now;
     this.#retryCooldownMs = options.providerRetryCooldownMs ?? COPILOT_RUNTIME_RETRY_COOLDOWN_MS;
     const resolveCodexOrigin = () => this.#resolveCodexOrigin();
+    const programs = new ProgramOrigins({
+      store: new KnownOriginsStore(store.userDataPath),
+      context: options.programContext ?? currentProgramContext(),
+      // Only the app (with Electron's fetch) contacts addresses found in other programs.
+      ...(options.directConnections?.fetch
+        ? { probeOpen: openServerProbe(options.directConnections.fetch) }
+        : {}),
+    });
     this.#connections = new ConnectionsService(
       new ConnectionStore(store.userDataPath),
       new CodexOriginBridge(resolveCodexOrigin, store.sharedRoot),
@@ -630,8 +655,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       directConnectionsDeps(store.userDataPath, options.directConnections, (flow) =>
         this.#emit({ type: "direct-add", flow }),
       ),
+      new OriginDefinitions(programs),
+    );
+    this.#connectionProposals = new ConnectionProposals({
+      bridge: this.#connections.bridge,
+      connections: this.#connections,
+      cwd: store.sharedRoot,
+      programs,
+    });
+    this.#connectionProposals.onChanged((preview) =>
+      this.#emit({ type: "connection-preview", preview }),
     );
     this.#connectionSetup = new ConnectionSetupSession({
+      proposals: this.#connectionProposals,
       resolveClient: resolveCodexOrigin,
       bridge: this.#connections.bridge,
       connections: this.#connections,
@@ -747,7 +783,42 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   confirmConnectionProposal(proposalId: string, itemIds?: string[]): Promise<McpConnection[]> {
-    return this.#connectionSetup.confirm(proposalId, itemIds);
+    return this.#connectionProposals.confirm(proposalId, itemIds);
+  }
+
+  listConnectionOrigins(): Promise<OriginsSnapshot> {
+    return this.#connectionProposals.listOrigins();
+  }
+
+  /** Opens a preview from the Connections screen; it works with the assistant closed. */
+  previewConnectionOrigin(originId: string, keys?: string[]): Promise<ConnectionPreview> {
+    return this.#connectionProposals.previewOrigin(originId, keys);
+  }
+
+  cancelConnectionProposal(proposalId: string): void {
+    this.#connectionProposals.cancel(proposalId);
+  }
+
+  currentConnectionProposal(): ConnectionPreview | null {
+    return this.#connectionProposals.current();
+  }
+
+  /** The person reviewed the commands of a program origin: Bastion may now start them. */
+  confirmConnectionCommands(proposalId: string): Promise<ConnectionPreview | null> {
+    return this.#connectionProposals.confirmCommands(proposalId);
+  }
+
+  reviewConnectionOrigin(connectionId: string): Promise<ConnectionPreview> {
+    return this.#connectionProposals.reviewOrigin(connectionId);
+  }
+
+  directConnectionFromOrigin(originId: string, key: string): Promise<DirectAddSnapshot> {
+    return this.#connectionProposals.directFromOrigin(originId, key);
+  }
+
+  /** "Look in other programs": programs that declare MCP servers become known origins. */
+  discoverConnectionOrigins(): Promise<OriginDiscovery> {
+    return this.#connectionProposals.discoverOrigins();
   }
 
   closeConnectionSetup(): Promise<void> {
@@ -766,6 +837,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#connections.direct.login(flowId);
   }
 
+  configureDirectConnection(
+    flowId: string,
+    input: DirectConfigureInput,
+  ): Promise<DirectAddSnapshot> {
+    return this.#connections.direct.configure(flowId, input);
+  }
+
   confirmDirectConnection(flowId: string): Promise<DirectConfirmResult> {
     return this.#connections.direct.confirm(flowId);
   }
@@ -776,6 +854,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   reconnectConnection(connectionId: string): Promise<DirectAddSnapshot> {
     return this.#connections.reconnect(connectionId);
+  }
+
+  editDirectConnection(connectionId: string): Promise<DirectAddSnapshot> {
+    return this.#connections.editDirect(connectionId);
   }
 
   removeConnection(connectionId: string): Promise<ConnectionRemoveResult> {
@@ -1352,10 +1434,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#scheduledDrains.clear();
     this.#browser.clearControls();
     for (const runtime of Object.values(this.#providerRuntimes)) runtime.cancel?.();
+    // Connections stop first (synchronously): the test reads that stopping Codex cuts off keep
+    // their connection's previous state instead of saving a false failure, and none starts again.
+    const connectionsStopped = this.#connections.stop().catch(() => undefined);
     const clients = [...this.#clients.values()];
     this.#clients.clear();
     await Promise.all(clients.map((client) => client.stop().catch(() => undefined)));
-    await this.#connections.stopDirect().catch(() => undefined);
+    await connectionsStopped;
     // Background turn bookkeeping writes bot and mailbox state. Let it settle, then wait for the
     // stores to finish writing, so stopping never leaves a state file half-replaced.
     await Promise.allSettled([

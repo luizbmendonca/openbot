@@ -40,7 +40,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const service of services.splice(0)) await service.stopDirect();
   for (const server of servers.splice(0)) await server.close();
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 async function fakeServer(
@@ -237,18 +237,19 @@ describe("browser sign-in", () => {
     expect(server.oauth.registrations).toBe(2);
   });
 
-  it("explains a server without registration, saves nothing, and continues with a key", async () => {
+  it("offers its own client for a server without registration, saves nothing, and still takes a key", async () => {
     const server = await fakeServer("no-registration");
     const harness = await createService();
     const started = await harness.service.direct.start(server.url);
     expect(started).toMatchObject({
-      stage: "explained",
+      stage: "choose-method",
       canUseKey: true,
+      canChooseMethod: true,
+      config: { form: "login", clientId: null },
       explanation: NO_REGISTRATION_EXPLANATION,
     });
-    expect(started.explanation).toMatch(/app you create/);
-    expect(started.explanation).toMatch(/vendor approved/);
-    expect(started.explanation).toMatch(/access key/);
+    expect(started.explanation).toMatch(/app you created/);
+    expect(started.redirectUrl).toBe("http://127.0.0.1:27180/callback");
     expect(await files()).toEqual([]);
     await expect(harness.service.direct.login(started.flowId)).rejects.toThrow();
 
@@ -348,20 +349,20 @@ describe("browser sign-in", () => {
     expect(await files()).toEqual([]);
   });
 
-  it("explains a refused registration and offers a key instead of trying again", async () => {
+  it("offers its own client after a refused registration instead of trying again", async () => {
     const server = await fakeServer("oauth");
     server.oauth.registrationError = "invalid_redirect_uri";
     const harness = await createService();
     const started = await harness.service.direct.start(server.url);
     const explained = await harness.service.direct.login(started.flowId);
     expect(explained).toMatchObject({
-      stage: "explained",
+      stage: "choose-method",
       canUseKey: true,
+      config: { form: "login" },
       explanation: REGISTRATION_REFUSED_EXPLANATION,
       error: null,
     });
-    expect(explained.explanation).toMatch(/app you create/);
-    expect(explained.explanation).toMatch(/vendor approved/);
+    expect(explained.explanation).toMatch(/app you created/);
     expect(JSON.stringify(harness.flows)).not.toContain("registration-body-SYNTH");
     expect(harness.opened).toEqual([]);
     const keyed = await harness.service.direct.submitSecret(started.flowId, { value: server.key });

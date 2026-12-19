@@ -54,12 +54,22 @@ export const IPC_CHANNELS = {
   connectionsSendSetupMessage: "connections:send-setup-message",
   connectionsConfirmProposal: "connections:confirm-proposal",
   connectionsCloseSetup: "connections:close-setup",
+  connectionsListOrigins: "connections:list-origins",
+  connectionsPreviewOrigin: "connections:preview-origin",
+  connectionsCancelProposal: "connections:cancel-proposal",
+  connectionsDirectFromOrigin: "connections:direct-from-origin",
+  connectionsCurrentProposal: "connections:current-proposal",
+  connectionsConfirmCommands: "connections:confirm-commands",
+  connectionsReviewOrigin: "connections:review-origin",
+  connectionsDiscoverOrigins: "connections:discover-origins",
   connectionsDirectStart: "connections:direct-start",
   connectionsDirectSubmitSecret: "connections:direct-submit-secret",
   connectionsDirectLogin: "connections:direct-login",
+  connectionsDirectConfigure: "connections:direct-configure",
   connectionsDirectConfirm: "connections:direct-confirm",
   connectionsDirectCancel: "connections:direct-cancel",
   connectionsReconnect: "connections:reconnect",
+  connectionsDirectEdit: "connections:direct-edit",
   connectionsRemove: "connections:remove",
   browserOpen: "browser:open",
   browserActivate: "browser:activate",
@@ -793,6 +803,8 @@ export type AgentEvent =
   | { type: "browser-control-changed"; state: BrowserControlState }
   | { type: "connections-changed"; connections: McpConnection[] }
   | { type: "connection-setup"; session: ConnectionSetupSnapshot }
+  /** The current connection preview, from the screen or the assistant; null when none is open. */
+  | { type: "connection-preview"; preview: ConnectionPreview | null }
   /** The direct add flow changed; null once it closed (saved or cancelled). */
   | { type: "direct-add"; flow: DirectAddSnapshot | null }
   | { type: "error"; botId?: string; code: string; message: string }
@@ -827,7 +839,7 @@ export type AgentEvent =
  * Where a connection's MCP server is configured and authenticated: Codex keeps it (phase 01), or
  * the person configured it directly in Bastion.
  */
-export type ConnectionOrigin = "codex" | "direct";
+export type ConnectionOrigin = "codex" | "direct" | "program";
 
 export type ConnectionState =
   | "testing"
@@ -846,7 +858,12 @@ export type ConnectionFailure =
   /** The test read's arguments were rejected: Bastion's proposal needs fixing, not the origin. */
   | "invalid-arguments"
   /** The connection was saved without a read-only test read, so it can never become available. */
-  | "no-test-read";
+  | "no-test-read"
+  /**
+   * The origin program changed the linked entry's command or address: nothing runs until the
+   * person reviews it again.
+   */
+  | "origin-changed";
 
 export interface ConnectionTool {
   name: string;
@@ -879,7 +896,7 @@ export interface McpConnection {
   id: string;
   name: string;
   origin: ConnectionOrigin;
-  reference: OriginAppServerReference | DirectReference;
+  reference: OriginAppServerReference | DirectReference | OriginDefinitionReference;
   tools: ConnectionTool[];
   /** Null when no read-only tool could be chosen: the connection stays unavailable. */
   testRead: ConnectionTestRead | null;
@@ -902,8 +919,50 @@ export interface OriginAppServerReference {
   app?: ConnectionAppScope;
 }
 
-/** How Bastion authenticates to a direct HTTP server. */
-export type DirectAuth = "oauth" | "key" | "open";
+/**
+ * An MCP server another program declares (Claude Desktop, Claude Code, Cursor, VS Code or a file
+ * the person named), linked by reference: Bastion re-reads the entry at every test and call and
+ * runs it only while it matches the definition the person reviewed. Never holds environment
+ * values or headers; the entry it points to holds no secret.
+ */
+export interface OriginDefinitionReference {
+  kind: "origin-definition";
+  /** The known origin (connection-origins.json) whose file declares the entry. */
+  originId: string;
+  program: OriginProgram;
+  /** The configuration file Bastion reads. */
+  source: string;
+  /** Where in the file the entry is declared (a Claude Code project path), when scoped. */
+  scope?: string;
+  plugin?: OriginPlugin;
+  /** The entry's name in the file. */
+  server: string;
+  transport: "stdio" | "streamable-http" | "sse";
+  /** The command or address the person reviewed, secrets masked. */
+  display: string;
+  /** One-way fingerprint of the reviewed definition (sha256). */
+  fingerprint: string;
+}
+
+/**
+ * How Bastion authenticates to a direct HTTP server. "key" is one header (phase 02A records);
+ * "headers" is one or more headers the person entered (their values stay in the vault).
+ */
+export type DirectAuth = "oauth" | "key" | "open" | "headers";
+
+/**
+ * How a browser sign-in was set up by hand: with the person's own OAuth client (an app they
+ * created at the service), or a client Bastion registered with a provider or scopes the person
+ * gave.
+ */
+export interface DirectLoginReference {
+  client: "own" | "registered";
+  clientId: string;
+  /** The provider address the person typed (only when they typed one). */
+  authorizationServer?: string;
+  /** The scopes the person pinned (only when pinned). */
+  scopes?: string;
+}
 
 export type DirectHttpTransport = "streamable-http" | "sse";
 
@@ -919,6 +978,13 @@ export type DirectReference =
       auth: DirectAuth;
       /** The header that carries a key (key auth only); absent means Authorization: Bearer. */
       header?: string;
+      /**
+       * Names of the headers sent on every request (required with auth "headers"; with "oauth"
+       * they gate the server). Their values stay in the vault.
+       */
+      headers?: string[];
+      /** Set when the sign-in uses the person's own OAuth client. */
+      login?: DirectLoginReference;
       /**
        * Set when the address carries a credential in its path: `url` is then masked and the full
        * address stays in the vault. The value is a one-way fingerprint, to recognise it again.
@@ -1067,8 +1133,12 @@ export interface ConnectionPreviewItem {
   testCandidates: ConnectionTestRead[];
   /** Who chose testRead: the assistant (its choice was valid) or Bastion. */
   testReadSource: "assistant" | "bastion" | null;
-  /** Codex reports that the server needs sign-in at the origin. */
+  /** The origin reports that the server needs sign-in there. */
   needsSignIn: boolean;
+  /** The origin's name, for "needs sign-in at <origin>" (for example "Codex"). */
+  originLabel?: string;
+  /** The plugin of the origin that brings this server, when one does. */
+  plugin?: OriginPlugin;
   /** Whether a batch preview starts with this item checked: false for risky items. */
   defaultSelected: boolean;
   /** Why the item is risky (for example "Payments or finance"); absent when it is not. */
@@ -1082,9 +1152,33 @@ export interface ConnectionPreviewItem {
     package?: { name: string; version: string | null } | null;
     pinned?: boolean;
     envNames?: string[];
+    /** Names of the headers Bastion sends (never their values). */
+    headers?: string[];
+    /** A browser sign-in's provider and pinned scopes, when the person gave them. */
+    authorizationServer?: string;
+    scopes?: string;
   };
   /** Tools that write or delete (annotations or name); a direct server is accepted whole. */
   writeTools?: string[];
+}
+
+/**
+ * A command or address from another program's configuration that Bastion would run or contact.
+ * The person reviews every one before Bastion starts anything.
+ */
+export interface ConnectionPreviewCommand {
+  name: string;
+  transport: "stdio" | "streamable-http" | "sse";
+  /** The full command line (with its plain environment values) or the address. */
+  command: string;
+  /** The configuration file that declares it. */
+  source: string;
+  /** Where in the file it is declared (a project), when scoped. */
+  scope: string | null;
+  /** The folder the command runs in (a project's or a plugin's), when not the home folder. */
+  cwd?: string;
+  /** The plugin that brings it, when one does. */
+  plugin?: OriginPlugin;
 }
 
 /** What the assistant proposed that Bastion refused to put in the preview, and why. */
@@ -1101,8 +1195,101 @@ export interface ConnectionPreview {
   proposalId: string;
   origin: ConnectionOrigin;
   via: string;
+  /**
+   * "review-commands": the person first reviews the commands and addresses another program
+   * declares (commands, items empty); nothing has run. "ready" (or absent): items to save.
+   */
+  phase?: "review-commands" | "ready";
+  /** Set in the review-commands phase. */
+  commands?: ConnectionPreviewCommand[];
+  /** Set when the review is for a linked connection whose origin changed (Review). */
+  reviewOf?: string;
   items: ConnectionPreviewItem[];
   rejected: ConnectionPreviewRejection[];
+}
+
+/** A plugin of an origin app that brings MCP servers (for example a Codex plugin). */
+export interface OriginPlugin {
+  id: string;
+  name: string;
+}
+
+/**
+ * What an origin entry offers on the Connections screen: link it, sign in at the origin first,
+ * or only an explanation of why Bastion cannot link it.
+ */
+export type OriginEntryAction = "link" | "sign-in" | "direct" | "explain";
+
+/** Another program whose MCP configuration Bastion reads (never writes). */
+export type OriginProgram = "claude-desktop" | "claude-code" | "cursor" | "vscode" | "file";
+
+/**
+ * One MCP server (or one app of a server that bundles several) an origin offers and Bastion has
+ * not linked yet. Never contains secret values, commands' environment or headers.
+ */
+export interface OriginEntry {
+  /** Opaque key, stable while the origin lists the entry; pass it back to preview or link. */
+  key: string;
+  name: string;
+  server: string;
+  app: ConnectionAppScope | null;
+  plugin: OriginPlugin | null;
+  action: OriginEntryAction;
+  /** Why the entry cannot be linked now, or what the person has to do first. */
+  reason: string | null;
+  /** Whether Bastion knows an address to set the server up directly instead. */
+  canSetUpDirectly: boolean;
+  /** Program origins: how the server runs, its command or address with secrets masked. */
+  transport?: "stdio" | "streamable-http" | "sse";
+  display?: string;
+  /** Program origins: the names (never values) of the secrets asked again in Bastion. */
+  secretNames?: string[];
+  /** Program origins: where the entry is declared inside the file (a project), when scoped. */
+  scope?: string | null;
+  /** Why linking it is risky (it starts unchecked in a preview). */
+  risk?: string;
+  /** Its plugin is turned off at the origin (Claude Code enabledPlugins): left out of Link all. */
+  pluginDisabled?: boolean;
+  tools: number;
+}
+
+export type OriginStatus = "ok" | "unavailable" | "missing" | "unreadable";
+
+/** One origin app (Codex, or later another program) and what it offers. */
+export interface OriginSummary {
+  originId: string;
+  label: string;
+  kind: "codex" | "program";
+  status: OriginStatus;
+  /** Why the origin cannot be read, for the person; null when it is ok. */
+  reason: string | null;
+  /** Entries still offered (already linked ones are left out). */
+  entries: OriginEntry[];
+  /** How many entries are already linked to Bastion. */
+  linked: number;
+  /** Plugins of linked servers, by server name, to label linked connections. */
+  plugins: Record<string, OriginPlugin>;
+  /** Program origins: which program and the file Bastion reads. */
+  program?: OriginProgram;
+  source?: string;
+}
+
+export interface OriginsSnapshot {
+  origins: OriginSummary[];
+}
+
+/** One place "Look in other programs" searched, and what it found there. */
+export interface OriginSearch {
+  label: string;
+  path: string;
+  /** found: MCP servers there; empty: the file has none; missing; unreadable (not valid JSON…). */
+  result: "found" | "empty" | "missing" | "unreadable";
+  servers: number;
+}
+
+export interface OriginDiscovery {
+  snapshot: OriginsSnapshot;
+  searched: OriginSearch[];
 }
 
 export interface ConnectionSetupMessage {
@@ -1118,6 +1305,8 @@ export interface ConnectionSetupSnapshot {
   messages: ConnectionSetupMessage[];
   preview: ConnectionPreview | null;
   error: string | null;
+  /** Changes when the assistant saved a new origin: the screen reads the origins again. */
+  originsRevision?: number;
 }
 
 export interface ConnectionsDesktopApi {
@@ -1131,18 +1320,51 @@ export interface ConnectionsDesktopApi {
    */
   confirmProposal: (proposalId: string, itemIds?: string[]) => Promise<McpConnection[]>;
   closeSetup: () => Promise<void>;
+  /** Every origin Bastion knows and the MCP servers each offers that are not linked yet. */
+  listOrigins: () => Promise<OriginsSnapshot>;
+  /**
+   * Opens a preview to link origin entries from the screen (every linkable entry when keys is
+   * omitted). Nothing is saved until confirmProposal; works with the assistant closed.
+   */
+  previewOrigin: (originId: string, keys?: string[]) => Promise<ConnectionPreview>;
+  /** Drops the current preview; nothing it held is saved, and its temporary processes stop. */
+  cancelProposal: (proposalId: string) => Promise<void>;
+  /** The current preview (after a reload of the window), or null. */
+  currentProposal: () => Promise<ConnectionPreview | null>;
+  /**
+   * The person reviewed the commands of a review-commands preview: Bastion now starts them to list
+   * their tools and returns the preview to save. For a Review of a linked connection it saves the
+   * reviewed definition, retests it and returns null.
+   */
+  confirmCommands: (proposalId: string) => Promise<ConnectionPreview | null>;
+  /** Opens command review again for a linked program connection whose origin changed. */
+  reviewOrigin: (connectionId: string) => Promise<ConnectionPreview>;
+  /** Opens the add dialog, prefilled with the address the origin declares for an entry. */
+  directFromOrigin: (originId: string, key: string) => Promise<DirectAddSnapshot>;
+  /** Looks for MCP servers in other programs (Claude Desktop, Claude Code, Cursor, VS Code). */
+  discoverOrigins: () => Promise<OriginDiscovery>;
   /** Starts adding a server by address (or command); replaces any flow in progress. */
   startDirect: (target: string) => Promise<DirectAddSnapshot>;
   /** Sends a key from the secure field; it goes to the vault on save and never comes back. */
   submitDirectSecret: (flowId: string, input: DirectSecretInput) => Promise<DirectAddSnapshot>;
   /** Signs in through the browser; the tokens go to the vault on save and never come back. */
   loginDirect: (flowId: string) => Promise<DirectAddSnapshot>;
+  /**
+   * Sets how the server connects (open, headers, or a browser sign-in with the person's own
+   * client); header values and the client secret go to the vault on save and never come back.
+   */
+  configureDirect: (flowId: string, input: DirectConfigureInput) => Promise<DirectAddSnapshot>;
   /** Confirms the current step: an open server, or the preview (which saves and tests it). */
   confirmDirect: (flowId: string) => Promise<DirectConfirmResult>;
   /** Cancels the flow; nothing it gathered is saved. */
   cancelDirect: (flowId: string) => Promise<void>;
   /** Starts the same add flow for an existing direct connection, to replace its access. */
   reconnect: (connectionId: string) => Promise<DirectAddSnapshot>;
+  /**
+   * Opens a direct HTTP connection's method, prefilled from what is saved (never a secret value),
+   * to change it; saving tests it again and keeps the same connection.
+   */
+  editDirect: (connectionId: string) => Promise<DirectAddSnapshot>;
   /** Removes a connection and, for a direct one, its saved access. */
   remove: (connectionId: string) => Promise<ConnectionRemoveResult>;
 }
@@ -1152,6 +1374,8 @@ export type DirectAddStage =
   /** An assistant proposed a local address: Bastion contacts it only after the person continues. */
   | "confirm-address"
   | "confirm-open"
+  /** The person chooses how the server connects: open, headers, or a browser sign-in. */
+  | "choose-method"
   | "needs-key"
   | "needs-login"
   | "waiting-browser"
@@ -1182,6 +1406,56 @@ export interface DirectAddSnapshot {
   reconnectOf: string | null;
   /** The local command as Bastion will run it, for the confirm-command step; null for addresses. */
   command: DirectCommandView | null;
+  /** Whether the person may set up the connection method by hand ("Set up manually"). */
+  canChooseMethod: boolean;
+  /** The method chosen or suggested so far (never a secret value); null before any. */
+  config: DirectConfigView | null;
+  /** The exact redirect URL to register for a sign-in with the person's own client. */
+  redirectUrl: string | null;
+  /** A warning about the address (for example unencrypted traffic); null when none. */
+  warning: string | null;
+  /** The connection this flow edits, if any. */
+  editOf: string | null;
+  /** Which step the error belongs to; null when there is no error or it is general. */
+  errorStep: DirectErrorStep | null;
+}
+
+/** The step a direct add error belongs to, so the dialog can name it. */
+export type DirectErrorStep =
+  | "address"
+  | "certificate"
+  | "headers"
+  | "redirect"
+  | "client"
+  | "scope"
+  | "sign-in"
+  | "unsupported";
+
+export type DirectConfigForm = "open" | "headers" | "login";
+
+/** The connection method as the dialog shows it. Never holds a header value or client secret. */
+export interface DirectConfigView {
+  form: DirectConfigForm;
+  /** Header names, and whether Bastion holds a value for each. */
+  headers: Array<{ name: string; hasValue: boolean }>;
+  clientId: string | null;
+  hasClientSecret: boolean;
+  authorizationServer: string | null;
+  scopes: string | null;
+}
+
+/** What the person entered in the choose-method step; values only come from secure fields. */
+export interface DirectConfigureInput {
+  form: DirectConfigForm;
+  /** Editing only: the new address; omitted or unchanged keeps the saved one. */
+  address?: string;
+  /** Headers to send; an omitted value keeps the one Bastion already holds for that name. */
+  headers?: Array<{ name: string; value?: string }>;
+  clientId?: string;
+  /** Omitted keeps the secret already given for the same client. */
+  clientSecret?: string;
+  authorizationServer?: string;
+  scopes?: string;
 }
 
 /** A local command as the person confirms it before Bastion runs it. Never holds secret values. */

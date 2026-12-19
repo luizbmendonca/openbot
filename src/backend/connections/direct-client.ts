@@ -15,12 +15,27 @@ import {
   DirectIncompatibleError,
   DirectMissingSecretError,
   DirectProcessError,
+  DirectScopeError,
   httpStatus,
+  insufficientScope,
   scrubText,
 } from "./direct-errors";
-import { accessToken, expiresSoon, type OAuthSecret, refreshOAuthSecret } from "./direct-oauth";
-import type { DirectSecret } from "./direct-secrets";
-import { type FetchFn, guardedFetch } from "./direct-url";
+import {
+  accessToken,
+  expiresSoon,
+  gateFor,
+  type OAuthSecret,
+  refreshOAuthSecret,
+} from "./direct-oauth";
+import { type DirectSecret, headersSecretId } from "./direct-secrets";
+import {
+  DirectTargetError,
+  type FetchFn,
+  guardedFetch,
+  INSECURE_SECRET_BLOCKED,
+  isInsecureUrl,
+  maskSecretPath,
+} from "./direct-url";
 import { redactText } from "./redact";
 
 /**
@@ -42,6 +57,8 @@ export interface DirectHttpTarget {
   auth: DirectAuth;
   /** The key header (key auth); absent means Authorization: Bearer. */
   header?: string;
+  /** Names of the headers sent on every request; their values come from the vault. */
+  headers?: string[];
   /** Whether the person's address is on this computer. */
   local: boolean;
 }
@@ -55,6 +72,16 @@ export interface DirectStdioTarget {
   envNames: string[];
   /** The name the command goes by in reasons (its package, or the program). */
   label: string;
+  /**
+   * Plain (non-secret) environment values another program declares for the command it links;
+   * never from the vault.
+   */
+  env?: Record<string, string>;
+  /**
+   * The folder the command runs in (a project's or a plugin's folder another program runs it
+   * in). Left out: the home folder.
+   */
+  cwd?: string;
 }
 
 export type DirectPoolTarget = DirectHttpTarget | DirectStdioTarget;
@@ -85,11 +112,21 @@ export interface DirectClientPoolOptions {
   searchPath?: () => string;
   /** The person's home folder: where a local command runs, and what a leading ~/ means. */
   home?: () => string;
+  /** The process environment the base variables come from (tests). */
+  env?: () => NodeJS.ProcessEnv;
 }
+
+/**
+ * Variables every local command gets besides PATH. None is a secret: they let a command that
+ * signs in by itself (mcp-remote, a company CLI) find its own sign-in cache under the home folder.
+ */
+export const BASE_ENV_NAMES = ["USER", "LOGNAME", "TMPDIR", "LANG"] as const;
 
 /** The access one client sends; a renewed sign-in replaces it in place. */
 interface Access {
   secret: DirectSecret | null;
+  /** Header values sent on every request (auth "headers", or the gate of a sign-in). */
+  headers: Record<string, string> | null;
   /** Whether a renewal is kept in the vault (a saved connection, not an add flow). */
   persist: boolean;
   /** Told of each renewal (an add flow keeps its pending sign-in current). */
@@ -108,6 +145,14 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const STDERR_TAIL = 2_000;
 const MAX_TOOL_PAGES = 20;
 
+/** Raised by the pool once the app is closing: nothing connects or runs a command any more. */
+export class DirectPoolStoppedError extends Error {
+  constructor() {
+    super("Bastion is closing; the server was not contacted.");
+    this.name = "DirectPoolStoppedError";
+  }
+}
+
 /**
  * One MCP client per direct connection, connected on first use. Keys are added to each request by
  * the pool's fetch, so the SDK transports never hold them; a server's 401/403 becomes
@@ -120,9 +165,29 @@ export class DirectClientPool {
   readonly #refreshes = new Map<string, Promise<OAuthSecret>>();
   /** Bumped by close: a renewal started before it neither serves nor saves anything after. */
   readonly #generations = new Map<string, number>();
+  /** Set by stop() (app quit) until reopen(): no client connects and no command starts. */
+  #stopped = false;
+  /**
+   * Connects still reading their access (vault, headers): nothing is open yet, and once read they
+   * start nothing if closed meanwhile, so closing does not wait for them (a hung vault).
+   */
+  readonly #phases = new WeakMap<Promise<PooledClient>, { preparing: boolean }>();
 
   constructor(options: DirectClientPoolOptions) {
     this.#options = options;
+  }
+
+  /**
+   * App quit: from now on listTools and callTool reject without connecting or starting a command,
+   * so a request that was waiting on something else cannot open a client after closeAll.
+   */
+  stop(): void {
+    this.#stopped = true;
+  }
+
+  /** Starting again in place (after stop) lets clients connect again. */
+  reopen(): void {
+    this.#stopped = false;
   }
 
   /**
@@ -137,6 +202,8 @@ export class DirectClientPool {
       detect?: boolean;
       /** Told when the given sign-in is renewed while listing (the add flow keeps it). */
       onRenewed?: (secret: OAuthSecret) => void;
+      /** Header values to use instead of the saved ones (the add flow). */
+      headers?: Record<string, string> | null;
     } = {},
   ): Promise<DirectToolList> {
     const pooled = await this.#client(
@@ -145,6 +212,7 @@ export class DirectClientPool {
       options.secret,
       options.detect === true,
       options.onRenewed,
+      options.headers,
     );
     const tools: OriginTool[] = [];
     let cursor: string | undefined;
@@ -191,6 +259,10 @@ export class DirectClientPool {
     this.#refreshes.delete(id);
     this.#generations.set(id, this.#generation(id) + 1);
     if (!pending) return;
+    if (this.#phases.get(pending)?.preparing) {
+      void pending.then((pooled) => pooled.client.close()).catch(() => undefined);
+      return;
+    }
     try {
       const pooled = await pending;
       await pooled.client.close();
@@ -217,7 +289,9 @@ export class DirectClientPool {
     secret: DirectSecret | null | undefined,
     detect: boolean,
     onRenewed?: (secret: OAuthSecret) => void,
+    headers?: Record<string, string> | null,
   ): Promise<PooledClient> {
+    if (this.#stopped) throw new DirectPoolStoppedError();
     const existing = this.#clients.get(id);
     if (existing) {
       const pooled = await existing.catch(() => null);
@@ -227,7 +301,9 @@ export class DirectClientPool {
       }
       await this.close(id);
     }
-    const connecting = this.#connect(id, target, secret, detect, onRenewed);
+    const phase = { preparing: true };
+    const connecting = this.#connect(id, target, secret, detect, phase, onRenewed, headers);
+    this.#phases.set(connecting, phase);
     this.#clients.set(id, connecting);
     connecting.catch(() => {
       if (this.#clients.get(id) === connecting) this.#clients.delete(id);
@@ -240,16 +316,35 @@ export class DirectClientPool {
     target: DirectPoolTarget,
     explicit: DirectSecret | null | undefined,
     detect: boolean,
+    phase: { preparing: boolean },
     onRenewed?: (secret: OAuthSecret) => void,
+    explicitHeaders?: Record<string, string> | null,
   ): Promise<PooledClient> {
+    const generation = this.#generation(id);
+    /** Closed or stopped while the access was read: nothing connects or starts. */
+    const proceed = () => {
+      if (this.#stopped) throw new DirectPoolStoppedError();
+      if (this.#generation(id) !== generation) {
+        throw new Error("The connection was closed before it connected.");
+      }
+    };
     const secret = explicit !== undefined ? explicit : await this.#options.secretFor(id);
     // A saved connection without its access here (a restored profile): the person connects again.
     const needsSecret =
-      target.transport === "stdio" ? target.envNames.length > 0 : target.auth !== "open";
+      target.transport === "stdio"
+        ? target.envNames.length > 0
+        : target.auth !== "open" && target.auth !== "headers";
     if (explicit === undefined && secret === null && needsSecret) {
       throw new DirectMissingSecretError();
     }
-    if (target.transport === "stdio") return this.#spawn(target, secret);
+    if (target.transport === "stdio") {
+      proceed();
+      phase.preparing = false;
+      return this.#spawn(target, secret);
+    }
+    const headers = await this.#headers(id, target, explicit, explicitHeaders);
+    proceed();
+    phase.preparing = false;
     if (target.auth === "key" && secret?.kind !== "key") {
       throw new DirectAuthError("No access key is saved for this server.");
     }
@@ -258,6 +353,7 @@ export class DirectClientPool {
     }
     const fetchFn = this.#authorizedFetch(id, target, {
       secret,
+      headers,
       persist: explicit === undefined,
       ...(onRenewed ? { onRenewed } : {}),
     });
@@ -314,19 +410,27 @@ export class DirectClientPool {
     if (missing.length) {
       throw new DirectAuthError(`No value is saved for ${missing.join(", ")}.`);
     }
-    const env: Record<string, string> = {
-      PATH: (this.#options.searchPath ?? commandSearchPath)(),
-    };
-    for (const name of target.envNames) env[name] = values[name] as string;
-    const scrub = target.envNames.map((name) => values[name] as string);
     // No shell: Bastion fills in declared $NAME references and a leading ~/ itself, and runs the
     // command from the person's home folder, as a terminal would.
     const home = (this.#options.home ?? homedir)();
+    const processEnv = (this.#options.env ?? (() => process.env))();
+    const env: Record<string, string> = {};
+    for (const name of BASE_ENV_NAMES) {
+      const value = processEnv[name];
+      if (typeof value === "string" && value) env[name] = value;
+    }
+    // A value the origin declares (LANG=…) wins over the base one; reserved names never reach
+    // here (USER, LOGNAME, TMPDIR, HOME, PATH are refused when the entry is read).
+    Object.assign(env, target.env ?? {});
+    env.HOME = home;
+    env.PATH = (this.#options.searchPath ?? commandSearchPath)();
+    for (const name of target.envNames) env[name] = values[name] as string;
+    const scrub = target.envNames.map((name) => values[name] as string);
     const transport = new StdioClientTransport({
       command: expandHome(target.command, home),
       args: expandArgs(target.args, values, home),
       env,
-      cwd: home,
+      cwd: target.cwd ? expandHome(target.cwd, home) : home,
       stderr: "pipe",
     });
     let tail = "";
@@ -358,6 +462,33 @@ export class DirectClientPool {
   }
 
   /**
+   * The header values a target sends: the add flow's (explicit), else the saved ones. A target
+   * whose saved values are not on this computer (a restored profile) needs to connect again.
+   */
+  async #headers(
+    id: string,
+    target: DirectHttpTarget,
+    explicit: DirectSecret | null | undefined,
+    explicitHeaders: Record<string, string> | null | undefined,
+  ): Promise<Record<string, string> | null> {
+    const names = target.headers ?? [];
+    if (!names.length) return null;
+    let values: Record<string, string> | null = null;
+    if (explicitHeaders !== undefined || explicit !== undefined) {
+      values = explicitHeaders ?? null;
+    } else {
+      const saved = await this.#options.secretFor(headersSecretId(id));
+      if (!saved) throw new DirectMissingSecretError();
+      values = saved.kind === "headers" ? saved.values : null;
+    }
+    const missing = names.filter((name) => typeof values?.[name] !== "string");
+    if (missing.length) {
+      throw new DirectAuthError(`No value is saved for the header ${missing.join(", ")}.`);
+    }
+    return values;
+  }
+
+  /**
    * fetch for one target: guarded redirects, and the key or sign-in token on every request to the
    * server. A sign-in is renewed shortly before it expires, and once on a 401 before the request
    * is retried once. The SDK transports get no auth provider, so a 401/403 that remains surfaces
@@ -365,25 +496,52 @@ export class DirectClientPool {
    */
   #authorizedFetch(id: string, target: DirectHttpTarget, access: Access): FetchFn {
     const guarded = guardedFetch({ allowLocal: target.local, fetch: this.#options.fetch });
+    // An address with a key in its path is itself a credential.
+    const secretPath = maskSecretPath(target.url).secrets.length > 0;
     const send = (
       input: string | URL,
       init: RequestInit | undefined,
       secret: DirectSecret | null,
     ) => {
       const headers = new Headers(init?.headers);
+      // The person's headers first; with a sign-in, its token is the Authorization that counts.
+      for (const name of target.headers ?? []) {
+        const value = access.headers?.[name];
+        if (value === undefined) continue;
+        if (target.auth === "oauth" && name.toLowerCase() === "authorization") continue;
+        headers.set(name, value);
+      }
       if (target.auth === "key" && secret?.kind === "key") headers.set(secret.header, secret.value);
       if (target.auth === "oauth" && secret?.kind === "oauth") {
         headers.set("Authorization", `Bearer ${accessToken(secret)}`);
       }
+      // Defence in depth: a credential never travels unencrypted to another computer.
+      const credentialed =
+        (target.headers?.length ?? 0) > 0 ||
+        target.auth === "key" ||
+        target.auth === "oauth" ||
+        secretPath;
+      if (credentialed && isInsecureUrl(String(input instanceof URL ? input.href : input))) {
+        throw new DirectTargetError(INSECURE_SECRET_BLOCKED);
+      }
       return guarded(input, { ...init, headers });
     };
+    // A 403 insufficient_scope names the permission the server wants: retrying cannot help.
+    const checkScope = async (response: Response): Promise<Response> => {
+      const scope = insufficientScope(response);
+      if (scope === undefined) return response;
+      await response.body?.cancel().catch(() => undefined);
+      throw new DirectScopeError(new URL(target.url).host, scope, target.auth === "oauth");
+    };
     return async (input, init) => {
-      if (target.auth !== "oauth") return send(input, init, access.secret);
+      if (target.auth !== "oauth") return checkScope(await send(input, init, access.secret));
       const secret = await this.#fresh(id, target, access, null);
       const response = await send(input, init, secret);
-      if (response.status !== 401) return response;
+      if (response.status !== 401) return checkScope(response);
       await response.body?.cancel().catch(() => undefined);
-      return send(input, init, await this.#fresh(id, target, access, accessToken(secret)));
+      return checkScope(
+        await send(input, init, await this.#fresh(id, target, access, accessToken(secret))),
+      );
     };
   }
 
@@ -410,6 +568,8 @@ export class DirectClientPool {
         fetch: this.#options.fetch,
         local: target.local,
         now,
+        // The gate's headers reach the token endpoint only on the server's own origin.
+        gate: gateFor(target.url, access.headers),
       });
       // Closed meanwhile (removed, or a reconnect saved a new access): the request in flight may
       // finish with it, but it is neither kept nor reported.
@@ -438,11 +598,17 @@ function sameTarget(a: DirectPoolTarget, b: DirectPoolTarget): boolean {
       b.transport === "stdio" &&
       a.command === b.command &&
       a.args.join("\u0000") === b.args.join("\u0000") &&
-      a.envNames.join("\u0000") === b.envNames.join("\u0000")
+      a.envNames.join("\u0000") === b.envNames.join("\u0000") &&
+      JSON.stringify(a.env ?? {}) === JSON.stringify(b.env ?? {}) &&
+      (a.cwd ?? "") === (b.cwd ?? "")
     );
   }
   return (
-    a.url === b.url && a.transport === b.transport && a.auth === b.auth && a.header === b.header
+    a.url === b.url &&
+    a.transport === b.transport &&
+    a.auth === b.auth &&
+    a.header === b.header &&
+    (a.headers ?? []).join("\u0000") === (b.headers ?? []).join("\u0000")
   );
 }
 
