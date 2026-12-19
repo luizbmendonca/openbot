@@ -83,7 +83,8 @@ A round gives at most one step session, one result and one e-mail.
 
 ## What a run does
 
-- One run opens for each routine reply. A repeated event or a restart never opens a second one.
+- With one routine, one run opens for each routine reply. A repeated event or a restart never opens a
+  second one. With several routines, one round opens per day (see "Wait for several routines").
 - The step runs in a session of its own, with the agent's instructions, browser and connections.
   The agent's main conversation receives nothing. Follow the session live in the agent's
   **Subagents** tab, or open it from the run.
