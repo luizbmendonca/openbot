@@ -310,13 +310,64 @@ describe("profile backup", () => {
       limits: { maxFileBytes: 1024 * 1024, maxTotalBytes: 1024 * 1024 * 1024, maxEntries: 20 },
     });
     await expect(attempt).rejects.toThrow(
-      /^This backup would hold \d+ files; the limit is 20\. Move large repositories out of ~\/OpenBot\/Bots or Shared and try again\.$/,
+      /^This backup would hold \d+ files; the limit is 20\. Move large repositories out of ~\/OpenBot\/Bots, Threads or Shared and try again\.$/,
     );
     expect(await readdir(paths.output)).toEqual([]);
   });
 });
 
 describe("profile restore", () => {
+  it("carries the threads' workspaces, and a backup without them restores none", async () => {
+    const paths = await layout();
+    await seedProfile(paths, "original");
+    const withoutThreads = await backup(paths, "without-threads.zip");
+    await writeJson(join(paths.workspace, "Threads", "thread-1", "notes.md"), "thread original");
+    const withThreads = await backup(paths, "with-threads.zip");
+    const archived = (await readZipEntries(withThreads)).map((entry) => entry.name);
+    expect(archived).toContain("workspace/Threads/thread-1/notes.md");
+    expect((await readZipEntries(withoutThreads)).map((entry) => entry.name)).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/^workspace\/Threads/)]),
+    );
+
+    // Restoring the backup with threads brings them back, the replaced ones go aside.
+    await writeJson(join(paths.workspace, "Threads", "thread-1", "notes.md"), "thread changed");
+    await writeJson(join(paths.workspace, "Threads", "thread-2", "x.md"), "new");
+    const staged = await stage(paths, withThreads);
+    await writeRestorePending(paths.userData, staged, LATER);
+    const restored = await applyPendingRestore({
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.12",
+      now: LATER,
+    });
+    expect(restored.kind).toBe("restored");
+    expect(
+      await readFile(join(paths.workspace, "Threads", "thread-1", "notes.md"), "utf8"),
+    ).toContain("thread original");
+    expect(await names(join(paths.workspace, "Threads"))).toEqual(["thread-1"]);
+    expect(await names(join(staged.asideWorkspaceDir, "Threads"))).toEqual([
+      "thread-1",
+      "thread-2",
+    ]);
+
+    // A backup from before Threads still restores: the current threads go aside, none come in.
+    const later = new Date(LATER.getTime() + 60_000);
+    const old = await stage(paths, withoutThreads, later);
+    await writeRestorePending(paths.userData, old, later);
+    const outcome = await applyPendingRestore({
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.12",
+      now: later,
+    });
+    expect(outcome.kind).toBe("restored");
+    await expect(lstat(join(paths.workspace, "Threads"))).rejects.toThrow();
+    expect(await names(join(old.asideWorkspaceDir, "Threads"))).toEqual(["thread-1"]);
+    expect(await readFile(join(paths.workspace, "Bots", "chief", "notes.md"), "utf8")).toContain(
+      "original",
+    );
+  });
+
   it("round-trips: restores the backup and keeps the replaced data aside", async () => {
     const paths = await layout();
     await seedProfile(paths, "original");

@@ -9,6 +9,8 @@ export function ContextTab(props: {
   updatedAt: string | null;
   /** The agent is still being created: its prompt is written in the creation flow, not here. */
   settingUp?: boolean;
+  /** A standalone thread's Context: its prompt, for this thread only. Default an agent's. */
+  thread?: boolean;
   onSave: (prompt: string) => Promise<void>;
 }) {
   const [editing, setEditing] = createSignal(false);
@@ -56,7 +58,7 @@ export function ContextTab(props: {
   return (
     <section class="context-tab" aria-label="Context">
       <div class="context-tab-heading">
-        <strong>Initial prompt</strong>
+        <strong>{props.thread ? "Thread prompt" : "Initial prompt"}</strong>
         <Show when={!editing()}>
           <button
             type="button"
@@ -82,7 +84,13 @@ export function ContextTab(props: {
         fallback={
           <Show
             when={props.prompt.trim()}
-            fallback={<p class="context-tab-empty">No instructions yet.</p>}
+            fallback={
+              <p class="context-tab-empty">
+                {props.thread
+                  ? "No prompt yet. Add instructions or background for this thread."
+                  : "No instructions yet."}
+              </p>
+            }
           >
             <div class="context-tab-prompt">{props.prompt}</div>
           </Show>
@@ -91,7 +99,7 @@ export function ContextTab(props: {
         <textarea
           ref={(element) => (textarea = element)}
           class="context-tab-editor"
-          aria-label="Edit initial prompt"
+          aria-label={props.thread ? "Edit thread prompt" : "Edit initial prompt"}
           rows="14"
           maxLength={AGENT_INSTRUCTIONS_MAX_LENGTH}
           value={draft()}
@@ -133,7 +141,9 @@ export function ContextTab(props: {
         )}
       </Show>
       <p class="context-tab-hint">
-        Sent to the agent with every message. Changes apply from the next message.
+        {props.thread
+          ? "Sent with every message of this thread only. Changes apply from the next message."
+          : "Sent to the agent with every message. Changes apply from the next message."}
       </p>
     </section>
   );

@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -764,6 +764,119 @@ describe("BotStore", () => {
     expect(mine.setup).not.toHaveProperty("questions");
     expect(mine.setup).not.toHaveProperty("answers");
     expect(mine.setup).not.toHaveProperty("proposalFallback");
+  });
+
+  it("creates standalone threads in Threads, without setup, and keeps them across restarts", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const home = join(root, "home");
+    const store = new BotStore(userData, home);
+    await store.initialize();
+    expect(store.threadsRoot).toBe(join(home, "OpenBot", "Threads"));
+    await expect(stat(store.threadsRoot)).resolves.toBeTruthy();
+
+    const agent = await store.createBot();
+    const thread = await store.createThread();
+
+    expect(thread.id).toMatch(/^thread-[0-9a-f-]{36}$/);
+    expect(thread).toMatchObject({
+      kind: "thread",
+      titlePending: true,
+      name: "New thread",
+      role: "",
+      description: "",
+      acceptsResearch: false,
+      threadId: null,
+      workspacePath: join(home, "OpenBot", "Threads", thread.id),
+    });
+    expect(thread.setup).toBeUndefined();
+    expect(thread.updatedAt).not.toBeNull();
+    expect((await stat(thread.workspacePath)).isDirectory()).toBe(true);
+    expect(store.list().map((bot) => bot.id)).toEqual([thread.id, agent.id]);
+    expect(store.listAgents().map((bot) => bot.id)).toEqual([agent.id]);
+
+    const reloaded = new BotStore(userData, home);
+    await reloaded.initialize();
+    expect(reloaded.find(thread.id)).toEqual(thread);
+    expect(reloaded.listAgents().map((bot) => bot.id)).toEqual([agent.id]);
+  });
+
+  it("names a thread once: a rename clears the pending title; agent-only settings are refused", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    const thread = await store.createThread();
+
+    await expect(store.updateBot({ botId: thread.id, role: "Analyst" })).rejects.toThrow("no role");
+    await expect(store.updateBot({ botId: thread.id, avatarColor: "red" })).rejects.toThrow(
+      "no avatar",
+    );
+    await expect(store.updateBot({ botId: thread.id, acceptsResearch: true })).rejects.toThrow(
+      "does not accept research",
+    );
+    const prompted = await store.updateBot({ botId: thread.id, description: "Use bullets." });
+    expect(prompted).toMatchObject({ description: "Use bullets.", titlePending: true });
+
+    const renamed = await store.updateBot({ botId: thread.id, name: "  Suppliers  " });
+    expect(renamed.name).toBe("Suppliers");
+    expect(renamed.titlePending).toBeUndefined();
+    const parsed = JSON.parse(await readFile(join(userData, "bots.json"), "utf8"));
+    expect(parsed.bots[0]).not.toHaveProperty("titlePending");
+    expect(parsed.bots[0].kind).toBe("thread");
+
+    // An agent still takes a role and an avatar.
+    const agent = await store.createBot();
+    await expect(
+      store.updateBot({ botId: agent.id, role: "Analyst", avatarColor: "red" }),
+    ).resolves.toMatchObject({ role: "Analyst", avatarColor: "red" });
+  });
+
+  it("refuses a state with an unknown record kind instead of overwriting it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    await store.createBot();
+    const statePath = join(userData, "bots.json");
+    const parsed = JSON.parse(await readFile(statePath, "utf8"));
+    parsed.bots[0].kind = "team";
+    const unsupported = `${JSON.stringify(parsed)}\n`;
+    await writeFile(statePath, unsupported);
+
+    const reloaded = new BotStore(userData, join(root, "home"));
+    await expect(reloaded.initialize()).rejects.toThrow("refusing to overwrite");
+    await expect(readFile(statePath, "utf8")).resolves.toBe(unsupported);
+  });
+
+  it("leaves a state without threads unchanged and drops a stray pending title", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const home = join(root, "home");
+    const store = new BotStore(userData, home);
+    await store.initialize();
+    await store.createBot();
+    await store.getOrCreate("chief");
+    const statePath = join(userData, "bots.json");
+    const before = await readFile(statePath, "utf8");
+    expect(before).not.toContain('"kind"');
+    expect(before).not.toContain("titlePending");
+
+    const reloaded = new BotStore(userData, home);
+    await reloaded.initialize();
+    await expect(readFile(statePath, "utf8")).resolves.toBe(before);
+
+    // Only a thread can wait for its title.
+    const parsed = JSON.parse(before);
+    parsed.bots[1].titlePending = true;
+    await writeFile(statePath, JSON.stringify(parsed));
+    const again = new BotStore(userData, home);
+    await again.initialize();
+    expect(again.find("chief")).not.toHaveProperty("titlePending");
   });
 
   it("deletes agents persistently without reseeding examples", async () => {

@@ -26,6 +26,7 @@ import {
   isAgentModel,
   isAvatarColor,
   isReasoningEffort,
+  isThread,
   normalizeAvatarShape,
   type SaveAgentSetupStepInput,
   type UpdateBotInput,
@@ -46,8 +47,13 @@ interface StoredState {
 
 export const DEFAULT_AGENT_MODEL: AgentModelId = "gpt-5.6-luna";
 export const DEFAULT_REASONING_EFFORT: AgentReasoningEffort = "medium";
+/** The title of a thread until its first message names it. */
+export const NEW_THREAD_TITLE = "New thread";
 
-/** ~/OpenBot: the agents' workspaces (Bots), shared files (Shared) and browser Downloads. */
+/**
+ * ~/OpenBot: the agents' workspaces (Bots), the standalone threads' workspaces (Threads), shared
+ * files (Shared) and browser Downloads.
+ */
 export function workspaceRootFor(homePath: string): string {
   return join(homePath, "OpenBot");
 }
@@ -56,6 +62,7 @@ export class BotStore {
   readonly #userDataPath: string;
   readonly #statePath: string;
   readonly #botsRoot: string;
+  readonly #threadsRoot: string;
   readonly #sharedRoot: string;
   readonly #downloadsRoot: string;
   #state: StoredState = { version: 1, examplesInitialized: false, bots: [] };
@@ -66,12 +73,18 @@ export class BotStore {
     this.#userDataPath = userDataPath;
     this.#statePath = join(userDataPath, "bots.json");
     this.#botsRoot = join(openbotRoot, "Bots");
+    this.#threadsRoot = join(openbotRoot, "Threads");
     this.#sharedRoot = join(openbotRoot, "Shared");
     this.#downloadsRoot = join(openbotRoot, "Downloads");
   }
 
   get userDataPath(): string {
     return this.#userDataPath;
+  }
+
+  /** ~/OpenBot/Threads: each standalone thread's workspace is a folder here. */
+  get threadsRoot(): string {
+    return this.#threadsRoot;
   }
 
   get sharedRoot(): string {
@@ -85,6 +98,7 @@ export class BotStore {
   async initialize(): Promise<void> {
     await Promise.all([
       mkdir(this.#botsRoot, { recursive: true, mode: 0o700 }),
+      mkdir(this.#threadsRoot, { recursive: true, mode: 0o700 }),
       mkdir(this.#sharedRoot, { recursive: true, mode: 0o700 }),
       mkdir(this.#downloadsRoot, { recursive: true, mode: 0o700 }),
       mkdir(dirname(this.#statePath), { recursive: true, mode: 0o700 }),
@@ -101,6 +115,11 @@ export class BotStore {
     return this.#state.bots.map((bot) => ({ ...bot }));
   }
 
+  /** Every agent: all records except standalone threads. */
+  listAgents(): BotSummary[] {
+    return this.#state.bots.filter((bot) => !isThread(bot)).map((bot) => ({ ...bot }));
+  }
+
   find(id: string): BotSummary | undefined {
     const bot = this.#state.bots.find((candidate) => candidate.id === id);
     return bot ? { ...bot } : undefined;
@@ -115,9 +134,40 @@ export class BotStore {
     return { ...record };
   }
 
+  /**
+   * Opens a standalone thread: no guided setup, no role, never accepts research. It is titled
+   * "New thread" until its first message names it; its workspace is ~/OpenBot/Threads/<id>.
+   */
+  async createThread(): Promise<BotSummary> {
+    const id = `thread-${randomUUID()}`;
+    const record: StoredBot = {
+      ...this.#createRecord(id, NEW_THREAD_TITLE, ""),
+      workspacePath: join(this.#threadsRoot, id),
+      updatedAt: new Date().toISOString(),
+      kind: "thread",
+      titlePending: true,
+    };
+    this.#state.bots.unshift(record);
+    await mkdir(record.workspacePath, { recursive: true, mode: 0o700 });
+    await this.#persist();
+    return { ...record };
+  }
+
   async updateBot(input: UpdateBotInput): Promise<BotSummary> {
     const bot = this.#requireBot(input.botId);
-    if (input.name !== undefined) bot.name = requiredText(input.name, "Agent name", 80);
+    if (isThread(bot)) {
+      // A thread has a title and a prompt, not an agent's identity.
+      if (input.role !== undefined) throw new Error("A thread has no role.");
+      if (input.avatarShape !== undefined || input.avatarColor !== undefined) {
+        throw new Error("A thread has no avatar.");
+      }
+      if (input.acceptsResearch === true) throw new Error("A thread does not accept research.");
+    }
+    if (input.name !== undefined) {
+      bot.name = requiredText(input.name, isThread(bot) ? "Thread title" : "Agent name", 80);
+      // A title given by the person (or the first message) is final.
+      delete bot.titlePending;
+    }
     if (input.role !== undefined) bot.role = input.role.trim().slice(0, 120);
     if (input.description !== undefined) {
       const description = input.description.trim().slice(0, AGENT_INSTRUCTIONS_MAX_LENGTH);
@@ -521,7 +571,8 @@ function isStoredBot(value: unknown): value is StoredBot {
     (typeof value.updatedAt === "string" || value.updatedAt === null) &&
     normalizeAvatarShape(value.avatarShape) !== null &&
     isAvatarColor(value.avatarColor) &&
-    (value.acceptsResearch === undefined || typeof value.acceptsResearch === "boolean")
+    (value.acceptsResearch === undefined || typeof value.acceptsResearch === "boolean") &&
+    (value.kind === undefined || value.kind === "thread")
   );
 }
 
@@ -586,6 +637,8 @@ function migrateStoredBot(bot: StoredBot): StoredBot {
     }
   }
   if (bot.setup !== undefined && !isSetupDraft(bot.setup)) delete migrated.setup;
+  // Only a thread can wait for its title, and only with `true`.
+  if (bot.titlePending !== true || !isThread(bot)) delete migrated.titlePending;
   return migrated;
 }
 

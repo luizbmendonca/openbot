@@ -115,4 +115,21 @@ describe("ComposerEditor", () => {
       Array.from(picker.querySelectorAll('[role="option"]')).map((o) => o.textContent),
     ).toEqual([expect.stringContaining("Sales")]);
   });
+
+  it("never offers a standalone thread in the mention picker", async () => {
+    const profile = (id: string, name: string, kind?: "thread"): BotProfile =>
+      ({ id, name, role: "", setup: null, ...(kind ? { kind } : {}) }) as BotProfile;
+    const { editor } = renderComposer([
+      profile("chief", "Chief"),
+      profile("lia", "Lia"),
+      profile("thread-1", "Trip plan", "thread"),
+    ]);
+    editor.textContent = "@";
+    placeCaretAtEnd(editor);
+    await fireEvent.input(editor);
+    const picker = await screen.findByRole("listbox", { name: "Tag an agent" });
+    expect(
+      Array.from(picker.querySelectorAll('[role="option"]')).map((o) => o.textContent),
+    ).toEqual([expect.stringContaining("Lia")]);
+  });
 });

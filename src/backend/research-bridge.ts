@@ -1,5 +1,5 @@
 import { APP_NAME } from "../shared/branding";
-import type { BotSummary } from "../shared/ipc";
+import { type BotSummary, isThread } from "../shared/ipc";
 import { providerOfModel } from "../shared/providers";
 import {
   FINAL_RESEARCH_STATUSES,
@@ -289,7 +289,8 @@ export class ResearchBridge {
         if (agentId === parent.id) {
           throw new ResearchError('To research with your own profile, use the "ephemeral" route.');
         }
-        const chosen = bots.find((bot) => bot.id === agentId);
+        // A standalone thread is never a research target: its id reads as an unknown agent.
+        const chosen = bots.find((bot) => bot.id === agentId && !isThread(bot));
         if (!chosen) throw new ResearchError(`Unknown agent: ${agentId}`);
         if (chosen.setup) {
           // An agent still being created has no prompt yet and receives no work.
