@@ -55,14 +55,24 @@ export type MemoryType = (typeof MEMORY_TYPES)[number];
 /** Small details of an event (sender, routine key, status, `sentAt`, marker numbers), as JSON. */
 export type MemoryMeta = Record<string, unknown>;
 
+/**
+ * The latest time an event may have, in epoch milliseconds: the last instant a Date can hold. The
+ * earliest is 0, the start of 1970.
+ */
+export const MEMORY_TIME_MAX = 8_640_000_000_000_000;
+
 /** An event to record. */
 export interface MemoryEventInput {
   /** Identity: a second event with the same key writes nothing. See the key builders below. */
   key: string;
-  /** Epoch milliseconds: the service clock at capture, the original time for an import. */
+  /**
+   * Epoch milliseconds: the service clock at capture, the original time for an import. Stored as
+   * whole milliseconds, from 0 to MEMORY_TIME_MAX: see isMemoryTime.
+   */
   at: number;
   kind: MemoryEventKind;
   actor: MemoryActor;
+  /** Never `search` for a marker. */
   visibility: MemoryVisibility;
   /** Defaults to `live`. */
   origin?: MemoryOrigin;
@@ -225,6 +235,27 @@ function optionalText(value: unknown, label: string): string | null {
 }
 
 /**
+ * The time as whole milliseconds, or null when a record cannot hold it: anything but a number
+ * whose whole part is from 0 to MEMORY_TIME_MAX. A record that took a later time could not be read
+ * again: past 2^53 the database hands back a number JavaScript cannot represent.
+ */
+function wholeTime(value: unknown): number | null {
+  if (typeof value !== "number") return null;
+  const whole = Math.trunc(value);
+  if (!Number.isInteger(whole) || whole < 0 || whole > MEMORY_TIME_MAX) return null;
+  // The whole part of -0.5 is -0: stored as 0.
+  return whole === 0 ? 0 : whole;
+}
+
+/**
+ * Whether an event may have this time. One that imports old data makes its times valid before
+ * recording them: a batch with one invalid time is refused whole.
+ */
+export function isMemoryTime(value: unknown): value is number {
+  return wholeTime(value) !== null;
+}
+
+/**
  * Checks an event before it is recorded and fills what is optional. Throws a TypeError that names
  * the field at fault, never its content.
  */
@@ -233,19 +264,25 @@ export function normalizeMemoryEvent(input: MemoryEventInput): NormalizedMemoryE
   if (typeof input.key !== "string" || !input.key) {
     throw new TypeError("Invalid memory event key.");
   }
-  if (typeof input.at !== "number" || !Number.isFinite(input.at)) {
-    throw new TypeError("Invalid memory event time.");
-  }
+  const at = wholeTime(input.at);
+  if (at === null) throw new TypeError("Invalid memory event time.");
   if (typeof input.text !== "string") throw new TypeError("Invalid memory event text.");
   if (input.meta !== undefined && input.meta !== null && !isRecord(input.meta)) {
     throw new TypeError("Invalid memory event meta.");
   }
+  const kind = oneOf(MEMORY_EVENT_KINDS, input.kind, "kind");
+  const actor = oneOf(MEMORY_ACTORS, input.actor, "actor");
+  const visibility = oneOf(MEMORY_VISIBILITIES, input.visibility, "visibility");
+  // A marker is never a search hit: one recorded as searchable would be returned by a search.
+  if (kind === "marker" && isSearchable(visibility)) {
+    throw new TypeError("Invalid memory event visibility.");
+  }
   return {
     key: input.key,
-    at: Math.trunc(input.at),
-    kind: oneOf(MEMORY_EVENT_KINDS, input.kind, "kind"),
-    actor: oneOf(MEMORY_ACTORS, input.actor, "actor"),
-    visibility: oneOf(MEMORY_VISIBILITIES, input.visibility, "visibility"),
+    at,
+    kind,
+    actor,
+    visibility,
     origin: oneOf(MEMORY_ORIGINS, input.origin ?? "live", "origin"),
     turnId: optionalText(input.turnId, "turn id"),
     callId: optionalText(input.callId, "call id"),

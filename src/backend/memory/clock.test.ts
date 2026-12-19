@@ -250,6 +250,83 @@ describe("parseMemoryDate", () => {
     expect(to("2023-11-05T00:59", HAVANA)).toBe("2023-11-05T06:00");
   });
 
+  it("takes a day whole where the clocks changed a minute after midnight", () => {
+    // Newfoundland changed its clocks at 00:01 until 2011.
+    const ST_JOHNS = "America/St_Johns";
+    // 14 March 2010: 00:01 became 01:01. The day began at 00:00, as any other, and had 23 hours.
+    expect(from("2010-03-14", ST_JOHNS)).toBe("2010-03-14T03:30");
+    expect(to("2010-03-14", ST_JOHNS)).toBe("2010-03-15T02:30");
+    // Its first minute happened; the hour after it did not.
+    expect(from("2010-03-14T00:00", ST_JOHNS)).toBe("2010-03-14T03:30");
+    expect(to("2010-03-14T00:00", ST_JOHNS)).toBe("2010-03-14T03:31");
+    expect(from("2010-03-14T00:30", ST_JOHNS)).toBe("2010-03-14T03:31");
+    expect(to("2010-03-14T00:30", ST_JOHNS)).toBe("2010-03-14T03:31");
+    expect(from("2010-03-14T01:01", ST_JOHNS)).toBe("2010-03-14T03:31");
+    expect(to("2010-03-14T01:01", ST_JOHNS)).toBe("2010-03-14T03:32");
+
+    // 7 November 2010: 00:01 became 23:01 of the 6th. The 7th first began at 02:30 UTC, a minute
+    // before the clocks went back: there the 6th ends. The hour of the 6th that the clocks then
+    // showed again is in the period of the 7th, which ends when the 8th begins.
+    expect(from("2010-11-06", ST_JOHNS)).toBe("2010-11-06T02:30");
+    expect(to("2010-11-06", ST_JOHNS)).toBe("2010-11-07T02:30");
+    expect(from("2010-11-07", ST_JOHNS)).toBe("2010-11-07T02:30");
+    expect(to("2010-11-07", ST_JOHNS)).toBe("2010-11-08T03:30");
+    // Midnight of the 7th, and 23:30 of the 6th, happened twice; 23:00 of the 6th only once.
+    expect(from("2010-11-07T00:00", ST_JOHNS)).toBe("2010-11-07T02:30");
+    expect(to("2010-11-07T00:00", ST_JOHNS)).toBe("2010-11-07T03:31");
+    expect(from("2010-11-06T23:30", ST_JOHNS)).toBe("2010-11-07T02:00");
+    expect(to("2010-11-06T23:30", ST_JOHNS)).toBe("2010-11-07T03:01");
+    expect(from("2010-11-06T23:00", ST_JOHNS)).toBe("2010-11-07T01:30");
+    expect(to("2010-11-06T23:00", ST_JOHNS)).toBe("2010-11-07T01:31");
+    expect(from("2010-11-07T00:01", ST_JOHNS)).toBe("2010-11-07T03:31");
+
+    // Days follow one another: no instant is left out, none is in two days.
+    const days = ["2010-03-12", "2010-03-13", "2010-03-14", "2010-03-15", "2010-03-16"].concat([
+      "2010-11-05",
+      "2010-11-06",
+      "2010-11-07",
+      "2010-11-08",
+      "2010-11-09",
+    ]);
+    const hours: number[] = [];
+    for (const [index, day] of days.entries()) {
+      const start = parseMemoryDate(day, ST_JOHNS, "from") ?? 0;
+      const end = parseMemoryDate(day, ST_JOHNS, "to") ?? 0;
+      hours.push((end - start) / HOUR);
+      const next = days[index + 1];
+      if (next?.slice(0, 7) === day.slice(0, 7))
+        expect(to(day, ST_JOHNS)).toBe(from(next, ST_JOHNS));
+    }
+    expect(hours).toEqual([24, 24, 23, 24, 24, 24, 24, 25, 24, 24]);
+  });
+
+  it("finds the instant in a zone ahead of UTC, on the day its clocks change", () => {
+    // Auckland, 27 September 2026: 02:00 became 03:00. Midnight was still at UTC+12.
+    const AUCKLAND = "Pacific/Auckland";
+    expect(from("2026-09-27", AUCKLAND)).toBe("2026-09-26T12:00");
+    expect(to("2026-09-26", AUCKLAND)).toBe("2026-09-26T12:00");
+    expect(to("2026-09-27", AUCKLAND)).toBe("2026-09-27T11:00");
+    expect(from("2026-09-27T01:59", AUCKLAND)).toBe("2026-09-26T13:59");
+    expect(from("2026-09-27T02:30", AUCKLAND)).toBe("2026-09-26T14:00");
+    expect(to("2026-09-27T02:30", AUCKLAND)).toBe("2026-09-26T14:00");
+    // 5 April 2026: 03:00 became 02:00, and 02:30 happened twice.
+    expect(from("2026-04-05", AUCKLAND)).toBe("2026-04-04T11:00");
+    expect(to("2026-04-05", AUCKLAND)).toBe("2026-04-05T12:00");
+    expect(from("2026-04-05T02:30", AUCKLAND)).toBe("2026-04-04T13:30");
+    expect(to("2026-04-05T02:30", AUCKLAND)).toBe("2026-04-04T14:31");
+    // Lisbon, 25 October 2026: 02:00 became 01:00, and 01:30 happened twice.
+    const LISBON = "Europe/Lisbon";
+    expect(from("2026-10-25", LISBON)).toBe("2026-10-24T23:00");
+    expect(to("2026-10-25", LISBON)).toBe("2026-10-26T00:00");
+    expect(from("2026-10-25T01:30", LISBON)).toBe("2026-10-25T00:30");
+    expect(to("2026-10-25T01:30", LISBON)).toBe("2026-10-25T01:31");
+    // 29 March 2026: 01:00 became 02:00.
+    expect(from("2026-03-29", LISBON)).toBe("2026-03-29T00:00");
+    expect(to("2026-03-29", LISBON)).toBe("2026-03-29T23:00");
+    expect(from("2026-03-29T01:30", LISBON)).toBe("2026-03-29T01:00");
+    expect(to("2026-03-29T01:30", LISBON)).toBe("2026-03-29T01:00");
+  });
+
   it("refuses what is not a date", () => {
     for (const value of [
       "",

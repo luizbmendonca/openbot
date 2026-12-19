@@ -45,6 +45,17 @@ async function fileSize(path: string): Promise<number | null> {
   }
 }
 
+function isMissing(error: unknown): boolean {
+  return (error as { code?: unknown }).code === "ENOENT";
+}
+
+/** What a registro and its side files take on disk; `size` is the database file's own. */
+async function registroBytes(path: string, size: number): Promise<number> {
+  let bytes = size;
+  for (const suffix of SIDE_FILE_SUFFIXES) bytes += (await fileSize(`${path}${suffix}`)) ?? 0;
+  return bytes;
+}
+
 /**
  * The registro of every agent that has one, by agent id. Rejects with a MemoryUnavailableError
  * when the memory folder exists and cannot be listed.
@@ -55,7 +66,7 @@ export async function listRegistros(userDataPath: string): Promise<RegistroFile[
   try {
     names = await readdir(root);
   } catch (error) {
-    if ((error as { code?: unknown }).code === "ENOENT") return [];
+    if (isMissing(error)) return [];
     throw new MemoryUnavailableError("cannot_open", { cause: error });
   }
   const files: RegistroFile[] = [];
@@ -64,9 +75,7 @@ export async function listRegistros(userDataPath: string): Promise<RegistroFile[
     const path = join(root, botId, REGISTRO_FILE);
     const size = await fileSize(path);
     if (size === null) continue;
-    let bytes = size;
-    for (const suffix of SIDE_FILE_SUFFIXES) bytes += (await fileSize(`${path}${suffix}`)) ?? 0;
-    files.push({ botId, path, bytes });
+    files.push({ botId, path, bytes: await registroBytes(path, size) });
   }
   return files;
 }
@@ -113,14 +122,39 @@ export async function snapshotRegistro(
 
 /** Numbers only: no agent id, name, text or path. */
 export interface MemoryStats {
-  /** Agents that have a registro. */
+  /** Agents that have a registro, or something else where their registro should be. */
   agents: number;
   /** Events in the registros that could be read. */
   events: number;
-  /** What the registros and their side files take on disk. */
+  /** What the registros that are files, and their side files, take on disk. */
   bytes: number;
-  /** Registros that could not be read (or 1 when the memory folder itself could not). */
+  /**
+   * Registros that could not be read: a damaged one, one a newer version wrote, and anything that
+   * is not a file to read (a link, a folder, a FIFO, whatever is in an agent's folder that cannot
+   * be entered). Or 1 when the memory folder itself could not be listed.
+   */
   unreadable: number;
+}
+
+/**
+ * What is where an agent's registro should be: the file to read, null when nothing is there, or
+ * `blocked` for anything that cannot be read as a registro. Only looks: lstat follows no link and
+ * opens nothing, so a link is never followed out of the profile and a FIFO, which would make
+ * whoever opens it wait for a writer, is never opened.
+ */
+async function registroAt(root: string, botId: string): Promise<RegistroFile | "blocked" | null> {
+  const folder = join(root, botId);
+  const path = join(folder, REGISTRO_FILE);
+  try {
+    // Something that is not a folder is in the agent's place: no registro can be made or read.
+    if (!(await lstat(folder)).isDirectory()) return "blocked";
+    const info = await lstat(path);
+    if (!info.isFile()) return "blocked";
+    return { botId, path, bytes: await registroBytes(path, info.size) };
+  } catch (error) {
+    // A folder with no registro in it is no registro; one that cannot be entered may hide one.
+    return isMissing(error) ? null : "blocked";
+  }
 }
 
 /**
@@ -129,17 +163,27 @@ export interface MemoryStats {
  */
 export async function memoryStats(userDataPath: string): Promise<MemoryStats> {
   const stats: MemoryStats = { agents: 0, events: 0, bytes: 0, unreadable: 0 };
-  let files: RegistroFile[];
+  const root = join(userDataPath, MEMORY_FOLDER);
+  let names: string[];
   try {
-    files = await listRegistros(userDataPath);
-  } catch {
-    return { ...stats, unreadable: 1 };
+    // A link in place of the memory folder is not followed either.
+    if (!(await lstat(root)).isDirectory()) return { ...stats, unreadable: 1 };
+    names = await readdir(root);
+  } catch (error) {
+    return isMissing(error) ? stats : { ...stats, unreadable: 1 };
   }
-  for (const file of files) {
+  for (const botId of names.sort()) {
+    if (!isMemoryBotId(botId)) continue;
+    const found = await registroAt(root, botId);
+    if (found === null) continue;
     stats.agents += 1;
-    stats.bytes += file.bytes;
+    if (found === "blocked") {
+      stats.unreadable += 1;
+      continue;
+    }
+    stats.bytes += found.bytes;
     try {
-      stats.events += await countRegistroEvents(file.path);
+      stats.events += await countRegistroEvents(found.path);
     } catch {
       stats.unreadable += 1;
     }

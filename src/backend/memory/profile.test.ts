@@ -1,18 +1,22 @@
 // @vitest-environment node
+import { execFileSync } from "node:child_process";
 import {
+  chmod,
   copyFile,
   mkdir,
   mkdtemp,
   open,
   readdir,
   readFile,
+  readlink,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type MemoryEventInput, markerKey, messageKey, toolCallKey } from "./events";
 import {
   isRegistroSideFile,
@@ -103,6 +107,41 @@ async function setUserVersion(path: string, version: number): Promise<void> {
     await handle.write(bytes, 0, 4, 60);
   } finally {
     await handle.close();
+  }
+}
+
+type Backup = typeof import("node:sqlite").backup;
+
+/**
+ * What stands in the place of this Node's backup() while a test says so: a function, or `none`
+ * for a Node that has no backup(). `looked` counts how often the module under test asked for it.
+ */
+const replaced = vi.hoisted(() => ({
+  backup: undefined as Backup | "none" | undefined,
+  looked: 0,
+}));
+
+vi.mock("node:sqlite", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:sqlite")>();
+  return {
+    ...original,
+    // Read each time it is used: with nothing in its place, this Node's own backup().
+    get backup() {
+      replaced.looked += 1;
+      if (replaced.backup === "none") return undefined;
+      return replaced.backup ?? original.backup;
+    },
+  };
+});
+
+/** Runs `work` on a Node whose backup() is `fake`, or one that has none. */
+async function withBackup<T>(fake: Backup | "none", work: () => Promise<T>): Promise<T> {
+  replaced.backup = fake;
+  replaced.looked = 0;
+  try {
+    return await work();
+  } finally {
+    replaced.backup = undefined;
   }
 }
 
@@ -255,6 +294,169 @@ describe("snapshotRegistro", () => {
   });
 });
 
+describe("snapshotRegistro where backup() cannot be used", () => {
+  /** The error Node throws for an argument it does not take, as the macOS 26 CI reported it. */
+  function refused(code: string): Error {
+    return Object.assign(
+      new RangeError('The "options.rate" argument must be a positive integer.'),
+      { code },
+    );
+  }
+
+  async function expectWholeCopy(destination: string, events: number, name: string) {
+    // One file: no log, no partial copy.
+    expect(await listing(dirname(destination))).toEqual(["registro.sqlite"]);
+    const header = await readFile(destination);
+    expect(header.toString("latin1", 0, 15)).toBe("SQLite format 3");
+    expect([header[18], header[19]]).toEqual([1, 1]);
+    expect(header.readInt32BE(60)).toBe(MEMORY_STATE_VERSION);
+    // Alone, where a restore would put it, it opens with every event and can be searched.
+    const copy = await restored(destination, name);
+    expect(await copy.registro.events()).toHaveLength(events);
+    expect((await copy.registro.search({ query: "peroba" })).total).toBe(events - 2);
+    expect(await copy.registro.events({ visibility: ["trace"] })).toHaveLength(1);
+  }
+
+  for (const [code, how] of [
+    ["ERR_OUT_OF_RANGE", "throws"],
+    ["ERR_INVALID_ARG_TYPE", "throws"],
+    ["ERR_INVALID_ARG_VALUE", "rejects"],
+  ] as const) {
+    it(`copies another way when backup() refuses its arguments (${code})`, async () => {
+      const { userData, store } = await seeded(300);
+      const source = registroPath(userData, "chief");
+      // The events are still in the write-ahead log.
+      expect((await stat(`${source}-wal`)).size).toBeGreaterThan((await stat(source)).size);
+      const destination = join(root, "staging", "chief", "registro.sqlite");
+      const asked: unknown[][] = [];
+      const refusing: Backup = (...given) => {
+        asked.push(given);
+        if (how === "rejects") return Promise.reject(refused(code));
+        throw refused(code);
+      };
+
+      const snapshot = await withBackup(refusing, () => snapshotRegistro(source, destination));
+      // backup() was asked first, once, for every page in one step: never -1, which it refused.
+      expect(asked).toHaveLength(1);
+      expect(dirname(String(asked[0]?.[1]))).toBe(dirname(destination));
+      expect(asked[0]?.[2]).toEqual({ rate: 2_147_483_647 });
+      // The copy is complete all the same.
+      expect(snapshot).toEqual({ events: 300, bytes: (await stat(destination)).size });
+      await expectWholeCopy(destination, 300, `refused-${code}`);
+      // The source was only read, and the store goes on writing.
+      expect(await listing(dirname(source))).toEqual([
+        "registro.sqlite",
+        "registro.sqlite-shm",
+        "registro.sqlite-wal",
+      ]);
+      const live = await store.registro("chief");
+      await live.append(said(9_999, "escrito depois da cópia"));
+      expect(await live.events()).toHaveLength(301);
+    });
+  }
+
+  it("copies another way on a Node that has no backup()", async () => {
+    const { userData } = await seeded(120);
+    const source = registroPath(userData, "chief");
+    const destination = join(root, "staging", "chief", "registro.sqlite");
+    const snapshot = await withBackup("none", () => snapshotRegistro(source, destination));
+    // The module looked for backup() and found none: the copy was made without it.
+    expect(replaced.looked).toBeGreaterThan(0);
+    expect(snapshot).toEqual({ events: 120, bytes: (await stat(destination)).size });
+    await expectWholeCopy(destination, 120, "no-backup");
+  });
+
+  it("does not try another way when the copy fails for any other reason", async () => {
+    const { userData } = await seeded(20);
+    const source = registroPath(userData, "chief");
+    const staging = join(root, "staging");
+    const destination = join(staging, "registro.sqlite");
+    for (const [failure, code] of [
+      // The source cannot be read: SQLite found it damaged while copying.
+      [
+        Object.assign(new Error("database disk image is malformed"), {
+          code: "ERR_SQLITE_ERROR",
+          errcode: 11,
+        }),
+        "corrupt",
+      ],
+      [
+        Object.assign(new Error("disk I/O error"), { code: "ERR_SQLITE_ERROR", errcode: 10 }),
+        "cannot_open",
+      ],
+      [new Error("anything else"), "cannot_open"],
+    ] as const) {
+      let asked = 0;
+      const failing: Backup = () => {
+        asked += 1;
+        return Promise.reject(failure);
+      };
+      await expect(
+        withBackup(failing, () => snapshotRegistro(source, destination)),
+      ).rejects.toMatchObject({ name: "MemoryUnavailableError", code });
+      expect(asked).toBe(1);
+      // No copy made another way, and nothing left behind.
+      expect(await listing(staging)).toEqual([]);
+    }
+    // Not a registro: refused before backup() is asked at all.
+    const garbage = join(root, "garbage.sqlite");
+    await writeFile(garbage, "not a database at all, only some text ".repeat(10));
+    let asked = 0;
+    const counting: Backup = () => {
+      asked += 1;
+      return Promise.resolve(0);
+    };
+    await expect(
+      withBackup(counting, () => snapshotRegistro(garbage, destination)),
+    ).rejects.toMatchObject({ code: "not_a_database" });
+    expect(asked).toBe(0);
+    expect(await listing(staging)).toEqual([]);
+    // With this Node's own backup() back in place, the same source is copied.
+    expect(await snapshotRegistro(source, destination)).toMatchObject({ events: 20 });
+  });
+});
+
+describe("a registro left with its log", () => {
+  it("is counted and copied through the log, and both stay as a crash left them", async () => {
+    const { userData, store } = await seeded(300);
+    const live = registroPath(userData, "chief");
+    // What a crash leaves: the database, its last writes still in the log, and nobody using it.
+    const crashedData = join(root, "crashed");
+    const crashed = registroPath(crashedData, "chief");
+    await mkdir(dirname(crashed), { recursive: true });
+    for (const suffix of ["", "-wal", "-shm"]) {
+      await copyFile(`${live}${suffix}`, `${crashed}${suffix}`);
+    }
+    await store.close();
+    const left = { main: await readFile(crashed), log: await readFile(`${crashed}-wal`) };
+    expect(left.log.length).toBeGreaterThan(left.main.length);
+    const expectAsLeft = async () => {
+      expect(await listing(dirname(crashed))).toEqual([
+        "registro.sqlite",
+        "registro.sqlite-shm",
+        "registro.sqlite-wal",
+      ]);
+      expect((await readFile(crashed)).equals(left.main)).toBe(true);
+      expect((await readFile(`${crashed}-wal`)).equals(left.log)).toBe(true);
+    };
+
+    // The events are in the log: a reader that may write would move them into the file here.
+    expect(await memoryStats(crashedData)).toMatchObject({ agents: 1, events: 300, unreadable: 0 });
+    await expectAsLeft();
+    for (const method of ["backup", "vacuum"] as const) {
+      const destination = join(root, `after-crash-${method}.sqlite`);
+      expect(await snapshotRegistro(crashed, destination, { method })).toMatchObject({
+        events: 300,
+      });
+      await expectAsLeft();
+      const copy = await restored(destination, `after-crash-${method}`);
+      expect(await copy.registro.events()).toHaveLength(300);
+    }
+    // The next start reads the log into the record.
+    expect(await (await openStore(crashedData).registro("chief")).events()).toHaveLength(300);
+  });
+});
+
 describe("memoryStats", () => {
   it("counts nothing where there is no memory", async () => {
     expect(await memoryStats(root)).toEqual({ agents: 0, events: 0, bytes: 0, unreadable: 0 });
@@ -335,4 +537,105 @@ describe("memoryStats", () => {
     expect(await memoryStats(odd)).toEqual({ agents: 0, events: 0, bytes: 0, unreadable: 1 });
     await expect(listRegistros(odd)).rejects.toBeInstanceOf(MemoryUnavailableError);
   });
+
+  it("counts as unreadable what is not a file in a folder, and follows no link", async () => {
+    const { userData, store } = await seeded(5);
+    await store.close();
+    const memory = join(userData, MEMORY_FOLDER);
+    // A registro outside the profile, with events of its own.
+    const outside = join(root, "outside");
+    const elsewhere = openStore(outside);
+    await (await elsewhere.registro("target")).appendMany([said(1), said(2), said(3)]);
+    await elsewhere.close();
+    const target = registroPath(outside, "target");
+    const targetBytes = await readFile(target);
+
+    // Where an agent's registro should be: a link to a registro, a link to a text file, a link
+    // to nothing, a folder.
+    await writeFile(join(root, "note.txt"), "alvo");
+    const places: [string, string][] = [
+      ["linked", target],
+      ["linked-text", join(root, "note.txt")],
+      ["dangling", join(root, "nowhere.sqlite")],
+    ];
+    for (const [agent, to] of places) {
+      await mkdir(join(memory, agent));
+      await symlink(to, join(memory, agent, REGISTRO_FILE));
+    }
+    await mkdir(join(memory, "folder", REGISTRO_FILE), { recursive: true });
+    // Where an agent's folder should be: a file, which nothing can enter, and a link to a folder
+    // that holds a registro.
+    await writeFile(join(memory, "file"), "not a folder");
+    await symlink(dirname(target), join(memory, "linked-folder"), "dir");
+
+    const stats = await memoryStats(userData);
+    expect(stats).toEqual({
+      agents: 7,
+      // Only the one registro that is a file in the profile: nothing behind a link is read.
+      events: 5,
+      bytes: (await stat(registroPath(userData, "chief"))).size,
+      unreadable: 6,
+    });
+    // Nothing was opened behind a link: the registro there is as it was, alone in its folder.
+    expect((await readFile(target)).equals(targetBytes)).toBe(true);
+    expect(await listing(dirname(target))).toEqual([REGISTRO_FILE]);
+    for (const [agent, to] of places) {
+      expect(await readlink(join(memory, agent, REGISTRO_FILE))).toBe(to);
+      expect(await listing(join(memory, agent))).toEqual([REGISTRO_FILE]);
+    }
+    expect(await listing(join(memory, "folder", REGISTRO_FILE))).toEqual([]);
+    expect(await readFile(join(memory, "file"), "utf8")).toBe("not a folder");
+
+    // A link where the memory folder should be is not followed either.
+    const linked = join(root, "linked-profile");
+    await mkdir(linked);
+    await symlink(memory, join(linked, MEMORY_FOLDER), "dir");
+    expect(await memoryStats(linked)).toEqual({ agents: 0, events: 0, bytes: 0, unreadable: 1 });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "counts a pipe where a registro should be, without opening it",
+    async () => {
+      const { userData, store } = await seeded(5);
+      await store.close();
+      const pipe = join(userData, MEMORY_FOLDER, "piped", REGISTRO_FILE);
+      await mkdir(dirname(pipe));
+      execFileSync("mkfifo", [pipe]);
+      // Opening a pipe nobody writes to waits for ever: this call would never return.
+      expect(await memoryStats(userData)).toMatchObject({ agents: 2, events: 5, unreadable: 1 });
+      expect((await listRegistros(userData)).map((file) => file.botId)).toEqual(["chief"]);
+    },
+  );
+
+  // Whoever runs as root enters any folder: there this test has nothing to show.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "counts a registro in a folder that cannot be entered",
+    async () => {
+      const { userData, store } = await seeded(5);
+      await (await store.registro("locked")).append(said(1));
+      await store.close();
+      const memory = join(userData, MEMORY_FOLDER);
+      const folder = join(memory, "locked");
+      await chmod(folder, 0o000);
+      try {
+        // There may be a registro in it: one agent more, and one thing that could not be read.
+        expect(await memoryStats(userData)).toMatchObject({ agents: 2, events: 5, unreadable: 1 });
+      } finally {
+        await chmod(folder, 0o700);
+      }
+      // The memory folder itself: nothing can be counted but that.
+      await chmod(memory, 0o000);
+      try {
+        expect(await memoryStats(userData)).toEqual({
+          agents: 0,
+          events: 0,
+          bytes: 0,
+          unreadable: 1,
+        });
+      } finally {
+        await chmod(memory, 0o700);
+      }
+      expect(await memoryStats(userData)).toMatchObject({ agents: 2, events: 6, unreadable: 0 });
+    },
+  );
 });

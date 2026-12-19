@@ -6,6 +6,7 @@ import { isNewerStateVersion } from "../../shared/state-version";
 import { isRecord } from "../protocol";
 import {
   isMemoryType,
+  isSearchable,
   MEMORY_EVENT_KINDS,
   MEMORY_TYPE_RULES,
   MEMORY_VISIBILITIES,
@@ -44,6 +45,11 @@ export const REGISTRO_FILE = "registro.sqlite";
 
 /** Only this many characters of an event's text are indexed; the text is stored whole. */
 export const MEMORY_INDEXED_CHARS = 200_000;
+/**
+ * A text may be JSON that holds JSON as a string, which holds JSON again: the index reads through
+ * this many levels of escapes.
+ */
+export const MEMORY_INDEXED_JSON_LEVELS = 3;
 /** Only this many characters of a search query are read. */
 export const MEMORY_QUERY_CHARS = 2_000;
 /** Only this many terms of a search query are used. */
@@ -101,6 +107,12 @@ export class MemoryUnavailableError extends Error {
 
 const SQLITE_CORRUPT = 11;
 const SQLITE_NOTADB = 26;
+
+/**
+ * How long the store's own connection waits for a lock held by another connection, in
+ * milliseconds. Short: the store works on the main process, which waits with it.
+ */
+const BUSY_TIMEOUT_MS = 200;
 
 function errorCode(error: unknown): unknown {
   return isRecord(error) ? error.code : undefined;
@@ -254,14 +266,20 @@ async function inspectRegistroFile(path: string): Promise<boolean> {
 
 /**
  * `text` is the last column, so that reading the others never walks a long text. The index is an
- * FTS5 table whose content is a view of the events: a text is stored once, and only the first
- * MEMORY_INDEXED_CHARS characters of a searchable event reach the index.
+ * FTS5 table without content of its own: a text is stored once, in `events`, and the index holds
+ * only the words of what indexedBody() makes of a searchable event, under the event's `seq`.
+ *
+ * A registro made by the first build of this module (same `user_version`, never released) has one
+ * more object: a view, `events_search`, that its index names as its content. Nothing reads that
+ * view any more. Such a file opens and works as it is: its older rows keep the index entries they
+ * have, and new rows are indexed as in any other registro.
  *
  * Two things to know before writing a statement here. node:sqlite binds a JavaScript number as
  * REAL: comparing it with an INTEGER column works, but FTS5 silently ignores a `rowid = ?` whose
  * value is not an INTEGER (every match comes back), so such a parameter needs CAST(? AS INTEGER).
- * And FTS5's snippet() and highlight() take time quadratic in the matches of one document
- * (seconds for a long list that repeats the word searched for): excerpts are cut in this file.
+ * (A rowid given to an INSERT is different: SQLite makes it an INTEGER or refuses it.) And FTS5's
+ * snippet() and highlight() take time quadratic in the matches of one document (seconds for a
+ * long list that repeats the word searched for): excerpts are cut in this file.
  */
 const SCHEMA = `
 CREATE TABLE events (
@@ -282,14 +300,13 @@ CREATE TABLE events (
 CREATE INDEX events_at ON events (at, seq);
 CREATE INDEX events_turn ON events (turn_id);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-CREATE VIEW events_search AS SELECT seq, substr(text, 1, ${MEMORY_INDEXED_CHARS}) AS body
-  FROM events WHERE visibility = 'search';
-CREATE VIRTUAL TABLE events_fts USING fts5(body, content='events_search',
-  content_rowid='seq', tokenize="unicode61 remove_diacritics 2");
+CREATE VIRTUAL TABLE events_fts USING fts5(body, content='',
+  tokenize="unicode61 remove_diacritics 2");
 PRAGMA user_version = ${MEMORY_STATE_VERSION};
 `;
 
-const SCHEMA_OBJECTS = ["events", "meta", "events_search", "events_fts"] as const;
+/** What every registro has, whichever build made it. */
+const SCHEMA_OBJECTS = ["events", "meta", "events_fts"] as const;
 
 /** Events a memory tool may show: all but the traces of the memory tools themselves. */
 const SHOWN = "e.visibility <> 'trace'";
@@ -302,9 +319,8 @@ const FIND_BY_KEY = "SELECT seq FROM events WHERE key = ?";
 const INSERT_EVENT =
   "INSERT INTO events (key, at, kind, actor, visibility, origin, turn_id, call_id, tool, " +
   "provider, meta, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING";
-/** Indexes the event through the view, so only what the view shows is ever indexed. */
-const INDEX_EVENT =
-  "INSERT INTO events_fts (rowid, body) SELECT seq, body FROM events_search WHERE seq = ?";
+/** Indexes an event under its `seq`; the body is what indexedBody() makes of its text. */
+const INDEX_EVENT = "INSERT INTO events_fts (rowid, body) VALUES (?, ?)";
 const COUNT_MATCHES = "SELECT count(*) AS total FROM events_fts WHERE events_fts MATCH ?";
 /** A search hit: its head and the part of its text that is indexed, where its excerpt is cut. */
 const HIT_BY_ID = `SELECT ${HEAD_COLUMNS}, substr(e.text, 1, ?) AS head FROM events e WHERE e.seq = ?`;
@@ -312,11 +328,17 @@ const POSITION_BY_ID = `SELECT e.at FROM events e WHERE e.seq = ? AND ${SHOWN}`;
 const OPEN_BY_ID =
   `SELECT ${HEAD_COLUMNS}, substr(e.text, ?, ?) AS chunk, ` +
   `length(substr(e.text, ?, ?)) AS taken FROM events e WHERE e.seq = ? AND ${SHOWN}`;
+/**
+ * The start of a text, for the excerpt of a listed event: its first characters after any leading
+ * white space, so that a text that begins with many blank lines still lists by its first words.
+ * Takes two parameters, the ones headParameters() gives.
+ */
+const LISTED_HEAD = "substr(ltrim(e.text, ?), 1, ?) AS head";
 const NEIGHBOURS_BEFORE =
-  `SELECT ${HEAD_COLUMNS}, substr(e.text, 1, ?) AS head FROM events e ` +
+  `SELECT ${HEAD_COLUMNS}, ${LISTED_HEAD} FROM events e ` +
   `WHERE (e.at, e.seq) < (?, ?) AND ${SHOWN} ORDER BY e.at DESC, e.seq DESC LIMIT ?`;
 const NEIGHBOURS_AFTER =
-  `SELECT ${HEAD_COLUMNS}, substr(e.text, 1, ?) AS head FROM events e ` +
+  `SELECT ${HEAD_COLUMNS}, ${LISTED_HEAD} FROM events e ` +
   `WHERE (e.at, e.seq) > (?, ?) AND ${SHOWN} ORDER BY e.at, e.seq LIMIT ?`;
 const SUMMARY =
   "SELECT count(*) AS entries, min(e.at) AS first_at, max(e.at) AS last_at " +
@@ -350,6 +372,9 @@ function isEmptyDatabase(db: sqlite.DatabaseSync): boolean {
  * to a database that is neither empty nor a registro of a version this build reads.
  */
 function prepareDatabase(db: sqlite.DatabaseSync): void {
+  // A copy for a backup or a count for the diagnostics may hold a lock for a moment, on a
+  // connection of its own: this one waits that long instead of failing the read or the write.
+  db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
   const fresh = isEmptyDatabase(db);
   // WAL with synchronous=NORMAL: a commit does not wait for the disk, so an operating system crash
   // may lose the last writes, never corrupt the file.
@@ -398,9 +423,14 @@ function headOf(row: Row): MemoryEventHead {
 
 // --- Excerpts ------------------------------------------------------------------------------------
 
+/** White space or a control character: what an excerpt shows as a space. */
+const BLANK = "\\s\\p{Cc}";
+const BLANKS = new RegExp(`[${BLANK}]+`, "gu");
+const NOT_BLANK = new RegExp(`[^${BLANK}]`, "u");
+
 /** Every run of white space and control characters as one space. */
 function collapse(text: string): string {
-  return text.replace(/[\s\p{Cc}]+/gu, " ");
+  return text.replace(BLANKS, " ");
 }
 
 /** The text on one line. */
@@ -408,8 +438,48 @@ function oneLine(text: string): string {
   return collapse(text).trim();
 }
 
+let blankCharacters: string | null = null;
+
+/**
+ * Every character that is BLANK, as one string: what SQLite's ltrim() skips at the start of a
+ * text. The usual ones come first, since ltrim() tries them in order. Without NUL, which no stored
+ * text holds and which would end the string for SQLite.
+ */
+function blanks(): string {
+  if (blankCharacters === null) {
+    const blank = new RegExp(`[${BLANK}]`, "u");
+    let characters = " \n\t\r";
+    // Every such character is in the Basic Multilingual Plane.
+    for (let code = 1; code <= 0xffff; code += 1) {
+      const character = String.fromCharCode(code);
+      if (blank.test(character) && !characters.includes(character)) characters += character;
+    }
+    blankCharacters = characters;
+  }
+  return blankCharacters;
+}
+
+/** The parameters of LISTED_HEAD for an excerpt of at most `limit` characters. */
+function headParameters(limit: number): [string, number] {
+  // Four times the excerpt, since runs of white space shrink, and one more character, which
+  // tells that the text goes on.
+  return [blanks(), limit * 4 + 1];
+}
+
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
+/** The first `count` characters of a text, counted as SQLite counts them: Unicode code points. */
+function firstCharacters(text: string, count: number): string {
+  // A text of at most `count` UTF-16 units has at most as many characters.
+  if (text.length <= count) return text;
+  let end = 0;
+  for (let taken = 0; taken < count && end < text.length; taken += 1) {
+    const pair = isHighSurrogate(text.charCodeAt(end)) && isLowSurrogate(text.charCodeAt(end + 1));
+    end += pair ? 2 : 1;
+  }
+  return text.slice(0, end);
+}
 
 /**
  * At most `limit` characters of a line, with `…` where it was cut. A cut line keeps the character
@@ -436,17 +506,20 @@ function headExcerpt(head: string, more: boolean, limit: number): string {
 
 /**
  * The excerpt of a search hit: its text around `focus`, the place where the terms were found, or
- * its start when `focus` is -1. `more`: the text goes on after `text`.
+ * its first words when `focus` is -1. `more`: the text goes on after `text`.
  */
 function matchExcerpt(text: string, more: boolean, focus: number, limit: number): string {
+  // Where the text begins: white space before its first word is neither shown nor marked as cut.
+  const first = Math.max(0, text.search(NOT_BLANK));
+  const from = focus < 0 ? first : focus;
   // Enough around the place to fill the excerpt once runs of white space have shrunk.
-  let start = Math.max(0, focus - limit);
-  let end = Math.min(text.length, Math.max(0, focus) + limit * 4);
-  if (start > 0 && isLowSurrogate(text.charCodeAt(start))) start += 1;
+  let start = Math.max(first, focus - limit);
+  let end = Math.min(text.length, from + limit * 4);
+  if (start > first && isLowSurrogate(text.charCodeAt(start))) start += 1;
   if (end < text.length && isHighSurrogate(text.charCodeAt(end - 1))) end -= 1;
-  if (focus < 0) return headExcerpt(text.slice(0, end), more || end < text.length, limit);
+  if (focus < 0) return headExcerpt(text.slice(from, end), more || end < text.length, limit);
   // The place is the start of a word: no run of white space crosses it.
-  const before = `${start > 0 ? "…" : ""}${collapse(text.slice(start, focus)).trimStart()}`;
+  const before = `${start > first ? "…" : ""}${collapse(text.slice(start, focus)).trimStart()}`;
   const after = collapse(text.slice(focus, end)).trimEnd();
   return clip(`${before}${after}${end < text.length || more ? "…" : ""}`, limit, before.length);
 }
@@ -824,6 +897,56 @@ function storableOrNull(text: string | null): string | null {
   return text === null ? null : storable(text);
 }
 
+/**
+ * A JSON escape as it is written in a text: two `\u` escapes that together are one character, one
+ * `\u` escape, or a short one. Lower case only, as JSON has them.
+ */
+const JSON_ESCAPE =
+  /\\(?:u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g;
+
+/**
+ * The text with each JSON escape replaced by what it stands for, one level deep. A line break, a
+ * tab or any other control character becomes a space: all the index needs is that it separates
+ * words. What is not an escape stays as written, and so does half of a surrogate pair, which
+ * stands for no character.
+ */
+function unescapeJson(text: string): string {
+  return text.replace(
+    JSON_ESCAPE,
+    (written: string, high?: string, low?: string, unit?: string, short?: string) => {
+      if (short !== undefined)
+        return short === '"' || short === "/" || short === "\\" ? short : " ";
+      if (high !== undefined && low !== undefined) {
+        return String.fromCharCode(Number.parseInt(high, 16), Number.parseInt(low, 16));
+      }
+      const code = Number.parseInt(unit ?? "", 16);
+      if (isHighSurrogate(code) || isLowSurrogate(code)) return written;
+      return code < 0x20 || (code >= 0x7f && code <= 0x9f) ? " " : String.fromCharCode(code);
+    },
+  );
+}
+
+/**
+ * What the index reads of a text: its first MEMORY_INDEXED_CHARS characters and, when they hold
+ * JSON escapes, a second copy of them with the escapes replaced by what they stand for. A tool's
+ * arguments and many results are kept as JSON, where a line break is written `\n` and a letter
+ * may be written `\u00e7`: read as written, the word after a line break is glued to that `n` and
+ * `Licita\u00e7\u00e3o` is three pieces, so neither is found. Both copies are indexed because a
+ * text that is not JSON may hold the same characters: `C:\new\table` is still found by `new`.
+ * The stored text is never changed: only the index sees the second copy.
+ */
+function indexedBody(text: string): string {
+  const head = firstCharacters(text, MEMORY_INDEXED_CHARS);
+  if (!head.includes("\\")) return head;
+  let plain = head;
+  for (let level = 0; level < MEMORY_INDEXED_JSON_LEVELS; level += 1) {
+    const next = unescapeJson(plain);
+    if (next === plain) break;
+    plain = next;
+  }
+  return plain === head ? head : `${head}\n${plain}`;
+}
+
 interface StoredEvent extends NormalizedMemoryEvent {
   metaJson: string | null;
 }
@@ -854,6 +977,9 @@ function storedEvent(input: MemoryEventInput): StoredEvent {
 function openDatabase(path: string): sqlite.DatabaseSync {
   let db: sqlite.DatabaseSync | null = null;
   try {
+    // No integrity check here: it reads the whole file, so its cost grows with the registro, and
+    // it would run on the main process at an agent's first use of memory. A damaged file is
+    // reported by the read or the write that meets the damage, as a MemoryUnavailableError.
     db = new sqlite.DatabaseSync(path);
     prepareDatabase(db);
     return db;
@@ -972,7 +1098,7 @@ class SqliteRegistro implements Registro {
       const neighbours = (sql: string, count: number): MemoryEntry[] =>
         count
           ? this.#statement(sql)
-              .all(MEMORY_NEIGHBOUR_EXCERPT_CHARS * 4, entry.at, entry.id, count)
+              .all(...headParameters(MEMORY_NEIGHBOUR_EXCERPT_CHARS), entry.at, entry.id, count)
               .map((neighbour) => this.#entry(neighbour, MEMORY_NEIGHBOUR_EXCERPT_CHARS))
           : [];
       return {
@@ -1009,10 +1135,10 @@ class SqliteRegistro implements Registro {
       const where = conditions.sql.join(" AND ");
       const entries = this.#db
         .prepare(
-          `SELECT ${HEAD_COLUMNS}, substr(e.text, 1, ?) AS head FROM events e WHERE ${where} ` +
+          `SELECT ${HEAD_COLUMNS}, ${LISTED_HEAD} FROM events e WHERE ${where} ` +
             "ORDER BY e.at, e.seq LIMIT ?",
         )
-        .all(MEMORY_TIMELINE_EXCERPT_CHARS * 4, ...conditions.params, limit)
+        .all(...headParameters(MEMORY_TIMELINE_EXCERPT_CHARS), ...conditions.params, limit)
         .map((row) => this.#entry(row, MEMORY_TIMELINE_EXCERPT_CHARS));
       let remaining = 0;
       if (entries.length === limit) {
@@ -1140,7 +1266,10 @@ class SqliteRegistro implements Registro {
       return { id: existing, added: false };
     }
     const id = Number(written.lastInsertRowid);
-    this.#statement(INDEX_EVENT).run(id);
+    // Only what a search may return is indexed.
+    if (isSearchable(event.visibility)) {
+      this.#statement(INDEX_EVENT).run(id, indexedBody(event.text));
+    }
     return { id, added: true };
   }
 
@@ -1172,13 +1301,12 @@ class SqliteRegistro implements Registro {
     return Number(row?.total ?? 0);
   }
 
-  /** A listed event: its head and the start of its text, read as `head` of at most 4 × `limit`. */
+  /** A listed event: its head and the start of its text, read as LISTED_HEAD for `limit`. */
   #entry(row: Row, limit: number): MemoryEntry {
-    const head = headOf(row);
-    return {
-      ...head,
-      excerpt: headExcerpt(String(row.head ?? ""), head.length > limit * 4, limit),
-    };
+    const read = String(row.head ?? "");
+    const start = firstCharacters(read, limit * 4);
+    // One character more than the excerpt reads was asked for: when it came, the text goes on.
+    return { ...headOf(row), excerpt: headExcerpt(start, start.length < read.length, limit) };
   }
 }
 
@@ -1332,12 +1460,45 @@ export async function countRegistroEvents(path: string): Promise<number> {
 export type RegistroCopyMethod = "backup" | "vacuum";
 
 /**
+ * The pages backup() copies in one step: the most it takes, far more than a registro has, so the
+ * copy is always one step. Not -1, SQLite's own word for "all of them", which some Node versions
+ * refuse ("must be a positive integer"), nor 0, with which the copy never ends.
+ */
+const BACKUP_PAGES_PER_STEP = 2_147_483_647;
+
+/** The codes of the errors node:sqlite throws for an argument it does not accept. */
+const ARGUMENT_REFUSED = new Set([
+  "ERR_OUT_OF_RANGE",
+  "ERR_INVALID_ARG_TYPE",
+  "ERR_INVALID_ARG_VALUE",
+]);
+
+/**
+ * Copies the database `reader` has open to `destination` with backup(). False when this Node has
+ * no backup() or its backup() refuses how it is called here: nothing was copied, and the caller
+ * copies another way. A failure to read the source or to write the copy is thrown.
+ */
+async function backedUp(reader: sqlite.DatabaseSync, destination: string): Promise<boolean> {
+  if (typeof sqlite.backup !== "function") return false;
+  try {
+    // In one step: a write on another connection restarts a backup made in several.
+    await sqlite.backup(reader, destination, { rate: BACKUP_PAGES_PER_STEP });
+    return true;
+  } catch (error) {
+    const code = errorCode(error);
+    if (typeof code === "string" && ARGUMENT_REFUSED.has(code)) return false;
+    throw error;
+  }
+}
+
+/**
  * Writes a complete, consistent copy of a registro file to `destination` (absent or empty), read
  * on a connection of its own while the store may be writing. The copy is one file that opens
  * alone: no write-ahead log goes with it. Returns the events it holds.
  *
  * `backup` copies the pages off the main thread; `vacuum` (VACUUM INTO) blocks while it copies and
- * is used where node:sqlite has no backup(), before Node 22.16.
+ * is used where node:sqlite has no backup() (before Node 22.16) or has one that refuses its
+ * arguments.
  */
 export async function copyRegistro(
   source: string,
@@ -1348,10 +1509,7 @@ export async function copyRegistro(
   try {
     reader = await openReader(source);
     countEvents(reader);
-    if (method === "backup" && typeof sqlite.backup === "function") {
-      // In one step: a write on another connection restarts a backup made in several.
-      await sqlite.backup(reader, destination, { rate: -1 });
-    } else {
+    if (method !== "backup" || !(await backedUp(reader, destination))) {
       // It writes the destination only, and SQLite still refuses it under query_only.
       reader.exec("PRAGMA query_only = OFF");
       reader.prepare("VACUUM INTO ?").run(destination);
