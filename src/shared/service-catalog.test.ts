@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CatalogTargetError,
   findCatalogServer,
+  findCatalogServerByUrl,
   isConnectable,
   REQUIREMENT_LABELS,
   resolveCatalogTarget,
@@ -199,5 +200,28 @@ describe("resolveCatalogTarget", () => {
         defaultSelected: true,
       }),
     ).toThrow(CatalogTargetError);
+  });
+});
+
+describe("findCatalogServerByUrl", () => {
+  const ids = (url: string) => {
+    const found = findCatalogServerByUrl(url);
+    return found ? `${found.entry.id}/${found.server.id}` : null;
+  };
+
+  it("finds a server by its address or read-only address, trailing slash or not", () => {
+    expect(ids("https://gmailmcp.googleapis.com/mcp/v1")).toBe("google/gmail");
+    expect(ids("https://GMAILMCP.googleapis.com/mcp/v1/")).toBe("google/gmail");
+    expect(ids("https://api.githubcopilot.com/mcp")).toBe("github/github");
+    expect(ids("https://api.githubcopilot.com/mcp/readonly")).toBe("github/github");
+    expect(ids("https://mcp.linear.app/mcp/readonly")).toBe("linear/linear");
+    expect(ids("https://mcp.atlassian.com/v2/mcp")).toBe("atlassian/atlassian");
+  });
+
+  it("finds nothing for an unknown, malformed or credential-carrying address", () => {
+    expect(ids("https://mcp.example.com/mcp")).toBeNull();
+    expect(ids("not an address")).toBeNull();
+    expect(ids("https://user:pw@gmailmcp.googleapis.com/mcp/v1")).toBeNull();
+    expect(ids("https://gmailmcp.googleapis.com/mcp/v1?x=1")).toBeNull();
   });
 });

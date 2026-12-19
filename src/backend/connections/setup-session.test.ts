@@ -8,11 +8,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DIRECT_REDIRECT_URL } from "../../shared/connections";
 import type { ConnectionSetupSnapshot, DirectAddSnapshot, McpConnection } from "../../shared/ipc";
+import type { CatalogEntry } from "../../shared/service-catalog";
 import type { AgentClient } from "../agent-client";
 import { CodexOriginBridge } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
 import { ConnectionsService } from "./connections-service";
 import { DirectClientPool } from "./direct-client";
+import { ownAppExplanation } from "./direct-flow";
 import { DirectSecretStore } from "./direct-secrets";
 import {
   BASTION_SETUP_DYNAMIC_TOOLS,
@@ -181,7 +183,7 @@ describe("ConnectionSetupSession proposals", () => {
 });
 
 describe("ConnectionSetupSession direct proposals", () => {
-  async function directSession() {
+  async function directSession(catalog?: CatalogEntry[]) {
     const flows: Array<DirectAddSnapshot | null> = [];
     const vault = {
       kind: () => "os" as const,
@@ -197,6 +199,7 @@ describe("ConnectionSetupSession direct proposals", () => {
       pool,
       secrets,
       onFlowChanged: (flow) => flows.push(flow),
+      ...(catalog ? { catalog } : {}),
     });
     await service.initialize();
     const created = await createSession({ connections: service });
@@ -293,6 +296,55 @@ describe("ConnectionSetupSession direct proposals", () => {
     }
   });
 
+  it("connects a proposed address the catalog knows as the catalog says (own app)", async () => {
+    const server = await startFakeMcpServer({ mode: "oauth-preregistered", openListing: true });
+    try {
+      const catalog: CatalogEntry[] = [
+        {
+          id: "goo",
+          name: "Synthetic Goo",
+          aliases: [],
+          groups: ["work"],
+          maintainer: "service",
+          status: "available",
+          requirements: ["own-app"],
+          servers: [
+            {
+              id: "mail",
+              name: "Synthetic Mail",
+              target: server.url,
+              form: "login-own-client",
+              authorizationServer: server.origin,
+              scopes: "mail.readonly",
+              defaultSelected: true,
+            },
+          ],
+          sources: [{ url: "https://example.test/docs", checkedOn: "2026-12-19" }],
+        },
+      ];
+      const { session, service } = await directSession(catalog);
+      const result = await session.handleTool(
+        setupCall("propose_direct_connection", { target: server.url }),
+      );
+      expect(result.success).toBe(true);
+      const staged = service.direct.snapshot();
+      expect(staged).toMatchObject({
+        stage: "confirm-address",
+        catalog: { entryId: "goo", serverId: "mail" },
+      });
+      await service.direct.confirm(staged?.flowId ?? "");
+      // Listed without credentials, it still goes to the own-app sign-in, never to confirm-open.
+      expect(service.direct.snapshot()).toMatchObject({
+        stage: "choose-method",
+        explanation: ownAppExplanation("Synthetic Goo"),
+        config: { form: "login", authorizationServer: server.origin, scopes: "mail.readonly" },
+      });
+      await service.stopDirect();
+    } finally {
+      await server.close();
+    }
+  });
+
   it("takes a command that only names its variables", async () => {
     const { session, service } = await directSession();
     const result = await session.handleTool(
@@ -318,6 +370,7 @@ function fakeDirect(
     direct: {
       snapshot: () => current,
       start: vi.fn(async () => ({ error: null, redirectUrl: null, config: null, ...started })),
+      cancel: vi.fn(async () => undefined),
     },
   } as unknown as ConnectionsService;
 }
@@ -468,6 +521,21 @@ describe("ConnectionSetupSession catalog", () => {
     expect(refused.success).toBe(false);
     expect(resultText(refused)).toMatch(/already adding a server/);
     expect(opened).toEqual([]);
+
+    // A flow that ended without saving gives way: it is cancelled and the entry opens.
+    for (const stage of ["explained", "failed"] as const) {
+      const ended = fakeDirect({ stage, flowId: `flow-${stage}` });
+      const done = await createSession({
+        connections: ended,
+        onCatalogOpen: (entryId) => opened.push(entryId),
+      });
+      const result = await done.session.handleTool(
+        setupCall("propose_catalog_service", { entryId: "notion" }),
+      );
+      expect(result.success).toBe(true);
+      expect(ended.direct.cancel).toHaveBeenCalledWith(`flow-${stage}`);
+    }
+    expect(opened).toEqual(["notion", "notion"]);
 
     const unwired = await createSession({ connections: fakeDirect(null) });
     const missing = await unwired.session.handleTool(

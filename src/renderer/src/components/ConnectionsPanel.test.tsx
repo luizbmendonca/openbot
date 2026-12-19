@@ -1220,6 +1220,10 @@ describe("ConnectionsPanel catalog entry from the assistant", () => {
     open("notion");
     const dialog = await screen.findByRole("region", { name: "Add a server" });
     expect(within(dialog).getByRole("region", { name: "Known services" })).toBeInTheDocument();
+    // The dialog opens on that entry's details.
+    expect(await within(dialog).findByRole("heading", { name: "Notion" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Connect Notion" })).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByRole("button", { name: "All services" }));
     await fireEvent.click(
       within(dialog).getAllByRole("button", { name: "Cancel" })[0] as HTMLElement,
     );

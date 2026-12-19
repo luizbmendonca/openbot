@@ -23,8 +23,13 @@ interface DirectAddDialogProps {
   onFlowChange: (flow: DirectAddSnapshot | null) => void;
   /** The flow ended without saving (cancelled or closed). */
   onClose: () => void;
-  /** The flow saved a connection, which is now testing. */
-  onSaved: (connection: McpConnection) => void;
+  /**
+   * The flow saved a connection, which is now testing. keepOpen: the dialog goes on (the next
+   * server of a catalog entry, or its details to retry it), so it is not closed.
+   */
+  onSaved: (connection: McpConnection, options?: { keepOpen?: boolean }) => void;
+  /** A catalog entry to open on its details (the setup assistant's catalog-open). */
+  initialEntryId?: string | null;
 }
 
 const DEFAULT_HEADER_HINT = "Authorization: Bearer";
@@ -62,6 +67,8 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
   // The catalog of known services shows above the address field, unless an address is edited.
   const [catalogShown, setCatalogShown] = createSignal(!props.initialTarget);
   const [catalogSelected, setCatalogSelected] = createSignal<string | null>(null);
+  // The servers of an entry still to connect after a queued one could not start (to retry).
+  const [retryServers, setRetryServers] = createSignal<readonly string[] | null>(null);
   const [riskAccepted, setRiskAccepted] = createSignal(false);
   // Several servers of one catalog entry, connected one after another; cancel stops it.
   const [queue, setQueue] = createSignal<CatalogQueue | null>(null);
@@ -84,6 +91,20 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
         setManual(false);
         setRiskAccepted(false);
         setError("");
+      },
+    ),
+  );
+
+  // The assistant opened a catalog entry: the dialog shows the catalog on its details.
+  createEffect(
+    on(
+      () => props.initialEntryId,
+      (entryId) => {
+        if (!entryId || !SERVICE_CATALOG.some((entry) => entry.id === entryId)) return;
+        setCatalogShown(true);
+        setRetryServers(null);
+        if (!props.flow) setEditing((text) => text ?? "");
+        setCatalogSelected(entryId);
       },
     ),
   );
@@ -158,6 +179,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
     queued?: readonly string[],
   ): Promise<void> {
     const rest = (queued ?? []).filter((id) => id !== serverId);
+    setRetryServers(null);
     setQueue(
       rest.length
         ? {
@@ -238,7 +260,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
         : await window.openbot.connections.confirmDirect(current.flowId);
       if (result.connection) {
         if (await startQueued(current)) {
-          props.onSaved(result.connection);
+          props.onSaved(result.connection, { keepOpen: true });
           return;
         }
         props.onFlowChange(null);
@@ -251,7 +273,9 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
 
   /**
    * After a queued server is saved, starts the queue's next one (its app is offered again, so the
-   * person only signs in). Returns false when there is none or it could not start.
+   * person only signs in). When it cannot start, the dialog stays on the entry's details with the
+   * servers still to connect, and says why. Returns false when the queue is over (the dialog may
+   * close), true when the dialog goes on.
    */
   async function startQueued(saved: DirectAddSnapshot): Promise<boolean> {
     const current = queue();
@@ -288,9 +312,21 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
       }
       props.onFlowChange(next);
       return true;
-    } catch {
+    } catch (cause) {
       setQueue(null);
-      return false;
+      const entry = SERVICE_CATALOG.find((candidate) => candidate.id === current.entryId);
+      const name = (id: string) => entry?.servers.find((server) => server.id === id)?.name ?? id;
+      const reason = cause instanceof Error ? cause.message : "it did not answer.";
+      // Back to the entry, with the servers not yet connected checked: the saved ones stay.
+      props.onFlowChange(null);
+      setRetryServers(current.serverIds.slice(position));
+      setCatalogShown(true);
+      setEditing("");
+      setCatalogSelected(current.entryId);
+      setError(
+        `Saved ${current.serverIds.slice(0, position).map(name).join(", ")}. Bastion could not start ${name(nextId)}: ${reason}`,
+      );
+      return true;
     } finally {
       setAdvancing(false);
     }
@@ -487,6 +523,8 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
           busy={busy()}
           selected={catalogSelected()}
           onSelect={setCatalogSelected}
+          initialEntryId={props.initialEntryId ?? null}
+          initialServerIds={retryServers()}
           onStart={(
             entryId: string,
             serverId: string,
@@ -624,6 +662,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
           <MethodForm
             config={flow().config}
             address={props.flow?.editOf ? props.flow.target : null}
+            sharedApp={Boolean(props.flow?.editOf && catalogOf()?.entry.clientGroup)}
             explanation={flow().explanation}
             redirectUrl={flow().redirectUrl}
             busy={busy()}
@@ -860,6 +899,8 @@ interface MethodFormProps {
   onKey: () => void;
   onCancel: () => void;
   onSubmit: (input: DirectConfigureInput) => void;
+  /** Editing a connection whose app other catalog servers share (each keeps its own copy). */
+  sharedApp?: boolean;
 }
 
 interface HeaderRow {
@@ -1254,6 +1295,11 @@ function MethodForm(props: MethodFormProps) {
                 disabled={props.busy || props.storageBlocked}
               />
             </label>
+            <Show when={props.sharedApp}>
+              <small class="connections-note" data-testid="direct-add-shared-app">
+                Other connections that use this app keep their own copy; update them too.
+              </small>
+            </Show>
             <Show when={props.redirectUrl}>{(url) => <RedirectUrl url={url()} />}</Show>
             <small class="connections-note">
               Create an app on the service and register the redirect URL above exactly. Leave the

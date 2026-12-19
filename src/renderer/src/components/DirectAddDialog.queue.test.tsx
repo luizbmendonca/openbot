@@ -7,14 +7,21 @@ import { DirectAddDialog } from "./DirectAddDialog";
 // The picker hands the dialog the servers the person checked (Gmail first, then the others).
 vi.mock("./CatalogPicker", () => ({
   CatalogPicker: (props: {
+    selected: string | null;
+    initialServerIds?: readonly string[] | null;
     onStart: (entryId: string, serverId: string, answer?: string, queued?: string[]) => void;
   }) => (
-    <button
-      type="button"
-      onClick={() => props.onStart("google", "gmail", undefined, ["drive", "calendar"])}
-    >
-      Connect Gmail and more
-    </button>
+    <>
+      <p data-testid="picker-state">
+        {props.selected ?? "search"}: {(props.initialServerIds ?? []).join(",")}
+      </p>
+      <button
+        type="button"
+        onClick={() => props.onStart("google", "gmail", undefined, ["drive", "calendar"])}
+      >
+        Connect Gmail and more
+      </button>
+    </>
   ),
   CatalogGuide: () => null,
 }));
@@ -153,7 +160,7 @@ describe("DirectAddDialog catalog queue", () => {
     const progress = await screen.findByTestId("direct-add-queue");
     await waitFor(() => expect(progress).toHaveTextContent("2 of 3: Google Drive"));
     expect(progress).toHaveTextContent("Saved: Gmail.");
-    expect(onSaved).toHaveBeenCalledWith(savedFor("gmail"));
+    expect(onSaved).toHaveBeenCalledWith(savedFor("gmail"), { keepOpen: true });
     // The app is already filled in: the person only signs in again.
     expect(screen.getByText("own-client-SYNTH")).toBeInTheDocument();
 
@@ -166,6 +173,31 @@ describe("DirectAddDialog catalog queue", () => {
     expect(api().startDirectCatalog).toHaveBeenCalledTimes(3);
     expect(currentFlow()).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
+    // The dialog stays open while the queue goes on; the last save lets it close.
+    expect(onSaved.mock.calls.map((call) => call[1]?.keepOpen ?? false)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  it("keeps the dialog on the entry, with the rest checked, when the next server cannot start", async () => {
+    api().startDirectCatalog?.mockImplementation(async (_entry: string, serverId: string) => {
+      if (serverId === "drive") throw new Error("Google did not answer.");
+      return flowFor(serverId);
+    });
+    const { onSaved, onClose } = renderDialog();
+    await fireEvent.click(screen.getByRole("button", { name: "Connect Gmail and more" }));
+    await connectShown();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Saved Gmail. Bastion could not start Google Drive: Google did not answer.",
+    );
+    // Gmail stays saved; the dialog shows Google's details with Drive and Calendar to retry.
+    expect(onSaved).toHaveBeenCalledWith(savedFor("gmail"), { keepOpen: true });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(currentFlow()).toBeNull();
+    expect(screen.getByTestId("picker-state")).toHaveTextContent("google: drive,calendar");
+    expect(api().cancelDirect).not.toHaveBeenCalled();
   });
 
   it("stops the queue on cancel and keeps what was already saved", async () => {

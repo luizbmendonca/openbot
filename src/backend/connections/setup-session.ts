@@ -655,7 +655,7 @@ export class ConnectionSetupSession {
       }
       if (params.tool === "list_catalog") return this.#listCatalog(params.arguments);
       if (params.tool === "propose_catalog_service") {
-        return this.#proposeCatalog(params.arguments);
+        return await this.#proposeCatalog(params.arguments);
       }
       if (params.tool === "list_origins") return this.#forModel(await this.#listOrigins());
       if (params.tool === "find_origin") {
@@ -745,7 +745,7 @@ export class ConnectionSetupSession {
    * Opens the add dialog on a catalog entry (a catalog-open event); the person continues there.
    * Closed and checking entries are explained instead, and nothing opens.
    */
-  #proposeCatalog(value: unknown): DynamicToolResult {
+  async #proposeCatalog(value: unknown): Promise<DynamicToolResult> {
     const args = isRecord(value) ? value : {};
     const entryId = typeof args.entryId === "string" ? args.entryId.trim() : "";
     const entry = SERVICE_CATALOG.find((candidate) => candidate.id === entryId);
@@ -771,9 +771,11 @@ export class ConnectionSetupSession {
       );
     }
     const open = this.#options.onCatalogOpen;
+    let direct: ConnectionsService["direct"];
     let current: ReturnType<ConnectionsService["direct"]["snapshot"]>;
     try {
-      current = this.#options.connections.direct.snapshot();
+      direct = this.#options.connections.direct;
+      current = direct.snapshot();
     } catch {
       return textResult(
         false,
@@ -783,12 +785,14 @@ export class ConnectionSetupSession {
     if (!open) {
       return textResult(false, "Opening the catalog is not available in this build of Bastion.");
     }
-    if (current && current.stage !== "failed") {
+    if (current && current.stage !== "failed" && current.stage !== "explained") {
       return textResult(
         false,
         "The user is already adding a server in the dialog. Ask them to finish or cancel it first.",
       );
     }
+    // A flow that ended without saving (failed, or explained) gives way to the catalog entry.
+    if (current) await direct.cancel(current.flowId).catch(() => undefined);
     open(entry.id);
     const question = entry.servers.map(catalogQuestion).find(Boolean);
     return textResult(

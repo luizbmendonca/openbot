@@ -778,9 +778,12 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     props.onCatalogEntryChange?.(null);
   }
 
-  function directSaved(connection: McpConnection): void {
-    setAdding(false);
-    props.onCatalogEntryChange?.(null);
+  function directSaved(connection: McpConnection, options?: { keepOpen?: boolean }): void {
+    // The dialog goes on with the next server of a catalog entry: it stays open meanwhile.
+    if (!options?.keepOpen) {
+      setAdding(false);
+      props.onCatalogEntryChange?.(null);
+    }
     setSavedBatch({ ids: [connection.id], single: true });
     const known = props.connections.find((candidate) => candidate.id === connection.id);
     // A test result that already arrived is newer than the "testing" record the save returned.
@@ -888,6 +891,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
               onFlowChange={props.onDirectFlowChange}
               onClose={closeAdd}
               onSaved={directSaved}
+              initialEntryId={props.catalogEntry ?? null}
             />
           }
         >

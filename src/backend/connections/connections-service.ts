@@ -11,9 +11,9 @@ import type {
 } from "../../shared/ipc";
 import {
   type CatalogEntry,
-  type CatalogServer,
   CatalogTargetError,
   findCatalogServer,
+  findCatalogServerByUrl,
   resolveCatalogTarget,
   SERVICE_CATALOG,
 } from "../../shared/service-catalog";
@@ -50,6 +50,7 @@ import {
   wasNotSent,
 } from "./direct-errors";
 import {
+  catalogPresetOf,
   commandLabel,
   DirectAddFlow,
   type DirectFlowDeps,
@@ -243,6 +244,10 @@ export class ConnectionsService {
           login: direct.login,
           loginOptions: direct.loginOptions,
           ...(direct.hostedClient ? { hostedClient: direct.hostedClient } : {}),
+          catalogFor: (url) => {
+            const found = findCatalogServerByUrl(url, direct.catalog ?? SERVICE_CATALOG);
+            return found ? catalogPresetOf(found.entry, found.server) : null;
+          },
           onChanged: direct.onFlowChanged,
           onSaved: (connection) => {
             this.#emit();
@@ -327,29 +332,10 @@ export class ConnectionsService {
       if (error instanceof CatalogTargetError) throw new Error(error.message);
       throw error;
     }
-    const { server } = found;
     return this.direct.start(
       target.kind === "http" ? target.url : commandLine(target.command, target.args),
       null,
-      {
-        ...(server.headerNames ? { headerNames: server.headerNames } : {}),
-        catalog: {
-          entryId: found.entry.id,
-          serverId: server.id,
-          name: server.name,
-          service: found.entry.name,
-          form: server.form,
-          ...(server.authorizationServer
-            ? { authorizationServer: server.authorizationServer }
-            : {}),
-          ...(server.scopes ? { scopes: server.scopes } : {}),
-          ...(server.authorizationParams
-            ? { authorizationParams: { ...server.authorizationParams } }
-            : {}),
-          ...(found.entry.clientGroup ? { clientGroup: found.entry.clientGroup } : {}),
-          ...(server.risk ? { risk: server.risk } : {}),
-        },
-      },
+      { catalog: catalogPresetOf(found.entry, found.server) },
     );
   }
 
@@ -371,31 +357,9 @@ export class ConnectionsService {
         connection.id,
       );
     }
-    const params = this.#catalogParams(reference.url);
-    return this.direct.start(
-      await this.#savedAddress(connection.id, reference),
-      connection.id,
-      params ? { authorizationParams: params } : {},
-    );
-  }
-
-  /**
-   * The authorization request parameters of the catalog server at this saved address (Google's
-   * access_type and prompt), so connecting again or editing signs in the same way.
-   */
-  #catalogParams(url: string): CatalogServer["authorizationParams"] | null {
-    const catalog = this.#direct?.catalog ?? SERVICE_CATALOG;
-    for (const entry of catalog) {
-      for (const server of entry.servers) {
-        if (
-          server.authorizationParams &&
-          (server.target === url || server.readOnlyTarget === url)
-        ) {
-          return { ...server.authorizationParams };
-        }
-      }
-    }
-    return null;
+    // A catalog server's saved address brings back its whole preset (own-app sign-in, Google's
+    // access_type and prompt, its guide): the flow matches it against the catalog.
+    return this.direct.start(await this.#savedAddress(connection.id, reference), connection.id);
   }
 
   /**
@@ -409,12 +373,7 @@ export class ConnectionsService {
     if (reference.kind !== "direct" || reference.transport === "stdio") {
       throw new Error("Only a server added by its address is edited here.");
     }
-    const params = this.#catalogParams(reference.url);
-    return this.direct.edit(
-      connection.id,
-      await this.#savedAddress(connection.id, reference),
-      params ? { authorizationParams: params } : {},
-    );
+    return this.direct.edit(connection.id, await this.#savedAddress(connection.id, reference));
   }
 
   /** A saved direct address in full: a secret one comes from the vault. */

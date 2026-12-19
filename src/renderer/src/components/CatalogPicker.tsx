@@ -103,10 +103,15 @@ interface CatalogPickerProps {
   /** The entry whose details are open; null shows the search. */
   selected: string | null;
   onSelect: (entryId: string | null) => void;
-  /** Starts the add flow for one server of an entry (the answer is never a secret). */
-  onStart: (entryId: string, serverId: string, answer?: string) => void;
+  /**
+   * Starts the add flow for one server of an entry (the answer is never a secret). queued: the
+   * entry's other chosen servers, connected one after another once this one is saved.
+   */
+  onStart: (entryId: string, serverId: string, answer?: string, queued?: readonly string[]) => void;
   /** An entry to open on its details when the picker shows (for example the assistant's). */
   initialEntryId?: string | null;
+  /** Servers to check instead of the defaults when the details open (to retry the rest). */
+  initialServerIds?: readonly string[] | null;
 }
 
 type CatalogFilter = "all" | CatalogGroup;
@@ -214,6 +219,7 @@ export function CatalogPicker(props: CatalogPickerProps) {
             busy={props.busy}
             onBack={() => props.onSelect(null)}
             onStart={props.onStart}
+            initialServerIds={props.initialServerIds ?? null}
           />
         )}
       </Show>
@@ -225,11 +231,14 @@ function CatalogDetails(props: {
   entry: CatalogEntry;
   busy: boolean;
   onBack: () => void;
-  onStart: (entryId: string, serverId: string, answer?: string) => void;
+  onStart: (entryId: string, serverId: string, answer?: string, queued?: readonly string[]) => void;
+  initialServerIds: readonly string[] | null;
 }) {
   const defaults = (item: CatalogEntry) =>
     new Set(item.servers.filter((server) => server.defaultSelected).map((server) => server.id));
-  const [checked, setChecked] = createSignal<ReadonlySet<string>>(defaults(props.entry));
+  const [checked, setChecked] = createSignal<ReadonlySet<string>>(
+    props.initialServerIds?.length ? new Set(props.initialServerIds) : defaults(props.entry),
+  );
   const [answer, setAnswer] = createSignal("");
   createEffect(
     on(
@@ -241,7 +250,12 @@ function CatalogDetails(props: {
       { defer: true },
     ),
   );
-  const chosen = () => props.entry.servers.filter((server) => checked().has(server.id));
+  // An entry with one server has no checkbox: that server is the one connected (a risky one is
+  // still accepted at the preview before it is saved).
+  const chosen = () =>
+    props.entry.servers.length === 1
+      ? props.entry.servers
+      : props.entry.servers.filter((server) => checked().has(server.id));
   const first = () => chosen()[0] ?? null;
   const question = () => {
     const server = first();
@@ -257,7 +271,10 @@ function CatalogDetails(props: {
     const server = first();
     if (!server) return;
     const text = answer().trim();
-    props.onStart(props.entry.id, server.id, question() ? text : undefined);
+    const queued = chosen()
+      .slice(1)
+      .map((item) => item.id);
+    props.onStart(props.entry.id, server.id, question() ? text : undefined, queued);
   }
   return (
     <div class="catalog-details">
@@ -302,6 +319,9 @@ function CatalogDetails(props: {
                     onChange={(event) => toggle(server.id, event.currentTarget.checked)}
                   />
                   <span>{server.name}</span>
+                  <Show when={server.note}>
+                    {(note) => <small class="connections-note">{note()}</small>}
+                  </Show>
                   <Show when={server.risk}>
                     {(risk) => <small class="connection-risk">{risk()}</small>}
                   </Show>
@@ -332,8 +352,13 @@ function CatalogDetails(props: {
         </Show>
         <Show when={chosen().length > 1}>
           <small class="connections-note">
-            Each server becomes its own connection. Bastion connects {first()?.name} first; connect
-            the others the same way afterwards.
+            Each server becomes its own connection. Bastion connects {first()?.name} first, then{" "}
+            {chosen()
+              .slice(1)
+              .map((server) => server.name)
+              .join(", ")}{" "}
+            one after another
+            {props.entry.ownApp ? ", reusing the same app: you only sign in again" : ""}.
           </small>
         </Show>
         <div class="initial-setup-actions">

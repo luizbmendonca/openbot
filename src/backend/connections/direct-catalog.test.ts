@@ -23,6 +23,7 @@ import {
   ownAppExplanation,
   ownAppReusedExplanation,
   RISK_NOT_ACCEPTED,
+  SAVED_LOGIN_KEPT,
 } from "./direct-flow";
 import { DirectSecretStore } from "./direct-secrets";
 import { saveRenewedSecret } from "./direct-wiring";
@@ -423,8 +424,6 @@ describe("catalog start", () => {
       ),
     );
     const { service } = harness;
-    // Pasted as an address, the same server looks open (it lists its tools without a sign-in).
-    expect((await service.direct.start(server.url)).stage).toBe("confirm-open");
     const started = await service.startCatalogConnection("goo", "mail");
     // The probe found an open listing; the catalog still asks for the person's own app.
     expect(started).toMatchObject({
@@ -465,6 +464,154 @@ describe("catalog start", () => {
       state: "available",
     });
     expect(JSON.stringify(harness.flows)).not.toContain(CLIENT_SECRET);
+  });
+});
+
+describe("an address the catalog knows", () => {
+  async function ownAppSetup() {
+    const catalog: CatalogEntry[] = [];
+    const harness = await createService(catalog);
+    const server = await fakeServer({
+      mode: "oauth-preregistered",
+      openListing: true,
+      clients: [
+        {
+          client_id: "own-client-SYNTH",
+          client_secret: CLIENT_SECRET,
+          redirect_uris: [directRedirectUrl(harness.redirectPort)],
+        },
+      ],
+    });
+    const goo = entry(
+      "goo",
+      [
+        {
+          id: "mail",
+          name: "Synthetic Mail",
+          target: server.url,
+          form: "login-own-client",
+          authorizationServer: server.origin,
+          scopes: "mail.readonly",
+          authorizationParams: { access_type: "offline", prompt: "consent" },
+          defaultSelected: true,
+        },
+      ],
+      { name: "Synthetic Goo", requirements: ["own-app"], clientGroup: "goo" },
+    );
+    catalog.push(goo);
+    return { harness, server, catalog, goo };
+  }
+
+  /** Saves the own-app server from the catalog; returns its connection id. */
+  async function saveFromCatalog(service: ConnectionsService, origin: string): Promise<string> {
+    const started = await service.startCatalogConnection("goo", "mail");
+    await service.direct.configure(started.flowId, {
+      form: "login",
+      clientId: "own-client-SYNTH",
+      clientSecret: CLIENT_SECRET,
+      authorizationServer: origin,
+      scopes: "mail.readonly",
+    });
+    expect((await service.direct.login(started.flowId)).stage).toBe("preview");
+    return (await service.direct.confirm(started.flowId)).connection?.id ?? "";
+  }
+
+  it("takes a pasted address of an own-app server to the own-app sign-in, not to confirm-open", async () => {
+    const { harness, server } = await ownAppSetup();
+    const pasted = await harness.service.direct.start(`${server.url}/`);
+    expect(pasted).toMatchObject({
+      stage: "choose-method",
+      explanation: ownAppExplanation("Synthetic Goo"),
+      canUseKey: false,
+      catalog: { entryId: "goo", serverId: "mail" },
+      config: { form: "login", authorizationServer: server.origin, scopes: "mail.readonly" },
+    });
+  });
+
+  it("applies the catalog to an address the assistant proposes", async () => {
+    const { harness, server } = await ownAppSetup();
+    // The assistant's proposal of a local address waits for the person first.
+    const proposed = await harness.service.direct.start(server.url, null, { confirmLocal: true });
+    expect(proposed).toMatchObject({
+      stage: "confirm-address",
+      catalog: { entryId: "goo", serverId: "mail" },
+    });
+    await harness.service.direct.confirm(proposed.flowId);
+    expect(harness.service.direct.snapshot()).toMatchObject({
+      stage: "choose-method",
+      explanation: ownAppExplanation("Synthetic Goo"),
+      config: { form: "login" },
+    });
+  });
+
+  it("connects an own-app server again through its sign-in, with access_type and prompt", async () => {
+    const { harness, server } = await ownAppSetup();
+    const { service } = harness;
+    const id = await saveFromCatalog(service, server.origin);
+    const again = await service.reconnect(id);
+    // The server lists its tools without credentials: the saved sign-in is kept anyway.
+    expect(again).toMatchObject({
+      stage: "needs-login",
+      catalog: { entryId: "goo", serverId: "mail" },
+      explanation: ownAppReusedExplanation("Synthetic Goo", "own-client-SYNTH"),
+      config: { form: "login", clientId: "own-client-SYNTH", hasClientSecret: true },
+    });
+    expect((await service.direct.login(again.flowId)).stage).toBe("preview");
+    const authorize = server.oauth.authorizeRequests[1];
+    expect(authorize?.get("access_type")).toBe("offline");
+    expect(authorize?.get("prompt")).toBe("consent");
+    const saved = (await service.direct.confirm(again.flowId)).connection;
+    expect(saved?.id).toBe(id);
+    expect(saved?.reference).toMatchObject({
+      auth: "oauth",
+      login: { client: "own", clientId: "own-client-SYNTH" },
+    });
+    expect(JSON.stringify(harness.flows)).not.toContain(CLIENT_SECRET);
+  });
+
+  it("edits an own-app server with its guide and keeps its sign-in", async () => {
+    const { harness, server } = await ownAppSetup();
+    const { service } = harness;
+    const id = await saveFromCatalog(service, server.origin);
+    const editing = await service.editDirect(id);
+    expect(editing).toMatchObject({
+      stage: "choose-method",
+      editOf: id,
+      catalog: { entryId: "goo", serverId: "mail" },
+      config: { form: "login", clientId: "own-client-SYNTH", hasClientSecret: true },
+    });
+    const ready = await service.direct.configure(editing.flowId, {
+      form: "login",
+      clientId: "own-client-SYNTH",
+      authorizationServer: server.origin,
+      scopes: "mail.readonly",
+    });
+    // The saved sign-in, unchanged, is tested again: it is never dropped to open.
+    expect(ready).toMatchObject({
+      stage: "preview",
+      catalog: { entryId: "goo", serverId: "mail" },
+    });
+    const saved = (await service.direct.confirm(editing.flowId)).connection;
+    expect(saved?.reference).toMatchObject({ auth: "oauth", login: { client: "own" } });
+    expect(JSON.stringify(harness.flows)).not.toContain(CLIENT_SECRET);
+  });
+
+  it("never drops a saved sign-in to open when the server now lists its tools without one", async () => {
+    const { harness, server, catalog } = await ownAppSetup();
+    const { service } = harness;
+    const id = await saveFromCatalog(service, server.origin);
+    // Off the catalog now: only the saved sign-in says how it connects.
+    catalog.splice(0, catalog.length);
+    const again = await service.reconnect(id);
+    expect(again).toMatchObject({
+      stage: "needs-login",
+      explanation: SAVED_LOGIN_KEPT,
+      catalog: null,
+      config: { form: "login", clientId: "own-client-SYNTH" },
+    });
+    expect((await service.direct.login(again.flowId)).stage).toBe("preview");
+    const saved = (await service.direct.confirm(again.flowId)).connection;
+    expect(saved?.reference).toMatchObject({ auth: "oauth", login: { client: "own" } });
   });
 });
 

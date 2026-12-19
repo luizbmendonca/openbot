@@ -676,6 +676,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#models.find((model) => providerOfModel(model.id) === "codex")?.id ??
         DEFAULT_CODEX_MODEL,
       onChanged: (session) => this.#emit({ type: "connection-setup", session }),
+      // The assistant opens the add dialog on a catalog entry's details.
+      onCatalogOpen: (entryId) => this.#emit({ type: "catalog-open", entryId }),
     });
     this.#setupDrafter = new CodexSetupDrafter({
       declaredServers: () => this.#connections.bridge.declaredServers(store.sharedRoot),

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DIRECT_REDIRECT_URL } from "../../../shared/connections";
@@ -141,9 +141,12 @@ describe("catalog of known services", () => {
     await fireEvent.click(screen.getByRole("button", { name: /^Home Assistant/ }));
     const connect = screen.getByRole("button", { name: "Connect Home Assistant" });
     expect(connect).toBeDisabled();
-    await fireEvent.input(screen.getByRole("textbox", { name: "Your Home Assistant address" }), {
-      target: { value: " https://home.example.test " },
-    });
+    await fireEvent.input(
+      screen.getByRole("textbox", { name: "Your Home Assistant https address" }),
+      {
+        target: { value: " https://home.example.test " },
+      },
+    );
     await fireEvent.click(connect);
     expect(connections().startDirectCatalog).toHaveBeenCalledWith(
       "home-assistant",
@@ -170,6 +173,98 @@ describe("catalog of known services", () => {
     expect(screen.getByRole("region", { name: "Create your app at Google" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Provider address" })).toHaveValue(
       "https://accounts.google.com",
+    );
+  });
+
+  it("connects Stripe, its only server, and leaves the risk to the preview", async () => {
+    renderDialog(null);
+    await search("stripe");
+    await fireEvent.click(screen.getByRole("button", { name: /^Stripe/ }));
+    // One server: no checkbox, and the server is the one connected.
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByText(/Moves money/)).toBeInTheDocument();
+    const connect = screen.getByRole("button", { name: "Connect Stripe" });
+    expect(connect).toBeEnabled();
+    await fireEvent.click(connect);
+    expect(connections().startDirectCatalog).toHaveBeenCalledWith("stripe", "stripe");
+  });
+
+  it("opens on an entry's details when given one (the assistant's catalog-open)", () => {
+    render(() => (
+      <DirectAddDialog
+        flow={null}
+        initialEntryId="notion"
+        onFlowChange={vi.fn()}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />
+    ));
+    expect(screen.getByRole("heading", { name: "Notion" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect Notion" })).toBeInTheDocument();
+    expect(screen.queryByRole("searchbox", { name: "Search known services" })).toBeNull();
+  });
+
+  it("tells, when editing a connection of a shared app, that the others keep their copy", () => {
+    renderDialog({
+      ...BASE,
+      stage: "choose-method",
+      canChooseMethod: true,
+      editOf: "conn_gmail",
+      redirectUrl: DIRECT_REDIRECT_URL,
+      config: {
+        form: "login",
+        headers: [],
+        clientId: "own-client-SYNTH",
+        hasClientSecret: true,
+        authorizationServer: "https://accounts.google.com",
+        scopes: "https://www.googleapis.com/auth/gmail.readonly",
+      },
+    });
+    expect(screen.getByTestId("direct-add-shared-app")).toHaveTextContent(
+      "Other connections that use this app keep their own copy; update them too.",
+    );
+  });
+
+  it("connects the checked Google servers one after another, Drive once Gmail is saved", async () => {
+    const flowFor = (serverId: string, stage: DirectAddSnapshot["stage"]) => ({
+      ...BASE,
+      flowId: `flow_${serverId}`,
+      stage,
+      canChooseMethod: true,
+      catalog: { entryId: "google", serverId },
+      ...(stage === "preview"
+        ? { preview: { ...RISKY_PREVIEW, items: [{ ...RISKY_PREVIEW.items[0], risk: undefined }] } }
+        : {}),
+    });
+    const api = connections();
+    api.startDirectCatalog?.mockImplementation(async (_entry: string, serverId: string) =>
+      flowFor(serverId, "needs-login"),
+    );
+    api.loginDirect = vi.fn(async (flowId: string) => flowFor(flowId.slice(5), "preview"));
+    api.confirmDirect?.mockImplementation(async (flowId: string) => ({
+      flow: null,
+      connection: { id: `conn_${flowId.slice(5)}`, name: flowId.slice(5) },
+    }));
+    renderDialog(null);
+    await search("google");
+    await fireEvent.click(screen.getByRole("button", { name: /^Google/ }));
+    expect(
+      screen.getByText(
+        /then Google Drive, Google Calendar one after another, reusing the same app/,
+      ),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Connect Gmail" }));
+    expect(api.startDirectCatalog).toHaveBeenCalledWith("google", "gmail");
+    expect(await screen.findByTestId("direct-add-queue")).toHaveTextContent("1 of 3: Gmail");
+    expect(api.startDirectCatalog).not.toHaveBeenCalledWith("google", "drive");
+    await fireEvent.click(await screen.findByRole("button", { name: "Sign in in browser" }));
+    const connect = await screen.findByRole("button", { name: "Connect" });
+    await waitFor(() => expect(connect).toBeEnabled());
+    await fireEvent.click(connect);
+    await waitFor(() => expect(api.startDirectCatalog).toHaveBeenCalledWith("google", "drive"));
+    expect(api.confirmDirect).toHaveBeenCalledWith("flow_gmail");
+    await waitFor(() =>
+      expect(screen.getByTestId("direct-add-queue")).toHaveTextContent("2 of 3: Google Drive"),
     );
   });
 
@@ -210,6 +305,36 @@ const rowNames = () =>
   within(screen.getByRole("list", { name: "Services" }))
     .getAllByRole("button")
     .map((button) => button.querySelector("strong")?.textContent);
+
+describe("catalog details", () => {
+  it("hands the other checked servers over as the queue", async () => {
+    const { onStart } = renderPicker("google");
+    expect(screen.getAllByText("Not yet tested with Bastion.").length).toBeGreaterThan(0);
+    expect(screen.getByText(/sending messages also needs a Chat app/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("checkbox", { name: /Google Calendar/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Connect Gmail" }));
+    expect(onStart).toHaveBeenCalledWith("google", "gmail", undefined, ["drive"]);
+  });
+
+  it("checks the servers it is given to retry instead of the defaults", async () => {
+    const onStart = vi.fn();
+    render(() => {
+      const [selected, setSelected] = createSignal<string | null>("google");
+      return (
+        <CatalogPicker
+          busy={false}
+          selected={selected()}
+          onSelect={setSelected}
+          onStart={onStart}
+          initialServerIds={["drive", "calendar"]}
+        />
+      );
+    });
+    expect(screen.getByRole("checkbox", { name: /Gmail/ })).not.toBeChecked();
+    await fireEvent.click(screen.getByRole("button", { name: "Connect Google Drive" }));
+    expect(onStart).toHaveBeenCalledWith("google", "drive", undefined, ["calendar"]);
+  });
+});
 
 describe("catalog listing", () => {
   it("shows each service once, with its groups as tags", () => {

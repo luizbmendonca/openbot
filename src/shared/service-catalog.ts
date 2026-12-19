@@ -54,6 +54,8 @@ export interface CatalogServer {
   defaultSelected: boolean;
   /** Why connecting this server is risky; the person accepts it before saving. */
   risk?: string;
+  /** A short note shown next to the server (for example: not yet tested live). */
+  note?: string;
 }
 
 export interface CatalogOwnApp {
@@ -125,6 +127,7 @@ function googleServer(
   scopes: string[],
   apis: string[],
   defaultSelected: boolean,
+  note?: string,
 ): CatalogServer {
   return {
     id,
@@ -136,10 +139,14 @@ function googleServer(
     authorizationParams: { ...GOOGLE_PARAMS },
     enableApis: [host, ...apis],
     defaultSelected,
+    ...(note ? { note } : {}),
   };
 }
 
 const source = (url: string): CatalogSource => ({ url, checkedOn: CATALOG_CHECKED_ON });
+
+/** Google servers Bastion's team has not yet connected live: off by default, and said so. */
+const GOOGLE_NOT_TESTED = "Not yet tested with Bastion.";
 
 /** The first batch of the catalog. */
 export const SERVICE_CATALOG: readonly CatalogEntry[] = [
@@ -211,6 +218,7 @@ export const SERVICE_CATALOG: readonly CatalogEntry[] = [
         ["documents.readonly"],
         ["docs.googleapis.com"],
         false,
+        GOOGLE_NOT_TESTED,
       ),
       googleServer(
         "sheets",
@@ -219,6 +227,7 @@ export const SERVICE_CATALOG: readonly CatalogEntry[] = [
         ["spreadsheets.readonly"],
         ["sheets.googleapis.com"],
         false,
+        GOOGLE_NOT_TESTED,
       ),
       googleServer(
         "slides",
@@ -227,6 +236,7 @@ export const SERVICE_CATALOG: readonly CatalogEntry[] = [
         ["presentations.readonly"],
         ["slides.googleapis.com"],
         false,
+        GOOGLE_NOT_TESTED,
       ),
       googleServer(
         "tasks",
@@ -235,6 +245,7 @@ export const SERVICE_CATALOG: readonly CatalogEntry[] = [
         ["tasks.readonly"],
         ["tasks.googleapis.com"],
         false,
+        GOOGLE_NOT_TESTED,
       ),
       googleServer(
         "chat",
@@ -243,6 +254,7 @@ export const SERVICE_CATALOG: readonly CatalogEntry[] = [
         ["chat.spaces.readonly", "chat.messages.readonly"],
         ["chat.googleapis.com"],
         false,
+        `${GOOGLE_NOT_TESTED} Reading works as is; sending messages also needs a Chat app configured in the Google Cloud console.`,
       ),
     ],
     sources: [
@@ -332,6 +344,7 @@ export const SERVICE_CATALOG: readonly CatalogEntry[] = [
     maintainer: "service",
     status: "available",
     requirements: ["login"],
+    note: "Bastion connects Linear's read-only address, which only ever exposes read tools. Linear also accepts an API key (Authorization: Bearer) instead of the sign-in.",
     servers: [
       {
         id: "linear",
@@ -360,6 +373,7 @@ export const SERVICE_CATALOG: readonly CatalogEntry[] = [
         id: "github",
         name: "GitHub",
         target: "https://api.githubcopilot.com/mcp/",
+        readOnlyTarget: "https://api.githubcopilot.com/mcp/readonly",
         form: "headers",
         headerNames: ["Authorization"],
         defaultSelected: true,
@@ -369,6 +383,7 @@ export const SERVICE_CATALOG: readonly CatalogEntry[] = [
       source(
         "https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp-in-your-ide/set-up-the-github-mcp-server",
       ),
+      source("https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md"),
     ],
   },
   {
@@ -379,16 +394,20 @@ export const SERVICE_CATALOG: readonly CatalogEntry[] = [
     maintainer: "service",
     status: "available",
     requirements: ["login"],
+    adminAsk:
+      "If the sign-in is blocked, ask your Atlassian admin to allow Bastion in the Rovo MCP server settings (Atlassian Administration).",
+    note: "Signs in through the browser (OAuth 2.1). An API token works instead only if your organization's admin turned it on (Authorization: Basic with your email and token, or Bearer with an API key).",
     servers: [
       {
         id: "atlassian",
         name: "Atlassian (Jira and Confluence)",
-        target: "https://mcp.atlassian.com/v1/mcp",
+        target: "https://mcp.atlassian.com/v2/mcp",
         form: "auto",
         defaultSelected: true,
       },
     ],
     sources: [
+      source("https://github.com/atlassian/atlassian-mcp-server"),
       source(
         "https://developer.atlassian.com/cloud/rovo-mcp/guides/authentication-and-authorization/",
       ),
@@ -444,7 +463,7 @@ export const SERVICE_CATALOG: readonly CatalogEntry[] = [
     maintainer: "service",
     status: "available",
     requirements: ["own-instance", "hosted-page"],
-    note: 'In Home Assistant, add the Model Context Protocol Server integration and turn on its read-only option. Use the address Home Assistant has as its URL in Settings > System > Network (https). Turning on "control" later lets agents change your home.',
+    note: 'In Home Assistant, add the Model Context Protocol Server integration and turn on its read-only option. The address must be https, such as your Nabu Casa remote URL or your own https address, and match the URL Home Assistant has in Settings > System > Network; http://homeassistant.local:8123 is refused. Turning on "control" later lets agents change your home.',
     servers: [
       {
         id: "home-assistant",
@@ -452,8 +471,8 @@ export const SERVICE_CATALOG: readonly CatalogEntry[] = [
         target: {
           ask: "https-base",
           path: "/api/mcp",
-          label: "Your Home Assistant address",
-          placeholder: "https://home.example.com",
+          label: "Your Home Assistant https address",
+          placeholder: "https://example.ui.nabu.casa",
         },
         form: "login-metadata",
         defaultSelected: true,
@@ -561,6 +580,42 @@ export function findCatalogServer(
   const entry = catalog.find((candidate) => candidate.id === entryId);
   const server = entry?.servers.find((candidate) => candidate.id === serverId);
   return entry && server ? { entry, server } : null;
+}
+
+/** An address as compared with the catalog's: lower-case origin, path without trailing slashes. */
+function comparableUrl(text: string): string | null {
+  try {
+    const url = new URL(text.trim());
+    if (url.username || url.password || url.hash) return null;
+    return `${url.origin}${url.pathname.replace(/\/+$/, "")}${url.search}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The connectable entry and server whose fixed address (or read-only address) is this one; null
+ * when none. A pasted, proposed or saved address of a known server connects as the catalog says.
+ */
+export function findCatalogServerByUrl(
+  url: string,
+  catalog: readonly CatalogEntry[] = SERVICE_CATALOG,
+): { entry: CatalogEntry; server: CatalogServer } | null {
+  const wanted = typeof url === "string" ? comparableUrl(url) : null;
+  if (!wanted) return null;
+  for (const entry of catalog) {
+    if (!isConnectable(entry)) continue;
+    for (const server of entry.servers) {
+      const targets = [
+        typeof server.target === "string" ? server.target : null,
+        server.readOnlyTarget ?? null,
+      ];
+      if (targets.some((target) => target !== null && comparableUrl(target) === wanted)) {
+        return { entry, server };
+      }
+    }
+  }
+  return null;
 }
 
 /** The answer a catalog server needs, or null when it needs none. */

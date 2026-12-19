@@ -21,7 +21,7 @@ import type {
   DirectSecretInput,
   McpConnection,
 } from "../../shared/ipc";
-import type { CatalogForm } from "../../shared/service-catalog";
+import type { CatalogEntry, CatalogForm, CatalogServer } from "../../shared/service-catalog";
 import { toConnectionTool } from "./codex-origin";
 import {
   type CommandSpec,
@@ -95,6 +95,11 @@ export interface DirectFlowDeps {
    * before a sign-in with it. Defaults to checkHostedClient with fetch.
    */
   hostedClient?: (signal: AbortSignal) => Promise<boolean>;
+  /**
+   * The catalog server at an address (a pasted, proposed or saved one), so it connects as the
+   * catalog says (its own-app sign-in, its name, its risk); null when the address is not known.
+   */
+  catalogFor?: (url: string) => CatalogPreset | null;
   onChanged: (flow: DirectAddSnapshot | null) => void;
   /** A connection was saved: emit the list, then run its test read. */
   onSaved: (connection: McpConnection) => void;
@@ -124,6 +129,27 @@ export interface CatalogPreset {
   clientGroup?: string;
   /** Why the server is risky: the person accepts it before saving. */
   risk?: string;
+  /** Header names the key goes in (form headers). */
+  headerNames?: readonly string[];
+}
+
+/** The preset a catalog server starts the add flow with (built from the catalog's own data). */
+export function catalogPresetOf(entry: CatalogEntry, server: CatalogServer): CatalogPreset {
+  return {
+    entryId: entry.id,
+    serverId: server.id,
+    name: server.name,
+    service: entry.name,
+    form: server.form,
+    ...(server.authorizationServer ? { authorizationServer: server.authorizationServer } : {}),
+    ...(server.scopes ? { scopes: server.scopes } : {}),
+    ...(server.authorizationParams
+      ? { authorizationParams: { ...server.authorizationParams } }
+      : {}),
+    ...(entry.clientGroup ? { clientGroup: entry.clientGroup } : {}),
+    ...(server.risk ? { risk: server.risk } : {}),
+    ...(server.headerNames?.length ? { headerNames: [...server.headerNames] } : {}),
+  };
 }
 
 interface HttpPlan {
@@ -308,6 +334,8 @@ export const HOSTED_LOGIN_EXPLANATION =
   "This server signs in through the browser as Bastion, using Bastion's public page (bastion.oddworks.space). There is no app to create: sign in and approve Bastion on your server.";
 export const RISK_NOT_ACCEPTED =
   "Tick that you accept the risk of this server before connecting it.";
+export const SAVED_LOGIN_KEPT =
+  "This connection signs in through the browser. The server now lists its tools without a sign-in, but Bastion keeps the sign-in: sign in again to keep its access, or set up manually.";
 
 /** The own-app step of a catalog service: the guide is in the dialog, the values go here. */
 export function ownAppExplanation(service: string): string {
@@ -360,7 +388,9 @@ export class DirectAddFlow {
     if (this.#flow) await this.cancel(this.#flow.flowId);
     const flow = newFlow(typeof text === "string" ? text.trim().slice(0, 2_000) : "", reconnectOf);
     this.#flow = flow;
-    const catalog = options.catalog ? { ...options.catalog } : null;
+    // An address the catalog knows (pasted, proposed or saved) connects as the catalog says.
+    const known = options.catalog ?? this.#catalogAt(text);
+    const catalog = known ? { ...known } : null;
     flow.catalog = catalog;
     flow.authorizationParams = allowedAuthorizationParams(
       catalog?.authorizationParams ?? options.authorizationParams,
@@ -373,7 +403,7 @@ export class DirectAddFlow {
         scopes: catalog.scopes ?? null,
       };
     }
-    const preset = (options.headerNames ?? []).filter(
+    const preset = (options.headerNames ?? catalog?.headerNames ?? []).filter(
       (name) => HEADER_NAME.test(name) && !RESERVED_HEADERS.has(name.toLowerCase()),
     );
     if (preset.length) flow.presetHeaders = [...new Set(preset)].slice(0, MAX_HEADERS);
@@ -436,6 +466,18 @@ export class DirectAddFlow {
       return this.#emit(flow);
     }
     return this.#probe(flow, target);
+  }
+
+  /** The catalog server at a typed or saved address; null for a command or an unknown one. */
+  #catalogAt(text: unknown): CatalogPreset | null {
+    const find = this.#deps.catalogFor;
+    if (!find || typeof text !== "string") return null;
+    try {
+      const target = normalizeTarget(text);
+      return target.kind === "http" ? find(target.url) : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -505,11 +547,7 @@ export class DirectAddFlow {
    * scopes; never a value), without contacting the server. Saving tests it again and keeps the
    * same connection; until then its record and vault entries stay as they were.
    */
-  async edit(
-    connectionId: string,
-    address: string,
-    options: { authorizationParams?: AuthorizationParams } = {},
-  ): Promise<DirectAddSnapshot> {
+  async edit(connectionId: string, address: string): Promise<DirectAddSnapshot> {
     const reference = this.#deps.store.get(connectionId)?.reference;
     if (reference?.kind !== "direct" || reference.transport === "stdio") {
       throw new Error("Only a server added by its address is edited here.");
@@ -545,7 +583,10 @@ export class DirectAddFlow {
     flow.ownClient = access.client;
     flow.loginSettings = loginSettingsOf(reference);
     flow.metadataClient = isMetadataLogin(reference);
-    flow.authorizationParams = allowedAuthorizationParams(options.authorizationParams);
+    // A catalog server signs in the same way again (Google's access_type and prompt), and the
+    // dialog shows its guide next to the sign-in.
+    flow.catalog = this.#catalogAt(target.url);
+    flow.authorizationParams = allowedAuthorizationParams(flow.catalog?.authorizationParams);
     flow.pendingHeaders = access.headers;
     flow.scrub = [
       ...headerScrub(access.headers),
@@ -977,6 +1018,9 @@ export class DirectAddFlow {
         ...(address.target.secrets.length ? [address.target.url, ...address.target.secrets] : []),
         ...flow.edit.addressScrub,
       ];
+      // The catalog server (its name, risk and sign-in parameters) follows the address.
+      flow.catalog = this.#catalogAt(address.target.url);
+      flow.authorizationParams = allowedAuthorizationParams(flow.catalog?.authorizationParams);
     }
     const http = flow.http;
     if (parsed.kind === "open") {
@@ -1510,6 +1554,16 @@ export class DirectAddFlow {
       return;
     }
     if (flow.catalog && this.#applyCatalog(flow, flow.catalog, plan, result)) return;
+    if (result.kind === "open" && flow.savedForm === "login") {
+      // Connecting again a connection that signs in: an open listing never drops its sign-in
+      // (Google lists its tools without one and refuses every call).
+      flow.http = plan("oauth", result.transport);
+      flow.stage = "needs-login";
+      flow.canUseKey = true;
+      flow.config = this.#configView(flow, "login");
+      flow.explanation = flow.metadataClient ? HOSTED_LOGIN_EXPLANATION : SAVED_LOGIN_KEPT;
+      return;
+    }
     switch (result.kind) {
       case "open":
         flow.http = plan("open", result.transport);
@@ -1604,17 +1658,29 @@ export class DirectAddFlow {
         ...plan("oauth", result.kind === "open" ? result.transport : "streamable-http"),
         ...oauth,
       };
-      flow.stage = "choose-method";
       flow.canUseKey = false;
       flow.config = this.#configView(flow, "login");
-      flow.explanation = ownAppExplanation(catalog.service);
+      if (flow.reconnectOf && flow.ownClient) {
+        // Connecting again with the app it already signs in with: the person only signs in.
+        flow.stage = "needs-login";
+        flow.explanation = ownAppReusedExplanation(catalog.service, flow.ownClient.client_id);
+      } else {
+        flow.stage = "choose-method";
+        flow.explanation = ownAppExplanation(catalog.service);
+      }
       return true;
     }
     if (catalog.form === "headers" && refused) {
       flow.http = { ...plan("key"), ...oauth };
       flow.stage = "choose-method";
       flow.canUseKey = true;
-      flow.config = this.#configView(flow, "headers", flow.presetHeaders ?? ["Authorization"]);
+      flow.config = this.#configView(
+        flow,
+        "headers",
+        flow.pendingHeaders
+          ? Object.keys(flow.pendingHeaders)
+          : (flow.presetHeaders ?? ["Authorization"]),
+      );
       flow.explanation = CATALOG_KEY_EXPLANATION;
       return true;
     }
