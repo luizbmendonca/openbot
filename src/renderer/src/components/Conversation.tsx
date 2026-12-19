@@ -1316,8 +1316,12 @@ export function Conversation(props: ConversationProps) {
                     disabledReason={
                       agentActivity() === "Working"
                         ? "Wait for the current work to finish before changing models."
-                        : "Models are available after an agent CLI connects."
+                        : isThreadBot()
+                          ? "Models are available after a provider CLI connects."
+                          : "Models are available after an agent CLI connects."
                     }
+                    ariaLabel={isThreadBot() ? "Thread model" : undefined}
+                    menuLabel={isThreadBot() ? "Choose thread model" : undefined}
                     onChange={(model) => void selectModel(model, true, true)}
                     fallbackModel={props.bot?.fallbackModel ?? null}
                     onFallbackChange={(model) => void saveBotPatch({ fallbackModel: model })}
@@ -1726,7 +1730,7 @@ export function Conversation(props: ConversationProps) {
             <button
               type="button"
               class="voice-button voice-button-active"
-              aria-label="Stop agent"
+              aria-label={isThreadBot() ? "Stop thread" : "Stop agent"}
               onClick={props.onStop}
             >
               <StopIcon />
@@ -1929,7 +1933,11 @@ export function Conversation(props: ConversationProps) {
             <Show when={browserTabs().length === 0}>
               <div class="browser-empty-state">
                 <strong>Open a page</strong>
-                <span>The agent can browse here while it works.</span>
+                <span>
+                  {isThreadBot()
+                    ? "This thread can browse here while it works."
+                    : "The agent can browse here while it works."}
+                </span>
               </div>
             </Show>
           </div>

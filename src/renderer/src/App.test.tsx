@@ -5167,8 +5167,8 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.queryByRole("combobox", { name: "To:" })).not.toBeInTheDocument();
 
     // The model is changed before the first message, like an agent's.
-    await fireEvent.click(screen.getByRole("button", { name: "Agent model: Luna" }));
-    const picker = screen.getByRole("dialog", { name: "Choose agent model" });
+    await fireEvent.click(screen.getByRole("button", { name: "Thread model: Luna" }));
+    const picker = screen.getByRole("dialog", { name: "Choose thread model" });
     await fireEvent.click(within(picker).getByRole("tab", { name: /^Claude:/ }));
     await fireEvent.click(within(picker).getByRole("option", { name: "Claude Opus 5, default" }));
     await waitFor(() =>
@@ -5274,6 +5274,138 @@ describe("OpenBot connected desktop shell", () => {
     // The next most recent thread opens in its place.
     expect(await screen.findByRole("heading", { name: "Supplier comparison" })).toBeVisible();
     expect(listRows("Thread list")).toEqual(["Supplier comparison"]);
+  });
+
+  it("opens the next thread when the backend announces the deletion before it returns", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
+    vi.mocked(window.openbot.agent.deleteThread).mockImplementation(async (botId) => {
+      // The real backend emits bots-changed before the call resolves.
+      emitAgentEvent?.({
+        type: "bots-changed",
+        bots: [...BOTS, ...THREADS.filter((thread) => thread.id !== botId)],
+      });
+      await Promise.resolve();
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(railButton("Threads"));
+    await screen.findByRole("heading", { name: "Trip plan" });
+    await waitFor(() =>
+      expect(window.openbot.agent.readConversation).toHaveBeenCalledWith("thread-recent"),
+    );
+    vi.mocked(window.openbot.agent.readConversation).mockClear();
+    vi.mocked(window.openbot.agent.listQueue).mockClear();
+
+    await fireEvent.contextMenu(screen.getByRole("button", { name: /Trip plan/ }), {
+      clientX: 120,
+      clientY: 90,
+    });
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Delete thread" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(window.openbot.agent.deleteThread).toHaveBeenCalledWith("thread-recent"),
+    );
+
+    expect(await screen.findByRole("heading", { name: "Supplier comparison" })).toBeVisible();
+    expect(listRows("Thread list")).toEqual(["Supplier comparison"]);
+    expect(railButton("Threads")).toHaveAttribute("aria-current", "page");
+    // The deleted thread is never read again: the backend would bring it back as an agent.
+    await waitFor(() =>
+      expect(window.openbot.agent.readConversation).toHaveBeenCalledWith("thread-old"),
+    );
+    expect(window.openbot.agent.readConversation).not.toHaveBeenCalledWith("thread-recent");
+    expect(window.openbot.agent.listQueue).not.toHaveBeenCalledWith("thread-recent");
+  });
+
+  it("shows the agents again once the last thread is deleted", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, THREADS[1]]);
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(railButton("Threads"));
+    await screen.findByRole("heading", { name: "Trip plan" });
+
+    await fireEvent.contextMenu(screen.getByRole("button", { name: /Trip plan/ }), {
+      clientX: 120,
+      clientY: 90,
+    });
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Delete thread" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+    // The agent last open comes back with its own list, not beside "No threads yet".
+    expect(await screen.findByRole("heading", { name: "Chief" })).toBeVisible();
+    expect(listRows("Bot list")).toEqual(["Chief", "Sales Outbound"]);
+    expect(screen.queryByText("No threads yet")).not.toBeInTheDocument();
+    expect(railButton("Agents")).toHaveAttribute("aria-current", "page");
+  });
+
+  it("shows the list of what opens: an agent opened from a thread shows the agents", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
+    vi.mocked(window.openbot.agent.readConversation).mockImplementation(async (botId) => ({
+      botId,
+      threadId: null,
+      activeTurnId: null,
+      revision: 1,
+      messages:
+        botId === "thread-recent"
+          ? [
+              {
+                id: "thread-reply",
+                author: "assistant",
+                text: "Ask @Chief about the budget",
+                createdAt: "2026-12-19T09:00:00.000Z",
+                status: "completed",
+              },
+            ]
+          : [],
+    }));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(railButton("Threads"));
+    await screen.findByRole("heading", { name: "Trip plan" });
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Open agent Chief" }));
+    expect(await screen.findByRole("heading", { name: "Chief" })).toBeVisible();
+    expect(listRows("Bot list")).toEqual(["Chief", "Sales Outbound"]);
+    expect(railButton("Agents")).toHaveAttribute("aria-current", "page");
+    expect(railButton("Threads")).not.toHaveAttribute("aria-current");
+  });
+
+  it("names a thread's controls as the thread's, and keeps the agent's", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
+    vi.mocked(window.openbot.agent.readConversation).mockImplementation(async (botId) => ({
+      botId,
+      threadId: null,
+      activeTurnId: "turn-1",
+      revision: 1,
+      messages: [],
+    }));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    expect(await screen.findByRole("button", { name: "Stop agent" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Agent model:/ })).toBeInTheDocument();
+
+    await fireEvent.click(railButton("Threads"));
+    await screen.findByRole("heading", { name: "Trip plan" });
+    expect(await screen.findByRole("button", { name: "Stop thread" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop agent" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Thread model:/ })).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Open computer" }));
+    expect(screen.getByText("This thread can browse here while it works.")).toBeInTheDocument();
+  });
+
+  it("shows a failed New thread in the thread list when no thread is open", async () => {
+    vi.mocked(window.openbot.agent.createThread).mockRejectedValueOnce(new Error("Disk is full"));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(railButton("Threads"));
+    expect(screen.getByText("No threads yet")).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "New thread" }));
+    const list = screen.getByRole("navigation", { name: "Thread list" });
+    expect(await within(list).findByRole("alert")).toHaveTextContent("Disk is full");
+    // Never in the agent's conversation.
+    await fireEvent.click(railButton("Agents"));
+    expect(screen.queryByText("Disk is full")).not.toBeInTheDocument();
   });
 
   it("gives a thread a panel with Subagents and Context only, and a prompt of its own", async () => {

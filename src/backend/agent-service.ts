@@ -1543,7 +1543,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   async readConversation(botId: string): Promise<ConversationSnapshot> {
-    const bot = await this.#store.getOrCreate(botId);
+    const bot = this.#requireExistingBot(botId);
     const cached = this.#snapshots.get(botId);
     if (cached?.activeTurnId) return structuredClone(cached);
     const revisionAtStart = cached?.revision ?? 0;
@@ -2009,7 +2009,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   async interrupt(botId: string, turnId: string): Promise<void> {
-    const bot = await this.#store.getOrCreate(botId);
+    const bot = this.#requireExistingBot(botId);
     // A delivery whose runtime is gone, or whose provider is still connecting, has no live turn
     // to interrupt: it ends here instead, once.
     const settled =
@@ -2030,6 +2030,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     await this.#mailbox.setPaused(botId, true);
     this.#emitQueue(botId);
     await client.request("turn/interrupt", { threadId: bot.threadId, turnId });
+  }
+
+  /**
+   * The stored agent or thread a read or control acts on. Unlike sending, these never create a
+   * record: a late read of a deleted thread must not bring it back as an agent.
+   */
+  #requireExistingBot(botId: string): BotSummary {
+    const bot = this.#store.find(botId);
+    if (!bot) throw new Error("This conversation no longer exists.");
+    return bot;
   }
 
   async interruptAll(): Promise<void> {

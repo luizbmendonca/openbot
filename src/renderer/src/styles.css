@@ -1780,6 +1780,13 @@ textarea {
   white-space: nowrap;
 }
 
+.sidebar-list-error {
+  margin: 8px 12px 0;
+  color: #ff8278;
+  font-size: 12px;
+  line-height: 16px;
+}
+
 .empty-search {
   margin: 32px 0;
   color: var(--openbot-dim);

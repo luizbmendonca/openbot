@@ -39,6 +39,8 @@ interface SidebarProps {
   agentStates: Record<string, SidebarAgentState>;
   onSelectBot: (botId: string) => void;
   onCreateBot: () => void;
+  /** Why the list's "+" failed, when there is no conversation of that list to show it in. */
+  createError?: string | null;
   onEditBot: (botId: string) => void;
   onDeleteBot: (botId: string) => Promise<void>;
   onRefreshUsage: () => Promise<AccountUsage>;
@@ -548,6 +550,11 @@ export function Sidebar(props: SidebarProps) {
         }}
         onScroll={() => updateScrollFade()}
       >
+        <Show when={props.createError}>
+          <p class="sidebar-list-error" role="alert">
+            {props.createError}
+          </p>
+        </Show>
         <Show
           when={filteredBots().length > 0}
           fallback={

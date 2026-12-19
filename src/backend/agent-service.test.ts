@@ -1160,6 +1160,19 @@ describe.sequential("AgentService standalone threads", () => {
     await expect(access(agent.workspacePath)).resolves.toBeUndefined();
   });
 
+  it("never brings a deleted thread back through a late read or stop", async () => {
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    const agent = await store.getOrCreate("chief");
+    const thread = await service.createThread();
+    await service.deleteThread(thread.id);
+
+    await expect(service.readConversation(thread.id)).rejects.toThrow("no longer exists");
+    await expect(service.interrupt(thread.id, "turn-1")).rejects.toThrow("no longer exists");
+    expect(service.listBots().map((bot) => bot.id)).toEqual([agent.id]);
+  });
+
   it("keeps a deleted thread's folder that is not inside Threads", async () => {
     const outside = join(root, "home", "OpenBot", "Bots", "precious");
     await mkdir(outside, { recursive: true });
