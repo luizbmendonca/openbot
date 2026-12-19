@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// A scripted stand-in for `codex app-server`, used only by scripts/research-e2e.ts and
-// scripts/workflows-e2e.ts.
+// A scripted stand-in for `codex app-server`, used only by scripts/research-e2e.ts,
+// scripts/workflows-e2e.ts and scripts/threads-e2e.ts.
 // It speaks the JSON-RPC lines Bastion uses and plays two parts:
 // - the parent agent: a person's message with supplier URLs makes it call openbot.research;
 // - the research child: it opens page A in the app's browser, finds page D through a link on A,
@@ -14,6 +14,10 @@
 //   interrupted.
 // For the parent, control "parentReply" replaces the plain "Ok." answer and parent "hold" keeps
 // the turn working until it is interrupted.
+// - a request that names the agent Lia ("peça à Lia ..."): the parent calls openbot.list_agents,
+//   then openbot.research with route "agent" and Lia's id for the fourth supplier (page D); that
+//   child reads D and submits one finding. A parent whose instructions carry a thread prompt
+//   (<thread_prompt>) answers in bullet points.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
 // OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
 const fs = require("node:fs");
@@ -91,7 +95,11 @@ const DELTA_QUOTE = "A caixa modelo CX-40 custa R$ 4,20 por unidade na Delta";
 // A step is a call; `arguments` may depend on what earlier calls returned (ctx).
 const CHILD_SCRIPT = [
   { namespace: "openbot_browser", tool: "open", arguments: { url: PAGE.a } },
-  { namespace: "openbot_browser", tool: "snapshot", arguments: (ctx) => ({ tabId: ctx.tabId }) },
+  {
+    namespace: "openbot_browser",
+    tool: "snapshot",
+    arguments: (ctx) => ({ tabId: ctx.tabId }),
+  },
   { tool: "read_page", arguments: { url: PAGE.a } },
   { tool: "read_page", arguments: { url: PAGE.b } },
   { tool: "read_page", arguments: { url: PAGE.c } },
@@ -115,6 +123,26 @@ const CHILD_SCRIPT = [
     }),
   },
 ];
+const FOURTH_QUESTION = "Research the CX-40 box offer of the fourth supplier";
+const AGENT_ROUTE_REASON = "Lia was asked by name and accepts research";
+const AGENT_CHILD_SCRIPT = [
+  { tool: "read_page", arguments: { url: PAGE.d } },
+  {
+    tool: "submit_result",
+    arguments: {
+      summary: "Delta sells the CX-40 box for R$ 4,20.",
+      findings: [
+        {
+          claim: "Delta sells the CX-40 box for R$ 4,20",
+          url: PAGE.d,
+          quote: DELTA_QUOTE,
+        },
+      ],
+      contradictions: [],
+      pending: [],
+    },
+  },
+];
 const HOLD_SCRIPT = [{ tool: "read_page", arguments: { url: PAGE.a } }];
 const LATE_SUBMIT = {
   summary: "Late result after cancellation.",
@@ -135,6 +163,8 @@ const researchTurns = new Map();
 const parentCalls = new Map();
 /** turnId -> stored turn, for thread/read */
 const turns = new Map();
+/** threadId -> the developer instructions of its last thread/start or thread/resume */
+const instructions = new Map();
 
 function write(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -162,7 +192,10 @@ function startStepTurn(message) {
   const turnId = nextId("step-turn");
   const turn = { threadId, done: false };
   stepTurns.set(turnId, turn);
-  write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+  write({
+    id: message.id,
+    result: { turn: { id: turnId, status: "inProgress", items: [] } },
+  });
   write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
   const poll = () => {
     if (turn.done) return;
@@ -231,7 +264,10 @@ function nextChildCall(turnId, index) {
     agentMessage(turn.threadId, turnId, "Result submitted to the agent that asked.", "final");
     write({
       method: "turn/completed",
-      params: { threadId: turn.threadId, turn: { id: turnId, status: "completed" } },
+      params: {
+        threadId: turn.threadId,
+        turn: { id: turnId, status: "completed" },
+      },
     });
     return;
   }
@@ -279,14 +315,18 @@ function startResearchTurn(message) {
   const threadId = message.params.threadId;
   const turnId = nextId("research-turn");
   const mode = childMode();
+  const forAgent = JSON.stringify(message.params.input || []).includes(FOURTH_QUESTION);
   researchTurns.set(turnId, {
     threadId,
     mode,
-    calls: mode === "hold" ? HOLD_SCRIPT : CHILD_SCRIPT,
+    calls: mode === "hold" ? HOLD_SCRIPT : forAgent ? AGENT_CHILD_SCRIPT : CHILD_SCRIPT,
     ctx: {},
     done: false,
   });
-  write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+  write({
+    id: message.id,
+    result: { turn: { id: turnId, status: "inProgress", items: [] } },
+  });
   write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
   agentMessage(threadId, turnId, "Opening the supplier pages and following their links.");
   nextChildCall(turnId, 0);
@@ -296,7 +336,10 @@ function startParentTurn(message) {
   const threadId = message.params.threadId;
   const turnId = nextId("turn");
   turns.set(turnId, { threadId, id: turnId, status: "inProgress", items: [] });
-  write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+  write({
+    id: message.id,
+    result: { turn: { id: turnId, status: "inProgress", items: [] } },
+  });
   write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
   const input = JSON.stringify(message.params.input || []);
   if (input.includes("research_result")) {
@@ -312,8 +355,24 @@ function startParentTurn(message) {
     return;
   }
   const urls = [PAGE.a, PAGE.b, PAGE.c].filter((url) => input.includes(url));
+  if (!urls.length && /\bLia\b/.test(input)) {
+    askLia(threadId, turnId);
+    return;
+  }
   if (!urls.length) {
     const now = control();
+    if (!now.parentReply && String(instructions.get(threadId) || "").includes("<thread_prompt>")) {
+      setTimeout(
+        () =>
+          completeParentTurn(
+            threadId,
+            turnId,
+            "- Following the thread prompt.\n- Answering in bullet points.",
+          ),
+        100,
+      );
+      return;
+    }
     if (now.parent === "hold") {
       // Works until it is interrupted.
       heldParentTurns.add(turnId);
@@ -358,6 +417,59 @@ function startParentTurn(message) {
   );
 }
 
+/** The parent asked to use Lia: list the agents, then research on the "agent" route. */
+function askLia(threadId, turnId) {
+  const callTool = (tool, args, continuation) => {
+    const callId = nextId(`parent-${tool}`);
+    parentCalls.set(callId, continuation);
+    setTimeout(
+      () =>
+        write({
+          id: callId,
+          method: "item/tool/call",
+          params: {
+            threadId,
+            turnId,
+            callId,
+            namespace: "openbot",
+            tool,
+            arguments: args,
+          },
+        }),
+      100,
+    );
+  };
+  callTool("list_agents", {}, (listed) => {
+    let agents = [];
+    try {
+      agents = JSON.parse(listed?.contentItems?.[0]?.text || "{}").agents || [];
+    } catch {
+      agents = [];
+    }
+    const lia = agents.find((agent) => agent.name === "Lia" && agent.acceptsResearch);
+    if (!lia) {
+      completeParentTurn(threadId, turnId, "I found no agent named Lia that accepts research.");
+      return;
+    }
+    callTool(
+      "research",
+      {
+        question: FOURTH_QUESTION,
+        urls: [PAGE.d],
+        route: "agent",
+        agentId: lia.id,
+        reason: AGENT_ROUTE_REASON,
+      },
+      (result) => {
+        const text = result?.success
+          ? `Route I chose: agent Lia — because ${AGENT_ROUTE_REASON}. The result will arrive in this conversation.`
+          : `I could not start the research: ${result?.contentItems?.[0]?.text || "unknown error"}`;
+        completeParentTurn(threadId, turnId, text);
+      },
+    );
+  });
+}
+
 const MODELS = [
   {
     model: "gpt-5.6-luna",
@@ -395,9 +507,15 @@ function handle(message) {
     case "initialized":
       return;
     case "account/read":
-      return write({ id, result: { account: { type: "chatgpt", email: "e2e@example.test" } } });
+      return write({
+        id,
+        result: { account: { type: "chatgpt", email: "e2e@example.test" } },
+      });
     case "account/rateLimits/read":
-      return write({ id, result: { rateLimits: null, rateLimitsByLimitId: null } });
+      return write({
+        id,
+        result: { rateLimits: null, rateLimitsByLimitId: null },
+      });
     case "model/list":
       return write({ id, result: { data: MODELS } });
     case "plugin/list":
@@ -408,6 +526,7 @@ function handle(message) {
       return write({ id, result: { data: [], nextCursor: null } });
     case "thread/start": {
       const threadId = nextId("thread");
+      instructions.set(threadId, String(params.developerInstructions || ""));
       if ((params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) {
         researchThreads.add(threadId);
       } else if (String(params.developerInstructions || "").includes("Workflow step session")) {
@@ -417,7 +536,13 @@ function handle(message) {
     }
     case "thread/resume":
     case "thread/unarchive":
-      return write({ id, result: { thread: { id: params.threadId, turns: [] } } });
+      if (typeof params.developerInstructions === "string") {
+        instructions.set(params.threadId, params.developerInstructions);
+      }
+      return write({
+        id,
+        result: { thread: { id: params.threadId, turns: [] } },
+      });
     case "thread/read":
       return write({
         id,
@@ -468,13 +593,19 @@ function handle(message) {
       if (turn) turn.status = "interrupted";
       write({
         method: "turn/completed",
-        params: { threadId: params.threadId, turn: { id: params.turnId, status: "interrupted" } },
+        params: {
+          threadId: params.threadId,
+          turn: { id: params.turnId, status: "interrupted" },
+        },
       });
       return;
     }
     default:
       if (id !== undefined) {
-        write({ id, error: { code: -32601, message: `Method not found: ${method}` } });
+        write({
+          id,
+          error: { code: -32601, message: `Method not found: ${method}` },
+        });
       }
   }
 }

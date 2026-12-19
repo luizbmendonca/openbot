@@ -675,7 +675,7 @@ if (!hasSingleInstanceLock) {
       const routineStore = new RoutineStore(app.getPath("userData"));
       await routineStore.load();
       // Only agents own routines and workflow steps: a standalone thread never does.
-      const botExists = (botId: string) => service.listAgents().some((bot) => bot.id === botId);
+      const botExists = (botId: string) => service.isAgent(botId);
       // Created below, once the publication service exists; nothing is delivered before start().
       let routineEmail: RoutineEmailBridge | null = null;
       let workflowObserver: WorkflowObserver | null = null;

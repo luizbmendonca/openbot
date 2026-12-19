@@ -24,6 +24,8 @@ import { MailboxStore } from "./mailbox-store";
 import { ResearchConversations } from "./research-conversations";
 import { ResearchService } from "./research-service";
 import { ResearchConversationStore, ResearchStore } from "./research-store";
+import { RoutineService } from "./routine-service";
+import { RoutineStore } from "./routine-store";
 import { copilotEvent, FAKE_COPILOT_MODELS, FakeCopilotSdk } from "./testing/copilot-sdk-fake";
 import { WorkflowService } from "./workflow-service";
 import { WorkflowStepConversations } from "./workflow-step-conversations";
@@ -1041,6 +1043,60 @@ describe.sequential("AgentService standalone threads", () => {
     await store.getOrCreate("chief", "Chief");
     await service.sendMessage({ botId: "chief", text: "Primeiro pedido" });
     expect(store.find("chief")?.name).toBe("Chief");
+  });
+
+  it("leaves a thread's title pending when its first message cannot be queued", async () => {
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    const thread = await service.createThread();
+
+    await expect(
+      service.sendMessage({
+        botId: thread.id,
+        text: "Compare os fornecedores",
+        attachmentDraftIds: ["missing-draft"],
+      }),
+    ).rejects.toThrow();
+    expect(store.find(thread.id)).toMatchObject({ name: "New thread", titlePending: true });
+    expect(service.listQueue(thread.id).deliveries).toEqual([]);
+
+    await service.sendMessage({ botId: thread.id, text: "Compare os fornecedores" });
+    expect(store.find(thread.id)?.name).toBe("Compare os fornecedores");
+    expect(store.find(thread.id)).not.toHaveProperty("titlePending");
+  });
+
+  it("counts only agents, never a thread, as owners of routines and workflow steps", async () => {
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    await store.getOrCreate("chief", "Chief");
+    const thread = await service.createThread();
+    expect(service.isAgent("chief")).toBe(true);
+    expect(service.isAgent(thread.id)).toBe(false);
+    expect(service.isAgent("nobody")).toBe(false);
+
+    const routineStore = new RoutineStore(join(root, "user-data"));
+    await routineStore.load();
+    const agent = service;
+    const routines = new RoutineService(routineStore, {
+      botExists: (botId) => agent.isAgent(botId),
+      enqueue: async () => ({ messageId: "unused" }),
+      findDelivered: () => null,
+    });
+    const draft = {
+      name: "Supplier summary",
+      text: "Summarize",
+      schedule: null,
+      requiresApproval: false,
+      emailResult: false,
+    };
+    await expect(routines.save(null, 0, { ...draft, botId: thread.id })).rejects.toThrow(
+      "Unknown agent.",
+    );
+    await expect(routines.save(null, 0, { ...draft, botId: "chief" })).resolves.toMatchObject({
+      botId: "chief",
+    });
   });
 
   it("titles a thread from the first line, at most 60 characters", () => {
@@ -2442,7 +2498,8 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
     );
     workflows = new WorkflowService(workflowStore, {
       routineExists: () => true,
-      botExists: (botId) => store.list().some((bot) => bot.id === botId),
+      // As the app wires it: only an agent owns a workflow step.
+      botExists: (botId) => agent.isAgent(botId),
       steps: agent.attachWorkflowSteps(chats),
     });
     const events: AgentEvent[] = [];
@@ -2606,24 +2663,10 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
         emailResult: false,
       },
     });
-    await workflows.activate(saved.id, saved.revision);
-    const [opened] = await workflows.openRuns({
-      routineId: "routine-1",
-      routineName: "Supplier survey",
-      occurrenceId: "occurrence-1",
-      trigger: "manual",
-      botId: "someone-else",
-      createdAt: new Date(Date.now() + 1_000).toISOString(),
-    });
-    await workflows.settleInput(opened.sourceKey, {
-      state: "completed",
-      text: "The survey.",
-      replyMessageId: "reply-1",
-      turnId: "turn-x",
-    });
-    await waitFor(() => workflows.getRun(opened.id)?.step.state === "failed");
-
-    expect(workflows.getRun(opened.id)?.result).toBeNull();
+    // The thread is no agent: the workflow cannot be activated with it.
+    await expect(workflows.activate(saved.id, saved.revision)).rejects.toThrow(
+      "The agent this workflow asks no longer exists.",
+    );
     expect((await protocolMessages()).filter((item) => item.method === "thread/start")).toEqual([]);
   });
 });

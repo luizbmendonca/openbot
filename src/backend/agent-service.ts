@@ -888,6 +888,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#store.listAgents();
   }
 
+  /** Whether this id is an agent: false for a standalone thread, which owns no routine or step. */
+  isAgent(botId: string): boolean {
+    return this.#store.listAgents().some((bot) => bot.id === botId);
+  }
+
   /** Gives a new agent or thread the preferred provider's default model. */
   async #applyDefaultModel(created: BotSummary): Promise<BotSummary> {
     let bot = created;
@@ -1245,8 +1250,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   /**
    * Deletes a standalone thread, whatever it is doing: its running turn is interrupted, its queued
-   * messages cancelled, its research cancelled, then its conversation, research results and
-   * workspace folder (~/OpenBot/Threads/<id>) are removed.
+   * messages cancelled, its research cancelled, then its conversation and workspace folder
+   * (~/OpenBot/Threads/<id>) are removed. Its research runs stay in the research store, as an
+   * agent's do when it is deleted.
    */
   async deleteThread(botId: string): Promise<void> {
     const bot = this.#store.list().find((candidate) => candidate.id === botId);
@@ -1931,15 +1937,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   async sendMessage(input: SendMessageInput): Promise<QueuedMessageReceipt> {
-    let bot = await this.#store.getOrCreate(input.botId);
-    // A thread is named by its first request; a message with only attachments leaves it pending.
-    const title = bot.titlePending && isThread(bot) ? titleFromText(input.text) : "";
-    if (title) bot = await this.#store.updateBot({ botId: bot.id, name: title });
+    const bot = await this.#store.getOrCreate(input.botId);
     const receipt = await this.#enqueueUserMessage(bot, {
       text: input.text,
       draftIds: input.attachmentDraftIds ?? [],
       replyToMessageId: input.replyToMessageId ?? null,
     });
+    // A thread is named by its first request, once it is queued; a message with only attachments
+    // leaves it pending. Only the name changes: the queued delivery already drains as it is.
+    const title = bot.titlePending && isThread(bot) ? titleFromText(input.text) : "";
+    if (title) {
+      await this.#store.updateBot({ botId: bot.id, name: title });
+      this.#emit({ type: "bots-changed", bots: this.#store.list() });
+    }
     // The person's new message supersedes what an earlier failure cut off. Nothing else does:
     // agent, routine and research messages, and messages queued before the failure, keep it.
     const hadFailure = this.#providerFailures.delete(bot.id);
