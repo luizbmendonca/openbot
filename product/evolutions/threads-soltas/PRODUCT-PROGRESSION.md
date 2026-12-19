@@ -38,7 +38,7 @@ técnica local está em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md) e é s�
 | Título automático, renomear e apagar | ASSUMED | [01](progression/abrir-thread-solta.md) |
 | Pasta de trabalho própria da thread | ASSUMED | [01](progression/abrir-thread-solta.md) |
 | Escolher um agente na thread | DECIDED | [02](progression/agente-na-thread.md) |
-| Histórico próprio com agente escolhido | ASSUMED | [02](progression/agente-na-thread.md) |
+| Histórico próprio com agente escolhido | DECIDED | [02](progression/agente-na-thread.md) |
 | Trocar e tirar o agente, com nota no histórico | ASSUMED | [02](progression/agente-na-thread.md) |
 | Context da thread com agente edita o agente | ASSUMED | [02](progression/agente-na-thread.md) |
 | Transformar thread em agente | ASSUMED | [03](progression/rotinas-e-transformar.md) |

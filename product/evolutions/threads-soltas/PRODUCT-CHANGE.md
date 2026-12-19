@@ -2,7 +2,7 @@
 schema_version: "product-change/1"
 product_id: "bastion"
 evolution_id: "threads-soltas"
-updated_at: "2026-12-19T12:30:00Z"
+updated_at: "2026-12-19T12:00:00Z"
 ---
 
 # Product Change — Threads soltas
@@ -136,8 +136,9 @@ thread em agente.
 
 ## Decisões, suposições e pontos abertos
 
-- `[ASSUMED]` Thread com agente tem histórico próprio e não escreve na conversa principal do
-  agente. É a leitura mais provável de "threads soltas, podendo escolher agentes nelas".
+- `[DECIDED]` Thread com agente tem histórico próprio e não escreve na conversa principal do
+  agente. Decisão do owner em 19/12/2026, contra a alternativa de a thread virar uma conversa do
+  agente.
 - `[ASSUMED]` Trocar o agente no meio da thread vale da próxima mensagem em diante, com nota no
   histórico, como a troca de provedor de hoje.
 - `[ASSUMED]` Editar o Context dentro de uma thread com agente edita o agente, com aviso. A
@@ -149,5 +150,5 @@ thread em agente.
 
 ## Decisão do owner
 
-Pendente. O owner pediu a definição em 19/12/2026. A recomendação é seguir com a fase 01 depois de
-confirmar a suposição sobre o histórico da thread com agente.
+O owner pediu a definição em 19/12/2026 e, no mesmo dia, decidiu que a thread com agente tem
+histórico próprio. A recomendação é seguir com a fase 01.
