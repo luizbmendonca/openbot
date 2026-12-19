@@ -17,6 +17,7 @@ import type {
   DirectSecretInput,
   McpConnection,
 } from "../../shared/ipc";
+import type { CatalogForm } from "../../shared/service-catalog";
 import { toConnectionTool } from "./codex-origin";
 import {
   type CommandSpec,
@@ -85,6 +86,25 @@ export interface DirectFlowDeps {
   onChanged: (flow: DirectAddSnapshot | null) => void;
   /** A connection was saved: emit the list, then run its test read. */
   onSaved: (connection: McpConnection) => void;
+}
+
+/**
+ * A server of the catalog of known services, as the flow starts it: how it connects, its name in
+ * the preview and its risk. Built in the backend from catalog ids; never from the renderer.
+ */
+export interface CatalogPreset {
+  entryId: string;
+  serverId: string;
+  /** The name the preview and the saved connection use. */
+  name: string;
+  /** The service's name, for explanations. */
+  service: string;
+  form: CatalogForm;
+  /** The provider and pinned scopes a sign-in with the person's own app starts from. */
+  authorizationServer?: string;
+  scopes?: string;
+  /** Why the server is risky: the person accepts it before saving. */
+  risk?: string;
 }
 
 interface HttpPlan {
@@ -191,6 +211,8 @@ interface FlowState {
   /** Header names another program sends to this server (never their values), to prefill. */
   presetHeaders: string[] | null;
   errorStep: DirectErrorStep | null;
+  /** The catalog server this flow connects, when it started from the catalog. */
+  catalog: CatalogPreset | null;
   /** Set by cancel: a save in progress then undoes what it wrote. */
   cancelled: boolean;
   /** The save in progress; cancel waits for it, so nothing is saved once cancel returns. */
@@ -253,6 +275,18 @@ export const SAVING_CANCELLED = "The add was cancelled while saving; nothing was
 export const LOGIN_NOT_AVAILABLE = "This build of Bastion cannot open the browser to sign in.";
 export const LOGIN_NOT_ACCEPTED =
   "The server did not accept the sign-in. Sign in again, or use an access key if the service gives you one.";
+export const CATALOG_KEY_EXPLANATION =
+  "This service connects with an access key you create on it. Enter it in the secure field; Bastion keeps it in this computer's secure storage.";
+export const HOSTED_PAGE_PENDING =
+  "This service signs Bastion in through its public page (bastion.oddworks.space), which is not available in this version yet. Nothing was contacted or saved.";
+export const RISK_NOT_ACCEPTED =
+  "Tick that you accept the risk of this server before connecting it.";
+
+/** The own-app step of a catalog service: the guide is in the dialog, the values go here. */
+export function ownAppExplanation(service: string): string {
+  return `${service} only signs in with an app you create on it. Follow the steps for ${service}, register the redirect URL below in your app, then enter its Client ID and secret and continue.`;
+}
+
 export const KEY_REFUSED =
   "The server did not accept this key. Check it (and its header, if the service names one) and try again.";
 
@@ -282,11 +316,25 @@ export class DirectAddFlow {
   async start(
     text: string,
     reconnectOf: string | null = null,
-    options: { confirmLocal?: boolean; headerNames?: readonly string[] } = {},
+    options: {
+      confirmLocal?: boolean;
+      headerNames?: readonly string[];
+      /** A server of the catalog: how it connects, its name and its risk. */
+      catalog?: CatalogPreset;
+    } = {},
   ): Promise<DirectAddSnapshot> {
     if (this.#flow) await this.cancel(this.#flow.flowId);
     const flow = newFlow(typeof text === "string" ? text.trim().slice(0, 2_000) : "", reconnectOf);
     this.#flow = flow;
+    const catalog = options.catalog ? { ...options.catalog } : null;
+    flow.catalog = catalog;
+    if (catalog?.form === "login-own-client") {
+      // The sign-in starts from the catalog's provider and read-only scopes; the person sees both.
+      flow.loginSettings = {
+        authorizationServer: catalog.authorizationServer ?? null,
+        scopes: catalog.scopes ?? null,
+      };
+    }
     const preset = (options.headerNames ?? []).filter(
       (name) => HEADER_NAME.test(name) && !RESERVED_HEADERS.has(name.toLowerCase()),
     );
@@ -336,6 +384,13 @@ export class DirectAddFlow {
     if (reconnectOf) {
       await this.#loadSaved(flow, reconnectOf);
       if (this.#flow !== flow) return this.#snapshot(flow);
+    }
+    if (catalog?.form === "login-metadata") {
+      // A sign-in with Bastion's public client record needs its public page: explained for now,
+      // and nothing is contacted.
+      flow.stage = "explained";
+      flow.explanation = HOSTED_PAGE_PENDING;
+      return this.#emit(flow);
     }
     if (options.confirmLocal && target.local) {
       flow.staged = target;
@@ -1202,8 +1257,14 @@ export class DirectAddFlow {
     await login.done;
   }
 
-  /** Confirms an open server (lists its tools) or the preview (saves the connection). */
-  async confirm(flowId: string): Promise<DirectConfirmResult> {
+  /**
+   * Confirms an open server (lists its tools) or the preview (saves the connection). A catalog
+   * server with a risk is saved only when the person accepted it (acceptRisk).
+   */
+  async confirm(
+    flowId: string,
+    options: { acceptRisk?: boolean } = {},
+  ): Promise<DirectConfirmResult> {
     const flow = this.#require(flowId);
     if (flow.stage === "confirm-address" && flow.staged) {
       const target = flow.staged;
@@ -1225,6 +1286,11 @@ export class DirectAddFlow {
     }
     if (flow.stage !== "preview" || !flow.listed || (!flow.http && !flow.command)) {
       throw new Error("There is nothing to confirm at this step.");
+    }
+    if (flow.catalog?.risk && options.acceptRisk !== true) {
+      flow.error = RISK_NOT_ACCEPTED;
+      flow.errorStep = null;
+      return { flow: this.#emit(flow), connection: null };
     }
     return this.#save(flow);
   }
@@ -1274,6 +1340,7 @@ export class DirectAddFlow {
       flow.errorStep = "address";
       return;
     }
+    if (flow.catalog && this.#applyCatalog(flow, flow.catalog, plan, result)) return;
     switch (result.kind) {
       case "open":
         flow.http = plan("open", result.transport);
@@ -1332,6 +1399,57 @@ export class DirectAddFlow {
         flow.errorStep = result.step ?? null;
         return;
     }
+  }
+
+  /**
+   * A catalog server's method over what the probe found; the probe stays the truth on whether
+   * the server answers (a failure other than a refusal fails as for any address). A server that
+   * signs in only with the person's own app goes to that form even when it lists its tools without
+   * credentials (Google); a key server goes to its headers whenever it asks for credentials.
+   * Returns false to let the probe decide (auto, or an open key server).
+   */
+  #applyCatalog(
+    flow: FlowState,
+    catalog: CatalogPreset,
+    plan: (auth: DirectAuth, transport?: DirectHttpTransport) => HttpPlan,
+    result: ProbeResult,
+  ): boolean {
+    const refused =
+      result.kind === "key" ||
+      result.kind === "oauth" ||
+      result.kind === "no-registration" ||
+      (result.kind === "failed" && result.failure === "authorization");
+    const oauth =
+      result.kind === "oauth"
+        ? {
+            oauth: {
+              ...(result.resourceMetadataUrl
+                ? { resourceMetadataUrl: result.resourceMetadataUrl }
+                : {}),
+              ...(result.scope ? { scope: result.scope } : {}),
+            },
+          }
+        : {};
+    if (catalog.form === "login-own-client" && (refused || result.kind === "open")) {
+      flow.http = {
+        ...plan("oauth", result.kind === "open" ? result.transport : "streamable-http"),
+        ...oauth,
+      };
+      flow.stage = "choose-method";
+      flow.canUseKey = false;
+      flow.config = this.#configView(flow, "login");
+      flow.explanation = ownAppExplanation(catalog.service);
+      return true;
+    }
+    if (catalog.form === "headers" && refused) {
+      flow.http = { ...plan("key"), ...oauth };
+      flow.stage = "choose-method";
+      flow.canUseKey = true;
+      flow.config = this.#configView(flow, "headers", flow.presetHeaders ?? ["Authorization"]);
+      flow.explanation = CATALOG_KEY_EXPLANATION;
+      return true;
+    }
+    return false;
   }
 
   /** Refuses a header value, key or sign-in for plain http off this computer. */
@@ -1494,7 +1612,9 @@ export class DirectAddFlow {
       items: [
         {
           itemId: "direct",
-          name: scrubText(listed.serverName ?? label, this.#scrub(flow)).slice(0, 120),
+          name: (
+            flow.catalog?.name ?? scrubText(listed.serverName ?? label, this.#scrub(flow))
+          ).slice(0, 120),
           server: label,
           app: null,
           tools,
@@ -1502,7 +1622,8 @@ export class DirectAddFlow {
           testCandidates: candidates,
           testReadSource: candidates.length ? "bastion" : null,
           needsSignIn: false,
-          defaultSelected: true,
+          defaultSelected: !flow.catalog?.risk,
+          ...(flow.catalog?.risk ? { risk: flow.catalog.risk } : {}),
           direct,
           writeTools: listed.tools
             .filter((tool) => tool.name && (tool.writes || hasWriteName(tool.name)))
@@ -1722,6 +1843,9 @@ export class DirectAddFlow {
       warning: flow.http?.insecure || flow.staged?.insecure ? INSECURE_WARNING : null,
       editOf: flow.edit?.id ?? null,
       errorStep: flow.error ? flow.errorStep : null,
+      catalog: flow.catalog
+        ? { entryId: flow.catalog.entryId, serverId: flow.catalog.serverId }
+        : null,
     };
   }
 }
@@ -1842,6 +1966,7 @@ function newFlow(target: string, reconnectOf: string | null): FlowState {
     savedForm: null,
     presetHeaders: null,
     errorStep: null,
+    catalog: null,
     cancelled: false,
     saving: null,
   };

@@ -9,6 +9,13 @@ import type {
   McpConnection,
   OriginDefinitionReference,
 } from "../../shared/ipc";
+import {
+  type CatalogEntry,
+  CatalogTargetError,
+  findCatalogServer,
+  resolveCatalogTarget,
+  SERVICE_CATALOG,
+} from "../../shared/service-catalog";
 import { type DynamicToolCallParams, type DynamicToolResult, isRecord } from "../protocol";
 import {
   type CodexOriginBridge,
@@ -152,7 +159,13 @@ export interface DirectConnectionsDeps {
   login?: DirectFlowDeps["login"];
   loginOptions?: DirectFlowDeps["loginOptions"];
   onFlowChanged: (flow: DirectAddSnapshot | null) => void;
+  /** The catalog of known services (tests give their own; the app uses SERVICE_CATALOG). */
+  catalog?: readonly CatalogEntry[];
 }
+
+export const CATALOG_UNKNOWN = "Bastion does not know this service in its catalog.";
+export const CATALOG_ANSWER_REFUSED =
+  "This answer looks like it carries a key or password. Enter only the address or folder; keys go in a secure field on the next step.";
 
 /** How #tryCandidates reaches one connection's server, whatever its origin. */
 interface CandidateCaller {
@@ -274,6 +287,62 @@ export class ConnectionsService {
   get direct(): DirectAddFlow {
     if (!this.#directFlow) throw new Error("Direct connections are not available in this build.");
     return this.#directFlow;
+  }
+
+  /**
+   * Starts the add flow for a server of the catalog of known services, by ids: the backend
+   * resolves its address (the read-only one when offered, or built from the person's non-secret
+   * answer) and how it connects. A closed or still-checked service, or an answer that carries a
+   * credential, is refused before anything is contacted.
+   */
+  async startCatalogConnection(
+    entryId: string,
+    serverId: string,
+    answer?: string | null,
+  ): Promise<DirectAddSnapshot> {
+    const catalog = this.#direct?.catalog ?? SERVICE_CATALOG;
+    const entry = catalog.find((candidate) => candidate.id === entryId);
+    if (entry && entry.status !== "available") {
+      throw new Error(entry.closedReason ?? `${entry.name} cannot connect from Bastion.`);
+    }
+    const found = findCatalogServer(entryId, serverId, catalog);
+    if (!found) throw new Error(CATALOG_UNKNOWN);
+    if (answer !== undefined && answer !== null) {
+      if (
+        typeof answer !== "string" ||
+        redactText(answer) !== answer ||
+        /\b(?:token|key|secret|password)=/i.test(answer)
+      ) {
+        throw new Error(CATALOG_ANSWER_REFUSED);
+      }
+    }
+    let target: ReturnType<typeof resolveCatalogTarget>;
+    try {
+      target = resolveCatalogTarget(found.entry, found.server, answer);
+    } catch (error) {
+      if (error instanceof CatalogTargetError) throw new Error(error.message);
+      throw error;
+    }
+    const { server } = found;
+    return this.direct.start(
+      target.kind === "http" ? target.url : commandLine(target.command, target.args),
+      null,
+      {
+        ...(server.headerNames ? { headerNames: server.headerNames } : {}),
+        catalog: {
+          entryId: found.entry.id,
+          serverId: server.id,
+          name: server.name,
+          service: found.entry.name,
+          form: server.form,
+          ...(server.authorizationServer
+            ? { authorizationServer: server.authorizationServer }
+            : {}),
+          ...(server.scopes ? { scopes: server.scopes } : {}),
+          ...(server.risk ? { risk: server.risk } : {}),
+        },
+      },
+    );
   }
 
   /** Starts the add flow again for a direct connection, to replace its access. */

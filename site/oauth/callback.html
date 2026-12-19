@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-KAHyvsRe7JqSPnZ8wOxpWeV0cXxH2tqUsTKBeOD+oHo='; style-src 'sha256-iXUMdyy17JA3Jmkvp9VzB/Ii2vHA7zTpfgyyKc19dfY='; base-uri 'none'; form-action 'none'">
+    <meta name="referrer" content="no-referrer">
+    <meta name="robots" content="noindex">
+    <title>Returning to Bastion</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 3rem 1.5rem;
+        font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+        color: #1d2125;
+        background: #f6f5f2;
+      }
+      main {
+        max-width: 32rem;
+        margin: 0 auto;
+      }
+      a {
+        color: #9a4a2a;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Returning to Bastion</h1>
+      <p>This page hands your sign-in back to the Bastion app on this computer. It keeps nothing.</p>
+      <p>
+        If Bastion does not continue on its own,
+        <a id="return" href="http://127.0.0.1:27180/callback" rel="noreferrer">Return to Bastion</a>.
+      </p>
+      <p>
+        The sign-in code works once, and only on the computer that started the sign-in, while Bastion
+        is open there.
+      </p>
+    </main>
+    <script>
+      // Forward the whole answer (code and state, or error and error_description) to the
+      // one-shot callback that Bastion opened on this computer. Nothing is stored or sent elsewhere.
+      (() => {
+        const target = `http://127.0.0.1:27180/callback${window.location.search}`;
+        const link = document.getElementById("return");
+        if (link) link.href = target;
+        if (window.location.search.length > 1) window.location.replace(target);
+      })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,190 @@
+import { fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DIRECT_REDIRECT_URL } from "../../../shared/connections";
+import type { ConnectionPreview, DirectAddSnapshot } from "../../../shared/ipc";
+import { DirectAddDialog } from "./DirectAddDialog";
+
+const BASE: DirectAddSnapshot = {
+  flowId: "flow_catalog",
+  stage: "probing",
+  target: "https://gmailmcp.googleapis.com/mcp/v1",
+  kind: "http",
+  explanation: null,
+  error: null,
+  canUseKey: false,
+  secretStorageUnavailable: false,
+  preview: null,
+  reconnectOf: null,
+  command: null,
+  canChooseMethod: false,
+  config: null,
+  redirectUrl: null,
+  warning: null,
+  editOf: null,
+  errorStep: null,
+  catalog: { entryId: "google", serverId: "gmail" },
+};
+
+const RISKY_PREVIEW: ConnectionPreview = {
+  proposalId: "flow_catalog",
+  origin: "direct",
+  via: "mcp.stripe.com",
+  rejected: [],
+  items: [
+    {
+      itemId: "direct",
+      name: "Stripe",
+      server: "mcp.stripe.com",
+      app: null,
+      tools: [{ name: "list_balance", description: "Read the balance" }],
+      testRead: { tool: "list_balance", arguments: {} },
+      testCandidates: [{ tool: "list_balance", arguments: {} }],
+      testReadSource: "bastion",
+      needsSignIn: false,
+      defaultSelected: false,
+      risk: "Moves money: its tools can create refunds, payouts and transfers.",
+      direct: { auth: "oauth", transport: "streamable-http", address: "https://mcp.stripe.com" },
+      writeTools: [],
+    },
+  ],
+};
+
+function renderDialog(initial: DirectAddSnapshot | null) {
+  return render(() => {
+    const [flow, setFlow] = createSignal<DirectAddSnapshot | null>(initial);
+    return (
+      <DirectAddDialog flow={flow()} onFlowChange={setFlow} onClose={vi.fn()} onSaved={vi.fn()} />
+    );
+  });
+}
+
+const connections = () =>
+  window.openbot.connections as unknown as Record<string, ReturnType<typeof vi.fn>>;
+const openUrl = () => window.openbot.openUrl as unknown as ReturnType<typeof vi.fn>;
+
+async function search(text: string): Promise<void> {
+  await fireEvent.input(screen.getByRole("searchbox", { name: "Search known services" }), {
+    target: { value: text },
+  });
+}
+
+beforeEach(() => {
+  Object.defineProperty(window, "openbot", {
+    configurable: true,
+    value: {
+      openUrl: vi.fn().mockResolvedValue(undefined),
+      connections: {
+        startDirect: vi.fn().mockResolvedValue(BASE),
+        startDirectCatalog: vi.fn().mockResolvedValue(BASE),
+        confirmDirect: vi.fn().mockResolvedValue({ flow: null, connection: null }),
+        cancelDirect: vi.fn().mockResolvedValue(undefined),
+      },
+    },
+  });
+});
+
+describe("catalog of known services", () => {
+  it("shows what Google asks before starting, its guide, and starts Gmail by ids only", async () => {
+    renderDialog(null);
+    // Pasting an address stays available in the same dialog.
+    expect(screen.getByRole("textbox", { name: "Address or command" })).toBeInTheDocument();
+    await search("Google");
+    const results = screen.getAllByRole("button", { name: /^Google/ });
+    expect(results.length).toBeGreaterThan(0);
+    expect(within(results[0] as HTMLElement).getByText("Your own app")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Slack/ })).toBeNull();
+
+    await fireEvent.click(results[0] as HTMLElement);
+    expect(screen.queryByRole("textbox", { name: "Address or command" })).toBeNull();
+    expect(screen.getByText(/create an OAuth client of type Desktop app/)).toBeInTheDocument();
+    expect(screen.getByText(/AI-powered agent/)).toBeInTheDocument();
+    expect(screen.getByText(/after 7 days/)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Redirect URL" })).toHaveValue(DIRECT_REDIRECT_URL);
+    expect(screen.getByText("gmailmcp.googleapis.com")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /Gmail/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /Google Drive/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /Google Calendar/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /Google Docs/ })).not.toBeChecked();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Open console.cloud.google.com" }));
+    expect(openUrl()).toHaveBeenCalledWith("https://console.cloud.google.com/auth/clients");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Connect Gmail" }));
+    expect(connections().startDirectCatalog).toHaveBeenCalledWith("google", "gmail");
+  });
+
+  it("explains that Figma only accepts approved clients, with no way to connect here", async () => {
+    renderDialog(null);
+    await search("figma");
+    const result = screen.getByRole("button", { name: /^Figma/ });
+    expect(within(result).getByText("Approved clients only")).toBeInTheDocument();
+    await fireEvent.click(result);
+    expect(screen.getByText(/only accepts clients Figma approved/)).toBeInTheDocument();
+    expect(screen.getByText(/Connect Figma in Codex/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
+    expect(connections().startDirectCatalog).not.toHaveBeenCalled();
+  });
+
+  it("shows Microsoft 365 as being checked, without a connect button", async () => {
+    renderDialog(null);
+    await search("outlook");
+    const result = screen.getByRole("button", { name: /^Microsoft 365/ });
+    expect(within(result).getByText("Being checked")).toBeInTheDocument();
+    await fireEvent.click(result);
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
+  });
+
+  it("asks Home Assistant's address before starting and sends it as the answer", async () => {
+    renderDialog(null);
+    await search("home assistant");
+    await fireEvent.click(screen.getByRole("button", { name: /^Home Assistant/ }));
+    const connect = screen.getByRole("button", { name: "Connect Home Assistant" });
+    expect(connect).toBeDisabled();
+    await fireEvent.input(screen.getByRole("textbox", { name: "Your Home Assistant address" }), {
+      target: { value: " https://home.example.test " },
+    });
+    await fireEvent.click(connect);
+    expect(connections().startDirectCatalog).toHaveBeenCalledWith(
+      "home-assistant",
+      "home-assistant",
+      "https://home.example.test",
+    );
+  });
+
+  it("keeps the own-app guide next to the sign-in form of a catalog flow", () => {
+    renderDialog({
+      ...BASE,
+      stage: "choose-method",
+      canChooseMethod: true,
+      redirectUrl: DIRECT_REDIRECT_URL,
+      config: {
+        form: "login",
+        headers: [],
+        clientId: null,
+        hasClientSecret: false,
+        authorizationServer: "https://accounts.google.com",
+        scopes: "https://www.googleapis.com/auth/gmail.readonly",
+      },
+    });
+    expect(screen.getByRole("region", { name: "Create your app at Google" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Provider address" })).toHaveValue(
+      "https://accounts.google.com",
+    );
+  });
+
+  it("connects a risky server only once its risk is accepted", async () => {
+    renderDialog({
+      ...BASE,
+      stage: "preview",
+      catalog: { entryId: "stripe", serverId: "stripe" },
+      preview: RISKY_PREVIEW,
+    });
+    const connect = screen.getByRole("button", { name: "Connect" });
+    expect(connect).toBeDisabled();
+    await fireEvent.click(screen.getByRole("checkbox", { name: "I accept this risk" }));
+    expect(connect).not.toBeDisabled();
+    await fireEvent.click(connect);
+    expect(connections().confirmDirect).toHaveBeenCalledWith("flow_catalog", true);
+  });
+});

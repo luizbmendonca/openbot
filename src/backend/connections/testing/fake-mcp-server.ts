@@ -174,6 +174,11 @@ export interface FakeMcpOptions {
   interactive?: boolean;
   /** Adds a read_document tool that reads these synthetic documents (by name). */
   documents?: Record<string, string>;
+  /**
+   * Sign-in modes: initialize and tools/list answer without a sign-in, and only tools/call asks
+   * for one (401 naming the resource metadata), like Google's MCP servers.
+   */
+  openListing?: boolean;
 }
 
 /** A real MCP server (SDK McpServer) on 127.0.0.1:0 for tests of direct connections. */
@@ -535,7 +540,24 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     }
     const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
     const signedIn = bearer === fake.key || (oauthMode() && fake.oauth.accessTokens.has(bearer));
-    if ((oauthMode() || fake.mode === "no-registration") && !signedIn) {
+    let body: unknown;
+    let bodyRead = false;
+    let listingOnly = false;
+    if (options.openListing && !signedIn && request.method === "POST") {
+      body = await readJson(request);
+      bodyRead = true;
+      const messages = Array.isArray(body) ? body : [body];
+      listingOnly = messages.every((message) => {
+        const method = (message as { method?: unknown } | null)?.method;
+        return (
+          typeof method === "string" &&
+          (method === "initialize" ||
+            method === "tools/list" ||
+            method.startsWith("notifications/"))
+        );
+      });
+    }
+    if ((oauthMode() || fake.mode === "no-registration") && !signedIn && !listingOnly) {
       const scope = options.challengeScope ? `, scope="${options.challengeScope}"` : "";
       response.setHeader(
         "www-authenticate",
@@ -600,7 +622,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     await transport.handleRequest(
       request,
       response,
-      request.method === "POST" ? await readJson(request) : undefined,
+      bodyRead ? body : request.method === "POST" ? await readJson(request) : undefined,
     );
   };
 

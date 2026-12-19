@@ -63,6 +63,7 @@ export const IPC_CHANNELS = {
   connectionsReviewOrigin: "connections:review-origin",
   connectionsDiscoverOrigins: "connections:discover-origins",
   connectionsDirectStart: "connections:direct-start",
+  connectionsDirectStartCatalog: "connections:direct-start-catalog",
   connectionsDirectSubmitSecret: "connections:direct-submit-secret",
   connectionsDirectLogin: "connections:direct-login",
   connectionsDirectConfigure: "connections:direct-configure",
@@ -1345,6 +1346,15 @@ export interface ConnectionsDesktopApi {
   discoverOrigins: () => Promise<OriginDiscovery>;
   /** Starts adding a server by address (or command); replaces any flow in progress. */
   startDirect: (target: string) => Promise<DirectAddSnapshot>;
+  /**
+   * Starts the same add flow for a server of the catalog of known services, by ids only. answer is
+   * what the server asks of the person (their instance's https address, a folder), never a secret.
+   */
+  startDirectCatalog: (
+    entryId: string,
+    serverId: string,
+    answer?: string,
+  ) => Promise<DirectAddSnapshot>;
   /** Sends a key from the secure field; it goes to the vault on save and never comes back. */
   submitDirectSecret: (flowId: string, input: DirectSecretInput) => Promise<DirectAddSnapshot>;
   /** Signs in through the browser; the tokens go to the vault on save and never come back. */
@@ -1354,8 +1364,11 @@ export interface ConnectionsDesktopApi {
    * client); header values and the client secret go to the vault on save and never come back.
    */
   configureDirect: (flowId: string, input: DirectConfigureInput) => Promise<DirectAddSnapshot>;
-  /** Confirms the current step: an open server, or the preview (which saves and tests it). */
-  confirmDirect: (flowId: string) => Promise<DirectConfirmResult>;
+  /**
+   * Confirms the current step: an open server, or the preview (which saves and tests it).
+   * acceptRisk: the person ticked the risk of a catalog server; its preview is not saved without.
+   */
+  confirmDirect: (flowId: string, acceptRisk?: boolean) => Promise<DirectConfirmResult>;
   /** Cancels the flow; nothing it gathered is saved. */
   cancelDirect: (flowId: string) => Promise<void>;
   /** Starts the same add flow for an existing direct connection, to replace its access. */
@@ -1418,6 +1431,14 @@ export interface DirectAddSnapshot {
   editOf: string | null;
   /** Which step the error belongs to; null when there is no error or it is general. */
   errorStep: DirectErrorStep | null;
+  /** The catalog server this flow connects, when it started from the catalog. */
+  catalog?: DirectCatalogRef | null;
+}
+
+/** A server of the catalog of known services, by ids (see shared/service-catalog). */
+export interface DirectCatalogRef {
+  entryId: string;
+  serverId: string;
 }
 
 /** The step a direct add error belongs to, so the dialog can name it. */
