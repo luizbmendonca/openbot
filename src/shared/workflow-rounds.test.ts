@@ -1,0 +1,341 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import type { DailySchedule } from "./routines";
+import { addDays, instantsOfWall, timeOfMinute, wallOfDate, weekdayOf } from "./schedule-time";
+import {
+  defaultRoundSettings,
+  describeNextRound,
+  dueRound,
+  instantOnDate,
+  nextMeeting,
+  parseDailyIdentity,
+  type RoundSource,
+  referenceDate,
+  roundOfOccurrence,
+  roundPlan,
+  roundSourceIssue,
+  slotOnReferenceDate,
+  weekdayList,
+} from "./workflow-rounds";
+
+const at = (instant: string) => Date.parse(instant);
+
+function daily(time: string, zone = "UTC", days?: number[]): DailySchedule {
+  return { kind: "daily", times: [time], zone, ...(days ? { days } : {}), missed: "ask" };
+}
+
+function source(routineId: string, schedule: DailySchedule, name = routineId) {
+  return { routineId, schedule, name };
+}
+
+describe("schedule-time", () => {
+  it("does date arithmetic on wall dates", () => {
+    expect(addDays("2026-12-31", 1)).toBe("2027-01-01");
+    expect(addDays("2026-03-01", -1)).toBe("2026-02-28");
+    // 2026-12-21 is a Monday.
+    expect(weekdayOf("2026-12-21")).toBe(1);
+    expect(timeOfMinute(0)).toBe("00:00");
+    expect(timeOfMinute(23 * 60 + 59)).toBe("23:59");
+  });
+
+  it("finds no instant in a DST forward gap and two for a repeated wall time", () => {
+    const zone = "America/New_York";
+    const gap = wallOfDate("2026-03-08") + (2 * 60 + 30) * 60_000;
+    expect(instantsOfWall(gap, zone)).toEqual([]);
+    const repeated = wallOfDate("2026-11-01") + 90 * 60_000;
+    expect(instantsOfWall(repeated, zone)).toEqual([
+      at("2026-11-01T05:30:00Z"),
+      at("2026-11-01T06:30:00Z"),
+    ]);
+    const plain = wallOfDate("2026-12-21") + 9 * 60 * 60_000;
+    expect(instantsOfWall(plain, zone)).toEqual([at("2026-12-21T14:00:00Z")]);
+  });
+});
+
+describe("roundSourceIssue", () => {
+  const now = at("2026-12-20T12:00:00Z");
+  it("accepts only a daily routine with one time that has not ended", () => {
+    expect(roundSourceIssue({ schedule: daily("07:00"), endsAt: null }, now)).toBeNull();
+    expect(roundSourceIssue({ schedule: daily("07:00"), endsAt: now + 1 }, now)).toBeNull();
+    expect(roundSourceIssue({ schedule: null, endsAt: null }, now)).toContain("no schedule");
+    expect(
+      roundSourceIssue(
+        { schedule: { ...daily("07:00"), times: ["07:00", "19:00"] }, endsAt: null },
+        now,
+      ),
+    ).toContain("runs 2 times a day");
+    expect(
+      roundSourceIssue(
+        {
+          schedule: { kind: "interval", everyMinutes: 60, zone: "UTC", missed: "ask" },
+          endsAt: null,
+        },
+        now,
+      ),
+    ).toContain("intervals");
+    expect(
+      roundSourceIssue(
+        {
+          schedule: {
+            kind: "random",
+            count: 1,
+            window: { start: "09:00", end: "10:00" },
+            zone: "UTC",
+            missed: "ask",
+          },
+          endsAt: null,
+        },
+        now,
+      ),
+    ).toContain("random");
+    expect(roundSourceIssue({ schedule: daily("07:00"), endsAt: now }, now)).toContain("ended");
+  });
+});
+
+describe("slotOnReferenceDate and referenceDate", () => {
+  it("gives the slot of the date, named as the routine's occurrence", () => {
+    const slot = slotOnReferenceDate(
+      { routineId: "a", schedule: daily("07:00", "America/Sao_Paulo") },
+      "2026-12-21",
+      "America/Sao_Paulo",
+    );
+    expect(slot).toEqual({
+      routineId: "a",
+      identity: "daily.America/Sao_Paulo.2026-12-21 07:00",
+      instant: at("2026-12-21T10:00:00Z"),
+    });
+    expect(referenceDate(at("2026-12-21T02:00:00Z"), "America/Sao_Paulo")).toBe("2026-12-20");
+  });
+
+  it("puts a routine of another zone on the reference date its instant falls on", () => {
+    // Tokyo 08:00 on Tuesday Dec 22 is 20:00 on Monday Dec 21 in São Paulo.
+    const tokyo: RoundSource = { routineId: "t", schedule: daily("08:00", "Asia/Tokyo", [2]) };
+    expect(slotOnReferenceDate(tokyo, "2026-12-21", "America/Sao_Paulo")).toEqual({
+      routineId: "t",
+      identity: "daily.Asia/Tokyo.2026-12-22 08:00",
+      instant: at("2026-12-21T23:00:00Z"),
+    });
+    // Its weekday filter is read in its own zone: Tuesday there, Monday in the reference zone.
+    expect(slotOnReferenceDate(tokyo, "2026-12-22", "America/Sao_Paulo")).toBeNull();
+    expect(referenceDate(at("2026-12-21T23:00:00Z"), "America/Sao_Paulo")).toBe("2026-12-21");
+  });
+
+  it("has no slot on a DST forward day when the time does not exist, and one on a backward day", () => {
+    const zone = "America/New_York";
+    const skipped: RoundSource = { routineId: "a", schedule: daily("02:30", zone) };
+    expect(slotOnReferenceDate(skipped, "2026-03-08", zone)).toBeNull();
+    expect(slotOnReferenceDate(skipped, "2026-03-09", zone)?.instant).toBe(
+      at("2026-03-09T06:30:00Z"),
+    );
+    const repeated: RoundSource = { routineId: "b", schedule: daily("01:30", zone) };
+    const slot = slotOnReferenceDate(repeated, "2026-11-01", zone);
+    expect(slot).toEqual({
+      routineId: "b",
+      identity: "daily.America/New_York.2026-11-01 01:30",
+      instant: at("2026-11-01T05:30:00Z"),
+    });
+  });
+});
+
+describe("instantOnDate", () => {
+  it("moves a deadline inside a DST gap to the same reading after it", () => {
+    const zone = "America/New_York";
+    expect(instantOnDate("2026-03-08", "02:30", zone)).toBe(at("2026-03-08T07:30:00Z"));
+    expect(instantOnDate("2026-03-08", "09:00", zone)).toBe(at("2026-03-08T13:00:00Z"));
+    expect(instantOnDate("2026-11-01", "01:30", zone)).toBe(at("2026-11-01T05:30:00Z"));
+  });
+});
+
+describe("nextMeeting and dueRound", () => {
+  const zone = "America/Sao_Paulo";
+  const sources = [
+    { routineId: "a", schedule: daily("07:00", zone) },
+    { routineId: "b", schedule: daily("08:00", zone) },
+  ];
+  const settings = { zone, deadline: "09:00" };
+
+  it("opens at the first time of the next date both run, and is cut by the round after it", () => {
+    const before = nextMeeting(sources, settings, at("2026-12-21T09:00:00Z"));
+    expect(before).toEqual({
+      date: "2026-12-21",
+      slots: [
+        {
+          routineId: "a",
+          identity: `daily.${zone}.2026-12-21 07:00`,
+          instant: at("2026-12-21T10:00:00Z"),
+        },
+        {
+          routineId: "b",
+          identity: `daily.${zone}.2026-12-21 08:00`,
+          instant: at("2026-12-21T11:00:00Z"),
+        },
+      ],
+      opensAt: at("2026-12-21T10:00:00Z"),
+      deadlineAt: at("2026-12-21T12:00:00Z"),
+      cutAt: at("2026-12-22T10:00:00Z"),
+    });
+    // At the opening itself the next round is tomorrow's.
+    expect(nextMeeting(sources, settings, at("2026-12-21T10:00:00Z"))?.date).toBe("2026-12-22");
+  });
+
+  it("meets only on the weekdays every routine runs, and never when they share none", () => {
+    const weekdays = [
+      { routineId: "a", schedule: daily("07:00", zone, [1, 3, 5]) },
+      { routineId: "b", schedule: daily("08:00", zone, [1, 2, 3, 4, 5]) },
+    ];
+    // Tuesday Dec 22, after Monday's opening: the next is Wednesday.
+    const next = nextMeeting(weekdays, settings, at("2026-12-22T00:00:00Z"));
+    expect(next?.date).toBe("2026-12-23");
+    expect(next?.cutAt).toBe(at("2026-12-25T10:00:00Z"));
+    const apart = [
+      { routineId: "a", schedule: daily("07:00", zone, [1]) },
+      { routineId: "b", schedule: daily("08:00", zone, [2]) },
+    ];
+    expect(nextMeeting(apart, settings, at("2026-12-21T00:00:00Z"))).toBeNull();
+  });
+
+  it("finds the round due now, from the activation on and within the lookback", () => {
+    const since = at("2026-12-18T12:00:00Z");
+    const due = dueRound(sources, settings, at("2026-12-21T10:30:00Z"), since);
+    expect(due?.round.date).toBe("2026-12-21");
+    expect(due?.round.cutAt).toBe(at("2026-12-22T10:00:00Z"));
+    // Dec 18 opened before the activation; Dec 19 and 20 came due without opening.
+    expect(due?.earlier).toEqual(["2026-12-19", "2026-12-20"]);
+    // Before today's opening the due round is yesterday's.
+    expect(dueRound(sources, settings, at("2026-12-21T09:59:00Z"), since)?.round.date).toBe(
+      "2026-12-20",
+    );
+    // Nothing came due since the activation.
+    expect(
+      dueRound(sources, settings, at("2026-12-21T09:59:00Z"), at("2026-12-21T09:00:00Z")),
+    ).toBeNull();
+    // At most three days back.
+    const longAgo = dueRound(
+      sources,
+      settings,
+      at("2026-12-21T10:30:00Z"),
+      at("2026-12-01T00:00:00Z"),
+    );
+    expect(longAgo?.earlier).toEqual(["2026-12-19", "2026-12-20"]);
+  });
+});
+
+describe("defaultRoundSettings, roundPlan and the preview", () => {
+  const zone = "America/Sao_Paulo";
+  const now = at("2026-12-21T09:00:00Z");
+
+  it("proposes the first routine's zone and the latest time plus an hour", () => {
+    const sources = [
+      { routineId: "a", schedule: daily("07:00", zone) },
+      { routineId: "b", schedule: daily("08:00", "UTC") },
+    ];
+    // UTC 08:00 is 05:00 in São Paulo: the latest is A's 07:00.
+    expect(defaultRoundSettings(sources, now)).toEqual({ zone, deadline: "08:00" });
+    expect(
+      defaultRoundSettings(
+        [
+          { routineId: "a", schedule: daily("07:00", zone) },
+          { routineId: "b", schedule: daily("23:30", zone) },
+        ],
+        now,
+      ),
+    ).toEqual({ zone, deadline: "23:59" });
+    expect(defaultRoundSettings([], now)).toBeNull();
+  });
+
+  it("previews the next round and blocks nothing for a sound plan", () => {
+    const sources = [
+      source("a", daily("07:00", zone), "A"),
+      source("b", daily("08:00", zone), "B"),
+    ];
+    const settings = { zone, deadline: "09:00" };
+    const plan = roundPlan(sources, settings, now);
+    expect(plan.block).toBeNull();
+    expect(plan.warnings).toEqual([]);
+    expect(plan.meetingDays).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(describeNextRound(plan.next as never, ["A", "B"], settings)).toBe(
+      "Next round: Mon, Dec 21 — “A” 07:00, “B” 08:00 · deadline 09:00",
+    );
+  });
+
+  it("warns when a time is at or after the deadline and when the days differ", () => {
+    const sources = [
+      source("a", daily("07:00", zone, [1, 3, 5]), "A"),
+      source("b", daily("08:00", zone), "B"),
+    ];
+    const plan = roundPlan(sources, { zone, deadline: "08:00" }, now);
+    expect(plan.block).toBeNull();
+    expect(plan.warnings).toEqual([
+      expect.stringContaining("“B” runs at 08:00, at or after the deadline (08:00)"),
+      "These routines do not run on the same days. A round opens only on the days they share: Mon, Wed and Fri.",
+    ]);
+  });
+
+  it("blocks when the routines never meet or the deadline is not after the first time", () => {
+    const apart = [
+      source("a", daily("07:00", zone, [1]), "A"),
+      source("b", daily("08:00", zone, [2]), "B"),
+    ];
+    expect(roundPlan(apart, { zone, deadline: "09:00" }, now).block).toContain(
+      "never run on the same day",
+    );
+    const sources = [
+      source("a", daily("07:00", zone), "A"),
+      source("b", daily("08:00", zone), "B"),
+    ];
+    expect(roundPlan(sources, { zone, deadline: "07:00" }, now).block).toBe(
+      "The deadline (07:00) must be after the first scheduled time (07:00).",
+    );
+    expect(roundPlan(sources, { zone, deadline: "06:00" }, now).block).toContain("must be after");
+  });
+
+  it("names weekdays", () => {
+    expect(weekdayList([1, 3, 5])).toBe("Mon, Wed and Fri");
+    expect(weekdayList([0, 1, 2, 3, 4, 5, 6])).toBe("every day");
+    expect(weekdayList([2])).toBe("Tue");
+  });
+});
+
+describe("roundOfOccurrence", () => {
+  const zone = "America/Sao_Paulo";
+  const routineIds = ["a", "b"];
+
+  it("dates a daily slot by its instant in the reference zone", () => {
+    expect(
+      roundOfOccurrence(
+        { routineId: "a", identity: "daily.Asia/Tokyo.2026-12-22 08:00" },
+        routineIds,
+        zone,
+      ),
+    ).toEqual({ kind: "slot", date: "2026-12-21", instant: at("2026-12-21T23:00:00Z") });
+    expect(parseDailyIdentity("daily.America/Sao_Paulo.2026-12-21 07:00")).toEqual({
+      zone,
+      date: "2026-12-21",
+      time: "07:00",
+      instant: at("2026-12-21T10:00:00Z"),
+    });
+    expect(parseDailyIdentity("daily.Not/AZone.2026-12-21 07:00")).toBeNull();
+  });
+
+  it("takes a manual run only when a round asked for it, and nothing else", () => {
+    const reruns = new Set(["request-1"]);
+    expect(
+      roundOfOccurrence({ routineId: "b", identity: "manual.request-1" }, routineIds, zone, reruns),
+    ).toEqual({ kind: "rerun", requestId: "request-1" });
+    for (const identity of [
+      "manual.request-2",
+      "webhook.event-1",
+      "interval.UTC.2026-12-21 07:00",
+      "random.UTC.2026-12-21 07:00",
+    ]) {
+      expect(roundOfOccurrence({ routineId: "a", identity }, routineIds, zone, reruns)).toBeNull();
+    }
+    expect(
+      roundOfOccurrence(
+        { routineId: "c", identity: "daily.UTC.2026-12-21 07:00" },
+        routineIds,
+        zone,
+      ),
+    ).toBeNull();
+  });
+});
