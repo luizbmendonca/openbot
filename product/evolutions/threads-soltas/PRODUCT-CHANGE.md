@@ -155,5 +155,6 @@ thread em agente.
 
 ## Decisão do owner
 
-O owner pediu a definição em 19/12/2026 e, no mesmo dia, decidiu que a thread com agente tem
-histórico próprio. A recomendação é seguir com a fase 01.
+`proceed`. O owner pediu a definição em 19/12/2026 e, no mesmo dia, decidiu que a thread com
+agente tem histórico próprio, aprovou a definição e escolheu começar pela fase 01. Ele também
+decidiu deixar o chat em grupo fora desta entrega, embora ache a ideia boa para depois.
