@@ -185,13 +185,17 @@ function meetingOn(
   };
 }
 
-/** The first meeting date strictly after `date`, within the search, with its opening. */
+/**
+ * The first meeting date strictly after `date`, with its opening, looked for over a year: when a
+ * clock change pauses the rounds part of the year, the last round before the pause is cut by the
+ * first one after it.
+ */
 function followingMeeting(
   sources: readonly RoundSource[],
   settings: WorkflowRoundSettings,
   date: string,
 ): Omit<RoundMeeting, "cutAt"> | null {
-  for (let day = 1; day <= ROUND_SEARCH_DAYS; day += 1) {
+  for (let day = 1; day <= ROUND_PLAN_DAYS; day += 1) {
     const meeting = meetingOn(sources, settings, addDays(date, day));
     if (meeting) return meeting;
   }
@@ -210,19 +214,22 @@ export function roundOnDate(
 }
 
 /**
- * The next round that opens after `after`, looking ROUND_SEARCH_DAYS ahead of its reference date;
- * null when the routines never meet in that time.
+ * The next round that opens after `after`, looking `days` (ROUND_SEARCH_DAYS by default) ahead of
+ * its reference date; null when the routines never meet in that time.
  */
 export function nextMeeting(
   sources: readonly RoundSource[],
   settings: WorkflowRoundSettings,
   after: number,
+  days: number = ROUND_SEARCH_DAYS,
 ): RoundMeeting | null {
   if (!sources.length) return null;
   const today = referenceDate(after, settings.zone);
-  for (let day = 0; day <= ROUND_SEARCH_DAYS; day += 1) {
-    const round = roundOnDate(sources, settings, addDays(today, day));
-    if (round && round.opensAt > after) return round;
+  for (let day = 0; day <= days; day += 1) {
+    const date = addDays(today, day);
+    const meeting = meetingOn(sources, settings, date);
+    if (!meeting || meeting.opensAt <= after) continue;
+    return { ...meeting, cutAt: followingMeeting(sources, settings, date)?.opensAt ?? null };
   }
   return null;
 }
@@ -401,24 +408,87 @@ function shiftedDates(
   return { none: [...none].sort(), twice: [...twice].sort() };
 }
 
+/** A stretch of the plan's year without rounds: no meeting date after `after` until `until`. */
+interface RoundPause {
+  /** The last meeting date before it; null when it starts with the plan. */
+  after: string | null;
+  /** The first meeting date after it; null when none comes within a year of `after`. */
+  until: string | null;
+}
+
+/**
+ * The stretches of more than ROUND_SEARCH_DAYS without a meeting date over the plan's year, from
+ * `start`. A weekly schedule meets on the same weekdays all year unless a clock change moves one
+ * routine against the others: then the routines may share no day for part of the year, and no
+ * round opens until they share one again. A pause that ends the year is the one that starts it a
+ * year later, so it is only reported when the year does not start with one.
+ */
+function roundPauses(
+  sources: readonly RoundSource[],
+  settings: WorkflowRoundSettings,
+  start: string,
+): RoundPause[] {
+  const dates: string[] = [];
+  for (let day = 0; day <= ROUND_PLAN_DAYS; day += 1) {
+    const date = addDays(start, day);
+    if (meetingSlots(sources, date, settings.zone)) dates.push(date);
+  }
+  const [first] = dates;
+  if (!first) return [];
+  const apart = (from: string, to: string) =>
+    Math.round((wallOfDate(to) - wallOfDate(from)) / DAY) > ROUND_SEARCH_DAYS;
+  const pauses: RoundPause[] = [];
+  if (apart(start, first)) pauses.push({ after: null, until: first });
+  dates.forEach((date, index) => {
+    const previous = dates[index - 1];
+    if (previous && apart(previous, date)) pauses.push({ after: previous, until: date });
+  });
+  const last = dates[dates.length - 1];
+  if (!pauses.length || pauses[0].after !== null) {
+    if (apart(last, addDays(start, ROUND_PLAN_DAYS))) {
+      pauses.push({ after: last, until: followingMeeting(sources, settings, last)?.date ?? null });
+    }
+  }
+  return pauses;
+}
+
+/** The warning of a pause of the rounds, in words for the person; years other than start's named. */
+function pauseWarning({ after, until }: RoundPause, start: string): string {
+  const day = (date: string) =>
+    date.slice(0, 4) === start.slice(0, 4)
+      ? formatRoundDate(date)
+      : `${formatRoundDate(date)}, ${date.slice(0, 4)}`;
+  const cause = "a clock change keeps these routines from running on the same day";
+  if (after === null) {
+    return `Rounds pause part of the year: until ${day(until ?? "")}, ${cause}, so no round opens before then.`;
+  }
+  if (until === null) {
+    return `Rounds stop after ${day(after)}: ${cause}, so no round opens after it.`;
+  }
+  return `Rounds pause part of the year: after ${day(after)}, ${cause} until ${day(until)}, so no round opens in between.`;
+}
+
 /**
  * The next round and what to know before activating, over the next ROUND_PLAN_DAYS: clock changes
  * of the zones involved can move a routine against the others and against the deadline part of
- * the year. Blocks when the routines never run on the same reference day, or when the deadline is
- * at or before the first scheduled time of any round in that year. Warns when a routine's time is
- * at or after the deadline (always, or after a clock change), when the routines do not run on the
- * same days (rounds open only on the days they share), and when a clock change leaves a routine
- * no run on a reference date (no round that day) or two (only the first counts).
+ * the year. Blocks when the routines never run on the same reference day within that year, or
+ * when the deadline is at or before the first scheduled time of any round in it. Warns when a
+ * routine's time is at or after the deadline (always, or after a clock change), when the routines
+ * do not run on the same days (rounds open only on the days they share), when a clock change
+ * leaves a routine no run on a reference date (no round that day) or two (only the first counts),
+ * and when it keeps the routines from sharing any day part of the year (no round opens then; the
+ * workflow stays active and the rounds resume by themselves).
  */
 export function roundPlan(
   sources: readonly NamedRoundSource[],
   settings: WorkflowRoundSettings,
   now: number,
 ): RoundPlan {
-  const next = nextMeeting(sources, settings, now);
+  const next = nextMeeting(sources, settings, now, ROUND_PLAN_DAYS);
   const zone = settings.zone;
   const start = referenceDate(now, zone);
-  const week = Array.from({ length: 7 }, (_, index) => addDays(start, index));
+  // The weekdays they share, read from the week of the next round: during a pause they share none.
+  const week = Array.from({ length: 7 }, (_, index) => addDays(next?.date ?? start, index));
   const daysOf = (source: RoundSource) =>
     new Set(
       week
@@ -495,6 +565,9 @@ export function roundPlan(
       `A clock change moves “${source.name}” to another day in ${zone}: ${parts.join("; ")}.`,
     );
   }
+  warnings.push(
+    ...roundPauses(sources, settings, start).map((pause) => pauseWarning(pause, start)),
+  );
   return { next, meetingDays, warnings, block: null };
 }
 
@@ -889,6 +962,10 @@ export function roundSourceView(
   if (askPending(routine, [slot.identity, expected.identity], at)) {
     return { kind: "missed", label: "Missed while Bastion was closed", detail: MISSED_ASK_PENDING };
   }
+  // The routine was saved after its new time had passed: read as the time change that made the
+  // scheduler skip that run. No stored signal tells a schedule change from any later save (a
+  // rename too), so a run missed while Bastion was closed can read "Not run" instead; either way
+  // "Run again" is offered (see rerunSourceBlock).
   if (expected.moved && Date.parse(routine.updatedAt) > at) {
     return {
       kind: "not-run",
@@ -979,7 +1056,8 @@ export function rerunSourceBlock(
   if (askPending(routine, identities, at)) {
     return "The routine asks whether to run its missed run: answer in Routines.";
   }
-  // Its time changed after the new time had passed: that run never comes.
+  // Its time changed after the new time had passed: that run never comes. updatedAt is the only
+  // signal (any later save counts too); it only offers "Run again" sooner than the grace would.
   if (expected.moved && Date.parse(routine.updatedAt) > at) return null;
   const triggered = board.occurrences.some(
     (item) => item.routineId === routineId && identities.includes(item.identity),

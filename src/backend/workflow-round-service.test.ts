@@ -493,6 +493,57 @@ describe("WorkflowService rounds (several routines)", () => {
     expect(rounds(service).map((run) => run.round?.date)).toEqual(["2026-12-29", "2026-12-21"]);
   });
 
+  it("stays active through a pause of the rounds that a clock change makes part of the year", async () => {
+    // Prices at 00:30 London and Stock at 05:00 UTC, on Mondays: they share Mondays in UTC only
+    // while London is on GMT (not from Mar 28 to Oct 31, 2027).
+    schedules["routine-a"] = {
+      kind: "daily",
+      times: ["00:30"],
+      zone: "Europe/London",
+      days: [1],
+      missed: "skip",
+    };
+    schedules["routine-b"] = {
+      kind: "daily",
+      times: ["05:00"],
+      zone: "UTC",
+      days: [1],
+      missed: "skip",
+    };
+    now = at("2027-03-10T00:00:00.000Z");
+    const { service } = await setup();
+    const workflow = await activated(service, { round: { zone: "UTC", deadline: "06:00" } });
+    const review = () =>
+      service.board().workflows.find((candidate) => candidate.id === workflow.id)?.review ?? null;
+    now = at("2027-03-15T00:30:10.000Z");
+    await service.tickRounds();
+    // The season's last round opens like any other, and nothing asks for review.
+    now = at("2027-03-22T00:30:10.000Z");
+    await service.tickRounds();
+    expect(review()).toBeNull();
+    expect(rounds(service).map((run) => [run.round?.date, run.round?.status])).toEqual([
+      ["2027-03-22", "open"],
+      ["2027-03-15", "archived"],
+    ]);
+    expect(rounds(service)[0].round?.cutAt).toBe("2027-11-01T00:30:00.000Z");
+    // In the pause: no round opens and the workflow stays as it is.
+    for (const instant of ["2027-03-29T06:00:00.000Z", "2027-06-07T12:00:00.000Z"]) {
+      now = at(instant);
+      await service.tickRounds();
+      expect(review()).toBeNull();
+      expect(rounds(service)).toHaveLength(2);
+    }
+    // After it, the rounds resume by themselves.
+    now = at("2027-11-01T00:30:10.000Z");
+    await service.tickRounds();
+    expect(review()).toBeNull();
+    expect(rounds(service).map((run) => [run.round?.date, run.round?.status])).toEqual([
+      ["2027-11-01", "open"],
+      ["2027-03-22", "archived"],
+      ["2027-03-15", "archived"],
+    ]);
+  });
+
   it("puts in review, without failing, a stored workflow whose round settings cannot be read", async () => {
     const { service, store } = await setup();
     const sound = await activated(service);

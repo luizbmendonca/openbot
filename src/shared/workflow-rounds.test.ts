@@ -369,6 +369,44 @@ describe("defaultRoundSettings, roundPlan and the preview", () => {
     ).toEqual([]);
   });
 
+  it("warns, without blocking, when a clock change pauses the rounds part of the year", () => {
+    // A at 00:30 London is 00:30 UTC on Mondays in winter, but 23:30 UTC on Sundays in summer
+    // (Mar 28 to Oct 31, 2027): B at 05:00 UTC on Mondays then shares no day with it.
+    const sources = [
+      source("a", daily("00:30", "Europe/London", [1]), "A"),
+      source("b", daily("05:00", "UTC", [1]), "B"),
+    ];
+    const settings = { zone: "UTC", deadline: "06:00" };
+    const pause =
+      "Rounds pause part of the year: after Mon, Mar 22, a clock change keeps these routines from running on the same day until Mon, Nov 1, so no round opens in between.";
+    const march = roundPlan(sources, settings, at("2027-03-10T00:00:00Z"));
+    expect(march.block).toBeNull();
+    expect(march.next?.date).toBe("2027-03-15");
+    expect(march.meetingDays).toEqual([1]);
+    expect(march.warnings).toEqual([pause]);
+    // Once the season's last round opened, the next one is after the pause, not nowhere.
+    const last = roundPlan(sources, settings, at("2027-03-22T00:30:10Z"));
+    expect(last.block).toBeNull();
+    expect(last.next?.date).toBe("2027-11-01");
+    expect(last.warnings).toEqual([pause]);
+    // The last round before the pause is cut by the first after it.
+    const due = dueRound(sources, settings, at("2027-03-22T00:30:10Z"), at("2027-03-10T00:00:00Z"));
+    expect(due?.round.date).toBe("2027-03-22");
+    expect(due?.round.cutAt).toBe(at("2027-11-01T00:30:00Z"));
+    // Activated during the pause: the next round is after it, on the days they share then.
+    const summer = roundPlan(sources, settings, at("2027-06-01T00:00:00Z"));
+    expect(summer.block).toBeNull();
+    expect(summer.next?.date).toBe("2027-11-01");
+    expect(summer.meetingDays).toEqual([1]);
+    expect(summer.warnings).toEqual([
+      "Rounds pause part of the year: until Mon, Nov 1, a clock change keeps these routines from running on the same day, so no round opens before then.",
+    ]);
+    // A pause that starts in another year names it.
+    expect(roundPlan(sources, settings, at("2027-11-02T00:00:00Z")).warnings).toEqual([
+      "Rounds pause part of the year: after Mon, Mar 20, 2028, a clock change keeps these routines from running on the same day until Mon, Oct 30, 2028, so no round opens in between.",
+    ]);
+  });
+
   it("names weekdays", () => {
     expect(weekdayList([1, 3, 5])).toBe("Mon, Wed and Fri");
     expect(weekdayList([0, 1, 2, 3, 4, 5, 6])).toBe("every day");

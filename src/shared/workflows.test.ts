@@ -89,6 +89,8 @@ describe("activationBlock and reviewReason with several routines", () => {
     twice: { kind: "daily", times: ["07:00", "19:00"], zone, missed: "ask" },
     monday: { kind: "daily", times: ["07:00"], zone, days: [1], missed: "ask" },
     tuesday: { kind: "daily", times: ["08:00"], zone, days: [2], missed: "ask" },
+    london: { kind: "daily", times: ["00:30"], zone: "Europe/London", days: [1], missed: "ask" },
+    utc: { kind: "daily", times: ["05:00"], zone: "UTC", days: [1], missed: "ask" },
     manual: null,
   };
   const names: Record<string, string> = {
@@ -97,6 +99,8 @@ describe("activationBlock and reviewReason with several routines", () => {
     twice: "Twice",
     monday: "Monday",
     tuesday: "Tuesday",
+    london: "London",
+    utc: "UTC",
     manual: "By hand",
   };
   const many = {
@@ -188,6 +192,22 @@ describe("activationBlock and reviewReason with several routines", () => {
     expect(draftProblem({ draft: two(["a", "twice"]) }, many, now)).toBe("routine-ineligible");
     // A routine not chosen yet leaves the rounds to activationBlock too.
     expect(reviewReason(two(["a", ""]), many, now)).toBeNull();
+  });
+
+  it("asks no review when a clock change only pauses the rounds part of the year", () => {
+    // London 00:30 on Mondays meets UTC 05:00 on Mondays in winter only (see roundPlan).
+    const seasonal = two(["london", "utc"], { zone: "UTC", deadline: "06:00" });
+    expect(activationBlock(seasonal, many, Date.parse("2027-03-10T00:00:00Z"))).toBeNull();
+    for (const instant of [
+      "2027-03-22T00:30:10Z", // the season's last round just opened
+      "2027-03-22T07:00:00Z",
+      "2027-06-01T00:00:00Z", // in the pause
+      "2027-10-18T00:00:00Z",
+      "2027-11-01T00:30:10Z",
+    ]) {
+      expect(reviewReason(seasonal, many, Date.parse(instant))).toBeNull();
+    }
+    expect(activationBlock(seasonal, many, Date.parse("2027-06-01T00:00:00Z"))).toBeNull();
   });
 
   it("previews a round of several routines in plain words", () => {

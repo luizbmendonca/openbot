@@ -1,7 +1,14 @@
 import type { ConversationSnapshot } from "./ipc";
 import type { Routine } from "./routines";
 import { isTimeZone, minuteOfDay } from "./schedule-time";
-import { type NamedRoundSource, roundPlan, roundSourceIssue, roundState } from "./workflow-rounds";
+import {
+  dueRound,
+  type NamedRoundSource,
+  ROUND_LOOKBACK_MS,
+  roundPlan,
+  roundSourceIssue,
+  roundState,
+} from "./workflow-rounds";
 
 /**
  * What the list shows for a workflow. It is derived (see workflowState): a workflow that asks for
@@ -501,8 +508,9 @@ function roundsBlock(
 /**
  * The review a definition calls for: something it names was deleted, or, when it waits for
  * several routines, one of them no longer runs once a day at one time, or the rounds can no longer
- * run (roundPlan blocks: the routines never meet, or the deadline is not after the first scheduled
- * time; or the round settings are missing or invalid). Unset ids ask for none.
+ * run (roundPlan blocks, counting from the round due now: the routines never meet within a year,
+ * or the deadline is not after the first scheduled time; or the round settings are missing or
+ * invalid). Unset ids ask for none.
  */
 export function reviewReason(
   definition: WorkflowDefinition,
@@ -535,7 +543,12 @@ export function reviewReason(
     return "rounds-blocked";
   }
   try {
-    return roundPlan(sources, round, now).block ? "rounds-blocked" : null;
+    // The round due now (open, or about to open) is not missing: the plan counts from it. And a
+    // pause of the rounds part of the year is no review: the plan blocks only when the routines
+    // share no day within a year.
+    const due = dueRound(sources, round, now, now - ROUND_LOOKBACK_MS);
+    const from = due ? Math.min(now, due.round.opensAt - 1) : now;
+    return roundPlan(sources, round, from).block ? "rounds-blocked" : null;
   } catch {
     return "rounds-blocked";
   }

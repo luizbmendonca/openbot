@@ -1348,6 +1348,29 @@ describe("WorkflowService runs", () => {
     expect(service.board().runs).toHaveLength(MAX_FINISHED_RUNS + 1);
   }, 30_000);
 
+  it("keeps the last complete result only of workflows that still exist", async () => {
+    const steps = fakeSteps();
+    const { service } = await setupRuns(steps);
+    const removed = await activated(service);
+    const gone = await replied(service);
+    steps.end(gone.step.sessionId as string, { status: "completed", text: "Removed one." });
+    await service.idle();
+    await service.remove(removed.id);
+    await activated(service);
+    const kept = await replied(service);
+    steps.end(kept.step.sessionId as string, { status: "completed", text: "Kept." });
+    await service.idle();
+    for (let index = 0; index < MAX_FINISHED_RUNS; index += 1) {
+      now += 1_000;
+      const [run] = await service.openRuns(source());
+      await service.settleInput(run.sourceKey, { state: "failed", reason: "r", whoActs: "w" });
+    }
+    // The removed workflow's result ages out like any finished run; the existing one's stays.
+    expect(service.getRun(gone.id)).toBeNull();
+    expect(service.getRun(kept.id)).toMatchObject({ result: { text: "Kept." } });
+    expect(service.board().runs).toHaveLength(MAX_FINISHED_RUNS + 1);
+  });
+
   it("never drops a completed run whose result is still to be handed to the e-mail", async () => {
     const steps = fakeSteps();
     const { service } = await setupRuns(steps);

@@ -1202,11 +1202,16 @@ function isPrunable(run: WorkflowRun): boolean {
   return !(run.result && run.emailKey && !run.emailHandedAt);
 }
 
-/** The newest run with a result of each workflow: its last complete result, kept for Results. */
-function lastResults(runs: readonly WorkflowRun[]): Set<string> {
+/**
+ * The newest run with a result of each workflow that still exists: its last complete result, kept
+ * for Results. A removed workflow's runs age out of the history like any other finished run, so
+ * removed workflows do not pile up kept results.
+ */
+function lastResults(state: Readonly<WorkflowStoreState>): Set<string> {
+  const existing = new Set(state.workflows.map((workflow) => workflow.id));
   const newest = new Map<string, { id: string; at: string }>();
-  for (const run of runs) {
-    if (run.result === null) continue;
+  for (const run of state.runs) {
+    if (run.result === null || !existing.has(run.workflowId)) continue;
     const kept = newest.get(run.workflowId);
     if (!kept || run.result.at >= kept.at)
       newest.set(run.workflowId, { id: run.id, at: run.result.at });
@@ -1216,11 +1221,12 @@ function lastResults(runs: readonly WorkflowRun[]): Set<string> {
 
 /**
  * Keeps every open run, every completed run whose e-mail send is not known to exist yet, the last
- * complete result of each workflow (however many runs other workflows or its incomplete rounds
- * add), and the newest MAX_FINISHED_RUNS of the other finished ones. Returns the runs dropped.
+ * complete result of each existing workflow (however many runs other workflows or its incomplete
+ * rounds add), and the newest MAX_FINISHED_RUNS of the other finished ones. Returns the runs
+ * dropped.
  */
 function prune(state: WorkflowStoreState): WorkflowRun[] {
-  const last = lastResults(state.runs);
+  const last = lastResults(state);
   const prunable = (run: WorkflowRun) => isPrunable(run) && !last.has(run.id);
   let finished = state.runs.filter(prunable).length;
   const dropped: WorkflowRun[] = [];
