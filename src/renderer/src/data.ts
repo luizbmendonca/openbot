@@ -10,6 +10,7 @@ import {
   type BotAvatarShape,
   type ConversationMessage,
   INSTRUCTIONS_UPDATED_ITEM_TYPE,
+  MEMORY_LOOKUP_ITEM_TYPE,
   type MessageReaction,
 } from "../../shared/ipc";
 
@@ -19,8 +20,14 @@ export const AVATAR_SHAPES: BotAvatarShape[] = [...BOT_AVATAR_SHAPES];
 
 export const AVATAR_COLORS: BotAvatarColor[] = [...BOT_AVATAR_COLORS];
 
-/** `notice` is a discreet centered line, such as "Instructions updated". */
+/** `notice` is a discreet centered line, such as "Instructions updated" or "Consulted memory". */
 export type MessageKind = "text" | "thinking" | "exchange" | "notice";
+
+/** Item types of Bastion's own lines about a conversation: each shows as a `notice`. */
+const NOTICE_ITEM_TYPES = new Set<string>([
+  INSTRUCTIONS_UPDATED_ITEM_TYPE,
+  MEMORY_LOOKUP_ITEM_TYPE,
+]);
 
 export interface BotMessage {
   id: string;
@@ -118,7 +125,7 @@ export function toBotMessage(message: ConversationMessage): BotMessage {
     itemType: message.itemType,
     kind: message.exchange
       ? "exchange"
-      : message.itemType === INSTRUCTIONS_UPDATED_ITEM_TYPE
+      : message.itemType && NOTICE_ITEM_TYPES.has(message.itemType)
         ? "notice"
         : "text",
     senderBotId: exchangeSenderId,

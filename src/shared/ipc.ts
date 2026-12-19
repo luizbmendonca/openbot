@@ -361,6 +361,8 @@ export const AGENT_INSTRUCTIONS_MAX_LENGTH = 8_000;
 export const AGENT_INSTRUCTION_UPDATES_MAX = 50;
 /** `itemType` of the conversation line added when the person edits the prompt. */
 export const INSTRUCTIONS_UPDATED_ITEM_TYPE = "instructionsUpdated";
+/** `itemType` of the conversation line that says the agent looked into its memory in a turn. */
+export const MEMORY_LOOKUP_ITEM_TYPE = "memoryLookup";
 
 export const AGENT_SETUP_STAGES = ["model", "identity", "questions", "review"] as const;
 export type AgentSetupStage = (typeof AGENT_SETUP_STAGES)[number];
