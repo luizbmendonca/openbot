@@ -27,9 +27,9 @@ export const INLINE_SECRET_MESSAGE =
 
 const MAX_COMMAND = 2_000;
 const MAX_ARGS = 100;
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** Names that steer how the command runs, not what it reads: never taken from the person. */
-const RESERVED_ENV =
+export const RESERVED_ENV =
   /^(?:PATH|HOME|USER|LOGNAME|SHELL|TERM|PWD|TMPDIR|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|LD_\w+|DYLD_\w+)$/;
 /** A value that only names a variable, or leaves it to fill in: not a secret. */
 const PLACEHOLDER = /^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^<>]*>|\.\.\.|…)$/;
@@ -224,7 +224,7 @@ export function parseCommand(text: string): CommandSpec {
       display.join(" "),
     );
   }
-  if (words.some((word) => SHELL_SYNTAX.test(word)) || /[`]|\$\(/.test(words.join(" "))) {
+  if (hasShellSyntax(words)) {
     throw new CommandSpecError(
       "Bastion runs one program without a shell. Remove pipes, redirections, ; and && from the command.",
       display.join(" "),
@@ -347,6 +347,24 @@ export function isPinnedImage(image: string): boolean {
   if (colon < 0) return false;
   const tag = last.slice(colon + 1);
   return tag !== "" && tag.toLowerCase() !== "latest";
+}
+
+/** The package a runner (npx, uvx, bunx, pipx run) starts, and the option naming it if any. */
+export function commandPackage(
+  command: string,
+  args: readonly string[],
+): { name: string; version: string | null; explicit: boolean } | null {
+  const runner = runnerOf(command);
+  if (!runner) return null;
+  const pkg = packageOf(runner, args);
+  if (!pkg) return null;
+  const explicit = args.some((arg) => PACKAGE_OPTIONS[runner].has(arg.split("=")[0] as string));
+  return { ...pkg, explicit };
+}
+
+/** Whether the words hold shell syntax (pipes, redirections, ;, &&, `…`, $(…)). */
+export function hasShellSyntax(words: readonly string[]): boolean {
+  return words.some((word) => SHELL_SYNTAX.test(word)) || /[`]|\$\(/.test(words.join(" "));
 }
 
 function runnerOf(command: string): CommandRunner | null {

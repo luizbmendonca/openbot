@@ -592,6 +592,10 @@ textarea {
   color: #ff8278;
 }
 
+.connection-state-origin-changed {
+  color: #e7c27a;
+}
+
 .connections-messages {
   display: flex;
   flex-direction: column;
@@ -6881,6 +6885,36 @@ textarea {
   justify-content: flex-start;
 }
 
+/*
+ * A direct row has up to four actions. Beside the text they took the auto column's full width
+ * first and squeezed the text to a few letters, so they sit on their own line under it.
+ */
+.direct-connection-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "copy state"
+    "actions actions";
+  align-items: start;
+  row-gap: 8px;
+}
+
+.direct-connection-row > .connection-copy {
+  grid-area: copy;
+}
+
+.direct-connection-row > .connection-state {
+  grid-area: state;
+}
+
+.direct-connection-row > .direct-connection-actions {
+  grid-area: actions;
+  justify-content: flex-start;
+}
+
+.direct-connection-access {
+  overflow-wrap: anywhere;
+}
+
 .direct-remove-button {
   color: #ff8278;
 }
@@ -6954,6 +6988,80 @@ textarea {
   resize: vertical;
 }
 
+.direct-add-method {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.direct-add-method fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  border: 1px solid var(--openbot-line);
+  border-radius: 9px;
+  padding: 10px;
+}
+
+.direct-add-method legend {
+  padding: 0 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.direct-add .direct-add-method-choice label {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.direct-add-header-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.direct-add-redirect {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 4px 0 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.direct-add-redirect label {
+  flex: 1;
+}
+
+.direct-add-redirect input {
+  font-family: var(--font-mono, monospace);
+}
+
+.direct-add-manual {
+  margin: 10px 0 0;
+}
+
+.direct-add-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.direct-connection-access {
+  color: var(--text-muted);
+}
+
 .direct-add-waiting {
   display: flex;
   align-items: center;
@@ -6971,6 +7079,22 @@ textarea {
   border-top-color: var(--text-primary);
   border-radius: 50%;
   animation: account-update-spin 800ms linear infinite;
+}
+
+.direct-add-warning {
+  margin: 0 0 8px;
+  border: 1px solid rgba(230, 170, 60, 0.45);
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: rgba(230, 170, 60, 0.1);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.direct-add-step {
+  display: block;
+  margin-bottom: 2px;
+  font-weight: 600;
 }
 
 .direct-add-explanation {
@@ -7095,4 +7219,42 @@ textarea {
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 10px;
+}
+
+/* "Available at origins": one card per origin app, with "Link all" and a row per offered MCP. */
+.connections-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.connections-list .connection-searched {
+  margin: 0 0 10px;
+  padding: 0;
+  border: 0;
+  list-style: none;
+  color: var(--text-muted);
+}
+
+.connection-origin {
+  margin-bottom: 10px;
+  border: 1px solid var(--openbot-line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.connection-origin-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 12px 11px 14px;
+  background: #141414;
+}
+
+.connections-list .connection-origin ul {
+  border: 0;
+  border-top: 1px solid var(--openbot-line);
+  border-radius: 0;
 }

@@ -7,6 +7,21 @@ All notable changes to Bastion will be documented here. The project follows
 
 ### Added
 
+- A workflow can wait for several routines that run once a day: one round per day opens at the
+  first scheduled time, shows "1 of 2" and what is missing, and calls the step once, with every
+  reply, when the last one arrives. Past its deadline a round shows as incomplete; close it without
+  the step, or **Run again** a routine that failed. Results lists incomplete rounds and keeps the
+  last complete result. Days missed while Bastion was closed show as a gap; nothing is caught up.
+
+### Changed
+
+- `workflows.json` is now version 2 (a workflow may have several inputs). It is read from version 1
+  and written as version 2 at the first change; an older Bastion refuses to open it.
+
+## [0.4.0] - 2026-12-19
+
+### Added
+
 - Workflows: when a routine gets its reply, another agent continues the work with it. Create one
   from Workflows in the side menu or from "Use in workflow" on a routine, read the plan in
   plain words, then activate. Later edits stay a draft until activated again. Workflows run only
@@ -18,16 +33,11 @@ All notable changes to Bastion will be documented here. The project follows
   to the step session.
 - A workflow can send each result to your own Gmail, exactly once per run, with a receipt. A send
   cut by a restart is checked in Gmail before anything is sent again.
-- A workflow can wait for several routines that run once a day: one round per day opens at the
-  first scheduled time, shows "1 of 2" and what is missing, and calls the step once, with every
-  reply, when the last one arrives. Past its deadline a round shows as incomplete; close it without
-  the step, or **Run again** a routine that failed. Results lists incomplete rounds and keeps the
-  last complete result. Days missed while Bastion was closed show as a gap; nothing is caught up.
+- Connections: connect an internal or homemade MCP server, and MCP servers from any origin.
+- Claude Haiku 4.5 is listed among the Claude connection's models.
 
 ### Changed
 
-- `workflows.json` is now version 2 (a workflow may have several inputs). It is read from version 1
-  and written as version 2 at the first change; an older Bastion refuses to open it.
 - A side menu of icons at the left edge of the window, always visible, opens Agents, Workflows,
   Routines, Results, Connections (MCP servers), Providers and Email in one click; these left the
   account menu, which keeps usage, updates, backup and feedback. Agents shows or hides the agent

@@ -14,6 +14,7 @@ import type {
   BotSummary,
   BrowserControlState,
   BrowserTab,
+  ConnectionPreview,
   ConnectionSetupSnapshot,
   ConversationSnapshot,
   DirectAddSnapshot,
@@ -147,6 +148,8 @@ export function App() {
   const [connectionsOpen, setConnectionsOpen] = createSignal(false);
   const [connections, setConnections] = createSignal<McpConnection[]>([]);
   const [connectionSetup, setConnectionSetup] = createSignal<ConnectionSetupSnapshot | null>(null);
+  // The connection preview the screen or the assistant opened; it works with the chat closed.
+  const [connectionPreview, setConnectionPreview] = createSignal<ConnectionPreview | null>(null);
   const [directFlow, setDirectFlow] = createSignal<DirectAddSnapshot | null>(null);
   const [routinesOpen, setRoutinesOpen] = createSignal(false);
   const [routineBoard, setRoutineBoard] = createSignal<RoutineBoard | null>(null);
@@ -246,6 +249,14 @@ export function App() {
     void Promise.resolve()
       .then(() => window.openbot.email.board())
       .then(setEmailBoard)
+      .catch(() => undefined);
+    // A connection preview survives a reload of the window: show the current one again (an event
+    // that arrived meanwhile is newer and wins).
+    void Promise.resolve()
+      .then(() => window.openbot.connections?.currentProposal?.())
+      .then((preview) => {
+        if (preview && connectionPreview() === null) setConnectionPreview(preview);
+      })
       .catch(() => undefined);
     // Loaded at once so missed routine runs show on the Routines menu entry.
     void Promise.resolve()
@@ -431,6 +442,9 @@ export function App() {
         return;
       case "connection-setup":
         setConnectionSetup(event.session.open ? event.session : null);
+        return;
+      case "connection-preview":
+        setConnectionPreview(event.preview);
         return;
       case "direct-add":
         setDirectFlow(event.flow);
@@ -1168,6 +1182,7 @@ export function App() {
               agentStatus={agentStatus()}
               connections={connections()}
               setup={connectionSetup()}
+              preview={connectionPreview()}
               onConnectionsChange={setConnections}
               onSetupChange={setConnectionSetup}
               directFlow={directFlow()}

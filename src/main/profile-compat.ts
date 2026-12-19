@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { BOT_STATE_VERSION } from "../backend/bot-store";
 import { BROWSER_STATE_VERSION } from "../backend/browser-state";
 import { CONNECTION_STATE_VERSION } from "../backend/connections/connection-store";
+import { ORIGINS_FILE, ORIGINS_STATE_VERSION } from "../backend/connections/origins/known-origins";
 import { CONVERSATION_LOG_STATE_VERSION } from "../backend/conversation-log-store";
 import { MAILBOX_STATE_VERSION } from "../backend/mailbox-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
@@ -48,6 +49,7 @@ export const PROFILE_STORES: readonly ProfileStore[] = [
   { file: "workflows.json", label: "Workflows", supportedVersion: WORKFLOW_STATE_VERSION },
   { file: "research.json", label: "Research", supportedVersion: RESEARCH_STATE_VERSION },
   { file: "connections.json", label: "Connectors", supportedVersion: CONNECTION_STATE_VERSION },
+  { file: ORIGINS_FILE, label: "Connector origins", supportedVersion: ORIGINS_STATE_VERSION },
   {
     file: "publication.json",
     label: "Email sending",

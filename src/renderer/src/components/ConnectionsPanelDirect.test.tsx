@@ -50,6 +50,8 @@ const DIRECT_HTTP: McpConnection = {
     transport: "streamable-http",
     url: "https://notes.example.test/mcp",
     auth: "oauth",
+    headers: ["X-Proxy-Client", "X-Proxy-Token"],
+    login: { client: "own", clientId: "notes-app-SYNTH" },
   },
   state: "needs-connect",
   failure: "authorization",
@@ -86,6 +88,12 @@ const FLOW: DirectAddSnapshot = {
   preview: null,
   reconnectOf: "conn_notes",
   command: null,
+  canChooseMethod: false,
+  config: null,
+  redirectUrl: null,
+  warning: null,
+  editOf: null,
+  errorStep: null,
 };
 
 let pushFlow: (flow: DirectAddSnapshot | null) => void = () => undefined;
@@ -125,6 +133,24 @@ beforeEach(() => {
         startDirect: vi.fn().mockResolvedValue({ ...FLOW, stage: "probing", reconnectOf: null }),
         cancelDirect: vi.fn().mockResolvedValue(undefined),
         reconnect: vi.fn().mockResolvedValue(FLOW),
+        editDirect: vi.fn().mockResolvedValue({
+          ...FLOW,
+          stage: "choose-method",
+          reconnectOf: null,
+          editOf: "conn_notes",
+          canChooseMethod: true,
+          config: {
+            form: "login",
+            headers: [
+              { name: "X-Proxy-Client", hasValue: true },
+              { name: "X-Proxy-Token", hasValue: true },
+            ],
+            clientId: "notes-app-SYNTH",
+            hasClientSecret: false,
+            authorizationServer: null,
+            scopes: null,
+          },
+        }),
         remove: vi.fn().mockResolvedValue({
           revokeHint: "You may also revoke Bastion's access in the service's settings.",
         }),
@@ -137,13 +163,18 @@ describe("ConnectionsPanel direct connections", () => {
   it("splits connections by origin and shows each direct address or command and state", async () => {
     renderPanel(CODEX_MISSING, [CODEX_CONNECTION, DIRECT_HTTP, DIRECT_COMMAND]);
 
-    const codex = screen.getByRole("list", { name: "Linked from Codex" });
+    const codex = screen.getByRole("list", { name: "Linked to Bastion" });
     expect(within(codex).getByText("Docs")).toBeInTheDocument();
     expect(within(codex).queryByText("Synthetic Notes")).toBeNull();
 
     const direct = screen.getByRole("list", { name: "Configured directly in Bastion" });
     const notes = within(direct).getByText("Synthetic Notes").closest("li") as HTMLElement;
     expect(within(notes).getByText("https://notes.example.test/mcp")).toBeInTheDocument();
+    expect(
+      within(notes).getByText(
+        "Headers: X-Proxy-Client, X-Proxy-Token · Signs in with your app notes-app-SYNTH",
+      ),
+    ).toBeInTheDocument();
     expect(within(notes).getByText("Needs to connect")).toBeInTheDocument();
     expect(
       within(notes).getByRole("button", { name: "Connect again Synthetic Notes" }),
@@ -157,6 +188,73 @@ describe("ConnectionsPanel direct connections", () => {
 
     await fireEvent.click(within(files).getByRole("button", { name: "Retest Synthetic Files" }));
     expect(api().test).toHaveBeenCalledWith("conn_files");
+  });
+
+  it("lays out a direct row with its actions under the text, so the text keeps the width", async () => {
+    renderPanel(CODEX_MISSING, [DIRECT_HTTP]);
+    const direct = screen.getByRole("list", { name: "Configured directly in Bastion" });
+    const row = within(direct).getByText("Synthetic Notes").closest("li") as HTMLElement;
+    expect(row).toHaveClass("connection-row", "direct-connection-row");
+    const children = Array.from(row.children).map((child) => child.className);
+    expect(children).toEqual([
+      "connection-copy",
+      expect.stringContaining("connection-state"),
+      "direct-connection-actions",
+    ]);
+
+    // jsdom does not lay out: check the rules that keep the text column wide.
+    // Vitest does not load CSS (even ?raw): read the file itself (tests run under Node).
+    const fsModule = "node:fs";
+    const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
+      readFileSync: (path: string, encoding: "utf8") => string;
+    };
+    const cwd = (globalThis as unknown as { process: { cwd: () => string } }).process.cwd();
+    const css = readFileSync(`${cwd}/src/renderer/src/styles.css`, "utf8");
+    const rule = (selector: string) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`(^|\\n)${escaped}\\s*\\{([^}]*)\\}`).exec(css)?.[2] ?? "";
+    };
+    const rowRule = rule(".direct-connection-row");
+    expect(rowRule).toContain("grid-template-columns: minmax(0, 1fr) auto;");
+    expect(rowRule).toMatch(/"copy state"\s*"actions actions"/);
+    expect(rule(".direct-connection-row > .direct-connection-actions")).toContain(
+      "grid-area: actions;",
+    );
+    expect(rule(".connection-copy")).toContain("min-width: 0;");
+  });
+
+  it("adds the host to direct connections that share a name", () => {
+    const loopback: McpConnection = {
+      ...DIRECT_HTTP,
+      id: "conn_loop",
+      name: "sample-open",
+      state: "available",
+      failure: null,
+      reason: null,
+      reference: {
+        kind: "direct",
+        transport: "streamable-http",
+        url: "http://127.0.0.1:7402/mcp",
+        auth: "open",
+      },
+    };
+    const lan: McpConnection = {
+      ...loopback,
+      id: "conn_lan",
+      reference: {
+        ...loopback.reference,
+        url: "http://192.168.1.20:7402/mcp",
+      } as typeof loopback.reference,
+    };
+    renderPanel(CODEX_MISSING, [loopback, lan, DIRECT_COMMAND]);
+    const direct = screen.getByRole("list", { name: "Configured directly in Bastion" });
+    expect(within(direct).getByText("sample-open (127.0.0.1:7402)")).toBeInTheDocument();
+    expect(within(direct).getByText("sample-open (192.168.1.20:7402)")).toBeInTheDocument();
+    expect(
+      within(direct).getByRole("button", { name: "Retest sample-open (192.168.1.20:7402)" }),
+    ).toBeInTheDocument();
+    // A unique name stays as it is.
+    expect(within(direct).getByText("Synthetic Files")).toBeInTheDocument();
   });
 
   it("opens Add even when Codex is not ready", async () => {
@@ -213,5 +311,46 @@ describe("ConnectionsPanel direct connections", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText("Synthetic Notes")).toBeNull();
+  });
+
+  it("edits an address connection in place; a command has no Edit", async () => {
+    renderPanel(CODEX_MISSING, [DIRECT_HTTP, DIRECT_COMMAND]);
+    const direct = screen.getByRole("list", { name: "Configured directly in Bastion" });
+    const files = within(direct).getByText("Synthetic Files").closest("li") as HTMLElement;
+    expect(within(files).queryByRole("button", { name: "Edit Synthetic Files" })).toBeNull();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Edit Synthetic Notes" }));
+    expect(api().editDirect).toHaveBeenCalledWith("conn_notes");
+    const dialog = await screen.findByRole("region", { name: "Add a server" });
+    expect(within(dialog).getByRole("heading", { name: "Edit connection" })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Server address")).toHaveValue(
+      "https://notes.example.test/mcp",
+    );
+    expect(within(dialog).getByLabelText("Client ID")).toHaveValue("notes-app-SYNTH");
+    expect(within(dialog).getByLabelText("Header 2 name")).toHaveValue("X-Proxy-Token");
+  });
+
+  it("names a provider and scopes for a sign-in with a client Bastion registered", () => {
+    renderPanel(CODEX_MISSING, [
+      {
+        ...DIRECT_HTTP,
+        reference: {
+          kind: "direct",
+          transport: "streamable-http",
+          url: "https://notes.example.test/mcp",
+          auth: "oauth",
+          login: {
+            client: "registered",
+            clientId: "dcr-client-SYNTH",
+            authorizationServer: "https://login.example.test",
+            scopes: "read write",
+          },
+        },
+      },
+    ]);
+    expect(
+      screen.getByText("Provider: https://login.example.test · Scopes: read write"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Signs in with your app/)).toBeNull();
   });
 });

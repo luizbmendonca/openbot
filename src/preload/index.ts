@@ -118,14 +118,31 @@ const openbotApi: OpenBotDesktopApi = {
     confirmProposal: (proposalId, itemIds) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsConfirmProposal, proposalId, itemIds),
     closeSetup: () => ipcRenderer.invoke(IPC_CHANNELS.connectionsCloseSetup),
+    listOrigins: () => ipcRenderer.invoke(IPC_CHANNELS.connectionsListOrigins),
+    previewOrigin: (originId, keys) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsPreviewOrigin, originId, keys),
+    cancelProposal: (proposalId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsCancelProposal, proposalId),
+    directFromOrigin: (originId, key) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectFromOrigin, originId, key),
+    discoverOrigins: () => ipcRenderer.invoke(IPC_CHANNELS.connectionsDiscoverOrigins),
+    currentProposal: () => ipcRenderer.invoke(IPC_CHANNELS.connectionsCurrentProposal),
+    confirmCommands: (proposalId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsConfirmCommands, proposalId),
+    reviewOrigin: (connectionId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsReviewOrigin, connectionId),
     startDirect: (target) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectStart, target),
     submitDirectSecret: (flowId, input) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectSubmitSecret, flowId, input),
     loginDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectLogin, flowId),
+    configureDirect: (flowId, input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectConfigure, flowId, input),
     confirmDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectConfirm, flowId),
     cancelDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectCancel, flowId),
     reconnect: (connectionId) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsReconnect, connectionId),
+    editDirect: (connectionId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectEdit, connectionId),
     remove: (connectionId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsRemove, connectionId),
   },
   browser: {

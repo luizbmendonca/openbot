@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ConnectionTool, McpConnection } from "../../shared/ipc";
 import { AppServerError } from "../app-server-client";
 import {
   type CodexOriginBridge,
@@ -16,7 +17,13 @@ import {
   toolApp,
 } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
-import { ConnectionsService } from "./connections-service";
+import {
+  ConnectionsClosedError,
+  ConnectionsService,
+  DESCRIBE_BUDGET_CHARS,
+  describeText,
+  LIST_BUDGET_CHARS,
+} from "./connections-service";
 import { hasWriteName, isAutoTestTool, pickTestCandidates } from "./test-candidates";
 
 let root: string;
@@ -26,7 +33,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 describe("ConnectionsService agent tools", () => {
@@ -82,6 +89,7 @@ describe("ConnectionsService agent tools", () => {
           state: "available",
         }),
       ],
+      note: expect.stringContaining("describe_connection_tool"),
     });
     const read = await service.handleTool(
       toolCall("call_connection_tool", {
@@ -94,6 +102,160 @@ describe("ConnectionsService agent tools", () => {
       success: true,
       contentItems: [{ type: "inputText", text: "DOC-SYNTH-42 body" }],
     });
+  });
+});
+
+describe("ConnectionsService list size", () => {
+  function bigTool(server: number, index: number) {
+    return {
+      name: `tool_${server}_${index}`,
+      description: `Synthetic tool ${index} of server ${server}. ${"Explains a lot. ".repeat(60)}`,
+      inputSchema: {
+        type: "object",
+        properties: Object.fromEntries(
+          Array.from({ length: 12 }, (_, key) => [
+            `field_${key}`,
+            { type: "string", description: `Field ${key}. ${"Long text. ".repeat(12)}` },
+          ]),
+        ),
+        required: ["field_0", "field_1"],
+      },
+    };
+  }
+
+  it("keeps list_connections compact and bounded, and describes one tool in full", async () => {
+    const calls: string[] = [];
+    const servers: OriginServer[] = Array.from({ length: 25 }, (_, server) => ({
+      name: `server_${server}`,
+      title: `Server ${server}`,
+      tools: [],
+      unsafeTools: [],
+      needsSignIn: false,
+      toolsError: null,
+    })) as unknown as OriginServer[];
+    const service = await createService(calls, undefined, { servers });
+    const ids: string[] = [];
+    for (let server = 0; server < 25; server += 1) {
+      const saved = await service.save({
+        name: `Server ${server}`,
+        server: `server_${server}`,
+        tools: Array.from({ length: 60 }, (_, index) => bigTool(server, index)),
+        testRead: { tool: `tool_${server}_0`, arguments: {} },
+      });
+      ids.push(saved.id);
+    }
+    // The full records are far larger than what an agent may receive in one tool result.
+    expect(JSON.stringify(service.list()).length).toBeGreaterThan(1_000_000);
+
+    const listed = await service.handleTool(toolCall("list_connections", {}));
+    const raw = (listed.contentItems[0] as { text: string }).text;
+    expect(listed.success).toBe(true);
+    expect(raw.length).toBeLessThanOrEqual(LIST_BUDGET_CHARS);
+    expect(raw).not.toContain("inputSchema");
+    expect(raw).not.toContain("field_5");
+    const parsed = JSON.parse(raw);
+    // Every connection is there, each with some of its tools and a count of the rest.
+    expect(parsed.connections.map((item: { connectionId: string }) => item.connectionId)).toEqual(
+      ids,
+    );
+    for (const item of parsed.connections) {
+      expect(item.tools.length).toBeGreaterThan(0);
+      expect(item.tools.length + (item.toolsOmitted ?? 0)).toBe(60);
+      expect(item.tools[0]).toMatchObject({ required: ["field_0", "field_1"] });
+      expect(item.tools[0].description.length).toBeLessThanOrEqual(160);
+    }
+    expect(parsed.note).toContain("list_connections with a connectionId");
+    expect(parsed.note).toContain("describe_connection_tool");
+
+    // One connection: its own list, still bounded, with more of its tools.
+    const one = await service.handleTool(
+      toolCall("list_connections", { connectionId: ids[3] as string }),
+    );
+    const oneRaw = (one.contentItems[0] as { text: string }).text;
+    expect(oneRaw.length).toBeLessThanOrEqual(LIST_BUDGET_CHARS);
+    const oneParsed = JSON.parse(oneRaw);
+    expect(oneParsed.connections).toHaveLength(1);
+    expect(oneParsed.connections[0].tools).toHaveLength(60);
+
+    // The full schema of one tool, so the agent calls it with the right inputs.
+    const described = await service.handleTool(
+      toolCall("describe_connection_tool", { connectionId: ids[3] as string, tool: "tool_3_42" }),
+    );
+    expect(described.success).toBe(true);
+    const tool = JSON.parse((described.contentItems[0] as { text: string }).text);
+    expect(tool).toMatchObject({
+      connectionId: ids[3],
+      tool: {
+        name: "tool_3_42",
+        inputSchema: { type: "object", required: ["field_0", "field_1"] },
+      },
+    });
+    expect(Object.keys(tool.tool.inputSchema.properties)).toHaveLength(12);
+    expect(tool.tool.description).toContain("Synthetic tool 42 of server 3.");
+
+    const missing = await service.handleTool(
+      toolCall("describe_connection_tool", { connectionId: ids[3] as string, tool: "nope" }),
+    );
+    expect(missing).toMatchObject({ success: false });
+    expect(JSON.stringify(missing)).toContain("no tool named nope");
+    const unknown = await service.handleTool(
+      toolCall("list_connections", { connectionId: "conn_missing" }),
+    );
+    expect(unknown).toMatchObject({ success: false });
+  });
+
+  it("caps describe_connection_tool's answer and says it was cut", () => {
+    const properties: Record<string, unknown> = {};
+    for (let index = 0; index < 3_000; index += 1) {
+      properties[`field_${index}`] = { type: "string", description: `"quoted" ${"x".repeat(40)}` };
+    }
+    const connection = {
+      id: "conn_big",
+      name: "Big",
+      state: "available",
+    } as unknown as McpConnection;
+    const text = describeText(connection, {
+      name: "huge",
+      description: "d".repeat(50_000),
+      inputSchema: { type: "object", properties },
+    } as ConnectionTool);
+    expect(text.length).toBeLessThanOrEqual(DESCRIBE_BUDGET_CHARS);
+    const parsed = JSON.parse(text);
+    expect(parsed.note).toMatch(/^Truncated/);
+    expect(parsed.tool.name).toBe("huge");
+    expect(parsed.tool.inputSchemaText.length).toBeGreaterThan(20_000);
+    expect(parsed.tool.inputSchema).toBeUndefined();
+    // A small tool comes whole, with no note.
+    const small = JSON.parse(
+      describeText(connection, {
+        name: "s",
+        description: "ok",
+        inputSchema: { type: "object" },
+      } as ConnectionTool),
+    );
+    expect(small.note).toBeUndefined();
+    expect(small.tool.inputSchema).toEqual({ type: "object" });
+  });
+
+  it("points a rejected call at describe_connection_tool", async () => {
+    const calls: string[] = [];
+    const service = await createService(calls, undefined, {
+      result: {
+        isError: true,
+        content: [{ type: "text", text: "Invalid arguments: missing required field id" }],
+      },
+    });
+    const saved = await service.save({
+      name: "Docs",
+      server: "docs",
+      tools: [{ name: "read_document", description: "Read a document" }],
+      testRead: { tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
+    });
+    const result = await service.handleTool(
+      toolCall("call_connection_tool", { connectionId: saved.id, tool: "read_document" }),
+    );
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result)).toContain("describe_connection_tool");
   });
 });
 
@@ -313,6 +475,80 @@ describe("ConnectionsService test reads", () => {
     expect(calls).toEqual(["docs.read_document"]);
     await expect(service.test(saved.id)).resolves.toMatchObject({ state: "available" });
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("ConnectionsService stop", () => {
+  it("returns within its deadline and keeps the state a cut-off test read replaced", async () => {
+    const calls: string[] = [];
+    let gate: Promise<void> = Promise.resolve();
+    const service = await createService(calls, () => gate);
+    const saved = await service.save(DOCS);
+    expect(saved).toMatchObject({ state: "available" });
+    const before = service.list()[0];
+
+    // The next read hangs until the Codex client it runs on is stopped, which fails it.
+    let cutOff: (error: Error) => void = () => undefined;
+    gate = new Promise<void>((_resolve, reject) => {
+      cutOff = reject;
+    });
+    const running = service.test(saved.id);
+    await waitFor(() => calls.length === 2);
+    expect(service.list()[0]?.state).toBe("testing");
+
+    const started = Date.now();
+    await service.stop(100);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(service.list()[0]).toEqual(before);
+
+    cutOff(new Error("Codex app-server closed"));
+    await expect(running).resolves.toEqual(before);
+    expect(service.list()[0]).toEqual(before);
+    const reopened = new ConnectionStore(root);
+    await reopened.initialize();
+    expect(reopened.list()[0]).toEqual(before);
+  });
+
+  it("starts no test read or save once stopped", async () => {
+    const calls: string[] = [];
+    const service = await createService(calls);
+    const saved = await service.save(DOCS);
+    await service.stop(100);
+    calls.length = 0;
+
+    await expect(service.test(saved.id)).rejects.toBeInstanceOf(ConnectionsClosedError);
+    await expect(service.save({ ...DOCS, name: "Other" })).rejects.toBeInstanceOf(
+      ConnectionsClosedError,
+    );
+    expect(calls).toEqual([]);
+    expect(service.list()).toEqual([expect.objectContaining({ id: saved.id, state: "available" })]);
+  });
+
+  it("drops a test read still queued behind a stopped one", async () => {
+    const calls: string[] = [];
+    const gate = new Promise<void>(() => undefined);
+    const service = await createService(calls, gate, { servers: [appsOrigin()] });
+    const drive = await service.add({
+      name: "Google Drive",
+      server: "codex_apps",
+      app: { id: "connector_drive", name: "Google Drive" },
+      tools: [{ name: "google_drive_search", description: "Search Drive" }],
+      testRead: { tool: "google_drive_search", arguments: { query: "synthetic" } },
+    });
+    const gmail = await service.add({
+      name: "Gmail",
+      server: "codex_apps",
+      app: { id: "connector_gmail", name: "Gmail" },
+      tools: [{ name: "gmail_search", description: "Search mail" }],
+      testRead: { tool: "gmail_search", arguments: { query: "synthetic" } },
+    });
+    void service.test(drive.id).catch(() => undefined);
+    const queued = service.test(gmail.id);
+    await waitFor(() => calls.length === 1);
+
+    await service.stop(50);
+    await expect(queued).resolves.toMatchObject({ id: gmail.id, state: "testing" });
+    expect(calls).toEqual(["codex_apps.google_drive_search"]);
   });
 });
 
@@ -759,7 +995,7 @@ function appsOrigin(): OriginServer {
 
 async function createService(
   calls: string[],
-  gate?: Promise<void>,
+  gate?: Promise<void> | (() => Promise<void>),
   options: { result?: McpCallResult; servers?: OriginServer[] } = {},
 ): Promise<ConnectionsService> {
   const bridge = {
@@ -778,13 +1014,20 @@ async function createService(
     takeElicitation: () => false,
     callTool: async (server: string, tool: string): Promise<McpCallResult> => {
       calls.push(`${server}.${tool}`);
-      await gate;
+      await (typeof gate === "function" ? gate() : gate);
       return options.result ?? { content: [{ type: "text", text: "DOC-SYNTH-42 body" }] };
     },
   } as unknown as CodexOriginBridge;
   const service = new ConnectionsService(new ConnectionStore(root), bridge, () => undefined);
   await service.initialize();
   return service;
+}
+
+async function waitFor(check: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 200 && !check(); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(check()).toBe(true);
 }
 
 function toolCall(tool: string, args: Record<string, unknown>) {

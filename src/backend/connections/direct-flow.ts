@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
+import { DIRECT_REDIRECT_PORT, directRedirectUrl } from "../../shared/connections";
 import type {
   ConnectionPreview,
   DirectAddSnapshot,
   DirectAddStage,
   DirectAuth,
   DirectCommandView,
+  DirectConfigureInput,
+  DirectConfigView,
   DirectConfirmResult,
+  DirectErrorStep,
   DirectHttpTransport,
+  DirectLoginReference,
   DirectReference,
   DirectSecretInput,
   McpConnection,
@@ -27,26 +32,38 @@ import type {
   DirectStdioTarget,
   DirectToolList,
 } from "./direct-client";
-import { classifyDirectError, scrubText } from "./direct-errors";
+import { classifyDirectError, DirectScopeError, directErrorStep, scrubText } from "./direct-errors";
 import {
   type BrowserLoginOptions,
   DirectLoginError,
   DirectNoRegistrationError,
   DirectRegistrationRefusedError,
+  isAllowedProviderUrl,
   loginWithBrowser,
   type OAuthSecret,
   oauthScrubValues,
+  PROVIDER_ADDRESS_REFUSED,
 } from "./direct-oauth";
 import { type OAuthDiscovery, type ProbeResult, probeServer } from "./direct-probe";
-import { addressSecretId, type DirectSecret, type DirectSecretStore } from "./direct-secrets";
+import {
+  addressSecretId,
+  type DirectSecret,
+  type DirectSecretStore,
+  headersSecretId,
+} from "./direct-secrets";
 import {
   addressFingerprint,
   DirectTargetError,
   type FetchFn,
   guardedFetch,
+  INSECURE_SECRET_ADDRESS,
+  INSECURE_SECRET_REFUSED,
+  INSECURE_WARNING,
   isLocalTarget,
+  maskSecretPath,
   normalizeTarget,
 } from "./direct-url";
+import { saveRenewedSecret } from "./direct-wiring";
 import { redactText } from "./redact";
 import { hasWriteName, pickTestCandidates } from "./test-candidates";
 
@@ -61,7 +78,10 @@ export interface DirectFlowDeps {
   openExternal?: (url: string) => Promise<void>;
   /** The browser sign-in (tests may replace its timeout through loginOptions). */
   login?: (url: string, options: BrowserLoginOptions) => Promise<OAuthSecret>;
-  loginOptions?: Pick<BrowserLoginOptions, "timeoutMs" | "onListening" | "version">;
+  loginOptions?: Pick<
+    BrowserLoginOptions,
+    "timeoutMs" | "onListening" | "version" | "redirectPort"
+  >;
   onChanged: (flow: DirectAddSnapshot | null) => void;
   /** A connection was saved: emit the list, then run its test read. */
   onSaved: (connection: McpConnection) => void;
@@ -74,12 +94,58 @@ interface HttpPlan {
   /** Whether the address carries a credential in its path (kept only in the vault). */
   secretAddress: boolean;
   local: boolean;
+  /** Plain http off this computer: only an open server, nothing secret is sent. */
+  insecure: boolean;
   transport: DirectHttpTransport;
   auth: DirectAuth;
   header?: string;
+  /** Names of the headers sent on every request (auth "headers", or a sign-in's gate). */
+  headers?: string[];
+  /** The person's own sign-in client, when they gave one. */
+  login?: DirectLoginReference;
   /** What the server's challenge said about its sign-in; the login starts from it. */
   oauth?: OAuthDiscovery;
 }
+
+type HttpReference = Exclude<DirectReference, { transport: "stdio" }>;
+
+/** A saved connection's access, read once when the flow starts (kept in memory like typed values). */
+interface SavedAccess {
+  /** The person's own sign-in client and its secret. */
+  client: { client_id: string; client_secret?: string } | null;
+  /** Header values by name (a 02A key counts as its one header). */
+  headers: Record<string, string> | null;
+  /** The saved sign-in (tokens), reused by an edit that keeps the same sign-in. */
+  oauth: OAuthSecret | null;
+}
+
+/** The connection an edit changes: its record as saved and its access. */
+interface EditBase {
+  id: string;
+  reference: HttpReference;
+  /** The full saved address (a secret one from the vault). */
+  url: string;
+  access: SavedAccess;
+  /** The saved address's secret parts, kept out of any text even after the address changes. */
+  addressScrub: string[];
+}
+
+interface LoginSettings {
+  authorizationServer: string | null;
+  scopes: string | null;
+}
+
+/** A connection method the person entered, checked before the flow changes. */
+type ParsedMethod =
+  | { kind: "error"; message: string; step: DirectErrorStep }
+  | { kind: "open" }
+  | { kind: "headers"; headers: Record<string, string> }
+  | {
+      kind: "login";
+      headers: Record<string, string> | null;
+      ownClient: { client_id: string; client_secret?: string } | null;
+      settings: LoginSettings;
+    };
 
 interface FlowState {
   flowId: string;
@@ -106,6 +172,25 @@ interface FlowState {
   login: { abort: AbortController; done: Promise<unknown> } | null;
   /** An address the person has yet to let Bastion contact (an assistant's local proposal). */
   staged: Extract<ReturnType<typeof normalizeTarget>, { kind: "http" }> | null;
+  /** The connection method chosen or suggested (never a secret value). */
+  config: DirectConfigView | null;
+  /** Header values the person entered; kept in memory only until save or cancel. */
+  pendingHeaders: Record<string, string> | null;
+  /** The person's own sign-in client; its secret stays in memory until it lands in the vault. */
+  ownClient: { client_id: string; client_secret?: string } | null;
+  /** The provider the person typed and the scopes they pinned (both optional, not secret). */
+  loginSettings: LoginSettings;
+  /** The connection this flow edits (same id on save); null otherwise. */
+  edit: EditBase | null;
+  /** Whether the pending sign-in is the edited connection's saved one (same client and provider). */
+  reusedSignIn: boolean;
+  /** A renewed saved sign-in being written to the vault; a save waits for it. */
+  keeping: Promise<void> | null;
+  /** The method of the connection this flow connects again, to preselect it; null otherwise. */
+  savedForm: DirectConfigView["form"] | null;
+  /** Header names another program sends to this server (never their values), to prefill. */
+  presetHeaders: string[] | null;
+  errorStep: DirectErrorStep | null;
   /** Set by cancel: a save in progress then undoes what it wrote. */
   cancelled: boolean;
   /** The save in progress; cancel waits for it, so nothing is saved once cancel returns. */
@@ -113,6 +198,10 @@ interface FlowState {
 }
 
 const MAX_KEY_LENGTH = 8_192;
+const MAX_HEADERS = 20;
+const MAX_CLIENT_ID_LENGTH = 512;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: a header value or client id cannot hold control characters.
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const HEADER_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 /** Headers the MCP transport sets itself; a key never goes in them. */
 const RESERVED_HEADERS = new Set([
@@ -135,15 +224,31 @@ export const KEY_EXPLANATION =
 export const LOGIN_EXPLANATION =
   "This server signs in through the browser. You can also use an access key if the service gives you one.";
 export const NO_REGISTRATION_EXPLANATION =
-  "This server signs in through the browser but does not let Bastion register itself. Either the service needs an app you create on its site (a later version of Bastion supports that), or it only accepts clients its vendor approved. Nothing was saved. If the service gives you an access key, you can use it instead.";
+  "This server signs in through the browser but does not let Bastion register itself: sign in with an app you created on the service (its Client ID), or choose another method.";
 export const REGISTRATION_REFUSED_EXPLANATION =
-  "This server signs in through the browser but refused to register Bastion. Either the service needs an app you create on its site (a later version of Bastion supports that), or it only accepts clients its vendor approved. Nothing was saved. If the service gives you an access key, you can use it instead.";
+  "The service refused to register Bastion by itself: sign in with an app you created on the service (its Client ID), or choose another method.";
+export const CHOOSE_METHOD_EXPLANATION =
+  "This server refuses requests without credentials and does not offer a browser sign-in Bastion can find. Choose how it connects: usually headers the service gave you (an access key goes in Authorization).";
+export const OWN_CLIENT_EXPLANATION =
+  "Register the redirect URL below in the app you created on the service, then sign in. Bastion opens the service's sign-in page in your browser.";
+export const HEADERS_THEN_LOGIN_EXPLANATION =
+  "The server accepted the headers and also asks you to sign in through the browser.";
+export const HEADERS_REFUSED =
+  "The server did not accept these headers. Check their names and values and try again.";
+export const OPEN_REFUSED =
+  "The server refused requests without credentials. Choose headers or a browser sign-in.";
 export const COMMAND_EXPLANATION =
   "Bastion will run this command on this computer, with your permissions, when it lists the tools and whenever an agent uses them. Run only commands you trust.";
 export const SECRET_ADDRESS_REFUSED =
   "This address carries a key in its path, and this computer offers no secure storage for it, so Bastion won't save it.";
 export const LOCAL_ADDRESS_EXPLANATION =
   "The assistant proposed an address on this computer or your local network. Bastion contacts it only after you continue.";
+export const EDIT_EXPLANATION =
+  "Change how Bastion connects to this server. Saving tests it again and keeps the same connection; a value left empty keeps the saved one.";
+export const ADDRESS_TAKEN = "Another connection already uses this address.";
+export const EDIT_NOT_ADDRESS =
+  "Enter the server's address (https://…); a local command is not edited here.";
+export const EDIT_GONE = "This connection was removed meanwhile; nothing was saved.";
 export const SAVING_CANCELLED = "The add was cancelled while saving; nothing was saved.";
 export const LOGIN_NOT_AVAILABLE = "This build of Bastion cannot open the browser to sign in.";
 export const LOGIN_NOT_ACCEPTED =
@@ -171,43 +276,27 @@ export class DirectAddFlow {
   /**
    * Starts a flow for a typed address; a flow in progress is cancelled first. With
    * confirmLocal (an assistant's proposal), an address on this computer or the local network is
-   * not contacted until the person continues in the dialog.
+   * not contacted until the person continues in the dialog. headerNames (from another program's
+   * configuration) prefill the header form's names when the server asks for headers or a key.
    */
   async start(
     text: string,
     reconnectOf: string | null = null,
-    options: { confirmLocal?: boolean } = {},
+    options: { confirmLocal?: boolean; headerNames?: readonly string[] } = {},
   ): Promise<DirectAddSnapshot> {
     if (this.#flow) await this.cancel(this.#flow.flowId);
-    const flow: FlowState = {
-      flowId: `direct_${randomUUID()}`,
-      stage: "probing",
-      target: typeof text === "string" ? text.trim().slice(0, 2_000) : "",
-      kind: null,
-      explanation: null,
-      error: null,
-      canUseKey: false,
-      reconnectOf,
-      http: null,
-      command: null,
-      pending: null,
-      scrub: [],
-      addressScrub: [],
-      listed: null,
-      preview: null,
-      abort: new AbortController(),
-      login: null,
-      staged: null,
-      cancelled: false,
-      saving: null,
-    };
+    const flow = newFlow(typeof text === "string" ? text.trim().slice(0, 2_000) : "", reconnectOf);
     this.#flow = flow;
+    const preset = (options.headerNames ?? []).filter(
+      (name) => HEADER_NAME.test(name) && !RESERVED_HEADERS.has(name.toLowerCase()),
+    );
+    if (preset.length) flow.presetHeaders = [...new Set(preset)].slice(0, MAX_HEADERS);
     let target: ReturnType<typeof normalizeTarget>;
     try {
       target = normalizeTarget(text);
     } catch (error) {
       // What was typed may hold a credential: the snapshot keeps only a masked copy.
-      flow.target = redactText(flow.target);
+      flow.target = redactText(maskSecretPath(flow.target).display);
       flow.stage = "failed";
       flow.error =
         error instanceof DirectTargetError ? error.message : "Bastion could not read this address.";
@@ -244,6 +333,10 @@ export class DirectAddFlow {
         return this.#emit(flow);
       }
     }
+    if (reconnectOf) {
+      await this.#loadSaved(flow, reconnectOf);
+      if (this.#flow !== flow) return this.#snapshot(flow);
+    }
     if (options.confirmLocal && target.local) {
       flow.staged = target;
       flow.stage = "confirm-address";
@@ -251,6 +344,125 @@ export class DirectAddFlow {
       return this.#emit(flow);
     }
     return this.#probe(flow, target);
+  }
+
+  /**
+   * Connecting again: the saved way of signing in (own client and its secret, provider, pinned
+   * scopes) and the saved header values are reused, so the person only signs in again. They stay
+   * in memory like values the person typed.
+   */
+  async #loadSaved(flow: FlowState, id: string): Promise<void> {
+    const reference = this.#deps.store.get(id)?.reference;
+    if (reference?.kind !== "direct" || reference.transport === "stdio") return;
+    flow.savedForm =
+      reference.auth === "oauth" ? "login" : reference.auth === "open" ? "open" : "headers";
+    const saved = await this.#readSaved(id, reference);
+    if (reference.auth === "oauth" && reference.login) {
+      flow.loginSettings = loginSettingsOf(reference);
+      flow.ownClient = saved.client;
+    }
+    // A 02A key is asked for again (its own step); only headers the person entered are reused.
+    if (reference.headers?.length) flow.pendingHeaders = saved.headers;
+    flow.scrub = [
+      ...headerScrub(flow.pendingHeaders),
+      ...(flow.ownClient?.client_secret ? [flow.ownClient.client_secret] : []),
+    ];
+  }
+
+  /** A saved connection's access from the vault; what is missing there is left out. */
+  async #readSaved(id: string, reference: HttpReference): Promise<SavedAccess> {
+    const secrets = this.#deps.secrets;
+    const main = await secrets.get(id).catch(() => null);
+    const login = reference.login;
+    let client: SavedAccess["client"] = null;
+    if (reference.auth === "oauth" && login?.client === "own") {
+      const secret =
+        main?.kind === "oauth" &&
+        main.client.client_id === login.clientId &&
+        typeof main.client.client_secret === "string"
+          ? main.client.client_secret
+          : undefined;
+      client = { client_id: login.clientId, ...(secret ? { client_secret: secret } : {}) };
+    }
+    let headers: Record<string, string> | null = null;
+    const names = reference.headers ?? [];
+    if (names.length) {
+      const saved = await secrets.get(headersSecretId(id)).catch(() => null);
+      if (saved?.kind === "headers") {
+        const values: Record<string, string> = {};
+        for (const name of names) {
+          const value = saved.values[name];
+          if (typeof value === "string") values[name] = value;
+        }
+        if (Object.keys(values).length) headers = values;
+      }
+    } else if (reference.auth === "key" && main?.kind === "key") {
+      headers = { [main.header]: main.value };
+    }
+    return {
+      client,
+      headers,
+      oauth: reference.auth === "oauth" && main?.kind === "oauth" ? main : null,
+    };
+  }
+
+  /**
+   * Edits a saved HTTP connection: its method opens prefilled (header names, client, provider,
+   * scopes; never a value), without contacting the server. Saving tests it again and keeps the
+   * same connection; until then its record and vault entries stay as they were.
+   */
+  async edit(connectionId: string, address: string): Promise<DirectAddSnapshot> {
+    const reference = this.#deps.store.get(connectionId)?.reference;
+    if (reference?.kind !== "direct" || reference.transport === "stdio") {
+      throw new Error("Only a server added by its address is edited here.");
+    }
+    if (this.#flow) await this.cancel(this.#flow.flowId);
+    const target = normalizeTarget(address);
+    if (target.kind !== "http") throw new Error(EDIT_NOT_ADDRESS);
+    const flow = newFlow(target.display, null);
+    this.#flow = flow;
+    flow.kind = "http";
+    flow.addressScrub = target.secrets.length ? [target.url, ...target.secrets] : [];
+    const access = await this.#readSaved(connectionId, reference);
+    if (this.#flow !== flow) return this.#snapshot(flow);
+    flow.edit = {
+      id: connectionId,
+      reference: structuredClone(reference),
+      url: target.url,
+      access,
+      addressScrub: [...flow.addressScrub],
+    };
+    flow.http = {
+      url: target.url,
+      display: target.display,
+      secretAddress: target.secrets.length > 0,
+      local: target.local,
+      insecure: target.insecure,
+      transport: reference.transport,
+      auth: reference.auth,
+      ...(reference.header ? { header: reference.header } : {}),
+      ...(reference.headers?.length ? { headers: [...reference.headers] } : {}),
+      ...(reference.login ? { login: { ...reference.login } } : {}),
+    };
+    flow.ownClient = access.client;
+    flow.loginSettings = loginSettingsOf(reference);
+    flow.pendingHeaders = access.headers;
+    flow.scrub = [
+      ...headerScrub(access.headers),
+      ...(access.client?.client_secret ? [access.client.client_secret] : []),
+    ];
+    const form: DirectConfigView["form"] =
+      reference.auth === "oauth" ? "login" : reference.auth === "open" ? "open" : "headers";
+    const names =
+      reference.auth === "key"
+        ? [reference.header ?? "Authorization"]
+        : reference.headers
+          ? [...reference.headers]
+          : [];
+    flow.config = this.#configView(flow, form, names);
+    flow.stage = "choose-method";
+    flow.explanation = EDIT_EXPLANATION;
+    return this.#emit(flow);
   }
 
   /** Probes the address and moves the flow to what the server needs. */
@@ -261,6 +473,7 @@ export class DirectAddFlow {
     flow.stage = "probing";
     flow.explanation = null;
     flow.error = null;
+    flow.errorStep = null;
     this.#emit(flow);
     const probe = this.#deps.probe ?? probeServer;
     const label = hostLabel(target.url);
@@ -278,6 +491,7 @@ export class DirectAddFlow {
         display: target.display,
         secretAddress: target.secrets.length > 0,
         local: target.local,
+        insecure: target.insecure,
       },
       result,
     );
@@ -291,11 +505,15 @@ export class DirectAddFlow {
     if (
       !flow.http ||
       !flow.canUseKey ||
-      !["needs-key", "needs-login", "waiting-browser", "explained"].includes(flow.stage)
+      !["needs-key", "needs-login", "waiting-browser", "explained", "choose-method"].includes(
+        flow.stage,
+      )
     ) {
       throw new Error("This step does not take a key.");
     }
     flow.error = null;
+    flow.errorStep = null;
+    if (flow.http.insecure) return this.#insecureRefused(flow);
     const refusal = this.#deps.secrets.refusal();
     if (refusal) {
       flow.error = refusal;
@@ -323,6 +541,7 @@ export class DirectAddFlow {
       return this.#emit(flow);
     }
     const custom = header && header.toLowerCase() !== "authorization" ? header : null;
+    flow.reusedSignIn = false;
     flow.pending = custom
       ? { kind: "key", header: custom, value: raw }
       : {
@@ -330,10 +549,14 @@ export class DirectAddFlow {
           header: "Authorization",
           value: /^bearer\s/i.test(raw) ? raw : `Bearer ${raw}`,
         };
-    flow.scrub = [raw];
+    flow.scrub = headerScrub({ key: raw });
+    flow.pendingHeaders = null;
+    flow.ownClient = null;
     flow.http = {
       ...flow.http,
       auth: "key",
+      headers: undefined,
+      login: undefined,
       ...(custom ? { header: custom } : { header: undefined }),
     };
     return this.#list(flow);
@@ -381,8 +604,9 @@ export class DirectAddFlow {
   }
 
   /**
-   * Signs in through the browser: a fresh client registration, the sign-in page in the default
-   * browser and a one-shot callback on this computer. The tokens stay in memory until save.
+   * Signs in through the browser: the person's own client (fixed redirect URL) or a fresh client
+   * registration, the sign-in page in the default browser and a one-shot callback on this
+   * computer. The tokens stay in memory until save.
    */
   async login(flowId: string): Promise<DirectAddSnapshot> {
     const flow = this.#require(flowId);
@@ -396,6 +620,8 @@ export class DirectAddFlow {
       flow.stage = "needs-login";
     }
     flow.error = null;
+    flow.errorStep = null;
+    if (flow.http.insecure) return this.#insecureRefused(flow);
     const refusal = this.#deps.secrets.refusal();
     if (refusal) {
       flow.error = refusal;
@@ -407,6 +633,9 @@ export class DirectAddFlow {
       return this.#emit(flow);
     }
     const http = flow.http;
+    const ownClient = flow.ownClient;
+    const settings = { ...flow.loginSettings };
+    const gateHeaders = flow.pendingHeaders ? { ...flow.pendingHeaders } : null;
     const abort = new AbortController();
     let finished: () => void = () => undefined;
     const attempt = {
@@ -426,6 +655,12 @@ export class DirectAddFlow {
           ? { resourceMetadataUrl: http.oauth.resourceMetadataUrl }
           : {}),
         ...(http.oauth?.scope ? { scope: http.oauth.scope } : {}),
+        ...(ownClient ? { client: { ...ownClient } } : {}),
+        ...(settings.authorizationServer
+          ? { authorizationServer: settings.authorizationServer }
+          : {}),
+        ...(settings.scopes ? { pinnedScope: settings.scopes } : {}),
+        ...(gateHeaders ? { gateHeaders } : {}),
         fetch: this.#deps.fetch,
         local: http.local,
         openExternal,
@@ -439,7 +674,10 @@ export class DirectAddFlow {
         error instanceof DirectNoRegistrationError ||
         error instanceof DirectRegistrationRefusedError
       ) {
-        flow.stage = "explained";
+        // No dead end: the person can sign in with an app they created on the service.
+        flow.stage = "choose-method";
+        flow.canUseKey = true;
+        flow.config = this.#configView(flow, "login");
         flow.explanation =
           error instanceof DirectNoRegistrationError
             ? NO_REGISTRATION_EXPLANATION
@@ -447,12 +685,16 @@ export class DirectAddFlow {
         return this.#emit(flow);
       }
       flow.stage = "needs-login";
+      flow.errorStep =
+        error instanceof DirectLoginError ? error.step : (directErrorStep(error) ?? "sign-in");
+      // The client secret, header values and the address's secret parts never reach the text.
+      const scrub = this.#scrub(flow);
       flow.error = scrubText(
         error instanceof DirectLoginError || error instanceof DirectTargetError
           ? error.message
-          : (classifyDirectError(error, hostLabel(http.url)).reason ??
+          : (classifyDirectError(error, hostLabel(http.url), scrub).reason ??
               "The sign-in did not complete. Try again."),
-        flow.addressScrub,
+        scrub,
       );
       return this.#emit(flow);
     } finally {
@@ -460,10 +702,495 @@ export class DirectAddFlow {
     }
     if (this.#flow !== flow || flow.login !== attempt) return this.#snapshot(flow);
     flow.login = null;
+    // A new sign-in: no longer the edited connection's saved one.
+    flow.reusedSignIn = false;
     flow.pending = secret;
-    flow.scrub = oauthScrubValues(secret);
-    flow.http = { ...http, auth: "oauth", header: undefined };
+    flow.scrub = [...oauthScrubValues(secret), ...headerScrub(flow.pendingHeaders)];
+    const typed = {
+      ...(settings.authorizationServer
+        ? { authorizationServer: settings.authorizationServer }
+        : {}),
+      ...(settings.scopes ? { scopes: settings.scopes } : {}),
+    };
+    const registered = typeof secret.client.client_id === "string" ? secret.client.client_id : null;
+    flow.http = {
+      ...http,
+      auth: "oauth",
+      header: undefined,
+      headers: flow.pendingHeaders ? Object.keys(flow.pendingHeaders) : undefined,
+      // The provider and pinned scopes are kept (not secret) to sign in the same way again.
+      login: ownClient
+        ? { client: "own", clientId: ownClient.client_id, ...typed }
+        : Object.keys(typed).length && registered
+          ? { client: "registered", clientId: registered, ...typed }
+          : undefined,
+    };
     return this.#list(flow);
+  }
+
+  /**
+   * Sets how the server connects, chosen by the person: open (lists its tools), headers (checked
+   * against the server, then listed), or a browser sign-in (with their own client, provider or
+   * pinned scopes when they give them). Header values and the client secret stay in memory until
+   * save. What the person entered is checked before anything in the flow changes.
+   */
+  async configure(flowId: string, input: DirectConfigureInput): Promise<DirectAddSnapshot> {
+    const flow = this.#require(flowId);
+    if (!flow.http || !canChooseMethod(flow)) {
+      throw new Error("This step does not take a connection method.");
+    }
+    const form = input?.form;
+    if (form !== "open" && form !== "headers" && form !== "login") {
+      throw new Error("Choose how the server connects.");
+    }
+    const address = this.#parseAddress(flow, input.address);
+    const parsed: ParsedMethod =
+      address.kind === "error" ? address : this.#parseMethod(flow, input);
+    if (flow.stage === "waiting-browser") {
+      await this.#stopLogin(flow);
+      if (this.#flow !== flow) return this.#snapshot(flow);
+    }
+    flow.error = null;
+    flow.errorStep = null;
+    flow.pending = null;
+    flow.reusedSignIn = false;
+    if (parsed.kind === "error") {
+      flow.config = this.#configView(flow, form);
+      return this.#configError(flow, parsed.message, parsed.step);
+    }
+    // Plain http off this computer: open only, the values entered are dropped unused.
+    const insecure = address.kind === "new" ? address.target.insecure : flow.http.insecure;
+    if (insecure && parsed.kind !== "open") {
+      flow.config = this.#configView(flow, form, []);
+      return this.#configError(flow, INSECURE_SECRET_REFUSED, "address");
+    }
+    if (address.kind === "new" && flow.edit) {
+      // A new address: what the old one's challenge said about its sign-in no longer applies.
+      const { oauth: _old, ...rest } = flow.http;
+      flow.http = {
+        ...rest,
+        url: address.target.url,
+        display: address.target.display,
+        secretAddress: address.target.secrets.length > 0,
+        local: address.target.local,
+        insecure: address.target.insecure,
+      };
+      flow.target = address.target.display;
+      flow.addressScrub = [
+        ...(address.target.secrets.length ? [address.target.url, ...address.target.secrets] : []),
+        ...flow.edit.addressScrub,
+      ];
+    }
+    const http = flow.http;
+    if (parsed.kind === "open") {
+      flow.pendingHeaders = null;
+      flow.ownClient = null;
+      flow.loginSettings = { authorizationServer: null, scopes: null };
+      flow.scrub = [];
+      flow.config = this.#configView(flow, "open");
+      flow.http = {
+        ...http,
+        auth: "open",
+        header: undefined,
+        headers: undefined,
+        login: undefined,
+      };
+      return this.#list(flow);
+    }
+    if (parsed.kind === "headers") {
+      flow.pendingHeaders = parsed.headers;
+      flow.ownClient = null;
+      // A provider or scopes typed for a sign-in are not used if the headers lead to one.
+      flow.loginSettings = { authorizationServer: null, scopes: null };
+      flow.scrub = headerScrub(parsed.headers);
+      flow.config = this.#configView(flow, "headers");
+      return this.#probeHeaders(flow, http, parsed.headers);
+    }
+    flow.ownClient = parsed.ownClient;
+    flow.loginSettings = parsed.settings;
+    flow.pendingHeaders = parsed.headers;
+    flow.scrub = [
+      ...(parsed.ownClient?.client_secret ? [parsed.ownClient.client_secret] : []),
+      ...headerScrub(parsed.headers),
+    ];
+    flow.config = this.#configView(flow, "login");
+    if (flow.edit?.access.oauth) {
+      // The saved connection may have renewed its sign-in since the edit opened: use the current one.
+      const edit = flow.edit;
+      const current = await this.#deps.secrets.get(edit.id).catch(() => null);
+      if (this.#flow !== flow) return this.#snapshot(flow);
+      if (current?.kind === "oauth") edit.access.oauth = current;
+    }
+    const reused = this.#reusableSignIn(flow, parsed);
+    if (reused) {
+      // Same address and same sign-in (only headers changed): the saved sign-in is tested again.
+      flow.pending = reused;
+      flow.reusedSignIn = true;
+      flow.scrub = [...flow.scrub, ...oauthScrubValues(reused)];
+      flow.http = {
+        ...http,
+        auth: "oauth",
+        header: undefined,
+        headers: parsed.headers ? Object.keys(parsed.headers) : undefined,
+        login: flow.edit?.reference.login ? { ...flow.edit.reference.login } : undefined,
+      };
+      return this.#list(flow);
+    }
+    flow.http = {
+      ...http,
+      auth: "oauth",
+      header: undefined,
+      headers: parsed.headers ? Object.keys(parsed.headers) : undefined,
+      login: undefined,
+    };
+    flow.stage = "needs-login";
+    flow.explanation = parsed.ownClient ? OWN_CLIENT_EXPLANATION : LOGIN_EXPLANATION;
+    return this.#emit(flow);
+  }
+
+  /**
+   * An edit's new address, checked without changing the flow: unchanged (omitted, or as shown),
+   * or a new address no other connection uses.
+   */
+  #parseAddress(
+    flow: FlowState,
+    text: unknown,
+  ):
+    | { kind: "same" }
+    | { kind: "error"; message: string; step: DirectErrorStep }
+    | { kind: "new"; target: Extract<ReturnType<typeof normalizeTarget>, { kind: "http" }> } {
+    const edit = flow.edit;
+    if (!edit || typeof text !== "string" || !flow.http) return { kind: "same" };
+    const typed = text.trim();
+    if (!typed || typed === flow.http.display) return { kind: "same" };
+    const error = (message: string) => ({
+      kind: "error" as const,
+      message,
+      step: "address" as const,
+    });
+    let target: ReturnType<typeof normalizeTarget>;
+    if (typed === edit.reference.url) {
+      // Back to the saved address (a secret one is shown masked).
+      target = normalizeTarget(edit.url);
+    } else {
+      try {
+        target = normalizeTarget(typed);
+      } catch (cause) {
+        return error(
+          cause instanceof DirectTargetError
+            ? cause.message
+            : "Bastion could not read this address.",
+        );
+      }
+    }
+    if (target.kind !== "http") return error(EDIT_NOT_ADDRESS);
+    if (target.url === flow.http.url) return { kind: "same" };
+    if (target.secrets.length && !this.#deps.secrets.canStore()) {
+      return error(SECRET_ADDRESS_REFUSED);
+    }
+    const other = this.#deps.store.findDirect({
+      kind: "direct",
+      transport: edit.reference.transport,
+      url: target.display,
+      auth: edit.reference.auth,
+      ...(target.secrets.length ? { secretAddress: addressFingerprint(target.url) } : {}),
+    });
+    if (other && other.id !== edit.id) return error(ADDRESS_TAKEN);
+    return { kind: "new", target };
+  }
+
+  /**
+   * The saved sign-in an edit may test again: same address, same client (and secret), provider
+   * and scopes. Anything else needs a new sign-in.
+   */
+  #reusableSignIn(
+    flow: FlowState,
+    parsed: Extract<ParsedMethod, { kind: "login" }>,
+  ): OAuthSecret | null {
+    const edit = flow.edit;
+    const saved = edit?.access.oauth;
+    if (!edit || !saved || edit.reference.auth !== "oauth" || flow.http?.url !== edit.url) {
+      return null;
+    }
+    const login = edit.reference.login;
+    const savedClient = login?.client === "own" ? edit.access.client : null;
+    const settings = loginSettingsOf(edit.reference);
+    const same =
+      (savedClient?.client_id ?? null) === (parsed.ownClient?.client_id ?? null) &&
+      (savedClient?.client_secret ?? null) === (parsed.ownClient?.client_secret ?? null) &&
+      settings.authorizationServer === parsed.settings.authorizationServer &&
+      settings.scopes === parsed.settings.scopes;
+    return same ? structuredClone(saved) : null;
+  }
+
+  /** Checks a connection method without changing the flow. */
+  #parseMethod(flow: FlowState, input: DirectConfigureInput): ParsedMethod {
+    const form = input.form;
+    if (form === "open") return { kind: "open" };
+    const error = (message: string, step: DirectErrorStep): ParsedMethod => ({
+      kind: "error",
+      message,
+      step,
+    });
+    const wantsHeaders = form === "headers" || (input.headers?.length ?? 0) > 0;
+    let headers: Record<string, string> | null = null;
+    if (wantsHeaders) {
+      const parsed = this.#parseHeaders(flow, input.headers ?? [], form === "login");
+      if (typeof parsed === "string") return error(parsed, "headers");
+      headers = parsed;
+    }
+    if (form === "headers") {
+      const refusal = this.#deps.secrets.refusal();
+      if (refusal) return error(refusal, "headers");
+      return { kind: "headers", headers: headers ?? {} };
+    }
+    // A browser sign-in: the person's own client when they give one, else a registration.
+    const clientId = typeof input.clientId === "string" ? input.clientId.trim() : "";
+    const clientSecret = typeof input.clientSecret === "string" ? input.clientSecret.trim() : "";
+    if (
+      clientId.length > MAX_CLIENT_ID_LENGTH ||
+      CONTROL_CHARACTERS.test(clientId) ||
+      /\s/.test(clientId)
+    ) {
+      return error("Enter the Client ID as the service shows it.", "client");
+    }
+    if (clientSecret.length > MAX_KEY_LENGTH || CONTROL_CHARACTERS.test(clientSecret)) {
+      return error("This client secret cannot be used; check that it was pasted whole.", "client");
+    }
+    if (clientSecret && !clientId) {
+      return error("Enter the Client ID that goes with this secret.", "client");
+    }
+    const provider =
+      typeof input.authorizationServer === "string" ? input.authorizationServer.trim() : "";
+    if (provider) {
+      let url: URL | null = null;
+      try {
+        url = new URL(provider);
+      } catch {
+        url = null;
+      }
+      // The address is saved in the clear: one that carries a credential is refused.
+      if (
+        !url ||
+        provider.length > 2_000 ||
+        !isAllowedProviderUrl(url) ||
+        redactText(provider) !== provider
+      ) {
+        return error(PROVIDER_ADDRESS_REFUSED, "sign-in");
+      }
+    }
+    const scopeText = typeof input.scopes === "string" ? input.scopes.trim() : "";
+    const scopes = scopeText.split(/\s+/).filter(Boolean);
+    if (
+      scopeText.length > 1_000 ||
+      scopes.some((scope) => !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(scope))
+    ) {
+      return error(
+        "Enter the scopes separated by spaces, as the service names them (for example read:items profile).",
+        "scope",
+      );
+    }
+    if (clientSecret || headers) {
+      const refusal = this.#deps.secrets.refusal();
+      if (refusal) return error(refusal, clientSecret ? "client" : "headers");
+    }
+    // A secret left empty keeps the one given before for the same client.
+    const savedClient = flow.edit?.access.client;
+    const keptSecret = clientSecret
+      ? undefined
+      : flow.ownClient?.client_id === clientId
+        ? flow.ownClient.client_secret
+        : savedClient?.client_id === clientId
+          ? savedClient.client_secret
+          : undefined;
+    const secret = clientSecret || keptSecret;
+    return {
+      kind: "login",
+      headers,
+      ownClient: clientId
+        ? { client_id: clientId, ...(secret ? { client_secret: secret } : {}) }
+        : null,
+      settings: {
+        authorizationServer: provider || null,
+        scopes: scopes.length ? [...new Set(scopes)].join(" ") : null,
+      },
+    };
+  }
+
+  /**
+   * Checks headers against the server: it answers (an open server behind them: list its tools),
+   * asks for a sign-in on top (the headers then gate it), or still refuses (back to the form).
+   */
+  async #probeHeaders(
+    flow: FlowState,
+    http: HttpPlan,
+    headers: Record<string, string>,
+  ): Promise<DirectAddSnapshot> {
+    flow.stage = "probing";
+    this.#emit(flow);
+    const probe = this.#deps.probe ?? probeServer;
+    const result = await probe(http.url, {
+      fetch: guardedFetch({ allowLocal: http.local, fetch: this.#deps.fetch }),
+      local: http.local,
+      label: hostLabel(http.url),
+      signal: flow.abort.signal,
+      headers,
+    });
+    if (this.#flow !== flow) return this.#snapshot(flow);
+    const names = Object.keys(headers);
+    const base = { ...http, header: undefined, login: undefined, headers: names };
+    switch (result.kind) {
+      case "open": {
+        const key = savedKeyKept(flow.edit, headers);
+        if (key) {
+          // An older key connection whose header is unchanged stays a key connection.
+          flow.http = {
+            ...base,
+            auth: "key",
+            header: key.header === "Authorization" ? undefined : key.header,
+            headers: undefined,
+            transport: result.transport,
+          };
+          flow.pending = key;
+          flow.pendingHeaders = null;
+          return this.#list(flow);
+        }
+        flow.http = { ...base, auth: "headers", transport: result.transport };
+        return this.#list(flow);
+      }
+      case "oauth":
+        flow.http = {
+          ...base,
+          auth: "oauth",
+          oauth: {
+            ...(result.resourceMetadataUrl
+              ? { resourceMetadataUrl: result.resourceMetadataUrl }
+              : {}),
+            ...(result.scope ? { scope: result.scope } : {}),
+          },
+        };
+        flow.stage = "needs-login";
+        flow.explanation = HEADERS_THEN_LOGIN_EXPLANATION;
+        return this.#emit(flow);
+      case "no-registration":
+        flow.http = { ...base, auth: "oauth" };
+        flow.stage = "choose-method";
+        flow.config = this.#configView(flow, "login");
+        flow.explanation = NO_REGISTRATION_EXPLANATION;
+        return this.#emit(flow);
+      case "key":
+        return this.#headersRefused(flow, HEADERS_REFUSED);
+      case "failed":
+        if (result.scope !== undefined) {
+          // Accepted but missing a permission: the scope is named, the values stay to fix.
+          return this.#configError(flow, scrubText(result.reason, this.#scrub(flow)), "scope");
+        }
+        if (result.step) {
+          // The address or its certificate failed, not the headers.
+          return this.#configError(flow, scrubText(result.reason, this.#scrub(flow)), result.step);
+        }
+        return this.#headersRefused(
+          flow,
+          result.failure === "authorization"
+            ? HEADERS_REFUSED
+            : scrubText(result.reason, this.#scrub(flow)),
+        );
+    }
+  }
+
+  /** Back to the headers form: their values are dropped, the names stay for the person to fix. */
+  #headersRefused(flow: FlowState, reason: string): DirectAddSnapshot {
+    const names = Object.keys(flow.pendingHeaders ?? {});
+    flow.pendingHeaders = null;
+    flow.scrub = [];
+    flow.config = this.#configView(flow, "headers", names);
+    return this.#configError(flow, reason, "headers");
+  }
+
+  #configError(flow: FlowState, message: string, step: DirectErrorStep): DirectAddSnapshot {
+    flow.stage = "choose-method";
+    flow.error = message;
+    flow.errorStep = step;
+    return this.#emit(flow);
+  }
+
+  /**
+   * Validates the headers the person entered. An omitted value keeps the one this flow already
+   * holds for that name. An Authorization value without a scheme is sent as a Bearer token. With a
+   * sign-in, Authorization belongs to its token.
+   */
+  #parseHeaders(
+    flow: FlowState,
+    input: unknown,
+    withLogin: boolean,
+  ): Record<string, string> | string {
+    if (!Array.isArray(input) || !input.length) return "Add at least one header.";
+    if (input.length > MAX_HEADERS) return `Bastion sends at most ${MAX_HEADERS} headers.`;
+    const values: Record<string, string> = {};
+    const seen = new Set<string>();
+    for (const entry of input) {
+      const name = typeof entry?.name === "string" ? entry.name.trim() : "";
+      if (!HEADER_NAME.test(name) || RESERVED_HEADERS.has(name.toLowerCase())) {
+        return `Enter a valid header name, such as X-API-Key${name ? ` (not ${name.slice(0, 64)})` : ""}.`;
+      }
+      if (withLogin && name.toLowerCase() === "authorization") {
+        return "With a browser sign-in, Authorization carries the sign-in; remove that header.";
+      }
+      if (seen.has(name.toLowerCase())) return `The header ${name} is listed twice.`;
+      seen.add(name.toLowerCase());
+      const given = typeof entry?.value === "string" ? entry.value.trim() : "";
+      const value = given || flow.pendingHeaders?.[name] || flow.edit?.access.headers?.[name] || "";
+      if (!value) return `Enter a value for ${name}.`;
+      if (value.length > MAX_KEY_LENGTH || CONTROL_CHARACTERS.test(value)) {
+        return `The value of ${name} cannot be sent as a header; check that it was pasted whole.`;
+      }
+      values[name] =
+        given && name.toLowerCase() === "authorization" && !/\s/.test(given)
+          ? `Bearer ${given}`
+          : value;
+    }
+    return values;
+  }
+
+  /** The method as the dialog shows it: names and which values Bastion holds, never the values. */
+  #configView(
+    flow: FlowState,
+    form: DirectConfigView["form"],
+    names: string[] = flow.pendingHeaders ? Object.keys(flow.pendingHeaders) : [],
+  ): DirectConfigView {
+    return {
+      form,
+      headers: names.map((name) => ({
+        name,
+        hasValue:
+          typeof flow.pendingHeaders?.[name] === "string" ||
+          typeof flow.edit?.access.headers?.[name] === "string",
+      })),
+      clientId: flow.ownClient?.client_id ?? null,
+      hasClientSecret: Boolean(flow.ownClient?.client_secret),
+      authorizationServer: flow.loginSettings.authorizationServer,
+      scopes: flow.loginSettings.scopes,
+    };
+  }
+
+  /**
+   * An edit re-tests the saved sign-in unchanged and the service renews it meanwhile: the renewed
+   * tokens go to the vault right away (the old refresh token may be rotated out), whatever the edit
+   * ends with. Only while the vault still holds the sign-in that was renewed.
+   */
+  #keepRenewed(flow: FlowState, edit: EditBase, previous: OAuthSecret, renewed: OAuthSecret): void {
+    edit.access.oauth = structuredClone(renewed);
+    const prior = flow.keeping;
+    const keeping = (async () => {
+      if (prior) await prior;
+      await saveRenewedSecret(this.#deps.secrets, edit.id, renewed, previous);
+      // The saved connection's own client still holds the old tokens: it reconnects from the vault.
+      await this.#deps.pool.close(edit.id);
+    })().catch(() => undefined);
+    flow.keeping = keeping;
+    void keeping.finally(() => {
+      if (flow.keeping === keeping) flow.keeping = null;
+    });
   }
 
   /** Stops the browser sign-in in progress (its callback port closes) and waits for it to end. */
@@ -511,7 +1238,12 @@ export class DirectAddFlow {
     flow.abort.abort();
     // A save in progress sees the cancel and undoes what it wrote before this returns.
     if (flow.saving) await flow.saving.catch(() => undefined);
+    // A renewed saved sign-in is kept even when the edit is cancelled.
+    if (flow.keeping) await flow.keeping;
     flow.pending = null;
+    flow.pendingHeaders = null;
+    flow.ownClient = null;
+    flow.edit = null;
     flow.scrub = [];
     await this.#deps.pool.close(tempId(flow));
     this.#deps.onChanged(null);
@@ -519,13 +1251,29 @@ export class DirectAddFlow {
 
   #applyProbe(
     flow: FlowState,
-    address: Pick<HttpPlan, "url" | "display" | "secretAddress" | "local">,
+    address: Pick<HttpPlan, "url" | "display" | "secretAddress" | "local" | "insecure">,
     result: ProbeResult,
   ): void {
     const plan = (
       auth: DirectAuth,
       transport: DirectHttpTransport = "streamable-http",
     ): HttpPlan => ({ ...address, transport, auth });
+    if (
+      address.insecure &&
+      (result.kind === "key" ||
+        result.kind === "oauth" ||
+        result.kind === "no-registration" ||
+        (result.kind === "failed" && result.failure === "authorization"))
+    ) {
+      // Credentials would travel unencrypted: explained, nothing saved.
+      flow.http = plan("open");
+      flow.stage = "explained";
+      flow.canUseKey = false;
+      flow.explanation = null;
+      flow.error = INSECURE_SECRET_REFUSED;
+      flow.errorStep = "address";
+      return;
+    }
     switch (result.kind) {
       case "open":
         flow.http = plan("open", result.transport);
@@ -533,10 +1281,15 @@ export class DirectAddFlow {
         flow.explanation = OPEN_EXPLANATION;
         return;
       case "key":
+        // No sign-in Bastion can find: the person says how it connects (usually headers).
         flow.http = plan("key");
-        flow.stage = "needs-key";
+        flow.stage = "choose-method";
         flow.canUseKey = true;
-        flow.explanation = KEY_EXPLANATION;
+        flow.config =
+          flow.savedForm && flow.savedForm !== "open"
+            ? this.#configView(flow, flow.savedForm)
+            : this.#configView(flow, "headers", flow.presetHeaders ?? ["Authorization"]);
+        flow.explanation = CHOOSE_METHOD_EXPLANATION;
         return;
       case "oauth":
         flow.http = {
@@ -553,21 +1306,51 @@ export class DirectAddFlow {
         flow.explanation = LOGIN_EXPLANATION;
         return;
       case "no-registration":
+        // No registration: the person can sign in with an app they created on the service.
         flow.http = plan("oauth");
-        flow.stage = "explained";
+        flow.stage = "choose-method";
         flow.canUseKey = true;
+        flow.config = this.#configView(flow, "login");
         flow.explanation = NO_REGISTRATION_EXPLANATION;
         return;
       case "failed":
+        if (result.failure === "authorization") {
+          flow.http = plan("open");
+          flow.stage = "choose-method";
+          flow.config = flow.presetHeaders
+            ? this.#configView(flow, "headers", flow.presetHeaders)
+            : this.#configView(
+                flow,
+                flow.savedForm && flow.savedForm !== "open" ? flow.savedForm : "headers",
+              );
+          flow.explanation = CHOOSE_METHOD_EXPLANATION;
+          flow.error = scrubText(result.reason, flow.addressScrub);
+          return;
+        }
         flow.stage = "failed";
         flow.error = scrubText(result.reason, flow.addressScrub);
+        flow.errorStep = result.step ?? null;
         return;
     }
   }
 
+  /** Refuses a header value, key or sign-in for plain http off this computer. */
+  #insecureRefused(flow: FlowState): DirectAddSnapshot {
+    flow.error = INSECURE_SECRET_REFUSED;
+    flow.errorStep = "address";
+    return this.#emit(flow);
+  }
+
   /** All values to keep out of any text: the pending secret and the address's secret parts. */
   #scrub(flow: FlowState): string[] {
-    return [...flow.scrub, ...flow.addressScrub];
+    const saved = flow.edit?.access;
+    return [
+      ...flow.scrub,
+      ...flow.addressScrub,
+      ...headerScrub(saved?.headers ?? null),
+      ...(saved?.client?.client_secret ? [saved.client.client_secret] : []),
+      ...(saved?.oauth ? oauthScrubValues(saved.oauth) : []),
+    ];
   }
 
   async #list(flow: FlowState): Promise<DirectAddSnapshot> {
@@ -581,19 +1364,59 @@ export class DirectAddFlow {
     try {
       listed = await this.#deps.pool.listTools(tempId(flow), target, {
         secret: flow.pending,
+        headers: flow.pendingHeaders,
         detect: true,
         // A sign-in renewed while listing is the one to save; its values stay scrubbed too.
         onRenewed: (renewed) => {
           if (this.#flow !== flow || flow.pending?.kind !== "oauth") return;
+          const previous = flow.pending;
           flow.pending = renewed;
           flow.scrub = [...new Set([...flow.scrub, ...oauthScrubValues(renewed)])];
+          if (flow.reusedSignIn && flow.edit) this.#keepRenewed(flow, flow.edit, previous, renewed);
         },
       });
     } catch (error) {
       if (this.#flow !== flow) return this.#snapshot(flow);
       await this.#deps.pool.close(tempId(flow));
       const outcome = classifyDirectError(error, label, this.#scrub(flow));
+      const networkStep = directErrorStep(error);
       const auth = flow.http?.auth;
+      if ((auth === "headers" || auth === "key") && error instanceof DirectScopeError) {
+        // The credentials work but lack a permission the server names: the service grants it.
+        const message = scrubText(error.message, this.#scrub(flow));
+        if (auth === "headers") {
+          flow.config = this.#configView(flow, "headers");
+          return this.#configError(flow, message, "scope");
+        }
+        flow.stage = previous === "listing" ? "needs-key" : previous;
+        flow.error = message;
+        flow.errorStep = "scope";
+        flow.pending = null;
+        flow.scrub = [];
+        return this.#emit(flow);
+      }
+      if (auth === "headers") {
+        if (networkStep) {
+          // The address or its certificate failed, not the headers: their values stay.
+          flow.config = this.#configView(flow, "headers");
+          return this.#configError(flow, outcome.reason ?? HEADERS_REFUSED, networkStep);
+        }
+        return this.#headersRefused(
+          flow,
+          outcome.state === "needs-connect" ? HEADERS_REFUSED : (outcome.reason ?? HEADERS_REFUSED),
+        );
+      }
+      if (auth === "open" && flow.config) {
+        // Set up by hand: back to the choice, so the person can pick another method. A refusal
+        // means the server wants credentials (headers or a sign-in), not another address.
+        return outcome.state === "needs-connect"
+          ? this.#configError(flow, OPEN_REFUSED, "headers")
+          : this.#configError(
+              flow,
+              outcome.reason ?? "Bastion could not list this server's tools.",
+              networkStep ?? "address",
+            );
+      }
       if (flow.command) {
         // Back to the command: the person can fix a value, or edit the command and start again.
         flow.stage = "confirm-command";
@@ -601,18 +1424,31 @@ export class DirectAddFlow {
       } else if (auth === "oauth") {
         // Back to the sign-in step: the person can sign in again or use a key.
         flow.stage = "needs-login";
-        flow.error = outcome.state === "needs-connect" ? LOGIN_NOT_ACCEPTED : outcome.reason;
+        if (error instanceof DirectScopeError) {
+          // The server named the permission it wants: the person can pin it and sign in again.
+          flow.error = scrubText(error.message, this.#scrub(flow));
+          flow.errorStep = "scope";
+        } else {
+          flow.error = outcome.state === "needs-connect" ? LOGIN_NOT_ACCEPTED : outcome.reason;
+          flow.errorStep = networkStep ?? "sign-in";
+        }
         flow.pending = null;
-        flow.scrub = [];
+        flow.reusedSignIn = false;
+        flow.scrub = [
+          ...headerScrub(flow.pendingHeaders),
+          ...(flow.ownClient?.client_secret ? [flow.ownClient.client_secret] : []),
+        ];
       } else if (auth === "key") {
         // Stay on the key step: the person can fix the key or try again.
         flow.stage = previous === "listing" ? "needs-key" : previous;
         flow.error = outcome.state === "needs-connect" ? KEY_REFUSED : outcome.reason;
+        flow.errorStep = networkStep;
         flow.pending = null;
         flow.scrub = [];
       } else {
         flow.stage = "failed";
         flow.error = outcome.reason;
+        flow.errorStep = networkStep;
       }
       return this.#emit(flow);
     }
@@ -645,6 +1481,11 @@ export class DirectAddFlow {
           auth: (http as HttpPlan).auth,
           transport: (http as HttpPlan).transport,
           address: (http as HttpPlan).display,
+          ...(http?.headers?.length ? { headers: [...http.headers] } : {}),
+          ...(http?.auth === "oauth" && http.login?.authorizationServer
+            ? { authorizationServer: http.login.authorizationServer }
+            : {}),
+          ...(http?.auth === "oauth" && http.login?.scopes ? { scopes: http.login.scopes } : {}),
         };
     return {
       proposalId: flow.flowId,
@@ -692,13 +1533,16 @@ export class DirectAddFlow {
       url: http.display,
       auth: http.auth,
       ...(http.auth === "key" && http.header ? { header: http.header } : {}),
+      ...(http.headers?.length ? { headers: [...http.headers] } : {}),
+      ...(http.login ? { login: { ...http.login } } : {}),
       ...(http.secretAddress ? { secretAddress: addressFingerprint(http.url) } : {}),
     };
   }
 
   /**
-   * Saves the connection: the vault entries first, then the record, so a saved record never lacks
-   * its access. A failed record write, or a cancel that arrives meanwhile, puts the previous vault
+   * Saves the connection: the new vault entries first, then the record, so a saved record never
+   * lacks its access; entries the connection no longer uses are deleted only once the record is
+   * saved. A failed record write, or a cancel that arrives meanwhile, puts the previous vault
    * entries (and record) back, so nothing mismatched is left behind.
    */
   async #save(flow: FlowState): Promise<DirectConfirmResult> {
@@ -706,6 +1550,7 @@ export class DirectAddFlow {
     if (!item) throw new Error("There is nothing to save.");
     flow.stage = "saving";
     flow.error = null;
+    flow.errorStep = null;
     this.#emit(flow);
     const saving = this.#write(flow, item);
     flow.saving = saving;
@@ -720,16 +1565,54 @@ export class DirectAddFlow {
     flow: FlowState,
     item: ConnectionPreview["items"][number],
   ): Promise<DirectConfirmResult> {
+    // A renewed saved sign-in still being written lands first, so it is what "before" holds.
+    if (flow.keeping) await flow.keeping;
     const reference = this.#reference(flow);
     const store = this.#deps.store;
     const secrets = this.#deps.secrets;
-    const existing =
-      store.findDirect(reference) ?? (flow.reconnectOf ? store.get(flow.reconnectOf) : null);
+    const edit = flow.edit;
+    const failed = (message: string, step: DirectErrorStep | null): DirectConfirmResult => {
+      if (this.#flow === flow) {
+        flow.stage = "preview";
+        flow.error = scrubText(message, this.#scrub(flow));
+        flow.errorStep = step;
+        this.#emit(flow);
+      }
+      return { flow: this.#flow === flow ? this.#snapshot(flow) : null, connection: null };
+    };
+    let existing: McpConnection | null;
+    if (edit) {
+      // An edit keeps its connection: another one with the same address is never overwritten.
+      existing = store.get(edit.id);
+      if (!existing) return failed(EDIT_GONE, null);
+      const other = store.findDirect(reference);
+      if (other && other.id !== edit.id) return failed(ADDRESS_TAKEN, "address");
+    } else {
+      existing =
+        store.findDirect(reference) ?? (flow.reconnectOf ? store.get(flow.reconnectOf) : null);
+    }
     const previous = existing?.reference.kind === "direct" ? existing : null;
     const id = previous ? previous.id : `conn_${randomUUID()}`;
     const http = flow.http;
-    const writes: Array<[string, DirectSecret | null]> = [[id, flow.pending]];
+    const writes: Array<[string, DirectSecret | null]> = [];
+    // The saved sign-in, re-tested unchanged, is already in the vault: whatever renewal landed
+    // there since (this flow's own, or the live connection's) is never overwritten by older tokens.
+    const keepSaved =
+      edit !== null &&
+      flow.reusedSignIn &&
+      (await secrets.get(id).catch(() => null))?.kind === "oauth";
+    if (!keepSaved) writes.push([id, flow.pending]);
     writes.push([addressSecretId(id), http?.secretAddress ? { kind: "url", url: http.url } : null]);
+    if (http) {
+      writes.push([
+        headersSecretId(id),
+        flow.pendingHeaders && http.headers?.length
+          ? { kind: "headers", values: { ...flow.pendingHeaders } }
+          : null,
+      ]);
+    }
+    const puts = writes.filter((write): write is [string, DirectSecret] => write[1] !== null);
+    const obsolete = writes.filter(([, value]) => value === null).map(([key]) => key);
     const before = new Map<string, DirectSecret | null>();
     const restore = async () => {
       for (const [key, value] of before) {
@@ -739,11 +1622,10 @@ export class DirectAddFlow {
     };
     let connection: McpConnection | null = null;
     try {
-      for (const [key, value] of writes) {
+      for (const [key, value] of puts) {
         before.set(key, previous ? await secrets.get(key) : null);
         if (flow.cancelled) break;
-        if (value) await secrets.put(key, value);
-        else await secrets.delete(key);
+        await secrets.put(key, value);
       }
       if (!flow.cancelled) {
         connection = await store.upsertDirect({
@@ -757,15 +1639,10 @@ export class DirectAddFlow {
       }
     } catch (error) {
       await restore();
-      if (this.#flow === flow) {
-        flow.stage = "preview";
-        flow.error = scrubText(
-          error instanceof Error ? error.message : "Bastion could not save this connection.",
-          this.#scrub(flow),
-        );
-        this.#emit(flow);
-      }
-      return { flow: this.#flow === flow ? this.#snapshot(flow) : null, connection: null };
+      return failed(
+        error instanceof Error ? error.message : "Bastion could not save this connection.",
+        null,
+      );
     }
     if (flow.cancelled || !connection) {
       // Cancelled while saving: put back what was there before.
@@ -788,8 +1665,13 @@ export class DirectAddFlow {
       await restore();
       return { flow: null, connection: null };
     }
+    // Saved: the entries this connection no longer uses go (a leftover one is never read).
+    for (const key of obsolete) await secrets.delete(key).catch(() => undefined);
     this.#flow = null;
     flow.pending = null;
+    flow.pendingHeaders = null;
+    flow.ownClient = null;
+    flow.edit = null;
     flow.scrub = [];
     await this.#deps.pool.close(tempId(flow));
     // A client of the old access (or a process of the old command) must not serve the new one.
@@ -824,14 +1706,83 @@ export class DirectAddFlow {
       canUseKey: flow.canUseKey,
       secretStorageUnavailable:
         (flow.canUseKey ||
+          flow.stage === "choose-method" ||
           flow.addressScrub.length > 0 ||
           (flow.command?.envNames.length ?? 0) > 0) &&
         !this.#deps.secrets.canStore(),
       preview: flow.preview ? structuredClone(flow.preview) : null,
       reconnectOf: flow.reconnectOf,
       command: flow.command ? commandView(flow.command) : null,
+      canChooseMethod: canChooseMethod(flow),
+      config: flow.config ? structuredClone(flow.config) : null,
+      redirectUrl:
+        flow.kind === "http"
+          ? directRedirectUrl(this.#deps.loginOptions?.redirectPort ?? DIRECT_REDIRECT_PORT)
+          : null,
+      warning: flow.http?.insecure || flow.staged?.insecure ? INSECURE_WARNING : null,
+      editOf: flow.edit?.id ?? null,
+      errorStep: flow.error ? flow.errorStep : null,
     };
   }
+}
+
+/** The provider and pinned scopes a saved sign-in uses (none for other methods). */
+function loginSettingsOf(reference: HttpReference): LoginSettings {
+  const login = reference.auth === "oauth" ? reference.login : undefined;
+  return {
+    authorizationServer: login?.authorizationServer ?? null,
+    scopes: login?.scopes ?? null,
+  };
+}
+
+/**
+ * Header values to keep out of any text: each value, and an Authorization value without its
+ * scheme too (the person may have typed the bare token).
+ */
+function headerScrub(values: Record<string, string> | null): string[] {
+  const scrub: string[] = [];
+  for (const value of Object.values(values ?? {})) {
+    scrub.push(value);
+    const bare = /^\S+\s+(\S.*)$/.exec(value)?.[1];
+    if (bare && /^(bearer|basic|token)\s/i.test(value)) scrub.push(bare);
+  }
+  return scrub;
+}
+
+/** Stages at which the person may set up the connection method by hand. */
+const CHOOSE_METHOD_STAGES: ReadonlySet<DirectAddStage> = new Set([
+  "confirm-open",
+  "choose-method",
+  "needs-key",
+  "needs-login",
+  "waiting-browser",
+  "explained",
+]);
+
+function canChooseMethod(flow: FlowState): boolean {
+  if (flow.kind !== "http" || flow.http === null || !CHOOSE_METHOD_STAGES.has(flow.stage)) {
+    return false;
+  }
+  // Refused for plain http: no method but open would be accepted, and open was refused.
+  return !(flow.http.insecure && flow.stage === "explained");
+}
+
+/**
+ * The saved key of an edited key connection when the headers entered are exactly its one header
+ * (same name, same value); null otherwise.
+ */
+function savedKeyKept(
+  edit: EditBase | null,
+  headers: Record<string, string>,
+): Extract<DirectSecret, { kind: "key" }> | null {
+  if (edit?.reference.auth !== "key") return null;
+  const saved = Object.entries(edit.access.headers ?? {});
+  const given = Object.entries(headers);
+  if (saved.length !== 1 || given.length !== 1) return null;
+  const [[savedName, savedValue]] = saved as [[string, string]];
+  const [[name, value]] = given as [[string, string]];
+  if (name.toLowerCase() !== savedName.toLowerCase() || value !== savedValue) return null;
+  return { kind: "key", header: savedName, value: savedValue };
 }
 
 /**
@@ -847,7 +1798,8 @@ export function targetCarriesSecret(text: string): boolean {
   } catch (error) {
     return (
       error instanceof DirectTargetError &&
-      /user name or password|looks like a credential/.test(error.message)
+      (/user name or password|looks like a credential/.test(error.message) ||
+        error.message === INSECURE_SECRET_ADDRESS)
     );
   }
   if (target.kind === "http") return target.secrets.length > 0 || redactText(text) !== text;
@@ -858,6 +1810,41 @@ export function targetCarriesSecret(text: string): boolean {
     return error instanceof CommandSpecError && error.message === INLINE_SECRET_MESSAGE;
   }
   return false;
+}
+
+function newFlow(target: string, reconnectOf: string | null): FlowState {
+  return {
+    flowId: `direct_${randomUUID()}`,
+    stage: "probing",
+    target,
+    kind: null,
+    explanation: null,
+    error: null,
+    canUseKey: false,
+    reconnectOf,
+    http: null,
+    command: null,
+    pending: null,
+    scrub: [],
+    addressScrub: [],
+    listed: null,
+    preview: null,
+    abort: new AbortController(),
+    login: null,
+    staged: null,
+    config: null,
+    pendingHeaders: null,
+    ownClient: null,
+    loginSettings: { authorizationServer: null, scopes: null },
+    edit: null,
+    reusedSignIn: false,
+    keeping: null,
+    savedForm: null,
+    presetHeaders: null,
+    errorStep: null,
+    cancelled: false,
+    saving: null,
+  };
 }
 
 function tempId(flow: FlowState): string {
@@ -916,6 +1903,7 @@ export function toTarget(plan: {
   transport: DirectHttpTransport;
   auth: DirectAuth;
   header?: string;
+  headers?: string[];
 }): DirectHttpTarget {
   let local = false;
   try {
@@ -928,6 +1916,7 @@ export function toTarget(plan: {
     transport: plan.transport,
     auth: plan.auth,
     ...(plan.header ? { header: plan.header } : {}),
+    ...(plan.headers?.length ? { headers: [...plan.headers] } : {}),
     local,
   };
 }

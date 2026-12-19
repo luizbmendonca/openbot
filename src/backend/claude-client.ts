@@ -806,9 +806,15 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         tools: [
           tool(
             "list_connections",
-            "List the MCP connections the user linked in Bastion, with their state and tools.",
-            {},
+            "List the MCP connections the user linked in Bastion: state and each tool's name, short description and required inputs. Pass connectionId to list every tool of one connection.",
+            { connectionId: z.string().optional() },
             (args) => call("bastion_connections", "list_connections", args),
+          ),
+          tool(
+            "describe_connection_tool",
+            "Return one tool of a Bastion MCP connection with its full description and input schema. Use a connectionId and tool name from list_connections.",
+            { connectionId: z.string(), tool: z.string() },
+            (args) => call("bastion_connections", "describe_connection_tool", args),
           ),
           tool(
             "call_connection_tool",

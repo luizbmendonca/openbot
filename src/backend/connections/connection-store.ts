@@ -9,19 +9,22 @@ import type {
   ConnectionTool,
   DirectReference,
   McpConnection,
+  OriginDefinitionReference,
 } from "../../shared/ipc";
 import { isRecord } from "../protocol";
 import { findCredentialArgument, redactSecrets, redactText } from "./redact";
 
 /**
  * Highest state file version this build reads and writes; listed in src/main/profile-compat.ts.
- * Version 2 adds direct connections; a file without one is still written as version 1, so a
- * build from phase 01 keeps reading it.
+ * Version 2 adds direct connections; version 3 adds header sets and sign-ins with the person's
+ * own client; version 4 adds links to another program's configuration entry (origin-definition)
+ * and the origin-changed failure. Each is written only when such a record exists, so older builds
+ * keep reading files that do not need the newer shapes.
  */
-export const CONNECTION_STATE_VERSION = 2;
+export const CONNECTION_STATE_VERSION = 4;
 
 interface StoredState {
-  version: 1 | typeof CONNECTION_STATE_VERSION;
+  version: 1 | 2 | 3 | typeof CONNECTION_STATE_VERSION;
   connections: McpConnection[];
 }
 
@@ -31,6 +34,15 @@ export interface DirectConnectionInput {
   id?: string;
   name: string;
   reference: DirectReference;
+  tools: ConnectionTool[];
+  testRead: ConnectionTestRead | null;
+  testCandidates?: ConnectionTestRead[];
+}
+
+/** A program origin's entry the person reviewed and confirmed. Never holds a value. */
+export interface OriginConnectionInput {
+  name: string;
+  reference: OriginDefinitionReference;
   tools: ConnectionTool[];
   testRead: ConnectionTestRead | null;
   testCandidates?: ConnectionTestRead[];
@@ -77,7 +89,11 @@ const FAILURES: readonly ConnectionFailure[] = [
   "not-found",
   "invalid-arguments",
   "no-test-read",
+  "origin-changed",
 ];
+
+const PROGRAMS: readonly unknown[] = ["claude-desktop", "claude-code", "cursor", "vscode", "file"];
+const ORIGIN_TRANSPORTS: readonly unknown[] = ["stdio", "streamable-http", "sse"];
 
 /**
  * Persists connection references in userData/connections.json. A record names the origin and the
@@ -207,13 +223,17 @@ export class ConnectionStore {
       );
     }
     const reference = cleanDirectReference(input.reference);
-    // A reconnect keeps its record even when the server now answers on another transport.
-    const existing =
-      this.findDirect(reference) ??
+    // A reconnect or an edit keeps its record even when the server now answers on another
+    // transport or address; another record with the same address is never overwritten by it.
+    const byId =
       this.#state.connections.find(
         (candidate) => candidate.id === input.id && candidate.reference.kind === "direct",
-      ) ??
-      null;
+      ) ?? null;
+    const byKey = this.findDirect(reference);
+    if (byId && byKey && byKey.id !== byId.id) {
+      throw new Error("Another connection already uses this address.");
+    }
+    const existing = byId ?? byKey;
     const record: McpConnection = {
       id: existing?.id ?? input.id ?? `conn_${randomUUID()}`,
       name: requiredText(redactText(input.name), "Connection name", 120),
@@ -237,6 +257,73 @@ export class ConnectionStore {
     }
     await this.#persist();
     return structuredClone(record);
+  }
+
+  /** The link to the same entry of the same origin (origin, scope and server), if one is saved. */
+  findOrigin(reference: Pick<OriginDefinitionReference, "originId" | "scope" | "server">) {
+    const found = this.#state.connections.find(
+      (candidate) =>
+        candidate.reference.kind === "origin-definition" &&
+        candidate.reference.originId === reference.originId &&
+        (candidate.reference.scope ?? null) === (reference.scope ?? null) &&
+        candidate.reference.server === reference.server,
+    );
+    return found ? structuredClone(found) : null;
+  }
+
+  /**
+   * Adds a link to a program origin's entry, or refreshes the one for the same origin, scope and
+   * server (stable id). Stores the reviewed definition's fingerprint and masked form only.
+   */
+  async upsertOrigin(input: OriginConnectionInput): Promise<McpConnection> {
+    const candidates = testCandidates(input.testRead, input.testCandidates);
+    const credential = candidates
+      .map((candidate) => findCredentialArgument(candidate.arguments))
+      .find((name) => name !== null);
+    if (credential) {
+      throw new Error(
+        `The test read argument "${credential}" looks like a credential. Bastion never stores credentials in a test read.`,
+      );
+    }
+    const reference = cleanOriginReference(input.reference);
+    const existing = this.findOrigin(reference);
+    const record: McpConnection = {
+      id: existing?.id ?? `conn_${randomUUID()}`,
+      name: requiredText(redactText(input.name), "Connection name", 120),
+      origin: "program",
+      reference,
+      tools: redactSecrets(input.tools).map(cleanTool),
+      testRead: candidates[0] ? cleanTestRead(candidates[0]) : null,
+      ...(candidates.length ? { testCandidates: candidates.map(cleanTestRead) } : {}),
+      state: "testing",
+      failure: null,
+      reason: null,
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+      testedAt: existing?.testedAt ?? null,
+    };
+    if (existing) {
+      this.#state.connections = this.#state.connections.map((candidate) =>
+        candidate.id === existing.id ? record : candidate,
+      );
+    } else {
+      this.#state.connections.push(record);
+    }
+    await this.#persist();
+    return structuredClone(record);
+  }
+
+  /** Keeps the definition the person reviewed again (Review) for a linked program entry. */
+  async setOriginDefinition(
+    id: string,
+    definition: { display: string; fingerprint: string },
+  ): Promise<McpConnection> {
+    const connection = this.#state.connections.find((candidate) => candidate.id === id);
+    if (connection?.reference.kind !== "origin-definition") {
+      throw new Error(`Unknown connection: ${id}`);
+    }
+    connection.reference = cleanOriginReference({ ...connection.reference, ...definition });
+    await this.#persist();
+    return structuredClone(connection);
   }
 
   /** Forgets a connection; returns the removed record, or null when it was not saved. */
@@ -272,7 +359,10 @@ export class ConnectionStore {
       const parsed: unknown = JSON.parse(await readFile(this.#statePath, "utf8"));
       if (
         !isRecord(parsed) ||
-        (parsed.version !== 1 && parsed.version !== CONNECTION_STATE_VERSION) ||
+        (parsed.version !== 1 &&
+          parsed.version !== 2 &&
+          parsed.version !== 3 &&
+          parsed.version !== CONNECTION_STATE_VERSION) ||
         !Array.isArray(parsed.connections) ||
         !parsed.connections.every(isStoredConnection)
       ) {
@@ -280,7 +370,10 @@ export class ConnectionStore {
           "Connection state is corrupt or from a newer version; refusing to overwrite it.",
         );
       }
-      return { version: parsed.version, connections: structuredClone(parsed.connections) };
+      return {
+        version: parsed.version as StoredState["version"],
+        connections: structuredClone(parsed.connections),
+      };
     } catch (error) {
       if (isRecord(error) && error.code === "ENOENT") return { version: 1, connections: [] };
       throw error;
@@ -288,12 +381,19 @@ export class ConnectionStore {
   }
 
   async #persist(): Promise<void> {
-    // Version 2 only when a direct record exists, so phase 01 builds keep reading the file.
-    this.#state.version = this.#state.connections.some(
-      (connection) => connection.reference.kind === "direct",
-    )
-      ? CONNECTION_STATE_VERSION
-      : 1;
+    // Version 4 only for a link to a program's entry (or its failure), version 3 only when a
+    // record needs its shapes, version 2 only when a direct record exists, so older builds keep
+    // reading the file.
+    const references = this.#state.connections.map((connection) => connection.reference);
+    this.#state.version =
+      references.some((reference) => reference.kind === "origin-definition") ||
+      this.#state.connections.some((connection) => connection.failure === "origin-changed")
+        ? CONNECTION_STATE_VERSION
+        : references.some(needsVersion3)
+          ? 3
+          : references.some((reference) => reference.kind === "direct")
+            ? 2
+            : 1;
     const serialized = `${JSON.stringify(this.#state, null, 2)}\n`;
     const temporaryPath = `${this.#statePath}.${process.pid}.${randomUUID()}.tmp`;
     this.#writeQueue = this.#writeQueue
@@ -349,6 +449,16 @@ function requiredText(value: string, label: string, maxLength: number): string {
   return text.slice(0, maxLength);
 }
 
+/**
+ * A value an origin link finds its entry by (origin, file, scope, server): kept exactly as given,
+ * since a shortened one would point to nothing. Too long is refused, never truncated.
+ */
+function exactText(value: string, label: string, maxLength: number): string {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${label} is required.`);
+  if (value.length > maxLength) throw new Error(`${label} is too long to keep a link to it.`);
+  return value;
+}
+
 function isCodexReference(value: Record<string, unknown>): boolean {
   return (
     value.origin === "codex" &&
@@ -362,7 +472,28 @@ function isCodexReference(value: Record<string, unknown>): boolean {
   );
 }
 
-const DIRECT_AUTHS: readonly unknown[] = ["oauth", "key", "open"];
+const DIRECT_AUTHS: readonly unknown[] = ["oauth", "key", "open", "headers"];
+
+/** Whether a reference uses a shape only version 3 knows (header sets, own sign-in client). */
+function needsVersion3(reference: McpConnection["reference"]): boolean {
+  return (
+    reference.kind === "direct" &&
+    reference.transport !== "stdio" &&
+    (reference.auth === "headers" ||
+      reference.headers !== undefined ||
+      reference.login !== undefined)
+  );
+}
+
+function isLoginReference(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.client === "own" || value.client === "registered") &&
+    typeof value.clientId === "string" &&
+    (value.authorizationServer === undefined || typeof value.authorizationServer === "string") &&
+    (value.scopes === undefined || typeof value.scopes === "string")
+  );
+}
 
 function isDirectReference(value: unknown): value is DirectReference {
   if (!isRecord(value) || value.kind !== "direct") return false;
@@ -382,6 +513,12 @@ function isDirectReference(value: unknown): value is DirectReference {
     typeof value.url === "string" &&
     DIRECT_AUTHS.includes(value.auth) &&
     (value.header === undefined || typeof value.header === "string") &&
+    (value.headers === undefined ||
+      (Array.isArray(value.headers) &&
+        value.headers.length > 0 &&
+        value.headers.every((name) => typeof name === "string"))) &&
+    (value.auth !== "headers" || Array.isArray(value.headers)) &&
+    (value.login === undefined || isLoginReference(value.login)) &&
     (value.secretAddress === undefined || typeof value.secretAddress === "string")
   );
 }
@@ -429,8 +566,87 @@ function cleanDirectReference(reference: DirectReference): DirectReference {
     url: requiredText(reference.url, "Address", 2_000),
     auth: reference.auth,
     ...(reference.auth === "key" && reference.header ? { header: reference.header } : {}),
+    ...(reference.headers?.length && (reference.auth === "headers" || reference.auth === "oauth")
+      ? { headers: reference.headers.map((name) => requiredText(name, "Header name", 64)) }
+      : {}),
+    ...(reference.login && reference.auth === "oauth"
+      ? {
+          login: {
+            client:
+              reference.login.client === "registered" ? ("registered" as const) : ("own" as const),
+            clientId: requiredText(reference.login.clientId, "Client ID", 512),
+            ...(reference.login.authorizationServer
+              ? { authorizationServer: reference.login.authorizationServer.slice(0, 2_000) }
+              : {}),
+            ...(reference.login.scopes ? { scopes: reference.login.scopes.slice(0, 1_000) } : {}),
+          },
+        }
+      : {}),
     ...(reference.secretAddress ? { secretAddress: reference.secretAddress } : {}),
   };
+}
+
+const FINGERPRINT = /^[0-9a-f]{64}$/;
+
+function isOriginDefinitionReference(value: unknown): value is OriginDefinitionReference {
+  return (
+    isRecord(value) &&
+    value.kind === "origin-definition" &&
+    typeof value.originId === "string" &&
+    value.originId.length > 0 &&
+    PROGRAMS.includes(value.program) &&
+    typeof value.source === "string" &&
+    (value.scope === undefined || typeof value.scope === "string") &&
+    (value.plugin === undefined ||
+      (isRecord(value.plugin) &&
+        typeof value.plugin.id === "string" &&
+        typeof value.plugin.name === "string")) &&
+    typeof value.server === "string" &&
+    value.server.length > 0 &&
+    ORIGIN_TRANSPORTS.includes(value.transport) &&
+    typeof value.display === "string" &&
+    typeof value.fingerprint === "string" &&
+    FINGERPRINT.test(value.fingerprint) &&
+    Object.keys(value).every((key) => ORIGIN_REFERENCE_KEYS.has(key))
+  );
+}
+
+/** Only these fields: an origin link never carries environment values or headers. */
+const ORIGIN_REFERENCE_KEYS = new Set([
+  "kind",
+  "originId",
+  "program",
+  "source",
+  "scope",
+  "plugin",
+  "server",
+  "transport",
+  "display",
+  "fingerprint",
+]);
+
+function cleanOriginReference(reference: OriginDefinitionReference): OriginDefinitionReference {
+  const clean: OriginDefinitionReference = {
+    kind: "origin-definition",
+    originId: exactText(reference.originId, "Origin", 200),
+    program: reference.program,
+    source: exactText(reference.source, "Source", 2_000),
+    ...(reference.scope ? { scope: exactText(reference.scope, "Scope", 2_000) } : {}),
+    ...(reference.plugin
+      ? {
+          plugin: {
+            id: exactText(reference.plugin.id, "Plugin", 200),
+            name: requiredText(redactText(reference.plugin.name), "Plugin name", 120),
+          },
+        }
+      : {}),
+    server: exactText(reference.server, "Server", 200),
+    transport: reference.transport,
+    display: requiredText(redactText(reference.display), "Command", 2_500),
+    fingerprint: reference.fingerprint,
+  };
+  if (!isOriginDefinitionReference(clean)) throw new Error("Invalid origin connection.");
+  return clean;
 }
 
 function isStoredConnection(value: unknown): value is McpConnection {
@@ -439,7 +655,8 @@ function isStoredConnection(value: unknown): value is McpConnection {
     typeof value.id === "string" &&
     typeof value.name === "string" &&
     (isCodexReference(value) ||
-      (value.origin === "direct" && isDirectReference(value.reference))) &&
+      (value.origin === "direct" && isDirectReference(value.reference)) ||
+      (value.origin === "program" && isOriginDefinitionReference(value.reference))) &&
     Array.isArray(value.tools) &&
     value.tools.every(
       (tool) =>

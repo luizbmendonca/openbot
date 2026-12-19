@@ -1,9 +1,20 @@
 import { checkResourceAllowed } from "@modelcontextprotocol/sdk/shared/auth-utils.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
-import type { ConnectionFailure, DirectHttpTransport } from "../../shared/ipc";
+import type { ConnectionFailure, DirectErrorStep, DirectHttpTransport } from "../../shared/ipc";
 import { isRecord } from "../protocol";
-import { classifyDirectError } from "./direct-errors";
-import { DirectTargetError, type FetchFn, isAllowedDiscoveredUrl } from "./direct-url";
+import {
+  classifyDirectError,
+  credentialScopeMessage,
+  directErrorStep,
+  insufficientScope,
+} from "./direct-errors";
+import {
+  DirectTargetError,
+  type FetchFn,
+  INSECURE_SECRET_REFUSED,
+  isAllowedDiscoveredUrl,
+  isInsecureUrl,
+} from "./direct-url";
 
 /** What a direct HTTP server needs before Bastion can list its tools. */
 export type ProbeResult =
@@ -14,7 +25,15 @@ export type ProbeResult =
   | { kind: "no-registration"; authorizationServer: string }
   /** The server refuses unauthenticated requests and advertises no sign-in: an access key. */
   | { kind: "key" }
-  | { kind: "failed"; failure: ConnectionFailure; reason: string };
+  /** `scope`: the headers sent were refused for a missing permission (403 insufficient_scope). */
+  | {
+      kind: "failed";
+      failure: ConnectionFailure;
+      reason: string;
+      scope?: string | null;
+      /** The step a network failure belongs to (address, certificate, unsupported). */
+      step?: DirectErrorStep;
+    };
 
 /** What the server's challenge told about its sign-in, for the login to start from. */
 export interface OAuthDiscovery {
@@ -35,6 +54,11 @@ export interface ProbeOptions {
   label: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  /**
+   * Headers the person entered, sent with the requests to the server's own address. Its sign-in
+   * metadata on the same origin gets them too, except Authorization; another origin never does.
+   */
+  headers?: Record<string, string>;
 }
 
 /**
@@ -42,12 +66,22 @@ export interface ProbeOptions {
  * 404/405 the older SSE transport; on 401/403 the OAuth metadata the server advertises.
  */
 export async function probeServer(url: string, options: ProbeOptions): Promise<ProbeResult> {
+  if (options.headers && Object.keys(options.headers).length && isInsecureUrl(url)) {
+    // Header values would travel unencrypted: none is sent.
+    return {
+      kind: "failed",
+      failure: "authorization",
+      reason: INSECURE_SECRET_REFUSED,
+      step: "address",
+    };
+  }
   const timeout = AbortSignal.timeout(options.timeoutMs ?? PROBE_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   try {
     const response = await options.fetch(url, {
       method: "POST",
       headers: {
+        ...options.headers,
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
       },
@@ -65,12 +99,14 @@ export async function probeServer(url: string, options: ProbeOptions): Promise<P
     });
     if (response.ok) {
       const answered = await readsJsonRpc(response);
-      void endSession(url, response, options.fetch);
+      void endSession(url, response, options.fetch, options.headers);
       return answered
         ? { kind: "open", transport: "streamable-http" }
         : incompatible(`${options.label} did not answer as an MCP server; check the address.`);
     }
     await response.body?.cancel().catch(() => undefined);
+    const lacking = scopeRefusal(response, options);
+    if (lacking) return lacking;
     if (response.status === 401 || response.status === 403) {
       return await discoverAuth(url, response, options, signal);
     }
@@ -80,10 +116,12 @@ export async function probeServer(url: string, options: ProbeOptions): Promise<P
     return classified(response.status, options.label);
   } catch (error) {
     const outcome = classifyDirectError(error, options.label);
+    const step = directErrorStep(error);
     return {
       kind: "failed",
       failure: outcome.failure ?? "transport",
       reason: outcome.reason ?? `Bastion could not reach ${options.label}.`,
+      ...(step ? { step } : {}),
     };
   }
 }
@@ -96,13 +134,15 @@ async function probeSse(
   const abort = new AbortController();
   const response = await options.fetch(url, {
     method: "GET",
-    headers: { accept: "text/event-stream" },
+    headers: { ...options.headers, accept: "text/event-stream" },
     signal: AbortSignal.any([signal, abort.signal]),
   });
   const type = response.headers.get("content-type") ?? "";
   abort.abort();
   await response.body?.cancel().catch(() => undefined);
   if (response.ok && type.includes("text/event-stream")) return { kind: "open", transport: "sse" };
+  const lacking = scopeRefusal(response, options);
+  if (lacking) return lacking;
   if (response.status === 401 || response.status === 403) {
     return discoverAuth(url, response, options, signal);
   }
@@ -112,6 +152,22 @@ async function probeSse(
     );
   }
   return classified(response.status, options.label);
+}
+
+/**
+ * Headers the person entered that the server refused for a missing permission (403
+ * insufficient_scope): the scope is named; without headers it is a sign-in challenge as usual.
+ */
+function scopeRefusal(response: Response, options: ProbeOptions): ProbeResult | null {
+  if (!options.headers || !Object.keys(options.headers).length) return null;
+  const scope = insufficientScope(response);
+  if (scope === undefined) return null;
+  return {
+    kind: "failed",
+    failure: "authorization",
+    reason: credentialScopeMessage(options.label, scope),
+    scope,
+  };
 }
 
 /** A metadata document: read, absent (404 and the like), unreachable, or at a refused address. */
@@ -155,7 +211,7 @@ async function discoverAuth(
   candidates.push(new URL("/.well-known/oauth-protected-resource", server));
   let authorizationServer: URL | null = null;
   for (const candidate of candidates) {
-    const read = await readJson(candidate, options, signal);
+    const read = await readJson(candidate, { ...options, server }, signal);
     if (read.kind !== "ok") continue;
     const metadata = read.value;
     const issuer = Array.isArray(metadata.authorization_servers)
@@ -188,7 +244,7 @@ async function discoverAuth(
   }
   // Servers from before Protected Resource Metadata keep the authorization server at their origin.
   const issuer = authorizationServer ?? new URL(server.origin);
-  const found = await authorizationMetadata(issuer, options, signal);
+  const found = await authorizationMetadata(issuer, { ...options, server }, signal);
   if (found.kind === "ok") {
     return typeof found.value.registration_endpoint === "string"
       ? { kind: "oauth", authorizationServer: issuer.href, ...discovery }
@@ -197,9 +253,11 @@ async function discoverAuth(
   if (!authorizationServer) return { kind: "key" };
   if (found.kind === "unreachable") {
     const outcome = classifyDirectError(found.error, authorizationServer.host);
+    const step = directErrorStep(found.error);
     return {
       kind: "failed",
       failure: "transport",
+      ...(step ? { step } : {}),
       reason:
         `Bastion could not reach ${options.label}'s sign-in server (${authorizationServer.host}). ${outcome.reason ?? ""}`.trim(),
     };
@@ -225,7 +283,7 @@ function resourceMatches(server: URL, resource: string): boolean {
  */
 async function authorizationMetadata(
   issuer: URL,
-  options: ProbeOptions,
+  options: ProbeOptions & { server: URL },
   signal: AbortSignal,
 ): Promise<JsonRead> {
   const path = issuer.pathname.replace(/\/$/, "");
@@ -248,12 +306,22 @@ async function authorizationMetadata(
   return unreachable && !answered ? unreachable : { kind: "missing" };
 }
 
-async function readJson(url: URL, options: ProbeOptions, signal: AbortSignal): Promise<JsonRead> {
+async function readJson(
+  url: URL,
+  options: ProbeOptions & { server: URL },
+  signal: AbortSignal,
+): Promise<JsonRead> {
   if (!isAllowedDiscoveredUrl(url, options.local)) return { kind: "blocked" };
+  const gate: Record<string, string> = {};
+  if (url.origin === options.server.origin) {
+    for (const [name, value] of Object.entries(options.headers ?? {})) {
+      if (name.toLowerCase() !== "authorization") gate[name] = value;
+    }
+  }
   let response: Response;
   try {
     response = await options.fetch(url.href, {
-      headers: { accept: "application/json" },
+      headers: { ...gate, accept: "application/json" },
       signal,
     });
   } catch (error) {
@@ -333,13 +401,18 @@ async function readLimited(response: Response, firstEvent = false): Promise<stri
 }
 
 /** Ends the session the probe's initialize may have opened; best effort. */
-async function endSession(url: string, response: Response, fetchFn: FetchFn): Promise<void> {
+async function endSession(
+  url: string,
+  response: Response,
+  fetchFn: FetchFn,
+  headers: Record<string, string> = {},
+): Promise<void> {
   const session = response.headers.get("mcp-session-id");
   if (!session) return;
   try {
     const ended = await fetchFn(url, {
       method: "DELETE",
-      headers: { "mcp-session-id": session },
+      headers: { ...headers, "mcp-session-id": session },
       signal: AbortSignal.timeout(5_000),
     });
     await ended.body?.cancel().catch(() => undefined);

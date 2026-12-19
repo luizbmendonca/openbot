@@ -140,6 +140,27 @@ export class CodexOriginBridge {
     }
   }
 
+  /**
+   * The address each declared HTTP server has in the user's Codex configuration (config/read),
+   * by server name. Only `url` leaves this method: headers, tokens and environment stay behind.
+   * Empty when this Codex cannot report its configuration.
+   */
+  async declaredServerUrls(cwd: string): Promise<Map<string, string>> {
+    const urls = new Map<string, string>();
+    try {
+      const client = await this.#resolveClient();
+      const response: unknown = await client.request("config/read", { cwd }, 10_000);
+      const servers = getRecord(getRecord(response, "config"), "mcp_servers") ?? {};
+      for (const [name, entry] of Object.entries(servers)) {
+        const url = getString(entry, "url")?.trim();
+        if (url && /^https?:\/\//i.test(url)) urls.set(name, url);
+      }
+    } catch {
+      // No addresses: entries only offer signing in at Codex.
+    }
+    return urls;
+  }
+
   /** Servers that still expose tools on a thread (thread-scoped mcpServerStatus/list). */
   async enabledServersOnThread(threadId: string): Promise<string[]> {
     const client = await this.#resolveClient();
