@@ -1,7 +1,7 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "in_development"
+status: "ready_for_deploy"
 updated_at: "2026-12-19T12:30:00Z"
 ---
 
@@ -22,7 +22,7 @@ técnica local está em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md) e é s�
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Abrir uma thread solta](progression/abrir-thread-solta.md) | Threads fica abaixo de Agents. A pessoa abre uma thread sem criar agente, escolhe o modelo e conversa com tudo o que a conversa de um agente tem. Subagents mostra a pesquisa delegada da thread e Context guarda um prompt só dela. Renomear, apagar e reiniciar o app funcionam. Nenhum agente novo aparece. | in_development |
+| 01 | [Abrir uma thread solta](progression/abrir-thread-solta.md) | Threads fica abaixo de Agents. A pessoa abre uma thread sem criar agente, escolhe o modelo e conversa com tudo o que a conversa de um agente tem. Subagents mostra a pesquisa delegada da thread e Context guarda um prompt só dela. Renomear, apagar e reiniciar o app funcionam. Nenhum agente novo aparece. | delivered |
 | 02 | [Escolher um agente na thread](progression/agente-na-thread.md) | A pessoa escolhe, troca ou tira um agente da thread. A thread segue o prompt, o contexto e as conexões dele, com histórico próprio e nota a cada troca. A conversa principal do agente não muda. | planned |
 | 03 | [Rotinas e transformar em agente](progression/rotinas-e-transformar.md) | A aba Routines da thread cria rotinas que entregam o pedido na thread. Uma thread que vale a pena vira agente, com o histórico. | planned |
 
