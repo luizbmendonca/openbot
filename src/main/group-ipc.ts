@@ -33,6 +33,8 @@ export interface GroupIpcDependencies {
     | "resume"
     | "skip"
     | "retry"
+    | "decideAction"
+    | "checkActions"
   >;
 }
 
@@ -96,6 +98,21 @@ export function registerGroupHandlers(deps: GroupIpcDependencies): void {
   handle(IPC_CHANNELS.groupsSkip, (groupId) => service.skip(requireId(groupId, "groupId")));
   handle(IPC_CHANNELS.groupsRetry, (groupId, callId) =>
     service.retry(requireId(groupId, "groupId"), requireId(callId, "callId")),
+  );
+  // The only way a proposed action runs: the person's own Confirm, from the window.
+  handle(IPC_CHANNELS.groupsDecideAction, (input) => {
+    const fields = requireRecord(input, "Invalid decision.");
+    if (fields.decision !== "confirm" && fields.decision !== "refuse") {
+      throw new Error("Invalid decision.");
+    }
+    return service.decideAction({
+      groupId: requireId(fields.groupId, "groupId"),
+      actionId: requireId(fields.actionId, "actionId"),
+      decision: fields.decision,
+    });
+  });
+  handle(IPC_CHANNELS.groupsCheckActions, (groupId) =>
+    service.checkActions(requireId(groupId, "groupId")),
   );
 }
 

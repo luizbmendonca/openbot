@@ -400,6 +400,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       ? {
           ...this.#createOpenBotServers(threadId, false, false),
           ...(step ? {} : this.#createResearchChildServers(threadId)),
+          ...(voice ? this.#createGroupVoiceServers(threadId) : {}),
         }
       : this.#createOpenBotServers(threadId, config.research);
     const claudeQuery = this.#createQuery({
@@ -887,6 +888,34 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     if (withOpenBot) return servers;
     const { openbot: _openbot, ...withoutOpenBot } = servers;
     return withoutOpenBot;
+  }
+
+  /** A group voice's own tool: it proposes an action to the person and never runs it. */
+  #createGroupVoiceServers(threadId: string) {
+    return {
+      bastion_group: createSdkMcpServer({
+        name: "bastion_group",
+        version: "0.1.0",
+        tools: [
+          tool(
+            "request_action",
+            'Propose one action with effects to the person: send_email {to, subject, body}, connection_write {connectionId, tool, args}, run_workflow {workflowId} or run_routine {routineId}. It returns at once with "Proposed": the person decides on a card, so never say or assume it happened.',
+            {
+              kind: z.enum(["send_email", "connection_write", "run_workflow", "run_routine"]),
+              to: z.array(z.string()).optional(),
+              subject: z.string().optional(),
+              body: z.string().optional(),
+              connectionId: z.string().optional(),
+              tool: z.string().optional(),
+              args: z.record(z.string(), z.unknown()).optional(),
+              workflowId: z.string().optional(),
+              routineId: z.string().optional(),
+            },
+            (args) => this.#callDynamicTool(threadId, "bastion_group", "request_action", args),
+          ),
+        ],
+      }),
+    };
   }
 
   async #callDynamicTool(

@@ -24,6 +24,8 @@ function setup() {
     resume: vi.fn(async () => ({ id: "g1" })),
     skip: vi.fn(async () => ({ id: "g1" })),
     retry: vi.fn(async () => ({ id: "g1" })),
+    decideAction: vi.fn(async () => ({ id: "g1" })),
+    checkActions: vi.fn(() => ({})),
   };
   registerGroupHandlers({
     handle: (channel, handler) => handlers.set(channel, handler),
@@ -82,6 +84,25 @@ describe("group IPC", () => {
       call(IPC_CHANNELS.groupsSay, { groupId: "g1", text: "  ", clientId: "c" }),
     ).toThrow("Write a message");
     expect(() => call(IPC_CHANNELS.groupsStart, { groupId: "g1" })).toThrow("startKey");
+  });
+
+  it("decides an action only with the person's confirm or refuse, by ids", async () => {
+    const { service, call } = setup();
+    await call(IPC_CHANNELS.groupsDecideAction, {
+      groupId: "g1",
+      actionId: "a1",
+      decision: "confirm",
+      text: "dropped",
+    });
+    expect(service.decideAction).toHaveBeenCalledWith({
+      groupId: "g1",
+      actionId: "a1",
+      decision: "confirm",
+    });
+    expect(() =>
+      call(IPC_CHANNELS.groupsDecideAction, { groupId: "g1", actionId: "a1", decision: "yes" }),
+    ).toThrow("Invalid decision");
+    expect(call(IPC_CHANNELS.groupsCheckActions, "g1")).toEqual({});
   });
 
   it("refuses malformed input", () => {

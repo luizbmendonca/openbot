@@ -9,6 +9,7 @@ import { SMTPServer } from "smtp-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { EmailSend, VaultKind } from "../shared/email";
 import {
+  envelopeRecipients,
   GmailSmtp,
   type SentMailbox,
   type SentMatch,
@@ -21,6 +22,7 @@ import {
   type ConversationReplyPort,
   conversationSendKey,
   GMAIL_INDEX_GRACE_MS,
+  groupSendKey,
   matchingReceipt,
   normalizeGmailAddress,
   PublicationService,
@@ -1076,7 +1078,7 @@ describe("PublicationStore versions", () => {
     await writeFile(statePath, legacy, "utf8");
 
     const { service, store } = await setup();
-    expect(PUBLICATION_STATE_VERSION).toBe(2);
+    expect(PUBLICATION_STATE_VERSION).toBe(3);
     // Loading alone leaves the file as the older build wrote it.
     expect(await disk()).toBe(legacy);
     expect(store.state.version).toBe(PUBLICATION_STATE_VERSION);
@@ -1115,7 +1117,7 @@ describe("PublicationStore versions", () => {
     await writeFile(statePath, JSON.stringify(good), "utf8");
     await expect(new PublicationStore(directory).load()).rejects.toThrow(/refusing to overwrite/);
 
-    await writeFile(statePath, JSON.stringify({ version: 3, connector: null, sends: [] }), "utf8");
+    await writeFile(statePath, JSON.stringify({ version: 4, connector: null, sends: [] }), "utf8");
     await expect(new PublicationStore(directory).load()).rejects.toThrow(/refusing to overwrite/);
   });
 });
@@ -1197,5 +1199,60 @@ describe("PublicationService with a real SMTP server", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe("PublicationService group sends", () => {
+  const input = {
+    groupId: "g1",
+    groupTitle: "Pilot",
+    actionId: "a1",
+    proposedBy: "Bia",
+    recipients: ["ana@example.com", "rui@example.com"],
+    subject: "Pilot plan",
+    body: "The plan, as discussed.",
+  };
+
+  it("sends a confirmed group email once, to its recipients, with its subject", async () => {
+    const { service, smtp, mailbox, later } = await setup();
+    await expect(service.createGroupSend(input)).rejects.toThrow("Connect a Gmail account");
+    expect(smtp.sends).toHaveLength(0);
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    const send = await service.createGroupSend(input);
+    const again = await service.createGroupSend(input);
+    expect(again.id).toBe(send.id);
+    expect(smtp.sends).toHaveLength(1);
+    expect(smtp.persistedBeforeDispatch).toEqual([true]);
+    const [sent] = smtp.sends;
+    expect(sent?.to).toBe("ana@example.com, rui@example.com");
+    expect(sent?.subject).toBe("Pilot plan");
+    expect(sent?.text).toContain("The plan, as discussed.");
+    expect(sent?.text).toContain('the group "Pilot": proposed by Bia, confirmed by you');
+    expect(envelopeRecipients(sent?.to ?? "")).toEqual(["ana@example.com", "rui@example.com"]);
+    expect(service.sendByKey(groupSendKey("g1", "a1"))).toMatchObject({
+      state: "sent",
+      kind: "group",
+      to: "ana@example.com, rui@example.com",
+    });
+    // An uncertain group send is reconciled like any other: found in Gmail by its Message-ID.
+    smtp.outcomes.push("uncertain");
+    const uncertain = await service.createGroupSend({ ...input, actionId: "a2" });
+    expect(uncertain.state).toBe("uncertain");
+    later();
+    mailbox.matches = [
+      match("77", uncertain.rfcMessageId as string, {
+        to: ["ana@example.com", "rui@example.com"],
+      }),
+    ];
+    expect((await service.reconcile(uncertain.id)).state).toBe("sent");
+    expect(smtp.sends).toHaveLength(2);
+  });
+
+  it("matches a receipt only when every recipient is on it", () => {
+    const id = "<x@gmail.com>";
+    const both = match("1", id, { to: ["a@example.com", "b@example.com"] });
+    expect(matchingReceipt([both], id, ACCOUNT, "a@example.com, b@example.com")).toBe(both);
+    const one = match("2", id, { to: ["a@example.com"] });
+    expect(matchingReceipt([one], id, ACCOUNT, "a@example.com, b@example.com")).toBeNull();
   });
 });

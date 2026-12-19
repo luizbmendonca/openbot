@@ -29,7 +29,20 @@ export type EmailSendSource =
     }
   | { kind: "conversation"; botId: string; botName: string }
   /** The result of one run of a workflow, approved by activating the version the run is on. */
-  | { kind: "workflow"; workflowId: string; workflowName: string; runId: string };
+  | { kind: "workflow"; workflowId: string; workflowName: string; runId: string }
+  /**
+   * An email a group voice proposed and the person confirmed on its card: to the recipients the
+   * card showed, with the subject and body it showed.
+   */
+  | {
+      kind: "group";
+      groupId: string;
+      groupTitle: string;
+      actionId: string;
+      proposedBy: string;
+      subject: string;
+      recipients: string[];
+    };
 
 /** What Gmail accepted: shown to the person as the send's receipt. */
 export interface EmailReceipt {
@@ -44,8 +57,8 @@ export interface EmailReceipt {
 export interface EmailSend {
   id: string;
   /**
-   * routine.<routineId>.<occurrenceId>, conversation.<botId>.<messageId> or
-   * workflow.<workflowId>.<runId>.
+   * routine.<routineId>.<occurrenceId>, conversation.<botId>.<messageId>,
+   * workflow.<workflowId>.<runId> or group.<groupId>.<actionId>.
    */
   key: string;
   kind: EmailSendSource["kind"];
@@ -61,7 +74,10 @@ export interface EmailSend {
   /** The reply, frozen before the first dispatch. */
   text: string | null;
   textSha256: string | null;
-  /** The Gmail account the send is bound to; the destination is always the same address. */
+  /**
+   * The Gmail account the send is bound to; the destination is the same address, except for a
+   * group send, which goes to the recipients the person confirmed (comma-separated in `to`).
+   */
   account: string | null;
   to: string | null;
   /**
@@ -139,6 +155,8 @@ export function emailSourceLabel(source: EmailSendSource): string {
       return `Routine ${source.routineName}`;
     case "workflow":
       return `Workflow ${source.workflowName}`;
+    case "group":
+      return `Group ${source.groupTitle}`;
     default:
       return `Conversation with ${source.botName}`;
   }

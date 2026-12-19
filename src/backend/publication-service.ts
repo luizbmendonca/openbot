@@ -63,6 +63,17 @@ export interface WorkflowSendInput {
   text: string;
 }
 
+/** What a group's confirmed email send is created from: the card the person confirmed. */
+export interface GroupSendInput {
+  groupId: string;
+  groupTitle: string;
+  actionId: string;
+  proposedBy: string;
+  recipients: string[];
+  subject: string;
+  body: string;
+}
+
 const ACCOUNT = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 const MAX_TEXT = 200_000;
 const NO_CONNECTOR = "Connect a Gmail account first.";
@@ -87,6 +98,16 @@ export function conversationSendKey(botId: string, messageId: string): string {
 /** The same key as the routine's mailbox delivery: one occurrence, one email. */
 export function routineSendKey(routineId: string, occurrenceId: string): string {
   return `routine.${routineId}.${occurrenceId}`;
+}
+
+/** One confirmed group action, one email. */
+export function groupSendKey(groupId: string, actionId: string): string {
+  return `group.${groupId}.${actionId}`;
+}
+
+/** Where a send goes: the account itself, or a group send's confirmed recipients. */
+export function sendDestination(send: Pick<EmailSend, "source">, account: string): string {
+  return send.source.kind === "group" ? send.source.recipients.join(", ") : account;
 }
 
 /** One run of a workflow, one email; the same key the run carries as emailKey. */
@@ -118,6 +139,12 @@ export function composeEmail(
     return {
       subject: `Bastion: reply from ${source.botName}`,
       body: `${text}\n\n-- \nSent by Bastion from your conversation with ${source.botName} (sent by hand, ${stamp(createdAt)}).\n`,
+    };
+  }
+  if (source.kind === "group") {
+    return {
+      subject: source.subject,
+      body: `${text}\n\n-- \nSent by Bastion from the group "${source.groupTitle}": proposed by ${source.proposedBy}, confirmed by you (${stamp(createdAt)}).\n`,
     };
   }
   if (source.kind === "workflow") {
@@ -482,6 +509,46 @@ export class PublicationService {
   }
 
   /**
+   * Sends the email a group voice proposed, once the person confirmed its card: to the confirmed
+   * recipients, from the connected account. Idempotent per action: a second call returns the send
+   * that exists, whatever its state, and dispatches nothing. A send cut by a restart is reconciled
+   * like any other (uncertain until Gmail is checked).
+   */
+  async createGroupSend(input: GroupSendInput): Promise<EmailSend> {
+    const key = groupSendKey(input.groupId, input.actionId);
+    const existing = this.sendByKey(key);
+    if (existing) return existing;
+    if (!this.#store.state.connector) throw new Error(NO_CONNECTOR);
+    if (!input.body.trim()) throw new Error("The email has no text to send.");
+    if (input.body.length > MAX_TEXT) throw new Error("This email is too long to send.");
+    if (input.recipients.length === 0 || !input.recipients.every((item) => ACCOUNT.test(item))) {
+      throw new Error("The email needs valid recipients.");
+    }
+    const sent = await this.#dispatch((state) => {
+      if (state.sends.some((item) => item.key === key)) return null;
+      const send = newSend(
+        key,
+        {
+          kind: "group",
+          groupId: input.groupId,
+          groupTitle: input.groupTitle,
+          actionId: input.actionId,
+          proposedBy: input.proposedBy,
+          subject: input.subject,
+          recipients: [...input.recipients],
+        },
+        "",
+        this.#now(),
+      );
+      send.text = input.body;
+      send.textSha256 = textDigest(input.body);
+      state.sends.push(send);
+      return send;
+    });
+    return sent ?? (this.sendByKey(key) as EmailSend);
+  }
+
+  /**
    * The agent answered a send waiting for its reply: the text is frozen and the send goes, or
    * waits for a connector or a confirmation. An empty reply cancels it.
    */
@@ -580,7 +647,7 @@ export class PublicationService {
         );
       }
       send.account = connector.account;
-      send.to = connector.account;
+      send.to = sendDestination(send, connector.account);
       return send;
     });
     return sent as EmailSend;
@@ -751,7 +818,7 @@ export class PublicationService {
         return { send: structuredClone(send), transmit: false };
       }
       send.account ??= connector.account;
-      send.to = send.account;
+      send.to = sendDestination(send, send.account);
       send.rfcMessageId ??= rfcMessageIdFor(send.key, send.account);
       send.state = "sending";
       send.detail = null;
@@ -968,7 +1035,11 @@ export function matchingReceipt(
     (match) =>
       bareMessageId(match.messageId) === bareMessageId(rfcMessageId) &&
       match.from.some((address) => sameAddress(address, account)) &&
-      match.to.some((address) => sameAddress(address, to)),
+      to
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean)
+        .every((wanted) => match.to.some((address) => sameAddress(address, wanted))),
   );
   exact.sort((left, right) => compareGmailIds(left.gmailId, right.gmailId));
   return exact[0] ?? null;

@@ -4,6 +4,7 @@ import type { BotSummary, McpConnection } from "../shared/ipc";
 import type { AgentClient } from "./agent-client";
 import {
   GroupVoiceBridge,
+  type GroupVoiceBridgeOptions,
   type GroupVoiceOutcome,
   type GroupVoiceRequest,
   VOICE_EFFECT_REFUSED,
@@ -44,7 +45,7 @@ function connection(tools: McpConnection["tools"]): McpConnection {
   return { id: "crm", name: "CRM", tools } as unknown as McpConnection;
 }
 
-function setup(client: AgentClient) {
+function setup(client: AgentClient, groupTools?: GroupVoiceBridgeOptions["groupTools"]) {
   const browserCalls: string[] = [];
   const connectionCalls: string[] = [];
   const endedControls: string[] = [];
@@ -82,6 +83,7 @@ function setup(client: AgentClient) {
           { name: "unknown_effect", description: "" },
         ]),
     },
+    ...(groupTools ? { groupTools } : {}),
   });
   return { bridge, browserCalls, connectionCalls, endedControls, providers };
 }
@@ -169,6 +171,67 @@ describe("GroupVoiceBridge", () => {
     expect(bridge.liveVoiceCount).toBe(0);
     // Ended, but its late events are still swallowed here.
     expect(bridge.isVoiceThread("voice-1")).toBe(true);
+  });
+
+  it("offers bastion_group.request_action and lists a proposal as 'Proposed: Send email'", async () => {
+    for (const provider of ["codex", "claude"] as const) {
+      const { client, requests, responses } = fakeClient(provider);
+      const proposals: Array<{ callId: string; args: unknown }> = [];
+      const { bridge, connectionCalls } = setup(client, {
+        descriptor: { type: "namespace", name: "bastion_group", tools: [] },
+        handle: async (callId, params) => {
+          proposals.push({ callId, args: params.arguments });
+          return { success: true, contentItems: [{ type: "inputText", text: "Proposed" }] };
+        },
+      });
+      const outcome = bridge.speak(
+        request({ model: provider === "claude" ? "claude-sonnet-5" : "gpt-5.6-luna" }),
+      );
+      await started(requests);
+      const start = requests.find((item) => item.method === "thread/start")?.params ?? {};
+      expect(JSON.stringify(start.dynamicTools)).toContain('"name":"bastion_group"');
+      await bridge.handleServerRequest(client, {
+        id: "p1",
+        method: "item/tool/call",
+        params: {
+          threadId: "voice-1",
+          turnId: "turn-1",
+          callId: "p1",
+          namespace: "bastion_group",
+          tool: "request_action",
+          arguments: { kind: "send_email", to: ["team@example.com"], subject: "s", body: "b" },
+        },
+      });
+      expect(proposals).toEqual([
+        { callId: "call-1", args: expect.objectContaining({ kind: "send_email" }) },
+      ]);
+      expect(responses.get("p1")).toMatchObject({ success: true });
+      // Claude also reports the tool use as an item: it is not listed a second time.
+      bridge.handleNotification({
+        method: "item/completed",
+        params: {
+          threadId: "voice-1",
+          item: {
+            type: "mcpToolCall",
+            server: "bastion_group",
+            tool: "request_action",
+            arguments: {},
+          },
+        },
+      });
+      bridge.handleNotification({
+        method: "item/completed",
+        params: { threadId: "voice-1", item: { type: "agentMessage", id: "m", text: "Done." } },
+      });
+      bridge.handleNotification({
+        method: "turn/completed",
+        params: { threadId: "voice-1", turn: { id: "turn-1", status: "completed" } },
+      });
+      const done = (await outcome) as Extract<GroupVoiceOutcome, { status: "completed" }>;
+      expect(done.toolsUsed).toEqual(["Proposed: Send email"]);
+      // Proposing reaches no connection and no transport.
+      expect(connectionCalls).toEqual([]);
+    }
   });
 
   it("gives Claude and Copilot the group-voice profile, and never runs an ACP provider", async () => {

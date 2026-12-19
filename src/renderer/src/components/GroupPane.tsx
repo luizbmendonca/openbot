@@ -13,6 +13,7 @@ import {
   originLabel,
   type Participation,
   type ParticipationKind,
+  type PendingAction,
   type Round,
   type Utterance,
 } from "../../../shared/groups";
@@ -21,6 +22,7 @@ import { AGENT_PROVIDERS, providerOfModel } from "../../../shared/providers";
 import { accentForAvatarColor, type BotMessage, type BotProfile, formatTime } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
 import { ComposerEditor } from "./ComposerEditor";
+import { GroupActionCard } from "./GroupActionCard";
 import { MessageList } from "./MessageList";
 import { GroupMark, groupStateLabel, SidebarToggleIcon } from "./Sidebar";
 
@@ -145,6 +147,13 @@ export function GroupPane(props: GroupPaneProps) {
   const active = createMemo(
     () => props.group?.participations.filter((item) => item.removedAt === null) ?? [],
   );
+  /** Why each open proposal can't be confirmed now; read from main on every group change. */
+  const [blocked, setBlocked] = createSignal<Record<string, string | null>>({});
+  /** Proposals whose message is not shown (it failed or was withdrawn): listed after the stream. */
+  const looseActions = createMemo(() => {
+    const shown = new Set(messages().map((message) => message.id));
+    return (props.group?.actions ?? []).filter((action) => !shown.has(action.callId ?? ""));
+  });
   const reviewed = createMemo(() =>
     active().find((item) => item.id === props.reviewParticipationId),
   );
@@ -171,6 +180,49 @@ export function GroupPane(props: GroupPaneProps) {
       },
     ),
   );
+
+  createEffect(
+    on(
+      () => `${props.groupId}:${props.group?.revision ?? ""}`,
+      () => {
+        const groupId = props.groupId;
+        if (!props.group?.actions.some((action) => action.state === "proposed")) {
+          setBlocked({});
+          return;
+        }
+        void Promise.resolve()
+          .then(() => api().checkActions(groupId))
+          .then((next) => {
+            if (props.groupId === groupId) setBlocked(next ?? {});
+          })
+          .catch(() => setBlocked({}));
+      },
+    ),
+  );
+
+  function actionCard(action: PendingAction) {
+    return (
+      <GroupActionCard
+        action={action}
+        blockedReason={blocked()[action.id] ?? null}
+        onDecide={async (decision) => {
+          props.onGroupChanged(
+            await api().decideAction({ groupId: props.groupId, actionId: action.id, decision }),
+          );
+        }}
+      />
+    );
+  }
+
+  function footerOf(message: BotMessage) {
+    const proposed = (props.group?.actions ?? []).filter((action) => action.callId === message.id);
+    if (proposed.length === 0) return null;
+    return (
+      <div class="group-action-list">
+        <For each={proposed}>{(action) => actionCard(action)}</For>
+      </div>
+    );
+  }
 
   async function run(action: () => Promise<void>) {
     if (busy()) return;
@@ -643,7 +695,13 @@ export function GroupPane(props: GroupPaneProps) {
                 onPreview={() => undefined}
                 onAttachmentAction={() => undefined}
                 speaker={speakerOf}
+                footer={footerOf}
               />
+              <Show when={looseActions().length > 0}>
+                <div class="group-action-list">
+                  <For each={looseActions()}>{(action) => actionCard(action)}</For>
+                </div>
+              </Show>
             </div>
           </section>
         </Show>

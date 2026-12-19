@@ -7650,6 +7650,101 @@ textarea {
   font-size: 11px;
 }
 
+/* A voice's proposal: what exactly will happen, and the person's Confirm or Refuse. */
+.group-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.group-action-card {
+  border: 1px solid var(--openbot-border, currentColor);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  max-width: 640px;
+}
+
+.group-action-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.group-action-who,
+.group-action-state,
+.group-action-expiry,
+.group-action-blocked,
+.group-action-detail {
+  color: var(--openbot-dim);
+  font-size: 11.5px;
+}
+
+.group-action-state {
+  margin-left: auto;
+}
+
+.group-action-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 3px 10px;
+  margin: 0 0 6px;
+}
+
+.group-action-facts dt {
+  color: var(--openbot-muted);
+}
+
+.group-action-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.group-action-body {
+  white-space: pre-wrap;
+}
+
+.group-action-args {
+  margin: 0;
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+
+.group-action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.group-action-buttons button {
+  border: 1px solid var(--openbot-border, currentColor);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  padding: 3px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.group-action-buttons button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.group-action-confirm {
+  font-weight: 600;
+}
+
+.group-action-blocked,
+.group-action-detail {
+  margin: 6px 0 0;
+}
+
 .group-composer {
   display: flex;
   align-items: flex-end;

@@ -760,9 +760,11 @@ describe("ClaudeAgentClient tool profiles", () => {
     });
 
     const started = options[0];
+    // Its own bastion_group server carries request_action (a proposal, never an effect).
     expect(Object.keys(started.mcpServers as object)).toEqual([
       "openbot_browser",
       "bastion_connections",
+      "bastion_group",
     ]);
     expect(started.settingSources).toEqual([]);
     expect(started.permissionMode).toBe("default");

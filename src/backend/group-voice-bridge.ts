@@ -1,4 +1,5 @@
 import { APP_NAME } from "../shared/branding";
+import { GROUP_ACTION_KINDS, type GroupActionKind, proposedToolLabel } from "../shared/groups";
 import type { AgentModelId, BotSummary, McpConnection } from "../shared/ipc";
 import { AGENT_PROVIDERS, providerOfModel } from "../shared/providers";
 import type { AgentClient, AgentProvider } from "./agent-client";
@@ -334,7 +335,8 @@ export class GroupVoiceBridge implements GroupVoicePort {
           return;
         }
         const label = toolItemText(item);
-        if (label) voice.tools.add(label);
+        // A proposal is listed by the tool call itself ("Proposed: Send email").
+        if (label && !label.startsWith(`${GROUP_TOOLS_NAMESPACE}.`)) voice.tools.add(label);
         return;
       }
       case "item/agentMessage/delta": {
@@ -467,8 +469,14 @@ export class GroupVoiceBridge implements GroupVoicePort {
     } catch (error) {
       outcome = result(false, errorText(error));
     }
-    // The Claude adapter reports each tool use as an item; the others are recorded here.
-    if (client.provider !== "claude") {
+    if (params.namespace === GROUP_TOOLS_NAMESPACE && params.tool === GROUP_ACTION_TOOL) {
+      const kind = args.kind;
+      const label = (GROUP_ACTION_KINDS as readonly unknown[]).includes(kind)
+        ? proposedToolLabel(kind as GroupActionKind)
+        : "Proposed an action";
+      voice.tools.add(outcome.success ? label : `${label} (refused)`);
+    } else if (client.provider !== "claude") {
+      // The Claude adapter reports each tool use as an item; the others are recorded here.
       const label = toolLabel(`${params.namespace ?? ""}.${params.tool}`, args);
       voice.tools.add(outcome.success ? label : `${label} (refused)`);
     }

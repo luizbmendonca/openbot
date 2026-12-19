@@ -243,6 +243,8 @@ const openbotApi: OpenBotDesktopApi = {
     resume: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsResume, groupId),
     skip: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsSkip, groupId),
     retry: (groupId, callId) => ipcRenderer.invoke(IPC_CHANNELS.groupsRetry, groupId, callId),
+    decideAction: (input) => ipcRenderer.invoke(IPC_CHANNELS.groupsDecideAction, input),
+    checkActions: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsCheckActions, groupId),
     onChanged: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, change: GroupsChange) => listener(change);
       ipcRenderer.on(IPC_CHANNELS.groupsChanged, handler);

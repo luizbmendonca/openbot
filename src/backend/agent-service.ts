@@ -767,6 +767,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return structuredClone(this.#models);
   }
 
+  /**
+   * The person's connections, for a group action the person confirmed: its call runs through the
+   * same proxy an agent uses. Never handed to a voice (a voice gets the read-only proxy).
+   */
+  confirmedConnections(): Pick<ConnectionsService, "get" | "handleTool"> {
+    return this.#connections;
+  }
+
   listConnections(): McpConnection[] {
     return this.#connections.list();
   }

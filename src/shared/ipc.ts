@@ -122,6 +122,8 @@ export const IPC_CHANNELS = {
   groupsResume: "groups:resume",
   groupsSkip: "groups:skip",
   groupsRetry: "groups:retry",
+  groupsDecideAction: "groups:decide-action",
+  groupsCheckActions: "groups:check-actions",
   /** Main to renderer: a group was created, changed or deleted. */
   groupsChanged: "groups:changed",
   emailBoard: "email:board",

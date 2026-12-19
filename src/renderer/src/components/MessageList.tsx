@@ -33,6 +33,8 @@ export interface MessageListProps {
   onSendByEmail?: (messageId: string) => void;
   /** A group's messages: who said it (name, origin, quoted message), shown above the bubble. */
   speaker?: (message: BotMessage) => JSX.Element | null;
+  /** A group's messages: what follows the bubble (the action cards it proposed). */
+  footer?: (message: BotMessage) => JSX.Element | null;
 }
 
 export function MessageList(props: MessageListProps) {
@@ -215,6 +217,7 @@ export function MessageList(props: MessageListProps) {
                         </Show>
                       )}
                     </Show>
+                    <Show when={props.footer}>{(render) => render()(message)}</Show>
                   </article>
                 }
               >

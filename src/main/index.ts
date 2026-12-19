@@ -27,6 +27,7 @@ import {
 } from "../backend/connections/manual-redirect-fetch";
 import { fanOut } from "../backend/fan-out";
 import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-transport";
+import { createGroupActionPort, GROUP_DYNAMIC_TOOLS } from "../backend/group-actions";
 import { GroupService } from "../backend/group-service";
 import { GroupStore } from "../backend/group-store";
 import { MailboxStore } from "../backend/mailbox-store";
@@ -799,10 +800,45 @@ if (!hasSingleInstanceLock) {
         })
         .catch((error) => console.error("Unable to read groups:", error));
       // Each voice is its own ephemeral, read-only thread; the agents' conversations get nothing.
+      // A voice may only propose actions (bastion_group.request_action); each runs in Bastion,
+      // and only once the person confirms its card in the window.
+      let groupsRef: GroupService | null = null;
       const groups = new GroupService(groupStore, createGroupAgentPorts(service, mailbox), {
-        voices: service.attachGroupVoices(),
+        voices: service.attachGroupVoices({
+          descriptor: GROUP_DYNAMIC_TOOLS,
+          handle: (callId, params) =>
+            groupsRef
+              ? groupsRef.handleGroupTool(callId, params)
+              : Promise.resolve({
+                  success: false,
+                  contentItems: [{ type: "inputText", text: "Groups are starting." }],
+                }),
+        }),
+        actions: createGroupActionPort({
+          publication,
+          connections: service.confirmedConnections(),
+          workflows,
+          routines,
+        }),
       });
+      groupsRef = groups;
       groupService = groups;
+      // Running actions cut by a restart are reconciled; proposals stay proposed, never run alone.
+      void groups
+        .syncActions({ restarted: true })
+        .catch((error) => console.error("Unable to reconcile group actions:", error));
+      publication.onChanged(() => {
+        void groups
+          .syncActions()
+          .catch((error) => console.error("Unable to follow group email sends:", error));
+      });
+      const groupActionClock = setInterval(() => {
+        void groups
+          .expireActions()
+          .catch((error) => console.error("Unable to expire group actions:", error));
+      }, 60_000);
+      groupActionClock.unref?.();
+      void groups.expireActions().catch(() => undefined);
       groups.onChanged((change) => {
         if (!mainWindow || mainWindow.isDestroyed()) return;
         mainWindow.webContents.send(IPC_CHANNELS.groupsChanged, change);

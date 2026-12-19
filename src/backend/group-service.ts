@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
   DEFAULT_GROUP_TITLE,
+  type DecideActionInput,
   EXCERPT_MAX_EXCHANGES,
   type Excerpt,
   type ExcerptEntry,
   type ExcerptSelection,
+  GROUP_ACTION_PROPOSED_RESULT,
+  GROUP_ACTION_TTL_MS,
   GROUP_TITLE_MAX,
   GROUP_VOICE_UNAVAILABLE_REASON,
   GROUPS_BLOCKED_NOTICE,
@@ -22,6 +25,7 @@ import {
   type ParticipantIdentity,
   type Participation,
   type ParticipationKind,
+  type PendingAction,
   type Round,
   type RoundStopReason,
   type SayInput,
@@ -36,11 +40,24 @@ import type {
   ConversationSnapshot,
 } from "../shared/ipc";
 import { providerOfModel } from "../shared/providers";
+import {
+  type GroupActionExecution,
+  type GroupActionOutcome,
+  type GroupActionPort,
+  parseActionRequest,
+} from "./group-actions";
 import { nextSpeaker, type RoundTurn, roundBudget } from "./group-round";
 import type { GroupStore } from "./group-store";
 import { takeSeq } from "./group-store";
 import type { GroupVoiceOutcome, GroupVoicePort } from "./group-voice-bridge";
-import { groupVoiceRules, parseVoiceReply, voicePrompt } from "./group-voice-prompt";
+import {
+  GROUP_ACTION_TOOL,
+  GROUP_TOOLS_NAMESPACE,
+  groupVoiceRules,
+  parseVoiceReply,
+  voicePrompt,
+} from "./group-voice-prompt";
+import type { DynamicToolCallParams, DynamicToolResult } from "./protocol";
 
 /**
  * What the group service reads from the agents. Reading only: nothing here starts a turn or calls
@@ -65,6 +82,8 @@ export interface GroupServiceOptions {
   voices?: GroupVoicePort | null;
   /** A voice that has not answered by then is stopped and shown as not responding. */
   voiceTimeoutMs?: number;
+  /** Resolves, checks and runs proposed actions; without it a voice can't propose any. */
+  actions?: GroupActionPort | null;
 }
 
 /** A finished question-and-reply pair of a conversation. */
@@ -77,6 +96,14 @@ export interface ConversationExchange {
 export const DEFAULT_EXCERPT_SELECTION: ExcerptSelection = { exchanges: 1, includeQuestion: true };
 export const VOICE_TIMEOUT_MS = 5 * 60_000;
 export const VOICE_TIMED_OUT = "The voice took too long to answer.";
+/** A voice proposes at most this many actions per utterance. */
+export const MAX_ACTIONS_PER_CALL = 3;
+export const ACTION_REFUSED_DETAIL = "Refused: nothing was done.";
+export const ACTION_EXPIRED_DETAIL = "Expired: nobody answered in 24 hours; nothing was done.";
+export const ACTION_WITHDRAWN_DETAIL =
+  "Withdrawn: it answered an earlier question; nothing was done.";
+export const ACTION_INTERRUPTED_DETAIL =
+  "Bastion closed while this was running. Check whether it happened before trying again.";
 const MENTION_PATTERN = /@\[([^\]]+)]\(([^)]+)\)/g;
 const SAY_MAX = 20_000;
 
@@ -97,6 +124,7 @@ export class GroupService {
   readonly #id: () => string;
   readonly #voices: GroupVoicePort | null;
   readonly #voiceTimeoutMs: number;
+  readonly #actions: GroupActionPort | null;
   readonly #listeners = new Set<Listener>();
   /** Per group: the round loop, chained so two never run at once. */
   readonly #loops = new Map<string, Promise<void>>();
@@ -111,6 +139,7 @@ export class GroupService {
     this.#id = options.id ?? (() => randomUUID());
     this.#voices = options.voices ?? null;
     this.#voiceTimeoutMs = options.voiceTimeoutMs ?? VOICE_TIMEOUT_MS;
+    this.#actions = options.actions ?? null;
   }
 
   onChanged(listener: Listener): () => void {
@@ -508,6 +537,232 @@ export class GroupService {
     return this.#changed(groupId);
   }
 
+  // ---- Proposed actions ----
+
+  /**
+   * A voice's bastion_group tool call. request_action only proposes: it validates the payload,
+   * stores a card linked to the voice's call and answers at once. It never runs anything and
+   * cannot confirm or refuse a proposal; only decideAction, from the person, does.
+   */
+  async handleGroupTool(callId: string, params: DynamicToolCallParams): Promise<DynamicToolResult> {
+    if (params.tool !== GROUP_ACTION_TOOL) {
+      return toolText(false, `${GROUP_TOOLS_NAMESPACE}.${params.tool} is not a group tool.`);
+    }
+    const actions = this.#actions;
+    if (!actions) return toolText(false, "Actions can't be proposed in this build.");
+    let request: PendingAction["request"];
+    let target: string | null;
+    try {
+      request = parseActionRequest(params.arguments);
+      target = actions.describe(request);
+    } catch (error) {
+      return toolText(false, errorText(error));
+    }
+    const actionId = this.#id();
+    let groupId: string | null = null;
+    try {
+      groupId = await this.#store.update((state) => {
+        for (const group of state.groups) {
+          const call = group.calls.find((item) => item.id === callId);
+          if (!call) continue;
+          // Only the voice speaking now proposes; a stopped or discarded call proposes nothing.
+          if (call.state !== "running") return null;
+          if (
+            group.actions.filter((item) => item.callId === callId).length >= MAX_ACTIONS_PER_CALL
+          ) {
+            throw new Error(`Propose at most ${MAX_ACTIONS_PER_CALL} actions per message.`);
+          }
+          const participation = group.participations.find(
+            (item) => item.id === call.participationId,
+          );
+          const stamp = this.#now();
+          group.actions.push({
+            id: actionId,
+            roundId: call.roundId,
+            callId,
+            participationId: call.participationId,
+            proposedBy: participation?.identity.name ?? "A participant",
+            request,
+            target,
+            state: "proposed",
+            detail: null,
+            resultRef: null,
+            createdAt: stamp.toISOString(),
+            expiresAt: new Date(stamp.getTime() + GROUP_ACTION_TTL_MS).toISOString(),
+            decidedAt: null,
+            resolvedAt: null,
+          });
+          group.revision += 1;
+          group.updatedAt = stamp.toISOString();
+          return group.id;
+        }
+        return null;
+      });
+    } catch (error) {
+      return toolText(false, errorText(error));
+    }
+    if (!groupId) return toolText(false, "This group voice is no longer active.");
+    this.#safeChanged(groupId);
+    return toolText(true, GROUP_ACTION_PROPOSED_RESULT);
+  }
+
+  /**
+   * The person confirms or refuses a proposal; nothing else decides one. Refusing does nothing.
+   * Confirming runs it once in Bastion: the state moves to running inside one store update, so a
+   * second press (or a second window) finds it running and runs nothing. An expired proposal and
+   * one whose prerequisite is missing (Gmail not connected…) never run.
+   */
+  async decideAction(input: DecideActionInput): Promise<Group> {
+    const actions = this.#actions;
+    let execution: GroupActionExecution | null = null;
+    await this.#mutate(input.groupId, (group) => {
+      const action = group.actions.find((item) => item.id === input.actionId);
+      if (!action) throw new Error("That proposal is not in this group.");
+      if (action.state !== "proposed") return;
+      const now = this.#now();
+      const stamp = now.toISOString();
+      if (Date.parse(action.expiresAt) <= now.getTime()) {
+        settleAction(action, "expired", ACTION_EXPIRED_DETAIL, stamp);
+        return;
+      }
+      if (input.decision === "refuse") {
+        settleAction(action, "refused", ACTION_REFUSED_DETAIL, stamp);
+        action.decidedAt = stamp;
+        return;
+      }
+      if (!actions) throw new Error("Actions can't run in this build.");
+      const blocked = actions.blockedReason(action.request);
+      if (blocked) throw new Error(blocked);
+      action.state = "running";
+      action.decidedAt = stamp;
+      action.detail = null;
+      execution = {
+        groupId: group.id,
+        groupTitle: group.title,
+        actionId: action.id,
+        proposedBy: action.proposedBy,
+        request: structuredClone(action.request),
+      };
+    });
+    if (!execution || !actions) return this.#changed(input.groupId);
+    this.#changed(input.groupId);
+    const run: GroupActionExecution = execution;
+    let outcome: GroupActionOutcome;
+    try {
+      outcome = await actions.execute(run);
+    } catch (error) {
+      outcome = { state: "failed", detail: `Not done: ${errorText(error)}`, resultRef: null };
+    }
+    await this.#recordOutcome(run.groupId, run.actionId, outcome);
+    return this.#changed(run.groupId);
+  }
+
+  /** Why each proposal can't be confirmed now; null when it can. Reads local state only. */
+  checkActions(groupId: string): Record<string, string | null> {
+    const group = this.#require(groupId);
+    const reasons: Record<string, string | null> = {};
+    for (const action of group.actions) {
+      if (action.state !== "proposed") continue;
+      reasons[action.id] = this.#actions
+        ? this.#actions.blockedReason(action.request)
+        : "Actions can't run in this build.";
+    }
+    return reasons;
+  }
+
+  /** Unanswered proposals past their time expire: nothing happens. Returns how many expired. */
+  async expireActions(): Promise<number> {
+    const now = this.#now();
+    const due = (action: PendingAction) =>
+      action.state === "proposed" && Date.parse(action.expiresAt) <= now.getTime();
+    if (!this.#store.state.groups.some((group) => group.actions.some(due))) return 0;
+    const touched = await this.#store.update((state) => {
+      const ids: string[] = [];
+      for (const group of state.groups) {
+        const expiring = group.actions.filter(due);
+        if (expiring.length === 0) continue;
+        for (const action of expiring) {
+          settleAction(action, "expired", ACTION_EXPIRED_DETAIL, now.toISOString());
+        }
+        group.revision += 1;
+        group.updatedAt = now.toISOString();
+        ids.push(group.id);
+      }
+      return ids;
+    });
+    for (const groupId of touched) this.#safeChanged(groupId);
+    return touched.length;
+  }
+
+  /**
+   * After a restart: an action left running is reconciled with its effect's own record (an email
+   * send, itself uncertain until Gmail is checked); without one it becomes uncertain and is never
+   * run again by itself. Also follows email sends that changed since (sent, failed, checked).
+   * Proposed actions stay proposed.
+   */
+  async syncActions(options: { restarted?: boolean } = {}): Promise<void> {
+    const actions = this.#actions;
+    const watched = (action: PendingAction) =>
+      action.state === "running" ||
+      (action.state === "uncertain" && action.request.kind === "send_email");
+    if (!this.#store.state.groups.some((group) => group.actions.some(watched))) return;
+    const touched = await this.#store.update((state) => {
+      const ids: string[] = [];
+      const stamp = this.#stamp();
+      for (const group of state.groups) {
+        let changed = false;
+        for (const action of group.actions.filter(watched)) {
+          const status =
+            actions?.status({
+              groupId: group.id,
+              groupTitle: group.title,
+              actionId: action.id,
+              proposedBy: action.proposedBy,
+              request: action.request,
+              resultRef: action.resultRef,
+            }) ?? null;
+          let next: GroupActionOutcome | null = status;
+          if (!next && options.restarted && action.state === "running") {
+            next = { state: "uncertain", detail: ACTION_INTERRUPTED_DETAIL, resultRef: null };
+          }
+          if (!next || (next.state === action.state && next.detail === action.detail)) continue;
+          action.state = next.state;
+          action.detail = next.detail;
+          action.resultRef = next.resultRef ?? action.resultRef;
+          action.resolvedAt = next.state === "running" ? null : stamp;
+          changed = true;
+        }
+        if (!changed) continue;
+        group.revision += 1;
+        group.updatedAt = stamp;
+        ids.push(group.id);
+      }
+      return ids;
+    });
+    for (const groupId of touched) this.#safeChanged(groupId);
+  }
+
+  async #recordOutcome(
+    groupId: string,
+    actionId: string,
+    outcome: GroupActionOutcome,
+  ): Promise<void> {
+    await this.#store
+      .update((state) => {
+        const group = state.groups.find((candidate) => candidate.id === groupId);
+        const action = group?.actions.find((item) => item.id === actionId);
+        if (!group || !action || action.state !== "running") return;
+        const stamp = this.#stamp();
+        action.state = outcome.state;
+        action.detail = outcome.detail;
+        action.resultRef = outcome.resultRef;
+        action.resolvedAt = outcome.state === "running" ? null : stamp;
+        group.revision += 1;
+        group.updatedAt = stamp;
+      })
+      .catch((error) => console.error("Unable to record a group action:", error));
+  }
+
   /** Waits for every round loop in flight (tests and shutdown). */
   async settle(): Promise<void> {
     while (this.#loops.size > 0) await Promise.allSettled([...this.#loops.values()]);
@@ -701,6 +956,12 @@ export class GroupService {
         if (!current) {
           if (call.state === "running" || call.state === "pending") call.state = "discarded";
           call.endedAt ??= stamp;
+          // Its reply is not shown, so neither is what it proposed: nothing will happen.
+          for (const action of group.actions) {
+            if (action.callId === call.id && action.state === "proposed") {
+              settleAction(action, "expired", ACTION_WITHDRAWN_DETAIL, stamp);
+            }
+          }
           // A skipped voice: the round goes on with the next one.
           return round.state === "running";
         }
@@ -1027,6 +1288,25 @@ export class GroupService {
   #stamp(): string {
     return this.#now().toISOString();
   }
+}
+
+function settleAction(
+  action: PendingAction,
+  state: "refused" | "expired",
+  detail: string,
+  stamp: string,
+): void {
+  action.state = state;
+  action.detail = detail;
+  action.resolvedAt = stamp;
+}
+
+function toolText(success: boolean, text: string): DynamicToolResult {
+  return { success, contentItems: [{ type: "inputText", text }] };
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** The round still open (running or paused), if any. */

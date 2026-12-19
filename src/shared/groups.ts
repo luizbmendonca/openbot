@@ -212,19 +212,90 @@ export interface Call {
   endedAt: string | null;
 }
 
-/** An action with effects a voice asked for; runs only once the person confirms. */
+/** The actions with effects a voice can propose with bastion_group.request_action. */
+export const GROUP_ACTION_KINDS = [
+  "send_email",
+  "connection_write",
+  "run_workflow",
+  "run_routine",
+] as const;
+export type GroupActionKind = (typeof GROUP_ACTION_KINDS)[number];
+
+/** What exactly will happen if the person confirms; validated in main before it is stored. */
+export type GroupActionRequest =
+  | { kind: "send_email"; to: string[]; subject: string; body: string }
+  | {
+      kind: "connection_write";
+      connectionId: string;
+      tool: string;
+      args: Record<string, unknown>;
+    }
+  | { kind: "run_workflow"; workflowId: string }
+  | { kind: "run_routine"; routineId: string };
+
+/**
+ * proposed: waiting for the person. running: confirmed, the effect is under way. done, failed:
+ * finished. uncertain: it may have happened (an interrupted send); check before trying again.
+ * refused: the person said no. expired: nobody answered in time, or the reply that proposed it
+ * was discarded. Only "proposed" can be decided, and only by the person.
+ */
+export const GROUP_ACTION_STATES = [
+  "proposed",
+  "running",
+  "done",
+  "failed",
+  "uncertain",
+  "refused",
+  "expired",
+] as const;
+export type GroupActionState = (typeof GROUP_ACTION_STATES)[number];
+
+/** An unanswered proposal expires after this long; nothing happens. */
+export const GROUP_ACTION_TTL_MS = 24 * 60 * 60_000;
+/** What request_action answers the voice: it never blocks and never says it happened. */
+export const GROUP_ACTION_PROPOSED_RESULT =
+  "Proposed; the person decides; do not assume it happened.";
+
+export const GROUP_ACTION_LABELS: Record<GroupActionKind, string> = {
+  send_email: "Send email",
+  connection_write: "Write to a connection",
+  run_workflow: "Run workflow",
+  run_routine: "Run routine",
+};
+
+/** How an utterance lists a proposal among the tools it used: "Proposed: Send email". */
+export function proposedToolLabel(kind: GroupActionKind): string {
+  return `Proposed: ${GROUP_ACTION_LABELS[kind]}`;
+}
+
+/** An action with effects a voice proposed; it runs only once the person confirms it. */
 export interface PendingAction {
   id: string;
   roundId: string | null;
+  /** The voice call that proposed it; its utterance has the same id once published. */
   callId: string | null;
   participationId: string;
-  kind: string;
-  summary: string;
-  payload: Record<string, unknown>;
-  state: "pending" | "confirmed" | "declined" | "expired" | "done" | "failed";
+  /** Who proposed it, as the group showed them then. */
+  proposedBy: string;
+  request: GroupActionRequest;
+  /** The target by name, resolved when proposed (workflow, routine or connection name). */
+  target: string | null;
+  state: GroupActionState;
+  /** What happened, or why not; never a secret. */
+  detail: string | null;
+  /** The effect's own record: the email send or the routine occurrence. */
+  resultRef: string | null;
   createdAt: string;
   expiresAt: string;
+  /** When the person confirmed or refused. */
+  decidedAt: string | null;
   resolvedAt: string | null;
+}
+
+export interface DecideActionInput {
+  groupId: string;
+  actionId: string;
+  decision: "confirm" | "refuse";
 }
 
 export interface Group {
@@ -357,6 +428,10 @@ export interface GroupsDesktopApi {
   skip(groupId: string): Promise<Group>;
   /** Asks a voice that did not respond again. */
   retry(groupId: string, callId: string): Promise<Group>;
+  /** The person confirms or refuses a proposed action. Only this runs an action. */
+  decideAction(input: DecideActionInput): Promise<Group>;
+  /** Why each proposed action can't be confirmed now (Gmail not connected…); null when it can. */
+  checkActions(groupId: string): Promise<Record<string, string | null>>;
   onChanged(listener: (change: GroupsChange) => void): () => void;
 }
 
