@@ -4418,8 +4418,13 @@ textarea {
   margin-top: 2px;
 }
 
-.message-markdown li > p {
+.message-markdown li > p,
+.message-markdown .md-task-body > p {
   margin: 0;
+}
+
+.message-markdown .md-raw {
+  white-space: pre-wrap;
 }
 
 .message-markdown li > ul,

@@ -93,9 +93,12 @@ function renderBlock(token: Token, render: Renderers): JSX.Element {
       return renderTable(token as Tokens.Table, render);
     case "html":
       // Raw HTML is shown as written, never interpreted.
-      return <p>{(token as Tokens.HTML).text}</p>;
+      return <p class="md-raw">{(token as Tokens.HTML).text}</p>;
+    case "def":
+      // A link definition ("[a]: https://…") only feeds reference links; it shows nothing itself.
+      return null;
     default:
-      return token.raw ? <p>{token.raw}</p> : null;
+      return token.raw ? <p class="md-raw">{token.raw}</p> : null;
   }
 }
 
@@ -110,7 +113,7 @@ function renderListItem(item: Tokens.ListItem, render: Renderers): JSX.Element {
           disabled
           aria-label={item.checked ? "Done" : "Not done"}
         />
-        <span>{renderBlocks(content, render)}</span>
+        <div class="md-task-body">{renderBlocks(content, render)}</div>
       </li>
     );
   }
@@ -147,6 +150,11 @@ function renderInline(tokens: Token[] | undefined, render: Renderers): JSX.Eleme
   return (tokens ?? []).map((token) => renderInlineToken(token, render));
 }
 
+/** Inside a link label "@agent" stays text: a tag button inside a link would take its click. */
+function linkLabelRenderers(render: Renderers): Renderers {
+  return { ...render, renderText: (text) => text };
+}
+
 function renderInlineToken(token: Token, render: Renderers): JSX.Element {
   switch (token.type) {
     case "text": {
@@ -171,7 +179,7 @@ function renderInlineToken(token: Token, render: Renderers): JSX.Element {
       const link = token as Tokens.Link;
       return render.renderLink(
         link.href,
-        renderInline(link.tokens, render),
+        renderInline(link.tokens, linkLabelRenderers(render)),
         plainText(link.tokens) || link.href,
       );
     }

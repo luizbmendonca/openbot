@@ -129,6 +129,22 @@ describe("agent replies render Markdown", () => {
     expect(container.querySelector(".message-copy")?.textContent).toBe("## não é título **aqui**");
   });
 
+  it("hides link definitions and keeps @agent inside a link label as text", () => {
+    const { container } = renderMessages([
+      reply("[a]: https://example.com/def\n\nveja [a] e [@Ana](https://example.com/ana)"),
+    ]);
+    const copy = container.querySelector(".message-markdown");
+    expect(copy?.textContent).not.toContain("[a]:");
+    expect(copy?.querySelector('a[href="https://example.com/def"]')?.textContent).toBe("a");
+    expect(copy?.querySelector('a[href="https://example.com/ana"] button')).toBeNull();
+  });
+
+  it("keeps the line breaks of raw HTML it shows as text", () => {
+    const { container } = renderMessages([reply("<div>\nlinha 1\nlinha 2\n</div>")]);
+    const raw = container.querySelector(".message-markdown .md-raw");
+    expect(raw?.textContent).toContain("linha 1\nlinha 2");
+  });
+
   it("decodes common HTML entities as text", () => {
     expect(decodeEntities("a &amp; b &lt;c&gt; &#39;d&#x27; &bogus;")).toBe(
       "a & b <c> 'd' &bogus;",
