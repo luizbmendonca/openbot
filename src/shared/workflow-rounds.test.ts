@@ -296,6 +296,78 @@ describe("defaultRoundSettings, roundPlan and the preview", () => {
     expect(roundPlan(sources, { zone, deadline: "06:00" }, now).block).toContain("must be after");
   });
 
+  it("checks the deadline across the clock changes of the year, not only the next round", () => {
+    const london = "Europe/London";
+    const york = "America/New_York";
+    // Mar 10: New York already moved its clocks, London not yet (Mar 29).
+    const now = at("2026-03-10T00:00:00Z");
+    const late = roundPlan(
+      [source("a", daily("07:30", london), "A"), source("b", daily("03:00", york), "B")],
+      { zone: london, deadline: "07:45" },
+      now,
+    );
+    expect(late.block).toBeNull();
+    // B is at 07:00 now: only from London's change does it run at 08:00, after the deadline.
+    expect(late.warnings).toEqual([
+      "From Sun, Mar 29, a clock change puts “B” at 08:00, at or after the deadline (07:45): its reply then arrives after the deadline.",
+    ]);
+    // The reverse: a deadline that is fine for the next round only, until London's change.
+    const early = roundPlan(
+      [source("a", daily("03:00", york), "A"), source("b", daily("04:00", york), "B")],
+      { zone: london, deadline: "07:30" },
+      now,
+    );
+    expect(early.next?.opensAt).toBe(at("2026-03-10T07:00:00Z"));
+    expect(early.block).toBe(
+      "From Sun, Mar 29, a clock change puts the first scheduled time at 08:00: the deadline (07:30) must be after it.",
+    );
+    // The same plan any other time of the year is blocked by its next round, as before.
+    expect(
+      roundPlan(
+        [source("a", daily("03:00", york), "A"), source("b", daily("04:00", york), "B")],
+        { zone: london, deadline: "07:30" },
+        at("2026-06-10T00:00:00Z"),
+      ).block,
+    ).toBe("The deadline (07:30) must be after the first scheduled time (08:00).");
+  });
+
+  it("warns of the dates a clock change leaves a routine no run or two in the reference zone", () => {
+    // London 00:00 in UTC: twice on Mar 29 (00:00 GMT, then 00:00 BST = 23:00 UTC), none on
+    // Oct 25 (00:00 BST of the 25th is 23:00 UTC of the 24th; 00:00 GMT of the 26th is the 26th).
+    const plan = roundPlan(
+      [source("a", daily("00:00", "Europe/London"), "A"), source("b", daily("06:00"), "B")],
+      { zone: "UTC", deadline: "07:00" },
+      at("2026-01-10T12:00:00Z"),
+    );
+    expect(plan.block).toBeNull();
+    expect(plan.warnings).toContain(
+      "A clock change moves “A” to another day in UTC: no run on Sun, Oct 25, so no round opens that day; two runs on Sun, Mar 29, and only the first counts.",
+    );
+    // A time a DST forward change skips: no run, no round, that day.
+    const gap = roundPlan(
+      [
+        source("a", daily("02:30", "America/New_York"), "A"),
+        source("b", daily("06:00", "America/New_York"), "B"),
+      ],
+      { zone: "America/New_York", deadline: "07:00" },
+      at("2026-01-10T12:00:00Z"),
+    );
+    expect(gap.warnings).toEqual([
+      "A clock change moves “A” to another day in America/New_York: no run on Sun, Mar 8, so no round opens that day.",
+    ]);
+    // Routines of the reference zone away from midnight: nothing to say.
+    expect(
+      roundPlan(
+        [
+          source("a", daily("07:00", "Europe/London"), "A"),
+          source("b", daily("08:00", "Europe/London"), "B"),
+        ],
+        { zone: "Europe/London", deadline: "09:00" },
+        at("2026-01-10T12:00:00Z"),
+      ).warnings,
+    ).toEqual([]);
+  });
+
   it("names weekdays", () => {
     expect(weekdayList([1, 3, 5])).toBe("Mon, Wed and Fri");
     expect(weekdayList([0, 1, 2, 3, 4, 5, 6])).toBe("every day");
@@ -314,7 +386,12 @@ describe("roundOfOccurrence", () => {
         routineIds,
         zone,
       ),
-    ).toEqual({ kind: "slot", date: "2026-12-21", instant: at("2026-12-21T23:00:00Z") });
+    ).toEqual({
+      kind: "slot",
+      date: "2026-12-21",
+      instant: at("2026-12-21T23:00:00Z"),
+      identity: "daily.Asia/Tokyo.2026-12-22 08:00",
+    });
     expect(parseDailyIdentity("daily.America/Sao_Paulo.2026-12-21 07:00")).toEqual({
       zone,
       date: "2026-12-21",
@@ -322,6 +399,33 @@ describe("roundOfOccurrence", () => {
       instant: at("2026-12-21T10:00:00Z"),
     });
     expect(parseDailyIdentity("daily.Not/AZone.2026-12-21 07:00")).toBeNull();
+  });
+
+  it("agrees with slotOnReferenceDate: a date's slot is one identity, another is not its slot", () => {
+    // New York 22:30 in São Paulo: on Mar 8 New York moves its clocks, and 22:30 of Mar 8 (EDT)
+    // falls on Mar 8 in São Paulo too, like 22:30 of Mar 7 (EST, 00:30 of Mar 8 there).
+    const zone = "America/Sao_Paulo";
+    const york = { routineId: "a", schedule: daily("22:30", "America/New_York") };
+    const expected = slotOnReferenceDate(york, "2026-03-08", zone);
+    expect(expected?.identity).toBe("daily.America/New_York.2026-03-07 22:30");
+    const other = "daily.America/New_York.2026-03-08 22:30";
+    const where = roundOfOccurrence({ routineId: "a", identity: other }, ["a"], zone);
+    // It falls on the same date, but it is not the slot that date expects: only recorded there.
+    expect(where).toMatchObject({ kind: "slot", date: "2026-03-08", identity: other });
+    expect(where?.kind === "slot" && where.identity).not.toBe(expected?.identity);
+    // From the next day on, each date has its one slot again.
+    expect(slotOnReferenceDate(york, "2026-03-09", zone)?.identity).toBe(
+      "daily.America/New_York.2026-03-09 22:30",
+    );
+  });
+
+  it("refuses impossible dates and an empty request", () => {
+    expect(parseDailyIdentity("daily.UTC.2026-13-40 07:00")).toBeNull();
+    expect(parseDailyIdentity("daily.UTC.2026-02-30 07:00")).toBeNull();
+    expect(parseDailyIdentity("daily.UTC.2026-02-28 24:00")).toBeNull();
+    expect(
+      roundOfOccurrence({ routineId: "a", identity: "manual." }, ["a"], "UTC", new Set([""])),
+    ).toBeNull();
   });
 
   it("takes a manual run only when a round asked for it, and nothing else", () => {

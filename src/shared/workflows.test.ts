@@ -4,6 +4,7 @@ import { roundState } from "./workflow-rounds";
 import {
   activationBlock,
   canRetryStep,
+  draftProblem,
   frameRoutineReply,
   isRunFinished,
   lastRun,
@@ -165,6 +166,28 @@ describe("activationBlock and reviewReason with several routines", () => {
       ),
     ).toBeNull();
     expect(WORKFLOW_REVIEW_REASONS["routine-ineligible"]).toContain("no longer runs once a day");
+  });
+
+  it("asks for review when the rounds can no longer run, but not of a draft", () => {
+    expect(reviewReason(two(["monday", "tuesday"]), many, now)).toBe("rounds-blocked");
+    expect(reviewReason(two(["a", "b"], { zone, deadline: "06:30" }), many, now)).toBe(
+      "rounds-blocked",
+    );
+    // Settings a file holds but this runtime cannot use: review, never a crash.
+    expect(
+      reviewReason(two(["a", "b"], { zone: "Nowhere/Zone", deadline: "09:00" }), many, now),
+    ).toBe("rounds-blocked");
+    expect(reviewReason(two(["a", "b"], { zone, deadline: "nope" }), many, now)).toBe(
+      "rounds-blocked",
+    );
+    const { round: _round, ...noRound } = two(["a", "b"]);
+    expect(reviewReason(noRound, many, now)).toBe("rounds-blocked");
+    expect(WORKFLOW_REVIEW_REASONS["rounds-blocked"]).toContain("can no longer meet in a round");
+    // A draft's settings are for activationBlock: they ask for nothing.
+    expect(draftProblem({ draft: noRound }, many, now)).toBeNull();
+    expect(draftProblem({ draft: two(["a", "twice"]) }, many, now)).toBe("routine-ineligible");
+    // A routine not chosen yet leaves the rounds to activationBlock too.
+    expect(reviewReason(two(["a", ""]), many, now)).toBeNull();
   });
 
   it("previews a round of several routines in plain words", () => {

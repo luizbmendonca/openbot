@@ -1,7 +1,7 @@
 import type { ConversationSnapshot } from "./ipc";
 import type { Routine } from "./routines";
 import { isTimeZone, minuteOfDay } from "./schedule-time";
-import { roundPlan, roundSourceIssue, roundState } from "./workflow-rounds";
+import { type NamedRoundSource, roundPlan, roundSourceIssue, roundState } from "./workflow-rounds";
 
 /**
  * What the list shows for a workflow. It is derived (see workflowState): a workflow that asks for
@@ -49,7 +49,11 @@ export interface WorkflowVersion extends WorkflowDefinition {
   activatedAt: string;
 }
 
-export type WorkflowReviewReason = "routine-deleted" | "agent-deleted" | "routine-ineligible";
+export type WorkflowReviewReason =
+  | "routine-deleted"
+  | "agent-deleted"
+  | "routine-ineligible"
+  | "rounds-blocked";
 
 export interface Workflow {
   id: string;
@@ -167,8 +171,11 @@ export interface WorkflowRoundArrival {
   identity: string;
   trigger: string;
   at: string;
-  /** Why it was not used: its source already had one, or the round was over. */
-  why: "source-filled" | "ready" | "closed" | "archived";
+  /**
+   * Why it was not used: its source already had one, the round was over, or it is not the slot the
+   * round expects of its routine (a clock change gave the routine two runs on the round's date).
+   */
+  why: "source-filled" | "ready" | "closed" | "archived" | "other-slot";
 }
 
 export type WorkflowRoundStatus = "open" | "ready" | "closed" | "archived";
@@ -331,6 +338,8 @@ export const WORKFLOW_REVIEW_REASONS: Record<WorkflowReviewReason, string> = {
   "agent-deleted": "The agent this workflow asks was deleted. Choose another and activate.",
   "routine-ineligible":
     "A routine this workflow waits for no longer runs once a day at one time. Change its schedule, or choose another and activate.",
+  "rounds-blocked":
+    "The routines this workflow waits for can no longer meet in a round: they never run on the same day, or the deadline is not after the first scheduled time, or the round settings are invalid. Change their schedules or the round settings and activate.",
 };
 
 /** What the editor says of a draft that names something deleted; its activation is blocked. */
@@ -341,6 +350,8 @@ export const WORKFLOW_DRAFT_PROBLEMS: Record<WorkflowReviewReason, string> = {
     "The agent this draft asks was deleted. Choose another before activating; the active version is not affected.",
   "routine-ineligible":
     "A routine this draft waits for no longer runs once a day at one time. Change its schedule or choose another before activating; the active version is not affected.",
+  "rounds-blocked":
+    "The routines this draft waits for cannot meet in a round with these settings. Change them before activating; the active version is not affected.",
 };
 
 export const WORKFLOW_NAME_MAX = 120;
@@ -475,12 +486,18 @@ function roundsBlock(
   const round = definition.round;
   if (!round?.zone || !isTimeZone(round.zone)) return "Choose the reference time zone.";
   if (!round.deadline || Number.isNaN(minuteOfDay(round.deadline))) return "Choose the deadline.";
-  return roundPlan(sources, round, now).block;
+  try {
+    return roundPlan(sources, round, now).block;
+  } catch {
+    return "Bastion cannot work out the rounds of these routines. Check their schedules.";
+  }
 }
 
 /**
  * The review a definition calls for: something it names was deleted, or, when it waits for
- * several routines, one of them no longer runs once a day at one time. Unset ids ask for none.
+ * several routines, one of them no longer runs once a day at one time, or the rounds can no longer
+ * run (roundPlan blocks: the routines never meet, or the deadline is not after the first scheduled
+ * time; or the round settings are missing or invalid). Unset ids ask for none.
  */
 export function reviewReason(
   definition: WorkflowDefinition,
@@ -492,13 +509,31 @@ export function reviewReason(
   }
   const { botId } = definition.step;
   if (botId && !owners.botExists(botId)) return "agent-deleted";
-  if (isMultiInput(definition) && owners.routineOf) {
-    for (const { routineId } of definition.inputs) {
-      const routine = routineId ? owners.routineOf(routineId) : null;
-      if (routine && roundSourceIssue(routine, now)) return "routine-ineligible";
+  if (!isMultiInput(definition) || !owners.routineOf) return null;
+  const sources: NamedRoundSource[] = [];
+  for (const { routineId } of definition.inputs) {
+    const routine = routineId ? owners.routineOf(routineId) : null;
+    if (routine && roundSourceIssue(routine, now)) return "routine-ineligible";
+    if (routine?.schedule?.kind === "daily") {
+      sources.push({ routineId, name: routine.name, schedule: routine.schedule });
     }
   }
-  return null;
+  // An unset or unknown routine is for activationBlock; the rounds are judged once all are there.
+  if (sources.length !== definition.inputs.length) return null;
+  const round = definition.round;
+  if (
+    !round ||
+    !isTimeZone(round.zone) ||
+    Number.isNaN(minuteOfDay(round.deadline)) ||
+    new Set(sources.map((source) => source.routineId)).size !== sources.length
+  ) {
+    return "rounds-blocked";
+  }
+  try {
+    return roundPlan(sources, round, now).block ? "rounds-blocked" : null;
+  } catch {
+    return "rounds-blocked";
+  }
 }
 
 /**
@@ -510,7 +545,10 @@ export function draftProblem(
   owners: WorkflowOwners,
   now: number = Date.now(),
 ): WorkflowReviewReason | null {
-  return workflow.draft ? reviewReason(workflow.draft, owners, now) : null;
+  if (!workflow.draft) return null;
+  const reason = reviewReason(workflow.draft, owners, now);
+  // A draft's round settings are for activationBlock, which names what to change.
+  return reason === "rounds-blocked" ? null : reason;
 }
 
 export interface WorkflowPlanContext {

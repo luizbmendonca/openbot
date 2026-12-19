@@ -40,7 +40,11 @@ The **Wait for all** block sets:
 The block previews the next round, for example "Next round: Mon, Dec 21 — “Prices” 07:00,
 “Stock” 08:00 · deadline 09:00". It warns when a routine runs at or after the deadline, or when the
 routines do not run on the same days (a round opens only on the days they share). It refuses to
-activate when they never share a day, or when the deadline is at or before the first time.
+activate when they never share a day, or when the deadline is at or before the first time. It checks
+the whole next year: a clock change (daylight saving time) in one of the zones can move a routine
+past the deadline, or the first time past it, only part of the year. It also warns when a clock
+change leaves a routine with no run on a date of the reference zone (no round opens that day) or
+with two (only the first counts; the other is only recorded on the round).
 
 **Rounds.** Each day all the routines run, one round opens at the first scheduled time, even if no
 routine replied yet: it shows "Round Dec 21 · 0 of 2". Each routine's reply for that day fills its
@@ -48,9 +52,10 @@ source; the last one queues the step at once, and the step receives every reply 
 in the order of the definition, each marked as data with its routine, occurrence and scheduled time.
 A round gives at most one step session, one result and one e-mail.
 
-- Only the routine's scheduled run for that day counts, including a missed run that its policy
-  runs late (**latest**, or **Run now** for **ask**). A reply from another day never fills it, and a
-  run started elsewhere by hand or from a webhook does not count.
+- Only the routine's scheduled run for that day counts (the very slot the round expects of it),
+  including a missed run that its policy runs late (**latest**, or **Run now** for **ask**). A reply
+  from another day never fills it, and a run started elsewhere by hand or from a webhook does not
+  count.
 - While a reply is missing the round shows "1 of 2 — missing “Stock”". A missing reply never reads
   as an empty one.
 - After the deadline the round shows **Incomplete**. A reply that still arrives releases the step,
@@ -94,6 +99,7 @@ A round gives at most one step session, one result and one e-mail.
 | A step that does not end | The agent is stuck. Other steps for that agent wait in line. | Click **Stop step**, then **Retry step** if you still want it. |
 | Workflow **Needs review** | The routine or the agent of the active version was deleted. No run opens. | Edit the workflow, choose another, and activate. |
 | Workflow **Needs review**: "A routine this workflow waits for no longer runs once a day at one time." | A routine of a workflow that waits for several was changed to several times, intervals or random times, or its schedule ended. No round opens, and an open one is closed. | Change the routine's schedule, or choose another and activate. |
+| Workflow **Needs review**: "The routines this workflow waits for can no longer meet in a round…" | A routine's schedule changed so the routines never run on the same day, or the deadline is no longer after the first scheduled time; or the saved round settings cannot be read. No round opens, and an open one is closed. | Change the routines' schedules, or edit the zone and deadline and activate. |
 | Round **Incomplete** | A routine had not replied at the deadline. | Wait (a late reply still counts until the next round opens), **Run again** the missing routine, or **Close without step**. |
 | Source **Run again did not start** | The routine could not be triggered, or Bastion closed before it was. Nothing ran. | Click **Run again**. |
 | Run **Failed**: "The workflow was removed before this step started." | You removed the workflow while the run waited for the routine's reply or for its turn with the agent. A step already working finishes and keeps its result. | Nothing. The run stays readable under **Removed workflows** in **Workflows**; its step cannot be retried. |

@@ -58,6 +58,7 @@ const ARRIVAL_REASONS: readonly WorkflowRoundArrival["why"][] = [
   "ready",
   "closed",
   "archived",
+  "other-slot",
 ];
 const STEP_STATES: readonly StepState[] = [
   "pending",
@@ -78,6 +79,7 @@ const REVIEW_REASONS: readonly WorkflowReviewReason[] = [
   "routine-deleted",
   "agent-deleted",
   "routine-ineligible",
+  "rounds-blocked",
 ];
 
 function emptyState(): WorkflowStoreState {
@@ -179,15 +181,20 @@ export class WorkflowStore {
 
 /**
  * A version 1 file as version 2: the single `input` of each definition, version and run becomes
- * the only entry of `inputs`. Anything else is returned as it is, for isStoredState to judge; a
+ * the only entry of `inputs`. A holder that already has `inputs` keeps them and loses a stray
+ * `input`, in either version. Anything else is returned as it is, for isStoredState to judge; a
  * version 1 file that is corrupt stays corrupt.
  */
 function fromVersion1(value: unknown): unknown {
-  if (!isRecord(value) || value.version !== 1) return value;
+  if (!isRecord(value) || (value.version !== 1 && value.version !== WORKFLOW_STATE_VERSION)) {
+    return value;
+  }
+  const version1 = value.version === 1;
   const toInputs = (holder: unknown): unknown => {
-    if (!isRecord(holder) || !("input" in holder) || "inputs" in holder) return holder;
+    if (!isRecord(holder) || !("input" in holder)) return holder;
     const { input, ...rest } = holder;
-    return { ...rest, inputs: [input] };
+    if ("inputs" in holder) return rest;
+    return version1 ? { ...rest, inputs: [input] } : holder;
   };
   const workflows = Array.isArray(value.workflows)
     ? value.workflows.map((workflow) =>
@@ -388,6 +395,11 @@ function isStoredRun(value: unknown): value is WorkflowRun {
     typeof value.sourceKey === "string" &&
     inputs.length > 0 &&
     inputs.every(isStoredRunInput) &&
+    // A run waits for the routines of its version, in the same order.
+    inputs.length === value.version.inputs.length &&
+    value.version.inputs.every(
+      (input, index) => input.routineId === (inputs[index] as WorkflowRunInput).routineId,
+    ) &&
     // Only a round has a source still expected.
     (value.round === undefined
       ? inputs.every((input) => input.state !== "expected")

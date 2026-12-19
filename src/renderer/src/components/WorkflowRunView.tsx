@@ -64,6 +64,7 @@ const ARRIVAL_WHY: Record<WorkflowRound["extra"][number]["why"], string> = {
   ready: "not used: the round already had every reply",
   closed: "only recorded: the round was closed",
   archived: "only recorded: the round was archived",
+  "other-slot": "not used: not the run this round expects of the routine",
 };
 
 export function formatRunTime(iso: string | undefined): string {

@@ -668,6 +668,70 @@ describe("WorkflowsPanel with several routines", () => {
     expect(within(form).queryByRole("listitem", { name: "Wait for all" })).toBeNull();
   });
 
+  it("saves no round settings before every routine is chosen, then proposes those of all", async () => {
+    renderPanel({ routines: SCHEDULED });
+    await fireEvent.click(await screen.findByRole("button", { name: "New workflow" }));
+    let form = screen.getByRole("form", { name: "New workflow" });
+    await fireEvent.input(within(form).getByLabelText("Name"), { target: { value: "Morning" } });
+    await fireEvent.change(within(form).getByLabelText("Routine"), {
+      target: { value: "routine-1" },
+    });
+    await fireEvent.click(within(form).getByRole("button", { name: "+ Add routine" }));
+    // Routine 2 still unset: the routine of 07:00 alone would propose 08:00.
+    expect(within(form).getByLabelText("Deadline")).toHaveValue("");
+    await fireEvent.click(within(form).getByRole("button", { name: "Save draft" }));
+    await waitFor(() => expect(window.openbot.workflows.save).toHaveBeenCalled());
+    expect(
+      vi.mocked(window.openbot.workflows.save).mock.calls[0][0].definition.round,
+    ).toBeUndefined();
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Morning" }));
+    form = screen.getByRole("form", { name: "Edit workflow" });
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-3" },
+    });
+    // A routine that cannot wait for the others: nothing to propose yet.
+    expect(within(form).getByLabelText("Reference time zone")).toHaveValue("");
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-2" },
+    });
+    expect(within(form).getByLabelText("Reference time zone")).toHaveValue(zone);
+    expect(within(form).getByLabelText("Deadline")).toHaveValue("09:00");
+    expect(within(form).queryByText(/at or after the deadline/)).not.toBeInTheDocument();
+  });
+
+  it("lets saved settings equal to the defaults follow the routines", async () => {
+    stored = [
+      workflow({
+        active: null,
+        draft: {
+          inputs: [
+            { kind: "routine-result", routineId: "routine-1" },
+            { kind: "routine-result", routineId: "routine-2" },
+          ],
+          step: { kind: "ask-agent", botId: "writer", request: "Combine them" },
+          emailResult: false,
+          round: { zone, deadline: "09:00" },
+        },
+      }),
+    ];
+    renderPanel({
+      routines: [
+        ...SCHEDULED,
+        { ...routine("routine-4", "Late report"), schedule: daily("10:00") },
+      ],
+    });
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit After the survey" }));
+    const form = screen.getByRole("form", { name: "Edit workflow" });
+    expect(within(form).getByLabelText("Deadline")).toHaveValue("09:00");
+    // Never set by the person: it follows the routine chosen now, the latest at 10:00.
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-4" },
+    });
+    expect(within(form).getByLabelText("Deadline")).toHaveValue("11:00");
+    expect(within(form).queryByText(/at or after the deadline/)).not.toBeInTheDocument();
+  });
+
   it("edits a saved multi-input workflow with its zone and deadline as saved", async () => {
     stored = [
       workflow({

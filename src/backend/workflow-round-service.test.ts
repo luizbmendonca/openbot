@@ -315,7 +315,8 @@ describe("WorkflowService rounds (several routines)", () => {
     const a = slot("routine-a", "2026-12-21 07:00");
     await service.openRuns(a);
     // The same slot cannot give two occurrences, but a schedule edit can give another identity
-    // on the same date: the first valid one wins.
+    // on the same date: the round expects it now, and the first valid one wins.
+    schedules["routine-a"] = { ...schedules["routine-a"], times: ["07:30"] };
     const other = slot("routine-a", "2026-12-21 07:30");
     await service.openRuns(other);
     await service.openRuns(other);
@@ -413,6 +414,120 @@ describe("WorkflowService rounds (several routines)", () => {
     await service.openRuns(a);
     expect(rounds(service)[0].round?.extra).toMatchObject([{ why: "closed" }]);
     expect(rounds(service)[0].inputs[0].state).toBe("expected");
+  });
+
+  it("records another slot that a clock change puts on the round's date, and fills only its own", async () => {
+    // Prices at 00:00 in London, Stock at 06:00 in UTC, rounds dated in UTC. On Mar 29 London
+    // moves its clocks: 00:00 of Mar 29 (GMT) and 00:00 of Mar 30 (BST, 23:00 UTC) both fall on
+    // Mar 29 in UTC. That date's round expects the first; the other is not its slot.
+    schedules["routine-a"] = {
+      kind: "daily",
+      times: ["00:00"],
+      zone: "Europe/London",
+      missed: "skip",
+    };
+    schedules["routine-b"] = { kind: "daily", times: ["06:00"], zone: "UTC", missed: "skip" };
+    now = at("2026-03-28T12:00:00.000Z");
+    const { service } = await setup();
+    await activated(service, { round: { zone: "UTC", deadline: "07:00" } });
+    now = at("2026-03-29T06:30:00.000Z");
+    await service.tickRounds();
+    const london = (wall: string) => ({
+      ...slot("routine-a", wall),
+      identity: `daily.Europe/London.${wall}`,
+    });
+    let [round] = rounds(service);
+    expect(round.round?.date).toBe("2026-03-29");
+    expect(round.inputs[0].slot?.identity).toBe("daily.Europe/London.2026-03-29 00:00");
+
+    now = at("2026-03-29T23:00:30.000Z");
+    const other = london("2026-03-30 00:00");
+    await service.openRuns(other);
+    [round] = rounds(service);
+    expect(round.inputs[0]).toMatchObject({ state: "expected", occurrenceId: null });
+    expect(round.round?.extra).toMatchObject([
+      { routineId: "routine-a", occurrenceId: other.occurrenceId, why: "other-slot" },
+    ]);
+    // Its own slot, arriving late, still fills it.
+    const own = london("2026-03-29 00:00");
+    await service.openRuns(own);
+    expect(rounds(service)[0].inputs[0]).toMatchObject({
+      state: "waiting",
+      occurrenceId: own.occurrenceId,
+    });
+  });
+
+  it("asks for review when a schedule change leaves the rounds unable to run", async () => {
+    const { service } = await setup();
+    const workflow = await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    await service.tickRounds();
+    // Stock now runs only on Sundays, Prices only on Mondays: they never meet.
+    schedules["routine-a"] = { ...schedules["routine-a"], days: [1] };
+    schedules["routine-b"] = { ...schedules["routine-b"], days: [0] };
+    await service.ownersChanged();
+    let listed = service.board().workflows.find((candidate) => candidate.id === workflow.id);
+    expect(listed?.review?.reason).toBe("rounds-blocked");
+    expect(rounds(service)[0].round).toMatchObject({ status: "closed" });
+    expect(rounds(service)[0].round?.reason).toContain("can no longer meet in a round");
+    now = at("2026-12-28T12:00:00.000Z");
+    await service.tickRounds();
+    expect(rounds(service)).toHaveLength(1);
+
+    // Back to every day, but Prices now after the deadline of 09:00: still nothing can run.
+    schedules["routine-a"] = { kind: "daily", times: ["09:30"], zone, missed: "skip" };
+    schedules["routine-b"] = { kind: "daily", times: ["10:00"], zone, missed: "skip" };
+    await service.ownersChanged();
+    listed = service.board().workflows.find((candidate) => candidate.id === workflow.id);
+    expect(listed?.review?.reason).toBe("rounds-blocked");
+
+    // Sound again: it stops asking, and the next round opens.
+    schedules["routine-a"] = { kind: "daily", times: ["07:00"], zone, missed: "skip" };
+    schedules["routine-b"] = { kind: "daily", times: ["08:00"], zone, missed: "skip" };
+    await service.ownersChanged();
+    listed = service.board().workflows.find((candidate) => candidate.id === workflow.id);
+    expect(listed?.review).toBeNull();
+    now = at("2026-12-29T10:00:00.000Z");
+    await service.tickRounds();
+    expect(rounds(service).map((run) => run.round?.date)).toEqual(["2026-12-29", "2026-12-21"]);
+  });
+
+  it("puts in review, without failing, a stored workflow whose round settings cannot be read", async () => {
+    const { service, store } = await setup();
+    const sound = await activated(service);
+    const broken = await activated(service);
+    const missing = await activated(service);
+    await store.update((state) => {
+      const [, two, three] = state.workflows;
+      if (two.active) two.active.round = { zone: "Nowhere/Zone", deadline: "nope" };
+      if (three.active) delete three.active.round;
+    });
+    await service.stop();
+    const reloaded = new WorkflowStore(root);
+    await reloaded.load();
+    const restarted = new WorkflowService(
+      reloaded,
+      {
+        routineExists: (id) => routines.has(id),
+        botExists: (id) => bots.has(id),
+        routineOf: (id) => ({ name: id, schedule: schedules[id], endsAt: null, botId: "chief" }),
+      },
+      { clock: () => now, roundTickMs: 60 * 60_000 },
+    );
+    await restarted.start();
+    now = at("2026-12-21T10:00:00.000Z");
+    await expect(restarted.tickRounds()).resolves.toBeUndefined();
+    const reasons = Object.fromEntries(
+      restarted.board().workflows.map((workflow) => [workflow.id, workflow.review?.reason ?? null]),
+    );
+    expect(reasons).toEqual({
+      [sound.id]: null,
+      [broken.id]: "rounds-blocked",
+      [missing.id]: "rounds-blocked",
+    });
+    // The sound one goes on; the others open nothing.
+    expect(restarted.board().runs.map((run) => run.workflowId)).toEqual([sound.id]);
+    await restarted.stop();
   });
 
   it("opens nothing that came due before the workflow observed, and catches nothing up", async () => {

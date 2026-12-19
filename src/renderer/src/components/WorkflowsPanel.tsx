@@ -208,13 +208,24 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
     }
     return sources;
   };
-  /** The round settings a form stands for: as set, else the defaults of its routines. */
+  /**
+   * The defaults of the round settings once every routine is chosen and can wait for the others;
+   * null before. Defaults from part of the routines would be wrong once the rest are chosen.
+   */
+  const roundDefaults = (routineIds: readonly string[]): WorkflowDefinition["round"] | null => {
+    if (routineIds.length < 2 || routineIds.some((routineId) => !routineId)) return null;
+    const sources = roundSources(routineIds);
+    return sources ? defaultRoundSettings(sources, Date.now()) : null;
+  };
+  /**
+   * The round settings a form stands for: as set, else the defaults of its routines. Until the
+   * person sets them and while not every routine qualifies, there are none: nothing is saved that
+   * the routines still to be chosen would change.
+   */
   const roundOfForm = (current: Form): WorkflowDefinition["round"] | undefined => {
     if (current.routineIds.length < 2) return undefined;
     if (current.roundEdited) return { zone: current.zone, deadline: current.deadline };
-    const sources = roundSources(current.routineIds.filter(Boolean));
-    const defaults = sources?.length ? defaultRoundSettings(sources, Date.now()) : null;
-    return defaults ?? { zone: current.zone, deadline: current.deadline };
+    return roundDefaults(current.routineIds) ?? undefined;
   };
   const editing = createMemo(() => {
     const id = form()?.id;
@@ -239,17 +250,24 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
 
   function formFor(workflow: Workflow): Form {
     const definition = editable(workflow);
-    const routineIds = definition?.inputs.map((input) => input.routineId) ?? [""];
+    // A deleted routine or agent shows as not chosen, so the person picks another.
+    const routineIds = (definition?.inputs.map((input) => input.routineId) ?? [""]).map(
+      (routineId) => (owners.routineExists(routineId) ? routineId : ""),
+    );
     const botId = definition?.step.botId ?? "";
+    const saved = definition?.round;
+    // Saved settings equal to the defaults of the routines go on following them.
+    const defaults = saved ? roundDefaults(routineIds) : null;
+    const followsRoutines =
+      defaults?.zone === saved?.zone && defaults?.deadline === saved?.deadline;
     return {
       id: workflow.id,
       revision: workflow.revision,
       name: workflow.name,
-      // A deleted routine or agent shows as not chosen, so the person picks another.
-      routineIds: routineIds.map((routineId) => (owners.routineExists(routineId) ? routineId : "")),
-      zone: definition?.round?.zone ?? "",
-      deadline: definition?.round?.deadline ?? "",
-      roundEdited: Boolean(definition?.round),
+      routineIds,
+      zone: saved?.zone ?? "",
+      deadline: saved?.deadline ?? "",
+      roundEdited: Boolean(saved) && !followsRoutines,
       botId: owners.botExists(botId) ? botId : "",
       request: definition?.step.request ?? "",
       emailResult: definition?.emailResult ?? false,

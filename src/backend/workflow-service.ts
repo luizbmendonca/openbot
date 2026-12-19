@@ -11,6 +11,7 @@ import {
   rerunSourceBlock,
   roundOfOccurrence,
   roundSourceIssue,
+  slotOnReferenceDate,
 } from "../shared/workflow-rounds";
 import {
   activationBlock,
@@ -37,6 +38,7 @@ import {
   type WorkflowBoard,
   type WorkflowDefinition,
   type WorkflowInputDefinition,
+  type WorkflowRound,
   type WorkflowRoundArrival,
   type WorkflowRoutineInfo,
   type WorkflowRun,
@@ -448,7 +450,10 @@ export class WorkflowService {
     // The round of this occurrence may be due and not opened yet: the tick runs first.
     if (source.identity && this.#waitsInRounds(source.routineId)) await this.tickRounds();
     // The common case (no workflow observes this routine) writes nothing.
-    if (!eligible(this.#store.state).length && !roundArrivals(this.#store.state, source).length) {
+    if (
+      !eligible(this.#store.state).length &&
+      !roundArrivals(this.#store.state, source, this.#ports.routineOf).length
+    ) {
       return [];
     }
     const stamp = this.#stamp();
@@ -494,7 +499,7 @@ export class WorkflowService {
           runs.push(structuredClone(run));
         }
         let recorded = false;
-        for (const { run, input, why } of roundArrivals(state, source)) {
+        for (const { run, input, why } of roundArrivals(state, source, this.#ports.routineOf)) {
           if (why) {
             // The first valid occurrence of a source wins; a later one, or one reaching a round
             // that is over, is only recorded.
@@ -539,6 +544,9 @@ export class WorkflowService {
    */
   async tickRounds(): Promise<void> {
     if (!this.#started) return;
+    // Time alone can call for review (a routine's schedule ended), and a workflow asking for
+    // review opens no round.
+    await this.#reviewChanged();
     const now = this.#clock();
     const routineOf = this.#ports.routineOf;
     let changed = false;
@@ -842,7 +850,16 @@ export class WorkflowService {
    * before start().
    */
   async ownersChanged(): Promise<void> {
-    if (!this.#started) return;
+    // The tick applies the reviews first; a routine's schedule may have changed, so the round due
+    // now may differ.
+    await this.tickRounds();
+  }
+
+  /**
+   * Asks for review, or stops asking, where what exists now says so, and ends the runs whose step
+   * has not started in a workflow that asks for review. Writes nothing when nothing differs.
+   */
+  async #reviewChanged(): Promise<void> {
     const differs = (workflow: Workflow) =>
       (this.#reviewOf(workflow) ?? null) !== (workflow.review?.reason ?? null);
     const inReview = (state: Readonly<WorkflowStoreState>) =>
@@ -855,11 +872,7 @@ export class WorkflowService {
       const reviews = inReview(state);
       return state.runs.some((run) => reviews.has(run.workflowId) && isUnstarted(run));
     };
-    if (!this.#store.state.workflows.some(differs) && !stranded(this.#store.state)) {
-      // A routine's schedule may have changed: the round due now may differ.
-      await this.tickRounds();
-      return;
-    }
+    if (!this.#store.state.workflows.some(differs) && !stranded(this.#store.state)) return;
     const stamp = this.#stamp();
     const changed = await this.#store.update(
       (state) => {
@@ -883,8 +896,6 @@ export class WorkflowService {
       (any) => any,
     );
     if (changed) this.#changed();
-    // A routine's schedule may have changed: the round due now may differ.
-    await this.tickRounds();
   }
 
   /** Starts the next queued step of every agent that has no step working. */
@@ -1227,7 +1238,14 @@ function roundActions(
   }
   const open: RoundOpening[] = [];
   for (const workflow of state.workflows) {
-    const opening = dueOpening(state, workflow, now, routineOf);
+    let opening: RoundOpening | null = null;
+    try {
+      opening = dueOpening(state, workflow, now, routineOf);
+    } catch (error) {
+      // Settings this runtime cannot read (an unknown zone) stop this workflow's rounds only; it
+      // asks for review (see reviewReason).
+      console.error(`Workflow ${workflow.id}: its rounds cannot be worked out:`, error);
+    }
     if (!opening) continue;
     open.push(opening);
     // One round at a time per workflow: the one still open is over.
@@ -1345,13 +1363,17 @@ interface RoundArrival {
 
 /**
  * The rounds an occurrence reaches (matching rules 1 and 2), each with what it does there: fill
- * the source (why null), or only be recorded (why set). A daily slot of one of the round's
- * routines reaches the round of its reference date; a manual occurrence reaches the source whose
- * "Run again" asked for it. Anything else, and an occurrence a round already saw, reaches none.
+ * the source (why null), or only be recorded (why set). A daily slot reaches the round that
+ * expects that very identity of its routine: the slot recorded when the round opened, or the one
+ * the routine's schedule gives that date now (its time was changed meanwhile). Another daily slot
+ * falling on a round's date (a clock change gave the routine two that day) is only recorded there
+ * ("other-slot"). A manual occurrence reaches the source whose "Run again" asked for it. Anything
+ * else, and an occurrence a round already saw, reaches none.
  */
 function roundArrivals(
   state: Readonly<WorkflowStoreState>,
   source: WorkflowRunSource,
+  routineOf: WorkflowPorts["routineOf"],
 ): RoundArrival[] {
   const identity = source.identity;
   if (!identity) return [];
@@ -1361,28 +1383,63 @@ function roundArrivals(
     const input = round && run.inputs.find((candidate) => candidate.routineId === source.routineId);
     if (!round || !input) continue;
     const reruns = new Set(run.inputs.flatMap((candidate) => candidate.rerun?.requestId ?? []));
-    const where = roundOfOccurrence(
-      { routineId: source.routineId, identity },
-      run.inputs.map((candidate) => candidate.routineId),
-      round.zone,
-      reruns,
-    );
-    if (!where) continue;
-    if (
-      where.kind === "slot" ? where.date !== round.date : input.rerun?.requestId !== where.requestId
-    ) {
+    let where: ReturnType<typeof roundOfOccurrence>;
+    try {
+      where = roundOfOccurrence(
+        { routineId: source.routineId, identity },
+        run.inputs.map((candidate) => candidate.routineId),
+        round.zone,
+        reruns,
+      );
+    } catch {
+      // A zone this runtime cannot read: the occurrence reaches no round of it.
       continue;
+    }
+    if (!where) continue;
+    let other = false;
+    if (where.kind === "rerun") {
+      if (input.rerun?.requestId !== where.requestId) continue;
+    } else if (!expectsSlot(round, input, where.identity, routineOf)) {
+      if (where.date !== round.date) continue;
+      other = true;
     }
     const seen =
       input.occurrenceId === source.occurrenceId ||
       input.previous?.some((attempt) => attempt.occurrenceId === source.occurrenceId) ||
       round.extra.some((arrival) => arrival.occurrenceId === source.occurrenceId);
     if (seen) continue;
-    const why =
-      round.status !== "open" ? round.status : input.state === "expected" ? null : "source-filled";
+    const why = other
+      ? "other-slot"
+      : round.status !== "open"
+        ? round.status
+        : input.state === "expected"
+          ? null
+          : "source-filled";
     found.push({ run, input, why });
   }
   return found;
+}
+
+/** True when a round expects this daily slot identity of a source (see roundArrivals). */
+function expectsSlot(
+  round: WorkflowRound,
+  input: WorkflowRunInput,
+  identity: string,
+  routineOf: WorkflowPorts["routineOf"],
+): boolean {
+  if (input.slot?.identity === identity) return true;
+  const schedule = routineOf?.(input.routineId)?.schedule;
+  if (schedule?.kind !== "daily") return false;
+  try {
+    const current = slotOnReferenceDate(
+      { routineId: input.routineId, schedule },
+      round.date,
+      round.zone,
+    );
+    return current?.identity === identity;
+  } catch {
+    return false;
+  }
 }
 
 function errorText(error: unknown): string {

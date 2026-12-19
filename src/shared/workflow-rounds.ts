@@ -2,9 +2,11 @@ import type { DailySchedule, Occurrence, Routine, RoutineBoard } from "./routine
 import {
   addDays,
   DAY,
+  HOUR,
   instantsOfWall,
   localMinute,
   minuteOfDay,
+  offsetAt,
   timeOfMinute,
   wallOfDate,
   weekdayOf,
@@ -22,6 +24,11 @@ import type { WorkflowRoundSettings, WorkflowRun, WorkflowRunInput } from "./wor
 export const ROUND_SEARCH_DAYS = 14;
 /** How far back a round that came due while Bastion was closed is still opened: as the scheduler. */
 export const ROUND_LOOKBACK_MS = 3 * DAY;
+/**
+ * How far ahead roundPlan looks for clock changes (DST) of the zones involved: they can move one
+ * routine against another, or against the reference date, part of the year.
+ */
+export const ROUND_PLAN_DAYS = 366;
 /** The deadline proposed after the latest scheduled time. */
 export const ROUND_DEFAULT_DEADLINE_MINUTES = 60;
 
@@ -110,7 +117,10 @@ export function instantOnDate(date: string, time: string, zone: string): number 
  * own zone decides when it runs; the reference zone only decides which date it belongs to, so a
  * routine of another zone may belong to the day before or after its own date. A wall time
  * repeated by a DST backward change counts once, at its first instant, as the scheduler runs it.
- * In the rare case a 25-hour reference day holds two slots, the earlier one is the round's.
+ * Near midnight of the reference zone, a clock change of either zone can give a reference date two
+ * slots of a routine, and another date none. Of two, the earlier one is the round's, and the other
+ * run is only recorded there; a date without its slot has no round, as a day the routines do not
+ * share. roundPlan warns of both before activating.
  */
 export function slotOnReferenceDate(
   source: RoundSource,
@@ -283,10 +293,117 @@ export interface NamedRoundSource extends RoundSource {
 }
 
 /**
- * The next round and what to know before activating. Blocks when the routines never run on the
- * same reference day, or when the deadline is at or before the first scheduled time. Warns when a
- * routine's time is at or after the deadline (its reply is always late), and when the routines do
- * not run on the same days (rounds open only on the days they share).
+ * The dates, within `days` after `start`, whose noon (UTC) finds a zone at another offset than the
+ * noon before: the clock changes of that zone. Looked for a week at a time, then day by day.
+ */
+function offsetChangeDates(zone: string, start: string, days: number): string[] {
+  const offset = (date: string) => offsetAt(wallOfDate(date) + 12 * HOUR, zone);
+  const changes: string[] = [];
+  let previous = offset(start);
+  for (let week = 7; week <= days + 6; week += 7) {
+    const end = offset(addDays(start, week));
+    if (end === previous) continue;
+    for (let day = week - 6; day <= week; day += 1) {
+      const date = addDays(start, day);
+      const current = offset(date);
+      if (current === previous) continue;
+      changes.push(date);
+      previous = current;
+    }
+  }
+  return changes;
+}
+
+/** The clock changes, within the plan's year, of the reference zone and of every routine's zone. */
+function planChanges(sources: readonly RoundSource[], zone: string, start: string): string[] {
+  const zones = new Set([zone, ...sources.map((source) => source.schedule.zone)]);
+  return [...new Set([...zones].flatMap((each) => offsetChangeDates(each, start, ROUND_PLAN_DAYS)))]
+    .filter((date) => date > start)
+    .sort();
+}
+
+/**
+ * The rounds that show every arrangement of the routines over the plan's year: the next nine
+ * days, and the nine days around each clock change. Between two changes the zones keep their
+ * offsets, so a week of rounds repeats; that is enough to see every deadline that a change makes
+ * too early and every reply it makes late. Only rounds still to open (opensAt > now).
+ */
+function plannedMeetings(
+  sources: readonly RoundSource[],
+  settings: WorkflowRoundSettings,
+  now: number,
+  changes: readonly string[],
+): Array<Omit<RoundMeeting, "cutAt">> {
+  const start = referenceDate(now, settings.zone);
+  const dates = new Set<string>();
+  for (const from of [start, ...changes.map((date) => addDays(date, -1))]) {
+    for (let day = 0; day <= 9; day += 1) dates.add(addDays(from, day));
+  }
+  return [...dates]
+    .sort()
+    .flatMap((date) => meetingOn(sources, settings, date) ?? [])
+    .filter((meeting) => meeting.opensAt > now);
+}
+
+/**
+ * The reference dates, around the clock changes, on which a routine has no slot or two because a
+ * change moved it to another day of the reference zone, or skipped its time. On a date without
+ * its slot no round opens; of two slots on one date the round takes the first, and the other run
+ * is only recorded (see slotOnReferenceDate).
+ */
+function shiftedDates(
+  source: RoundSource,
+  zone: string,
+  changes: readonly string[],
+): { none: string[]; twice: string[] } {
+  const { schedule } = source;
+  const [time] = schedule.times;
+  const none = new Set<string>();
+  const twice = new Set<string>();
+  if (!time) return { none: [], twice: [] };
+  const days = schedule.days?.length ? new Set(schedule.days) : null;
+  const locals = new Set<string>();
+  for (const change of changes) {
+    for (let day = -2; day <= 2; day += 1) locals.add(addDays(change, day));
+  }
+  /** Days from a local date to the reference date its run falls on; null when it does not run. */
+  const shiftOf = (local: string): number | null => {
+    const [instant] = instantsOfWall(wallOfDate(local) + minuteOfDay(time) * 60_000, schedule.zone);
+    if (instant === undefined) return null;
+    return Math.round((wallOfDate(referenceDate(instant, zone)) - wallOfDate(local)) / DAY);
+  };
+  const sorted = [...locals].sort();
+  let previous: { local: string; shift: number } | null = null;
+  for (const local of sorted) {
+    if (days && !days.has(weekdayOf(local))) {
+      previous = null;
+      continue;
+    }
+    const shift = shiftOf(local);
+    if (shift === null) {
+      // Its time does not exist that day: the date it would fall on has no run.
+      const usual = previous?.shift ?? shiftOf(addDays(local, 1)) ?? 0;
+      none.add(addDays(local, usual));
+      previous = null;
+      continue;
+    }
+    if (previous && addDays(previous.local, 1) === local) {
+      if (shift < previous.shift) twice.add(addDays(local, shift));
+      if (shift > previous.shift) none.add(addDays(local, shift - 1));
+    }
+    previous = { local, shift };
+  }
+  return { none: [...none].sort(), twice: [...twice].sort() };
+}
+
+/**
+ * The next round and what to know before activating, over the next ROUND_PLAN_DAYS: clock changes
+ * of the zones involved can move a routine against the others and against the deadline part of
+ * the year. Blocks when the routines never run on the same reference day, or when the deadline is
+ * at or before the first scheduled time of any round in that year. Warns when a routine's time is
+ * at or after the deadline (always, or after a clock change), when the routines do not run on the
+ * same days (rounds open only on the days they share), and when a clock change leaves a routine
+ * no run on a reference date (no round that day) or two (only the first counts).
  */
 export function roundPlan(
   sources: readonly NamedRoundSource[],
@@ -317,21 +434,41 @@ export function roundPlan(
         "These routines never run on the same day, so a round would never open. Choose routines that share at least one day.",
     };
   }
+  const changes = planChanges(sources, zone, start);
+  const meetings = [
+    next,
+    ...plannedMeetings(sources, settings, now, changes).filter(
+      (meeting) => meeting.date !== next.date,
+    ),
+  ];
   const deadlineMinute = minuteOfDay(settings.deadline);
-  const firstMinute = referenceMinute(next.opensAt, zone);
-  if (deadlineMinute <= firstMinute || next.deadlineAt <= next.opensAt) {
+  for (const meeting of meetings) {
+    const firstMinute = referenceMinute(meeting.opensAt, zone);
+    if (deadlineMinute > firstMinute && meeting.deadlineAt > meeting.opensAt) continue;
+    const first = timeOfMinute(firstMinute);
     return {
       next,
       meetingDays,
       warnings,
-      block: `The deadline (${settings.deadline}) must be after the first scheduled time (${timeOfMinute(firstMinute)}).`,
+      block:
+        meeting.date === next.date
+          ? `The deadline (${settings.deadline}) must be after the first scheduled time (${first}).`
+          : `From ${formatRoundDate(meeting.date)}, a clock change puts the first scheduled time at ${first}: the deadline (${settings.deadline}) must be after it.`,
     };
   }
   sources.forEach((source, index) => {
-    const slot = next.slots[index];
-    if (!slot || slot.instant < next.deadlineAt) return;
+    const late = meetings.filter((meeting) => {
+      const slot = meeting.slots[index];
+      return slot !== undefined && slot.instant >= meeting.deadlineAt;
+    });
+    const [first] = late;
+    const slot = first?.slots[index];
+    if (!first || !slot) return;
+    const time = timeOfMinute(referenceMinute(slot.instant, zone));
     warnings.push(
-      `“${source.name}” runs at ${timeOfMinute(referenceMinute(slot.instant, zone))}, at or after the deadline (${settings.deadline}): its reply always arrives after the deadline.`,
+      late.length === meetings.length
+        ? `“${source.name}” runs at ${time}, at or after the deadline (${settings.deadline}): its reply always arrives after the deadline.`
+        : `From ${formatRoundDate(first.date)}, a clock change puts “${source.name}” at ${time}, at or after the deadline (${settings.deadline}): its reply then arrives after the deadline.`,
     );
   });
   const differ = sets.some(
@@ -342,7 +479,26 @@ export function roundPlan(
       `These routines do not run on the same days. A round opens only on the days they share: ${weekdayList(meetingDays)}.`,
     );
   }
+  for (const source of sources) {
+    const { none, twice } = shiftedDates(source, zone, changes);
+    const parts = [
+      ...(none.length ? [`no run on ${dateList(none)}, so no round opens that day`] : []),
+      ...(twice.length ? [`two runs on ${dateList(twice)}, and only the first counts`] : []),
+    ];
+    if (!parts.length) continue;
+    warnings.push(
+      `A clock change moves “${source.name}” to another day in ${zone}: ${parts.join("; ")}.`,
+    );
+  }
   return { next, meetingDays, warnings, block: null };
+}
+
+/** "Sun, Oct 25", or "Sun, Oct 25 and Sun, Mar 28, 2027": the first two dates only. */
+function dateList(dates: readonly string[]): string {
+  return dates
+    .slice(0, 2)
+    .map((date) => formatRoundDate(date))
+    .join(" and ");
 }
 
 /** "Mon, Wed and Fri", or "every day". */
@@ -391,7 +547,9 @@ export function parseDailyIdentity(
   const match = /^daily\.(.+)\.(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})$/.exec(identity);
   if (!match) return null;
   const [, zone, date, time] = match;
-  if (Number.isNaN(wallOfDate(date)) || Number.isNaN(minuteOfDay(time))) return null;
+  // A date that does not exist (2026-13-40) is not read as another one.
+  if (Number.isNaN(wallOfDate(date)) || addDays(date, 0) !== date) return null;
+  if (Number.isNaN(minuteOfDay(time))) return null;
   let instant: number | null = null;
   try {
     [instant = null] = instantsOfWall(wallOfDate(date) + minuteOfDay(time) * 60_000, zone);
@@ -403,7 +561,9 @@ export function parseDailyIdentity(
 
 /**
  * Where a routine occurrence goes in a multi-input workflow (matching rules 1–3):
- * - a daily slot of one of its routines → the round of the reference date of that slot;
+ * - a daily slot of one of its routines → the reference date its instant falls on, with its
+ *   identity. Only the round that expects that very identity of the routine takes it (see
+ *   slotOnReferenceDate); on a date a clock change gave two slots, the other one is only recorded;
  * - a manual occurrence whose request a round recorded for "Run again" → that rerun;
  * - anything else (by hand elsewhere, webhook, interval, random) → nothing.
  * Which round of that date exists, and whether the source is still open, is for the caller.
@@ -413,15 +573,23 @@ export function roundOfOccurrence(
   routineIds: readonly string[],
   zone: string,
   rerunRequestIds: ReadonlySet<string> = new Set(),
-): { kind: "slot"; date: string; instant: number } | { kind: "rerun"; requestId: string } | null {
+):
+  | { kind: "slot"; date: string; instant: number; identity: string }
+  | { kind: "rerun"; requestId: string }
+  | null {
   if (!routineIds.includes(occurrence.routineId)) return null;
   if (occurrence.identity.startsWith("manual.")) {
     const requestId = occurrence.identity.slice("manual.".length);
-    return rerunRequestIds.has(requestId) ? { kind: "rerun", requestId } : null;
+    return requestId && rerunRequestIds.has(requestId) ? { kind: "rerun", requestId } : null;
   }
   const slot = parseDailyIdentity(occurrence.identity);
   if (!slot || slot.instant === null) return null;
-  return { kind: "slot", date: referenceDate(slot.instant, zone), instant: slot.instant };
+  return {
+    kind: "slot",
+    date: referenceDate(slot.instant, zone),
+    instant: slot.instant,
+    identity: occurrence.identity,
+  };
 }
 
 /** Where a round stands; "ready" means every reply came and the step's own states apply. */
@@ -473,9 +641,16 @@ export function canCloseRound(run: Pick<WorkflowRun, "round">, now: number): boo
 export function incompleteRoundNote(run: Pick<WorkflowRun, "round">): string {
   const round = run.round;
   if (!round) return "";
-  const until = round.cutAt
-    ? `until the next round opens (${formatRoundDate(referenceDate(Date.parse(round.cutAt), round.zone))} ${timeIn(round.cutAt, round.zone)})`
-    : "until the next round opens";
+  let cut: string | null = null;
+  try {
+    if (round.cutAt) cut = formatRoundDate(referenceDate(Date.parse(round.cutAt), round.zone));
+  } catch {
+    // A zone this runtime does not know: the date is left out.
+  }
+  const until =
+    round.cutAt && cut
+      ? `until the next round opens (${cut} ${timeIn(round.cutAt, round.zone)})`
+      : "until the next round opens";
   return `Incomplete — waiting ${until}. A missing reply that arrives meanwhile still releases the step, once.`;
 }
 

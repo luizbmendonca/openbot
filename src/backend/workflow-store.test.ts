@@ -167,6 +167,27 @@ describe("WorkflowStore", () => {
         workflows: [],
         runs: [{ ...run("run-1", "queued"), round: { date: "2026-12-14", status: "odd" } }],
       },
+      // A run waits for the routines of its version, in the same order.
+      {
+        version: 2,
+        workflows: [],
+        runs: [
+          {
+            ...run("run-1", "queued"),
+            inputs: [{ ...run("run-1", "queued").inputs[0], routineId: "routine-2" }],
+          },
+        ],
+      },
+      {
+        version: 2,
+        workflows: [],
+        runs: [
+          {
+            ...run("run-1", "queued"),
+            inputs: [run("run-1", "queued").inputs[0], run("run-1", "queued").inputs[0]],
+          },
+        ],
+      },
       // A version 1 file that is corrupt stays corrupt once read as version 2.
       { version: 1, workflows: [1], runs: [] },
       { version: 1, workflows: [{ ...v1Workflow(), paused: "no" }], runs: [] },
@@ -216,6 +237,66 @@ describe("WorkflowStore", () => {
     const reopened = new WorkflowStore(root);
     await reopened.load();
     expect(reopened.state).toEqual(store.state);
+  });
+
+  it("drops a stray single input next to the list of inputs, in either version", async () => {
+    const path = join(root, "workflows.json");
+    const stray = { kind: "routine-result", routineId: "routine-9" };
+    for (const version of [1, 2]) {
+      await writeFile(
+        path,
+        JSON.stringify({
+          version,
+          workflows: [{ ...WORKFLOW, active: { ...VERSION, input: stray } }],
+          runs: [{ ...run("run-1", "completed"), input: stray }],
+        }),
+      );
+      const store = new WorkflowStore(root);
+      await store.load();
+      expect(store.state.workflows).toEqual([WORKFLOW]);
+      expect(store.state.runs).toEqual([run("run-1", "completed")]);
+    }
+  });
+
+  it("reads round settings it cannot use, and the newer reasons, for the service to review", async () => {
+    const path = join(root, "workflows.json");
+    const broken: Workflow = {
+      ...WORKFLOW,
+      active: {
+        ...VERSION,
+        inputs: [
+          { kind: "routine-result", routineId: "routine-1" },
+          { kind: "routine-result", routineId: "routine-2" },
+        ],
+        round: { zone: "Nowhere/Zone", deadline: "nope" },
+      },
+      review: { reason: "rounds-blocked", at: STAMP },
+    };
+    const extra = {
+      routineId: "routine-1",
+      occurrenceId: "occurrence-2",
+      identity: "daily.UTC.2026-12-15 07:00",
+      trigger: "schedule",
+      at: STAMP,
+      why: "other-slot",
+    };
+    const round = {
+      ...run("run-1", "completed"),
+      round: {
+        date: "2026-12-14",
+        zone: "UTC",
+        opensAt: STAMP,
+        deadlineAt: STAMP,
+        cutAt: null,
+        status: "archived",
+        extra: [extra],
+      },
+    };
+    await writeFile(path, JSON.stringify({ version: 2, workflows: [broken], runs: [round] }));
+    const store = new WorkflowStore(root);
+    await store.load();
+    expect(store.state.workflows).toEqual([broken]);
+    expect(store.state.runs[0].round?.extra).toEqual([extra]);
   });
 
   it("keeps a workflow's inputs and round settings", async () => {
