@@ -1,13 +1,15 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "in_development"
-updated_at: "2026-12-15T10:20:00Z"
+status: "ready_for_deploy"
+updated_at: "2026-12-19T10:50:00Z"
 ---
 
 # Product Progression — Conexões MCP de um operador
 
-> **Próximo alvo:** [MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md) (fase 02A2)
+> **Próximo alvo:** [Serviços com app próprio e catálogo de serviços conhecidos](progression/servicos-com-app-proprio-e-catalogo.md) (fase 02B)
+>
+> Em 16/12/2026 o owner pediu para juntar a 02A2 e a 02C no mesmo PR. Entre 16 e 19/12/2026 as duas fases foram entregues: testes automatizados, validação independente de cada parte e o exercício no Mac do owner passaram (14 passos: servidor aberto, dois cabeçalhos e edição sem recriar, login com cliente próprio e URL de retorno fixa, provedor digitado à mão com escopo fixo, cabeçalho com login, recusa em http de rede local, leitura por agentes Codex e Claude, reinício do app, três grupos, "Link all" do Codex, busca em outros programas, ligação por referência que pausa quando o comando muda, entrada com segredo indo para o cadastro direto e conector do claude.ai explicado). Os três problemas achados no exercício foram corrigidos e conferidos de novo no Mac. Linha `ready_for_deploy`, fases 02A2 e 02C `delivered`. O próximo alvo na ordem decidida é a 02B.
 >
 > Em 15/12/2026, com a 02A2 implementada, validada e aguardando o exercício no Mac do owner, o Development começou a 02C a pedido do owner: fase 02C `in_development`; a 02A2 continua `in_development` até o exercício.
 >
@@ -33,9 +35,9 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 | --- | --- | --- | --- |
 | 01 | [Assistente de configuração e primeira ligação com o Codex](progression/assistente-e-primeira-ligacao-codex.md) | A pessoa pede numa conversa um MCP que já está no Codex, confirma a prévia, e qualquer agente lê um documento sintético por ele, sem novo login e sem nada copiado. Também traz todos os MCPs do Codex de uma vez, numa prévia única. | delivered |
 | 02A | [Qualquer endereço ou comando, direto no Bastion](progression/qualquer-endereco-ou-comando.md) | A pessoa cola um endereço ou um comando e o Bastion descobre o que o servidor exige: login no navegador, chave num campo seguro, nada, ou um comando local confirmado. A conexão aparece em "configurados direto" e qualquer agente a usa. | delivered |
-| 02A2 | [MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md) | A pessoa conecta um MCP que ela mesma fez, na própria máquina, na rede interna ou atrás de um login que ela controla, dizendo ela mesma como ele conecta: cabeçalhos, login com um cliente dela ou login informado à mão. | in_development |
+| 02A2 | [MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md) | A pessoa conecta um MCP que ela mesma fez, na própria máquina, na rede interna ou atrás de um login que ela controla, dizendo ela mesma como ele conecta: cabeçalhos, login com um cliente dela ou login informado à mão. | delivered |
 | 02B | [Serviços com app próprio e catálogo de serviços conhecidos](progression/servicos-com-app-proprio-e-catalogo.md) | A pessoa escolhe um serviço num catálogo e é conduzida até a conexão, inclusive nos serviços que exigem um app criado por ela, como Google e Slack. | planned |
-| 02C | [Qualquer origem, inclusive ferramenta corporativa e plugins](progression/qualquer-origem-e-ferramenta-corporativa.md) | Conexões vira o lugar central com três grupos. A pessoa liga um ou todos os MCPs de outro programa, de um plugin ou de uma ferramenta corporativa. | in_development |
+| 02C | [Qualquer origem, inclusive ferramenta corporativa e plugins](progression/qualquer-origem-e-ferramenta-corporativa.md) | Conexões vira o lugar central com três grupos. A pessoa liga um ou todos os MCPs de outro programa, de um plugin ou de uma ferramenta corporativa. | delivered |
 | 03 | [Conexões que se mantêm](progression/conexoes-que-se-mantem.md) | As conexões sobrevivem ao reinício, avisam quando um login vai vencer ou precisa ser refeito, ferramentas de mesmo nome mostram a origem, a pessoa remove uma ligação sem mexer na origem e vê, só para consulta, os MCPs configurados direto no Claude. | planned |
 
 ## Cobertura da mudança
