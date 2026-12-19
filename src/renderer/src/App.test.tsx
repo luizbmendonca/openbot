@@ -5370,6 +5370,34 @@ describe("OpenBot connected desktop shell", () => {
     expect(railButton("Threads")).not.toHaveAttribute("aria-current");
   });
 
+  it("does not turn a thread title mentioned in an agent message into an agent button", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
+    vi.mocked(window.openbot.agent.readConversation).mockImplementation(async (botId) => ({
+      botId,
+      threadId: null,
+      activeTurnId: null,
+      revision: 1,
+      messages:
+        botId === "chief"
+          ? [
+              {
+                id: "chief-reply",
+                author: "assistant",
+                text: "See @Trip plan and ask @Sales Outbound",
+                createdAt: "2026-12-19T09:00:00.000Z",
+                status: "completed",
+              },
+            ]
+          : [],
+    }));
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    expect(await screen.findByRole("button", { name: "Open agent Sales Outbound" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Open agent Trip plan" })).not.toBeInTheDocument();
+    expect(screen.getByText(/@Trip plan/)).toBeInTheDocument();
+  });
+
   it("names a thread's controls as the thread's, and keeps the agent's", async () => {
     vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
     vi.mocked(window.openbot.agent.readConversation).mockImplementation(async (botId) => ({
