@@ -11,6 +11,7 @@ import type {
 } from "../../shared/ipc";
 import {
   type CatalogEntry,
+  type CatalogServer,
   CatalogTargetError,
   findCatalogServer,
   resolveCatalogTarget,
@@ -161,6 +162,8 @@ export interface DirectConnectionsDeps {
   onFlowChanged: (flow: DirectAddSnapshot | null) => void;
   /** The catalog of known services (tests give their own; the app uses SERVICE_CATALOG). */
   catalog?: readonly CatalogEntry[];
+  /** Checks Bastion's public client record before a sign-in with it (tests replace it). */
+  hostedClient?: DirectFlowDeps["hostedClient"];
 }
 
 export const CATALOG_UNKNOWN = "Bastion does not know this service in its catalog.";
@@ -239,6 +242,7 @@ export class ConnectionsService {
           openExternal: direct.openExternal,
           login: direct.login,
           loginOptions: direct.loginOptions,
+          ...(direct.hostedClient ? { hostedClient: direct.hostedClient } : {}),
           onChanged: direct.onFlowChanged,
           onSaved: (connection) => {
             this.#emit();
@@ -339,6 +343,10 @@ export class ConnectionsService {
             ? { authorizationServer: server.authorizationServer }
             : {}),
           ...(server.scopes ? { scopes: server.scopes } : {}),
+          ...(server.authorizationParams
+            ? { authorizationParams: { ...server.authorizationParams } }
+            : {}),
+          ...(found.entry.clientGroup ? { clientGroup: found.entry.clientGroup } : {}),
           ...(server.risk ? { risk: server.risk } : {}),
         },
       },
@@ -363,7 +371,31 @@ export class ConnectionsService {
         connection.id,
       );
     }
-    return this.direct.start(await this.#savedAddress(connection.id, reference), connection.id);
+    const params = this.#catalogParams(reference.url);
+    return this.direct.start(
+      await this.#savedAddress(connection.id, reference),
+      connection.id,
+      params ? { authorizationParams: params } : {},
+    );
+  }
+
+  /**
+   * The authorization request parameters of the catalog server at this saved address (Google's
+   * access_type and prompt), so connecting again or editing signs in the same way.
+   */
+  #catalogParams(url: string): CatalogServer["authorizationParams"] | null {
+    const catalog = this.#direct?.catalog ?? SERVICE_CATALOG;
+    for (const entry of catalog) {
+      for (const server of entry.servers) {
+        if (
+          server.authorizationParams &&
+          (server.target === url || server.readOnlyTarget === url)
+        ) {
+          return { ...server.authorizationParams };
+        }
+      }
+    }
+    return null;
   }
 
   /**
@@ -377,7 +409,12 @@ export class ConnectionsService {
     if (reference.kind !== "direct" || reference.transport === "stdio") {
       throw new Error("Only a server added by its address is edited here.");
     }
-    return this.direct.edit(connection.id, await this.#savedAddress(connection.id, reference));
+    const params = this.#catalogParams(reference.url);
+    return this.direct.edit(
+      connection.id,
+      await this.#savedAddress(connection.id, reference),
+      params ? { authorizationParams: params } : {},
+    );
   }
 
   /** A saved direct address in full: a secret one comes from the vault. */

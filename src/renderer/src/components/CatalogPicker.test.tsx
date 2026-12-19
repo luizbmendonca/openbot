@@ -3,6 +3,7 @@ import { createSignal } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DIRECT_REDIRECT_URL } from "../../../shared/connections";
 import type { ConnectionPreview, DirectAddSnapshot } from "../../../shared/ipc";
+import { CatalogPicker } from "./CatalogPicker";
 import { DirectAddDialog } from "./DirectAddDialog";
 
 const BASE: DirectAddSnapshot = {
@@ -90,12 +91,11 @@ describe("catalog of known services", () => {
     // Pasting an address stays available in the same dialog.
     expect(screen.getByRole("textbox", { name: "Address or command" })).toBeInTheDocument();
     await search("Google");
-    const results = screen.getAllByRole("button", { name: /^Google/ });
-    expect(results.length).toBeGreaterThan(0);
-    expect(within(results[0] as HTMLElement).getByText("Your own app")).toBeInTheDocument();
+    const result = screen.getByRole("button", { name: /^Google/ });
+    expect(within(result).getByText("Your own app")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Slack/ })).toBeNull();
 
-    await fireEvent.click(results[0] as HTMLElement);
+    await fireEvent.click(result);
     expect(screen.queryByRole("textbox", { name: "Address or command" })).toBeNull();
     expect(screen.getByText(/create an OAuth client of type Desktop app/)).toBeInTheDocument();
     expect(screen.getByText(/AI-powered agent/)).toBeInTheDocument();
@@ -186,5 +186,81 @@ describe("catalog of known services", () => {
     expect(connect).not.toBeDisabled();
     await fireEvent.click(connect);
     expect(connections().confirmDirect).toHaveBeenCalledWith("flow_catalog", true);
+  });
+});
+
+function renderPicker(initialEntryId?: string | null) {
+  const onStart = vi.fn();
+  render(() => {
+    const [selected, setSelected] = createSignal<string | null>(null);
+    return (
+      <CatalogPicker
+        busy={false}
+        selected={selected()}
+        onSelect={setSelected}
+        onStart={onStart}
+        initialEntryId={initialEntryId}
+      />
+    );
+  });
+  return { onStart };
+}
+
+const rowNames = () =>
+  within(screen.getByRole("list", { name: "Services" }))
+    .getAllByRole("button")
+    .map((button) => button.querySelector("strong")?.textContent);
+
+describe("catalog listing", () => {
+  it("shows each service once, with its groups as tags", () => {
+    renderPicker();
+    const names = rowNames();
+    expect(names).toEqual([...new Set(names)]);
+    expect(names.filter((name) => name === "Google")).toHaveLength(1);
+    const google = screen.getByRole("button", { name: /^Google/ });
+    expect(within(google).getByText("Work")).toBeInTheDocument();
+    expect(within(google).getByText("Personal")).toBeInTheDocument();
+    const slack = screen.getByRole("button", { name: /^Slack/ });
+    expect(within(slack).getByText("Work")).toBeInTheDocument();
+    expect(within(slack).queryByText("Personal")).toBeNull();
+  });
+
+  it("filters All, Work and Personal, starting with All", async () => {
+    renderPicker();
+    const filters = screen.getByRole("group", { name: "Show services" });
+    const all = within(filters).getByRole("button", { name: "All" });
+    const work = within(filters).getByRole("button", { name: "Work" });
+    const personal = within(filters).getByRole("button", { name: "Personal" });
+    expect(all).toHaveAttribute("aria-pressed", "true");
+    expect(work).toHaveAttribute("aria-pressed", "false");
+    expect(rowNames()).toEqual(expect.arrayContaining(["Slack", "Home Assistant", "Google"]));
+
+    await fireEvent.click(work);
+    expect(work).toHaveAttribute("aria-pressed", "true");
+    expect(all).toHaveAttribute("aria-pressed", "false");
+    expect(rowNames()).toEqual(expect.arrayContaining(["Slack", "Google"]));
+    expect(rowNames()).not.toContain("Home Assistant");
+
+    await fireEvent.click(personal);
+    expect(rowNames()).toEqual(expect.arrayContaining(["Home Assistant", "Google"]));
+    expect(rowNames()).not.toContain("Slack");
+
+    // The filter and the search combine.
+    await search("slack");
+    expect(screen.getByText(/No known service matches/)).toBeInTheDocument();
+    await fireEvent.click(all);
+    expect(rowNames()).toEqual(["Slack"]);
+  });
+
+  it("opens on the details of the entry it is given", () => {
+    renderPicker("slack");
+    expect(screen.getByRole("heading", { name: "Slack" })).toBeInTheDocument();
+    expect(screen.queryByRole("searchbox", { name: "Search known services" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Connect Slack" })).toBeInTheDocument();
+  });
+
+  it("stays on the search for an unknown entry", () => {
+    renderPicker("nope");
+    expect(screen.getByRole("searchbox", { name: "Search known services" })).toBeInTheDocument();
   });
 });

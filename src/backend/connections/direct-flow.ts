@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
-import { DIRECT_REDIRECT_PORT, directRedirectUrl } from "../../shared/connections";
+import {
+  BASTION_CLIENT_METADATA_URL,
+  DIRECT_REDIRECT_PORT,
+  directRedirectUrl,
+} from "../../shared/connections";
 import type {
   ConnectionPreview,
   DirectAddSnapshot,
@@ -35,7 +39,10 @@ import type {
 } from "./direct-client";
 import { classifyDirectError, DirectScopeError, directErrorStep, scrubText } from "./direct-errors";
 import {
+  type AuthorizationParams,
+  allowedAuthorizationParams,
   type BrowserLoginOptions,
+  checkHostedClient,
   DirectLoginError,
   DirectNoRegistrationError,
   DirectRegistrationRefusedError,
@@ -83,6 +90,11 @@ export interface DirectFlowDeps {
     BrowserLoginOptions,
     "timeoutMs" | "onListening" | "version" | "redirectPort"
   >;
+  /**
+   * Whether Bastion's public client record (bastion.oddworks.space) is online and valid; checked
+   * before a sign-in with it. Defaults to checkHostedClient with fetch.
+   */
+  hostedClient?: (signal: AbortSignal) => Promise<boolean>;
   onChanged: (flow: DirectAddSnapshot | null) => void;
   /** A connection was saved: emit the list, then run its test read. */
   onSaved: (connection: McpConnection) => void;
@@ -103,6 +115,13 @@ export interface CatalogPreset {
   /** The provider and pinned scopes a sign-in with the person's own app starts from. */
   authorizationServer?: string;
   scopes?: string;
+  /** Extra authorization request parameters the service needs (access_type, prompt). */
+  authorizationParams?: AuthorizationParams;
+  /**
+   * Servers of one service that share the person's app: a saved app (Client ID and secret) for
+   * the same authorization server is offered again.
+   */
+  clientGroup?: string;
   /** Why the server is risky: the person accepts it before saving. */
   risk?: string;
 }
@@ -213,6 +232,12 @@ interface FlowState {
   errorStep: DirectErrorStep | null;
   /** The catalog server this flow connects, when it started from the catalog. */
   catalog: CatalogPreset | null;
+  /** Extra authorization request parameters (allowlisted) for the browser sign-in. */
+  authorizationParams: AuthorizationParams | null;
+  /** Signs in with Bastion's public client record (Client ID Metadata Document). */
+  metadataClient: boolean;
+  /** Whether this flow already found Bastion's public client record online. */
+  hostedChecked: boolean;
   /** Set by cancel: a save in progress then undoes what it wrote. */
   cancelled: boolean;
   /** The save in progress; cancel waits for it, so nothing is saved once cancel returns. */
@@ -277,14 +302,21 @@ export const LOGIN_NOT_ACCEPTED =
   "The server did not accept the sign-in. Sign in again, or use an access key if the service gives you one.";
 export const CATALOG_KEY_EXPLANATION =
   "This service connects with an access key you create on it. Enter it in the secure field; Bastion keeps it in this computer's secure storage.";
-export const HOSTED_PAGE_PENDING =
-  "This service signs Bastion in through its public page (bastion.oddworks.space), which is not available in this version yet. Nothing was contacted or saved.";
+export const HOSTED_UNAVAILABLE =
+  "This service signs Bastion in through Bastion's public page (bastion.oddworks.space), and that page is not online yet, or did not answer as expected. Without it the service cannot recognise Bastion, so the sign-in cannot start. Nothing was saved; try again later.";
+export const HOSTED_LOGIN_EXPLANATION =
+  "This server signs in through the browser as Bastion, using Bastion's public page (bastion.oddworks.space). There is no app to create: sign in and approve Bastion on your server.";
 export const RISK_NOT_ACCEPTED =
   "Tick that you accept the risk of this server before connecting it.";
 
 /** The own-app step of a catalog service: the guide is in the dialog, the values go here. */
 export function ownAppExplanation(service: string): string {
   return `${service} only signs in with an app you create on it. Follow the steps for ${service}, register the redirect URL below in your app, then enter its Client ID and secret and continue.`;
+}
+
+/** A catalog server whose service already has the person's app saved in Bastion. */
+export function ownAppReusedExplanation(service: string, clientId: string): string {
+  return `Bastion uses the app you already set up for ${service} (Client ID ${clientId}); its secret stays saved. Sign in to continue, or set up manually to use another app.`;
 }
 
 export const KEY_REFUSED =
@@ -321,6 +353,8 @@ export class DirectAddFlow {
       headerNames?: readonly string[];
       /** A server of the catalog: how it connects, its name and its risk. */
       catalog?: CatalogPreset;
+      /** Extra authorization request parameters (a catalog server connected again). */
+      authorizationParams?: AuthorizationParams;
     } = {},
   ): Promise<DirectAddSnapshot> {
     if (this.#flow) await this.cancel(this.#flow.flowId);
@@ -328,6 +362,10 @@ export class DirectAddFlow {
     this.#flow = flow;
     const catalog = options.catalog ? { ...options.catalog } : null;
     flow.catalog = catalog;
+    flow.authorizationParams = allowedAuthorizationParams(
+      catalog?.authorizationParams ?? options.authorizationParams,
+    );
+    if (catalog?.form === "login-metadata") flow.metadataClient = true;
     if (catalog?.form === "login-own-client") {
       // The sign-in starts from the catalog's provider and read-only scopes; the person sees both.
       flow.loginSettings = {
@@ -385,12 +423,11 @@ export class DirectAddFlow {
       await this.#loadSaved(flow, reconnectOf);
       if (this.#flow !== flow) return this.#snapshot(flow);
     }
-    if (catalog?.form === "login-metadata") {
-      // A sign-in with Bastion's public client record needs its public page: explained for now,
-      // and nothing is contacted.
-      flow.stage = "explained";
-      flow.explanation = HOSTED_PAGE_PENDING;
-      return this.#emit(flow);
+    if (flow.metadataClient) {
+      // A sign-in with Bastion's public client record needs its public page: without it nothing
+      // else is contacted.
+      this.#emit(flow);
+      if (!(await this.#hostedReady(flow))) return this.#snapshot(flow);
     }
     if (options.confirmLocal && target.local) {
       flow.staged = target;
@@ -415,6 +452,8 @@ export class DirectAddFlow {
     if (reference.auth === "oauth" && reference.login) {
       flow.loginSettings = loginSettingsOf(reference);
       flow.ownClient = saved.client;
+      // Signed in with Bastion's public client record: the same way again.
+      flow.metadataClient = isMetadataLogin(reference);
     }
     // A 02A key is asked for again (its own step); only headers the person entered are reused.
     if (reference.headers?.length) flow.pendingHeaders = saved.headers;
@@ -466,7 +505,11 @@ export class DirectAddFlow {
    * scopes; never a value), without contacting the server. Saving tests it again and keeps the
    * same connection; until then its record and vault entries stay as they were.
    */
-  async edit(connectionId: string, address: string): Promise<DirectAddSnapshot> {
+  async edit(
+    connectionId: string,
+    address: string,
+    options: { authorizationParams?: AuthorizationParams } = {},
+  ): Promise<DirectAddSnapshot> {
     const reference = this.#deps.store.get(connectionId)?.reference;
     if (reference?.kind !== "direct" || reference.transport === "stdio") {
       throw new Error("Only a server added by its address is edited here.");
@@ -501,6 +544,8 @@ export class DirectAddFlow {
     };
     flow.ownClient = access.client;
     flow.loginSettings = loginSettingsOf(reference);
+    flow.metadataClient = isMetadataLogin(reference);
+    flow.authorizationParams = allowedAuthorizationParams(options.authorizationParams);
     flow.pendingHeaders = access.headers;
     flow.scrub = [
       ...headerScrub(access.headers),
@@ -550,7 +595,90 @@ export class DirectAddFlow {
       },
       result,
     );
+    const catalog = flow.catalog;
+    if (
+      catalog?.clientGroup &&
+      catalog.form === "login-own-client" &&
+      (flow.stage as DirectAddStage) === "choose-method" &&
+      !flow.ownClient &&
+      !flow.reconnectOf
+    ) {
+      // The service's app the person already set up (same authorization server) is offered again.
+      const discovered =
+        result.kind === "oauth" || result.kind === "no-registration"
+          ? result.authorizationServer
+          : null;
+      const provider = catalog.authorizationServer ?? discovered;
+      const client = provider ? await this.#savedClientFor(provider) : null;
+      if (this.#flow !== flow) return this.#snapshot(flow);
+      if (client) {
+        flow.ownClient = client;
+        flow.scrub = [...flow.scrub, ...(client.client_secret ? [client.client_secret] : [])];
+        flow.config = this.#configView(flow, "login");
+        flow.stage = "needs-login";
+        flow.explanation = ownAppReusedExplanation(catalog.service, client.client_id);
+      }
+    }
     return this.#emit(flow);
+  }
+
+  /**
+   * A saved own client (Client ID and its secret from the vault) of a direct sign-in with the same
+   * authorization server; null when none. A client is never offered for another provider.
+   */
+  async #savedClientFor(
+    authorizationServer: string,
+  ): Promise<{ client_id: string; client_secret?: string } | null> {
+    const wanted = normalizeProvider(authorizationServer);
+    if (!wanted) return null;
+    let fallback: { client_id: string; client_secret?: string } | null = null;
+    for (const connection of this.#deps.store.list()) {
+      const reference = connection.reference;
+      if (
+        reference.kind !== "direct" ||
+        reference.transport === "stdio" ||
+        reference.auth !== "oauth" ||
+        reference.login?.client !== "own"
+      ) {
+        continue;
+      }
+      let provider = reference.login.authorizationServer ?? null;
+      if (!provider) {
+        // Signed in with the provider the server named: the vault keeps which one it was.
+        const saved = await this.#deps.secrets.get(connection.id).catch(() => null);
+        provider = saved?.kind === "oauth" ? saved.authorizationServer : null;
+      }
+      if (!provider || normalizeProvider(provider) !== wanted) continue;
+      const client = (await this.#readSaved(connection.id, reference)).client;
+      if (!client) continue;
+      if (client.client_secret) return client;
+      fallback ??= client;
+    }
+    return fallback;
+  }
+
+  /**
+   * Checks Bastion's public client record once per flow; when it is not online the flow is
+   * explained and nothing is saved. Returns whether the sign-in may go on.
+   */
+  async #hostedReady(flow: FlowState): Promise<boolean> {
+    if (flow.hostedChecked) return true;
+    const check =
+      this.#deps.hostedClient ??
+      ((signal: AbortSignal) => checkHostedClient(this.#deps.fetch ?? fetch, { signal }));
+    const ready = await check(flow.abort.signal).catch(() => false);
+    if (this.#flow !== flow) return false;
+    if (ready) {
+      flow.hostedChecked = true;
+      return true;
+    }
+    flow.stage = "explained";
+    flow.canUseKey = false;
+    flow.explanation = HOSTED_UNAVAILABLE;
+    flow.error = null;
+    flow.errorStep = null;
+    this.#emit(flow);
+    return false;
   }
 
   /** Takes a key from the secure field and lists the server's tools with it. */
@@ -687,9 +815,18 @@ export class DirectAddFlow {
       flow.error = LOGIN_NOT_AVAILABLE;
       return this.#emit(flow);
     }
+    const metadataClient = flow.metadataClient && !flow.ownClient;
+    if (metadataClient && !flow.hostedChecked) {
+      // An edit reaches the sign-in without the check at start: the page is checked now.
+      flow.stage = "probing";
+      this.#emit(flow);
+      if (!(await this.#hostedReady(flow))) return this.#snapshot(flow);
+      flow.stage = "needs-login";
+    }
     const http = flow.http;
     const ownClient = flow.ownClient;
     const settings = { ...flow.loginSettings };
+    const authorizationParams = flow.authorizationParams ? { ...flow.authorizationParams } : null;
     const gateHeaders = flow.pendingHeaders ? { ...flow.pendingHeaders } : null;
     const abort = new AbortController();
     let finished: () => void = () => undefined;
@@ -716,6 +853,8 @@ export class DirectAddFlow {
           : {}),
         ...(settings.scopes ? { pinnedScope: settings.scopes } : {}),
         ...(gateHeaders ? { gateHeaders } : {}),
+        ...(authorizationParams ? { authorizationParams } : {}),
+        ...(metadataClient ? { metadataClient: true } : {}),
         fetch: this.#deps.fetch,
         local: http.local,
         openExternal,
@@ -776,9 +915,12 @@ export class DirectAddFlow {
       // The provider and pinned scopes are kept (not secret) to sign in the same way again.
       login: ownClient
         ? { client: "own", clientId: ownClient.client_id, ...typed }
-        : Object.keys(typed).length && registered
-          ? { client: "registered", clientId: registered, ...typed }
-          : undefined,
+        : metadataClient
+          ? // Bastion's public client: recognised by its URL to sign in the same way again.
+            { client: "registered", clientId: BASTION_CLIENT_METADATA_URL, ...typed }
+          : Object.keys(typed).length && registered
+            ? { client: "registered", clientId: registered, ...typed }
+            : undefined,
     };
     return this.#list(flow);
   }
@@ -1340,6 +1482,33 @@ export class DirectAddFlow {
       flow.errorStep = "address";
       return;
     }
+    if (
+      flow.metadataClient &&
+      !flow.ownClient &&
+      (result.kind === "key" ||
+        result.kind === "oauth" ||
+        result.kind === "no-registration" ||
+        (result.kind === "failed" && result.failure === "authorization"))
+    ) {
+      // Signs in as Bastion's public client: nothing to register, no app to create.
+      flow.http = {
+        ...plan("oauth"),
+        ...(result.kind === "oauth"
+          ? {
+              oauth: {
+                ...(result.resourceMetadataUrl
+                  ? { resourceMetadataUrl: result.resourceMetadataUrl }
+                  : {}),
+                ...(result.scope ? { scope: result.scope } : {}),
+              },
+            }
+          : {}),
+      };
+      flow.stage = "needs-login";
+      flow.canUseKey = true;
+      flow.explanation = HOSTED_LOGIN_EXPLANATION;
+      return;
+    }
     if (flow.catalog && this.#applyCatalog(flow, flow.catalog, plan, result)) return;
     switch (result.kind) {
       case "open":
@@ -1850,6 +2019,30 @@ export class DirectAddFlow {
   }
 }
 
+/** Whether a saved sign-in used Bastion's public client record (its URL is the Client ID). */
+function isMetadataLogin(reference: HttpReference): boolean {
+  return (
+    reference.auth === "oauth" &&
+    reference.login?.client === "registered" &&
+    reference.login.clientId === BASTION_CLIENT_METADATA_URL
+  );
+}
+
+/**
+ * An authorization server as compared for reusing a client: origin and path without trailing
+ * slashes (https://accounts.google.com and https://accounts.google.com/ are the same); null when
+ * it is not an address.
+ */
+export function normalizeProvider(text: string): string | null {
+  try {
+    const url = new URL(text.trim());
+    if (url.username || url.password) return null;
+    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return null;
+  }
+}
+
 /** The provider and pinned scopes a saved sign-in uses (none for other methods). */
 function loginSettingsOf(reference: HttpReference): LoginSettings {
   const login = reference.auth === "oauth" ? reference.login : undefined;
@@ -1967,6 +2160,9 @@ function newFlow(target: string, reconnectOf: string | null): FlowState {
     presetHeaders: null,
     errorStep: null,
     catalog: null,
+    authorizationParams: null,
+    metadataClient: false,
+    hostedChecked: false,
     cancelled: false,
     saving: null,
   };

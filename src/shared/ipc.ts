@@ -808,6 +808,8 @@ export type AgentEvent =
   | { type: "connection-preview"; preview: ConnectionPreview | null }
   /** The direct add flow changed; null once it closed (saved or cancelled). */
   | { type: "direct-add"; flow: DirectAddSnapshot | null }
+  /** The setup assistant asks to open the add dialog on a catalog entry's details. */
+  | { type: "catalog-open"; entryId: string }
   | { type: "error"; botId?: string; code: string; message: string }
   | { type: "routines-changed"; board: RoutineBoard }
   | { type: "research-changed"; board: ResearchBoard }

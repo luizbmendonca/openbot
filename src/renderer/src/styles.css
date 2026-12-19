@@ -7041,6 +7041,12 @@ textarea {
   animation: account-update-spin 800ms linear infinite;
 }
 
+.direct-add-queue {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .direct-add-warning {
   margin: 0 0 8px;
   border: 1px solid rgba(230, 170, 60, 0.45);
@@ -7350,4 +7356,47 @@ textarea {
   border: 0;
   border-top: 1px solid var(--openbot-line);
   border-radius: 0;
+}
+
+/* Catalog filters (All, Work, Personal) and each service's group tags. */
+.catalog-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.catalog-filter {
+  border: 1px solid var(--openbot-line);
+  border-radius: 999px;
+  padding: 2px 10px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.catalog-filter:hover {
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.catalog-filter[aria-pressed="true"] {
+  border-color: rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+}
+
+.catalog-result-groups {
+  display: inline-flex;
+  gap: 4px;
+  margin-right: auto;
+}
+
+.catalog-group-tag {
+  color: var(--text-muted);
+  font-size: 11px;
 }

@@ -63,6 +63,10 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
   const [catalogShown, setCatalogShown] = createSignal(!props.initialTarget);
   const [catalogSelected, setCatalogSelected] = createSignal<string | null>(null);
   const [riskAccepted, setRiskAccepted] = createSignal(false);
+  // Several servers of one catalog entry, connected one after another; cancel stops it.
+  const [queue, setQueue] = createSignal<CatalogQueue | null>(null);
+  // Between a queued save and the next server's start.
+  const [advancing, setAdvancing] = createSignal(false);
 
   // Each request bumps this; a sign-in that ends after a newer request leaves the flow alone.
   let latest = 0;
@@ -97,7 +101,24 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
     setEditing(text);
   }
 
+  /** The queue's progress while its current server's flow is shown; null otherwise. */
+  const queueProgress = () => {
+    const current = queue();
+    const ref = props.flow?.catalog;
+    if (!current || !ref || ref.entryId !== current.entryId) return null;
+    if (ref.serverId !== current.serverIds[current.position]) return null;
+    const entry = SERVICE_CATALOG.find((candidate) => candidate.id === current.entryId);
+    const name = (id: string) => entry?.servers.find((server) => server.id === id)?.name ?? id;
+    return {
+      position: current.position + 1,
+      total: current.serverIds.length,
+      name: name(ref.serverId),
+      saved: current.serverIds.slice(0, current.position).map(name),
+    };
+  };
+
   const view = () => {
+    if (advancing() && !props.flow) return "probing" as const;
     if (editing() !== null || !props.flow) return "enter" as const;
     if (manual() && props.flow.canChooseMethod) return "choose-method" as const;
     return props.flow.stage;
@@ -119,14 +140,34 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
   function start(): Promise<void> {
     const text = (editing() ?? "").trim();
     if (!text) return Promise.resolve();
+    setQueue(null);
     return run(async () => {
       props.onFlowChange(await window.openbot.connections.startDirect(text));
       setEditing(null);
     }, "Bastion could not check this address or command.");
   }
 
-  /** Starts the add flow for a catalog server; only its ids and a non-secret answer leave. */
-  function startCatalog(entryId: string, serverId: string, answer?: string): Promise<void> {
+  /**
+   * Starts the add flow for a catalog server; only its ids and a non-secret answer leave. queued:
+   * the entry's other servers the person checked, each started after the previous one is saved.
+   */
+  function startCatalog(
+    entryId: string,
+    serverId: string,
+    answer?: string,
+    queued?: readonly string[],
+  ): Promise<void> {
+    const rest = (queued ?? []).filter((id) => id !== serverId);
+    setQueue(
+      rest.length
+        ? {
+            entryId,
+            serverIds: [serverId, ...rest],
+            position: 0,
+            ...(answer === undefined ? {} : { answer }),
+          }
+        : null,
+    );
     return run(async () => {
       props.onFlowChange(
         answer === undefined
@@ -141,6 +182,9 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
   async function cancel(): Promise<void> {
     const flow = props.flow;
     latest += 1;
+    // The queue stops; the servers it already saved stay.
+    setQueue(null);
+    setAdvancing(false);
     setEditing(null);
     props.onFlowChange(null);
     props.onClose();
@@ -193,12 +237,63 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
         ? await window.openbot.connections.confirmDirect(current.flowId, riskAccepted())
         : await window.openbot.connections.confirmDirect(current.flowId);
       if (result.connection) {
+        if (await startQueued(current)) {
+          props.onSaved(result.connection);
+          return;
+        }
         props.onFlowChange(null);
         props.onSaved(result.connection);
         return;
       }
       props.onFlowChange(result.flow);
     }, "Bastion could not continue.");
+  }
+
+  /**
+   * After a queued server is saved, starts the queue's next one (its app is offered again, so the
+   * person only signs in). Returns false when there is none or it could not start.
+   */
+  async function startQueued(saved: DirectAddSnapshot): Promise<boolean> {
+    const current = queue();
+    const ref = saved.catalog;
+    if (
+      !current ||
+      ref?.entryId !== current.entryId ||
+      ref.serverId !== current.serverIds[current.position]
+    ) {
+      setQueue(null);
+      return false;
+    }
+    const position = current.position + 1;
+    const nextId = current.serverIds[position];
+    if (nextId === undefined) {
+      setQueue(null);
+      return false;
+    }
+    setQueue({ ...current, position });
+    setAdvancing(true);
+    try {
+      const next =
+        current.answer === undefined
+          ? await window.openbot.connections.startDirectCatalog(current.entryId, nextId)
+          : await window.openbot.connections.startDirectCatalog(
+              current.entryId,
+              nextId,
+              current.answer,
+            );
+      if (queue() === null) {
+        // Cancelled meanwhile: the started flow is cancelled too.
+        await window.openbot.connections.cancelDirect(next.flowId).catch(() => undefined);
+        return false;
+      }
+      props.onFlowChange(next);
+      return true;
+    } catch {
+      setQueue(null);
+      return false;
+    } finally {
+      setAdvancing(false);
+    }
   }
 
   /**
@@ -365,6 +460,20 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
       >
         {(target) => <p class="direct-add-target">{target()}</p>}
       </Show>
+      <Show when={view() !== "enter" ? queueProgress() : null}>
+        {(progress) => (
+          <p class="direct-add-queue" role="status" data-testid="direct-add-queue">
+            <strong>
+              {progress().position} of {progress().total}
+            </strong>
+            : {progress().name}
+            <Show when={progress().saved.length}>
+              {" "}
+              <small class="connections-note">Saved: {progress().saved.join(", ")}.</small>
+            </Show>
+          </p>
+        )}
+      </Show>
       <Show when={view() !== "enter" ? props.flow?.warning : null}>
         {(warning) => (
           <p class="direct-add-warning" role="note" data-testid="direct-add-warning">
@@ -378,7 +487,12 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
           busy={busy()}
           selected={catalogSelected()}
           onSelect={setCatalogSelected}
-          onStart={(entryId, serverId, answer) => void startCatalog(entryId, serverId, answer)}
+          onStart={(
+            entryId: string,
+            serverId: string,
+            answer?: string,
+            queued?: readonly string[],
+          ) => void startCatalog(entryId, serverId, answer, queued)}
         />
       </Show>
 
@@ -708,6 +822,16 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
       <ManualOffer />
     </section>
   );
+}
+
+/** Servers of one catalog entry connected one after another. */
+interface CatalogQueue {
+  entryId: string;
+  serverIds: string[];
+  /** The index of the server whose flow is shown. */
+  position: number;
+  /** The entry's non-secret answer, when it asks one. */
+  answer?: string;
 }
 
 /** Short names of the step an error stopped at. */

@@ -1190,3 +1190,40 @@ describe("ConnectionsPanel S1 fixes", () => {
     );
   });
 });
+
+describe("ConnectionsPanel catalog entry from the assistant", () => {
+  it("opens the add dialog when the assistant opens an entry, and clears it on close", async () => {
+    const changes: Array<string | null> = [];
+    let open: (entryId: string | null) => void = () => undefined;
+    render(() => {
+      const [entry, setEntry] = createSignal<string | null>(null);
+      open = setEntry;
+      return (
+        <ConnectionsPanel
+          agentStatus={READY}
+          connections={[]}
+          setup={null}
+          onConnectionsChange={() => undefined}
+          onSetupChange={() => undefined}
+          directFlow={null}
+          onDirectFlowChange={() => undefined}
+          catalogEntry={entry()}
+          onCatalogEntryChange={(value) => {
+            changes.push(value);
+            setEntry(value);
+          }}
+          onClose={vi.fn()}
+        />
+      );
+    });
+    expect(screen.queryByRole("region", { name: "Add a server" })).toBeNull();
+    open("notion");
+    const dialog = await screen.findByRole("region", { name: "Add a server" });
+    expect(within(dialog).getByRole("region", { name: "Known services" })).toBeInTheDocument();
+    await fireEvent.click(
+      within(dialog).getAllByRole("button", { name: "Cancel" })[0] as HTMLElement,
+    );
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Add a server" })).toBeNull());
+    expect(changes).toEqual([null]);
+  });
+});

@@ -105,17 +105,41 @@ interface CatalogPickerProps {
   onSelect: (entryId: string | null) => void;
   /** Starts the add flow for one server of an entry (the answer is never a secret). */
   onStart: (entryId: string, serverId: string, answer?: string) => void;
+  /** An entry to open on its details when the picker shows (for example the assistant's). */
+  initialEntryId?: string | null;
 }
 
+type CatalogFilter = "all" | CatalogGroup;
+
+const FILTERS: Array<{ value: CatalogFilter; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "work", label: GROUP_LABELS.work },
+  { value: "personal", label: GROUP_LABELS.personal },
+];
+
 /**
- * The catalog of known services in the add dialog: a search, results grouped Work and Personal
- * with what each asks of the person, and an entry's details (its own-app guide, why it cannot
- * connect, its servers) before the same add flow starts.
+ * The catalog of known services in the add dialog: a search, filters for Work and Personal, each
+ * service once with its groups and what it asks of the person, and an entry's details (its
+ * own-app guide, why it cannot connect, its servers) before the same add flow starts.
  */
 export function CatalogPicker(props: CatalogPickerProps) {
   const [query, setQuery] = createSignal("");
-  const results = createMemo(() => searchCatalog(query()));
+  const [filter, setFilter] = createSignal<CatalogFilter>("all");
+  const results = createMemo(() => {
+    const group = filter();
+    const found = searchCatalog(query());
+    return group === "all" ? found : found.filter((item) => item.groups.includes(group));
+  });
   const entry = () => SERVICE_CATALOG.find((candidate) => candidate.id === props.selected) ?? null;
+  // A known entry asked for from outside opens on its details; an unknown id leaves the search.
+  createEffect(
+    on(
+      () => props.initialEntryId,
+      (id) => {
+        if (id && SERVICE_CATALOG.some((candidate) => candidate.id === id)) props.onSelect(id);
+      },
+    ),
+  );
   return (
     <section class="catalog-picker" aria-label="Known services">
       <Show
@@ -134,6 +158,20 @@ export function CatalogPicker(props: CatalogPickerProps) {
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
             </label>
+            <fieldset class="catalog-filters" aria-label="Show services">
+              <For each={FILTERS}>
+                {(option) => (
+                  <button
+                    type="button"
+                    class="catalog-filter"
+                    aria-pressed={filter() === option.value}
+                    onClick={() => setFilter(option.value)}
+                  >
+                    {option.label}
+                  </button>
+                )}
+              </For>
+            </fieldset>
             <Show
               when={results().length}
               fallback={
@@ -142,34 +180,30 @@ export function CatalogPicker(props: CatalogPickerProps) {
                 </p>
               }
             >
-              <For each={["work", "personal"] as CatalogGroup[]}>
-                {(group) => (
-                  <Show when={results().filter((item) => item.groups.includes(group))}>
-                    {(items) => (
-                      <Show when={items().length}>
-                        <h3 class="catalog-group-title">{GROUP_LABELS[group]}</h3>
-                        <ul class="catalog-results" aria-label={GROUP_LABELS[group]}>
-                          <For each={items()}>
-                            {(item) => (
-                              <li>
-                                <button
-                                  type="button"
-                                  class="catalog-result"
-                                  disabled={props.busy}
-                                  onClick={() => props.onSelect(item.id)}
-                                >
-                                  <strong>{item.name}</strong>
-                                  <CatalogBadges entry={item} />
-                                </button>
-                              </li>
+              <ul class="catalog-results" aria-label="Services">
+                <For each={results()}>
+                  {(item) => (
+                    <li>
+                      <button
+                        type="button"
+                        class="catalog-result"
+                        disabled={props.busy}
+                        onClick={() => props.onSelect(item.id)}
+                      >
+                        <strong>{item.name}</strong>
+                        <span class="catalog-result-groups">
+                          <For each={item.groups}>
+                            {(group) => (
+                              <span class="catalog-group-tag">{GROUP_LABELS[group]}</span>
                             )}
                           </For>
-                        </ul>
-                      </Show>
-                    )}
-                  </Show>
-                )}
-              </For>
+                        </span>
+                        <CatalogBadges entry={item} />
+                      </button>
+                    </li>
+                  )}
+                </For>
+              </ul>
             </Show>
           </>
         }

@@ -41,6 +41,12 @@ interface ConnectionsPanelProps {
   /** The add-a-server flow in progress; direct-add events keep it current. */
   directFlow: DirectAddSnapshot | null;
   onDirectFlowChange: (flow: DirectAddSnapshot | null) => void;
+  /**
+   * A catalog entry the setup assistant asked to open (catalog-open): the add dialog opens on
+   * its details. Cleared through onCatalogEntryChange once the dialog closes.
+   */
+  catalogEntry?: string | null;
+  onCatalogEntryChange?: (entryId: string | null) => void;
   onClose: () => void;
 }
 
@@ -167,6 +173,19 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   // A preview the screen opened, until the shared preview (connection-preview) reports it.
   const [screenPreview, setScreenPreview] = createSignal<ConnectionPreview | null>(null);
   const directOpen = () => adding() || props.directFlow !== null;
+  // The assistant opened a catalog entry: the add dialog shows it, over the chat.
+  createEffect(
+    on(
+      () => props.catalogEntry,
+      (entryId) => {
+        if (!entryId) return;
+        setError("");
+        setSavedBatch(null);
+        setRemovedNote("");
+        setAdding(true);
+      },
+    ),
+  );
   const codexConnections = createMemo(() =>
     props.connections.filter((connection) => connection.origin !== "direct"),
   );
@@ -756,10 +775,12 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
 
   function closeAdd(): void {
     setAdding(false);
+    props.onCatalogEntryChange?.(null);
   }
 
   function directSaved(connection: McpConnection): void {
     setAdding(false);
+    props.onCatalogEntryChange?.(null);
     setSavedBatch({ ids: [connection.id], single: true });
     const known = props.connections.find((candidate) => candidate.id === connection.id);
     // A test result that already arrived is newer than the "testing" record the save returned.

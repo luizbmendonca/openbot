@@ -4,7 +4,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { directRedirectUrl } from "../../shared/connections";
+import {
+  BASTION_CLIENT_METADATA_URL,
+  BASTION_HOSTED_CALLBACK_URL,
+  directRedirectUrl,
+} from "../../shared/connections";
 import type { DirectAddSnapshot } from "../../shared/ipc";
 import { type CatalogEntry, SERVICE_CATALOG } from "../../shared/service-catalog";
 import type { SecretVault } from "../secret-vault";
@@ -14,8 +18,10 @@ import { CATALOG_ANSWER_REFUSED, CATALOG_UNKNOWN, ConnectionsService } from "./c
 import { DirectClientPool } from "./direct-client";
 import {
   CATALOG_KEY_EXPLANATION,
-  HOSTED_PAGE_PENDING,
+  HOSTED_LOGIN_EXPLANATION,
+  HOSTED_UNAVAILABLE,
   ownAppExplanation,
+  ownAppReusedExplanation,
   RISK_NOT_ACCEPTED,
 } from "./direct-flow";
 import { DirectSecretStore } from "./direct-secrets";
@@ -24,6 +30,7 @@ import {
   approvingBrowser,
   type FakeMcpOptions,
   type FakeMcpServer,
+  hostedPageBrowser,
   startFakeMcpServer,
 } from "./testing/fake-mcp-server";
 import { testRedirectPort } from "./testing/redirect-port";
@@ -63,13 +70,24 @@ interface Harness {
   secrets: DirectSecretStore;
   flows: Array<DirectAddSnapshot | null>;
   redirectPort: number;
+  /** Each sign-in page the browser opened. */
+  opened: string[];
 }
 
 /** A service whose catalog holds the test entries and the real closed and checked ones. */
-async function createService(catalog: CatalogEntry[]): Promise<Harness> {
+async function createService(
+  catalog: CatalogEntry[],
+  options: {
+    /** Whether Bastion's public client record is online (default: not, and nothing fetched). */
+    hostedClient?: () => Promise<boolean>;
+    /** The browser plays Bastion's hosted callback page. */
+    hostedBrowser?: boolean;
+  } = {},
+): Promise<Harness> {
   catalog.push(...SERVICE_CATALOG.filter((entry) => entry.status !== "available"));
   const flows: Array<DirectAddSnapshot | null> = [];
   const redirectPort = await testRedirectPort();
+  const opened: string[] = [];
   const bridge = {
     reset: () => undefined,
     listServers: async () => [],
@@ -85,15 +103,18 @@ async function createService(catalog: CatalogEntry[]): Promise<Harness> {
   const service = new ConnectionsService(new ConnectionStore(root), bridge, () => undefined, {
     pool,
     secrets,
-    openExternal: approvingBrowser(),
+    openExternal: options.hostedBrowser
+      ? hostedPageBrowser(redirectPort, opened)
+      : approvingBrowser(opened),
     loginOptions: { timeoutMs: 10_000, redirectPort },
+    hostedClient: options.hostedClient ?? (async () => false),
     onFlowChanged: (flow) => flows.push(flow),
     // The same array: a test may add an entry once its server runs.
     catalog,
   });
   await service.initialize();
   services.push(service);
-  return { service, secrets, flows, redirectPort };
+  return { service, secrets, flows, redirectPort, opened };
 }
 
 function entry(
@@ -276,19 +297,28 @@ describe("catalog start", () => {
     expect(harness.flows).toEqual([]);
   });
 
-  it("explains that a sign-in through Bastion's public page is not available yet", async () => {
-    const server = await fakeServer({ mode: "open" });
-    const harness = await createService([
-      entry("hosted", [
-        {
-          id: "hosted",
-          name: "Synthetic Hosted",
-          target: { ask: "https-base", path: "/api/mcp", label: "Address", placeholder: "" },
-          form: "login-metadata",
-          defaultSelected: true,
+  it("explains that Bastion's public page is not online, without contacting the server", async () => {
+    const server = await fakeServer({ mode: "oauth-cimd" });
+    let checks = 0;
+    const harness = await createService(
+      [
+        entry("hosted", [
+          {
+            id: "hosted",
+            name: "Synthetic Hosted",
+            target: { ask: "https-base", path: "/api/mcp", label: "Address", placeholder: "" },
+            form: "login-metadata",
+            defaultSelected: true,
+          },
+        ]),
+      ],
+      {
+        hostedClient: async () => {
+          checks += 1;
+          return false;
         },
-      ]),
-    ]);
+      },
+    );
     const started = await harness.service.startCatalogConnection(
       "hosted",
       "hosted",
@@ -296,11 +326,29 @@ describe("catalog start", () => {
     );
     expect(started).toMatchObject({
       stage: "explained",
-      explanation: HOSTED_PAGE_PENDING,
+      explanation: HOSTED_UNAVAILABLE,
       target: "https://home.example.test/api/mcp",
       canChooseMethod: false,
+      canUseKey: false,
     });
+    expect(HOSTED_UNAVAILABLE).toMatch(/bastion\.oddworks\.space/);
+    expect(HOSTED_UNAVAILABLE).toMatch(/Nothing was saved/);
+    expect(checks).toBe(1);
     expect(server.requests).toEqual([]);
+    expect(harness.service.list()).toEqual([]);
+  });
+
+  it("refuses a Home Assistant address over plain http", async () => {
+    const harness = await createService(
+      SERVICE_CATALOG.filter((candidate) => candidate.id === "home-assistant"),
+      { hostedClient: async () => true },
+    );
+    for (const answer of ["http://homeassistant.local:8123", "http://192.168.1.20:8123"]) {
+      await expect(
+        harness.service.startCatalogConnection("home-assistant", "home-assistant", answer),
+      ).rejects.toThrow(/https/);
+    }
+    expect(harness.flows).toEqual([]);
   });
 
   it("starts the local files command with the folder as one argument, without running it", async () => {
@@ -419,3 +467,308 @@ describe("catalog start", () => {
     expect(JSON.stringify(harness.flows)).not.toContain(CLIENT_SECRET);
   });
 });
+
+/** Every value of a saved sign-in that must never leave the vault. */
+async function vaultValues(harness: Harness, id: string): Promise<string[]> {
+  const saved = await harness.secrets.get(id);
+  if (saved?.kind !== "oauth") return [];
+  return [saved.tokens.access_token, saved.tokens.refresh_token, saved.client.client_secret].filter(
+    (value): value is string => typeof value === "string" && value.length > 0,
+  );
+}
+
+/** One service with two servers (two paths of the same fake), sharing the person's app. */
+function groupEntry(
+  id: string,
+  server: FakeMcpServer,
+  options: { authorizationServer?: string; scopes?: string } = {},
+): CatalogEntry {
+  const base = {
+    form: "login-own-client" as const,
+    ...(options.authorizationServer ? { authorizationServer: options.authorizationServer } : {}),
+    scopes: options.scopes ?? "mail.readonly",
+    authorizationParams: { access_type: "offline" as const, prompt: "consent" as const },
+    defaultSelected: true,
+  };
+  return entry(
+    id,
+    [
+      { ...base, id: "mail", name: `${id} Mail`, target: server.url },
+      { ...base, id: "drive", name: `${id} Drive`, target: `${server.url}/drive` },
+    ],
+    { name: `Synthetic ${id}`, requirements: ["own-app"], clientGroup: id },
+  );
+}
+
+describe("own app shared by several servers", () => {
+  async function ownAppServer(harness: Harness, options: Partial<FakeMcpOptions> = {}) {
+    return fakeServer({
+      mode: "oauth-preregistered",
+      openListing: true,
+      extraPaths: ["/mcp/drive"],
+      clients: [
+        {
+          client_id: "own-client-SYNTH",
+          client_secret: CLIENT_SECRET,
+          redirect_uris: [directRedirectUrl(harness.redirectPort)],
+        },
+      ],
+      ...options,
+    });
+  }
+
+  it("signs in with the pinned scope, access_type and prompt, then reuses the app for the next server", async () => {
+    const catalog: CatalogEntry[] = [];
+    const harness = await createService(catalog);
+    const server = await ownAppServer(harness);
+    catalog.push(groupEntry("goo", server, { authorizationServer: server.origin }));
+    const { service } = harness;
+
+    const first = await service.startCatalogConnection("goo", "mail");
+    expect(first).toMatchObject({
+      stage: "choose-method",
+      config: { clientId: null, hasClientSecret: false },
+    });
+    await service.direct.configure(first.flowId, {
+      form: "login",
+      clientId: "own-client-SYNTH",
+      clientSecret: CLIENT_SECRET,
+      authorizationServer: server.origin,
+      scopes: "mail.readonly",
+    });
+    expect((await service.direct.login(first.flowId)).stage).toBe("preview");
+    const authorize = server.oauth.authorizeRequests[0];
+    expect(authorize?.get("scope")).toBe("mail.readonly");
+    expect(authorize?.get("access_type")).toBe("offline");
+    expect(authorize?.get("prompt")).toBe("consent");
+    expect(harness.opened[0]).toContain("access_type=offline");
+    const mail = (await service.direct.confirm(first.flowId)).connection;
+    expect(mail?.reference).toMatchObject({
+      login: { client: "own", clientId: "own-client-SYNTH" },
+    });
+
+    // The second server of the same service: the app is offered again, its secret kept saved.
+    const second = await service.startCatalogConnection("goo", "drive");
+    expect(second).toMatchObject({
+      stage: "needs-login",
+      explanation: ownAppReusedExplanation("Synthetic goo", "own-client-SYNTH"),
+      canChooseMethod: true,
+      config: {
+        form: "login",
+        clientId: "own-client-SYNTH",
+        hasClientSecret: true,
+        authorizationServer: server.origin,
+        scopes: "mail.readonly",
+      },
+    });
+    // Signed in without typing the client again.
+    expect((await service.direct.login(second.flowId)).stage).toBe("preview");
+    expect(server.oauth.authorizeRequests[1]?.get("client_id")).toBe("own-client-SYNTH");
+    expect(server.oauth.authorizeRequests[1]?.get("access_type")).toBe("offline");
+    expect(server.oauth.tokenAuth).toEqual(["basic", "basic"]);
+    const drive = (await service.direct.confirm(second.flowId)).connection;
+    expect(drive?.id).not.toBe(mail?.id);
+    await expect(harness.secrets.get(drive?.id ?? "")).resolves.toMatchObject({
+      client: { client_id: "own-client-SYNTH", client_secret: CLIENT_SECRET },
+    });
+
+    // The prefilled form keeps the saved secret when its field is left empty.
+    const third = await service.reconnect(drive?.id ?? "");
+    const kept = await service.direct.configure(third.flowId, {
+      form: "login",
+      clientId: "own-client-SYNTH",
+      authorizationServer: server.origin,
+      scopes: "mail.readonly",
+    });
+    expect(kept).toMatchObject({ stage: "needs-login", config: { hasClientSecret: true } });
+    await service.direct.cancel(third.flowId);
+
+    const visible = JSON.stringify(harness.flows);
+    expect(visible).not.toContain(CLIENT_SECRET);
+    for (const id of [mail?.id ?? "", drive?.id ?? ""]) {
+      for (const value of await vaultValues(harness, id)) expect(visible).not.toContain(value);
+    }
+  });
+
+  it("reuses the app by the provider the server named when the catalog pins none (Slack)", async () => {
+    const catalog: CatalogEntry[] = [];
+    const harness = await createService(catalog);
+    const server = await ownAppServer(harness, { openListing: false });
+    catalog.push(groupEntry("chat", server));
+    const { service } = harness;
+    const first = await service.startCatalogConnection("chat", "mail");
+    expect(first).toMatchObject({ stage: "choose-method", config: { clientId: null } });
+    await service.direct.configure(first.flowId, {
+      form: "login",
+      clientId: "own-client-SYNTH",
+      clientSecret: CLIENT_SECRET,
+      scopes: "mail.readonly",
+    });
+    await service.direct.login(first.flowId);
+    const saved = (await service.direct.confirm(first.flowId)).connection;
+    expect(saved?.reference).toMatchObject({ login: { client: "own" } });
+    expect(
+      saved?.reference.kind === "direct" && saved.reference.transport !== "stdio"
+        ? saved.reference.login?.authorizationServer
+        : "none",
+    ).toBeUndefined();
+
+    const second = await service.startCatalogConnection("chat", "drive");
+    expect(second).toMatchObject({
+      stage: "needs-login",
+      config: { clientId: "own-client-SYNTH", hasClientSecret: true },
+    });
+    expect((await service.direct.login(second.flowId)).stage).toBe("preview");
+    expect(JSON.stringify(harness.flows)).not.toContain(CLIENT_SECRET);
+  });
+
+  it("never offers an app saved for another authorization server", async () => {
+    const catalog: CatalogEntry[] = [];
+    const harness = await createService(catalog);
+    const server = await ownAppServer(harness);
+    const other = await ownAppServer(harness);
+    catalog.push(groupEntry("goo", server, { authorizationServer: server.origin }));
+    catalog.push({
+      ...groupEntry("goo2", other, { authorizationServer: other.origin }),
+      clientGroup: "goo",
+    });
+    const { service } = harness;
+    const first = await service.startCatalogConnection("goo", "mail");
+    await service.direct.configure(first.flowId, {
+      form: "login",
+      clientId: "own-client-SYNTH",
+      clientSecret: CLIENT_SECRET,
+      authorizationServer: server.origin,
+      scopes: "mail.readonly",
+    });
+    await service.direct.login(first.flowId);
+    expect((await service.direct.confirm(first.flowId)).connection).not.toBeNull();
+
+    // Same group, same Client ID at another provider: nothing is prefilled.
+    const elsewhere = await service.startCatalogConnection("goo2", "mail");
+    expect(elsewhere).toMatchObject({
+      stage: "choose-method",
+      config: { clientId: null, hasClientSecret: false, authorizationServer: other.origin },
+    });
+    expect(JSON.stringify(harness.flows)).not.toContain(CLIENT_SECRET);
+  });
+});
+
+describe("sign-in with Bastion's public client record", () => {
+  function hostedEntry(server: FakeMcpServer): CatalogEntry {
+    return entry(
+      "home",
+      [
+        {
+          id: "home",
+          name: "Synthetic Home",
+          target: server.url,
+          form: "login-metadata",
+          defaultSelected: true,
+        },
+      ],
+      { requirements: ["own-instance", "hosted-page"] },
+    );
+  }
+
+  it("signs in with the document URL as client, saves it, renews without a secret and connects again the same way", async () => {
+    const server = await fakeServer({ mode: "oauth-cimd" });
+    let checks = 0;
+    const harness = await createService([hostedEntry(server)], {
+      hostedClient: async () => {
+        checks += 1;
+        return true;
+      },
+      hostedBrowser: true,
+    });
+    const { service } = harness;
+    const started = await service.startCatalogConnection("home", "home");
+    expect(checks).toBe(1);
+    expect(started).toMatchObject({
+      stage: "needs-login",
+      explanation: HOSTED_LOGIN_EXPLANATION,
+    });
+    const listed = await service.direct.login(started.flowId);
+    expect(listed).toMatchObject({ stage: "preview", error: null });
+    const authorize = server.oauth.authorizeRequests[0];
+    expect(authorize?.get("client_id")).toBe(BASTION_CLIENT_METADATA_URL);
+    expect(authorize?.get("redirect_uri")).toBe(BASTION_HOSTED_CALLBACK_URL);
+    expect(authorize?.get("code_challenge_method")).toBe("S256");
+    expect(authorize?.get("state")).toBeTruthy();
+    expect(server.oauth.registrations).toBe(0);
+    expect(server.oauth.tokenAuth).toEqual(["none"]);
+
+    const saved = (await service.direct.confirm(started.flowId)).connection;
+    const id = saved?.id ?? "";
+    expect(saved?.reference).toMatchObject({
+      auth: "oauth",
+      login: { client: "registered", clientId: BASTION_CLIENT_METADATA_URL },
+    });
+    const secret = await harness.secrets.get(id);
+    expect(secret).toMatchObject({
+      kind: "oauth",
+      client: { client_id: BASTION_CLIENT_METADATA_URL },
+    });
+    expect(secret?.kind === "oauth" && "client_secret" in secret.client).toBe(false);
+    const firstValues = await vaultValues(harness, id);
+
+    // The token stops working: the renewal sends no secret.
+    server.oauth.expireAccessTokens();
+    expect((await call(service, id)).success).toBe(true);
+    expect(server.oauth.refreshes).toBe(1);
+    expect(server.oauth.tokenAuth).toEqual(["none", "none"]);
+
+    // Connecting again recognises the document URL, checks the page again and uses it.
+    const again = await service.reconnect(id);
+    expect(checks).toBe(2);
+    expect(again).toMatchObject({ stage: "needs-login", explanation: HOSTED_LOGIN_EXPLANATION });
+    expect((await service.direct.login(again.flowId)).stage).toBe("preview");
+    expect(server.oauth.authorizeRequests[1]?.get("client_id")).toBe(BASTION_CLIENT_METADATA_URL);
+    expect(server.oauth.authorizeRequests[1]?.get("redirect_uri")).toBe(
+      BASTION_HOSTED_CALLBACK_URL,
+    );
+    const reconnected = (await service.direct.confirm(again.flowId)).connection;
+    expect(reconnected?.id).toBe(id);
+    expect(reconnected?.reference).toMatchObject({
+      login: { client: "registered", clientId: BASTION_CLIENT_METADATA_URL },
+    });
+
+    const visible = JSON.stringify(harness.flows);
+    for (const value of [...firstValues, ...(await vaultValues(harness, id))]) {
+      expect(visible).not.toContain(value);
+    }
+  });
+
+  it("does not connect again when the page went offline meanwhile", async () => {
+    const server = await fakeServer({ mode: "oauth-cimd" });
+    let online = true;
+    const harness = await createService([hostedEntry(server)], {
+      hostedClient: async () => online,
+      hostedBrowser: true,
+    });
+    const { service } = harness;
+    const started = await service.startCatalogConnection("home", "home");
+    await service.direct.login(started.flowId);
+    const id = (await service.direct.confirm(started.flowId)).connection?.id ?? "";
+    online = false;
+    const requests = server.requests.length;
+    const again = await service.reconnect(id);
+    expect(again).toMatchObject({ stage: "explained", explanation: HOSTED_UNAVAILABLE });
+    expect(server.requests.length).toBe(requests);
+    // The saved connection is left as it was.
+    expect(service.get(id)?.reference).toMatchObject({
+      login: { client: "registered", clientId: BASTION_CLIENT_METADATA_URL },
+    });
+  });
+});
+
+function call(service: ConnectionsService, connectionId: string) {
+  return service.handleTool({
+    threadId: "thread-any",
+    turnId: "turn-1",
+    callId: "call-1",
+    namespace: "bastion_connections",
+    tool: "call_connection_tool",
+    arguments: { connectionId, tool: "list_items" },
+  });
+}
