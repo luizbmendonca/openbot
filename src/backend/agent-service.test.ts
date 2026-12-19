@@ -1,29 +1,34 @@
 // @vitest-environment node
 
-import { EventEmitter } from "node:events";
-import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionConfig } from "@github/copilot-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { templatePrompt } from "../shared/agent-setup";
 import type { AgentEvent, ConnectionSetupSnapshot, ConversationSnapshot } from "../shared/ipc";
-import {
-  type AgentProviderRuntime,
-  AgentService,
-  type AgentServiceOptions,
-  type TurnResult,
-} from "./agent-service";
+import { type AgentProviderRuntime, AgentService, type TurnResult } from "./agent-service";
 import { CodexAppServerClient } from "./app-server-client";
 import { BotStore } from "./bot-store";
-import type { BrowserHost } from "./browser-host";
 import { CodexCliError } from "./cli";
-import { CopilotAgentClient } from "./copilot-client";
-import { MailboxStore } from "./mailbox-store";
+import type { MailboxStore } from "./mailbox-store";
 import { ResearchConversations } from "./research-conversations";
 import { ResearchService } from "./research-service";
 import { ResearchConversationStore, ResearchStore } from "./research-store";
-import { copilotEvent, FAKE_COPILOT_MODELS, FakeCopilotSdk } from "./testing/copilot-sdk-fake";
+import {
+  claudeTurnTexts,
+  createFakeClaude,
+  createFakeCodex,
+  fakeBrowser,
+  fakeClaudeRuntime as fakeClaudeRuntimeIn,
+  fakeCopilot as fakeCopilotIn,
+  protocolMessages as protocolMessagesIn,
+  startCopilotRoutine,
+  stores as storesIn,
+  turnText,
+  waitFor,
+} from "./testing/agent-service-fakes";
+import { copilotEvent, FAKE_COPILOT_MODELS, type FakeCopilotSdk } from "./testing/copilot-sdk-fake";
 import { WorkflowService } from "./workflow-service";
 import { WorkflowStepConversations } from "./workflow-step-conversations";
 import { WorkflowStore } from "./workflow-store";
@@ -5225,457 +5230,20 @@ describe.sequential("AgentService provider retry cooldown", () => {
   });
 });
 
+// The fakes live in ./testing/agent-service-fakes; these bind them to this file's temporary folder
+// and protocol log.
 function fakeClaudeRuntime() {
-  const state = {
-    clients: [] as Array<EventEmitter & AgentClientLike>,
-    client: null as (EventEmitter & AgentClientLike) | null,
-    threadId: "claude-thread",
-    turns: [] as string[],
-    /** The turns thread/read returns. */
-    readTurns: [] as unknown[],
-    responses: [] as Array<{ id: unknown; result: unknown }>,
-    /** When set, turn/start is recorded but answers only once this settles. */
-    turnStartGate: null as Promise<void> | null,
-    /** When set, thread/read answers only once this settles. */
-    readGate: null as Promise<void> | null,
-    /** The thread/read requests received. */
-    reads: 0,
-    /** Every request received, with its params. */
-    requests: [] as Array<{ method: string; params: unknown }>,
-    /** When set, thread/resume fails with it. */
-    resumeError: null as Error | null,
-    runtime: null as unknown as NonNullable<AgentServiceOptions["providers"]>["claude"],
-  };
-  state.runtime = {
-    resolveCli: async () => ({ executable: join(root, "claude"), version: "2.1.231" }),
-    createClient: () => {
-      const client = Object.assign(new EventEmitter(), {
-        provider: "claude" as const,
-        running: false,
-        start() {
-          client.running = true;
-        },
-        async stop() {
-          client.running = false;
-        },
-        async request(method: string, params?: unknown) {
-          state.requests.push({ method, params });
-          switch (method) {
-            case "account/read":
-              return { account: { type: "claude", email: "scout@example.com" } };
-            case "model/list":
-              return { data: [] };
-            case "thread/resume":
-              if (state.resumeError) throw state.resumeError;
-              return { thread: { id: state.threadId } };
-            case "thread/start":
-              return { thread: { id: state.threadId } };
-            case "thread/read": {
-              const thread = { id: state.threadId, turns: state.readTurns };
-              state.reads += 1;
-              if (state.readGate) await state.readGate;
-              return { thread };
-            }
-            case "turn/start": {
-              const id = `claude-turn-${state.turns.length + 1}`;
-              state.turns.push(id);
-              if (state.turnStartGate) await state.turnStartGate;
-              return { turn: { id, status: "inProgress" } };
-            }
-            default:
-              return {};
-          }
-        },
-        notify() {},
-        respond(id: unknown, result: unknown) {
-          state.responses.push({ id, result });
-        },
-        respondError() {},
-      });
-      state.clients.push(client);
-      state.client = client;
-      return client as never;
-    },
-  };
-  return state;
+  return fakeClaudeRuntimeIn(root);
 }
 
-/** The text of each turn the fake Claude runtime was asked to start, in order. */
-function claudeTurnTexts(claude: ReturnType<typeof fakeClaudeRuntime>): string[] {
-  return claude.requests
-    .filter((request) => request.method === "turn/start")
-    .map((request) => turnText(request.params));
+function fakeCopilot(options?: Parameters<typeof fakeCopilotIn>[1]) {
+  return fakeCopilotIn(root, options);
 }
 
-/** The text input of a turn/start request. */
-function turnText(params: unknown): string {
-  const input = (params as { input?: Array<{ type: string; text?: string }> } | undefined)?.input;
-  return (input ?? [])
-    .filter((item) => item.type === "text")
-    .map((item) => item.text ?? "")
-    .join("\n");
+function stores() {
+  return storesIn(root);
 }
 
-interface AgentClientLike {
-  running: boolean;
-}
-
-function fakeCopilot(
-  options: { healthCheckIntervalMs?: number; configure?: (sdk: FakeCopilotSdk) => void } = {},
-): {
-  options: AgentServiceOptions;
-  sdks: FakeCopilotSdk[];
-  nextHistory: ReturnType<typeof copilotEvent>[];
-} {
-  const state = {
-    sdks: [] as FakeCopilotSdk[],
-    nextHistory: [] as ReturnType<typeof copilotEvent>[],
-    options: {} as AgentServiceOptions,
-  };
-  state.options = {
-    providers: {
-      copilot: {
-        resolveCli: async () => ({ executable: join(root, "copilot"), version: "1.0.112" }),
-        createClient: (cli) =>
-          new CopilotAgentClient(
-            cli,
-            () => {
-              const sdk = new FakeCopilotSdk();
-              sdk.history = state.nextHistory;
-              options.configure?.(sdk);
-              state.sdks.push(sdk);
-              return sdk;
-            },
-            { healthCheckIntervalMs: options.healthCheckIntervalMs ?? 0 },
-          ),
-      },
-    },
-  };
-  return state;
-}
-
-function stores(): { store: BotStore; mailbox: MailboxStore } {
-  const store = new BotStore(join(root, "user-data"), join(root, "home"));
-  return { store, mailbox: new MailboxStore(join(root, "user-data"), store.sharedRoot) };
-}
-
-function fakeBrowser(): BrowserHost {
-  return {
-    onChanged: () => () => undefined,
-    onControlChanged: () => () => undefined,
-    clearControls: () => undefined,
-    getControlState: () => ({ sessions: [] }),
-    endControl: () => undefined,
-    handleDynamicTool: async () => ({ success: true, contentItems: [] }),
-  } as unknown as BrowserHost;
-}
-
-async function protocolMessages(): Promise<Array<Record<string, unknown>>> {
-  try {
-    return (await readFile(logPath, "utf8"))
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-  } catch {
-    return [];
-  }
-}
-
-/** Starts a Copilot agent "chief" on a routine request and waits until its turn is running. */
-async function startCopilotRoutine(
-  agents: AgentService,
-  store: BotStore,
-  sdks: FakeCopilotSdk[],
-  text: string,
-): Promise<string> {
-  await agents.initialize();
-  await store.getOrCreate("chief");
-  await agents.updateBot({ botId: "chief", model: "copilot:auto" });
-  await agents.enqueueRoutineMessage({
-    botId: "chief",
-    text,
-    idempotencyKey: `routine.r.${text}`,
-  });
-  await waitFor(() => agents.listQueue("chief").deliveries[0]?.status === "running");
-  await waitFor(() => (sdks[0]?.sessions.at(-1)?.sent.length ?? 0) > 0);
-  const deliveryId = agents.listQueue("chief").deliveries[0]?.id;
-  if (!deliveryId) throw new Error("No delivery is running.");
-  return deliveryId;
-}
-
-async function waitFor(
-  check: () => boolean | undefined | Promise<boolean | undefined>,
-): Promise<void> {
-  const deadline = Date.now() + 3_000;
-  while (Date.now() < deadline) {
-    if (await check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error("Timed out waiting for the fake App Server.");
-}
-
-async function createFakeCodex(directory: string): Promise<string> {
-  const executable = join(directory, "codex");
-  await writeFile(
-    executable,
-    `#!/usr/bin/env node
-const fs = require("node:fs");
-if (process.argv.includes("--version")) {
-  process.stdout.write("codex-cli 0.144.1\\n");
-  process.exit(0);
-}
-const log = process.env.OPENBOT_FAKE_CODEX_LOG;
-let buffer = "";
-let threadCounter = 0;
-let turnCounter = 0;
-const turns = new Map();
-let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
-const startedThreads = new Set();
-const setupThreads = new Set();
-const draftThreads = new Set();
-const setupTurns = new Map();
-const researchThreads = new Set();
-const researchTurns = new Map();
-const researchCalls = () => JSON.parse(process.env.OPENBOT_FAKE_RESEARCH_CALLS || "[]");
-const nextResearchCall = (turnId, index) => {
-  const turn = researchTurns.get(turnId);
-  if (!turn || turn.done) return;
-  const calls = researchCalls();
-  if (index >= calls.length) {
-    if (process.env.OPENBOT_FAKE_RESEARCH === "hold") return;
-    turn.done = true;
-    write({ method: "turn/completed", params: { threadId: turn.threadId, turn: { id: turnId, status: "completed" } } });
-    return;
-  }
-  const call = calls[index];
-  setTimeout(() => {
-    if (turn.done) return;
-    write({ id: "research-call-" + turnId + "-" + index, method: "item/tool/call", params: { threadId: turn.threadId, turnId, callId: "research-" + index, namespace: call.namespace || "openbot_research", tool: call.tool, arguments: call.arguments } });
-  }, call.delayMs || 5);
-};
-const finishSetupTurn = (threadId, turnId, text) => {
-  const item = { type: "agentMessage", id: "setup-message-" + turnId, text };
-  write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: item.id, delta: text } });
-  write({ method: "item/completed", params: { threadId, turnId, item } });
-  write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
-};
-const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  buffer += chunk;
-  let newline = buffer.indexOf("\\n");
-  while (newline >= 0) {
-    const line = buffer.slice(0, newline);
-    buffer = buffer.slice(newline + 1);
-    if (line) {
-      const message = JSON.parse(line);
-      fs.appendFileSync(log, JSON.stringify(message) + "\\n");
-      if (message.method === "initialize") write({ id: message.id, result: {} });
-      if (message.method === "account/read") write({ id: message.id, result: { account: { type: "chatgpt", email: "codex@example.com" } } });
-      if (message.method === "account/rateLimits/read") write({ id: message.id, result: { rateLimits: { limitId: "codex", primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1786563600 }, secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 1787040000 } }, rateLimitsByLimitId: null } });
-      if (message.method === "model/list") write({ id: message.id, result: { data: [
-        { model: "gpt-5.6-luna", displayName: "GPT-5.6 Luna", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
-        { model: "gpt-5.6-terra", displayName: "GPT-5.6 Terra", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
-        { model: "gpt-5.6-sol", displayName: "GPT-5.6 Sol", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }] }
-      ] } });
-      if (message.method === "plugin/list") write({ id: message.id, result: { marketplaces: [{ plugins: [{ id: "computer-use@openai-bundled", name: "computer-use", installed: true, enabled: true }] }] } });
-      if (message.method === "thread/start") {
-        const threadId = "thread-" + (++threadCounter);
-        startedThreads.add(threadId);
-        if ((message.params.dynamicTools || []).some((tool) => tool.name === "bastion_setup")) setupThreads.add(threadId);
-        if (String(message.params.developerInstructions || "").startsWith("BASTION_AGENT_SETUP_DRAFT")) draftThreads.add(threadId);
-        if ((message.params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) {
-          researchThreads.add(threadId);
-          if (process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING) write({ method: "warning", params: { threadId, message: process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING } });
-        }
-        write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
-      }
-      if (message.method === "config/read") {
-        const declared = JSON.parse(process.env.OPENBOT_FAKE_MCP_SERVERS || "[]").filter((server) => !server.pluginId);
-        write({ id: message.id, result: { config: { mcp_servers: Object.fromEntries(declared.map((server) => [server.name, { command: "synthetic" }])) } } });
-      }
-      if (message.method === "mcpServerStatus/list" && message.params.threadId) {
-        write({ id: message.id, result: { data: JSON.parse(process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS || "[]"), nextCursor: null } });
-      } else if (message.method === "mcpServerStatus/list") {
-        const servers = JSON.parse(process.env.OPENBOT_FAKE_MCP_SERVERS || "[]");
-        const index = Number(message.params.cursor || 0);
-        const page = servers.slice(index, index + 1);
-        write({ id: message.id, result: { data: page, nextCursor: index + 1 < servers.length ? String(index + 1) : null } });
-      }
-      if (message.method === "mcpServer/tool/call") {
-        const mode = process.env.OPENBOT_FAKE_MCP_CALL || "ok";
-        if (!startedThreads.has(message.params.threadId)) write({ id: message.id, error: { code: -32600, message: "thread " + message.params.threadId + " not found" } });
-        else if (mode === "unsupported") write({ id: message.id, error: { code: -32601, message: "Method not found: mcpServer/tool/call" } });
-        else if (mode === "auth") write({ id: message.id, error: { code: -32603, message: "MCP server returned 401 Unauthorized (Bearer sk-TEST-0000000000000000000000 rejected)" } });
-        else if (mode === "iserror") write({ id: message.id, result: { content: [{ type: "text", text: "Document missing; api_key=sk-TEST-1111111111111111111111" }], isError: true } });
-        else if (mode === "exit") process.exit(3);
-        else if (mode === "elicit") {
-          write({ id: "elicit-1", method: "mcpServer/elicitation/request", params: { threadId: message.params.threadId, serverName: message.params.server, turnId: null, mode: "url", elicitationId: "e1", message: "Approve access", url: "https://mcp.example.test/approve" } });
-          setTimeout(() => write({ id: message.id, result: { content: [{ type: "text", text: "Request declined by client" }], isError: true } }), 50);
-        }
-        else if (mode !== "hang") write({ id: message.id, result: { content: [{ type: "text", text: "DOC-SYNTH-42: synthetic onboarding document for " + message.params.arguments.id }] } });
-      }
-      if (message.method === "thread/resume") {
-        if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
-        else write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });
-      }
-      if (message.method === "thread/unarchive") {
-        archivedThread = false;
-        write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });
-      }
-      if (message.method === "thread/read") {
-        const capturedTurns = JSON.parse(JSON.stringify([...turns.values()].filter((turn) => !turn.threadId || turn.threadId === message.params.threadId)));
-        const respond = () => write({ id: message.id, result: { thread: { id: message.params.threadId, turns: capturedTurns } } });
-        const delay = Number(process.env.OPENBOT_FAKE_THREAD_READ_DELAY || 0);
-        if (delay > 0) setTimeout(respond, delay);
-        else respond();
-      }
-      if (typeof message.id === "string" && message.id.startsWith("research-call-") && !message.method) {
-        const match = /^research-call-(.+)-(\\d+)$/.exec(message.id);
-        if (match) nextResearchCall(match[1], Number(match[2]) + 1);
-      }
-      if (typeof message.id === "string" && message.id.startsWith("setup-") && !message.method) {
-        const match = /^setup-(list|propose)-(.+)$/.exec(message.id);
-        const step = match && match[1];
-        const turnId = match && match[2];
-        const setup = setupTurns.get(turnId);
-        const mode = process.env.OPENBOT_FAKE_SETUP_TOOL || "propose";
-        if (setup && step === "list" && mode !== "list") {
-          write({ id: "setup-propose-" + turnId, method: "item/tool/call", params: { threadId: setup.threadId, turnId, callId: "propose-" + turnId, namespace: "bastion_setup", tool: "propose_connection", arguments: JSON.parse(process.env.OPENBOT_FAKE_SETUP_PROPOSAL || "{}") } });
-        } else if (setup && mode !== "propose-hold") {
-          finishSetupTurn(setup.threadId, turnId, "Review the preview card. You pasted Bearer sk-TEST-4444444444444444444444.");
-        }
-      }
-      if (message.method === "turn/start" && draftThreads.has(message.params.threadId)) {
-        const turnId = "draft-turn-" + (++turnCounter);
-        const threadId = message.params.threadId;
-        const asked = message.params.input.map((item) => item.text).join(" ");
-        const text = asked.startsWith("Task: ask questions.")
-          ? process.env.OPENBOT_FAKE_DRAFT_QUESTIONS || '{"questions":[]}'
-          : process.env.OPENBOT_FAKE_DRAFT_PROMPT || "not json";
-        write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
-        write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
-        const item = { type: "agentMessage", id: "draft-message-" + turnId, text };
-        write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: item.id, delta: text } });
-        write({ method: "item/completed", params: { threadId, turnId, item } });
-        write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
-      } else if (message.method === "turn/start" && researchThreads.has(message.params.threadId)) {
-        const turnId = "research-turn-" + (++turnCounter);
-        const threadId = message.params.threadId;
-        researchTurns.set(turnId, { threadId, done: false });
-        write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
-        write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
-        if (process.env.OPENBOT_FAKE_RESEARCH === "exit") process.exit(3);
-        const item = { type: "agentMessage", id: "research-message-" + turnId, text: "CHILD-ONLY: lendo as páginas autorizadas." };
-        write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: item.id, delta: item.text } });
-        write({ method: "item/completed", params: { threadId, turnId, item } });
-        nextResearchCall(turnId, 0);
-      } else if (message.method === "turn/start" && setupThreads.has(message.params.threadId)) {
-        const turnId = "setup-turn-" + (++turnCounter);
-        const threadId = message.params.threadId;
-        setupTurns.set(turnId, { threadId });
-        write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
-        write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
-        if (process.env.OPENBOT_FAKE_SETUP_TOOL !== "hold") {
-          write({ id: "setup-list-" + turnId, method: "item/tool/call", params: { threadId, turnId, callId: "list-" + turnId, namespace: "bastion_setup", tool: "list_codex_mcp_servers", arguments: {} } });
-        }
-      } else if (message.method === "turn/start") {
-        const turnId = "turn-" + (++turnCounter);
-        turns.set(turnId, { id: turnId, status: "inProgress", items: [], threadId: message.params.threadId });
-        const respondToStart = () => write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
-        const startResponseDelay = Number(process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY || 0);
-        if (startResponseDelay > 0) setTimeout(respondToStart, startResponseDelay);
-        else respondToStart();
-        write({ method: "turn/started", params: { threadId: message.params.threadId, turn: { id: turnId } } });
-        if (process.env.OPENBOT_FAKE_WARNING) {
-          write({ method: "warning", params: { threadId: message.params.threadId, message: process.env.OPENBOT_FAKE_WARNING } });
-        }
-        if (process.env.OPENBOT_FAKE_CONTEXT_USAGE) {
-          const totalTokens = Number(process.env.OPENBOT_FAKE_CONTEXT_USAGE);
-          write({ method: "thread/tokenUsage/updated", params: { threadId: message.params.threadId, turnId, tokenUsage: { total: { totalTokens }, last: { totalTokens }, modelContextWindow: 100000 } } });
-        }
-        write({ method: "item/agentMessage/delta", params: { threadId: message.params.threadId, turnId, itemId: "message-" + turnId, delta: "Streaming" } });
-        if (process.env.OPENBOT_FAKE_AGENT_TOOL === "1" && turnCounter === 1) {
-          setTimeout(() => write({ id: "agent-tool-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-1", namespace: "openbot", tool: "send_message", arguments: { recipientBotIds: ["sales-outbound", "inbox-manager"], text: "Please prepare your reports.", paths: JSON.parse(process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS || "[]") } } }), 30);
-        }
-        if (process.env.OPENBOT_FAKE_DYNAMIC_CALL && turnCounter === 1) {
-          const call = JSON.parse(process.env.OPENBOT_FAKE_DYNAMIC_CALL);
-          setTimeout(() => write({ id: "agent-dynamic-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-dyn-1", namespace: call.namespace, tool: call.tool, arguments: call.arguments } }), 30);
-        }
-        if (process.env.OPENBOT_FAKE_AUTO_COMPLETE) {
-          setTimeout(() => {
-            const text = process.env.OPENBOT_FAKE_AUTO_COMPLETE;
-            const item = { type: "agentMessage", id: "message-" + turnId, text, phase: "final_answer" };
-            const status = process.env.OPENBOT_FAKE_TURN_STATUS || "completed";
-            const turn = turns.get(turnId);
-            if (turn) {
-              turn.status = status;
-              turn.items = [item];
-            }
-            write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
-            write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status } } });
-            const externalTurnMs = Number(process.env.OPENBOT_FAKE_EXTERNAL_TURN_MS || 0);
-            if (externalTurnMs > 0 && turnId === "turn-1") {
-              const threadId = message.params.threadId;
-              setTimeout(() => {
-                write({ method: "turn/started", params: { threadId, turn: { id: "external-turn" } } });
-                setTimeout(() => write({ method: "turn/completed", params: { threadId, turn: { id: "external-turn", status: "completed" } } }), externalTurnMs);
-              }, 50);
-            }
-          }, 20);
-        }
-      }
-      if (message.method === "thread/compact/start") {
-        if (process.env.OPENBOT_FAKE_COMPACTION_ERROR === "1") {
-          write({ id: message.id, error: { code: -32601, message: "Compaction unavailable" } });
-          newline = buffer.indexOf("\\n");
-          continue;
-        }
-        const turnId = "compact-turn-" + (++turnCounter);
-        const item = { type: "contextCompaction", id: "compact-item-" + turnId };
-        write({ id: message.id, result: {} });
-        write({ method: "turn/started", params: { threadId: message.params.threadId, turn: { id: turnId } } });
-        write({ method: "item/started", params: { threadId: message.params.threadId, turnId, item } });
-        write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
-        write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
-      }
-      if (message.method === "turn/interrupt") {
-        write({ id: message.id, result: {} });
-        const researchTurn = researchTurns.get(message.params.turnId);
-        if (researchTurn) {
-          researchTurn.done = true;
-          if (process.env.OPENBOT_FAKE_RESEARCH_LATE_SUBMIT) {
-            write({ id: "research-late-submit", method: "item/tool/call", params: { threadId: message.params.threadId, turnId: message.params.turnId, callId: "late", namespace: "openbot_research", tool: "submit_result", arguments: JSON.parse(process.env.OPENBOT_FAKE_RESEARCH_LATE_SUBMIT) } });
-          }
-        }
-        const turn = turns.get(message.params.turnId);
-        if (turn) turn.status = "interrupted";
-        write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: message.params.turnId, status: "interrupted" } } });
-      }
-    }
-    newline = buffer.indexOf("\\n");
-  }
-});
-`,
-    { mode: 0o700 },
-  );
-  await chmod(executable, 0o700);
-  return executable;
-}
-
-async function createFakeClaude(directory: string): Promise<string> {
-  const executable = join(directory, "claude");
-  await writeFile(
-    executable,
-    `#!/bin/sh
-if [ "$1" = "--version" ]; then
-  printf '%s\\n' '2.1.231 (Claude Code)'
-elif [ "$1" = "auth" ]; then
-  printf '%s' '{"loggedIn":true,"email":"claude@example.com","subscriptionType":"max"}'
-fi
-`,
-  );
-  await chmod(executable, 0o755);
-  return executable;
+function protocolMessages() {
+  return protocolMessagesIn(logPath);
 }

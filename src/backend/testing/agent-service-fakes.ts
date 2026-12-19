@@ -1,0 +1,264 @@
+import { EventEmitter } from "node:events";
+import { chmod, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { AcpAgentClient, type AcpAgentProfile } from "../acp-client";
+import type { AgentService, AgentServiceOptions } from "../agent-service";
+import { BotStore } from "../bot-store";
+import type { BrowserHost } from "../browser-host";
+import { CopilotAgentClient } from "../copilot-client";
+import { GEMINI_ACP_PROFILE } from "../gemini-agent";
+import { MailboxStore } from "../mailbox-store";
+import { FakeAcpAgent } from "./acp-agent-fake";
+import { type copilotEvent, FakeCopilotSdk } from "./copilot-sdk-fake";
+
+/**
+ * What a test needs to run the real AgentService without a provider: the stores of a temporary
+ * profile, a browser that does nothing, and one fake per provider. `root` is the test's
+ * temporary folder; the profile lives in `<root>/user-data`.
+ *
+ * Codex: `createFakeCodex` (./codex-fake) behind OPENBOT_CODEX_PATH. Claude: `fakeClaudeRuntime`,
+ * passed as `options.providers.claude`. Copilot: `fakeCopilot`, whose `options` go to the service.
+ * Gemini over ACP: `fakeAcp`, whose `options` go to the service.
+ */
+
+export { createFakeCodex, protocolMessages } from "./codex-fake";
+
+export function fakeClaudeRuntime(root: string) {
+  const state = {
+    clients: [] as Array<EventEmitter & AgentClientLike>,
+    client: null as (EventEmitter & AgentClientLike) | null,
+    threadId: "claude-thread",
+    turns: [] as string[],
+    /** The turns thread/read returns. */
+    readTurns: [] as unknown[],
+    responses: [] as Array<{ id: unknown; result: unknown }>,
+    /** When set, turn/start is recorded but answers only once this settles. */
+    turnStartGate: null as Promise<void> | null,
+    /** When set, thread/read answers only once this settles. */
+    readGate: null as Promise<void> | null,
+    /** The thread/read requests received. */
+    reads: 0,
+    /** Every request received, with its params. */
+    requests: [] as Array<{ method: string; params: unknown }>,
+    /** When set, thread/resume fails with it. */
+    resumeError: null as Error | null,
+    runtime: null as unknown as NonNullable<AgentServiceOptions["providers"]>["claude"],
+  };
+  state.runtime = {
+    resolveCli: async () => ({ executable: join(root, "claude"), version: "2.1.231" }),
+    createClient: () => {
+      const client = Object.assign(new EventEmitter(), {
+        provider: "claude" as const,
+        running: false,
+        start() {
+          client.running = true;
+        },
+        async stop() {
+          client.running = false;
+        },
+        async request(method: string, params?: unknown) {
+          state.requests.push({ method, params });
+          switch (method) {
+            case "account/read":
+              return { account: { type: "claude", email: "scout@example.com" } };
+            case "model/list":
+              return { data: [] };
+            case "thread/resume":
+              if (state.resumeError) throw state.resumeError;
+              return { thread: { id: state.threadId } };
+            case "thread/start":
+              return { thread: { id: state.threadId } };
+            case "thread/read": {
+              const thread = { id: state.threadId, turns: state.readTurns };
+              state.reads += 1;
+              if (state.readGate) await state.readGate;
+              return { thread };
+            }
+            case "turn/start": {
+              const id = `claude-turn-${state.turns.length + 1}`;
+              state.turns.push(id);
+              if (state.turnStartGate) await state.turnStartGate;
+              return { turn: { id, status: "inProgress" } };
+            }
+            default:
+              return {};
+          }
+        },
+        notify() {},
+        respond(id: unknown, result: unknown) {
+          state.responses.push({ id, result });
+        },
+        respondError() {},
+      });
+      state.clients.push(client);
+      state.client = client;
+      return client as never;
+    },
+  };
+  return state;
+}
+
+/** The text of each turn the fake Claude runtime was asked to start, in order. */
+export function claudeTurnTexts(claude: ReturnType<typeof fakeClaudeRuntime>): string[] {
+  return claude.requests
+    .filter((request) => request.method === "turn/start")
+    .map((request) => turnText(request.params));
+}
+
+/** The text input of a turn/start request. */
+export function turnText(params: unknown): string {
+  const input = (params as { input?: Array<{ type: string; text?: string }> } | undefined)?.input;
+  return (input ?? [])
+    .filter((item) => item.type === "text")
+    .map((item) => item.text ?? "")
+    .join("\n");
+}
+
+interface AgentClientLike {
+  running: boolean;
+}
+
+export function fakeCopilot(
+  root: string,
+  options: { healthCheckIntervalMs?: number; configure?: (sdk: FakeCopilotSdk) => void } = {},
+): {
+  options: AgentServiceOptions;
+  sdks: FakeCopilotSdk[];
+  nextHistory: ReturnType<typeof copilotEvent>[];
+} {
+  const state = {
+    sdks: [] as FakeCopilotSdk[],
+    nextHistory: [] as ReturnType<typeof copilotEvent>[],
+    options: {} as AgentServiceOptions,
+  };
+  state.options = {
+    providers: {
+      copilot: {
+        resolveCli: async () => ({ executable: join(root, "copilot"), version: "1.0.112" }),
+        createClient: (cli) =>
+          new CopilotAgentClient(
+            cli,
+            () => {
+              const sdk = new FakeCopilotSdk();
+              sdk.history = state.nextHistory;
+              options.configure?.(sdk);
+              state.sdks.push(sdk);
+              return sdk;
+            },
+            { healthCheckIntervalMs: options.healthCheckIntervalMs ?? 0 },
+          ),
+      },
+    },
+  };
+  return state;
+}
+
+/**
+ * A Gemini provider over the fake ACP agent, as agent-service.gemini.test.ts builds its own: script
+ * the agent through `agent.onPrompt`. Its turn ledgers live in `<root>/acp`.
+ */
+export function fakeAcp(
+  root: string,
+  profile: Partial<AcpAgentProfile> = {},
+): {
+  agent: FakeAcpAgent;
+  clients: AcpAgentClient[];
+  options: AgentServiceOptions;
+} {
+  const agent = new FakeAcpAgent();
+  const clients: AcpAgentClient[] = [];
+  return {
+    agent,
+    clients,
+    options: {
+      providers: {
+        gemini: {
+          resolveCli: async () => ({
+            executable: join(root, "agy"),
+            version: "1.5.28",
+            args: ["acp"],
+          }),
+          createClient: (cli) => {
+            const client = new AcpAgentClient(
+              cli as { executable: string; version: string; args: string[] },
+              {
+                ...GEMINI_ACP_PROFILE,
+                readAccount: async () => ({ email: "person@example.com", label: "Google account" }),
+                configuredMcpServerNames: async () => [],
+                ...profile,
+              },
+              { transportFactory: () => agent.transport(), stateDirectory: join(root, "acp") },
+            );
+            clients.push(client);
+            return client;
+          },
+        },
+      },
+    },
+  };
+}
+
+export function stores(root: string): { store: BotStore; mailbox: MailboxStore } {
+  const store = new BotStore(join(root, "user-data"), join(root, "home"));
+  return { store, mailbox: new MailboxStore(join(root, "user-data"), store.sharedRoot) };
+}
+
+export function fakeBrowser(): BrowserHost {
+  return {
+    onChanged: () => () => undefined,
+    onControlChanged: () => () => undefined,
+    clearControls: () => undefined,
+    getControlState: () => ({ sessions: [] }),
+    endControl: () => undefined,
+    handleDynamicTool: async () => ({ success: true, contentItems: [] }),
+  } as unknown as BrowserHost;
+}
+
+/** Starts a Copilot agent "chief" on a routine request and waits until its turn is running. */
+export async function startCopilotRoutine(
+  agents: AgentService,
+  store: BotStore,
+  sdks: FakeCopilotSdk[],
+  text: string,
+): Promise<string> {
+  await agents.initialize();
+  await store.getOrCreate("chief");
+  await agents.updateBot({ botId: "chief", model: "copilot:auto" });
+  await agents.enqueueRoutineMessage({
+    botId: "chief",
+    text,
+    idempotencyKey: `routine.r.${text}`,
+  });
+  await waitFor(() => agents.listQueue("chief").deliveries[0]?.status === "running");
+  await waitFor(() => (sdks[0]?.sessions.at(-1)?.sent.length ?? 0) > 0);
+  const deliveryId = agents.listQueue("chief").deliveries[0]?.id;
+  if (!deliveryId) throw new Error("No delivery is running.");
+  return deliveryId;
+}
+
+export async function waitFor(
+  check: () => boolean | undefined | Promise<boolean | undefined>,
+): Promise<void> {
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("Timed out waiting for the fake App Server.");
+}
+
+export async function createFakeClaude(directory: string): Promise<string> {
+  const executable = join(directory, "claude");
+  await writeFile(
+    executable,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf '%s\\n' '2.1.231 (Claude Code)'
+elif [ "$1" = "auth" ]; then
+  printf '%s' '{"loggedIn":true,"email":"claude@example.com","subscriptionType":"max"}'
+fi
+`,
+  );
+  await chmod(executable, 0o755);
+  return executable;
+}

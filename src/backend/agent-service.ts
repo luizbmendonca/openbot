@@ -124,6 +124,12 @@ import {
 import { GEMINI_ACP_PROFILE } from "./gemini-agent";
 import { GROK_ACP_PROFILE, grokAcpProfile } from "./grok-agent";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
+import { MemoryStore } from "./memory";
+import {
+  AgentMemory,
+  MEMORY_UNAVAILABLE_CODE,
+  MEMORY_UNAVAILABLE_TEXT,
+} from "./memory/agent-memory";
 import {
   type AccountRateLimitResult,
   type AccountRateLimitsReadResult,
@@ -131,6 +137,7 @@ import {
   type AppServerNotification,
   type AppServerRequest,
   type DynamicToolCallParams,
+  type DynamicToolResult,
   getArray,
   getRecord,
   getString,
@@ -180,6 +187,10 @@ export type TurnResultListener = (result: TurnResult) => void | Promise<void>;
 interface PendingPrompt {
   client: AgentClient;
   id: RequestId;
+  /** What was asked, for the agent's memory record of the answer. */
+  botId: string;
+  turnId: string;
+  questions: AgentPromptQuestion[];
 }
 
 interface ComputerUsePrerequisites {
@@ -531,6 +542,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #mailbox: MailboxStore;
   /** Each agent's conversation text, kept so a provider switch never loses it. */
   readonly #conversationLog: ConversationLogStore;
+  /**
+   * Each agent's memory record: what was said and done, written as it happens. No turn waits for
+   * it or fails with it; when it cannot be written, the agent's conversation says so once.
+   */
+  readonly #memory: AgentMemory;
   readonly #browser: BrowserHost;
   readonly #connections: ConnectionsService;
   readonly #connectionSetup: ConnectionSetupSession;
@@ -633,6 +649,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#store = store;
     this.#mailbox = mailbox;
     this.#conversationLog = new ConversationLogStore(store.userDataPath);
+    this.#memory = new AgentMemory(new MemoryStore(store.userDataPath), {
+      providerOf: (botId) => {
+        const bot = this.#store.find(botId);
+        return bot ? providerForBot(bot) : null;
+      },
+      onUnavailable: (botId) =>
+        this.#emitError(MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT, botId),
+    });
     this.#browser = browser;
     this.#computerUsePrerequisites = computerUsePrerequisites;
     this.#requestTimeoutMs = requestTimeoutMs;
@@ -866,6 +890,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   async createBot(): Promise<BotSummary> {
     let bot = await this.#store.createBot();
+    // A new agent starts with an empty memory record, whatever was left under its id.
+    await this.#memory.forget(bot.id);
     let provider: AgentProvider | null = this.#preferredProvider;
     if (isLazyProvider(provider)) {
       await this.ensureProvider(provider).catch(() => undefined);
@@ -955,6 +981,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           carriedDeliveryIds,
           ...(omitted > 0 ? { omittedCount: omitted } : {}),
         });
+        // The agent's memory marks the switch at the time of its note.
+        const noted = bot.conversationBreaks?.at(-1);
+        if (noted) this.#memory.providerSwitched(bot.id, noted);
       }
       this.#resetConversation(bot.id, bot.threadId);
     }
@@ -1216,9 +1245,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
     await this.#settleAgentAwaitingRecovery(botId);
 
+    // The memory record goes first: if it cannot be removed, the agent stays whole and the person
+    // can try again, instead of a deleted agent leaving what it said on disk.
+    if (!(await this.#memory.forget(botId))) {
+      throw new Error("The agent's memory record could not be removed. Try deleting it again.");
+    }
     await this.#mailbox.deleteBotData(botId);
     await this.#store.deleteBot(botId);
     await this.#conversationLog.deleteBot(botId);
+    // Nothing is recorded for an agent the store no longer has: this removes what may have been
+    // recorded since the first removal.
+    await this.#memory.forget(botId);
     this.#snapshots.delete(botId);
     this.#lastConversationSignatures.delete(botId);
     this.#drainingBots.delete(botId);
@@ -1450,7 +1487,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#research?.settle(),
       this.#steps?.settle(),
     ]);
-    await Promise.all([this.#store.flush(), this.#mailbox.flush(), this.#conversationLog.flush()]);
+    await Promise.all([
+      this.#store.flush(),
+      this.#mailbox.flush(),
+      this.#conversationLog.flush(),
+      this.#memory.close(),
+    ]);
     this.#setStatus({ phase: "stopped", message: null });
   }
 
@@ -1967,6 +2009,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     );
     pending.client.respond(pending.id, { answers });
     this.#pendingPrompts.delete(input.requestId);
+    this.#memory.promptAnswered(
+      pending.botId,
+      { requestId: pending.id, turnId: pending.turnId, questions: pending.questions },
+      input.answers,
+    );
   }
 
   /**
@@ -2584,7 +2631,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     };
   }
 
-  async #ensureThread(bot: BotSummary, client: AgentClient): Promise<string> {
+  /** `lostThreadId`: the session that could not be resumed, when the new one replaces it. */
+  async #ensureThread(
+    bot: BotSummary,
+    client: AgentClient,
+    lostThreadId: string | null = null,
+  ): Promise<string> {
     if (bot.threadId) {
       this.#threadToBot.set(bot.threadId, bot.id);
       if (!this.#loadedThreads.has(bot.threadId)) {
@@ -2599,7 +2651,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           this.#threadToBot.delete(bot.threadId);
           // clearThreadId marks the provider's session fresh, also across a restart.
           const cleared = await this.#store.clearThreadId(bot.id);
-          return this.#ensureThread(cleared, client);
+          return this.#ensureThread(cleared, client, bot.threadId);
         }
         this.#restoredThreads.delete(bot.threadId);
       }
@@ -2621,6 +2673,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#threadToBot.set(threadId, bot.id);
     this.#loadedThreads.add(threadId);
     this.#ensureSnapshot(bot.id, threadId);
+    if (lostThreadId) this.#memory.sessionReplaced(bot.id, threadId, lostThreadId);
+    else this.#memory.sessionStarted(bot.id, threadId);
     return threadId;
   }
 
@@ -2644,6 +2698,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       await client.request("thread/resume", params);
     }
     this.#loadedThreads.add(bot.threadId);
+    this.#memory.sessionResumed(bot.id, bot.threadId);
   }
 
   async #requestWithArchivedThreadRecovery<T>(
@@ -2694,29 +2749,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         case "item/tool/call": {
           if (!isDynamicToolCall(request.params)) throw new Error("Invalid dynamic tool request.");
-          // In-flight journal: recorded before it runs, confirmed once Bastion answered it.
-          const journaled = this.#journalToolCall(request.params);
-          if (request.params.namespace === OPENBOT_BROWSER_NAMESPACE) {
-            client.respond(request.id, await this.#browser.handleDynamicTool(request.params));
-            return;
+          const call = request.params;
+          // Memory keeps an agent's own calls only: a setup session's thread is no agent's.
+          const callerBotId = this.#threadToBot.get(call.threadId);
+          if (callerBotId) this.#memory.toolCalled(callerBotId, call);
+          let result: DynamicToolResult;
+          try {
+            result = await this.#runDynamicTool(call);
+          } catch (error) {
+            if (callerBotId) this.#memory.toolFailed(callerBotId, call, error);
+            throw error;
           }
-          if (request.params.namespace === "openbot") {
-            const result = await this.#handleOpenBotTool(request.params);
-            if (journaled) journaled.state = "confirmed";
-            client.respond(request.id, result);
-            return;
-          }
-          if (request.params.namespace === BASTION_SETUP_NAMESPACE) {
-            client.respond(request.id, await this.#connectionSetup.handleTool(request.params));
-            return;
-          }
-          if (request.params.namespace === BASTION_CONNECTIONS_NAMESPACE) {
-            const result = await this.#connections.handleTool(request.params);
-            if (journaled) journaled.state = "confirmed";
-            client.respond(request.id, result);
-            return;
-          }
-          throw new Error(`Unsupported dynamic tool namespace: ${request.params.namespace}`);
+          if (callerBotId) this.#memory.toolAnswered(callerBotId, call, result);
+          client.respond(request.id, result);
+          return;
         }
         case "item/tool/requestUserInput":
           this.#surfacePrompt(client, request);
@@ -2762,6 +2808,29 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
       this.#emitError("server_request_failed", error);
     }
+  }
+
+  /** Runs one Bastion tool call and returns what the agent gets back; throws what it throws. */
+  async #runDynamicTool(params: DynamicToolCallParams): Promise<DynamicToolResult> {
+    // In-flight journal: recorded before it runs, confirmed once Bastion answered it.
+    const journaled = this.#journalToolCall(params);
+    if (params.namespace === OPENBOT_BROWSER_NAMESPACE) {
+      return this.#browser.handleDynamicTool(params);
+    }
+    if (params.namespace === "openbot") {
+      const result = await this.#handleOpenBotTool(params);
+      if (journaled) journaled.state = "confirmed";
+      return result;
+    }
+    if (params.namespace === BASTION_SETUP_NAMESPACE) {
+      return this.#connectionSetup.handleTool(params);
+    }
+    if (params.namespace === BASTION_CONNECTIONS_NAMESPACE) {
+      const result = await this.#connections.handleTool(params);
+      if (journaled) journaled.state = "confirmed";
+      return result;
+    }
+    throw new Error(`Unsupported dynamic tool namespace: ${params.namespace}`);
   }
 
   async #handleOpenBotTool(params: DynamicToolCallParams): Promise<{
@@ -3052,6 +3121,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
       this.#emitConversation(snapshot);
 
+      // Memory keeps what was said, never the text composed above, and keeps it before the turn
+      // can answer.
+      this.#memory.message(delivery, {
+        routineKey:
+          delivery.sender.kind === "user"
+            ? this.#mailbox.idempotencyKeyFor(delivery.messageId)
+            : null,
+        senderName:
+          delivery.sender.kind === "bot" ? this.#store.find(delivery.sender.botId)?.name : null,
+      });
       const response = await this.#requestWithArchivedThreadRecovery<TurnResponse>(
         bot,
         client,
@@ -3613,6 +3692,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         if (itemId) this.#itemTurns.set(itemId, turnId);
         if (item.type === "contextCompaction") {
           if (notification.method === "item/completed") {
+            const budget = this.#contextBudgets.get(threadId);
+            this.#memory.compacted(botId, {
+              turnId,
+              itemId,
+              usedTokens: budget?.usedTokens,
+              contextWindow: budget?.contextWindow,
+            });
             this.#markContextCompacted(threadId);
           }
           return;
@@ -3670,6 +3756,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           });
         }
         this.#rememberFinishedTurn(turnId);
+        this.#memory.turnEnded(botId, turnId, status);
         if (this.#contextBudgets.get(threadId)?.compactionTurnId === turnId) {
           this.#turnErrors.delete(turnId);
           this.#finishContextCompaction(botId, threadId, status);
@@ -3755,6 +3842,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const message of snapshot.messages) {
       if (this.#itemTurns.get(message.id) !== turnId || message.status !== "streaming") continue;
       message.status = normalizeCompletionStatus(status);
+      // What the turn left of an answer it never completed, with how the turn ended.
+      this.#memory.answer(botId, turnId, message);
     }
     const delivery = this.#mailbox.findDeliveryByTurn(turnId);
     const latestAssistant = finalAssistantReply(snapshot.messages, turnId);
@@ -4045,6 +4134,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (typeof item.phase === "string") message.itemType = item.phase;
     message.status = completed ? "completed" : "streaming";
     this.#itemTurns.set(item.id, turnId);
+    if (completed) this.#memory.answer(botId, turnId, message);
     this.#emitConversation(snapshot);
   }
 
@@ -4072,7 +4162,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             }))
           : null,
       }));
-    this.#pendingPrompts.set(request.id, { client, id: request.id });
+    this.#pendingPrompts.set(request.id, { client, id: request.id, botId, turnId, questions });
+    this.#memory.promptAsked(botId, { requestId: request.id, turnId, questions });
     this.#emit({ type: "prompt", requestId: request.id, botId, threadId, turnId, questions });
   }
 
