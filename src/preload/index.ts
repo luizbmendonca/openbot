@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
+import type { GroupsChange } from "../shared/groups";
 import {
   type AgentEvent,
   type AttachmentImportEvent,
@@ -220,6 +221,26 @@ const openbotApi: OpenBotDesktopApi = {
     retry: (sendId) => ipcRenderer.invoke(IPC_CHANNELS.emailRetry, sendId),
     reconcile: (sendId) => ipcRenderer.invoke(IPC_CHANNELS.emailReconcile, sendId),
     declareNotSent: (sendId) => ipcRenderer.invoke(IPC_CHANNELS.emailDeclareNotSent, sendId),
+  },
+  groups: {
+    list: () => ipcRenderer.invoke(IPC_CHANNELS.groupsList),
+    get: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsGet, groupId),
+    create: (title) => ipcRenderer.invoke(IPC_CHANNELS.groupsCreate, title ?? null),
+    rename: (groupId, title) => ipcRenderer.invoke(IPC_CHANNELS.groupsRename, groupId, title),
+    remove: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsRemove, groupId),
+    invite: (input) => ipcRenderer.invoke(IPC_CHANNELS.groupsInvite, input),
+    setExcerpt: (groupId, participationId, selection) =>
+      ipcRenderer.invoke(IPC_CHANNELS.groupsSetExcerpt, groupId, participationId, selection),
+    setParticipantModel: (groupId, participationId, model) =>
+      ipcRenderer.invoke(IPC_CHANNELS.groupsSetParticipantModel, groupId, participationId, model),
+    removeParticipant: (groupId, participationId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.groupsRemoveParticipant, groupId, participationId),
+    preview: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsPreview, groupId),
+    onChanged: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, change: GroupsChange) => listener(change);
+      ipcRenderer.on(IPC_CHANNELS.groupsChanged, handler);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.groupsChanged, handler);
+    },
   },
 };
 

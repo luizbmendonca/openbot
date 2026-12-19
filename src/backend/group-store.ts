@@ -1,0 +1,170 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { GROUP_STATES, type Group, PARTICIPATION_KINDS } from "../shared/groups";
+import { isNewerStateVersion } from "../shared/state-version";
+import { isRecord } from "./protocol";
+
+/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
+export const GROUP_STATE_VERSION = 1;
+export const GROUPS_FILE = "groups.json";
+
+export interface GroupStoreState {
+  version: typeof GROUP_STATE_VERSION;
+  /** In creation order. */
+  groups: Group[];
+}
+
+function emptyState(): GroupStoreState {
+  return { version: GROUP_STATE_VERSION, groups: [] };
+}
+
+/**
+ * Persists groups in userData/groups.json. Every update runs alone (one serialized write queue):
+ * the next starts only after the previous one was written, and a failed write restores the state
+ * it started from. A corrupt file is moved aside (quarantined) and the list starts empty; a file
+ * from a newer Bastion is never read nor overwritten.
+ */
+export class GroupStore {
+  readonly #statePath: string;
+  #state: GroupStoreState = emptyState();
+  #queue: Promise<unknown> = Promise.resolve();
+  #blocked: Error | null = null;
+  #quarantinedPath: string | null = null;
+
+  constructor(userDataPath: string) {
+    this.#statePath = join(userDataPath, GROUPS_FILE);
+  }
+
+  get path(): string {
+    return this.#statePath;
+  }
+
+  /** Where a corrupt file was moved on load; null when none. */
+  get quarantinedPath(): string | null {
+    return this.#quarantinedPath;
+  }
+
+  /** The live state. Callers must not mutate it outside update(). */
+  get state(): Readonly<GroupStoreState> {
+    return this.#state;
+  }
+
+  async load(): Promise<void> {
+    await mkdir(dirname(this.#statePath), { recursive: true, mode: 0o700 });
+    let raw: string;
+    try {
+      raw = await readFile(this.#statePath, "utf8");
+    } catch (error) {
+      if (isRecord(error) && error.code === "ENOENT") {
+        this.#state = emptyState();
+        return;
+      }
+      throw error;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = undefined;
+    }
+    if (isRecord(parsed) && isNewerStateVersion(parsed.version, GROUP_STATE_VERSION)) {
+      this.#blocked = new Error(
+        "Groups were saved by a newer version of Bastion; refusing to read or overwrite them.",
+      );
+      throw this.#blocked;
+    }
+    if (!isStoredState(parsed)) {
+      const quarantine = `${this.#statePath}.corrupt-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+      await rename(this.#statePath, quarantine);
+      this.#quarantinedPath = quarantine;
+      this.#state = emptyState();
+      return;
+    }
+    this.#state = structuredClone(parsed);
+    // A round cannot survive a restart: it comes back paused, in the same order, never repeated.
+    let changed = false;
+    for (const group of this.#state.groups) {
+      if (group.state !== "running") continue;
+      group.state = "paused";
+      for (const round of group.rounds) if (round.state === "running") round.state = "paused";
+      changed = true;
+    }
+    if (changed) await this.#write(this.#state);
+  }
+
+  /** Runs one change against the state and persists it; rolls back if either fails. */
+  update<T>(change: (state: GroupStoreState) => T): Promise<T> {
+    const run = this.#queue.then(async () => {
+      if (this.#blocked) throw this.#blocked;
+      const previous = structuredClone(this.#state);
+      try {
+        const result = change(this.#state);
+        await this.#write(this.#state);
+        return result;
+      } catch (error) {
+        this.#state = previous;
+        throw error;
+      }
+    });
+    this.#queue = run.catch(() => undefined);
+    return run;
+  }
+
+  async #write(state: GroupStoreState): Promise<void> {
+    const serialized = `${JSON.stringify(state, null, 2)}\n`;
+    const temporaryPath = `${this.#statePath}.${process.pid}.${randomUUID()}.tmp`;
+    await writeFile(temporaryPath, serialized, { encoding: "utf8", mode: 0o600 });
+    await rename(temporaryPath, this.#statePath);
+  }
+}
+
+/** Hands out the group's next sequence number; call only inside update(). */
+export function takeSeq(group: Group): number {
+  const seq = group.nextSeq;
+  group.nextSeq += 1;
+  return seq;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isStoredGroup(value: unknown): value is Group {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.title === "string" &&
+    (GROUP_STATES as readonly unknown[]).includes(value.state) &&
+    isCount(value.nextSeq) &&
+    isCount(value.revision) &&
+    isCount(value.generation) &&
+    typeof value.createdAt === "string" &&
+    typeof value.updatedAt === "string" &&
+    Array.isArray(value.participations) &&
+    value.participations.every(
+      (item) =>
+        isRecord(item) &&
+        typeof item.id === "string" &&
+        typeof item.botId === "string" &&
+        (PARTICIPATION_KINDS as readonly unknown[]).includes(item.kind) &&
+        isRecord(item.identity),
+    ) &&
+    Array.isArray(value.excerpts) &&
+    Array.isArray(value.utterances) &&
+    value.utterances.every((item) => isRecord(item) && isCount(item.seq)) &&
+    Array.isArray(value.rounds) &&
+    Array.isArray(value.actions) &&
+    Array.isArray(value.calls)
+  );
+}
+
+function isStoredState(value: unknown): value is GroupStoreState {
+  return (
+    isRecord(value) &&
+    value.version === GROUP_STATE_VERSION &&
+    Array.isArray(value.groups) &&
+    value.groups.every(isStoredGroup) &&
+    new Set(value.groups.map((group) => (group as Group).id)).size === value.groups.length
+  );
+}

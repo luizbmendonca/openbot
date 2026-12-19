@@ -1,0 +1,133 @@
+import type { GroupService } from "../backend/group-service";
+import {
+  EXCERPT_MAX_EXCHANGES,
+  type ExcerptSelection,
+  GROUP_TITLE_MAX,
+  type InviteInput,
+  PARTICIPATION_KINDS,
+  type ParticipationKind,
+} from "../shared/groups";
+import { type AgentModelId, IPC_CHANNELS, isAgentModel } from "../shared/ipc";
+
+type Handler = (...arguments_: unknown[]) => unknown;
+
+export interface GroupIpcDependencies {
+  /** Registers a renderer-trusted handler (handleTrusted in the app). */
+  handle: (channel: string, handler: Handler) => void;
+  service: Pick<
+    GroupService,
+    | "list"
+    | "get"
+    | "create"
+    | "rename"
+    | "remove"
+    | "invite"
+    | "setExcerpt"
+    | "setParticipantModel"
+    | "removeParticipant"
+    | "preview"
+  >;
+}
+
+const MAX_ID = 200;
+
+/** The renderer sends ids and selections only: the main process reads and builds every text. */
+export function registerGroupHandlers(deps: GroupIpcDependencies): void {
+  const { handle, service } = deps;
+  handle(IPC_CHANNELS.groupsList, () => service.list());
+  handle(IPC_CHANNELS.groupsGet, (groupId) => service.get(requireId(groupId, "groupId")));
+  handle(IPC_CHANNELS.groupsCreate, (title) =>
+    service.create(title === null || title === undefined ? undefined : requireTitle(title)),
+  );
+  handle(IPC_CHANNELS.groupsRename, (groupId, title) =>
+    service.rename(requireId(groupId, "groupId"), requireTitle(title)),
+  );
+  handle(IPC_CHANNELS.groupsRemove, (groupId) => service.remove(requireId(groupId, "groupId")));
+  handle(IPC_CHANNELS.groupsInvite, (input) => service.invite(requireInvite(input)));
+  handle(IPC_CHANNELS.groupsSetExcerpt, (groupId, participationId, selection) =>
+    service.setExcerpt(
+      requireId(groupId, "groupId"),
+      requireId(participationId, "participationId"),
+      requireSelection(selection),
+    ),
+  );
+  handle(IPC_CHANNELS.groupsSetParticipantModel, (groupId, participationId, model) =>
+    service.setParticipantModel(
+      requireId(groupId, "groupId"),
+      requireId(participationId, "participationId"),
+      requireModel(model),
+    ),
+  );
+  handle(IPC_CHANNELS.groupsRemoveParticipant, (groupId, participationId) =>
+    service.removeParticipant(
+      requireId(groupId, "groupId"),
+      requireId(participationId, "participationId"),
+    ),
+  );
+  handle(IPC_CHANNELS.groupsPreview, (groupId) => service.preview(requireId(groupId, "groupId")));
+}
+
+function requireId(value: unknown, field: string): string {
+  if (typeof value !== "string" || !value.trim() || value.length > MAX_ID) {
+    throw new Error(`${field} is required.`);
+  }
+  return value;
+}
+
+function requireTitle(value: unknown): string {
+  if (typeof value !== "string" || value.length > GROUP_TITLE_MAX * 4) {
+    throw new Error("Invalid group title.");
+  }
+  return value;
+}
+
+function requireKind(value: unknown): ParticipationKind {
+  if (!(PARTICIPATION_KINDS as readonly unknown[]).includes(value)) {
+    throw new Error("Invalid participant kind.");
+  }
+  return value as ParticipationKind;
+}
+
+function requireInvite(value: unknown): InviteInput {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Invalid invite.");
+  }
+  const input = value as Record<string, unknown>;
+  const target = input.target;
+  if (typeof target !== "object" || target === null || Array.isArray(target)) {
+    throw new Error("Invalid invite.");
+  }
+  const fields = target as Record<string, unknown>;
+  const kind = requireKind(input.kind);
+  const botId = requireId(input.botId, "botId");
+  if (fields.groupId !== undefined) {
+    return { target: { groupId: requireId(fields.groupId, "groupId") }, kind, botId };
+  }
+  return { target: { newGroupTitle: requireTitle(fields.newGroupTitle) }, kind, botId };
+}
+
+function requireSelection(value: unknown): ExcerptSelection {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Invalid excerpt selection.");
+  }
+  const input = value as Record<string, unknown>;
+  const exchanges = input.exchanges;
+  if (
+    typeof exchanges !== "number" ||
+    !Number.isInteger(exchanges) ||
+    exchanges < 1 ||
+    exchanges > EXCERPT_MAX_EXCHANGES
+  ) {
+    throw new Error(`Share between 1 and ${EXCERPT_MAX_EXCHANGES} exchanges.`);
+  }
+  if (typeof input.includeQuestion !== "boolean") {
+    throw new Error("includeQuestion must be true or false.");
+  }
+  return { exchanges, includeQuestion: input.includeQuestion };
+}
+
+function requireModel(value: unknown): AgentModelId | null {
+  if (value === null) return null;
+  if (!isAgentModel(value)) throw new Error("Unknown model.");
+  return value;
+}

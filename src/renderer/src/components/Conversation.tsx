@@ -55,11 +55,13 @@ export { canSendByEmail } from "./MessageList";
 
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
 import { effectiveModel, ProviderModelPicker } from "./ProviderModelPicker";
-import { SidebarToggleIcon, ThreadMark } from "./Sidebar";
+import { GroupMark, SidebarToggleIcon, ThreadMark } from "./Sidebar";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { ThreadTitle } from "./ThreadTitle";
 
 interface ConversationProps {
+  /** "Add to group…" from this agent's conversation; absent for a thread. */
+  onAddToGroup?: () => void;
   agentStatus: AgentStatus;
   bot: BotProfile | undefined;
   bots: BotProfile[];
@@ -1327,6 +1329,17 @@ export function Conversation(props: ConversationProps) {
                     onFallbackChange={(model) => void saveBotPatch({ fallbackModel: model })}
                     onRetryProvider={props.onRetryProvider}
                   />
+                </Show>
+                <Show when={props.bot && !isThreadBot() && props.onAddToGroup}>
+                  <button
+                    type="button"
+                    class="header-panel-toggle add-to-group-button"
+                    aria-label="Add to group…"
+                    title="Add to group…"
+                    onClick={() => props.onAddToGroup?.()}
+                  >
+                    <GroupMark />
+                  </button>
                 </Show>
                 <Show when={props.bot}>
                   <button

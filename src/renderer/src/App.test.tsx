@@ -1,6 +1,12 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { roleFromPurpose, templatePrompt } from "../../shared/agent-setup";
+import {
+  type Group,
+  type GroupPreview,
+  type InviteInput,
+  summarizeGroup,
+} from "../../shared/groups";
 import type {
   AgentEvent,
   AgentPromptQuestion,
@@ -5149,7 +5155,8 @@ describe("OpenBot connected desktop shell", () => {
     await screen.findByRole("heading", { name: "Chief" });
     await fireEvent.click(railButton("Threads"));
 
-    await fireEvent.click(screen.getByRole("button", { name: "New thread" }));
+    await fireEvent.click(screen.getByRole("button", { name: "New thread or group" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "New thread" }));
     expect(window.openbot.agent.createThread).toHaveBeenCalledTimes(1);
     expect(window.openbot.agent.createBot).not.toHaveBeenCalled();
     expect(await screen.findByRole("heading", { name: "New thread" })).toBeInTheDocument();
@@ -5428,7 +5435,8 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.click(railButton("Threads"));
     expect(screen.getByText("No threads yet")).toBeInTheDocument();
 
-    await fireEvent.click(screen.getByRole("button", { name: "New thread" }));
+    await fireEvent.click(screen.getByRole("button", { name: "New thread or group" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "New thread" }));
     const list = screen.getByRole("navigation", { name: "Thread list" });
     expect(await within(list).findByRole("alert")).toHaveTextContent("Disk is full");
     // Never in the agent's conversation.
@@ -5527,6 +5535,121 @@ describe("OpenBot connected desktop shell", () => {
         .map((option) => option.textContent),
     ).toEqual(["Create new agent", "Chief", "Sales Outbound"]);
   });
+
+  it("creates a group from the Threads +, lists it with its own mark, and keeps it out of agent pickers and mentions", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
+    const backend = useGroupsBackend();
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(railButton("Threads"));
+
+    await fireEvent.click(screen.getByRole("button", { name: "New thread or group" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "New group" }));
+    expect(backend.api.create).toHaveBeenCalledTimes(1);
+    expect(window.openbot.agent.createThread).not.toHaveBeenCalled();
+    const pane = await screen.findByRole("region", { name: "Group" });
+    expect(within(pane).getByRole("heading", { name: "New group" })).toBeInTheDocument();
+    expect(within(pane).getByText(/No participants yet/)).toBeInTheDocument();
+
+    // Mixed with the threads, most recent first, with its own mark, preview and state.
+    await waitFor(() =>
+      expect(listRows("Thread list")).toEqual(["New group", "Trip plan", "Supplier comparison"]),
+    );
+    const row = screen.getByRole("button", { name: /New group/ });
+    expect(row.querySelector(".group-mark")).not.toBeNull();
+    expect(within(row).getByText("No messages yet")).toBeInTheDocument();
+    expect(within(row).getByText("Not started")).toBeInTheDocument();
+
+    // Never an agent: not in the agent list, the agent picker or the mentions.
+    await fireEvent.click(railButton("Agents"));
+    expect(listRows("Bot list")).not.toContain("New group");
+    await waitForComposerReady();
+    const editor = screen.getByLabelText("Message Chief");
+    editor.textContent = "@";
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    await fireEvent.input(editor);
+    const mentions = await screen.findByRole("listbox", { name: "Tag an agent" });
+    const mentionNames = Array.from(mentions.querySelectorAll('[role="option"]')).map(
+      (option) => option.textContent ?? "",
+    );
+    expect(mentionNames.some((name) => name.includes("New group"))).toBe(false);
+    expect(mentionNames.some((name) => name.includes("Sales Outbound"))).toBe(true);
+    await fireEvent.click(screen.getByRole("button", { name: "New agent" }));
+    expect(
+      within(screen.getByRole("listbox", { name: "" }))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["Create new agent", "Chief", "Sales Outbound"]);
+  });
+
+  it("adds an agent's conversation to a group, reviews it instead of duplicating, and previews without calling a model", async () => {
+    const backend = useGroupsBackend();
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Add to group…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Chief to a group" });
+    expect(within(dialog).getByRole("radio", { name: /This conversation/ })).toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: "New group" })).toBeChecked();
+    await fireEvent.input(within(dialog).getByLabelText("Group title"), {
+      target: { value: "Pilot" },
+    });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Add to group" }));
+    expect(backend.api.invite).toHaveBeenCalledWith({
+      target: { newGroupTitle: "Pilot" },
+      kind: "agent-conversation",
+      botId: "chief",
+    });
+    const pane = await screen.findByRole("region", { name: "Group" });
+    expect(within(pane).getByRole("heading", { name: "Pilot" })).toBeInTheDocument();
+    const review = await within(pane).findByRole("region", { name: "Participant review" });
+    expect(within(review).getByText("Plan a pilot for 40 customers.")).toBeInTheDocument();
+    expect(within(review).getByText("Pilot plan: 4 weeks.")).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Thread list" })).toBeInTheDocument();
+
+    // From the agent list: the same origin again opens its review, never a second participant.
+    await fireEvent.click(railButton("Agents"));
+    await fireEvent.contextMenu(screen.getByRole("button", { name: /Chief/ }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Add to group…" }));
+    const again = await screen.findByRole("dialog", { name: "Add Chief to a group" });
+    expect(within(again).getByRole("radio", { name: /The agent/ })).toBeChecked();
+    await fireEvent.click(within(again).getByRole("radio", { name: /This conversation/ }));
+    await fireEvent.click(within(again).getByRole("radio", { name: "Pilot" }));
+    await fireEvent.click(within(again).getByRole("button", { name: "Add to group" }));
+    const reopened = await screen.findByRole("region", { name: "Group" });
+    expect(
+      await within(reopened).findByRole("region", { name: "Participant review" }),
+    ).toBeInTheDocument();
+    expect(backend.groups[0]?.participations).toHaveLength(1);
+
+    // An agent on an ACP provider is unavailable as a voice, with another model to pick.
+    await fireEvent.change(within(reopened).getByLabelText("Add participant"), {
+      target: { value: "agent|sales-outbound" },
+    });
+    await fireEvent.click(within(reopened).getByRole("button", { name: "Add" }));
+    await within(reopened).findByRole("region", { name: "Before you start" });
+    await waitFor(() => {
+      const current = within(reopened).getByRole("region", { name: "Before you start" });
+      expect(
+        within(current).getByText(/This provider can't be limited to read-only tools yet/),
+      ).toBeInTheDocument();
+      expect(within(current).getByLabelText("Model for Sales Outbound")).toBeInTheDocument();
+      expect(
+        within(current).getByRole("listitem", { name: "Preview of Chief · conversation" }),
+      ).toHaveTextContent("Pilot plan: 4 weeks.");
+    });
+    expect(
+      within(within(reopened).getByRole("region", { name: "Before you start" })).getByRole(
+        "button",
+        { name: "Start" },
+      ),
+    ).toBeDisabled();
+    expect(window.openbot.agent.sendMessage).not.toHaveBeenCalled();
+  });
 });
 
 function attachment(id: string, name: string, kind: "image" | "pdf") {
@@ -5588,6 +5711,162 @@ function copilotStatus(): AgentStatus {
     message: null,
     fullAccess: true,
   };
+}
+
+/** An in-memory groups backend: groups are never bots, and nothing here calls a model. */
+function useGroupsBackend() {
+  const groups: Group[] = [];
+  let next = 0;
+  const stamp = () => new Date(Date.UTC(2026, 11, 19, 13, 0, next++)).toISOString();
+  const find = (groupId: string) => groups.find((group) => group.id === groupId) as Group;
+  const bump = (group: Group) => {
+    group.revision += 1;
+    group.updatedAt = stamp();
+  };
+  const create = async (title?: string | null): Promise<Group> => {
+    const at = stamp();
+    const group: Group = {
+      id: `group-${groups.length + 1}`,
+      title: title || "New group",
+      state: "idle",
+      nextSeq: 1,
+      revision: 1,
+      generation: 0,
+      createdAt: at,
+      updatedAt: at,
+      participations: [],
+      excerpts: [],
+      utterances: [],
+      rounds: [],
+      actions: [],
+      calls: [],
+    };
+    groups.push(group);
+    return structuredClone(group);
+  };
+  const api = {
+    list: vi.fn(async () => groups.map(summarizeGroup)),
+    get: vi.fn(async (groupId: string) => structuredClone(find(groupId))),
+    create: vi.fn(create),
+    rename: vi.fn(async (groupId: string, title: string) => {
+      const group = find(groupId);
+      group.title = title;
+      bump(group);
+      return structuredClone(group);
+    }),
+    remove: vi.fn(async (groupId: string) => {
+      groups.splice(groups.indexOf(find(groupId)), 1);
+      return groups.map(summarizeGroup);
+    }),
+    invite: vi.fn(async (input: InviteInput) => {
+      const group =
+        "groupId" in input.target
+          ? find(input.target.groupId)
+          : find((await create(input.target.newGroupTitle)).id);
+      const key = `${group.id}:${input.kind}:${input.botId}`;
+      const existing = group.participations.find((item) => item.inviteKey === key);
+      if (existing) {
+        return { group: structuredClone(group), participationId: existing.id, review: true };
+      }
+      const bot = BOTS.find((item) => item.id === input.botId) as BotSummary;
+      const id = `p-${group.participations.length + 1}`;
+      const at = stamp();
+      const excerptId = input.kind === "agent-conversation" ? `e-${id}` : null;
+      group.participations.push({
+        id,
+        kind: input.kind,
+        botId: bot.id,
+        inviteKey: key,
+        identity: {
+          name: bot.name,
+          role: bot.role,
+          description: bot.description,
+          avatarShape: bot.avatarShape,
+          avatarColor: bot.avatarColor,
+          model: bot.model,
+          provider: bot.id === "sales-outbound" ? "gemini" : "codex",
+        },
+        modelOverride: null,
+        excerptId,
+        createdAt: at,
+        updatedAt: at,
+        removedAt: null,
+      });
+      if (excerptId) {
+        group.excerpts.push({
+          id: excerptId,
+          participationId: id,
+          version: 1,
+          prev: null,
+          source: {
+            kind: "agent-conversation",
+            botId: bot.id,
+            threadId: null,
+            messageIds: ["q", "a"],
+          },
+          selection: { exchanges: 1, includeQuestion: true },
+          availableExchanges: 1,
+          entries: [
+            {
+              messageId: "q",
+              turnId: "t",
+              author: "question",
+              text: "Plan a pilot for 40 customers.",
+              createdAt: at,
+            },
+            {
+              messageId: "a",
+              turnId: "t",
+              author: "reply",
+              text: "Pilot plan: 4 weeks.",
+              createdAt: at,
+            },
+          ],
+          text: "Question: Plan a pilot for 40 customers.\n\nChief: Pilot plan: 4 weeks.",
+          createdAt: at,
+        });
+      }
+      bump(group);
+      return { group: structuredClone(group), participationId: id, review: false };
+    }),
+    setExcerpt: vi.fn(),
+    setParticipantModel: vi.fn(),
+    removeParticipant: vi.fn(),
+    preview: vi.fn(async (groupId: string): Promise<GroupPreview> => {
+      const group = find(groupId);
+      const name = (item: Group["participations"][number]) =>
+        item.kind === "agent-conversation"
+          ? `${item.identity.name} · conversation`
+          : item.identity.name;
+      return {
+        groupId,
+        revision: group.revision,
+        participants: group.participations.map((item) => {
+          const acp = item.identity.provider === "gemini";
+          return {
+            participationId: item.id,
+            kind: item.kind,
+            botId: item.botId,
+            identity: item.identity,
+            excerpt: group.excerpts.find((excerpt) => excerpt.id === item.excerptId) ?? null,
+            sees: {
+              members: group.participations.map(name),
+              groupHistory: 0,
+              sharedExcerpts: [],
+            },
+            provider: item.identity.provider,
+            model: item.identity.model,
+            modelOverridden: false,
+            available: !acp,
+            unavailableReason: acp ? "This provider can't be limited to read-only tools yet" : null,
+          };
+        }),
+      };
+    }),
+    onChanged: vi.fn(() => () => undefined),
+  };
+  Object.assign(window.openbot, { groups: api });
+  return { api, groups };
 }
 
 /** The Context tab of the agent panel, opened from the Subagents button of the header. */

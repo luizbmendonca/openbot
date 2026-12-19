@@ -1,4 +1,5 @@
 import type { EmailBoard, EmailDesktopApi } from "./email";
+import type { GroupsDesktopApi } from "./groups";
 import { isCopilotModelId, providerOfModel } from "./providers";
 import type { ResearchBoard, ResearchRun } from "./research";
 import type { Occurrence, Routine, RoutineBoard, RoutineDraft } from "./routines";
@@ -104,6 +105,18 @@ export const IPC_CHANNELS = {
   workflowsRetryStep: "workflows:retry-step",
   workflowsStopStep: "workflows:stop-step",
   workflowsSession: "workflows:session",
+  groupsList: "groups:list",
+  groupsGet: "groups:get",
+  groupsCreate: "groups:create",
+  groupsRename: "groups:rename",
+  groupsRemove: "groups:remove",
+  groupsInvite: "groups:invite",
+  groupsSetExcerpt: "groups:set-excerpt",
+  groupsSetParticipantModel: "groups:set-participant-model",
+  groupsRemoveParticipant: "groups:remove-participant",
+  groupsPreview: "groups:preview",
+  /** Main to renderer: a group was created, changed or deleted. */
+  groupsChanged: "groups:changed",
   emailBoard: "email:board",
   emailConnect: "email:connect",
   emailDisconnect: "email:disconnect",
@@ -1580,4 +1593,5 @@ export interface OpenBotDesktopApi {
   research: ResearchDesktopApi;
   workflows: WorkflowDesktopApi;
   email: EmailDesktopApi;
+  groups: GroupsDesktopApi;
 }

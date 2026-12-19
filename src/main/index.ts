@@ -27,6 +27,8 @@ import {
 } from "../backend/connections/manual-redirect-fetch";
 import { fanOut } from "../backend/fan-out";
 import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-transport";
+import { GroupService } from "../backend/group-service";
+import { GroupStore } from "../backend/group-store";
 import { MailboxStore } from "../backend/mailbox-store";
 import { PublicationService } from "../backend/publication-service";
 import { PublicationStore } from "../backend/publication-store";
@@ -74,6 +76,7 @@ import { notificationForAgentEvent } from "./agent-notifications";
 import { parseConfirmSetup, parseDraftSetup, parseSaveSetupStep } from "./agent-setup-input";
 import { isReleasePageUrl, readAppOrigin, releasePageUrl } from "./app-origin";
 import { conversationReplies } from "./conversation-replies";
+import { registerGroupHandlers } from "./group-ipc";
 import {
   exportDiagnostics,
   exportProfileBackup,
@@ -783,6 +786,25 @@ if (!hasSingleInstanceLock) {
         ownersChanged: () => workflows.ownersChanged().then(() => observer.ownersChanged()),
       });
       const workflowOwnersChanged = () => workflowStart.ownersChanged();
+      // Group chat: its own store and owner, never a bot. Inviting and previewing only read.
+      const groupStore = new GroupStore(app.getPath("userData"));
+      await groupStore
+        .load()
+        .then(() => {
+          if (groupStore.quarantinedPath) {
+            console.error(`Groups file was unreadable; moved to ${groupStore.quarantinedPath}.`);
+          }
+        })
+        .catch((error) => console.error("Unable to read groups:", error));
+      const groups = new GroupService(groupStore, {
+        listAgents: () => service.listAgents(),
+        readConversation: (botId) => service.readConversation(botId),
+        turnReply: (botId, turnId) => service.turnReply(botId, turnId),
+      });
+      groups.onChanged((change) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        mainWindow.webContents.send(IPC_CHANNELS.groupsChanged, change);
+      });
       routines.onChanged(workflowOwnersChanged);
       const { autoUpdater } = electronUpdater;
       appOrigin = await readAppOrigin({
@@ -836,6 +858,7 @@ if (!hasSingleInstanceLock) {
         session: (sessionId) => stepSessions.read(sessionId),
       });
       registerEmailHandlers(publication);
+      registerGroupHandlers({ handle: handleTrusted, service: groups });
       configureApplicationMenu(service, updateService);
       // Every store opened: record which build last wrote this profile.
       await writeProfileManifest(userData, app.getVersion()).catch((error) =>
