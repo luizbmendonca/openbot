@@ -60,6 +60,8 @@ interface SidebarProps {
   onCreateGroup?: () => void;
   /** "Add to group…" on an agent row. */
   onAddToGroup?: (botId: string) => void;
+  /** Shown in the threads list when the groups file could not be read. */
+  groupsNotice?: string | null;
 }
 
 type SidebarEntry =
@@ -684,6 +686,11 @@ export function Sidebar(props: SidebarProps) {
         <Show when={props.createError}>
           <p class="sidebar-list-error" role="alert">
             {props.createError}
+          </p>
+        </Show>
+        <Show when={threads() && props.groupsNotice}>
+          <p class="sidebar-list-error" role="status">
+            {props.groupsNotice}
           </p>
         </Show>
         <Show

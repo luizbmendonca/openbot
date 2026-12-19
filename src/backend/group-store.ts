@@ -32,8 +32,16 @@ export class GroupStore {
   #blocked: Error | null = null;
   #quarantinedPath: string | null = null;
 
-  constructor(userDataPath: string) {
+  readonly #rename: typeof rename;
+
+  constructor(userDataPath: string, options: { rename?: typeof rename } = {}) {
     this.#statePath = join(userDataPath, GROUPS_FILE);
+    this.#rename = options.rename ?? rename;
+  }
+
+  /** Why the store refuses to write, when it does. */
+  get blocked(): Error | null {
+    return this.#blocked;
   }
 
   get path(): string {
@@ -50,7 +58,21 @@ export class GroupStore {
     return this.#state;
   }
 
+  /**
+   * Reads groups.json. A missing file starts empty. A corrupt file is moved aside and the list
+   * starts empty; any other failure (unreadable file, a quarantine that could not move it, a file
+   * from a newer Bastion) blocks every later write, so nothing the person had is overwritten.
+   */
   async load(): Promise<void> {
+    try {
+      await this.#load();
+    } catch (error) {
+      this.#blocked ??= error instanceof Error ? error : new Error(String(error));
+      throw this.#blocked;
+    }
+  }
+
+  async #load(): Promise<void> {
     await mkdir(dirname(this.#statePath), { recursive: true, mode: 0o700 });
     let raw: string;
     try {
@@ -76,21 +98,15 @@ export class GroupStore {
     }
     if (!isStoredState(parsed)) {
       const quarantine = `${this.#statePath}.corrupt-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-      await rename(this.#statePath, quarantine);
+      // If the file cannot be moved aside, load fails and nothing is ever written over it.
+      await this.#rename(this.#statePath, quarantine);
       this.#quarantinedPath = quarantine;
       this.#state = emptyState();
       return;
     }
     this.#state = structuredClone(parsed);
     // A round cannot survive a restart: it comes back paused, in the same order, never repeated.
-    let changed = false;
-    for (const group of this.#state.groups) {
-      if (group.state !== "running") continue;
-      group.state = "paused";
-      for (const round of group.rounds) if (round.state === "running") round.state = "paused";
-      changed = true;
-    }
-    if (changed) await this.#write(this.#state);
+    if (recoverAfterRestart(this.#state)) await this.#write(this.#state);
   }
 
   /** Runs one change against the state and persists it; rolls back if either fails. */
@@ -117,6 +133,35 @@ export class GroupStore {
     await writeFile(temporaryPath, serialized, { encoding: "utf8", mode: 0o600 });
     await rename(temporaryPath, this.#statePath);
   }
+}
+
+/**
+ * After a restart: a running group and its round come back paused; a call that was pending or
+ * running has no live provider turn any more, so it ends as discarded (its utterance, if one was
+ * published under its id, stays and is never published twice). Returns true when anything changed.
+ */
+export function recoverAfterRestart(state: GroupStoreState): boolean {
+  let changed = false;
+  for (const group of state.groups) {
+    if (group.state === "running" || group.state === "waiting") {
+      group.state = "paused";
+      changed = true;
+    }
+    for (const round of group.rounds) {
+      if (round.state !== "running") continue;
+      round.state = "paused";
+      round.callId = null;
+      changed = true;
+    }
+    for (const call of group.calls) {
+      if (call.state !== "pending" && call.state !== "running") continue;
+      const published = group.utterances.some((utterance) => utterance.id === call.id);
+      call.state = published ? "published" : "discarded";
+      call.endedAt ??= call.startedAt;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 /** Hands out the group's next sequence number; call only inside update(). */

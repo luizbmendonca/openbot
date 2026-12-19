@@ -2,10 +2,13 @@ import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-lib
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { roleFromPurpose, templatePrompt } from "../../shared/agent-setup";
 import {
+  GROUPS_QUARANTINE_NOTICE,
   type Group,
   type GroupPreview,
   type InviteInput,
+  type StartRoundInput,
   summarizeGroup,
+  type Utterance,
 } from "../../shared/groups";
 import type {
   AgentEvent,
@@ -5538,6 +5541,21 @@ describe("OpenBot connected desktop shell", () => {
 
   it("creates a group from the Threads +, lists it with its own mark, and keeps it out of agent pickers and mentions", async () => {
     vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
+    Object.assign(window.openbot, {
+      routines: {
+        board: vi.fn().mockResolvedValue({
+          routines: [],
+          occurrences: [],
+          webhook: { origin: null, error: null },
+          started: true,
+          revision: 0,
+        }),
+      },
+      workflows: {
+        board: vi.fn().mockResolvedValue({ workflows: [], runs: [] }),
+        session: vi.fn(),
+      },
+    });
     const backend = useGroupsBackend();
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
@@ -5584,6 +5602,22 @@ describe("OpenBot connected desktop shell", () => {
         .getAllByRole("option")
         .map((option) => option.textContent),
     ).toEqual(["Create new agent", "Chief", "Sales Outbound"]);
+
+    // Nor a recipient of a routine or a workflow step.
+    const optionNames = (select: HTMLElement) =>
+      Array.from(select.querySelectorAll("option")).map((option) => option.textContent ?? "");
+    await fireEvent.click(railButton("Routines"));
+    const routines = await screen.findByRole("dialog", { name: "Routines" });
+    await fireEvent.click(await within(routines).findByRole("button", { name: "New routine" }));
+    const routineForm = within(routines).getByRole("form", { name: "New routine" });
+    expect(optionNames(within(routineForm).getByLabelText("Agent"))).not.toContain("New group");
+    await fireEvent.click(railButton("Workflows"));
+    const workflows = await screen.findByRole("dialog", { name: "Workflows" });
+    await fireEvent.click(await within(workflows).findByRole("button", { name: "New workflow" }));
+    const workflowForm = within(workflows).getByRole("form", { name: "New workflow" });
+    const stepAgents = optionNames(within(workflowForm).getByLabelText("Agent"));
+    expect(stepAgents).toEqual(expect.arrayContaining(["Chief"]));
+    expect(stepAgents).not.toContain("New group");
   });
 
   it("adds an agent's conversation to a group, reviews it instead of duplicating, and previews without calling a model", async () => {
@@ -5642,13 +5676,81 @@ describe("OpenBot connected desktop shell", () => {
         within(current).getByRole("listitem", { name: "Preview of Chief · conversation" }),
       ).toHaveTextContent("Pilot plan: 4 weeks.");
     });
+    // Start is offered once a voice is available; nothing has called a model yet.
     expect(
       within(within(reopened).getByRole("region", { name: "Before you start" })).getByRole(
         "button",
         { name: "Start" },
       ),
-    ).toBeDisabled();
+    ).toBeEnabled();
+    expect(backend.api.start).not.toHaveBeenCalled();
     expect(window.openbot.agent.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("hides the thread's conversation and composer while a group is open, and says when groups were set aside", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
+    const backend = useGroupsBackend();
+    backend.api.status.mockResolvedValue({ notice: GROUPS_QUARANTINE_NOTICE });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(railButton("Threads"));
+    expect(await screen.findByText(GROUPS_QUARANTINE_NOTICE)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: /^Message / })).toBeInTheDocument(),
+    );
+    const threadComposer = screen.getByRole("textbox", { name: /^Message / });
+    const threadName = threadComposer.getAttribute("aria-label");
+
+    await fireEvent.click(screen.getByRole("button", { name: "New thread or group" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "New group" }));
+    await screen.findByRole("region", { name: "Group" });
+    // Only the group's own composer can be reached; the thread's stays mounted, hidden and inert.
+    expect(screen.queryByRole("textbox", { name: threadName ?? "" })).toBeNull();
+    expect(screen.getAllByRole("textbox").map((box) => box.getAttribute("aria-label"))).toEqual([
+      "Message the group",
+    ]);
+    const hidden = threadComposer.closest("main");
+    expect(hidden).toHaveAttribute("hidden");
+    expect(hidden).toHaveAttribute("inert");
+  });
+
+  it("starts a round and shows who speaks, from where, what they quote, the usage and the pause", async () => {
+    const backend = useGroupsBackend();
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(screen.getByRole("button", { name: "Add to group…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Chief to a group" });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Add to group" }));
+    const pane = await screen.findByRole("region", { name: "Group" });
+    const start = await within(pane).findByRole("button", { name: "Start" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await fireEvent.click(start);
+    expect(backend.api.start).toHaveBeenCalledWith({
+      groupId: "group-1",
+      startKey: expect.any(String),
+    });
+    const conversation = await within(pane).findByRole("region", { name: "Group conversation" });
+    expect(within(conversation).getByText("Pilot plan holds: 4 weeks.")).toBeInTheDocument();
+    expect(within(conversation).getByText("Support can take 10 a week.")).toBeInTheDocument();
+    expect(
+      within(conversation).getAllByText("Chief · Chief of staff, conversation").length,
+    ).toBeGreaterThan(0);
+    expect(
+      within(conversation).getByText(/Replying to Chief: “Pilot plan holds/),
+    ).toBeInTheDocument();
+    expect(within(conversation).getByText("Used: web_search weather friday")).toBeInTheDocument();
+    expect(
+      within(pane).getByText("Chief · Chief of staff, conversation is answering…"),
+    ).toBeInTheDocument();
+    expect(
+      within(pane).getByText(/This round: 2 replies · 2,400 tokens · cost unknown/),
+    ).toBeInTheDocument();
+
+    await fireEvent.click(within(pane).getByRole("button", { name: "Pause" }));
+    expect(backend.api.pause).toHaveBeenCalledWith("group-1");
+    expect(await within(pane).findByRole("button", { name: "Resume" })).toBeInTheDocument();
+    expect(within(pane).getByText("Paused")).toBeInTheDocument();
+    expect(window.openbot.agent.interrupt).not.toHaveBeenCalled();
   });
 });
 
@@ -5863,6 +5965,98 @@ function useGroupsBackend() {
         }),
       };
     }),
+    status: vi.fn(async () => ({ notice: null as string | null })),
+    start: vi.fn(async (input: StartRoundInput) => {
+      const group = find(input.groupId);
+      const [conversation] = group.participations;
+      const at = stamp();
+      const utterance = (id: string, seq: number, text: string, extra: Partial<Utterance> = {}) =>
+        ({
+          id,
+          seq,
+          author: {
+            kind: "participant",
+            participationId: conversation?.id ?? "p-1",
+            name: "Chief",
+          },
+          text,
+          quoteUtteranceId: null,
+          roundId: "r-1",
+          generation: 0,
+          excerptIds: [],
+          toolsUsed: [],
+          state: "published",
+          callId: id,
+          mentions: [],
+          nextParticipationId: null,
+          error: null,
+          createdAt: at,
+          ...extra,
+        }) satisfies Utterance;
+      group.utterances.push(
+        utterance("call-1", 1, "Pilot plan holds: 4 weeks."),
+        utterance("call-2", 2, "Support can take 10 a week.", {
+          quoteUtteranceId: "call-1",
+          toolsUsed: ["web_search weather friday"],
+        }),
+      );
+      group.calls.push({
+        id: "call-3",
+        roundId: "r-1",
+        participationId: group.participations.at(-1)?.id ?? "p-1",
+        generation: 0,
+        questionVersion: 1,
+        state: "running",
+        quoteUtteranceId: null,
+        nextParticipationId: null,
+        error: null,
+        usage: { inputTokens: null, outputTokens: null, costUsd: null },
+        startedAt: at,
+        endedAt: null,
+      });
+      group.rounds.push({
+        id: "r-1",
+        seq: 1,
+        question: "",
+        questionUtteranceId: null,
+        startKey: input.startKey,
+        generation: 0,
+        eligibleParticipationIds: group.participations.map((item) => item.id),
+        mentionOnly: false,
+        questionVersion: 1,
+        maxUtterances: 3,
+        state: "running",
+        callId: "call-3",
+        failedCallId: null,
+        usage: {
+          utterances: 2,
+          inputTokens: 2_200,
+          outputTokens: 200,
+          costUsd: null,
+          unreportedCalls: 0,
+        },
+        stopReason: null,
+        createdAt: at,
+        endedAt: null,
+      });
+      group.nextSeq = 3;
+      group.state = "running";
+      bump(group);
+      return structuredClone(group);
+    }),
+    say: vi.fn(),
+    pause: vi.fn(async (groupId: string) => {
+      const group = find(groupId);
+      const round = group.rounds.at(-1) as Group["rounds"][number];
+      round.state = "paused";
+      round.callId = null;
+      group.state = "paused";
+      bump(group);
+      return structuredClone(group);
+    }),
+    resume: vi.fn(),
+    skip: vi.fn(),
+    retry: vi.fn(),
     onChanged: vi.fn(() => () => undefined),
   };
   Object.assign(window.openbot, { groups: api });

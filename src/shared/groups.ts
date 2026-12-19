@@ -1,4 +1,5 @@
 import type { AgentModelId, AgentProviderId, BotAvatarColor, BotAvatarShape } from "./ipc";
+import { AGENT_PROVIDER_IDS, AGENT_PROVIDERS } from "./providers";
 
 /**
  * Group chat of agents (Chat em grupo, phase 01). A group is its own conversation owner, kept in
@@ -18,10 +19,24 @@ export const PARTICIPATION_KINDS = ["agent", "agent-conversation"] as const;
  */
 export type ParticipationKind = (typeof PARTICIPATION_KINDS)[number];
 
-/** Providers that cannot yet be limited to read-only tools: unavailable as a voice. */
-export const GROUP_VOICE_UNAVAILABLE_PROVIDERS: readonly AgentProviderId[] = ["gemini", "grok"];
+/**
+ * Providers that cannot yet be limited to read-only tools: unavailable as a voice. Every provider
+ * reached over the Agent Client Protocol: its runtime decides its own tools.
+ */
+export const GROUP_VOICE_UNAVAILABLE_PROVIDERS: readonly AgentProviderId[] =
+  AGENT_PROVIDER_IDS.filter((provider) => AGENT_PROVIDERS[provider].transport === "acp");
 export const GROUP_VOICE_UNAVAILABLE_REASON =
   "This provider can't be limited to read-only tools yet";
+
+/** Shown in the Threads list when groups.json could not be read and was moved aside. */
+export const GROUPS_QUARANTINE_NOTICE = "Your groups file couldn't be read and was set aside.";
+export const GROUPS_BLOCKED_NOTICE =
+  "Your groups couldn't be read, so Bastion isn't changing them. Restart Bastion to try again.";
+export const GROUPS_NEWER_NOTICE =
+  "Your groups were saved by a newer version of Bastion. Update Bastion to open them.";
+
+/** Shown on a voice that failed: Skip or Retry. */
+export const NO_RESPONSE_LABEL = "Didn't respond";
 
 /** How many whole exchanges an excerpt can carry. */
 export const EXCERPT_MAX_EXCHANGES = 5;
@@ -117,16 +132,34 @@ export interface Utterance {
   /** Excerpt versions this utterance was produced with. */
   excerptIds: string[];
   toolsUsed: string[];
-  state: "published" | "discarded";
+  /**
+   * published: shown. discarded: answered an older question, kept only for the record.
+   * no-response: the voice's provider failed; shown as "Didn't respond" with Skip and Retry.
+   */
+  state: "published" | "discarded" | "no-response";
+  /** The voice call that produced it (its id is the call id); null for the person's messages. */
+  callId: string | null;
+  /** Participations the person mentioned with @ (by participation id, never by name). */
+  mentions: string[];
+  /** The participant this voice suggested should speak next, when valid. */
+  nextParticipationId: string | null;
+  /** Why it did not respond (no-response only); never conversation text. */
+  error: string | null;
   createdAt: string;
 }
 
 export interface RoundUsage {
+  /** Every voice call that ran, including passes, failures and discarded replies. */
   utterances: number;
+  /** Summed over the calls whose provider reported them; null until one does. */
   inputTokens: number | null;
   outputTokens: number | null;
   costUsd: number | null;
+  /** Calls whose provider reported no tokens: their share is unknown. */
+  unreportedCalls: number;
 }
+
+export type RoundStopReason = "budget" | "all-passed" | "no-candidate" | "no-voices" | "stopped";
 
 export interface Round {
   id: string;
@@ -138,12 +171,19 @@ export interface Round {
   startKey: string;
   generation: number;
   eligibleParticipationIds: string[];
-  /** N + 2 by default. */
+  /** Opened by an @mention: only the mentioned participants get a turn. */
+  mentionOnly: boolean;
+  /** Bumped when the person corrects the question: the budget counts again from there. */
+  questionVersion: number;
+  /** N + 2 by default, per open question. */
   maxUtterances: number;
   state: "running" | "paused" | "completed" | "stopped";
   /** The one call allowed to publish now. */
   callId: string | null;
+  /** A voice that did not respond: the round waits for the person's Skip or Retry. */
+  failedCallId: string | null;
   usage: RoundUsage;
+  stopReason: RoundStopReason | null;
   createdAt: string;
   endedAt: string | null;
 }
@@ -154,7 +194,18 @@ export interface Call {
   roundId: string;
   participationId: string;
   generation: number;
-  state: "pending" | "running" | "published" | "failed" | "discarded" | "skipped";
+  /** The round's question version it answered. */
+  questionVersion: number;
+  /**
+   * pending: recorded, not started. running: the voice is answering. published: it spoke.
+   * passed: it had nothing new. failed: its provider failed. discarded: its reply came for an
+   * older question or generation. skipped: the person skipped it.
+   */
+  state: "pending" | "running" | "published" | "passed" | "failed" | "discarded" | "skipped";
+  /** The utterance this call quoted, when it spoke. */
+  quoteUtteranceId: string | null;
+  /** The participant it suggested next, when valid. */
+  nextParticipationId: string | null;
   error: string | null;
   usage: { inputTokens: number | null; outputTokens: number | null; costUsd: number | null };
   startedAt: string;
@@ -256,8 +307,29 @@ export interface GroupPreview {
   participants: GroupPreviewParticipant[];
 }
 
+/** What the Threads list says about the groups file. */
+export interface GroupsStatus {
+  /** A short notice for the person, or null when the groups file is fine. */
+  notice: string | null;
+}
+
+export interface StartRoundInput {
+  groupId: string;
+  /** One per press of Start: pressing twice opens one round. */
+  startKey: string;
+}
+
+export interface SayInput {
+  groupId: string;
+  /** The person's text; mentions as @[Name](participationId). */
+  text: string;
+  /** One per send: sending twice records one message. */
+  clientId: string;
+}
+
 export interface GroupsDesktopApi {
   list(): Promise<GroupSummary[]>;
+  status(): Promise<GroupsStatus>;
   get(groupId: string): Promise<Group>;
   create(title?: string): Promise<Group>;
   rename(groupId: string, title: string): Promise<Group>;
@@ -274,7 +346,33 @@ export interface GroupsDesktopApi {
   ): Promise<Group>;
   removeParticipant(groupId: string, participationId: string): Promise<Group>;
   preview(groupId: string): Promise<GroupPreview>;
+  /** Opens a round on the group's shared material or the person's last question. */
+  start(input: StartRoundInput): Promise<Group>;
+  /** The person's message: corrects the open question, or opens a round (only the mentioned). */
+  say(input: SayInput): Promise<Group>;
+  /** Stops the voice speaking now (only the group's call); the round stays paused. */
+  pause(groupId: string): Promise<Group>;
+  resume(groupId: string): Promise<Group>;
+  /** Skips the voice speaking now, or the one that did not respond. */
+  skip(groupId: string): Promise<Group>;
+  /** Asks a voice that did not respond again. */
+  retry(groupId: string, callId: string): Promise<Group>;
   onChanged(listener: (change: GroupsChange) => void): () => void;
+}
+
+/** "Bia · Planning, conversation": name, role, and whether it is the agent's conversation. */
+export function originLabel(participation: Pick<Participation, "kind" | "identity">): string {
+  const { name, role } = participation.identity;
+  const head = role.trim() ? `${name} · ${role.trim()}` : name;
+  if (participation.kind !== "agent-conversation") return head;
+  return role.trim() ? `${head}, conversation` : `${head} · conversation`;
+}
+
+/** Short member label: "Bia", or "Bia · conversation" for the agent's conversation. */
+export function memberLabel(participation: Pick<Participation, "kind" | "identity">): string {
+  return participation.kind === "agent-conversation"
+    ? `${participation.identity.name} · conversation`
+    : participation.identity.name;
 }
 
 export function groupPreviewText(group: Pick<Group, "utterances">): string {

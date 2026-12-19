@@ -1,0 +1,327 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import type { BotSummary, McpConnection } from "../shared/ipc";
+import type { AgentClient } from "./agent-client";
+import {
+  GroupVoiceBridge,
+  type GroupVoiceOutcome,
+  type GroupVoiceRequest,
+  VOICE_EFFECT_REFUSED,
+  VOICE_PROVIDER_EXITED,
+  VOICE_UNAVAILABLE,
+} from "./group-voice-bridge";
+import type { DynamicToolCallParams } from "./protocol";
+import { RESEARCH_CHILD_CODEX_CONFIG } from "./research-bridge";
+
+/** A provider client that records requests and responses. */
+function fakeClient(provider = "codex") {
+  const requests: { method: string; params: Record<string, unknown> }[] = [];
+  const responses = new Map<string | number, unknown>();
+  let threads = 0;
+  const client = {
+    provider,
+    running: true,
+    request: async (method: string, params: Record<string, unknown>) => {
+      requests.push({ method, params });
+      if (method === "thread/start") return { thread: { id: `voice-${++threads}` } };
+      if (method === "turn/start") return { turn: { id: `turn-${threads}` } };
+      return {};
+    },
+    respond: (id: string | number, value: unknown) => responses.set(id, value),
+    respondError: (id: string | number, error: unknown) => responses.set(id, { error }),
+  } as unknown as AgentClient;
+  return { client, requests, responses };
+}
+
+const BIA = {
+  id: "bia",
+  name: "Bia",
+  model: "gpt-5.6-luna",
+  reasoningEffort: "medium",
+} as unknown as BotSummary;
+
+function connection(tools: McpConnection["tools"]): McpConnection {
+  return { id: "crm", name: "CRM", tools } as unknown as McpConnection;
+}
+
+function setup(client: AgentClient) {
+  const browserCalls: string[] = [];
+  const connectionCalls: string[] = [];
+  const endedControls: string[] = [];
+  const providers: string[] = [];
+  const bridge = new GroupVoiceBridge({
+    clientFor: async (provider) => {
+      providers.push(provider);
+      return client;
+    },
+    childThreadParams: (agent) => ({
+      model: agent.model,
+      effort: "medium",
+      cwd: "/work/bia",
+      runtimeWorkspaceRoots: ["/work/bia", "/work/shared"],
+      approvalPolicy: "never",
+      sandbox: "danger-full-access",
+      developerInstructions: "You are Bia, the planner.",
+    }),
+    browser: {
+      handleDynamicTool: async (params: DynamicToolCallParams) => {
+        browserCalls.push(params.tool);
+        return { success: true, contentItems: [{ type: "inputText", text: "page" }] };
+      },
+      endControl: (threadId, turnId) => endedControls.push(`${threadId}:${turnId}`),
+    },
+    connections: {
+      handleTool: async (params: DynamicToolCallParams) => {
+        connectionCalls.push(params.tool);
+        return { success: true, contentItems: [{ type: "inputText", text: "ok" }] };
+      },
+      get: () =>
+        connection([
+          { name: "list_deals", description: "", readOnly: true },
+          { name: "send_email", description: "", writes: true },
+          { name: "unknown_effect", description: "" },
+        ]),
+    },
+  });
+  return { bridge, browserCalls, connectionCalls, endedControls, providers };
+}
+
+function request(overrides: Partial<GroupVoiceRequest> = {}): GroupVoiceRequest {
+  return {
+    callId: "call-1",
+    agent: BIA,
+    model: "gpt-5.6-luna",
+    rules: "Group voice: you are Bia.",
+    prompt: "Open question: plan?",
+    ...overrides,
+  };
+}
+
+async function started(requests: { method: string }[]): Promise<void> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (requests.some((item) => item.method === "turn/start")) return;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  throw new Error("The voice's turn never started.");
+}
+
+describe("GroupVoiceBridge", () => {
+  it("opens one ephemeral read-only Codex thread and one turn, without the openbot tools", async () => {
+    const { client, requests } = fakeClient();
+    const { bridge } = setup(client);
+    const outcome = bridge.speak(request());
+    await started(requests);
+    const start = requests.find((item) => item.method === "thread/start")?.params ?? {};
+    expect(start).toMatchObject({
+      ephemeral: true,
+      approvalPolicy: "never",
+      sandbox: "read-only",
+      config: { ...RESEARCH_CHILD_CODEX_CONFIG },
+      cwd: "/work/bia",
+    });
+    expect(start.toolProfile).toBeUndefined();
+    expect(start.developerInstructions).toBe(
+      "You are Bia, the planner.\nGroup voice: you are Bia.",
+    );
+    const tools = start.dynamicTools as Array<{ name: string; tools: Array<{ name: string }> }>;
+    expect(tools.map((tool) => tool.name)).toEqual(["openbot_browser", "bastion_connections"]);
+    expect(tools[0]?.tools.map((tool) => tool.name)).not.toContain("act");
+    const turn = requests.find((item) => item.method === "turn/start")?.params ?? {};
+    expect(turn).toMatchObject({
+      threadId: "voice-1",
+      approvalPolicy: "never",
+      sandboxPolicy: { type: "readOnly" },
+      input: [{ type: "text", text: "Open question: plan?" }],
+    });
+    expect(bridge.isVoiceThread("voice-1")).toBe(true);
+    bridge.handleNotification({
+      method: "item/completed",
+      params: { threadId: "voice-1", item: { type: "webSearch", id: "w", query: "weather" } },
+    });
+    bridge.handleNotification({
+      method: "item/completed",
+      params: {
+        threadId: "voice-1",
+        item: { type: "agentMessage", id: "m1", text: "thinking", phase: "commentary" },
+      },
+    });
+    bridge.handleNotification({
+      method: "item/completed",
+      params: {
+        threadId: "voice-1",
+        item: { type: "agentMessage", id: "m2", text: '{"say":"Hi"}' },
+      },
+    });
+    bridge.handleNotification({
+      method: "thread/tokenUsage/updated",
+      params: { threadId: "voice-1", tokenUsage: { total: { inputTokens: 120, outputTokens: 9 } } },
+    });
+    bridge.handleNotification({
+      method: "turn/completed",
+      params: { threadId: "voice-1", turn: { id: "turn-1", status: "completed" } },
+    });
+    expect(await outcome).toEqual({
+      status: "completed",
+      text: '{"say":"Hi"}',
+      toolsUsed: ["web_search weather"],
+      usage: { inputTokens: 120, outputTokens: 9, costUsd: null },
+    });
+    expect(bridge.liveVoiceCount).toBe(0);
+    // Ended, but its late events are still swallowed here.
+    expect(bridge.isVoiceThread("voice-1")).toBe(true);
+  });
+
+  it("gives Claude and Copilot the group-voice profile, and never runs an ACP provider", async () => {
+    for (const [provider, model] of [
+      ["claude", "claude-sonnet-5"],
+      ["copilot", "copilot:gpt-5"],
+    ] as const) {
+      const { client, requests } = fakeClient(provider);
+      const { bridge } = setup(client);
+      void bridge.speak(request({ model }));
+      await started(requests);
+      const start = requests.find((item) => item.method === "thread/start")?.params ?? {};
+      expect(start).toMatchObject({ toolProfile: "group-voice", sandbox: "read-only" });
+      expect(start.config).toBeUndefined();
+    }
+    const { client, requests } = fakeClient("gemini");
+    const { bridge, providers } = setup(client);
+    const outcome = await bridge.speak(request({ model: "gemini:gemini-3-pro" }));
+    expect(outcome).toMatchObject({ status: "failed", reason: VOICE_UNAVAILABLE });
+    expect(providers).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  it("declines every approval and question, and runs only reading tools", async () => {
+    const { client, requests, responses } = fakeClient();
+    const { bridge, browserCalls, connectionCalls } = setup(client);
+    const outcome = bridge.speak(request());
+    await started(requests);
+    const ask = (id: string, method: string, params: Record<string, unknown> = {}) =>
+      bridge.handleServerRequest(client, {
+        id,
+        method,
+        params: { threadId: "voice-1", turnId: "turn-1", ...params },
+      });
+    await ask("a1", "item/commandExecution/requestApproval");
+    await ask("a2", "item/fileChange/requestApproval");
+    await ask("a3", "execCommandApproval");
+    await ask("a4", "item/permissions/requestApproval", { permissions: { network: {} } });
+    await ask("a5", "item/tool/requestUserInput");
+    expect(responses.get("a1")).toEqual({ decision: "decline" });
+    expect(responses.get("a2")).toEqual({ decision: "decline" });
+    expect(responses.get("a3")).toEqual({ decision: "denied" });
+    expect(responses.get("a4")).toEqual({ permissions: {}, scope: "turn" });
+    expect(responses.get("a5")).toEqual({ answers: {} });
+
+    const tool = (id: string, namespace: string, name: string, args: unknown = {}) =>
+      ask(id, "item/tool/call", { callId: id, namespace, tool: name, arguments: args });
+    await tool("t1", "openbot_browser", "snapshot", { tabId: "1" });
+    await tool("t2", "openbot_browser", "act", { tabId: "1" });
+    await tool("t3", "bastion_connections", "call_connection_tool", {
+      connectionId: "crm",
+      tool: "list_deals",
+    });
+    await tool("t4", "bastion_connections", "call_connection_tool", {
+      connectionId: "crm",
+      tool: "send_email",
+    });
+    await tool("t5", "bastion_connections", "call_connection_tool", {
+      connectionId: "crm",
+      tool: "unknown_effect",
+    });
+    await tool("t6", "openbot", "send_message", { text: "hi" });
+    await tool("t7", "bastion_group", "request_action", {});
+    expect(browserCalls).toEqual(["snapshot"]);
+    expect(connectionCalls).toEqual(["call_connection_tool"]);
+    const text = (id: string) =>
+      (responses.get(id) as { contentItems: Array<{ text: string }> }).contentItems[0]?.text;
+    expect(text("t2")).toBe(VOICE_EFFECT_REFUSED);
+    expect(text("t4")).toBe(VOICE_EFFECT_REFUSED);
+    expect(text("t5")).toBe(VOICE_EFFECT_REFUSED);
+    expect(text("t6")).toContain("not available to a group voice");
+    expect(text("t7")).toContain("not available yet");
+    bridge.handleNotification({
+      method: "item/completed",
+      params: { threadId: "voice-1", item: { type: "agentMessage", id: "m", text: "Done." } },
+    });
+    bridge.handleNotification({
+      method: "turn/completed",
+      params: { threadId: "voice-1", turn: { id: "turn-1", status: "completed" } },
+    });
+    const done = (await outcome) as Extract<GroupVoiceOutcome, { status: "completed" }>;
+    expect(done.toolsUsed).toContain("openbot_browser.snapshot 1");
+    expect(done.toolsUsed).toContain("openbot_browser.act 1 (refused)");
+  });
+
+  it("interrupts only the voice's own turn, ends the call at once and swallows late events", async () => {
+    const { client, requests } = fakeClient();
+    const { bridge, endedControls } = setup(client);
+    const outcome = bridge.speak(request({ callId: "call-9" }));
+    await started(requests);
+    bridge.handleNotification({
+      method: "turn/started",
+      params: { threadId: "voice-1", turn: { id: "turn-1" } },
+    });
+    bridge.interrupt("call-9");
+    expect(await outcome).toMatchObject({ status: "interrupted" });
+    expect(requests.filter((item) => item.method === "turn/interrupt")).toEqual([
+      { method: "turn/interrupt", params: { threadId: "voice-1", turnId: "turn-1" } },
+    ]);
+    expect(endedControls).toEqual(["voice-1:turn-1"]);
+    // A late completion is swallowed: it neither resolves anything nor reaches an agent.
+    bridge.handleNotification({
+      method: "turn/completed",
+      params: { threadId: "voice-1", turn: { id: "turn-1", status: "completed" } },
+    });
+    expect(bridge.isVoiceThread("voice-1")).toBe(true);
+    expect(bridge.liveVoiceCount).toBe(0);
+  });
+
+  it("gives up a voice interrupted before its thread exists: no turn starts", async () => {
+    const { client, requests } = fakeClient();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const bridge = new GroupVoiceBridge({
+      clientFor: async () => {
+        await gate;
+        return client;
+      },
+      childThreadParams: () => ({
+        model: "gpt-5.6-luna",
+        cwd: "/work",
+        approvalPolicy: "never",
+        sandbox: "danger-full-access",
+        developerInstructions: "",
+      }),
+      browser: {
+        handleDynamicTool: async () => ({ success: true, contentItems: [] }),
+        endControl: () => undefined,
+      },
+      connections: {
+        handleTool: async () => ({ success: true, contentItems: [] }),
+        get: () => null,
+      },
+    });
+    const outcome = bridge.speak(request({ callId: "early" }));
+    bridge.interrupt("early");
+    expect(await outcome).toMatchObject({ status: "interrupted" });
+    release();
+    await bridge.settle();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(requests.map((item) => item.method)).not.toContain("turn/start");
+  });
+
+  it("fails the voices of a provider that exits", async () => {
+    const { client, requests } = fakeClient();
+    const { bridge } = setup(client);
+    const outcome = bridge.speak(request());
+    await started(requests);
+    expect(bridge.servesVoiceOn(client)).toBe(true);
+    bridge.handleClientExit(client);
+    expect(await outcome).toMatchObject({ status: "failed", reason: VOICE_PROVIDER_EXITED });
+    expect(bridge.servesVoiceOn(client)).toBe(false);
+  });
+});

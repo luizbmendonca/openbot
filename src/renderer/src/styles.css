@@ -7589,3 +7589,75 @@ textarea {
   color: var(--openbot-muted);
   font-size: 11.5px;
 }
+
+/* A group shown in the conversation's place: the conversation stays mounted, hidden and inert. */
+.conversation-panel[hidden] {
+  display: none;
+}
+
+.group-conversation .group-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.group-speaker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  color: var(--openbot-dim);
+  font-size: 12px;
+}
+
+.group-speaker-name {
+  color: var(--openbot-text, inherit);
+  font-weight: 600;
+}
+
+.group-speaker-quote,
+.group-speaker-tools {
+  font-style: italic;
+}
+
+.group-speaker-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.group-speaker-actions button,
+.group-speaking button,
+.group-send {
+  border: 1px solid var(--openbot-border, currentColor);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.group-speaking {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--openbot-dim);
+  font-size: 12px;
+}
+
+.group-usage {
+  font-size: 11px;
+}
+
+.group-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 16px 14px;
+}
+
+.group-composer > :first-child {
+  flex: 1;
+  min-width: 0;
+}

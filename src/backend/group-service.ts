@@ -7,17 +7,27 @@ import {
   type ExcerptSelection,
   GROUP_TITLE_MAX,
   GROUP_VOICE_UNAVAILABLE_REASON,
+  GROUPS_BLOCKED_NOTICE,
+  GROUPS_NEWER_NOTICE,
+  GROUPS_QUARANTINE_NOTICE,
   type Group,
   type GroupPreview,
   type GroupSummary,
   type GroupsChange,
+  type GroupsStatus,
   type InviteInput,
   type InviteResult,
   isVoiceProviderAvailable,
+  memberLabel,
   type ParticipantIdentity,
   type Participation,
   type ParticipationKind,
+  type Round,
+  type RoundStopReason,
+  type SayInput,
+  type StartRoundInput,
   summarizeGroup,
+  type Utterance,
 } from "../shared/groups";
 import type {
   AgentModelId,
@@ -26,7 +36,11 @@ import type {
   ConversationSnapshot,
 } from "../shared/ipc";
 import { providerOfModel } from "../shared/providers";
+import { nextSpeaker, type RoundTurn, roundBudget } from "./group-round";
 import type { GroupStore } from "./group-store";
+import { takeSeq } from "./group-store";
+import type { GroupVoiceOutcome, GroupVoicePort } from "./group-voice-bridge";
+import { groupVoiceRules, parseVoiceReply, voicePrompt } from "./group-voice-prompt";
 
 /**
  * What the group service reads from the agents. Reading only: nothing here starts a turn or calls
@@ -37,13 +51,20 @@ export interface GroupAgentPorts {
   listAgents(): BotSummary[];
   /** The agent's conversation, as its own screen shows it. */
   readConversation(botId: string): Promise<ConversationSnapshot>;
-  /** The final reply of a finished turn (AgentService.turnReply), or null while unsettled. */
-  turnReply(botId: string, turnId: string): Promise<{ messageId: string; text: string } | null>;
+  /**
+   * False while the turn's delivery has not completed (the rule AgentService.assistantReply
+   * applies before a routine or workflow forwards a reply). Reads local state only.
+   */
+  isTurnSettled(botId: string, turnId: string): boolean;
 }
 
 export interface GroupServiceOptions {
   now?: () => Date;
   id?: () => string;
+  /** Runs the voices; without it a round cannot start. */
+  voices?: GroupVoicePort | null;
+  /** A voice that has not answered by then is stopped and shown as not responding. */
+  voiceTimeoutMs?: number;
 }
 
 /** A finished question-and-reply pair of a conversation. */
@@ -54,26 +75,60 @@ export interface ConversationExchange {
 }
 
 export const DEFAULT_EXCERPT_SELECTION: ExcerptSelection = { exchanges: 1, includeQuestion: true };
+export const VOICE_TIMEOUT_MS = 5 * 60_000;
+export const VOICE_TIMED_OUT = "The voice took too long to answer.";
+const MENTION_PATTERN = /@\[([^\]]+)]\(([^)]+)\)/g;
+const SAY_MAX = 20_000;
 
 type Listener = (change: GroupsChange) => void;
+type BuiltExcerpt = Omit<Excerpt, "id" | "participationId" | "version" | "prev" | "createdAt">;
+
+/** The call the loop runs next, decided inside one store update. */
+interface PlannedCall {
+  callId: string;
+  roundId: string;
+  participationId: string;
+}
 
 export class GroupService {
   readonly #store: GroupStore;
   readonly #ports: GroupAgentPorts;
   readonly #now: () => Date;
   readonly #id: () => string;
+  readonly #voices: GroupVoicePort | null;
+  readonly #voiceTimeoutMs: number;
   readonly #listeners = new Set<Listener>();
+  /** Per group: the round loop, chained so two never run at once. */
+  readonly #loops = new Map<string, Promise<void>>();
+  /** Per group: a call the person asked to run next (Retry). */
+  readonly #forced = new Map<string, string>();
+  #stopping = false;
 
   constructor(store: GroupStore, ports: GroupAgentPorts, options: GroupServiceOptions = {}) {
     this.#store = store;
     this.#ports = ports;
     this.#now = options.now ?? (() => new Date());
     this.#id = options.id ?? (() => randomUUID());
+    this.#voices = options.voices ?? null;
+    this.#voiceTimeoutMs = options.voiceTimeoutMs ?? VOICE_TIMEOUT_MS;
   }
 
   onChanged(listener: Listener): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  /** What the Threads list tells the person about the groups file. */
+  status(): GroupsStatus {
+    const blocked = this.#store.blocked;
+    if (blocked) {
+      return {
+        notice: /newer version/i.test(blocked.message)
+          ? GROUPS_NEWER_NOTICE
+          : GROUPS_BLOCKED_NOTICE,
+      };
+    }
+    return { notice: this.#store.quarantinedPath ? GROUPS_QUARANTINE_NOTICE : null };
   }
 
   /** Most recent first. */
@@ -88,24 +143,7 @@ export class GroupService {
   }
 
   async create(title?: string): Promise<Group> {
-    const name = normalizeTitle(title ?? "") || DEFAULT_GROUP_TITLE;
-    const stamp = this.#stamp();
-    const group: Group = {
-      id: this.#id(),
-      title: name,
-      state: "idle",
-      nextSeq: 1,
-      revision: 1,
-      generation: 0,
-      createdAt: stamp,
-      updatedAt: stamp,
-      participations: [],
-      excerpts: [],
-      utterances: [],
-      rounds: [],
-      actions: [],
-      calls: [],
-    };
+    const group = this.#newGroup(title);
     await this.#store.update((state) => {
       state.groups.push(group);
     });
@@ -122,10 +160,13 @@ export class GroupService {
   }
 
   async remove(groupId: string): Promise<GroupSummary[]> {
-    this.#require(groupId);
+    const group = this.#require(groupId);
+    const speaking = openRound(group)?.callId ?? null;
     await this.#store.update((state) => {
-      state.groups = state.groups.filter((group) => group.id !== groupId);
+      state.groups = state.groups.filter((candidate) => candidate.id !== groupId);
     });
+    // Its voice stops; whatever it answers late finds no group and is dropped.
+    if (speaking) this.#voices?.interrupt(speaking);
     const groups = this.list();
     this.#emit({ groups, group: null, groupId });
     return groups;
@@ -133,22 +174,21 @@ export class GroupService {
 
   /**
    * Adds an agent, or its conversation as a continuation with a suggested excerpt. Inviting the
-   * same origin again opens its review: it never adds a second participation.
+   * same origin again opens its review: it never adds a second participation. A new group and its
+   * first participant are written together: a failure leaves no empty group behind.
    */
   async invite(input: InviteInput): Promise<InviteResult> {
     const agent = this.#requireAgent(input.botId);
-    let groupId: string;
-    if ("groupId" in input.target) {
-      groupId = this.#require(input.target.groupId).id;
-    } else {
-      groupId = (await this.create(input.target.newGroupTitle)).id;
-    }
-    const inviteKey = inviteKeyFor(groupId, input.kind, agent.id);
-    const existing = this.#require(groupId).participations.find(
-      (item) => item.inviteKey === inviteKey,
-    );
-    if (existing && existing.removedAt === null) {
-      return { group: this.get(groupId), participationId: existing.id, review: true };
+    const target = input.target;
+    const existingGroupId = "groupId" in target ? this.#require(target.groupId).id : null;
+    if (existingGroupId) {
+      const key = inviteKeyFor(existingGroupId, input.kind, agent.id);
+      const existing = this.#require(existingGroupId).participations.find(
+        (item) => item.inviteKey === key && item.removedAt === null,
+      );
+      if (existing) {
+        return { group: this.get(existingGroupId), participationId: existing.id, review: true };
+      }
     }
     // Read before the write: the excerpt is built from the conversation as it is now.
     const built =
@@ -156,10 +196,23 @@ export class GroupService {
         ? await this.#buildExcerpt(agent, DEFAULT_EXCERPT_SELECTION)
         : null;
     const identity = identityOf(agent);
-    let participationId = existing?.id ?? "";
-    await this.#mutate(groupId, (group) => {
+    const fresh = existingGroupId
+      ? null
+      : this.#newGroup("newGroupTitle" in target ? target.newGroupTitle : undefined);
+    const groupId = existingGroupId ?? (fresh as Group).id;
+    const outcome = await this.#store.update((state) => {
+      let group = state.groups.find((candidate) => candidate.id === groupId);
+      if (!group) {
+        if (!fresh) throw new Error("That group no longer exists.");
+        state.groups.push(fresh);
+        group = fresh;
+      }
       const stamp = this.#stamp();
+      const inviteKey = inviteKeyFor(groupId, input.kind, agent.id);
       const current = group.participations.find((item) => item.inviteKey === inviteKey);
+      // Another invite of the same origin won the race: this one opens its review.
+      if (current && current.removedAt === null)
+        return { participationId: current.id, review: true };
       let participation: Participation;
       if (current) {
         // Invited again after a removal: the same participation comes back.
@@ -182,11 +235,18 @@ export class GroupService {
         };
         group.participations.push(participation);
       }
-      participationId = participation.id;
       if (built) this.#addExcerptVersion(group, participation, built, stamp);
       group.generation += 1;
+      if (group !== fresh) {
+        group.revision += 1;
+        group.updatedAt = stamp;
+      }
+      return { participationId: participation.id, review: false };
     });
-    return { group: this.#changed(groupId), participationId, review: false };
+    if (outcome.review) {
+      return { group: this.get(groupId), participationId: outcome.participationId, review: true };
+    }
+    return { group: this.#changed(groupId), ...outcome };
   }
 
   /** Builds a new excerpt version from the selection: smaller, or larger by whole exchanges. */
@@ -202,8 +262,7 @@ export class GroupService {
     const agent = this.#requireAgent(participation.botId);
     const built = await this.#buildExcerpt(agent, normalizeSelection(selection));
     await this.#mutate(groupId, (group) => {
-      const current = group.participations.find((item) => item.id === participationId);
-      if (!current) throw new Error("That participant left the group.");
+      const current = activeParticipation(group, participationId);
       this.#addExcerptVersion(group, current, built, this.#stamp());
       group.generation += 1;
     });
@@ -220,8 +279,7 @@ export class GroupService {
       throw new Error(GROUP_VOICE_UNAVAILABLE_REASON);
     }
     await this.#mutate(groupId, (group) => {
-      const participation = group.participations.find((item) => item.id === participationId);
-      if (!participation) throw new Error("That participant left the group.");
+      const participation = activeParticipation(group, participationId);
       participation.modelOverride = model;
       participation.updatedAt = this.#stamp();
       group.generation += 1;
@@ -230,19 +288,32 @@ export class GroupService {
   }
 
   async removeParticipant(groupId: string, participationId: string): Promise<Group> {
-    this.#requireParticipation(groupId, participationId);
+    const existing = this.#require(groupId).participations.find(
+      (item) => item.id === participationId,
+    );
+    if (!existing) throw new Error("That participant is not in this group.");
+    let speaking: string | null = null;
     await this.#mutate(groupId, (group) => {
       const participation = group.participations.find((item) => item.id === participationId);
       if (!participation || participation.removedAt !== null) return;
       participation.removedAt = this.#stamp();
       group.generation += 1;
+      const round = openRound(group);
+      const call = round?.callId ? group.calls.find((item) => item.id === round.callId) : null;
+      // The one leaving stops speaking: its late reply is discarded by the new generation.
+      if (round && call?.participationId === participationId) {
+        speaking = call.id;
+        round.callId = null;
+      }
     });
+    if (speaking) this.#voices?.interrupt(speaking);
+    this.#kick(groupId);
     return this.#changed(groupId);
   }
 
   /**
    * What each participant brings, what it will see and which provider gets it. Built from the
-   * stored group only: no conversation is read and no model is called.
+   * stored group and the agents' current settings: no conversation is read and no model is called.
    */
   preview(groupId: string): GroupPreview {
     const group = this.#require(groupId);
@@ -261,13 +332,7 @@ export class GroupService {
       groupId: group.id,
       revision: group.revision,
       participants: active.map((item) => {
-        const model = item.modelOverride ?? item.identity.model;
-        const provider = providerOfModel(model);
-        let unavailableReason: string | null = null;
-        if (!agents.has(item.botId)) unavailableReason = "This agent was deleted.";
-        else if (!isVoiceProviderAvailable(provider)) {
-          unavailableReason = GROUP_VOICE_UNAVAILABLE_REASON;
-        }
+        const voice = voiceOf(item, agents);
         const excerpt = item.excerptId ? (excerpts.get(item.excerptId) ?? null) : null;
         return {
           participationId: item.id,
@@ -280,30 +345,562 @@ export class GroupService {
             groupHistory,
             sharedExcerpts: shared.filter((entry) => entry.participationId !== item.id),
           },
-          provider,
-          model,
+          provider: voice.provider,
+          model: voice.model,
           modelOverridden: item.modelOverride !== null,
-          available: unavailableReason === null,
-          unavailableReason,
+          available: voice.unavailableReason === null,
+          unavailableReason: voice.unavailableReason,
         };
       }),
     };
   }
 
-  async #buildExcerpt(
-    agent: BotSummary,
-    selection: ExcerptSelection,
-  ): Promise<Omit<Excerpt, "id" | "participationId" | "version" | "prev" | "createdAt">> {
-    const snapshot = await this.#ports.readConversation(agent.id);
-    const candidates = conversationExchanges(snapshot);
-    // Only settled turns: the same check a routine or workflow applies to a reply it forwards.
-    const settled: ConversationExchange[] = [];
-    for (let index = candidates.length - 1; index >= 0; index -= 1) {
-      if (settled.length >= EXCERPT_MAX_EXCHANGES) break;
-      const candidate = candidates[index];
-      if (!candidate) continue;
-      if (await this.#ports.turnReply(agent.id, candidate.turnId)) settled.unshift(candidate);
+  /**
+   * Opens a round. Only the person opens one; pressing Start twice with the same key opens one.
+   * The question is the person's last message since the previous round, else the shared material.
+   */
+  async start(input: StartRoundInput): Promise<Group> {
+    this.#requireVoices();
+    const group = this.#require(input.groupId);
+    if (group.rounds.some((round) => round.startKey === input.startKey)) return this.get(group.id);
+    await this.#mutate(input.groupId, (current) => {
+      if (current.rounds.some((round) => round.startKey === input.startKey)) return;
+      if (openRound(current)) throw new Error("A round is already open: resume it or pause it.");
+      const lastRoundSeq = current.rounds.at(-1)?.seq ?? 0;
+      const question = [...current.utterances]
+        .sort((left, right) => right.seq - left.seq)
+        .find((item) => item.author.kind === "person" && item.seq > lastRoundSeq);
+      this.#openRound(current, {
+        startKey: input.startKey,
+        question: question?.text ?? "",
+        questionUtteranceId: question?.id ?? null,
+        mentions: question?.mentions ?? [],
+      });
+    });
+    this.#kick(input.groupId);
+    return this.#changed(input.groupId);
+  }
+
+  /**
+   * The person's message. It is written with the next sequence, before any other utterance. While
+   * a round is open it corrects the question: the generation changes, the voice speaking now is
+   * stopped (only its own call) and a reply to the old question is discarded. Otherwise it opens a
+   * round; with @mentions only the mentioned get a turn.
+   */
+  async say(input: SayInput): Promise<Group> {
+    const group = this.#require(input.groupId);
+    const raw = input.text.trim().slice(0, SAY_MAX);
+    if (!raw) throw new Error("Write a message first.");
+    const utteranceId = `person-${input.clientId}`;
+    if (group.utterances.some((item) => item.id === utteranceId)) return this.get(group.id);
+    const { text, mentions } = resolveMentions(raw, group);
+    let interrupt: string | null = null;
+    let opened = false;
+    await this.#mutate(input.groupId, (current) => {
+      if (current.utterances.some((item) => item.id === utteranceId)) return;
+      current.generation += 1;
+      const round = openRound(current);
+      const utterance = this.#personUtterance(current, utteranceId, text, mentions, round);
+      current.utterances.push(utterance);
+      if (round) {
+        interrupt = round.callId;
+        round.callId = null;
+        round.failedCallId = null;
+        round.question = text;
+        round.questionUtteranceId = utterance.id;
+        round.questionVersion += 1;
+        round.generation = current.generation;
+        if (mentions.length > 0) {
+          round.eligibleParticipationIds = mentions.filter((id) =>
+            this.#availableIds(current).includes(id),
+          );
+          round.mentionOnly = true;
+        }
+        round.maxUtterances = roundBudget(round.eligibleParticipationIds.length);
+        round.state = "running";
+        current.state = "running";
+        return;
+      }
+      if (!this.#voices) return;
+      opened = true;
+      this.#openRound(current, {
+        startKey: `say-${input.clientId}`,
+        question: text,
+        questionUtteranceId: utterance.id,
+        mentions,
+      });
+    });
+    if (interrupt) this.#voices?.interrupt(interrupt);
+    if (interrupt || opened || openRound(this.#require(input.groupId))) this.#kick(input.groupId);
+    return this.#changed(input.groupId);
+  }
+
+  /** Stops the voice speaking now (only the group's own call); the round waits, paused. */
+  async pause(groupId: string): Promise<Group> {
+    let interrupt: string | null = null;
+    await this.#mutate(groupId, (group) => {
+      const round = openRound(group);
+      if (!round) throw new Error("No round is running.");
+      group.generation += 1;
+      round.generation = group.generation;
+      interrupt = round.callId;
+      round.callId = null;
+      round.state = "paused";
+      group.state = "paused";
+    });
+    if (interrupt) this.#voices?.interrupt(interrupt);
+    return this.#changed(groupId);
+  }
+
+  async resume(groupId: string): Promise<Group> {
+    this.#requireVoices();
+    await this.#mutate(groupId, (group) => {
+      const round = openRound(group);
+      if (!round) throw new Error("No round to resume.");
+      round.state = "running";
+      group.state = round.failedCallId ? "waiting" : "running";
+    });
+    this.#kick(groupId);
+    return this.#changed(groupId);
+  }
+
+  /** Skips the voice speaking now, or the one that did not respond; the round goes on. */
+  async skip(groupId: string): Promise<Group> {
+    let interrupt: string | null = null;
+    await this.#mutate(groupId, (group) => {
+      const round = openRound(group);
+      if (!round) throw new Error("No round is running.");
+      const callId = round.callId ?? round.failedCallId;
+      if (!callId) throw new Error("No one is speaking.");
+      const call = group.calls.find((item) => item.id === callId);
+      if (call && (call.state === "running" || call.state === "pending")) {
+        call.state = "skipped";
+        call.endedAt = this.#stamp();
+        interrupt = call.id;
+      }
+      round.callId = null;
+      round.failedCallId = null;
+      round.state = "running";
+      group.state = "running";
+    });
+    if (interrupt) this.#voices?.interrupt(interrupt);
+    this.#kick(groupId);
+    return this.#changed(groupId);
+  }
+
+  /** Asks a voice that did not respond again; it counts as another attempt. */
+  async retry(groupId: string, callId: string): Promise<Group> {
+    this.#requireVoices();
+    await this.#mutate(groupId, (group) => {
+      const round = openRound(group);
+      if (!round || round.failedCallId !== callId) {
+        throw new Error("That voice can't be retried now.");
+      }
+      const failed = group.calls.find((item) => item.id === callId);
+      if (!failed) throw new Error("That voice can't be retried now.");
+      activeParticipation(group, failed.participationId);
+      round.failedCallId = null;
+      round.state = "running";
+      group.state = "running";
+      this.#forced.set(groupId, failed.participationId);
+    });
+    this.#kick(groupId);
+    return this.#changed(groupId);
+  }
+
+  /** Waits for every round loop in flight (tests and shutdown). */
+  async settle(): Promise<void> {
+    while (this.#loops.size > 0) await Promise.allSettled([...this.#loops.values()]);
+  }
+
+  /**
+   * The app is quitting: no outcome is published from here on. A call still running stays
+   * recorded and is reconciled on the next start (the round comes back paused).
+   */
+  async stop(): Promise<void> {
+    this.#stopping = true;
+    for (const group of this.#store.state.groups) {
+      const callId = openRound(group)?.callId;
+      if (callId) this.#voices?.interrupt(callId);
     }
+    await this.settle();
+  }
+
+  // ---- The round loop ----
+
+  #kick(groupId: string): void {
+    if (!this.#voices || this.#stopping) return;
+    const previous = this.#loops.get(groupId) ?? Promise.resolve();
+    const next = previous
+      .then(() => this.#drive(groupId))
+      .catch((error) => console.error("A group round failed:", error));
+    this.#loops.set(groupId, next);
+    void next.finally(() => {
+      if (this.#loops.get(groupId) === next) this.#loops.delete(groupId);
+    });
+  }
+
+  async #drive(groupId: string): Promise<void> {
+    for (;;) {
+      if (this.#stopping) return;
+      const planned = await this.#plan(groupId);
+      if (!planned) return;
+      if (planned === "stopped") {
+        this.#safeChanged(groupId);
+        return;
+      }
+      this.#safeChanged(groupId);
+      const outcome = await this.#speak(groupId, planned);
+      if (this.#stopping) return;
+      const keepGoing = await this.#publish(groupId, planned, outcome);
+      this.#safeChanged(groupId);
+      if (!keepGoing) return;
+    }
+  }
+
+  /** Decides the next speaker and records the call before it runs (write-ahead). */
+  async #plan(groupId: string): Promise<PlannedCall | "stopped" | null> {
+    if (!this.#store.state.groups.some((group) => group.id === groupId)) return null;
+    return this.#store
+      .update((state): PlannedCall | "stopped" | null => {
+        const group = state.groups.find((candidate) => candidate.id === groupId);
+        const round = group ? openRound(group) : null;
+        if (!group || !round || round.state !== "running" || round.callId || round.failedCallId) {
+          return null;
+        }
+        const available = new Set(this.#availableIds(group));
+        const forced = this.#forced.get(groupId);
+        this.#forced.delete(groupId);
+        let participationId: string;
+        if (forced && available.has(forced)) {
+          participationId = forced;
+        } else {
+          const decision = nextSpeaker({
+            order: group.participations
+              .filter((item) => item.removedAt === null)
+              .map((item) => item.id),
+            eligible: round.eligibleParticipationIds.filter((id) => available.has(id)),
+            turns: roundTurns(group, round),
+            budget: round.maxUtterances,
+          });
+          if (decision.kind === "stop") {
+            this.#endRound(group, round, decision.reason);
+            return "stopped";
+          }
+          participationId = decision.participationId;
+        }
+        const stamp = this.#stamp();
+        const callId = this.#id();
+        group.calls.push({
+          id: callId,
+          roundId: round.id,
+          participationId,
+          generation: group.generation,
+          questionVersion: round.questionVersion,
+          state: "running",
+          quoteUtteranceId: null,
+          nextParticipationId: null,
+          error: null,
+          usage: { inputTokens: null, outputTokens: null, costUsd: null },
+          startedAt: stamp,
+          endedAt: null,
+        });
+        round.callId = callId;
+        group.state = "running";
+        group.revision += 1;
+        group.updatedAt = stamp;
+        return { callId, roundId: round.id, participationId };
+      })
+      .catch((error) => {
+        console.error("Unable to plan the group's next voice:", error);
+        return null;
+      });
+  }
+
+  async #speak(groupId: string, planned: PlannedCall): Promise<GroupVoiceOutcome> {
+    const voices = this.#voices;
+    const empty = { inputTokens: null, outputTokens: null, costUsd: null };
+    if (!voices)
+      return { status: "failed", reason: "Voices are off.", toolsUsed: [], usage: empty };
+    const group = this.#store.state.groups.find((candidate) => candidate.id === groupId);
+    const round = group?.rounds.find((candidate) => candidate.id === planned.roundId);
+    const self = group?.participations.find((item) => item.id === planned.participationId);
+    const agent = self
+      ? this.#ports.listAgents().find((candidate) => candidate.id === self.botId)
+      : undefined;
+    if (!group || !round || !self || !agent) {
+      return {
+        status: "failed",
+        reason: "This agent was deleted.",
+        toolsUsed: [],
+        usage: empty,
+      };
+    }
+    // Paused, corrected or skipped before it started: no model is called for it.
+    if (round.callId !== planned.callId || round.state !== "running") {
+      return { status: "interrupted", toolsUsed: [], usage: empty };
+    }
+    // A snapshot: the prompt sees the group as it was when the call was planned.
+    const snapshot = structuredClone(group);
+    const request = {
+      callId: planned.callId,
+      agent,
+      model: self.modelOverride ?? agent.model,
+      rules: groupVoiceRules(snapshot, self),
+      prompt: voicePrompt({
+        group: snapshot,
+        self,
+        question: round.question,
+        questionUtteranceId: round.questionUtteranceId,
+      }),
+    };
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<GroupVoiceOutcome>((resolve) => {
+      timer = setTimeout(() => {
+        voices.interrupt(planned.callId);
+        resolve({ status: "failed", reason: VOICE_TIMED_OUT, toolsUsed: [], usage: empty });
+      }, this.#voiceTimeoutMs);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([voices.speak(request), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Publishes a voice's outcome only if it is still the call allowed to publish: same group,
+   * round, generation and question. Otherwise it is discarded; its usage counts either way.
+   * Returns whether the loop goes on.
+   */
+  async #publish(
+    groupId: string,
+    planned: PlannedCall,
+    outcome: GroupVoiceOutcome,
+  ): Promise<boolean> {
+    return this.#store
+      .update((state) => {
+        const group = state.groups.find((candidate) => candidate.id === groupId);
+        if (!group) return false;
+        const round = group.rounds.find((candidate) => candidate.id === planned.roundId);
+        const call = group.calls.find((candidate) => candidate.id === planned.callId);
+        if (!round || !call) return false;
+        const stamp = this.#stamp();
+        addUsage(round, outcome);
+        call.usage = { ...outcome.usage };
+        if (round.callId === call.id) round.callId = null;
+        group.revision += 1;
+        group.updatedAt = stamp;
+        const current =
+          call.state === "running" &&
+          call.generation === group.generation &&
+          call.questionVersion === round.questionVersion &&
+          round.state === "running" &&
+          activeIds(group).includes(call.participationId);
+        if (!current) {
+          if (call.state === "running" || call.state === "pending") call.state = "discarded";
+          call.endedAt ??= stamp;
+          // A skipped voice: the round goes on with the next one.
+          return round.state === "running";
+        }
+        call.endedAt = stamp;
+        const participation = group.participations.find(
+          (item) => item.id === call.participationId,
+        ) as Participation;
+        // Idempotent: an utterance already published under this call id is never added twice.
+        const already = group.utterances.some((item) => item.id === call.id);
+        if (outcome.status !== "completed") {
+          call.state = "failed";
+          call.error =
+            outcome.status === "failed" ? outcome.reason : "The voice's turn was interrupted.";
+          if (!already) {
+            group.utterances.push(
+              this.#voiceUtterance(group, round, call.id, participation, {
+                text: "",
+                state: "no-response",
+                toolsUsed: outcome.toolsUsed,
+                error: call.error,
+              }),
+            );
+          }
+          // Silence is not agreement: the round waits for the person's Skip or Retry.
+          round.failedCallId = call.id;
+          group.state = "waiting";
+          return false;
+        }
+        const reply = parseVoiceReply(outcome.text, {
+          utteranceIds: new Set(
+            group.utterances.filter((item) => item.state === "published").map((item) => item.id),
+          ),
+          participationIds: new Set(round.eligibleParticipationIds),
+          self: call.participationId,
+        });
+        call.nextParticipationId = reply.nextParticipationId;
+        if (reply.pass) {
+          call.state = "passed";
+          return true;
+        }
+        call.state = "published";
+        call.quoteUtteranceId = reply.quoteUtteranceId;
+        if (!already) {
+          group.utterances.push(
+            this.#voiceUtterance(group, round, call.id, participation, {
+              text: reply.say,
+              state: "published",
+              toolsUsed: outcome.toolsUsed,
+              error: null,
+              quoteUtteranceId: reply.quoteUtteranceId,
+              nextParticipationId: reply.nextParticipationId,
+            }),
+          );
+        }
+        return true;
+      })
+      .catch((error) => {
+        console.error("Unable to record a group voice:", error);
+        return false;
+      });
+  }
+
+  #openRound(
+    group: Group,
+    input: {
+      startKey: string;
+      question: string;
+      questionUtteranceId: string | null;
+      mentions: string[];
+    },
+  ): Round {
+    const available = this.#availableIds(group);
+    const mentioned = input.mentions.filter((id) => available.includes(id));
+    const mentionOnly = input.mentions.length > 0;
+    const eligible = mentionOnly ? mentioned : available;
+    if (eligible.length === 0) {
+      throw new Error(
+        mentionOnly
+          ? "No one you mentioned can speak right now."
+          : "No participant can speak yet: add an agent whose provider is available.",
+      );
+    }
+    const stamp = this.#stamp();
+    const round: Round = {
+      id: this.#id(),
+      seq: group.nextSeq,
+      question: input.question,
+      questionUtteranceId: input.questionUtteranceId,
+      startKey: input.startKey,
+      generation: group.generation,
+      eligibleParticipationIds: eligible,
+      mentionOnly,
+      questionVersion: 1,
+      maxUtterances: roundBudget(eligible.length),
+      state: "running",
+      callId: null,
+      failedCallId: null,
+      usage: {
+        utterances: 0,
+        inputTokens: null,
+        outputTokens: null,
+        costUsd: null,
+        unreportedCalls: 0,
+      },
+      stopReason: null,
+      createdAt: stamp,
+      endedAt: null,
+    };
+    group.rounds.push(round);
+    group.state = "running";
+    return round;
+  }
+
+  #endRound(group: Group, round: Round, reason: RoundStopReason): void {
+    const stamp = this.#stamp();
+    round.state = "completed";
+    round.stopReason = reason;
+    round.callId = null;
+    round.endedAt = stamp;
+    group.state = "idle";
+    group.revision += 1;
+    group.updatedAt = stamp;
+  }
+
+  #personUtterance(
+    group: Group,
+    id: string,
+    text: string,
+    mentions: string[],
+    round: Round | null,
+  ): Utterance {
+    return {
+      id,
+      seq: takeSeq(group),
+      author: { kind: "person" },
+      text,
+      quoteUtteranceId: null,
+      roundId: round?.id ?? null,
+      generation: group.generation,
+      excerptIds: [],
+      toolsUsed: [],
+      state: "published",
+      callId: null,
+      mentions,
+      nextParticipationId: null,
+      error: null,
+      createdAt: this.#stamp(),
+    };
+  }
+
+  #voiceUtterance(
+    group: Group,
+    round: Round,
+    callId: string,
+    participation: Participation,
+    fields: Pick<Utterance, "text" | "state" | "toolsUsed" | "error"> &
+      Partial<Pick<Utterance, "quoteUtteranceId" | "nextParticipationId">>,
+  ): Utterance {
+    return {
+      id: callId,
+      seq: takeSeq(group),
+      author: {
+        kind: "participant",
+        participationId: participation.id,
+        name: participation.identity.name,
+      },
+      text: fields.text,
+      quoteUtteranceId: fields.quoteUtteranceId ?? null,
+      roundId: round.id,
+      generation: group.generation,
+      excerptIds: group.participations
+        .filter((item) => item.removedAt === null && item.excerptId)
+        .map((item) => item.excerptId as string),
+      toolsUsed: [...new Set(fields.toolsUsed)],
+      state: fields.state,
+      callId,
+      mentions: [],
+      nextParticipationId: fields.nextParticipationId ?? null,
+      error: fields.error,
+      createdAt: this.#stamp(),
+    };
+  }
+
+  /** Active participations whose agent exists and whose provider can be a voice. */
+  #availableIds(group: Group): string[] {
+    const agents = new Map(this.#ports.listAgents().map((agent) => [agent.id, agent]));
+    return group.participations
+      .filter((item) => item.removedAt === null)
+      .filter((item) => voiceOf(item, agents).unavailableReason === null)
+      .map((item) => item.id);
+  }
+
+  // ---- Excerpts ----
+
+  async #buildExcerpt(agent: BotSummary, selection: ExcerptSelection): Promise<BuiltExcerpt> {
+    // One read: settledness comes from that snapshot and local delivery state, never a reread.
+    const snapshot = await this.#ports.readConversation(agent.id);
+    const settled = conversationExchanges(snapshot)
+      .filter((exchange) => this.#ports.isTurnSettled(agent.id, exchange.turnId))
+      .slice(-EXCERPT_MAX_EXCHANGES);
     const chosen = settled.slice(-selection.exchanges);
     const entries: ExcerptEntry[] = [];
     for (const exchange of chosen) {
@@ -329,7 +926,7 @@ export class GroupService {
   #addExcerptVersion(
     group: Group,
     participation: Participation,
-    built: Omit<Excerpt, "id" | "participationId" | "version" | "prev" | "createdAt">,
+    built: BuiltExcerpt,
     stamp: string,
   ): void {
     const previous = participation.excerptId
@@ -348,6 +945,28 @@ export class GroupService {
     participation.updatedAt = stamp;
   }
 
+  // ---- Plumbing ----
+
+  #newGroup(title?: string): Group {
+    const stamp = this.#stamp();
+    return {
+      id: this.#id(),
+      title: normalizeTitle(title ?? "") || DEFAULT_GROUP_TITLE,
+      state: "idle",
+      nextSeq: 1,
+      revision: 1,
+      generation: 0,
+      createdAt: stamp,
+      updatedAt: stamp,
+      participations: [],
+      excerpts: [],
+      utterances: [],
+      rounds: [],
+      actions: [],
+      calls: [],
+    };
+  }
+
   async #mutate(groupId: string, change: (group: Group) => void): Promise<void> {
     await this.#store.update((state) => {
       const group = state.groups.find((candidate) => candidate.id === groupId);
@@ -362,6 +981,10 @@ export class GroupService {
     const group = this.get(groupId);
     this.#emit({ groups: this.list(), group: structuredClone(group), groupId });
     return group;
+  }
+
+  #safeChanged(groupId: string): void {
+    if (this.#store.state.groups.some((group) => group.id === groupId)) this.#changed(groupId);
   }
 
   #emit(change: GroupsChange): void {
@@ -385,6 +1008,7 @@ export class GroupService {
       (item) => item.id === participationId,
     );
     if (!participation) throw new Error("That participant is not in this group.");
+    if (participation.removedAt !== null) throw new Error("That participant left the group.");
     return participation;
   }
 
@@ -395,9 +1019,108 @@ export class GroupService {
     return agent;
   }
 
+  #requireVoices(): GroupVoicePort {
+    if (!this.#voices) throw new Error("Group voices are not available in this build.");
+    return this.#voices;
+  }
+
   #stamp(): string {
     return this.#now().toISOString();
   }
+}
+
+/** The round still open (running or paused), if any. */
+export function openRound(group: Group): Round | null {
+  const round = group.rounds.at(-1);
+  return round && (round.state === "running" || round.state === "paused") ? round : null;
+}
+
+/** The attempts made on the round's open question, oldest first, for the turn rule. */
+export function roundTurns(group: Group, round: Round): RoundTurn[] {
+  const byId = new Map(group.utterances.map((utterance) => [utterance.id, utterance]));
+  const turns: RoundTurn[] = [];
+  for (const call of group.calls) {
+    if (call.roundId !== round.id || call.questionVersion !== round.questionVersion) continue;
+    let outcome: RoundTurn["outcome"];
+    switch (call.state) {
+      case "published":
+        outcome = "said";
+        break;
+      case "passed":
+        outcome = "passed";
+        break;
+      case "failed":
+        outcome = "failed";
+        break;
+      case "skipped":
+        outcome = "skipped";
+        break;
+      default:
+        continue;
+    }
+    const quoted = call.quoteUtteranceId ? byId.get(call.quoteUtteranceId) : undefined;
+    turns.push({
+      participationId: call.participationId,
+      outcome,
+      quotedParticipationId:
+        quoted?.author.kind === "participant" ? quoted.author.participationId : null,
+      nextParticipationId: call.nextParticipationId,
+    });
+  }
+  return turns;
+}
+
+/**
+ * Mentions are @[Name](participationId) tokens the composer inserts; only ids of active
+ * participations count. A name typed as plain text, or inside an excerpt, never triggers a turn.
+ */
+export function resolveMentions(text: string, group: Group): { text: string; mentions: string[] } {
+  const active = new Set(activeIds(group));
+  const mentions: string[] = [];
+  const clean = text.replace(MENTION_PATTERN, (_match, name: string, id: string) => {
+    if (active.has(id) && !mentions.includes(id)) mentions.push(id);
+    return `@${name}`;
+  });
+  return { text: clean, mentions };
+}
+
+function activeIds(group: Group): string[] {
+  return group.participations.filter((item) => item.removedAt === null).map((item) => item.id);
+}
+
+function activeParticipation(group: Group, participationId: string): Participation {
+  const participation = group.participations.find((item) => item.id === participationId);
+  if (!participation) throw new Error("That participant is not in this group.");
+  if (participation.removedAt !== null) throw new Error("That participant left the group.");
+  return participation;
+}
+
+/** The model a participation speaks with (its override, else the agent's current model). */
+function voiceOf(
+  participation: Participation,
+  agents: Map<string, BotSummary>,
+): {
+  model: AgentModelId;
+  provider: ReturnType<typeof providerOfModel>;
+  unavailableReason: string | null;
+} {
+  const agent = agents.get(participation.botId);
+  const model = participation.modelOverride ?? agent?.model ?? participation.identity.model;
+  const provider = providerOfModel(model);
+  let unavailableReason: string | null = null;
+  if (!agent) unavailableReason = "This agent was deleted.";
+  else if (!isVoiceProviderAvailable(provider)) unavailableReason = GROUP_VOICE_UNAVAILABLE_REASON;
+  return { model, provider, unavailableReason };
+}
+
+function addUsage(round: Round, outcome: GroupVoiceOutcome): void {
+  const usage = round.usage;
+  usage.utterances += 1;
+  const { inputTokens, outputTokens, costUsd } = outcome.usage;
+  if (inputTokens === null && outputTokens === null) usage.unreportedCalls += 1;
+  if (inputTokens !== null) usage.inputTokens = (usage.inputTokens ?? 0) + inputTokens;
+  if (outputTokens !== null) usage.outputTokens = (usage.outputTokens ?? 0) + outputTokens;
+  if (costUsd !== null) usage.costUsd = (usage.costUsd ?? 0) + costUsd;
 }
 
 export function inviteKeyFor(groupId: string, kind: ParticipationKind, botId: string): string {
@@ -414,12 +1137,6 @@ function identityOf(agent: BotSummary): ParticipantIdentity {
     model: agent.model,
     provider: providerOfModel(agent.model),
   };
-}
-
-function memberLabel(participation: Participation): string {
-  return participation.kind === "agent-conversation"
-    ? `${participation.identity.name} · conversation`
-    : participation.identity.name;
 }
 
 function normalizeTitle(title: string): string {

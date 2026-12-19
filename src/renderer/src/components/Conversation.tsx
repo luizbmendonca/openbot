@@ -60,6 +60,11 @@ import { SubagentsPanel } from "./SubagentsPanel";
 import { ThreadTitle } from "./ThreadTitle";
 
 interface ConversationProps {
+  /**
+   * A group is shown in its place: the conversation stays mounted (its drafts are kept) but is
+   * hidden and inert, so nothing of it can be read, focused or typed into.
+   */
+  hidden?: boolean;
   /** "Add to group…" from this agent's conversation; absent for a thread. */
   onAddToGroup?: () => void;
   agentStatus: AgentStatus;
@@ -1234,11 +1239,15 @@ export function Conversation(props: ConversationProps) {
     } else if (event.key === "Escape") props.onCloseAgentPicker();
   }
 
+  // Inert while a group is shown in its place: nothing of it can be focused or typed into.
+  createEffect(() => conversationPanel?.toggleAttribute("inert", props.hidden === true));
+
   return (
     <main
       ref={(element) => (conversationPanel = element)}
       aria-label="Conversation"
       class="conversation-panel"
+      hidden={props.hidden === true}
       classList={{
         "conversation-drop-active": dropActive(),
         "browser-panel-active": screenOpen(),

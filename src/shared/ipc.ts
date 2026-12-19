@@ -115,6 +115,13 @@ export const IPC_CHANNELS = {
   groupsSetParticipantModel: "groups:set-participant-model",
   groupsRemoveParticipant: "groups:remove-participant",
   groupsPreview: "groups:preview",
+  groupsStatus: "groups:status",
+  groupsStart: "groups:start",
+  groupsSay: "groups:say",
+  groupsPause: "groups:pause",
+  groupsResume: "groups:resume",
+  groupsSkip: "groups:skip",
+  groupsRetry: "groups:retry",
   /** Main to renderer: a group was created, changed or deleted. */
   groupsChanged: "groups:changed",
   emailBoard: "email:board",
@@ -903,6 +910,8 @@ export interface ConnectionTool {
   description: string;
   /** Set when the server's MCP annotations say the tool writes or deletes data. */
   writes?: boolean;
+  /** Set when the server's MCP annotations say the tool only reads (readOnlyHint true). */
+  readOnly?: boolean;
   /** The tool's input schema, masked and size-capped. */
   inputSchema?: Record<string, unknown>;
 }

@@ -1254,6 +1254,7 @@ export function App() {
                   );
               }}
               onAddToGroup={(botId) => groups.setAddRequest({ botId, kind: "agent" })}
+              groupsNotice={groups.notice()}
               appInfo={appInfo()}
               agentStatus={agentStatus()}
               accountUsage={accountUsage()}
@@ -1291,6 +1292,7 @@ export function App() {
             />
           </Show>
           <Conversation
+            hidden={Boolean(shownGroupId())}
             onAddToGroup={() => {
               const botId = activeBot()?.id;
               if (botId) groups.setAddRequest({ botId, kind: "agent-conversation" });
@@ -1369,6 +1371,7 @@ export function App() {
                 onRename={(title) => groups.rename(groupId, title)}
                 onDelete={() => groups.remove(groupId)}
                 onInvite={(kind, botId) => groups.invite({ groupId }, kind, botId)}
+                onOpenLink={(url) => void window.openbot.openUrl(url).catch(() => undefined)}
               />
             )}
           </Show>

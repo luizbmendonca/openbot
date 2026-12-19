@@ -17,6 +17,13 @@ function setup() {
     setParticipantModel: vi.fn(async () => ({ id: "g1" })),
     removeParticipant: vi.fn(async () => ({ id: "g1" })),
     preview: vi.fn(() => ({ participants: [] })),
+    status: vi.fn(() => ({ notice: null })),
+    start: vi.fn(async () => ({ id: "g1" })),
+    say: vi.fn(async () => ({ id: "g1" })),
+    pause: vi.fn(async () => ({ id: "g1" })),
+    resume: vi.fn(async () => ({ id: "g1" })),
+    skip: vi.fn(async () => ({ id: "g1" })),
+    retry: vi.fn(async () => ({ id: "g1" })),
   };
   registerGroupHandlers({
     handle: (channel, handler) => handlers.set(channel, handler),
@@ -53,6 +60,28 @@ describe("group IPC", () => {
     });
     await call(IPC_CHANNELS.groupsSetParticipantModel, "g1", "p1", null);
     expect(service.setParticipantModel).toHaveBeenCalledWith("g1", "p1", null);
+  });
+
+  it("passes round controls with ids and the person's text only", async () => {
+    const { service, call } = setup();
+    await call(IPC_CHANNELS.groupsStart, { groupId: "g1", startKey: "k1", extra: "dropped" });
+    expect(service.start).toHaveBeenCalledWith({ groupId: "g1", startKey: "k1" });
+    await call(IPC_CHANNELS.groupsSay, { groupId: "g1", text: "@[Caio](p2) ok?", clientId: "c1" });
+    expect(service.say).toHaveBeenCalledWith({
+      groupId: "g1",
+      text: "@[Caio](p2) ok?",
+      clientId: "c1",
+    });
+    await call(IPC_CHANNELS.groupsPause, "g1");
+    await call(IPC_CHANNELS.groupsResume, "g1");
+    await call(IPC_CHANNELS.groupsSkip, "g1");
+    await call(IPC_CHANNELS.groupsRetry, "g1", "call-1");
+    expect(service.retry).toHaveBeenCalledWith("g1", "call-1");
+    expect(call(IPC_CHANNELS.groupsStatus)).toEqual({ notice: null });
+    expect(() =>
+      call(IPC_CHANNELS.groupsSay, { groupId: "g1", text: "  ", clientId: "c" }),
+    ).toThrow("Write a message");
+    expect(() => call(IPC_CHANNELS.groupsStart, { groupId: "g1" })).toThrow("startKey");
   });
 
   it("refuses malformed input", () => {

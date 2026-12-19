@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
 import type { AttachmentSummary, MessageReaction } from "../../../shared/ipc";
 import { isThread, MESSAGE_REACTIONS, MORE_MESSAGE_REACTIONS } from "../../../shared/ipc";
@@ -31,6 +31,8 @@ export interface MessageListProps {
   /** Email sends of this agent's replies, by reply message id. */
   emailSends?: Record<string, EmailSend>;
   onSendByEmail?: (messageId: string) => void;
+  /** A group's messages: who said it (name, origin, quoted message), shown above the bubble. */
+  speaker?: (message: BotMessage) => JSX.Element | null;
 }
 
 export function MessageList(props: MessageListProps) {
@@ -133,6 +135,7 @@ export function MessageList(props: MessageListProps) {
                       "message-entry-bot": message.author === "bot",
                     }}
                   >
+                    <Show when={props.speaker}>{(render) => render()(message)}</Show>
                     <div class="message-shell">
                       <div
                         class={message.author === "you" ? "user-bubble" : "bot-bubble"}

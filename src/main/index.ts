@@ -77,6 +77,7 @@ import { parseConfirmSetup, parseDraftSetup, parseSaveSetupStep } from "./agent-
 import { isReleasePageUrl, readAppOrigin, releasePageUrl } from "./app-origin";
 import { conversationReplies } from "./conversation-replies";
 import { registerGroupHandlers } from "./group-ipc";
+import { createGroupAgentPorts } from "./group-ports";
 import {
   exportDiagnostics,
   exportProfileBackup,
@@ -149,6 +150,7 @@ let researchConversations: ResearchConversations | null = null;
 let workflowService: WorkflowService | null = null;
 let workflowSessions: WorkflowStepConversations | null = null;
 let publicationService: PublicationService | null = null;
+let groupService: GroupService | null = null;
 let updateService: UpdateService | null = null;
 /** Read once at boot from app-update.yml; null in development builds. */
 let appOrigin: AppOrigin | null = null;
@@ -796,11 +798,11 @@ if (!hasSingleInstanceLock) {
           }
         })
         .catch((error) => console.error("Unable to read groups:", error));
-      const groups = new GroupService(groupStore, {
-        listAgents: () => service.listAgents(),
-        readConversation: (botId) => service.readConversation(botId),
-        turnReply: (botId, turnId) => service.turnReply(botId, turnId),
+      // Each voice is its own ephemeral, read-only thread; the agents' conversations get nothing.
+      const groups = new GroupService(groupStore, createGroupAgentPorts(service, mailbox), {
+        voices: service.attachGroupVoices(),
       });
+      groupService = groups;
       groups.onChanged((change) => {
         if (!mainWindow || mainWindow.isDestroyed()) return;
         mainWindow.webContents.send(IPC_CHANNELS.groupsChanged, change);
@@ -1040,6 +1042,8 @@ async function prepareForShutdown(): Promise<void> {
   await (workflowService?.stop() ?? Promise.resolve());
   await (workflowSessions?.flush() ?? Promise.resolve());
   await (publicationService?.stop() ?? Promise.resolve());
+  // No group voice publishes after this; a call in flight comes back paused on the next start.
+  await (groupService?.stop() ?? Promise.resolve());
   await (agentService?.stop() ?? Promise.resolve());
 }
 

@@ -14,6 +14,7 @@ import {
   copilotPremiumUsage,
   copilotSignInMessage,
   copilotUsage,
+  GROUP_VOICE_APPROVED_PERMISSIONS,
   isConnectionClosed,
   isCopilotNoAccess,
 } from "./copilot-client";
@@ -282,6 +283,34 @@ describe("CopilotAgentClient", () => {
       customAgents: [],
     });
     expect(config.tools?.map((tool) => tool.name)).toEqual(["openbot_browser__open"]);
+  });
+
+  it("approves only reading and fetching for a group voice", async () => {
+    const { client, sdk } = await createHarness();
+    await client.request("model/list", {});
+    await client.request("thread/start", {
+      cwd: "/work/agent",
+      model: "copilot:gpt-5.4",
+      developerInstructions: "",
+      ephemeral: true,
+      toolProfile: "group-voice",
+      dynamicTools: [],
+    });
+    const config = sdk.created[0] as SessionConfig;
+    expect(config).toMatchObject({
+      excludedTools: [...COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS],
+      includedBuiltinAgents: [],
+      customAgents: [],
+    });
+    const decide = (kind: string) =>
+      config.onPermissionRequest?.({ kind } as never, { sessionId: "s" } as never);
+    expect(GROUP_VOICE_APPROVED_PERMISSIONS).toEqual(["read", "url"]);
+    for (const kind of ["read", "url"]) {
+      expect(await decide(kind)).toEqual({ kind: "approve-once" });
+    }
+    for (const kind of ["shell", "write", "mcp", "custom-tool", "memory"]) {
+      expect(await decide(kind)).toMatchObject({ kind: "reject" });
+    }
   });
 
   it("keeps an agent's session and its sub-agents", async () => {

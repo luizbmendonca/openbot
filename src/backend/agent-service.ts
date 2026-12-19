@@ -129,6 +129,7 @@ import {
 } from "./copilot-runtime";
 import { GEMINI_ACP_PROFILE } from "./gemini-agent";
 import { GROK_ACP_PROFILE, grokAcpProfile } from "./grok-agent";
+import { GroupVoiceBridge, type GroupVoiceBridgeOptions } from "./group-voice-bridge";
 import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import {
   type AccountRateLimitResult,
@@ -597,6 +598,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #research: ResearchBridge | null = null;
   /** Workflow step sessions; like research children, their threads are not agents. */
   #steps: WorkflowStepBridge | null = null;
+  /** Group voices; like workflow steps, their threads are not agents. */
+  #voices: GroupVoiceBridge | null = null;
   #turnResultListener: TurnResultListener | null = null;
   /** Per agent: what its provider's latest failure cut off. Never switches anything by itself. */
   readonly #providerFailures = new Map<string, ProviderFailure>();
@@ -1446,6 +1449,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (client.hasActiveTurn) return true;
     if (this.#research?.servesChildOn(client)) return true;
     if (this.#steps?.servesStepOn(client)) return true;
+    if (this.#voices?.servesVoiceOn(client)) return true;
     const usesProvider = (botId: string) => {
       const bot = this.#store.list().find((candidate) => candidate.id === botId);
       return Boolean(bot && providerForBot(bot) === provider);
@@ -1475,6 +1479,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#refusedProviders.delete(provider);
     this.#research?.handleClientExit(client);
     this.#steps?.handleClientExit(client);
+    this.#voices?.handleClientExit(client);
     this.#clearProviderRuntime(client);
     void client.stop().catch(() => undefined);
   }
@@ -1537,6 +1542,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...this.#drainTasks.values(),
       this.#research?.settle(),
       this.#steps?.settle(),
+      this.#voices?.settle(),
     ]);
     await Promise.all([this.#store.flush(), this.#mailbox.flush(), this.#conversationLog.flush()]);
     this.#setStatus({ phase: "stopped", message: null });
@@ -2175,6 +2181,28 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#steps;
   }
 
+  /**
+   * Enables group voices and returns what runs them: each utterance is an ephemeral thread with
+   * the agent's instructions and read-only tools, routed to the bridge like a workflow step.
+   * Nothing is enqueued in the agent's mailbox and its conversation receives nothing.
+   */
+  attachGroupVoices(groupTools?: GroupVoiceBridgeOptions["groupTools"]): GroupVoiceBridge {
+    this.#voices = new GroupVoiceBridge({
+      clientFor: async (provider) => {
+        await this.ensureProvider(provider, { implicit: true });
+        return this.#requireReadyClient(provider);
+      },
+      childThreadParams: (agent) => ({
+        ...this.#threadParams(agent),
+        developerInstructions: developerInstructions(agent, this.#store.sharedRoot),
+      }),
+      browser: this.#browser,
+      connections: this.#connections,
+      ...(groupTools ? { groupTools } : {}),
+    });
+    return this.#voices;
+  }
+
   get research(): ResearchService | null {
     return this.#research?.service ?? null;
   }
@@ -2603,6 +2631,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
     this.#research?.handleClientExit(client);
     this.#steps?.handleClientExit(client);
+    this.#voices?.handleClientExit(client);
     void client.stop().catch(() => undefined);
     this.#clearProviderRuntime(client);
     this.#emitError(`${client.provider}_exited`, error);
@@ -2775,6 +2804,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (this.#steps?.isStepThread(getString(request.params, "threadId"))) {
       // Neither is a workflow step: it gets the agent's browser and connections, nothing else.
       await this.#steps.handleServerRequest(client, request);
+      return;
+    }
+    if (this.#voices?.isVoiceThread(getString(request.params, "threadId"))) {
+      // Nor a group voice: read-only tools, and every approval or question is declined.
+      await this.#voices.handleServerRequest(client, request);
       return;
     }
     try {
@@ -3683,6 +3717,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     ) {
       // A workflow step's event: it feeds the step's own chat and never an agent's conversation.
       this.#steps?.handleNotification(notification);
+      return;
+    }
+    if (
+      this.#voices?.isVoiceThread(threadId) ||
+      (threadId && this.#voices?.startingVoice && !this.#threadToBot.has(threadId))
+    ) {
+      // A group voice's event: it feeds the group's call and never an agent's conversation.
+      this.#voices?.handleNotification(notification);
       return;
     }
     const botId = threadId ? this.#threadToBot.get(threadId) : undefined;

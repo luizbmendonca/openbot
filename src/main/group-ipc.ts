@@ -26,6 +26,13 @@ export interface GroupIpcDependencies {
     | "setParticipantModel"
     | "removeParticipant"
     | "preview"
+    | "status"
+    | "start"
+    | "say"
+    | "pause"
+    | "resume"
+    | "skip"
+    | "retry"
   >;
 }
 
@@ -65,6 +72,40 @@ export function registerGroupHandlers(deps: GroupIpcDependencies): void {
     ),
   );
   handle(IPC_CHANNELS.groupsPreview, (groupId) => service.preview(requireId(groupId, "groupId")));
+  handle(IPC_CHANNELS.groupsStatus, () => service.status());
+  handle(IPC_CHANNELS.groupsStart, (input) => {
+    const fields = requireRecord(input, "Invalid start.");
+    return service.start({
+      groupId: requireId(fields.groupId, "groupId"),
+      startKey: requireId(fields.startKey, "startKey"),
+    });
+  });
+  handle(IPC_CHANNELS.groupsSay, (input) => {
+    const fields = requireRecord(input, "Invalid message.");
+    if (typeof fields.text !== "string" || !fields.text.trim() || fields.text.length > MAX_SAY) {
+      throw new Error("Write a message first.");
+    }
+    return service.say({
+      groupId: requireId(fields.groupId, "groupId"),
+      text: fields.text,
+      clientId: requireId(fields.clientId, "clientId"),
+    });
+  });
+  handle(IPC_CHANNELS.groupsPause, (groupId) => service.pause(requireId(groupId, "groupId")));
+  handle(IPC_CHANNELS.groupsResume, (groupId) => service.resume(requireId(groupId, "groupId")));
+  handle(IPC_CHANNELS.groupsSkip, (groupId) => service.skip(requireId(groupId, "groupId")));
+  handle(IPC_CHANNELS.groupsRetry, (groupId, callId) =>
+    service.retry(requireId(groupId, "groupId"), requireId(callId, "callId")),
+  );
+}
+
+const MAX_SAY = 40_000;
+
+function requireRecord(value: unknown, message: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(message);
+  }
+  return value as Record<string, unknown>;
 }
 
 function requireId(value: unknown, field: string): string {

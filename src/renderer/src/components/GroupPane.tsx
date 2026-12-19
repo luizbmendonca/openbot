@@ -8,13 +8,20 @@ import {
   type GroupPreviewParticipant,
   type InviteResult,
   isVoiceProviderAvailable,
+  memberLabel,
+  NO_RESPONSE_LABEL,
+  originLabel,
   type Participation,
   type ParticipationKind,
+  type Round,
+  type Utterance,
 } from "../../../shared/groups";
 import type { AgentModelId, AgentModelOption } from "../../../shared/ipc";
 import { AGENT_PROVIDERS, providerOfModel } from "../../../shared/providers";
-import type { BotProfile } from "../data";
+import { accentForAvatarColor, type BotMessage, type BotProfile, formatTime } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
+import { ComposerEditor } from "./ComposerEditor";
+import { MessageList } from "./MessageList";
 import { GroupMark, groupStateLabel, SidebarToggleIcon } from "./Sidebar";
 
 interface GroupPaneProps {
@@ -32,16 +39,69 @@ interface GroupPaneProps {
   onRename: (title: string) => Promise<void>;
   onDelete: () => Promise<void>;
   onInvite: (kind: ParticipationKind, botId: string) => Promise<InviteResult>;
+  onOpenLink?: (url: string) => void;
 }
 
 function kindLabel(kind: ParticipationKind): string {
   return kind === "agent-conversation" ? "Conversation" : "Agent";
 }
 
-function participantLabel(participation: Pick<Participation, "kind" | "identity">): string {
-  return participation.kind === "agent-conversation"
-    ? `${participation.identity.name} · conversation`
-    : participation.identity.name;
+const participantLabel = memberLabel;
+
+/** The round still open (running or paused), if any. */
+function openRoundOf(group: Group | null): Round | null {
+  const round = group?.rounds.at(-1);
+  return round && (round.state === "running" || round.state === "paused") ? round : null;
+}
+
+/** "This round: 3 messages · 2,560 tokens · cost unknown". */
+export function roundUsageText(round: Round): string {
+  const usage = round.usage;
+  const parts = [`${usage.utterances} ${usage.utterances === 1 ? "reply" : "replies"}`];
+  const tokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+  if (usage.inputTokens === null && usage.outputTokens === null) parts.push("tokens unknown");
+  else {
+    const unknown = usage.unreportedCalls > 0 ? ` (${usage.unreportedCalls} not reported)` : "";
+    parts.push(`${tokens.toLocaleString("en-US")} tokens${unknown}`);
+  }
+  parts.push(usage.costUsd === null ? "cost unknown" : `$${usage.costUsd.toFixed(2)}`);
+  return `This round: ${parts.join(" · ")}`;
+}
+
+/** A group's messages for the shared message list, in sequence order. */
+function groupMessages(group: Group): BotMessage[] {
+  return [...group.utterances]
+    .filter((item) => item.state !== "discarded")
+    .sort((left, right) => left.seq - right.seq)
+    .map((item) => ({
+      id: item.id,
+      author: item.author.kind === "person" ? "you" : "bot",
+      body: item.state === "no-response" ? NO_RESPONSE_LABEL : item.text,
+      time: formatTime(item.createdAt),
+      kind: "text",
+      status: "completed",
+      ...(item.state === "no-response" ? { itemType: "notice" } : {}),
+    }));
+}
+
+/** Participations as mention candidates: by participation id, never by agent. */
+function mentionCandidates(group: Group | null, agents: BotProfile[]): BotProfile[] {
+  return (group?.participations ?? [])
+    .filter((item) => item.removedAt === null)
+    .map((item) => {
+      const agent = agents.find((candidate) => candidate.id === item.botId);
+      return {
+        ...(agent ?? ({} as BotProfile)),
+        id: item.id,
+        name: memberLabel(item),
+        role: item.identity.role,
+        avatarShape: item.identity.avatarShape,
+        avatarColor: item.identity.avatarColor,
+        accent: accentForAvatarColor(item.identity.avatarColor),
+        setup: null,
+        kind: undefined,
+      };
+    });
 }
 
 function modelName(model: AgentModelId, options: AgentModelOption[]): string {
@@ -61,6 +121,26 @@ export function GroupPane(props: GroupPaneProps) {
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [preview, setPreview] = createSignal<GroupPreview | null>(null);
   const [addChoice, setAddChoice] = createSignal("");
+  const [draft, setDraft] = createSignal("");
+  const api = () => window.openbot.groups;
+
+  const round = createMemo(() => openRoundOf(props.group));
+  const lastRound = createMemo(() => props.group?.rounds.at(-1) ?? null);
+  const messages = createMemo(() => (props.group ? groupMessages(props.group) : []));
+  const candidates = createMemo(() => mentionCandidates(props.group, props.agents));
+  const canStart = createMemo(
+    () => !round() && Boolean(preview()?.participants.some((entry) => entry.available)),
+  );
+  /** Who is answering now, if anyone. */
+  const speaking = createMemo(() => {
+    const current = round();
+    const call = current?.callId
+      ? props.group?.calls.find((item) => item.id === current.callId)
+      : undefined;
+    return call
+      ? props.group?.participations.find((item) => item.id === call.participationId)
+      : undefined;
+  });
 
   const active = createMemo(
     () => props.group?.participations.filter((item) => item.removedAt === null) ?? [],
@@ -103,6 +183,86 @@ export function GroupPane(props: GroupPaneProps) {
     } finally {
       setBusy(false);
     }
+  }
+
+  function control(action: () => Promise<Group>) {
+    void run(async () => props.onGroupChanged(await action()));
+  }
+
+  function start() {
+    control(() => api().start({ groupId: props.groupId, startKey: crypto.randomUUID() }));
+  }
+
+  function send() {
+    const text = draft().trim();
+    if (!text) return;
+    void run(async () => {
+      props.onGroupChanged(
+        await api().say({ groupId: props.groupId, text, clientId: crypto.randomUUID() }),
+      );
+      setDraft("");
+    });
+  }
+
+  function utteranceOf(messageId: string): Utterance | undefined {
+    return props.group?.utterances.find((item) => item.id === messageId);
+  }
+
+  function speakerOf(message: BotMessage) {
+    const utterance = utteranceOf(message.id);
+    if (utterance?.author.kind !== "participant") return null;
+    const { participationId } = utterance.author;
+    const participation = props.group?.participations.find((item) => item.id === participationId);
+    const quoted = utterance.quoteUtteranceId ? utteranceOf(utterance.quoteUtteranceId) : undefined;
+    const quotedName =
+      quoted?.author.kind === "participant"
+        ? quoted.author.name
+        : quoted?.author.kind === "person"
+          ? "You"
+          : "";
+    const failed = utterance.state === "no-response";
+    const retryable = failed && round()?.failedCallId === utterance.id;
+    return (
+      <div class="group-speaker">
+        <Show when={participation}>
+          {(item) => (
+            <AgentAvatar shape={item().identity.avatarShape} color={item().identity.avatarColor} />
+          )}
+        </Show>
+        <strong class="group-speaker-name">
+          {participation ? originLabel(participation) : utterance.author.name}
+        </strong>
+        <Show when={quoted}>
+          {(item) => (
+            <span class="group-speaker-quote">
+              Replying to {quotedName}: “{item().text.slice(0, 90)}
+              {item().text.length > 90 ? "…" : ""}”
+            </span>
+          )}
+        </Show>
+        <Show when={utterance.toolsUsed.length > 0}>
+          <span class="group-speaker-tools">Used: {utterance.toolsUsed.join(", ")}</span>
+        </Show>
+        <Show when={retryable}>
+          <span class="group-speaker-actions">
+            <button
+              type="button"
+              disabled={busy()}
+              onClick={() => control(() => api().retry(props.groupId, utterance.id))}
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              disabled={busy()}
+              onClick={() => control(() => api().skip(props.groupId))}
+            >
+              Skip
+            </button>
+          </span>
+        </Show>
+      </div>
+    );
   }
 
   function startRename() {
@@ -209,6 +369,26 @@ export function GroupPane(props: GroupPaneProps) {
         <div class="conversation-header-actions no-drag">
           <Show when={props.group}>
             {(group) => <span class="group-state">{groupStateLabel(group().state)}</span>}
+          </Show>
+          <Show when={round()?.state === "running"}>
+            <button
+              type="button"
+              class="group-header-button"
+              disabled={busy()}
+              onClick={() => control(() => api().pause(props.groupId))}
+            >
+              Pause
+            </button>
+          </Show>
+          <Show when={round()?.state === "paused"}>
+            <button
+              type="button"
+              class="group-header-button"
+              disabled={busy()}
+              onClick={() => control(() => api().resume(props.groupId))}
+            >
+              Resume
+            </button>
           </Show>
           <button type="button" class="group-header-button" onClick={startRename}>
             Rename
@@ -436,14 +616,79 @@ export function GroupPane(props: GroupPaneProps) {
               <button
                 type="button"
                 class="group-start"
-                disabled
-                title="Starting a group is not available yet."
+                disabled={!canStart() || busy()}
+                title={
+                  round()
+                    ? "A round is open: pause or resume it."
+                    : canStart()
+                      ? "Start a round: each participant may speak, one at a time."
+                      : "No participant can speak yet."
+                }
+                onClick={start}
               >
                 Start
               </button>
             </section>
           )}
         </Show>
+
+        <Show when={messages().length > 0}>
+          <section class="group-section group-conversation" aria-label="Group conversation">
+            <div class="group-messages">
+              <MessageList
+                messages={messages()}
+                bots={candidates()}
+                onSelectAgent={() => undefined}
+                onOpenLink={(url) => props.onOpenLink?.(url)}
+                onPreview={() => undefined}
+                onAttachmentAction={() => undefined}
+                speaker={speakerOf}
+              />
+            </div>
+          </section>
+        </Show>
+        <Show when={speaking()}>
+          {(participation) => (
+            <p class="group-speaking" role="status">
+              <span>{originLabel(participation())} is answering…</span>
+              <button
+                type="button"
+                disabled={busy()}
+                onClick={() => control(() => api().skip(props.groupId))}
+              >
+                Skip
+              </button>
+            </p>
+          )}
+        </Show>
+        <Show when={lastRound()}>
+          {(current) => (
+            <p class="group-usage group-muted" role="note">
+              {roundUsageText(current())}
+            </p>
+          )}
+        </Show>
+      </div>
+
+      <div class="group-composer composer">
+        <ComposerEditor
+          botId={props.groupId}
+          bots={candidates()}
+          value={draft()}
+          placeholder="Message the group. Type @ to ask someone."
+          ariaLabel="Message the group"
+          disabled={busy() || active().length === 0}
+          onValueChange={setDraft}
+          onSubmit={send}
+        />
+        <button
+          type="button"
+          class="group-send"
+          disabled={busy() || !draft().trim()}
+          onClick={send}
+        >
+          Send
+        </button>
       </div>
 
       <Show when={confirmDelete()}>

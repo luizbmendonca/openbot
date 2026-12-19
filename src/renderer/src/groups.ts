@@ -1,10 +1,11 @@
 import { createSignal, onCleanup } from "solid-js";
-import type {
-  Group,
-  GroupSummary,
-  InviteResult,
-  InviteTarget,
-  ParticipationKind,
+import {
+  type Group,
+  type GroupSummary,
+  type InviteResult,
+  type InviteTarget,
+  type ParticipationKind,
+  summarizeGroup,
 } from "../../shared/groups";
 
 /** An "Add to group…" request: which agent, and which participation the person started from. */
@@ -25,12 +26,18 @@ export function createGroupsState() {
   const [reviewParticipationId, setReviewParticipationId] = createSignal<string | null>(null);
   const [addRequest, setAddRequest] = createSignal<AddToGroupRequest | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+  /** What the list says about the groups file (set aside, unreadable); null when it is fine. */
+  const [notice, setNotice] = createSignal<string | null>(null);
 
   const api = () => window.openbot.groups;
 
   void Promise.resolve()
     .then(() => api().list())
     .then((list) => setGroups(list ?? []))
+    .catch(() => undefined);
+  void Promise.resolve()
+    .then(() => api().status?.())
+    .then((status) => setNotice(status?.notice ?? null))
     .catch(() => undefined);
   let unsubscribe: (() => void) | undefined;
   try {
@@ -46,19 +53,17 @@ export function createGroupsState() {
   onCleanup(() => unsubscribe?.());
 
   function applyGroup(group: Group) {
-    if (group.id === activeGroupId()) setActiveGroup(group);
+    // A late answer never replaces a newer version of the open group.
+    const shown = activeGroup();
+    if (
+      group.id === activeGroupId() &&
+      (shown?.id !== group.id || shown.revision <= group.revision)
+    ) {
+      setActiveGroup(group);
+    }
     setGroups((current) => {
       const others = current.filter((item) => item.id !== group.id);
-      const existing = current.find((item) => item.id === group.id);
-      const summary: GroupSummary = {
-        id: group.id,
-        title: group.title,
-        state: group.state,
-        preview: existing?.preview ?? "No messages yet",
-        participantCount: group.participations.filter((item) => item.removedAt === null).length,
-        createdAt: group.createdAt,
-        updatedAt: group.updatedAt,
-      };
+      const summary: GroupSummary = summarizeGroup(group);
       return [summary, ...others];
     });
   }
@@ -111,8 +116,15 @@ export function createGroupsState() {
     return result;
   }
 
+  /** Round controls: each returns the changed group, applied at once. */
+  async function control(action: () => Promise<Group>) {
+    applyGroup(await action());
+  }
+
   return {
     groups,
+    notice,
+    control,
     activeGroupId,
     activeGroup,
     reviewParticipationId,

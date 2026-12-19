@@ -412,6 +412,7 @@ export function toConnectionTool(tool: OriginTool): ConnectionTool {
     name: tool.name,
     description: tool.description,
     ...(tool.writes ? { writes: true } : {}),
+    ...(!tool.writes && tool.readOnly === true ? { readOnly: true } : {}),
     ...(inputSchema ? { inputSchema } : {}),
   };
 }

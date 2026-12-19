@@ -18,6 +18,13 @@
 //   then openbot.research with route "agent" and Lia's id for the fourth supplier (page D); that
 //   child reads D and submits one finding. A parent whose instructions carry a thread prompt
 //   (<thread_prompt>) answers in bullet points.
+// - a group voice (a thread whose instructions say "Group voice:"): one read-only turn answered
+//   with the group JSON contract {say, quote, next, pass}. By default it says one line naming
+//   itself, quotes the newest group message it was shown and, when the question asks about the
+//   weather ("weather" or "tempo"), first reports a web search. It passes once it has already
+//   spoken since the person's last message. Control "voice": "hold" keeps the turn working until
+//   it is interrupted or the mode changes, "fail" ends it failed. Control "voiceReplies"
+//   ({ "<Name>": { say, quote, next, pass } }) replaces a voice's answer.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
 // OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
 const fs = require("node:fs");
@@ -153,6 +160,10 @@ const LATE_SUBMIT = {
 
 const researchThreads = new Set();
 const stepThreads = new Set();
+/** Group voice threads: threadId -> the voice's name, from its instructions. */
+const voiceThreads = new Map();
+/** turnId -> { threadId, done } for group voice turns */
+const voiceTurns = new Map();
 /** turnId -> { threadId, done } for workflow step turns */
 const stepTurns = new Map();
 /** Parent turns held by control parent "hold": turnId -> true until interrupted. */
@@ -217,6 +228,86 @@ function startStepTurn(message) {
     });
   };
   setTimeout(poll, 150);
+}
+
+/** The group voice's answer to its prompt, following the group JSON contract. */
+function voiceAnswer(name, prompt) {
+  const override = control().voiceReplies?.[name];
+  if (override) return { say: "", quote: null, next: null, pass: false, ...override };
+  const history = prompt.split("Recent group messages")[1] || "";
+  const ids = [...history.matchAll(/<group_material from="([^"]*)" id="([^"]+)">/g)];
+  const last = ids.at(-1);
+  const afterPerson = ids.slice(ids.map((match) => match[1]).lastIndexOf("Person") + 1);
+  if (afterPerson.some((match) => match[1].startsWith(name))) {
+    return { say: "", quote: null, next: null, pass: true };
+  }
+  const question = (prompt.split("Open question:")[1] || "").trim();
+  const topic =
+    question
+      .replace(/<[^>]+>/g, "")
+      .trim()
+      .split("\n")[0] || "the shared material";
+  return {
+    say: `${name} here, on: ${topic.slice(0, 120)}`,
+    quote: last && last[1] !== "Person" ? last[2] : null,
+    next: null,
+    pass: false,
+  };
+}
+
+/** A group voice: one turn answered with the JSON contract, unless held or failed. */
+function startVoiceTurn(message) {
+  const threadId = message.params.threadId;
+  const turnId = nextId("voice-turn");
+  const turn = { threadId, done: false };
+  voiceTurns.set(turnId, turn);
+  const name = voiceThreads.get(threadId);
+  const prompt = (message.params.input || []).map((part) => part.text || "").join("\n");
+  write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+  write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+  const poll = () => {
+    if (turn.done) return;
+    const mode = control().voice || "reply";
+    if (mode === "hold") {
+      setTimeout(poll, 100);
+      return;
+    }
+    turn.done = true;
+    write({
+      method: "thread/tokenUsage/updated",
+      params: {
+        threadId,
+        turnId,
+        tokenUsage: { total: { inputTokens: 1200, outputTokens: 80, totalTokens: 1280 } },
+      },
+    });
+    if (mode === "fail") {
+      write({
+        method: "turn/completed",
+        params: {
+          threadId,
+          turn: { id: turnId, status: "failed", error: { message: "rate limited" } },
+        },
+      });
+      return;
+    }
+    if (/weather|tempo/i.test(prompt.split("Open question:")[1] || "")) {
+      write({
+        method: "item/completed",
+        params: {
+          threadId,
+          turnId,
+          item: { type: "webSearch", id: `search-${turnId}`, query: "weather friday" },
+        },
+      });
+    }
+    agentMessage(threadId, turnId, JSON.stringify(voiceAnswer(name, prompt)));
+    write({
+      method: "turn/completed",
+      params: { threadId, turn: { id: turnId, status: "completed" } },
+    });
+  };
+  setTimeout(poll, 50);
 }
 
 function agentMessage(threadId, turnId, text, suffix = "") {
@@ -531,6 +622,9 @@ function handle(message) {
         researchThreads.add(threadId);
       } else if (String(params.developerInstructions || "").includes("Workflow step session")) {
         stepThreads.add(threadId);
+      } else if (String(params.developerInstructions || "").includes("Group voice:")) {
+        const named = /you are (.+?)(?: ·|,| one voice)/.exec(String(params.developerInstructions));
+        voiceThreads.set(threadId, named ? named[1].trim() : "Voice");
       }
       return write({ id, result: { thread: { id: threadId, turns: [] } } });
     }
@@ -558,9 +652,12 @@ function handle(message) {
     case "turn/start":
       if (researchThreads.has(params.threadId)) return startResearchTurn(message);
       if (stepThreads.has(params.threadId)) return startStepTurn(message);
+      if (voiceThreads.has(params.threadId)) return startVoiceTurn(message);
       return startParentTurn(message);
     case "turn/interrupt": {
       write({ id, result: {} });
+      const voice = voiceTurns.get(params.turnId);
+      if (voice) voice.done = true;
       const step = stepTurns.get(params.turnId);
       if (step) {
         // A stuck step never ends, whatever it is told.

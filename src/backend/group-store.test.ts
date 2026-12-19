@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -129,20 +129,104 @@ describe("GroupStore", () => {
       startKey: "k",
       generation: 0,
       eligibleParticipationIds: [],
+      mentionOnly: false,
+      questionVersion: 1,
       maxUtterances: 3,
       state: "running",
-      callId: null,
-      usage: { utterances: 0, inputTokens: null, outputTokens: null, costUsd: null },
+      callId: "c2",
+      failedCallId: null,
+      usage: {
+        utterances: 0,
+        inputTokens: null,
+        outputTokens: null,
+        costUsd: null,
+        unreportedCalls: 0,
+      },
+      stopReason: null,
       createdAt: STAMP,
       endedAt: null,
     });
+    const call = (id: string): Group["calls"][number] => ({
+      id,
+      roundId: "r1",
+      participationId: "p1",
+      generation: 0,
+      questionVersion: 1,
+      state: "running",
+      quoteUtteranceId: null,
+      nextParticipationId: null,
+      error: null,
+      usage: { inputTokens: null, outputTokens: null, costUsd: null },
+      startedAt: STAMP,
+      endedAt: null,
+    });
+    // c1 was published before the crash (its utterance is there); c2 never answered.
+    running.calls.push(call("c1"), call("c2"));
+    running.utterances.push({
+      id: "c1",
+      seq: 1,
+      author: { kind: "participant", participationId: "p1", name: "Bia" },
+      text: "Plan A.",
+      quoteUtteranceId: null,
+      roundId: "r1",
+      generation: 0,
+      excerptIds: [],
+      toolsUsed: [],
+      state: "published",
+      callId: "c1",
+      mentions: [],
+      nextParticipationId: null,
+      error: null,
+      createdAt: STAMP,
+    });
+    running.nextSeq = 2;
     await writeFile(
       join(root, "groups.json"),
       JSON.stringify({ version: GROUP_STATE_VERSION, groups: [running] }),
     );
     const store = new GroupStore(root);
     await store.load();
-    expect(store.state.groups[0]?.state).toBe("paused");
-    expect(store.state.groups[0]?.rounds[0]?.state).toBe("paused");
+    const loaded = store.state.groups[0];
+    expect(loaded?.state).toBe("paused");
+    expect(loaded?.rounds[0]).toMatchObject({ state: "paused", callId: null });
+    // Reconciled by id: no duplicate utterance, and the unanswered call is not published later.
+    expect(loaded?.calls.map((item) => [item.id, item.state])).toEqual([
+      ["c1", "published"],
+      ["c2", "discarded"],
+    ]);
+    expect(loaded?.utterances.map((item) => item.id)).toEqual(["c1"]);
+    const saved = JSON.parse(await readFile(join(root, "groups.json"), "utf8"));
+    expect(saved.groups[0].rounds[0].state).toBe("paused");
+  });
+
+  it("blocks writes when the file cannot be read for any reason but its absence", async () => {
+    // A directory where the file should be: reading fails with EISDIR, not ENOENT.
+    await mkdir(join(root, "groups.json"));
+    const store = new GroupStore(root);
+    await expect(store.load()).rejects.toThrow();
+    expect(store.blocked).not.toBeNull();
+    await expect(
+      store.update((state) => {
+        state.groups.push(group());
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("blocks writes when a corrupt file cannot be moved aside", async () => {
+    await writeFile(join(root, "groups.json"), "{corrupt");
+    const store = new GroupStore(root, {
+      rename: async () => {
+        throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      },
+    });
+    await expect(store.load()).rejects.toThrow("EACCES");
+    expect(store.quarantinedPath).toBeNull();
+    expect(store.blocked?.message).toContain("EACCES");
+    await expect(
+      store.update((state) => {
+        state.groups.push(group());
+      }),
+    ).rejects.toThrow("EACCES");
+    expect(await readFile(join(root, "groups.json"), "utf8")).toBe("{corrupt");
   });
 });
