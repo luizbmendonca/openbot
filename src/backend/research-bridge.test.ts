@@ -513,3 +513,58 @@ describe("ResearchBridge and the guided creation", () => {
     expect(requests).toEqual([]);
   });
 });
+
+describe("ResearchBridge and standalone threads", () => {
+  const THREAD = {
+    ...EXECUTOR,
+    id: "thread-1",
+    name: "Compare suppliers",
+    kind: "thread",
+    acceptsResearch: true,
+  } as BotSummary;
+  const LIA = { ...EXECUTOR, id: "lia", name: "Lia", acceptsResearch: true } as BotSummary;
+
+  function researchTool(args: Record<string, unknown>) {
+    return {
+      threadId: "parent",
+      turnId: "turn",
+      callId: "call",
+      namespace: "openbot",
+      tool: "research",
+      arguments: { question: "Price?", urls: [PAGE], reason: "r", ...args },
+    } as DynamicToolCallParams;
+  }
+
+  it("never routes research to a thread, even one marked as accepting it", async () => {
+    const { client, requests } = fakeClient();
+    const bridge = await setup(client, [EXECUTOR, THREAD]);
+    const outcome = await bridge.handleParentTool(
+      "chief",
+      researchTool({ route: "agent", agentId: THREAD.id }),
+    );
+    expect(outcome).toMatchObject({ success: false });
+    expect(JSON.stringify(outcome)).toContain(`Unknown agent: ${THREAD.id}`);
+    expect(service.board().runs).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  it("lets a thread delegate to a helper and to an agent, at the same time", async () => {
+    const { client } = fakeClient();
+    const bridge = await setup(client, [THREAD, LIA]);
+    const ephemeral = await bridge.handleParentTool(
+      THREAD.id,
+      researchTool({ route: "ephemeral" }),
+    );
+    const byLia = await bridge.handleParentTool(
+      THREAD.id,
+      researchTool({ route: "agent", agentId: LIA.id }),
+    );
+    expect(ephemeral).toMatchObject({ success: true });
+    expect(byLia).toMatchObject({ success: true });
+    const runs = service.board(THREAD.id).runs;
+    expect(runs.map((run) => [run.route, run.executorBotId]).sort()).toEqual([
+      ["agent", LIA.id],
+      ["ephemeral", THREAD.id],
+    ]);
+  });
+});

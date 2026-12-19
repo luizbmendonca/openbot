@@ -38,7 +38,8 @@ import {
  * Complete profile backups (format 2) and their restore.
  *
  * A backup is a ZIP with `manifest.json`, `userData/` (the profile's JSON stores, profile.json,
- * research/, workflows/ and attachment-drafts/) and `workspace/` (~/OpenBot/Bots and ~/OpenBot/Shared). The
+ * research/, workflows/ and attachment-drafts/) and `workspace/` (~/OpenBot/Bots, ~/OpenBot/Threads
+ * and ~/OpenBot/Shared). The
  * Gmail app password is removed. Restoring never deletes the profile in use: it is moved aside to
  * `<userData>.before-restore-<time>` and `~/OpenBot.before-restore-<time>`.
  */
@@ -48,8 +49,11 @@ export const BACKUP_FORMAT = "bastion-profile-backup";
 export const BACKUP_MANIFEST_ENTRY = "manifest.json";
 const USER_DATA_PREFIX = "userData";
 const WORKSPACE_PREFIX = "workspace";
-/** ~/OpenBot folders a backup carries. Downloads stays out: the browser's files, not the agents'. */
-export const WORKSPACE_FOLDERS = ["Bots", "Shared"] as const;
+/**
+ * ~/OpenBot folders a backup carries. Downloads stays out: the browser's files, not the agents'.
+ * A backup from before Threads has no Threads folder: restoring it leaves none.
+ */
+export const WORKSPACE_FOLDERS = ["Bots", "Threads", "Shared"] as const;
 export const RESTORE_PENDING_FILE = "restore-pending.json";
 const RESTORE_STAGING_PREFIX = "restore-staging-";
 const RESTORE_FAILED_PREFIX = "restore-failed-";
@@ -87,7 +91,7 @@ export const BACKUP_INCLUDES = [
   "Routines, research and connectors",
   "Email sends and the connected Gmail address's history (without its app password)",
   "Setup and browser tabs",
-  "Agent workspaces (~/OpenBot/Bots) and shared files (~/OpenBot/Shared)",
+  "Agent workspaces (~/OpenBot/Bots), thread workspaces (~/OpenBot/Threads) and shared files (~/OpenBot/Shared)",
 ] as const;
 
 export const BACKUP_EXCLUDES = [
@@ -178,13 +182,13 @@ export async function writeProfileBackup(
   const entryCount = files.length + directories.length + 1;
   if (entryCount > maxEntries) {
     throw new BackupError(
-      `This backup would hold ${formatCount(entryCount)} files; the limit is ${formatCount(maxEntries)}. Move large repositories out of ~/OpenBot/Bots or Shared and try again.`,
+      `This backup would hold ${formatCount(entryCount)} files; the limit is ${formatCount(maxEntries)}. Move large repositories out of ~/OpenBot/Bots, Threads or Shared and try again.`,
     );
   }
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   if (totalBytes > limits.maxTotalBytes) {
     throw new BackupError(
-      `Your ${APP_NAME} data is ${formatBytes(totalBytes)}, more than a backup can hold (${formatBytes(limits.maxTotalBytes)}). Move large files out of ~/OpenBot/Bots and ~/OpenBot/Shared, then try again.`,
+      `Your ${APP_NAME} data is ${formatBytes(totalBytes)}, more than a backup can hold (${formatBytes(limits.maxTotalBytes)}). Move large files out of ~/OpenBot/Bots, ~/OpenBot/Threads and ~/OpenBot/Shared, then try again.`,
     );
   }
 
@@ -349,7 +353,7 @@ export interface StagedRestore {
   manifest: BackupManifest;
   /** Where the profile in use will be moved: a sibling of userData. */
   asideUserDataDir: string;
-  /** Where ~/OpenBot/Bots and Shared will be moved. */
+  /** Where ~/OpenBot/Bots, Threads and Shared will be moved. */
   asideWorkspaceDir: string;
 }
 
@@ -543,7 +547,7 @@ async function sha256Of(path: string): Promise<string> {
 //   staged        Written by the running app after the person confirmed; nothing moved yet.
 //   moving-aside  Each profile item (PROFILE_STORES files, profile.json, research/,
 //                 attachment-drafts/) moves from userData to <userData>.before-restore-<time>,
-//                 then ~/OpenBot/Bots and Shared to ~/OpenBot.before-restore-<time>. An item still
+//                 then ~/OpenBot/Bots, Threads and Shared to ~/OpenBot.before-restore-<time>. An item still
 //                 at its source was not moved yet.
 //   moving-in     Each item moves from the staging folder into userData and ~/OpenBot. Anything
 //                 at a target in this phase came from the staging folder: the originals already
@@ -991,7 +995,7 @@ export function restoreConfirmation(
   return {
     message: `Restore the backup from ${created}?`,
     detail: [
-      `${APP_NAME} will restart and replace your agents, conversations, routines, research and email history with the backup (${APP_NAME} ${staged.manifest.appVersion}), and ${basename(workspaceRoot)}/Bots and Shared with its files.`,
+      `${APP_NAME} will restart and replace your agents, conversations, routines, research and email history with the backup (${APP_NAME} ${staged.manifest.appVersion}), and ${basename(workspaceRoot)}/Bots, Threads and Shared with its files.`,
       `Your current data will be kept in ${staged.asideUserDataDir} and ${staged.asideWorkspaceDir}. Nothing is deleted.`,
       "After the restore, connect Gmail again: backups never carry its app password.",
     ].join("\n\n"),
