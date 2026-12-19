@@ -2,7 +2,7 @@
 
 A workflow continues the work after a routine replies: another agent receives the routine's reply
 with your request, and what it answers is kept in Results. Open **Workflows** and **Results** from
-the account menu.
+the side menu at the left edge of the window.
 
 Workflows run only while Bastion is open. A routine reply that arrives while it is closed does not
 start a run, and nothing is caught up later.

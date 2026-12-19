@@ -113,95 +113,6 @@ textarea {
   line-height: 1.55;
 }
 
-.provider-picker {
-  min-width: 0;
-  margin: 0;
-  border: 0;
-  padding: 0;
-}
-
-.provider-picker-standalone {
-  margin-top: 24px;
-}
-
-.provider-picker-label {
-  margin-bottom: 7px;
-  padding: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 560;
-}
-
-.provider-picker-list {
-  overflow: hidden;
-  border: 1px solid var(--openbot-line-strong);
-  border-radius: 10px;
-  background: #101010;
-}
-
-.provider-picker-option {
-  min-height: 44px;
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  color: var(--text-primary);
-  cursor: pointer;
-}
-
-.provider-picker-option + .provider-picker-option {
-  border-top: 1px solid var(--openbot-line);
-}
-
-.provider-picker-option:hover:not(.provider-picker-option-unavailable),
-.provider-picker-option:focus-within {
-  background: rgba(255, 255, 255, 0.045);
-}
-
-.provider-picker-option-selected {
-  background: rgba(255, 255, 255, 0.035);
-}
-
-.provider-picker-option-unavailable {
-  color: rgba(255, 255, 255, 0.48);
-  cursor: default;
-}
-
-.provider-picker-option-selectable-unavailable {
-  cursor: pointer;
-}
-
-.provider-picker-option-selectable-unavailable:hover {
-  background: rgba(255, 255, 255, 0.045);
-}
-
-.provider-picker-option input {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: #e8e8e6;
-}
-
-.provider-picker-identity {
-  display: grid;
-  min-width: 0;
-}
-
-.provider-picker-name,
-.provider-picker-email,
-.provider-picker-detail {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.provider-picker-name {
-  font-size: 13px;
-  font-weight: 530;
-  line-height: 18px;
-}
-
 .provider-beta-badge {
   display: inline-block;
   margin-left: 6px;
@@ -214,19 +125,6 @@ textarea {
   line-height: 14px;
   vertical-align: 1px;
   cursor: help;
-}
-
-.provider-picker-email {
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 15px;
-}
-
-.provider-picker-detail {
-  color: var(--text-muted);
-  font-size: 10px;
-  line-height: 14px;
-  opacity: 0.8;
 }
 
 .provider-picker-status {
@@ -259,13 +157,6 @@ textarea {
 .provider-picker-status-not-installed i,
 .provider-picker-status-error i {
   background: rgba(255, 255, 255, 0.25);
-}
-
-.provider-picker-hint {
-  margin: 7px 0 0;
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 16px;
 }
 
 .mac-permission-copy {
@@ -426,6 +317,28 @@ textarea {
   line-height: 18px;
 }
 
+.providers-section-count {
+  margin-left: 7px;
+  border-radius: 999px;
+  padding: 1px 7px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.initial-setup-actions-summary {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.initial-setup-summary {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .provider-card-list {
   margin: 0;
   padding: 0;
@@ -580,6 +493,16 @@ textarea {
   border-radius: 8px;
   background: #0a0a0a;
   padding: 5px 5px 5px 10px;
+}
+
+.provider-card-message code {
+  border-radius: 4px;
+  padding: 0 4px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.95em;
+  overflow-wrap: anywhere;
 }
 
 .provider-command code {
@@ -900,7 +823,9 @@ textarea:focus-visible {
   width: 100%;
   height: 100%;
   margin: 0;
-  grid-template-columns: var(--left-panel-width, 275px) 0 minmax(0, 1fr);
+  --nav-rail-width: 52px;
+
+  grid-template-columns: var(--nav-rail-width) var(--left-panel-width, 275px) 0 minmax(0, 1fr);
   overflow: hidden;
   border: 0;
   border-radius: 0;
@@ -909,7 +834,95 @@ textarea:focus-visible {
 }
 
 .app-frame-sidebar-collapsed {
-  grid-template-columns: 0 0 minmax(0, 1fr);
+  grid-template-columns: var(--nav-rail-width) 0 0 minmax(0, 1fr);
+}
+
+/* Panels open beside the rail so it stays in reach; the email dialog still covers the window. */
+.app-frame > .initial-setup-screen:not(.email-send-screen) {
+  left: var(--nav-rail-width);
+}
+
+.nav-rail {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  background: var(--openbot-sidebar);
+}
+
+/* Room for the macOS traffic lights. */
+.nav-rail-drag {
+  width: 100%;
+  height: 44px;
+  flex: 0 0 auto;
+}
+
+.nav-rail-items {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.nav-rail-item {
+  position: relative;
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--openbot-muted);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.nav-rail-item:hover {
+  background: var(--openbot-hover);
+  color: var(--openbot-white);
+}
+
+.nav-rail-item[aria-current="page"] {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--openbot-white);
+}
+
+.nav-rail-item:active {
+  transform: scale(0.96);
+}
+
+.nav-rail-item:focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.35);
+  outline-offset: 1px;
+}
+
+.nav-rail-icon {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.nav-rail-badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 16px;
+  border-radius: 999px;
+  padding: 0 4px;
+  background: #c9a14a;
+  color: #101010;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
 }
 
 .panel-resizer {
@@ -1090,11 +1103,15 @@ textarea {
   stroke-width: 1.35;
 }
 
+/*
+ * Inside the conversation column, which starts after the 52px rail. The macOS traffic lights
+ * end near x 70 of the window, 18px into the column; 22px clears them.
+ */
 .sidebar-restore-button {
   position: absolute;
   z-index: 100;
   top: 6px;
-  left: 74px;
+  left: 22px;
   color: var(--openbot-muted);
 }
 
@@ -1893,7 +1910,7 @@ textarea {
 .account-popover {
   position: fixed;
   bottom: 56px;
-  left: 8px;
+  left: calc(var(--nav-rail-width, 0px) + 8px);
   width: min(218px, calc(var(--left-panel-width, 275px) - 16px));
   z-index: 80;
   overflow: hidden;
@@ -2017,7 +2034,7 @@ textarea {
 .conversation-panel {
   position: relative;
   display: flex;
-  grid-column: 3;
+  grid-column: 4;
   grid-row: 1;
   min-width: 0;
   flex-direction: column;
@@ -2036,8 +2053,9 @@ textarea {
   background: transparent;
 }
 
+/* The title starts after the restore button: 22px + 28px button + 8px gap. */
 .app-frame-sidebar-collapsed .conversation-header {
-  padding-left: 112px;
+  padding-left: 58px;
 }
 
 .conversation-title[aria-label="View agent settings"]:hover {
@@ -2530,25 +2548,6 @@ textarea {
   border: 1px solid rgba(255, 255, 255, 0.11);
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.045);
-}
-
-.provider-picker-embedded {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
-}
-
-.provider-picker-embedded .provider-picker-list {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-.provider-picker-embedded .provider-picker-option {
-  min-height: 39px;
-  padding: 7px 12px;
-}
-
-.provider-picker-embedded .provider-picker-option + .provider-picker-option {
-  border-color: rgba(255, 255, 255, 0.075);
 }
 
 .agent-settings-model-option {
@@ -5722,17 +5721,6 @@ textarea {
 .missed-runs-notice-dismiss:hover {
   background: var(--openbot-hover);
   color: var(--text-primary);
-}
-
-.account-menu-badge {
-  margin-left: auto;
-  border-radius: 999px;
-  padding: 0 7px;
-  background: #c9a14a;
-  color: #101010;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 18px;
 }
 
 .routine-days {

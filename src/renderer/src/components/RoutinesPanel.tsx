@@ -283,7 +283,6 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
       <section
         class="initial-setup connections-panel routines-panel"
         role="dialog"
-        aria-modal="true"
         aria-labelledby="routines-title"
       >
         <header class="initial-setup-header">
@@ -746,7 +745,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
             <Show when={scoped()}>
               <p class="connections-note" id="routine-agent-locked">
                 Routines here belong to this agent. To move one to another agent, use Routines in
-                the account menu.
+                the side menu.
               </p>
             </Show>
             <label>

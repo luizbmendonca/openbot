@@ -133,7 +133,7 @@ describe("ProvidersPanel", () => {
         .map((item) => item.getAttribute("aria-labelledby"));
     expect(ids("Connected")).toEqual(["provider-codex-name", "provider-grok-name"]);
     expect(ids("Not checked yet")).toEqual(["provider-copilot-name"]);
-    expect(ids("Add a provider")).toEqual(["provider-claude-name", "provider-gemini-name"]);
+    expect(ids("Add more providers")).toEqual(["provider-claude-name", "provider-gemini-name"]);
 
     const codex = card("Connected", "Codex");
     expect(codex).toHaveTextContent("Connected");
@@ -144,9 +144,9 @@ describe("ProvidersPanel", () => {
     ).toBeInTheDocument();
     expect(within(card("Connected", "Grok")).getByText("Authorized by @synthetic")).toBeVisible();
 
-    expect(card("Add a provider", "Claude")).toHaveTextContent("Not installed");
-    expect(card("Add a provider", "Claude")).toHaveTextContent("Claude CLI was not found.");
-    expect(card("Add a provider", "Gemini")).toHaveTextContent("Sign in required");
+    expect(card("Add more providers", "Claude")).toHaveTextContent("Not installed");
+    expect(card("Add more providers", "Claude")).toHaveTextContent("Claude CLI was not found.");
+    expect(card("Add more providers", "Gemini")).toHaveTextContent("Sign in required");
   });
 
   it("labels beta providers with the Beta badge and its note", () => {
@@ -154,7 +154,7 @@ describe("ProvidersPanel", () => {
 
     for (const [section, name] of [
       ["Connected", "Grok"],
-      ["Add a provider", "Gemini"],
+      ["Add more providers", "Gemini"],
     ] as const) {
       const item = card(section, name);
       expect(within(item).getByText("Beta")).toBeInTheDocument();
@@ -166,7 +166,7 @@ describe("ProvidersPanel", () => {
   it("shows the steps to connect a provider with the commands for macOS and Linux", async () => {
     renderPanel({ platform: "darwin" });
 
-    const claude = card("Add a provider", "Claude");
+    const claude = card("Add more providers", "Claude");
     const connect = within(claude).getByRole("button", { name: "Connect Claude" });
     expect(connect).toHaveAttribute("aria-expanded", "false");
     await fireEvent.click(connect);
@@ -186,10 +186,10 @@ describe("ProvidersPanel", () => {
     renderPanel({ platform: "win32" });
 
     for (const [section, name, install, toggle] of [
-      ["Add a provider", "Claude", "irm https://claude.ai/install.ps1 | iex", "Connect"],
+      ["Add more providers", "Claude", "irm https://claude.ai/install.ps1 | iex", "Connect"],
       ["Not checked yet", "GitHub Copilot", "winget install GitHub.Copilot", "How to connect"],
       [
-        "Add a provider",
+        "Add more providers",
         "Gemini",
         "irm https://antigravity.google/cli/install.ps1 | iex",
         "Connect",
@@ -206,7 +206,7 @@ describe("ProvidersPanel", () => {
   it("signs in to Gemini with agy acp --login, or by running agy", async () => {
     renderPanel();
 
-    const gemini = card("Add a provider", "Gemini");
+    const gemini = card("Add more providers", "Gemini");
     await fireEvent.click(within(gemini).getByRole("button", { name: "Connect Gemini" }));
     const steps = within(gemini).getByRole("list", { name: "Steps to connect Gemini" });
     expect(
@@ -231,7 +231,7 @@ describe("ProvidersPanel", () => {
       ),
     });
 
-    const copilot = card("Add a provider", "GitHub Copilot");
+    const copilot = card("Add more providers", "GitHub Copilot");
     await fireEvent.click(within(copilot).getByRole("button", { name: "Connect GitHub Copilot" }));
     const steps = within(copilot).getByRole("list", { name: "Steps to connect GitHub Copilot" });
     expect(steps).toHaveTextContent("Update Copilot CLI in PowerShell");
@@ -247,7 +247,7 @@ describe("ProvidersPanel", () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     renderPanel();
 
-    const claude = card("Add a provider", "Claude");
+    const claude = card("Add more providers", "Claude");
     await fireEvent.click(within(claude).getByRole("button", { name: "Connect Claude" }));
     await fireEvent.click(
       within(claude).getByRole("button", { name: "Copy Claude install command" }),
@@ -272,7 +272,7 @@ describe("ProvidersPanel", () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     renderPanel();
 
-    const claude = card("Add a provider", "Claude");
+    const claude = card("Add more providers", "Claude");
     await fireEvent.click(within(claude).getByRole("button", { name: "Connect Claude" }));
     const copyInstall = within(claude).getByRole("button", { name: "Copy Claude install command" });
     await fireEvent.click(copyInstall);
@@ -297,7 +297,7 @@ describe("ProvidersPanel", () => {
     Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
     renderPanel();
 
-    const claude = card("Add a provider", "Claude");
+    const claude = card("Add more providers", "Claude");
     await fireEvent.click(within(claude).getByRole("button", { name: "Connect Claude" }));
     const copySignIn = within(claude).getByRole("button", { name: "Copy Claude sign-in command" });
     await fireEvent.click(copySignIn);
@@ -319,7 +319,7 @@ describe("ProvidersPanel", () => {
       retryResult: (id) => ({ id, state: "available", version: "2.1.0", message: null }),
     });
 
-    const claude = card("Add a provider", "Claude");
+    const claude = card("Add more providers", "Claude");
     await fireEvent.click(within(claude).getByRole("button", { name: "Connect Claude" }));
     await fireEvent.click(within(claude).getByRole("button", { name: "Check Claude again" }));
 
@@ -383,11 +383,11 @@ describe("ProvidersPanel", () => {
       },
     });
 
-    const claude = card("Add a provider", "Claude");
+    const claude = card("Add more providers", "Claude");
     await fireEvent.click(within(claude).getByRole("button", { name: "Check Claude again" }));
     await waitFor(() =>
       expect(
-        within(card("Add a provider", "Claude")).getByRole("button", {
+        within(card("Add more providers", "Claude")).getByRole("button", {
           name: "Check Claude again",
         }),
       ).toHaveTextContent("Checking…"),
@@ -400,7 +400,7 @@ describe("ProvidersPanel", () => {
     finish();
     await waitFor(() =>
       expect(
-        within(card("Add a provider", "Claude")).getByRole("button", {
+        within(card("Add more providers", "Claude")).getByRole("button", {
           name: "Check Claude again",
         }),
       ).toHaveTextContent("Check again"),
@@ -447,7 +447,7 @@ describe("ProvidersPanel", () => {
     window.dispatchEvent(new Event("focus"));
     expect(onRetryProvider).not.toHaveBeenCalled();
 
-    const claude = card("Add a provider", "Claude");
+    const claude = card("Add more providers", "Claude");
     await fireEvent.click(within(claude).getByRole("button", { name: "Connect Claude" }));
     window.dispatchEvent(new Event("focus"));
     window.dispatchEvent(new Event("focus"));
@@ -455,7 +455,7 @@ describe("ProvidersPanel", () => {
 
     // Gemini's steps open within Claude's window: Gemini has its own, so it is checked at once.
     now += 1_000;
-    const gemini = card("Add a provider", "Gemini");
+    const gemini = card("Add more providers", "Gemini");
     await fireEvent.click(within(gemini).getByRole("button", { name: "Connect Gemini" }));
     window.dispatchEvent(new Event("focus"));
     await waitFor(() => expect(calls("gemini")).toBe(1));
@@ -482,7 +482,7 @@ describe("ProvidersPanel", () => {
       new Error("Error invoking remote method 'agent:retry-provider': Error: Claude is busy."),
     );
 
-    const claude = card("Add a provider", "Claude");
+    const claude = card("Add more providers", "Claude");
     await fireEvent.click(within(claude).getByRole("button", { name: "Check Claude again" }));
     expect(await within(claude).findByRole("alert")).toHaveTextContent("Claude is busy.");
   });
@@ -498,7 +498,7 @@ describe("ProvidersPanel", () => {
     ).not.toBeInTheDocument();
     // Only connected providers offer Make default.
     expect(
-      within(card("Add a provider", "Claude")).queryByRole("button", {
+      within(card("Add more providers", "Claude")).queryByRole("button", {
         name: /the default for new agents/,
       }),
     ).not.toBeInTheDocument();
@@ -559,5 +559,30 @@ describe("ProvidersPanel", () => {
     } finally {
       window.removeEventListener("keydown", otherHandler);
     }
+  });
+
+  it("lists a provider being checked under Checking, without connect actions", () => {
+    renderPanel({
+      providers: PROVIDERS.map((item) =>
+        item.id === "codex" ? { ...item, state: "checking", email: undefined } : item,
+      ),
+      preferred: null,
+    });
+    const codex = card("Checking", "Codex");
+    expect(codex).toHaveTextContent("Checking");
+    expect(within(codex).queryByRole("button", { name: "Connect Codex" })).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "Not checked yet" })).queryByRole("listitem", {
+        name: "Codex",
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the quoted commands of a provider message as code", () => {
+    renderPanel();
+    const gemini = card("Add more providers", "Gemini");
+    const code = gemini.querySelector(".provider-card-message code");
+    expect(code).toHaveTextContent(/^agy$/);
+    expect(gemini).toHaveTextContent("Run agy in a terminal and sign in with your Google account.");
   });
 });

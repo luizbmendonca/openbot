@@ -36,6 +36,7 @@ import { EmailSendDialog } from "./components/EmailSendDialog";
 import { EmailSendStatus } from "./components/EmailSendStatus";
 import { InitialSetup } from "./components/InitialSetup";
 import { MissedRunsNotice } from "./components/MissedRunsNotice";
+import { NavRail, type NavSection } from "./components/NavRail";
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/PanelResizer";
 import { ProvidersPanel } from "./components/ProvidersPanel";
 import { ResultsPanel } from "./components/ResultsPanel";
@@ -624,11 +625,8 @@ export function App() {
     const shown = savedStepSession();
     setSavedStepSession(null);
     if (!shown) return;
-    if (shown.fromResults) setResultsOpen(true);
-    else {
-      setWorkflowRunId(shown.runId);
-      setWorkflowsOpen(true);
-    }
+    if (shown.fromResults) openSection("results");
+    else openSection("workflows", { runId: shown.runId });
   }
 
   function markReplyCompleted(botId: string) {
@@ -959,6 +957,58 @@ export function App() {
     window.localStorage.setItem(LEFT_PANEL_COLLAPSED_STORAGE_KEY, String(collapsed));
   }
 
+  const activeSection = createMemo<NavSection | null>(() => {
+    if (workflowsOpen()) return "workflows";
+    if (routinesOpen()) return "routines";
+    if (resultsOpen()) return "results";
+    if (connectionsOpen()) return "connections";
+    if (providersOpen()) return "providers";
+    if (emailOpen()) return "email";
+    // A saved step session belongs to the section it was opened from.
+    const saved = savedStepSession();
+    if (saved) return saved.fromResults ? "results" : "workflows";
+    return leftPanelCollapsed() ? null : "agents";
+  });
+
+  /**
+   * Shows one rail section, closing whichever other panel is open. Workflows can open on a
+   * routine (its "Use in workflow") or on a run (Results' "Open run").
+   */
+  function openSection(
+    section: Exclude<NavSection, "agents">,
+    workflowStart: { routineId?: string; runId?: string } = {},
+  ) {
+    batch(() => {
+      setWorkflowsOpen(section === "workflows");
+      setRoutinesOpen(section === "routines");
+      setResultsOpen(section === "results");
+      setConnectionsOpen(section === "connections");
+      setProvidersOpen(section === "providers");
+      setEmailOpen(section === "email");
+      setWorkflowRoutineId(section === "workflows" ? (workflowStart.routineId ?? null) : null);
+      setWorkflowRunId(section === "workflows" ? (workflowStart.runId ?? null) : null);
+      setSavedStepSession(null);
+    });
+  }
+
+  /** Closes any open panel and shows the agents; pressed again it hides or shows the sidebar. */
+  function openAgents() {
+    const panelOpen = activeSection() !== null && activeSection() !== "agents";
+    batch(() => {
+      setWorkflowsOpen(false);
+      setRoutinesOpen(false);
+      setResultsOpen(false);
+      setConnectionsOpen(false);
+      setProvidersOpen(false);
+      setEmailOpen(false);
+      setWorkflowRoutineId(null);
+      setWorkflowRunId(null);
+      setSavedStepSession(null);
+    });
+    if (leftPanelCollapsed()) setSidebarCollapsed(false);
+    else if (!panelOpen) setSidebarCollapsed(true);
+  }
+
   async function saveSetup(preferredProvider: AgentProviderId): Promise<void> {
     const state = await window.openbot.saveSetup({ preferredProvider });
     setSetupState(state);
@@ -1006,6 +1056,23 @@ export function App() {
           classList={{ "app-frame-sidebar-collapsed": leftPanelCollapsed() }}
           style={`--left-panel-width: ${leftPanelCollapsed() ? 0 : leftPanelWidth()}px`}
         >
+          <NavRail
+            active={activeSection()}
+            onOpenAgents={openAgents}
+            agentsSidebarOpen={!leftPanelCollapsed()}
+            onOpenWorkflows={() => openSection("workflows")}
+            workflowsAttention={
+              workflowBoard()?.workflows.filter((workflow) => workflow.review).length ?? 0
+            }
+            onOpenRoutines={() => openSection("routines")}
+            routinesAttention={
+              routineBoard()?.routines.filter((routine) => routine.missed).length ?? 0
+            }
+            onOpenResults={() => openSection("results")}
+            onOpenConnections={() => openSection("connections")}
+            onOpenProviders={() => openSection("providers")}
+            onOpenEmail={() => openSection("email")}
+          />
           <Show when={!leftPanelCollapsed()}>
             <Sidebar
               bots={botList()}
@@ -1022,18 +1089,6 @@ export function App() {
               onRefreshUsage={refreshAccountUsage}
               onUpdateAction={runUpdateAction}
               onOpenExternal={(destination) => window.openbot.openExternal(destination)}
-              onOpenProviders={() => setProvidersOpen(true)}
-              onOpenConnections={() => setConnectionsOpen(true)}
-              onOpenRoutines={() => setRoutinesOpen(true)}
-              routinesAttention={
-                routineBoard()?.routines.filter((routine) => routine.missed).length ?? 0
-              }
-              onOpenEmail={() => setEmailOpen(true)}
-              onOpenWorkflows={() => setWorkflowsOpen(true)}
-              onOpenResults={() => setResultsOpen(true)}
-              workflowsAttention={
-                workflowBoard()?.workflows.filter((workflow) => workflow.review).length ?? 0
-              }
               onBackupData={async () => {
                 await window.openbot.maintenance.exportData();
               }}
@@ -1119,7 +1174,7 @@ export function App() {
               board={routineBoard()}
               dismissed={dismissedMissedRuns()}
               onDismiss={setDismissedMissedRuns}
-              onReview={() => setRoutinesOpen(true)}
+              onReview={() => openSection("routines")}
             />
           </Show>
           <Show when={connectionsOpen()}>
@@ -1149,11 +1204,7 @@ export function App() {
                   {(send) => <EmailSendStatus send={send()} compact />}
                 </Show>
               )}
-              onUseInWorkflow={(routine) => {
-                setWorkflowRoutineId(routine.id);
-                setRoutinesOpen(false);
-                setWorkflowsOpen(true);
-              }}
+              onUseInWorkflow={(routine) => openSection("workflows", { routineId: routine.id })}
               onClose={() => setRoutinesOpen(false)}
             />
           </Show>
@@ -1184,11 +1235,7 @@ export function App() {
               agentName={(botId) => botList().find((bot) => bot.id === botId)?.name ?? null}
               onOpenSourceReply={openWorkflowSourceReply}
               onOpenStepSession={openWorkflowStepSession}
-              onOpenRun={(run) => {
-                setResultsOpen(false);
-                setWorkflowRunId(run.id);
-                setWorkflowsOpen(true);
-              }}
+              onOpenRun={(run) => openSection("workflows", { runId: run.id })}
               onClose={() => setResultsOpen(false)}
             />
           </Show>
@@ -1198,7 +1245,6 @@ export function App() {
                 <section
                   class="initial-setup connections-panel workflows-panel workflow-saved-session"
                   role="dialog"
-                  aria-modal="true"
                   aria-label="Saved step session"
                 >
                   <p class="connections-note" role="status">
@@ -1239,7 +1285,7 @@ export function App() {
                 board={emailBoard()}
                 onOpenConnector={() => {
                   setEmailDialog(null);
-                  setEmailOpen(true);
+                  openSection("email");
                 }}
                 onClose={() => setEmailDialog(null)}
               />

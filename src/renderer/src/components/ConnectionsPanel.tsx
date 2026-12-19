@@ -847,7 +847,6 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
       <section
         class="initial-setup connections-panel"
         role="dialog"
-        aria-modal="true"
         aria-labelledby="connections-title"
       >
         <header class="initial-setup-header">
