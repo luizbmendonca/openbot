@@ -27,11 +27,14 @@ uses `OpenBot Dev` instead.
 | `openbot-setup-v2.json` | First-launch setup: the preferred provider. |
 | `openbot-browser-state-v1.json` | Embedded browser tabs. |
 | `attachment-drafts/` | Files attached to a message you have not sent yet. |
+| `memory/` | Agent memory: one folder per agent with `registro.sqlite`, a database with the searchable record of that agent's whole conversation, tool calls and results included. While Bastion runs, SQLite keeps `registro.sqlite-wal` and `registro.sqlite-shm` beside it, and the latest writes are only there. |
+| `memory.json` | The format version of the `memory/` folder. |
 | `profile.json` | Which Bastion version last wrote this profile, each file's version and, after a restore, where it came from. |
 | `research.v1.bak.json` | A copy of `research.json` in its first format, written once when Bastion migrated it. Kept, never read. |
 | `restore-pending.json` | A restore you confirmed that runs (or resumes, or rolls back) at the next launch. Present only until it finishes. |
 | `restore-staging-<time>/` | The checked backup waiting for that restore. Removed when the restore finishes or is abandoned. |
 | `restore-failed-<time>.json` | The record of a restore that was rolled back or could not run. Your data is as before it; safe to delete. |
+| `backup-snapshots-<id>/` | Copies of agent memory made while a backup is being written. Removed when the backup ends; one left by a crash is removed at the next launch. |
 | `backups/before-<version>-<time>/` | Automatic copies taken before a new version first opens the profile. |
 | `copilot-runtime/` | The GitHub Copilot runtime Bastion downloads. Rebuilt when missing. |
 | Everything else | Chromium's own files: browser cookies, sign-ins, cache, local storage. |
@@ -56,9 +59,15 @@ saves one ZIP file with:
 
 - `manifest.json`: format version 2, Bastion version, date, platform, each file's version, and a
   SHA-256 checksum for every file.
-- `userData/`: every file in the table above except `backups/`, `copilot-runtime/` and Chromium's
-  files.
+- `userData/`: every file in the table above except `backups/`, `copilot-runtime/`,
+  `backup-snapshots-<id>/` and Chromium's files.
 - `workspace/`: `~/OpenBot/Bots` and `~/OpenBot/Shared`.
+
+Agent memory is saved as a complete copy of each agent's `registro.sqlite`, taken while Bastion
+runs: one file that opens on its own and holds everything recorded up to that moment. The
+`registro.sqlite-wal` and `registro.sqlite-shm` files are never copied. Bastion makes these copies
+in `backup-snapshots-<id>/` inside the app data folder and removes them when the backup ends, so a
+backup needs free disk space there for one more copy of your agents' memory while it runs.
 
 A backup never includes:
 
@@ -71,6 +80,10 @@ A backup never includes:
   `node_modules` and `.git` folders, links (symlinks), and single files over 1 GB. The last four are
   listed in the manifest under `skipped`. A `.git` folder holds a repository's history, which you
   can clone again from its remote; the files checked out next to it are backed up.
+
+The 1 GB limit applies to an agent's memory too: a `registro.sqlite` over it, or one Bastion could
+not copy, is left out and listed under `skipped`, and the rest of the backup is saved. The **Backup
+saved** message names what was left out, memory first.
 
 A backup larger than 3.5 GB, or with more than 65,534 files and folders, is refused before anything
 is written. Move large files or repositories out of `~/OpenBot/Bots` and `~/OpenBot/Shared` and try
@@ -96,6 +109,12 @@ and puts the backup's files in their place. Nothing is deleted. Chromium's files
 the restore; if a move fails, Bastion puts your data back and says the backup was not restored. If
 putting it back is interrupted too, the next launch finishes putting it back, never the restore.
 
+Agent memory moves as a whole folder, so a restored `registro.sqlite` is never left next to a
+`-wal` file of the memory it replaced. A backup made before Bastion kept agent memory has none: the
+restore moves your current `memory/` and `memory.json` aside with everything else and puts nothing
+in their place. A backup that carries `-wal` or `-shm` files in `memory/` was not made by Bastion
+and is refused.
+
 When you no longer need the `before-restore` folders, delete them yourself.
 
 ### By hand
@@ -111,14 +130,20 @@ Quit Bastion, then:
 The same works with a `backups/before-<version>-<time>/` folder or a `before-restore` folder: copy its
 files back into the app data folder while Bastion is closed.
 
+Move `memory/` out as a whole folder before you copy another one in. Never copy a `registro.sqlite`
+over one that has `registro.sqlite-wal` or `registro.sqlite-shm` beside it: SQLite would apply those
+files to the wrong database. A `before-restore` folder may hold such files next to its own
+`registro.sqlite`; they belong together, so copy the agent's whole folder.
+
 ### Restoring on another computer
 
-A backup restores agents, routines, workflows, inbox, research, email history and workspaces. Each agent keeps
-its provider thread id, but the full conversation history stays in `~/.codex` or `~/.claude` on the
-computer that made it. On the same computer, conversations continue where they were. On another
-computer, Bastion can only show the snapshot saved in `bots.json`, and the provider does not know
-the thread; copy the provider's own folder yourself if you need its history there. Agent workspace
-paths assume the same home folder.
+A backup restores agents, routines, workflows, inbox, research, email history, agent memory and
+workspaces. Each agent keeps its provider thread id, but the full conversation history stays in
+`~/.codex` or `~/.claude` on the computer that made it. On the same computer, conversations continue
+where they were. On another computer, Bastion can only show the snapshot saved in `bots.json`, and
+the provider does not know the thread; copy the provider's own folder yourself if you need its
+history there. Agent memory (`memory/`) is Bastion's own record and comes with the backup. Agent
+workspace paths assume the same home folder.
 
 ## Automatic copies before a new version
 
@@ -126,6 +151,11 @@ The first time a new Bastion version opens your profile, it copies the profile f
 `research/` while under 50 MB) into `backups/before-<version>-<time>/`. It keeps the three newest
 copies. If the new version misbehaves, install the previous version and copy one of these folders
 back as described in [By hand](#by-hand).
+
+Agent memory joins the copy while all of `memory/` is under 200 MB, as one complete
+`registro.sqlite` per agent. Above that size the copy has `memory.json` but no `memory/` folder,
+and Bastion's console log says that memory was left out; your `memory/` folder itself is not
+touched. Use **Back up data…** to keep a copy of a larger memory.
 
 ## "Bastion can't open this profile"
 

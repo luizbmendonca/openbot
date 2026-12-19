@@ -13,9 +13,16 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import {
+  isRegistroSideFile,
+  MEMORY_FOLDER,
+  REGISTRO_FILE,
+  snapshotRegistro,
+} from "../backend/memory/profile";
 import { APP_NAME } from "../shared/branding";
 import {
   compactTimestamp,
+  formatBytes,
   inspectProfile,
   PROFILE_FOLDERS,
   PROFILE_MANIFEST_FILE,
@@ -38,9 +45,14 @@ import {
  * Complete profile backups (format 2) and their restore.
  *
  * A backup is a ZIP with `manifest.json`, `userData/` (the profile's JSON stores, profile.json,
- * research/, workflows/ and attachment-drafts/) and `workspace/` (~/OpenBot/Bots and ~/OpenBot/Shared). The
- * Gmail app password is removed. Restoring never deletes the profile in use: it is moved aside to
- * `<userData>.before-restore-<time>` and `~/OpenBot.before-restore-<time>`.
+ * research/, workflows/, attachment-drafts/ and memory/) and `workspace/` (~/OpenBot/Bots and
+ * ~/OpenBot/Shared). The Gmail app password is removed. Restoring never deletes the profile in
+ * use: it is moved aside to `<userData>.before-restore-<time>` and `~/OpenBot.before-restore-<time>`.
+ *
+ * memory/ holds one SQLite database per agent (its registro), open and written while the app
+ * runs. A backup never copies that file as it is on disk: it archives a copy made by
+ * snapshotRegistro, one complete file that opens alone, and never the `-wal` and `-shm` files
+ * SQLite keeps beside the original.
  */
 
 export const BACKUP_SCHEMA_VERSION = 2;
@@ -53,6 +65,12 @@ export const WORKSPACE_FOLDERS = ["Bots", "Shared"] as const;
 export const RESTORE_PENDING_FILE = "restore-pending.json";
 const RESTORE_STAGING_PREFIX = "restore-staging-";
 const RESTORE_FAILED_PREFIX = "restore-failed-";
+/**
+ * userData/backup-snapshots-<id>/: the registro copies of a backup being written. Private, inside
+ * the profile so that no conversation text reaches a shared temporary folder, and removed when
+ * the backup ends, however it ends.
+ */
+export const BACKUP_SNAPSHOTS_PREFIX = "backup-snapshots-";
 const PUBLICATION_FILE = "publication.json";
 /** Direct connections' keys and sign-ins (see DirectSecretStore): never part of a backup. */
 const CONNECTION_SECRETS_FILE = "connection-secrets.json";
@@ -83,6 +101,7 @@ export const DEFAULT_BACKUP_LIMITS: BackupLimits = {
 export const BACKUP_INCLUDES = [
   "Agents, their settings and conversation snapshots (bots.json)",
   "Conversation history kept across model changes (conversation-log.json)",
+  "Agent memory: each agent's searchable record of its whole conversation (memory.json, memory/)",
   "Inbox, queues and attachment drafts",
   "Routines, research and connectors",
   "Email sends and the connected Gmail address's history (without its app password)",
@@ -134,7 +153,12 @@ export interface BackupSource {
   now?: Date;
   stores?: readonly ProfileStore[];
   limits?: BackupLimits;
+  /** Tests: the copy of a registro to use. Defaults to snapshotRegistro. */
+  snapshotRegistro?: RegistroCopier;
 }
+
+/** Writes a complete copy of the registro at `sourcePath` to `destinationPath`, or rejects. */
+export type RegistroCopier = (sourcePath: string, destinationPath: string) => Promise<unknown>;
 
 export interface BackupSummary {
   fileCount: number;
@@ -154,39 +178,94 @@ interface PlannedFile {
   modified: Date;
 }
 
+/** A registro found under userData/memory: archived as a copy of it, never as it is on disk. */
+interface PlannedRegistro {
+  archivePath: string;
+  sourcePath: string;
+  /** Size of the database file on disk; its write-ahead log may hold more. */
+  size: number;
+}
+
+interface BackupPlan {
+  files: PlannedFile[];
+  directories: string[];
+  skipped: { path: string; reason: string }[];
+  /**
+   * Set while collecting userData/memory: a registro found there is listed here instead of in
+   * `files`, and the side files SQLite keeps beside it are not listed at all.
+   */
+  registros?: PlannedRegistro[];
+}
+
 /** Writes a complete backup to `destination` (replaced only once the archive is complete). */
 export async function writeProfileBackup(
   destination: string,
   source: BackupSource,
+): Promise<BackupSummary> {
+  const snapshotsDir = join(source.userDataDir, `${BACKUP_SNAPSHOTS_PREFIX}${randomUUID()}`);
+  try {
+    return await writeBackup(destination, source, snapshotsDir);
+  } finally {
+    // The registro copies leave with the backup, whether it was written, refused or failed.
+    await rm(snapshotsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(
+      () => undefined,
+    );
+  }
+}
+
+async function writeBackup(
+  destination: string,
+  source: BackupSource,
+  snapshotsDir: string,
 ): Promise<BackupSummary> {
   const stores = source.stores ?? PROFILE_STORES;
   const limits = source.limits ?? DEFAULT_BACKUP_LIMITS;
   const files: PlannedFile[] = [];
   const directories: string[] = [];
   const skipped: { path: string; reason: string }[] = [];
-  const collect = async (diskPath: string, archivePath: string) =>
-    collectEntry(diskPath, archivePath, limits, { files, directories, skipped });
+  const registros: PlannedRegistro[] = [];
+  const plan: BackupPlan = { files, directories, skipped };
+  const collect = async (diskPath: string, archivePath: string, into: BackupPlan = plan) =>
+    collectEntry(diskPath, archivePath, limits, into);
 
   for (const item of profileItems(stores)) {
-    await collect(join(source.userDataDir, item), `${USER_DATA_PREFIX}/${item}`);
+    await collect(
+      join(source.userDataDir, item),
+      `${USER_DATA_PREFIX}/${item}`,
+      item === MEMORY_FOLDER ? { ...plan, registros } : plan,
+    );
   }
   for (const folder of WORKSPACE_FOLDERS) {
     await collect(join(source.workspaceRoot, folder), `${WORKSPACE_PREFIX}/${folder}`);
   }
   // Without ZIP64 an archive holds at most 65,534 entries: refuse now rather than fail midway.
   const maxEntries = limits.maxEntries ?? ZIP_MAX_ENTRIES;
-  const entryCount = files.length + directories.length + 1;
-  if (entryCount > maxEntries) {
-    throw new BackupError(
-      `This backup would hold ${formatCount(entryCount)} files; the limit is ${formatCount(maxEntries)}. Move large repositories out of ~/OpenBot/Bots or Shared and try again.`,
-    );
-  }
-  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
-  if (totalBytes > limits.maxTotalBytes) {
-    throw new BackupError(
-      `Your ${APP_NAME} data is ${formatBytes(totalBytes)}, more than a backup can hold (${formatBytes(limits.maxTotalBytes)}). Move large files out of ~/OpenBot/Bots and ~/OpenBot/Shared, then try again.`,
-    );
-  }
+  const refuseOverLimits = () => {
+    const entryCount = files.length + directories.length + 1;
+    if (entryCount > maxEntries) {
+      throw new BackupError(
+        `This backup would hold ${formatCount(entryCount)} files; the limit is ${formatCount(maxEntries)}. Move large repositories out of ~/OpenBot/Bots or Shared and try again.`,
+      );
+    }
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+    if (totalBytes > limits.maxTotalBytes) {
+      throw new BackupError(
+        `Your ${APP_NAME} data is ${formatBytes(totalBytes)}, more than a backup can hold (${formatBytes(limits.maxTotalBytes)}). Move large files out of ~/OpenBot/Bots and ~/OpenBot/Shared, then try again.`,
+      );
+    }
+  };
+  // Checked before any registro is copied, and again as each copy joins the plan: a backup that
+  // is already too large is refused without copying anything, and one that becomes too large
+  // stops copying at once.
+  refuseOverLimits();
+  await planRegistroCopies(
+    registros,
+    snapshotsDir,
+    limits,
+    plan,
+    source.snapshotRegistro ?? snapshotRegistro,
+    refuseOverLimits,
+  );
 
   const candidate = join(dirname(destination), `.${basename(destination)}.${randomUUID()}.partial`);
   const writer = await ZipWriter.create(candidate);
@@ -254,15 +333,64 @@ export async function writeProfileBackup(
   }
 }
 
+/**
+ * Plans each registro as a copy made by `copy` (snapshotRegistro): one complete database file,
+ * also while the app has the registro open and its last writes are only in the write-ahead log.
+ * The copies go to `folder`, which the caller removes. A registro over the per-file limit, or one
+ * that cannot be copied, is listed in `skipped` and the backup goes on without it.
+ */
+async function planRegistroCopies(
+  registros: readonly PlannedRegistro[],
+  folder: string,
+  limits: BackupLimits,
+  plan: BackupPlan,
+  copy: RegistroCopier,
+  refuseOverLimits: () => void,
+): Promise<void> {
+  const tooLarge = `larger than ${formatBytes(limits.maxFileBytes)}`;
+  for (const [index, registro] of registros.entries()) {
+    // The limit every file has, on the file as it is on disk: no copy is made of one over it.
+    if (registro.size > limits.maxFileBytes) {
+      plan.skipped.push({ path: registro.archivePath, reason: tooLarge });
+      continue;
+    }
+    const copyPath = join(folder, `${index}-${REGISTRO_FILE}`);
+    let info: Awaited<ReturnType<typeof lstat>>;
+    try {
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      await copy(registro.sourcePath, copyPath);
+      info = await lstat(copyPath);
+    } catch {
+      await rm(copyPath, { force: true }).catch(() => undefined);
+      // An agent deleted while the backup runs took its registro with it: not an error.
+      const present = await exists(registro.sourcePath).catch(() => true);
+      plan.skipped.push({
+        path: registro.archivePath,
+        reason: present ? "could not be copied, left out" : "removed during the backup",
+      });
+      continue;
+    }
+    // The copy also holds what was only in the write-ahead log: it can be larger than the file.
+    if (info.size > limits.maxFileBytes) {
+      await rm(copyPath, { force: true }).catch(() => undefined);
+      plan.skipped.push({ path: registro.archivePath, reason: tooLarge });
+      continue;
+    }
+    plan.files.push({
+      archivePath: registro.archivePath,
+      sourcePath: copyPath,
+      size: info.size,
+      modified: info.mtime,
+    });
+    refuseOverLimits();
+  }
+}
+
 async function collectEntry(
   diskPath: string,
   archivePath: string,
   limits: BackupLimits,
-  into: {
-    files: PlannedFile[];
-    directories: string[];
-    skipped: { path: string; reason: string }[];
-  },
+  into: BackupPlan,
 ): Promise<void> {
   let info: Awaited<ReturnType<typeof lstat>>;
   try {
@@ -276,6 +404,15 @@ async function collectEntry(
     return;
   }
   if (info.isFile()) {
+    if (into.registros) {
+      const name = basename(diskPath);
+      // SQLite's side files are never archived: the copy of the registro holds what they hold.
+      if (isRegistroSideFile(name)) return;
+      if (name === REGISTRO_FILE) {
+        into.registros.push({ archivePath, sourcePath: diskPath, size: info.size });
+        return;
+      }
+    }
     if (info.size > limits.maxFileBytes) {
       into.skipped.push({
         path: archivePath,
@@ -330,6 +467,31 @@ async function withoutSecrets(path: string): Promise<{ data: Buffer | null; remo
   const removed = state.connector !== null && state.connector !== undefined;
   const copy = { ...state, connector: null };
   return { data: Buffer.from(`${JSON.stringify(copy, null, 2)}\n`, "utf8"), removed };
+}
+
+/**
+ * The detail of the "Backup saved" dialog: what was saved and, when something was left out, the
+ * first five items. An agent's memory left out is named before anything else, so it is never
+ * among the items the dialog only counts.
+ */
+export function backupSavedDetail(summary: BackupSummary): string {
+  const skipped = summary.skipped.filter((item) => item.reason !== "rebuilt by its tools");
+  const memoryPrefix = `${USER_DATA_PREFIX}/${MEMORY_FOLDER}/`;
+  const leftOut = [
+    ...skipped.filter((item) => item.path.startsWith(memoryPrefix)),
+    ...skipped.filter((item) => !item.path.startsWith(memoryPrefix)),
+  ];
+  return [
+    `${summary.fileCount} files (${formatBytes(summary.totalBytes)}). The Gmail app password is never included: enter it again after a restore.`,
+    leftOut.length > 0
+      ? `Left out: ${leftOut
+          .slice(0, 5)
+          .map((item) => `${item.path} (${item.reason})`)
+          .join(", ")}${leftOut.length > 5 ? ` and ${leftOut.length - 5} more` : ""}.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -469,6 +631,9 @@ function isRestorablePath(path: string, allowed: readonly string[], directory: b
     if (!allowed.includes(first)) return false;
     const isFolderItem = (PROFILE_FOLDERS as readonly string[]).includes(first);
     if (rest.length === 0 && directory !== isFolderItem) return false;
+    // A backup holds each registro as one complete file. A write-ahead log restored beside it
+    // would be replayed over the database: no backup made here has one, and none is accepted.
+    if (first === MEMORY_FOLDER && rest.some(isRegistroSideFile)) return false;
     // Store files and profile.json are single files; folders may hold anything below them.
     return rest.length === 0 || (PROFILE_FOLDERS as readonly string[]).includes(first);
   }
@@ -541,10 +706,13 @@ async function sha256Of(path: string): Promise<string> {
 // the remaining moves again from its phase:
 //
 //   staged        Written by the running app after the person confirmed; nothing moved yet.
-//   moving-aside  Each profile item (PROFILE_STORES files, profile.json, research/,
-//                 attachment-drafts/) moves from userData to <userData>.before-restore-<time>,
-//                 then ~/OpenBot/Bots and Shared to ~/OpenBot.before-restore-<time>. An item still
-//                 at its source was not moved yet.
+//   moving-aside  Each profile item (PROFILE_STORES files, profile.json, research/, workflows/,
+//                 attachment-drafts/, memory/) moves from userData to
+//                 <userData>.before-restore-<time>, then ~/OpenBot/Bots and Shared to
+//                 ~/OpenBot.before-restore-<time>. An item still at its source was not moved yet.
+//                 memory/ moves whole, with any write-ahead log a registro still had, so no log
+//                 of the replaced profile is ever left beside a restored database; a backup
+//                 without memory leaves no memory/ and no memory.json behind.
 //   moving-in     Each item moves from the staging folder into userData and ~/OpenBot. Anything
 //                 at a target in this phase came from the staging folder: the originals already
 //                 left and nothing else runs before the swap.
@@ -681,10 +849,12 @@ export class SimulatedCrash extends Error {}
 
 /**
  * Runs or resumes a restore recorded in restore-pending.json. Must run before the profile check
- * and before any store opens.
+ * and before any store opens. Being the first thing a launch does with the profile, it also
+ * removes the registro copies a backup left behind when the app did not live to finish it.
  */
 export async function applyPendingRestore(input: ApplyRestoreInput): Promise<RestoreOutcome> {
   const now = input.now ?? new Date();
+  await removeStaleBackupSnapshots(input.userDataDir);
   let pending: RestorePending | null;
   try {
     pending = await readRestorePending(input.userDataDir);
@@ -904,6 +1074,19 @@ async function removeStaleStaging(userDataDir: string): Promise<void> {
   }
 }
 
+/**
+ * Registro copies of a backup that never ended (the app crashed or was killed while writing it).
+ * Only for the launch: there no backup is being written, so nothing owns such a folder.
+ */
+async function removeStaleBackupSnapshots(userDataDir: string): Promise<void> {
+  const names = await readdir(userDataDir).catch(() => [] as string[]);
+  for (const name of names) {
+    if (name.startsWith(BACKUP_SNAPSHOTS_PREFIX)) {
+      await rm(join(userDataDir, name), { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+}
+
 /** Removes a staging folder the person chose not to restore. */
 export async function discardStagedRestore(staged: StagedRestore): Promise<void> {
   if (!basename(staged.stagingDir).startsWith(RESTORE_STAGING_PREFIX)) return;
@@ -924,11 +1107,7 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-  if (bytes >= 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
+export { formatBytes };
 
 function formatCount(count: number): string {
   return count.toLocaleString("en-US");

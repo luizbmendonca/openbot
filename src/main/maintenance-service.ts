@@ -5,9 +5,15 @@ import { app, type BrowserWindow, dialog } from "electron";
 import type { AgentService } from "../backend/agent-service";
 import { workspaceRootFor } from "../backend/bot-store";
 import type { BrowserHost } from "../backend/browser-host";
+import { memoryStats } from "../backend/memory/profile";
 import { APP_NAME } from "../shared/branding";
 import type { ExportResult, RestoreResult } from "../shared/ipc";
-import { BackupError, formatBytes, runRestoreFlow, writeProfileBackup } from "./profile-backup";
+import {
+  BackupError,
+  backupSavedDetail,
+  runRestoreFlow,
+  writeProfileBackup,
+} from "./profile-backup";
 import type { UpdateService } from "./update-service";
 
 interface MaintenanceContext {
@@ -39,21 +45,11 @@ export async function exportProfileBackup(
     if (error instanceof BackupError) throw new Error(error.message);
     throw error;
   }
-  const skipped = summary.skipped.filter((item) => item.reason !== "rebuilt by its tools");
   await showMessage(context.parentWindow, {
     type: "info",
     message: "Backup saved",
-    detail: [
-      `${summary.fileCount} files (${formatBytes(summary.totalBytes)}). The Gmail app password is never included: enter it again after a restore.`,
-      skipped.length > 0
-        ? `Left out: ${skipped
-            .slice(0, 5)
-            .map((item) => `${item.path} (${item.reason})`)
-            .join(", ")}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ""}.`
-        : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n"),
+    // Names what was left out, an agent's memory first (too large, or it could not be copied).
+    detail: backupSavedDetail(summary),
     buttons: ["OK"],
   });
   return { saved: true };
@@ -153,6 +149,14 @@ export async function exportDiagnostics(
     };
   });
   const update = context.updater.getStatus();
+  // Counts only, read without opening any registro for writing. What cannot be read is counted,
+  // never a reason to fail the export.
+  const memory = await memoryStats(app.getPath("userData")).catch(() => ({
+    agents: 0,
+    events: 0,
+    bytes: 0,
+    unreadable: 1,
+  }));
   const diagnostics = {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
@@ -178,6 +182,14 @@ export async function exportDiagnostics(
     browser: {
       tabCount: context.browser.listTabs().length,
       activeControlCount: context.browser.getControlState().sessions.length,
+    },
+    // Agent memory in numbers, each field named here so that nothing else can ever ride along:
+    // no agent id or name, no text, no path.
+    memory: {
+      agents: memory.agents,
+      events: memory.events,
+      bytes: memory.bytes,
+      unreadable: memory.unreadable,
     },
     update: {
       phase: update.phase,

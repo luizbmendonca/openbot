@@ -1,18 +1,49 @@
 // @vitest-environment node
 
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BOT_STATE_VERSION } from "../backend/bot-store";
 import { CONVERSATION_LOG_STATE_VERSION } from "../backend/conversation-log-store";
+import {
+  MEMORY_FOLDER,
+  MEMORY_STATE_FILE,
+  MEMORY_STATE_VERSION,
+  type MemoryEventInput,
+  MemoryStore,
+  memoryStats,
+  messageKey,
+  REGISTRO_FILE,
+  type Registro,
+  registroPath,
+  snapshotRegistro,
+  toolResultKey,
+} from "../backend/memory";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { ROUTINE_STATE_VERSION } from "../backend/routine-store";
 import {
   applyPendingRestore,
   BACKUP_MANIFEST_ENTRY,
+  BACKUP_SNAPSHOTS_PREFIX,
+  type BackupLimits,
   type BackupManifest,
+  type BackupSummary,
+  backupSavedDetail,
   RESTORE_PENDING_FILE,
+  type RegistroCopier,
   RestoreRefusal,
   readRestorePending,
   runRestoreFlow,
@@ -22,12 +53,14 @@ import {
   writeRestorePending,
 } from "./profile-backup";
 import { PROFILE_MANIFEST_FILE, readProfileManifest, writeProfileManifest } from "./profile-compat";
-import { readZipEntries, readZipEntry, ZipWriter } from "./zip-archive";
+import { readZipEntries, readZipEntry, type ZipEntry, ZipWriter } from "./zip-archive";
 import { rawZip } from "./zip-archive.test-helpers";
 
 const roots: string[] = [];
+const memoryStores: MemoryStore[] = [];
 
 afterEach(async () => {
+  await Promise.all(memoryStores.splice(0).map((store) => store.close()));
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
@@ -820,6 +853,674 @@ describe("profile restore", () => {
     expect(refusals).toEqual(["A restore is already waiting"]);
     expect((await readRestorePending(paths.userData))?.phase).toBe("staged");
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Agent memory: userData/memory.json and userData/memory/<agent>/registro.sqlite
+
+const NOON_MS = Date.UTC(2026, 11, 19, 12);
+/** A number nobody could guess, as a document read by a tool would hold. */
+const PROTOCOL = "2026/001.234-5";
+const CHIEF_REGISTRO = `userData/${MEMORY_FOLDER}/chief/${REGISTRO_FILE}`;
+const SCOUT_REGISTRO = `userData/${MEMORY_FOLDER}/scout/${REGISTRO_FILE}`;
+/** What an open registro is on disk: the database and what SQLite keeps beside it. */
+const OPEN_REGISTRO_FILES = [REGISTRO_FILE, `${REGISTRO_FILE}-shm`, `${REGISTRO_FILE}-wal`];
+
+/** Agent memory of a profile, closed when the test ends. */
+function openMemory(userData: string): MemoryStore {
+  const store = new MemoryStore(userData);
+  memoryStores.push(store);
+  return store;
+}
+
+function said(index: number, text = `mensagem ${index} sobre a licitação`): MemoryEventInput {
+  return {
+    key: messageKey(`m${index}`),
+    at: NOON_MS + index * 1_000,
+    kind: "message",
+    actor: "person",
+    visibility: "search",
+    text,
+  };
+}
+
+function toolReturned(index: number): MemoryEventInput {
+  return {
+    key: toolResultKey("turn-1", `call-${index}`),
+    at: NOON_MS + index * 1_000,
+    kind: "tool_result",
+    actor: "tool",
+    visibility: "search",
+    tool: "read_document",
+    text: `Edital da licitação, protocolo ${PROTOCOL}.`,
+  };
+}
+
+/**
+ * Gives a profile the memory of two agents. `scout` was closed: one file, 3 events. `chief` is
+ * open, as in the running app: its 30 events are still only in the write-ahead log.
+ */
+async function seedMemory(userData: string): Promise<{ live: MemoryStore; chief: Registro }> {
+  const closed = openMemory(userData);
+  await (await closed.registro("scout")).appendMany([said(1), said(2), said(3)]);
+  await closed.close();
+  const live = openMemory(userData);
+  const chief = await live.registro("chief");
+  await chief.appendMany([
+    ...Array.from({ length: 29 }, (_, index) => said(index)),
+    toolReturned(100),
+  ]);
+  return { live, chief };
+}
+
+/**
+ * Leaves an agent's registro as a crash of the app would: no process has it open, and what was
+ * said last is only in the write-ahead log beside the database.
+ */
+async function crashWithOpenLog(
+  userData: string,
+  live: MemoryStore,
+  botId = "chief",
+): Promise<void> {
+  const folder = dirname(registroPath(userData, botId));
+  const image = join(dirname(userData), `crash-image-${botId}`);
+  await cp(folder, image, { recursive: true });
+  // A clean close would move the log into the database and remove it.
+  await live.close();
+  await rm(folder, { recursive: true });
+  await cp(image, folder, { recursive: true });
+  await rm(image, { recursive: true });
+  expect(await names(folder)).toEqual(OPEN_REGISTRO_FILES);
+  expect((await stat(join(folder, `${REGISTRO_FILE}-wal`))).size).toBeGreaterThan(
+    (await stat(join(folder, REGISTRO_FILE))).size,
+  );
+}
+
+async function archiveOf(
+  zipPath: string,
+): Promise<{ entries: ZipEntry[]; names: string[]; manifest: BackupManifest }> {
+  const entries = await readZipEntries(zipPath);
+  const manifestEntry = entries.find((entry) => entry.name === BACKUP_MANIFEST_ENTRY);
+  if (!manifestEntry) throw new Error("the archive has no manifest");
+  const manifest = JSON.parse(
+    (await readZipEntry(zipPath, manifestEntry)).toString(),
+  ) as BackupManifest;
+  return { entries, names: entries.map((entry) => entry.name), manifest };
+}
+
+async function entryData(zipPath: string, name: string): Promise<Buffer> {
+  const entry = (await readZipEntries(zipPath)).find((candidate) => candidate.name === name);
+  if (!entry) throw new Error(`${name} is not in the archive`);
+  return await readZipEntry(zipPath, entry);
+}
+
+/** The registro copies a backup has in the profile right now: none once it has ended. */
+async function snapshotFolders(userData: string): Promise<string[]> {
+  return (await names(userData)).filter((name) => name.startsWith(BACKUP_SNAPSHOTS_PREFIX));
+}
+
+function backupWith(
+  paths: Layout,
+  options: { name?: string; limits?: BackupLimits; snapshotRegistro?: RegistroCopier } = {},
+): Promise<BackupSummary> {
+  return writeProfileBackup(join(paths.output, options.name ?? "backup.zip"), {
+    userDataDir: paths.userData,
+    workspaceRoot: paths.workspace,
+    appVersion: "0.1.11",
+    platform: "darwin",
+    now: NOW,
+    limits: options.limits,
+    snapshotRegistro: options.snapshotRegistro,
+  });
+}
+
+describe("agent memory in a backup", () => {
+  it("holds one complete registro per agent, taken while it is open, and no side file", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    const { live, chief } = await seedMemory(paths.userData);
+    const chiefFolder = dirname(registroPath(paths.userData, "chief"));
+    // The precondition: what was said is in the write-ahead log, not in the database file.
+    expect(await names(chiefFolder)).toEqual(OPEN_REGISTRO_FILES);
+    expect((await stat(join(chiefFolder, `${REGISTRO_FILE}-wal`))).size).toBeGreaterThan(
+      (await stat(join(chiefFolder, REGISTRO_FILE))).size,
+    );
+    // Anything else under memory/ travels as the file it is.
+    await writeFile(join(paths.userData, MEMORY_FOLDER, "notes.txt"), "kept as it is");
+
+    const summary = await backupWith(paths);
+    const zipPath = join(paths.output, "backup.zip");
+
+    const { names: archived, manifest } = await archiveOf(zipPath);
+    expect(archived.filter((name) => name.startsWith(`userData/${MEMORY_FOLDER}`)).sort()).toEqual([
+      `userData/${MEMORY_FOLDER}`,
+      `userData/${MEMORY_STATE_FILE}`,
+      `userData/${MEMORY_FOLDER}/chief`,
+      CHIEF_REGISTRO,
+      `userData/${MEMORY_FOLDER}/notes.txt`,
+      `userData/${MEMORY_FOLDER}/scout`,
+      SCOUT_REGISTRO,
+    ]);
+    expect(archived.some((name) => /-(wal|shm|journal)$/.test(name))).toBe(false);
+    expect(summary.skipped.filter((item) => item.path.includes(MEMORY_FOLDER))).toEqual([]);
+    expect(manifest.stores[MEMORY_STATE_FILE]).toBe(MEMORY_STATE_VERSION);
+    expect(manifest.includes.join(" ")).toContain("memory/");
+
+    // Each registro is listed with the checksum of the bytes the archive holds.
+    for (const [path, events] of [
+      [CHIEF_REGISTRO, 30],
+      [SCOUT_REGISTRO, 3],
+    ] as const) {
+      const data = await entryData(zipPath, path);
+      expect(manifest.files).toContainEqual({
+        path,
+        size: data.length,
+        sha256: createHash("sha256").update(data).digest("hex"),
+      });
+      // Alone in an empty profile, it opens with every event and can be searched.
+      const agent = basename(dirname(path));
+      const alone = await layout();
+      const target = registroPath(alone.userData, agent);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, data);
+      const copy = await openMemory(alone.userData).registro(agent);
+      expect(await copy.events()).toHaveLength(events);
+      expect((await copy.search({ query: "licitacao" })).total).toBe(events);
+      if (agent === "chief") {
+        const found = await copy.search({ query: PROTOCOL, types: ["tool"] });
+        expect(found.total).toBe(1);
+        expect(found.hits[0]?.excerpt).toContain(PROTOCOL);
+      }
+    }
+
+    // The profile's registro was only read: its log is still there and the agent goes on.
+    expect(await names(chiefFolder)).toEqual(OPEN_REGISTRO_FILES);
+    await chief.append(said(500, "dito depois do backup"));
+    expect(await (await live.registro("chief")).events()).toHaveLength(31);
+    expect(await snapshotFolders(paths.userData)).toEqual([]);
+  });
+
+  it("copies registros into a private folder inside the profile and removes it", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    await seedMemory(paths.userData);
+    const copies: { destination: string; folderMode: number; alreadyThere: string[] }[] = [];
+
+    const summary = await backupWith(paths, {
+      snapshotRegistro: async (sourcePath, destinationPath) => {
+        const folder = dirname(destinationPath);
+        copies.push({
+          destination: destinationPath,
+          folderMode: (await stat(folder)).mode & 0o777,
+          alreadyThere: await names(folder),
+        });
+        return await snapshotRegistro(sourcePath, destinationPath);
+      },
+    });
+
+    expect(copies).toHaveLength(2);
+    const folder = dirname(copies[0]?.destination ?? "");
+    // One folder for the whole backup, directly in the profile, for the owner only.
+    expect(dirname(folder)).toBe(paths.userData);
+    expect(basename(folder)).toMatch(/^backup-snapshots-[0-9a-f-]{36}$/);
+    expect(dirname(copies[1]?.destination ?? "")).toBe(folder);
+    if (process.platform !== "win32") {
+      expect(copies.map((copy) => copy.folderMode)).toEqual([0o700, 0o700]);
+    }
+    // The first copy is one file, with nothing beside it, when the second starts.
+    expect(copies[0]?.alreadyThere).toEqual([]);
+    expect(copies[1]?.alreadyThere).toEqual([basename(copies[0]?.destination ?? "")]);
+    // Nothing of it is in the archive under its own name, and it is gone when the backup ends.
+    expect(summary.skipped).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ path: CHIEF_REGISTRO })]),
+    );
+    const { names: archived } = await archiveOf(join(paths.output, "backup.zip"));
+    expect(archived.some((name) => name.includes(BACKUP_SNAPSHOTS_PREFIX))).toBe(false);
+    expect(await snapshotFolders(paths.userData)).toEqual([]);
+  });
+
+  it("removes the copies when the backup is refused or fails", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    await seedMemory(paths.userData);
+    let copied = 0;
+    const counting: RegistroCopier = async (sourcePath, destinationPath) => {
+      copied += 1;
+      return await snapshotRegistro(sourcePath, destinationPath);
+    };
+
+    // Too large only once the first registro copy joins: refused then, before a second copy.
+    await expect(
+      backupWith(paths, {
+        limits: { maxFileBytes: 1024 * 1024, maxTotalBytes: 20_000 },
+        snapshotRegistro: counting,
+      }),
+    ).rejects.toThrow(/more than a backup can hold/);
+    expect(copied).toBe(1);
+    expect(await snapshotFolders(paths.userData)).toEqual([]);
+    expect(await readdir(paths.output)).toEqual([]);
+
+    // The archive cannot be created: the copies made for it are removed all the same.
+    copied = 0;
+    await expect(
+      writeProfileBackup(join(paths.output, "no-such-folder", "backup.zip"), {
+        userDataDir: paths.userData,
+        workspaceRoot: paths.workspace,
+        appVersion: "0.1.11",
+        platform: "darwin",
+        snapshotRegistro: counting,
+      }),
+    ).rejects.toThrow(/ENOENT/);
+    expect(copied).toBe(2);
+    expect(await snapshotFolders(paths.userData)).toEqual([]);
+    expect(await readdir(paths.output)).toEqual([]);
+
+    // Already too large without memory: refused before any registro is copied.
+    copied = 0;
+    await expect(
+      backupWith(paths, {
+        limits: { maxFileBytes: 1024 * 1024, maxTotalBytes: 10 },
+        snapshotRegistro: counting,
+      }),
+    ).rejects.toThrow(/more than a backup can hold/);
+    expect(copied).toBe(0);
+    expect(await snapshotFolders(paths.userData)).toEqual([]);
+  });
+
+  it("leaves a registro over the per-file limit out, says so, and saves the rest", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    await seedMemory(paths.userData);
+    const limit = 16 * 1024;
+    // scout's file is over the limit as it is on disk. chief's is not yet: what makes it large
+    // is still in the write-ahead log, so only its complete copy shows it.
+    expect((await stat(registroPath(paths.userData, "scout"))).size).toBeGreaterThan(limit);
+    expect((await stat(registroPath(paths.userData, "chief"))).size).toBeLessThan(limit);
+    const copied: string[] = [];
+
+    const summary = await backupWith(paths, {
+      limits: { maxFileBytes: limit, maxTotalBytes: 1024 * 1024 },
+      snapshotRegistro: async (sourcePath, destinationPath) => {
+        copied.push(basename(dirname(sourcePath)));
+        return await snapshotRegistro(sourcePath, destinationPath);
+      },
+    });
+
+    const leftOut = [
+      { path: CHIEF_REGISTRO, reason: "larger than 16 KB" },
+      { path: SCOUT_REGISTRO, reason: "larger than 16 KB" },
+    ];
+    expect(summary.skipped.filter((item) => item.path.includes(MEMORY_FOLDER))).toEqual(leftOut);
+    expect(copied).toEqual(["chief"]);
+    // The dialog names them.
+    expect(backupSavedDetail(summary)).toContain(
+      `Left out: ${CHIEF_REGISTRO} (larger than 16 KB), ${SCOUT_REGISTRO} (larger than 16 KB)`,
+    );
+    // The backup was written, with everything else, and says in itself what it lacks.
+    const { names: archived, manifest } = await archiveOf(join(paths.output, "backup.zip"));
+    expect(archived).toEqual(
+      expect.arrayContaining([
+        "userData/bots.json",
+        `userData/${MEMORY_STATE_FILE}`,
+        `userData/${MEMORY_FOLDER}/chief`,
+        "workspace/Bots/chief/notes.md",
+      ]),
+    );
+    expect(archived).not.toContain(CHIEF_REGISTRO);
+    expect(archived).not.toContain(SCOUT_REGISTRO);
+    expect(archived.some((name) => /-(wal|shm|journal)$/.test(name))).toBe(false);
+    expect(manifest.skipped).toEqual(expect.arrayContaining(leftOut));
+    expect(summary.fileCount).toBe(manifest.files.length);
+    expect(await snapshotFolders(paths.userData)).toEqual([]);
+    // It restores: the agents are back, without a registro until they speak again.
+    const staged = await stage(paths, join(paths.output, "backup.zip"));
+    expect(await names(join(staged.stagingDir, "userData", MEMORY_FOLDER, "chief"))).toEqual([]);
+  });
+
+  it("leaves out a registro that cannot be copied and saves the others", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    await seedMemory(paths.userData);
+    const broken = join(paths.userData, MEMORY_FOLDER, "broken", REGISTRO_FILE);
+    await mkdir(dirname(broken));
+    await writeFile(broken, "this is not a database ".repeat(20));
+
+    const summary = await backupWith(paths, {
+      snapshotRegistro: async (sourcePath, destinationPath) => {
+        // scout is deleted while the backup runs: its folder goes before the copy is made.
+        if (sourcePath === registroPath(paths.userData, "scout")) {
+          await rm(dirname(sourcePath), { recursive: true });
+        }
+        return await snapshotRegistro(sourcePath, destinationPath);
+      },
+    });
+
+    expect(summary.skipped.filter((item) => item.path.includes(MEMORY_FOLDER))).toEqual([
+      {
+        path: `userData/${MEMORY_FOLDER}/broken/${REGISTRO_FILE}`,
+        reason: "could not be copied, left out",
+      },
+      { path: SCOUT_REGISTRO, reason: "removed during the backup" },
+    ]);
+    const zipPath = join(paths.output, "backup.zip");
+    const { names: archived } = await archiveOf(zipPath);
+    expect(archived).toContain(CHIEF_REGISTRO);
+    expect(archived).not.toContain(`userData/${MEMORY_FOLDER}/broken/${REGISTRO_FILE}`);
+    expect(archived).not.toContain(SCOUT_REGISTRO);
+    expect(backupSavedDetail(summary)).toContain(
+      `userData/${MEMORY_FOLDER}/broken/${REGISTRO_FILE} (could not be copied, left out)`,
+    );
+    // The file at fault is never changed, and nothing is left of the attempt.
+    expect(await readFile(broken, "utf8")).toBe("this is not a database ".repeat(20));
+    expect(await names(dirname(broken))).toEqual([REGISTRO_FILE]);
+    expect(await snapshotFolders(paths.userData)).toEqual([]);
+    // The backup restores: the agent whose memory was copied has it, the others start empty.
+    const staged = await stage(paths, zipPath);
+    const stagedMemory = join(staged.stagingDir, "userData", MEMORY_FOLDER);
+    expect(await names(join(stagedMemory, "chief"))).toEqual([REGISTRO_FILE]);
+    expect(await names(join(stagedMemory, "broken"))).toEqual([]);
+  });
+
+  it("names memory left out before anything else in the Backup saved dialog", () => {
+    const saved =
+      "12 files (3 MB). The Gmail app password is never included: enter it again after a restore.";
+    const summary: BackupSummary = { fileCount: 12, totalBytes: 3 * 1024 * 1024, skipped: [] };
+    expect(backupSavedDetail(summary)).toBe(saved);
+    // As before for what is not memory: in order, five at most, node_modules never listed.
+    const links = ["a", "b", "c", "d", "e", "f"].map((name) => ({
+      path: `workspace/Shared/${name}`,
+      reason: "link",
+    }));
+    summary.skipped = [
+      { path: "workspace/Bots/chief/node_modules", reason: "rebuilt by its tools" },
+      ...links,
+    ];
+    expect(backupSavedDetail(summary)).toBe(
+      `${saved}\n\nLeft out: workspace/Shared/a (link), workspace/Shared/b (link), workspace/Shared/c (link), workspace/Shared/d (link), workspace/Shared/e (link) and 1 more.`,
+    );
+    summary.skipped.push({ path: CHIEF_REGISTRO, reason: "larger than 1.0 GB" });
+    expect(backupSavedDetail(summary)).toBe(
+      `${saved}\n\nLeft out: ${CHIEF_REGISTRO} (larger than 1.0 GB), workspace/Shared/a (link), workspace/Shared/b (link), workspace/Shared/c (link), workspace/Shared/d (link) and 2 more.`,
+    );
+  });
+
+  it("removes at the next launch the copies of a backup that never ended", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    const stale = join(paths.userData, `${BACKUP_SNAPSHOTS_PREFIX}6f1c0d3e`);
+    await mkdir(stale);
+    await writeFile(join(stale, `0-${REGISTRO_FILE}`), "a copy the app did not live to remove");
+
+    await expect(
+      applyPendingRestore({
+        userDataDir: paths.userData,
+        workspaceRoot: paths.workspace,
+        appVersion: "0.1.12",
+      }),
+    ).resolves.toEqual({ kind: "none" });
+
+    expect(await snapshotFolders(paths.userData)).toEqual([]);
+    expect(await names(join(paths.userData, "backups"))).toEqual(["before-0.1.11-x"]);
+
+    // Also when that launch has a restore to run: the copies are no part of either profile.
+    const staged = await stage(paths, await backup(paths));
+    await writeRestorePending(paths.userData, staged, LATER);
+    await mkdir(stale);
+    await writeFile(join(stale, `0-${REGISTRO_FILE}`), "left again");
+    const outcome = await applyPendingRestore({
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.12",
+      now: LATER,
+    });
+    expect(outcome.kind).toBe("restored");
+    expect(await snapshotFolders(paths.userData)).toEqual([]);
+    await expect(lstat(join(staged.asideUserDataDir, basename(stale)))).rejects.toThrow();
+  });
+});
+
+describe("agent memory in a restore", () => {
+  it("brings memory back: the record is there and can be searched", async () => {
+    const paths = await layout();
+    await seedProfile(paths, "original");
+    const { live, chief } = await seedMemory(paths.userData);
+    const zipPath = await backup(paths);
+    // The owner keeps working after the backup: more is said, and another agent starts.
+    await chief.append(said(900, "dito depois do backup"));
+    await (await live.registro("newbot")).append(said(1, "agente criado depois do backup"));
+    await seedProfile(paths, "changed");
+
+    const staged = await stage(paths, zipPath);
+    await writeRestorePending(paths.userData, staged, LATER);
+    // The app did not close cleanly: the registro being replaced still has its log beside it.
+    await crashWithOpenLog(paths.userData, live);
+    const chiefFolder = dirname(registroPath(paths.userData, "chief"));
+
+    const outcome = await applyPendingRestore({
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.12",
+      now: LATER,
+    });
+    expect(outcome.kind).toBe("restored");
+
+    // What the backup held and nothing else: one file per agent, no log of the replaced profile
+    // beside a restored database.
+    expect(await names(join(paths.userData, MEMORY_FOLDER))).toEqual(["chief", "scout"]);
+    expect(await names(chiefFolder)).toEqual([REGISTRO_FILE]);
+    expect(await names(dirname(registroPath(paths.userData, "scout")))).toEqual([REGISTRO_FILE]);
+    expect(await readJson(join(paths.userData, MEMORY_STATE_FILE))).toEqual({
+      version: MEMORY_STATE_VERSION,
+    });
+    expect((await readProfileManifest(paths.userData))?.stores[MEMORY_STATE_FILE]).toBe(
+      MEMORY_STATE_VERSION,
+    );
+    // The replaced memory is kept aside whole: each registro with its log, which still reads.
+    const asideMemory = join(staged.asideUserDataDir, MEMORY_FOLDER);
+    expect(await names(asideMemory)).toEqual(["chief", "newbot", "scout"]);
+    expect(await names(join(asideMemory, "chief"))).toEqual(OPEN_REGISTRO_FILES);
+    expect(await readJson(join(staged.asideUserDataDir, MEMORY_STATE_FILE))).toEqual({
+      version: MEMORY_STATE_VERSION,
+    });
+    expect(await memoryStats(staged.asideUserDataDir)).toMatchObject({
+      agents: 3,
+      events: 31 + 1 + 3,
+      unreadable: 0,
+    });
+
+    // The launch goes on and opens the restored record: the backup's, searchable, and it grows.
+    const memory = openMemory(paths.userData);
+    const record = await memory.registro("chief");
+    expect(await record.events()).toHaveLength(30);
+    const found = await record.search({ query: PROTOCOL });
+    expect(found.total).toBe(1);
+    expect(found.hits[0]).toMatchObject({ kind: "tool_result", tool: "read_document" });
+    expect(found.hits[0]?.excerpt).toContain(PROTOCOL);
+    expect((await record.search({ query: "licitacao" })).total).toBe(30);
+    expect((await record.search({ query: "depois" })).total).toBe(0);
+    expect(await (await memory.registro("scout")).events()).toHaveLength(3);
+    await record.append(said(901, "dito depois da restauração"));
+    expect((await record.search({ query: "restauracao" })).total).toBe(1);
+  });
+
+  it("leaves no memory behind when the backup has none", async () => {
+    const paths = await layout();
+    await seedProfile(paths, "original");
+    const zipPath = await backup(paths);
+    const { names: archived } = await archiveOf(zipPath);
+    expect(archived.some((name) => name.includes(MEMORY_FOLDER))).toBe(false);
+    // Memory starts after the backup was made.
+    const { live } = await seedMemory(paths.userData);
+    await seedProfile(paths, "changed");
+
+    const staged = await stage(paths, zipPath);
+    await writeRestorePending(paths.userData, staged, LATER);
+    await crashWithOpenLog(paths.userData, live);
+    const outcome = await applyPendingRestore({
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.12",
+      now: LATER,
+    });
+    expect(outcome.kind).toBe("restored");
+
+    const left = await names(paths.userData);
+    expect(left).not.toContain(MEMORY_FOLDER);
+    expect(left).not.toContain(MEMORY_STATE_FILE);
+    expect((await readProfileManifest(paths.userData))?.stores).not.toHaveProperty(
+      MEMORY_STATE_FILE,
+    );
+    // Nothing was deleted: the memory in use before the restore is aside, whole.
+    expect(await names(join(staged.asideUserDataDir, MEMORY_FOLDER))).toEqual(["chief", "scout"]);
+    expect(await readJson(join(staged.asideUserDataDir, MEMORY_STATE_FILE))).toEqual({
+      version: MEMORY_STATE_VERSION,
+    });
+    expect(await memoryStats(staged.asideUserDataDir)).toMatchObject({
+      agents: 2,
+      events: 33,
+      unreadable: 0,
+    });
+    // An agent that speaks again starts a new, empty record.
+    const record = await openMemory(paths.userData).registro("chief");
+    expect(await record.events()).toEqual([]);
+  });
+
+  it("puts memory back whole, with its log, when the restore is rolled back", async () => {
+    const paths = await layout();
+    await seedProfile(paths, "original");
+    const { live, chief } = await seedMemory(paths.userData);
+    const zipPath = await backup(paths);
+    await chief.append(said(900, "dito depois do backup"));
+    await seedProfile(paths, "changed");
+    const staged = await stage(paths, zipPath);
+    await writeRestorePending(paths.userData, staged, LATER);
+    await crashWithOpenLog(paths.userData, live);
+    const { rename: move } = await import("node:fs/promises");
+
+    const outcome = await applyPendingRestore({
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.12",
+      now: LATER,
+      rename: async (from, to) => {
+        // The backup's memory is already in place when its Shared folder cannot move in.
+        if (to === join(paths.workspace, "Shared") && from.includes("restore-staging-")) {
+          expect(await names(dirname(registroPath(paths.userData, "chief")))).toEqual([
+            REGISTRO_FILE,
+          ]);
+          throw new Error("disk full");
+        }
+        await move(from, to);
+      },
+    });
+
+    expect(outcome).toEqual({ kind: "rolled-back", error: "disk full" });
+    await expect(lstat(staged.asideUserDataDir)).rejects.toThrow();
+    // The memory in use is back as it was, log included: nothing said after the backup is lost.
+    expect(await names(join(paths.userData, MEMORY_FOLDER))).toEqual(["chief", "scout"]);
+    expect(await names(dirname(registroPath(paths.userData, "chief")))).toEqual(
+      OPEN_REGISTRO_FILES,
+    );
+    const record = await openMemory(paths.userData).registro("chief");
+    expect(await record.events()).toHaveLength(31);
+    expect((await record.search({ query: "depois" })).total).toBe(1);
+    expect((await record.search({ query: PROTOCOL })).total).toBe(1);
+  });
+
+  it("refuses a backup whose memory a newer version wrote", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    const { live } = await seedMemory(paths.userData);
+    await live.close();
+    await writeJson(join(paths.userData, MEMORY_STATE_FILE), {
+      version: MEMORY_STATE_VERSION + 1,
+    });
+    const zipPath = await backup(paths);
+    const before = await readFile(registroPath(paths.userData, "chief"));
+
+    const refusal = (await stage(paths, zipPath).catch(
+      (error: unknown) => error,
+    )) as RestoreRefusal;
+
+    expect(refusal).toBeInstanceOf(RestoreRefusal);
+    expect(refusal.message).toBe("This backup is from a newer Bastion");
+    expect(refusal.detail).toContain("can't read: Agent memory.");
+    expect(refusal.detail).toContain("Nothing was changed.");
+    expect((await names(paths.userData)).some((name) => name.startsWith("restore-"))).toBe(false);
+    expect((await readFile(registroPath(paths.userData, "chief"))).equals(before)).toBe(true);
+  });
+
+  it("refuses an archive with a write-ahead log beside a registro", async () => {
+    const paths = await layout();
+    const zipPath = join(paths.output, "with-log.zip");
+    const writer = await ZipWriter.create(zipPath);
+    const files: { path: string; size: number; sha256: string }[] = [];
+    for (const path of [CHIEF_REGISTRO, `${CHIEF_REGISTRO}-wal`]) {
+      files.push({ path, ...(await writer.addBuffer(path, Buffer.from("x"))) });
+    }
+    await writer.addBuffer(BACKUP_MANIFEST_ENTRY, Buffer.from(JSON.stringify(manifestFor(files))));
+    await writer.close();
+
+    const refusal = (await stage(paths, zipPath).catch(
+      (error: unknown) => error,
+    )) as RestoreRefusal;
+
+    expect(refusal).toBeInstanceOf(RestoreRefusal);
+    expect(refusal.message).toBe("This file isn't a Bastion backup");
+    expect(refusal.detail).toContain(`"${CHIEF_REGISTRO}-wal" is not part of a Bastion profile.`);
+    expect(await readdir(paths.userData)).toEqual([]);
+  });
+
+  it.each(["aside:memory.json", "aside:memory", "in:memory.json", "in:memory"])(
+    "resumes a swap interrupted after %s with memory whole",
+    async (crashPoint) => {
+      const paths = await layout();
+      await seedProfile(paths, "original");
+      const { live, chief } = await seedMemory(paths.userData);
+      const zipPath = await backup(paths);
+      await chief.append(said(900, "dito depois do backup"));
+      await live.close();
+      await seedProfile(paths, "changed");
+      const staged = await stage(paths, zipPath);
+      await writeRestorePending(paths.userData, staged, LATER);
+      const steps: string[] = [];
+
+      await expect(
+        applyPendingRestore({
+          userDataDir: paths.userData,
+          workspaceRoot: paths.workspace,
+          appVersion: "0.1.12",
+          now: LATER,
+          afterStep: (step) => {
+            steps.push(step);
+            if (step === crashPoint) throw new SimulatedCrash(step);
+          },
+        }),
+      ).rejects.toThrow(SimulatedCrash);
+      expect(steps).toContain(crashPoint);
+
+      const outcome = await applyPendingRestore({
+        userDataDir: paths.userData,
+        workspaceRoot: paths.workspace,
+        appVersion: "0.1.12",
+        now: LATER,
+      });
+      expect(outcome.kind).toBe("restored");
+      // The backup's memory is in place and the replaced one aside, each exactly once.
+      expect(await memoryStats(paths.userData)).toMatchObject({
+        agents: 2,
+        events: 33,
+        unreadable: 0,
+      });
+      expect(await memoryStats(staged.asideUserDataDir)).toMatchObject({
+        agents: 2,
+        events: 34,
+        unreadable: 0,
+      });
+      expect(await names(dirname(registroPath(paths.userData, "chief")))).toEqual([REGISTRO_FILE]);
+      expect(await readRestorePending(paths.userData)).toBeNull();
+    },
+  );
 });
 
 function manifestFor(files: { path: string; size: number; sha256: string }[]): BackupManifest {
