@@ -4,11 +4,12 @@ import type { AgentModelId, BotSummary, McpConnection } from "../shared/ipc";
 import { AGENT_PROVIDERS, providerOfModel } from "../shared/providers";
 import type { AgentClient, AgentProvider } from "./agent-client";
 import { BROWSER_DYNAMIC_TOOLS, OPENBOT_BROWSER_NAMESPACE } from "./browser-host";
-import { serversExposingTools } from "./connections/codex-origin";
+import { serversNotConfirmedOff } from "./connections/codex-origin";
 import {
   BASTION_CONNECTIONS_DYNAMIC_TOOLS,
   BASTION_CONNECTIONS_NAMESPACE,
 } from "./connections/connections-service";
+import { SETUP_THREAD_ENVIRONMENTS } from "./connections/setup-session";
 import { toolItemText, toolLabel } from "./conversation-snapshots";
 import { GROUP_ACTION_TOOL, GROUP_TOOLS_NAMESPACE } from "./group-voice-prompt";
 import {
@@ -634,7 +635,8 @@ export function voiceThreadParams(
     approvalPolicy: "never",
     sandbox: "read-only",
     ...(provider === "codex"
-      ? { config: voiceCodexConfig(declaredServers) }
+      ? // No execution environment: no apply_patch, view_image or shell (see setup-session).
+        { config: voiceCodexConfig(declaredServers), environments: SETUP_THREAD_ENVIRONMENTS }
       : { toolProfile: GROUP_VOICE_TOOL_PROFILE }),
   };
 }
@@ -652,7 +654,10 @@ async function declaredCodexServers(client: AgentClient, cwd: string): Promise<s
   }
 }
 
-/** Codex's own MCP servers and apps that still expose tools on the thread (thread-scoped list). */
+/**
+ * Codex's own MCP servers and apps not confirmed off on the thread (thread-scoped list): exposing
+ * tools, or in a status (starting, failed, unknown) that may expose them later.
+ */
 async function nativeServersOnThread(client: AgentClient, threadId: string): Promise<string[]> {
   const exposed: string[] = [];
   let cursor: string | null = null;
@@ -662,7 +667,7 @@ async function nativeServersOnThread(client: AgentClient, threadId: string): Pro
       { detail: "toolsAndAuthOnly", threadId, ...(cursor ? { cursor } : {}) },
       10_000,
     );
-    exposed.push(...serversExposingTools(response));
+    exposed.push(...serversNotConfirmedOff(response));
     cursor = getString(response, "nextCursor");
     if (!cursor) return exposed;
   }

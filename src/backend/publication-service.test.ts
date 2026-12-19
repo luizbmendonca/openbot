@@ -1313,6 +1313,37 @@ describe("PublicationService group sends", () => {
     expect(smtp.sends).toHaveLength(1);
   });
 
+  it("reads a group confirmation stored before proposedFrom, even one addressed to the account", async () => {
+    const first = await setup();
+    await first.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    first.smtp.outcomes = ["not-sent", "not-sent"];
+    // One to other people, one the group addressed to the sending account itself.
+    const others = await first.service.createGroupSend(input);
+    const self = await first.service.createGroupSend({
+      ...input,
+      actionId: "a-self",
+      recipients: [OTHER],
+    });
+    await first.service.disconnect();
+    await first.service.connect({ account: OTHER, appPassword: SECRET });
+    await first.service.retry(others.id);
+    await first.service.retry(self.id);
+    // As stored before proposedFrom existed: proposedTo named the account.
+    const legacy = JSON.parse(await disk());
+    for (const send of legacy.sends) {
+      expect(send.proposedFrom).toBe(OTHER);
+      send.proposedTo = OTHER;
+      delete send.proposedFrom;
+    }
+    await writeFile(statePath, JSON.stringify(legacy), "utf8");
+    const second = await setup();
+    expect(second.service.send(others.id)).toMatchObject({
+      proposedTo: "ana@example.com, rui@example.com",
+      proposedFrom: OTHER,
+    });
+    expect(second.service.send(self.id)).toMatchObject({ proposedTo: OTHER, proposedFrom: OTHER });
+  });
+
   it("matches a receipt only when every recipient is on it", () => {
     const id = "<x@gmail.com>";
     const both = match("1", id, { to: ["a@example.com", "b@example.com"] });

@@ -746,10 +746,11 @@ try {
           config["features.plugins"] === false &&
           config["features.shell_tool"] === false &&
           config["features.unified_exec"] === false &&
-          config["mcp_servers.gmail_mcp.enabled"] === false
+          config["mcp_servers.gmail_mcp.enabled"] === false &&
+          JSON.stringify(message.params?.environments) === "[]"
         );
       }),
-    "voice threads turn off Codex's own apps, plugins, declared MCP servers and shell",
+    "voice threads turn off Codex's own apps, plugins, declared MCP servers, shell and execution environment",
   );
   check(
     voiceStarts.every((message) => {

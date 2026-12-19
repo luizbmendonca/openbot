@@ -15,6 +15,8 @@ import {
   conversationExchanges,
   type GroupAgentPorts,
   GroupService,
+  ROUND_TOKEN_LIMIT,
+  ROUND_USAGE_LIMIT_NOTICE,
   VOICE_TIMED_OUT,
 } from "./group-service";
 import { GroupStore } from "./group-store";
@@ -629,6 +631,33 @@ describe("GroupService rounds (S3)", () => {
     const quoted = quoting.service.get(quoting.groupId);
     expect(quoted.calls).toHaveLength(4);
     expect(quoted.rounds[0]?.stopReason).toBe("budget");
+  });
+
+  it("stops a round whose reported tokens reach the usage limit, with a notice", async () => {
+    const heavy = { inputTokens: ROUND_TOKEN_LIMIT - 10, outputTokens: 20, costUsd: null };
+    const { service, groupId } = await roundSetup({
+      bia: (request) => reply({ say: "A long answer.", quote: lastId(request.prompt) }, heavy),
+      caio: (request) => reply({ say: "Caio answers.", quote: lastId(request.prompt) }),
+    });
+    await service.start({ groupId, startKey: "k" });
+    await service.settle();
+    const group = service.get(groupId);
+    // One call used the round's tokens: no other voice is called.
+    expect(group.calls).toHaveLength(1);
+    expect(group.rounds[0]).toMatchObject({ state: "completed", stopReason: "usage-limit" });
+    expect(group.state).toBe("idle");
+    const notice = group.utterances.at(-1);
+    expect(notice).toMatchObject({ author: { kind: "system" }, text: ROUND_USAGE_LIMIT_NOTICE });
+    expect(ROUND_USAGE_LIMIT_NOTICE).toBe("Round stopped: usage limit reached");
+
+    // A provider that reports no tokens is bound by the attempt budget instead.
+    const unknown = await roundSetup({
+      bia: (request) => reply({ say: "Bia again.", quote: lastId(request.prompt) }, NO_USAGE),
+      caio: (request) => reply({ say: "Caio again.", quote: lastId(request.prompt) }, NO_USAGE),
+    });
+    await unknown.service.start({ groupId: unknown.groupId, startKey: "k" });
+    await unknown.service.settle();
+    expect(unknown.service.get(unknown.groupId).rounds[0]?.stopReason).toBe("budget");
   });
 
   it("shows a failed voice as not responding, then skips or retries it", async () => {

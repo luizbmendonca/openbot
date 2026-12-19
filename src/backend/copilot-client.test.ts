@@ -17,6 +17,7 @@ import {
   GROUP_VOICE_APPROVED_PERMISSIONS,
   isConnectionClosed,
   isCopilotNoAccess,
+  isGroupVoicePermissionApproved,
 } from "./copilot-client";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
 import {
@@ -319,6 +320,30 @@ describe("CopilotAgentClient", () => {
     expect(await decide("read", {})).toMatchObject({ kind: "reject" });
     for (const kind of ["shell", "write", "mcp", "custom-tool", "memory"]) {
       expect(await decide(kind)).toMatchObject({ kind: "reject" });
+    }
+  });
+
+  it("refuses every local read of a group voice without its own absolute folder", async () => {
+    const { client, sdk } = await createHarness();
+    await client.request("model/list", {});
+    await client.request("thread/start", {
+      cwd: "voice-folder",
+      model: "copilot:gpt-5.4",
+      developerInstructions: "",
+      ephemeral: true,
+      toolProfile: "group-voice",
+      dynamicTools: [],
+    });
+    const config = sdk.created[0] as SessionConfig;
+    const decide = (kind: string, extra: Record<string, unknown> = {}) =>
+      config.onPermissionRequest?.({ kind, ...extra } as never, { sessionId: "s" } as never);
+    // A relative or empty folder would otherwise resolve against Bastion's own working folder.
+    for (const path of ["notes.md", ".", `${process.cwd()}/voice-folder/notes.md`]) {
+      expect(await decide("read", { path })).toMatchObject({ kind: "reject" });
+    }
+    expect(await decide("url", { url: "https://example.com" })).toEqual({ kind: "approve-once" });
+    for (const cwd of ["", "   ", "relative/folder"]) {
+      expect(isGroupVoicePermissionApproved({ kind: "read", path: "notes.md" }, cwd)).toBe(false);
     }
   });
 

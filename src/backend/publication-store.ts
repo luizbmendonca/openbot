@@ -81,15 +81,14 @@ export class PublicationStore {
     for (const send of this.#state.sends) {
       send.lastAttemptAt ??= null;
       send.proposedTo ??= null;
-      send.proposedFrom ??= null;
       // A group send's confirmation stored before proposedFrom: proposedTo named the account.
-      if (send.source.kind === "group" && send.proposedTo !== null) {
-        const recipients = send.source.recipients.join(", ");
-        if (send.proposedTo !== recipients) {
-          send.proposedFrom = send.proposedTo;
-          send.proposedTo = recipients;
-        }
+      // Since then both are always set together, so a proposedTo without proposedFrom is one of
+      // those, even when the group addressed it to the sending account itself.
+      if (send.source.kind === "group" && send.proposedTo !== null && send.proposedFrom == null) {
+        send.proposedFrom = send.proposedTo;
+        send.proposedTo = send.source.recipients.join(", ");
       }
+      send.proposedFrom ??= null;
     }
     // Whether Gmail accepted a send cut by a restart is unknown: it must be checked, not resent.
     let interrupted = false;

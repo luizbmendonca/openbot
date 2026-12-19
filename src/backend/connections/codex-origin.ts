@@ -61,6 +61,17 @@ export class OriginUnavailableError extends Error {
   }
 }
 
+/**
+ * A tool call that failed before mcpServer/tool/call was sent (Codex not reachable, the bridge
+ * thread did not start): the tool cannot have run. Keeps the cause's message for classification.
+ */
+export class OriginCallNotSentError extends Error {
+  constructor(readonly cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "OriginCallNotSentError";
+  }
+}
+
 export type CodexClientResolver = () => Promise<AgentClient>;
 
 /**
@@ -172,7 +183,7 @@ export class CodexOriginBridge {
   }
 
   async callTool(server: string, tool: string, args: unknown): Promise<McpCallResult> {
-    const client = await this.#resolveClient();
+    const client = await notSent(this.#resolveClient());
     const call = async (threadId: string) =>
       readCallResult(
         await client.request("mcpServer/tool/call", {
@@ -183,11 +194,12 @@ export class CodexOriginBridge {
         }),
       );
     try {
-      return await call(await this.#bridgeThread(client));
+      return await call(await notSent(this.#bridgeThread(client)));
     } catch (error) {
+      // A thread Codex no longer knows answered the call itself: nothing ran.
       if (!isMissingThreadError(error)) throw error;
       this.reset();
-      return call(await this.#bridgeThread(client));
+      return call(await notSent(this.#bridgeThread(client)));
     }
   }
 
@@ -216,6 +228,18 @@ export class CodexOriginBridge {
       if (this.#bridge === bridge) this.#bridge = null;
     });
     return threadId;
+  }
+}
+
+/** Marks a failure before the tool call was sent (see OriginCallNotSentError). */
+async function notSent<T>(step: Promise<T>): Promise<T> {
+  try {
+    return await step;
+  } catch (error) {
+    if (error instanceof OriginUnavailableError || error instanceof OriginCallNotSentError) {
+      throw error;
+    }
+    throw new OriginCallNotSentError(error);
   }
 }
 
@@ -481,6 +505,25 @@ export function serversExposingTools(response: unknown): string[] {
     const tools = Object.keys(getRecord(entry, "tools") ?? {}).length;
     const runtime = normalizeEnum(getString(entry, "runtimeStatus"));
     if (tools === 0 || runtime === "disabled") return [];
+    return [name ?? "(unnamed)"];
+  });
+}
+
+/** Runtime statuses of a server that has settled: with no tools, it exposes nothing. */
+const SETTLED_RUNTIME = new Set(["ready", "running", "connected"]);
+
+/**
+ * The servers of an mcpServerStatus/list page that are not confirmed off, for a caller that must
+ * fail closed: anything but disabled, or settled (ready) with no tools. A server still starting,
+ * failed or with an unknown status may expose tools later, so it is reported too.
+ */
+export function serversNotConfirmedOff(response: unknown): string[] {
+  return getArray(response, "data").flatMap((entry) => {
+    const name = getString(entry, "name");
+    const tools = Object.keys(getRecord(entry, "tools") ?? {}).length;
+    const runtime = normalizeEnum(getString(entry, "runtimeStatus"));
+    if (runtime === "disabled") return [];
+    if (tools === 0 && runtime !== null && SETTLED_RUNTIME.has(runtime)) return [];
     return [name ?? "(unnamed)"];
   });
 }

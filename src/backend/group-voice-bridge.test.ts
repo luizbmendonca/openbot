@@ -24,6 +24,8 @@ interface NativeCodex {
   leak?: readonly string[];
   /** mcpServerStatus/list fails (an older Codex that cannot scope it to a thread). */
   listFails?: boolean;
+  /** Runtime status reported for a server, whatever its tools (e.g. still "starting"). */
+  status?: Readonly<Record<string, string>>;
 }
 
 /** A provider client that records requests and responses. */
@@ -66,7 +68,7 @@ function fakeClient(provider = "codex", native: NativeCodex = {}) {
             return {
               name,
               tools: exposed ? { send: { name: "send" } } : {},
-              runtimeStatus: exposed ? "running" : "disabled",
+              runtimeStatus: native.status?.[name] ?? (exposed ? "running" : "disabled"),
             };
           }),
           nextCursor: null,
@@ -466,6 +468,26 @@ describe("GroupVoiceBridge", () => {
     expect(list).toMatchObject({ threadId: "voice-1" });
   });
 
+  it("starts a Codex voice without an execution environment (no view_image or apply_patch)", async () => {
+    const { client, requests } = fakeClient("codex");
+    const { bridge } = setup(client);
+    const outcome = bridge.speak(request());
+    await started(requests);
+    const start = requests.find((item) => item.method === "thread/start")?.params ?? {};
+    expect(start.environments).toEqual([]);
+    // The browser and connections still come as dynamic tools.
+    expect(Array.isArray(start.dynamicTools) && start.dynamicTools.length).toBeGreaterThan(0);
+    bridge.handleNotification({
+      method: "item/completed",
+      params: { threadId: "voice-1", item: { type: "agentMessage", id: "m", text: "Hi" } },
+    });
+    bridge.handleNotification({
+      method: "turn/completed",
+      params: { threadId: "voice-1", turn: { id: "turn-1", status: "completed" } },
+    });
+    expect(await outcome).toMatchObject({ status: "completed" });
+  });
+
   it("runs a Codex voice once every native server is off", async () => {
     const { client, requests } = fakeClient("codex", { declared: ["gmail"] });
     const { bridge } = setup(client);
@@ -493,6 +515,9 @@ describe("GroupVoiceBridge", () => {
       [{ declared: ["gmail"], leak: ["gmail"] }, VOICE_NATIVE_TOOLS],
       [{ leak: ["codex_apps"] }, VOICE_NATIVE_TOOLS],
       [{ declared: ["gmail"], listFails: true }, VOICE_NATIVE_TOOLS_UNKNOWN],
+      // No tools yet, but still starting (or an unknown status): it may expose them later.
+      [{ declared: ["gmail"], status: { gmail: "starting" } }, VOICE_NATIVE_TOOLS],
+      [{ declared: ["gmail"], status: { gmail: "mystery" } }, VOICE_NATIVE_TOOLS],
     ] as const) {
       const { client, requests } = fakeClient("codex", native);
       const { bridge } = setup(client);
@@ -504,6 +529,26 @@ describe("GroupVoiceBridge", () => {
       expect(bridge.liveVoiceCount).toBe(0);
     }
     expect(VOICE_NATIVE_TOOLS).toContain("connected apps");
+  });
+
+  it("runs a Codex voice when an off server reports ready with no tools", async () => {
+    const { client, requests } = fakeClient("codex", {
+      declared: ["gmail"],
+      status: { gmail: "ready" },
+    });
+    const { bridge } = setup(client);
+    const outcome = bridge.speak(request());
+    await started(requests);
+    expect(requests.map((item) => item.method)).toContain("turn/start");
+    bridge.handleNotification({
+      method: "item/completed",
+      params: { threadId: "voice-1", item: { type: "agentMessage", id: "m", text: "Hi" } },
+    });
+    bridge.handleNotification({
+      method: "turn/completed",
+      params: { threadId: "voice-1", turn: { id: "turn-1", status: "completed" } },
+    });
+    expect(await outcome).toMatchObject({ status: "completed" });
   });
 
   it("fails the voices of a provider that exits", async () => {

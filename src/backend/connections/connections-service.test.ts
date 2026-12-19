@@ -5,13 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ConnectionTool, McpConnection } from "../../shared/ipc";
+import type { AgentClient } from "../agent-client";
 import { AppServerError } from "../app-server-client";
 import {
-  type CodexOriginBridge,
+  CodexOriginBridge,
   checkArguments,
   classifyCallError,
   classifyCallResult,
   type McpCallResult,
+  OriginCallNotSentError,
   type OriginServer,
   requiresInput,
   toolApp,
@@ -24,6 +26,7 @@ import {
   describeText,
   LIST_BUDGET_CHARS,
 } from "./connections-service";
+import { UNCERTAIN_RESULT } from "./direct-errors";
 import { hasWriteName, isAutoTestTool, pickTestCandidates } from "./test-candidates";
 
 let root: string;
@@ -256,6 +259,65 @@ describe("ConnectionsService list size", () => {
     );
     expect(result.success).toBe(false);
     expect(JSON.stringify(result)).toContain("describe_connection_tool");
+  });
+});
+
+describe("ConnectionsService origin call failures", () => {
+  /** A real origin bridge over a fake Codex: thread/start and mcpServer/tool/call as given. */
+  function originBridge(handlers: {
+    start: () => Promise<unknown>;
+    call?: () => Promise<unknown>;
+  }): CodexOriginBridge {
+    const client = {
+      request: async (method: string) => {
+        if (method === "thread/start") return handlers.start();
+        if (method === "mcpServer/tool/call") return (handlers.call ?? (async () => ({})))();
+        return {};
+      },
+    } as unknown as AgentClient;
+    return new CodexOriginBridge(async () => client, root);
+  }
+
+  async function callWith(bridge: CodexOriginBridge) {
+    const service = await createService([]);
+    const saved = await service.save(DOCS);
+    service.bridge.callTool = bridge.callTool.bind(bridge);
+    return service.handleTool(
+      toolCall("call_connection_tool", { connectionId: saved.id, tool: "read_document" }),
+    );
+  }
+
+  it("reports a call that failed before it was sent as not sent, not uncertain", async () => {
+    const bridge = originBridge({
+      start: async () => {
+        throw new Error("Codex request timed out: thread/start");
+      },
+    });
+    await expect(bridge.callTool("docs", "read_document", {})).rejects.toBeInstanceOf(
+      OriginCallNotSentError,
+    );
+    const result = await callWith(bridge);
+    expect(result.success).toBe(false);
+    const text = JSON.stringify(result);
+    expect(text).not.toContain(UNCERTAIN_RESULT);
+    expect(text).toContain("thread/start");
+  });
+
+  it("reports a call that timed out or lost its connection as uncertain", async () => {
+    for (const message of [
+      "Codex request timed out: mcpServer/tool/call",
+      "connection reset by peer",
+    ]) {
+      const bridge = originBridge({
+        start: async () => ({ thread: { id: "bridge-1" } }),
+        call: async () => {
+          throw new Error(message);
+        },
+      });
+      const result = await callWith(bridge);
+      expect(result.success).toBe(false);
+      expect(JSON.stringify(result)).toContain(UNCERTAIN_RESULT);
+    }
   });
 });
 

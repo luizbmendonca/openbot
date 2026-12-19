@@ -159,7 +159,14 @@ export interface RoundUsage {
   unreportedCalls: number;
 }
 
-export type RoundStopReason = "budget" | "all-passed" | "no-candidate" | "no-voices" | "stopped";
+export type RoundStopReason =
+  | "budget"
+  | "all-passed"
+  | "no-candidate"
+  | "no-voices"
+  /** The tokens its providers reported reached the round's cap (ROUND_TOKEN_LIMIT). */
+  | "usage-limit"
+  | "stopped";
 
 export interface Round {
   id: string;

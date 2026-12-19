@@ -124,6 +124,8 @@ export function isGroupVoicePermissionApproved(
 ): boolean {
   if (request.kind === "url") return true;
   if (request.kind !== "read") return false;
+  // No voice folder: a relative path would resolve against Bastion's own folder.
+  if (!cwd.trim() || !isAbsolute(cwd)) return false;
   const raw =
     typeof request.resolvedPath === "string" && request.resolvedPath
       ? request.resolvedPath

@@ -95,6 +95,14 @@ export interface ConversationExchange {
 
 export const DEFAULT_EXCERPT_SELECTION: ExcerptSelection = { exchanges: 1, includeQuestion: true };
 export const VOICE_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * Tokens (input + output, as the providers report them) a round may use. A round that reaches it
+ * stops with a notice. Calls of a provider that reports no tokens count nothing here: the
+ * attempt budget and the voice timeout bound them.
+ */
+export const ROUND_TOKEN_LIMIT = 200_000;
+export const ROUND_USAGE_LIMIT_NOTICE = "Round stopped: usage limit reached";
 /** Shown after "Didn't respond: ". */
 export const VOICE_TIMED_OUT = "took too long";
 /** A voice proposes at most this many actions per utterance. */
@@ -848,6 +856,13 @@ export class GroupService {
         const available = new Set(this.#availableIds(group));
         const forced = this.#forced.get(groupId);
         this.#forced.delete(groupId);
+        if (roundTokens(round) >= ROUND_TOKEN_LIMIT) {
+          this.#endRound(group, round, "usage-limit");
+          group.utterances.push(
+            this.#notice(group, `notice-usage-${round.id}`, ROUND_USAGE_LIMIT_NOTICE),
+          );
+          return "stopped";
+        }
         let participationId: string;
         if (forced && available.has(forced)) {
           participationId = forced;
@@ -1446,6 +1461,11 @@ function voiceOf(
   if (!agent) unavailableReason = "This agent was deleted.";
   else if (!isVoiceProviderAvailable(provider)) unavailableReason = GROUP_VOICE_UNAVAILABLE_REASON;
   return { model, provider, unavailableReason };
+}
+
+/** Tokens the round's calls reported so far (unreported calls count nothing). */
+function roundTokens(round: Round): number {
+  return (round.usage.inputTokens ?? 0) + (round.usage.outputTokens ?? 0);
 }
 
 function addUsage(round: Round, outcome: GroupVoiceOutcome): void {
