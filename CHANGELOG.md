@@ -5,6 +5,8 @@ All notable changes to Bastion will be documented here. The project follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
 ### Added
 
 - Workflows: when a routine gets its reply, another agent continues the work with it. Create one
@@ -18,6 +20,8 @@ All notable changes to Bastion will be documented here. The project follows
   to the step session.
 - A workflow can send each result to your own Gmail, exactly once per run, with a receipt. A send
   cut by a restart is checked in Gmail before anything is sent again.
+- Connections: connect an internal or homemade MCP server, and MCP servers from any origin.
+- Claude Haiku 4.5 is listed among the Claude connection's models.
 
 ### Changed
 
