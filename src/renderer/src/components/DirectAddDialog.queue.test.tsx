@@ -105,15 +105,28 @@ function savedFor(serverId: string): McpConnection {
 }
 
 let currentFlow: () => DirectAddSnapshot | null = () => null;
+// The flow as the backend's direct-add event sets it.
+let emitFlow: (flow: DirectAddSnapshot | null) => void = () => undefined;
+// The catalog entry the assistant opens (catalog-open).
+let openEntry: (entryId: string | null) => void = () => undefined;
 
 function renderDialog() {
   const onClose = vi.fn();
   const onSaved = vi.fn();
   render(() => {
     const [flow, setFlow] = createSignal<DirectAddSnapshot | null>(null);
+    const [entry, setEntry] = createSignal<string | null>(null);
     currentFlow = flow;
+    emitFlow = setFlow;
+    openEntry = setEntry;
     return (
-      <DirectAddDialog flow={flow()} onFlowChange={setFlow} onClose={onClose} onSaved={onSaved} />
+      <DirectAddDialog
+        flow={flow()}
+        onFlowChange={setFlow}
+        onClose={onClose}
+        onSaved={onSaved}
+        initialEntryId={entry()}
+      />
     );
   });
   return { onClose, onSaved };
@@ -198,6 +211,50 @@ describe("DirectAddDialog catalog queue", () => {
     expect(currentFlow()).toBeNull();
     expect(screen.getByTestId("picker-state")).toHaveTextContent("google: drive,calendar");
     expect(api().cancelDirect).not.toHaveBeenCalled();
+  });
+
+  it("stops the queue the same way when the next server's flow fails", async () => {
+    api().startDirectCatalog?.mockImplementation(async (_entry: string, serverId: string) =>
+      serverId === "drive"
+        ? { ...flowFor("drive", "failed"), explanation: "The server refused the connection." }
+        : flowFor(serverId),
+    );
+    const { onSaved, onClose } = renderDialog();
+    await fireEvent.click(screen.getByRole("button", { name: "Connect Gmail and more" }));
+    await connectShown();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Saved Gmail. Bastion could not start Google Drive: The server refused the connection.",
+    );
+    expect(onSaved).toHaveBeenCalledWith(savedFor("gmail"), { keepOpen: true });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(currentFlow()).toBeNull();
+    expect(screen.getByTestId("picker-state")).toHaveTextContent("google: drive,calendar");
+    // The failed flow is closed; Calendar is not started behind it.
+    expect(api().cancelDirect).toHaveBeenCalledWith("flow_drive");
+    expect(api().startDirectCatalog).not.toHaveBeenCalledWith("google", "calendar");
+  });
+
+  it("never hides the next server's flow behind a catalog the assistant opens meanwhile", async () => {
+    let release: () => void = () => undefined;
+    api().startDirectCatalog?.mockImplementation(async (_entry: string, serverId: string) => {
+      if (serverId === "drive") await new Promise<void>((resolve) => (release = resolve));
+      return flowFor(serverId);
+    });
+    // The backend reports no flow once Gmail is saved, as its direct-add event does.
+    api().confirmDirect?.mockImplementation(async (flowId: string) => {
+      emitFlow(null);
+      return { flow: null, connection: savedFor(flowId.slice(5)) };
+    });
+    renderDialog();
+    await fireEvent.click(screen.getByRole("button", { name: "Connect Gmail and more" }));
+    await connectShown();
+    await waitFor(() => expect(api().startDirectCatalog).toHaveBeenCalledWith("google", "drive"));
+    openEntry("google");
+    release();
+    await waitFor(() => expect(currentFlow()?.flowId).toBe("flow_drive"));
+    expect(await screen.findByTestId("direct-add-queue")).toHaveTextContent("2 of 3: Google Drive");
+    expect(screen.getByRole("button", { name: "Sign in in browser" })).toBeInTheDocument();
+    expect(screen.queryByTestId("picker-state")).not.toBeInTheDocument();
   });
 
   it("stops the queue on cancel and keeps what was already saved", async () => {

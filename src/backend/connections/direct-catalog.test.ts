@@ -20,10 +20,10 @@ import {
   CATALOG_KEY_EXPLANATION,
   HOSTED_LOGIN_EXPLANATION,
   HOSTED_UNAVAILABLE,
+  OPEN_EXPLANATION,
   ownAppExplanation,
   ownAppReusedExplanation,
   RISK_NOT_ACCEPTED,
-  SAVED_LOGIN_KEPT,
 } from "./direct-flow";
 import { DirectSecretStore } from "./direct-secrets";
 import { saveRenewedSecret } from "./direct-wiring";
@@ -596,22 +596,18 @@ describe("an address the catalog knows", () => {
     expect(JSON.stringify(harness.flows)).not.toContain(CLIENT_SECRET);
   });
 
-  it("never drops a saved sign-in to open when the server now lists its tools without one", async () => {
+  it("offers a saved sign-in off the catalog as open when the server now lists its tools without one", async () => {
     const { harness, server, catalog } = await ownAppSetup();
     const { service } = harness;
     const id = await saveFromCatalog(service, server.origin);
-    // Off the catalog now: only the saved sign-in says how it connects.
+    // Off the catalog now: only catalog own-app servers keep their sign-in on an open listing.
     catalog.splice(0, catalog.length);
     const again = await service.reconnect(id);
     expect(again).toMatchObject({
-      stage: "needs-login",
-      explanation: SAVED_LOGIN_KEPT,
+      stage: "confirm-open",
+      explanation: OPEN_EXPLANATION,
       catalog: null,
-      config: { form: "login", clientId: "own-client-SYNTH" },
     });
-    expect((await service.direct.login(again.flowId)).stage).toBe("preview");
-    const saved = (await service.direct.confirm(again.flowId)).connection;
-    expect(saved?.reference).toMatchObject({ auth: "oauth", login: { client: "own" } });
   });
 });
 

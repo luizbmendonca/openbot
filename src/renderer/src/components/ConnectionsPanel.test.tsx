@@ -5,6 +5,7 @@ import type {
   AgentStatus,
   ConnectionPreview,
   ConnectionSetupSnapshot,
+  DirectAddSnapshot,
   McpConnection,
   OriginEntry,
   OriginsSnapshot,
@@ -1229,5 +1230,139 @@ describe("ConnectionsPanel catalog entry from the assistant", () => {
     );
     await waitFor(() => expect(screen.queryByRole("region", { name: "Add a server" })).toBeNull());
     expect(changes).toEqual([null]);
+  });
+});
+
+describe("ConnectionsPanel saved note after a catalog queue", () => {
+  const NAMES: Record<string, string> = {
+    gmail: "Gmail",
+    drive: "Google Drive",
+    calendar: "Google Calendar",
+  };
+  const address = (serverId: string) => `https://${serverId}mcp.example.test/mcp/v1`;
+  function flowFor(serverId: string, stage: DirectAddSnapshot["stage"]): DirectAddSnapshot {
+    return {
+      flowId: `flow_${serverId}`,
+      stage,
+      target: address(serverId),
+      kind: "http",
+      explanation: null,
+      error: null,
+      canUseKey: false,
+      secretStorageUnavailable: false,
+      preview:
+        stage === "preview"
+          ? {
+              proposalId: `flow_${serverId}`,
+              origin: "direct",
+              via: "Directly from Bastion",
+              rejected: [],
+              items: [
+                {
+                  itemId: "direct",
+                  name: NAMES[serverId] ?? serverId,
+                  server: serverId,
+                  app: null,
+                  tools: [{ name: "list_items", description: "List" }],
+                  testRead: null,
+                  testCandidates: [],
+                  testReadSource: null,
+                  needsSignIn: false,
+                  defaultSelected: true,
+                  direct: {
+                    auth: "oauth",
+                    transport: "streamable-http",
+                    address: address(serverId),
+                  },
+                  writeTools: [],
+                },
+              ],
+            }
+          : null,
+      reconnectOf: null,
+      command: null,
+      canChooseMethod: true,
+      config: {
+        form: "login",
+        headers: [],
+        clientId: "own-client-SYNTH",
+        hasClientSecret: true,
+        authorizationServer: "https://accounts.example.test",
+        scopes: null,
+      },
+      redirectUrl: "http://127.0.0.1:27180/callback",
+      warning: null,
+      editOf: null,
+      errorStep: null,
+      catalog: { entryId: "google", serverId },
+    };
+  }
+  function savedFor(serverId: string): McpConnection {
+    return {
+      ...CONNECTION,
+      id: `conn_${serverId}`,
+      name: NAMES[serverId] ?? serverId,
+      origin: "direct",
+      reference: {
+        kind: "direct",
+        transport: "streamable-http",
+        url: address(serverId),
+        auth: "oauth",
+      },
+      state: "testing",
+      failure: null,
+      reason: null,
+    };
+  }
+
+  it("names every connection the queue saved, not only the last one", async () => {
+    const connections = window.openbot.connections as unknown as Record<string, unknown>;
+    connections.startDirectCatalog = vi.fn(async (_entry: string, serverId: string) =>
+      flowFor(serverId, "needs-login"),
+    );
+    connections.loginDirect = vi.fn(async (flowId: string) => flowFor(flowId.slice(5), "preview"));
+    connections.confirmDirect = vi.fn(async (flowId: string) => ({
+      flow: null,
+      connection: savedFor(flowId.slice(5)),
+    }));
+    connections.cancelDirect = vi.fn().mockResolvedValue(undefined);
+    let open: (entryId: string | null) => void = () => undefined;
+    render(() => {
+      const [entry, setEntry] = createSignal<string | null>(null);
+      const [saved, setSaved] = createSignal<McpConnection[]>([]);
+      const [flow, setFlow] = createSignal<DirectAddSnapshot | null>(null);
+      open = setEntry;
+      return (
+        <ConnectionsPanel
+          agentStatus={READY}
+          connections={saved()}
+          setup={null}
+          onConnectionsChange={setSaved}
+          onSetupChange={() => undefined}
+          directFlow={flow()}
+          onDirectFlowChange={setFlow}
+          catalogEntry={entry()}
+          onCatalogEntryChange={setEntry}
+          onClose={vi.fn()}
+        />
+      );
+    });
+    open("google");
+    const dialog = await screen.findByRole("region", { name: "Add a server" });
+    await fireEvent.click(await within(dialog).findByRole("button", { name: "Connect Gmail" }));
+    for (let index = 0; index < 3; index += 1) {
+      const signIn = await screen.findByRole("button", { name: "Sign in in browser" });
+      await waitFor(() => expect(signIn).toBeEnabled());
+      await fireEvent.click(signIn);
+      const connect = await screen.findByRole("button", { name: "Connect" });
+      await waitFor(() => expect(connect).toBeEnabled());
+      await fireEvent.click(connect);
+    }
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Add a server" })).toBeNull());
+    expect(connections.confirmDirect).toHaveBeenCalledTimes(3);
+    const note = screen
+      .getAllByRole("status")
+      .find((element) => element.textContent?.startsWith("Saved "));
+    expect(note).toHaveTextContent("Saved Gmail, Google Drive and Google Calendar.");
   });
 });

@@ -95,16 +95,29 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
     ),
   );
 
+  // A catalog entry the assistant opened while the queue was between two servers: it waits until
+  // the queue settles, so the next server's flow is never hidden behind the catalog.
+  let pendingEntry: string | null = null;
+
+  /** Shows the catalog on an entry's details; a flow in progress stays shown. */
+  function openEntry(entryId: string): void {
+    if (advancing()) {
+      pendingEntry = entryId;
+      return;
+    }
+    setCatalogShown(true);
+    setRetryServers(null);
+    if (!props.flow) setEditing((text) => text ?? "");
+    setCatalogSelected(entryId);
+  }
+
   // The assistant opened a catalog entry: the dialog shows the catalog on its details.
   createEffect(
     on(
       () => props.initialEntryId,
       (entryId) => {
         if (!entryId || !SERVICE_CATALOG.some((entry) => entry.id === entryId)) return;
-        setCatalogShown(true);
-        setRetryServers(null);
-        if (!props.flow) setEditing((text) => text ?? "");
-        setCatalogSelected(entryId);
+        openEntry(entryId);
       },
     ),
   );
@@ -207,6 +220,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
     // The queue stops; the servers it already saved stay.
     setQueue(null);
     setAdvancing(false);
+    pendingEntry = null;
     setEditing(null);
     props.onFlowChange(null);
     props.onClose();
@@ -296,6 +310,21 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
     }
     setQueue({ ...current, position });
     setAdvancing(true);
+    const entry = SERVICE_CATALOG.find((candidate) => candidate.id === current.entryId);
+    const name = (id: string) => entry?.servers.find((server) => server.id === id)?.name ?? id;
+    /** Back to the entry, with the servers not yet connected checked: the saved ones stay. */
+    const stop = (reason: string): true => {
+      setQueue(null);
+      props.onFlowChange(null);
+      setRetryServers(current.serverIds.slice(position));
+      setCatalogShown(true);
+      setEditing("");
+      setCatalogSelected(current.entryId);
+      setError(
+        `Saved ${current.serverIds.slice(0, position).map(name).join(", ")}. Bastion could not start ${name(nextId)}: ${reason}`,
+      );
+      return true;
+    };
     try {
       const next =
         current.answer === undefined
@@ -310,25 +339,20 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
         await window.openbot.connections.cancelDirect(next.flowId).catch(() => undefined);
         return false;
       }
+      if (next.stage === "failed") {
+        // The next server answered but cannot connect: the queue stops there, like an error.
+        await window.openbot.connections.cancelDirect(next.flowId).catch(() => undefined);
+        return stop(next.explanation ?? next.error ?? "it could not be reached.");
+      }
       props.onFlowChange(next);
       return true;
     } catch (cause) {
-      setQueue(null);
-      const entry = SERVICE_CATALOG.find((candidate) => candidate.id === current.entryId);
-      const name = (id: string) => entry?.servers.find((server) => server.id === id)?.name ?? id;
-      const reason = cause instanceof Error ? cause.message : "it did not answer.";
-      // Back to the entry, with the servers not yet connected checked: the saved ones stay.
-      props.onFlowChange(null);
-      setRetryServers(current.serverIds.slice(position));
-      setCatalogShown(true);
-      setEditing("");
-      setCatalogSelected(current.entryId);
-      setError(
-        `Saved ${current.serverIds.slice(0, position).map(name).join(", ")}. Bastion could not start ${name(nextId)}: ${reason}`,
-      );
-      return true;
+      return stop(cause instanceof Error ? cause.message : "it did not answer.");
     } finally {
       setAdvancing(false);
+      const pending = pendingEntry;
+      pendingEntry = null;
+      if (pending) openEntry(pending);
     }
   }
 

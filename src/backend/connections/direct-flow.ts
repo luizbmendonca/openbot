@@ -334,8 +334,6 @@ export const HOSTED_LOGIN_EXPLANATION =
   "This server signs in through the browser as Bastion, using Bastion's public page (bastion.oddworks.space). There is no app to create: sign in and approve Bastion on your server.";
 export const RISK_NOT_ACCEPTED =
   "Tick that you accept the risk of this server before connecting it.";
-export const SAVED_LOGIN_KEPT =
-  "This connection signs in through the browser. The server now lists its tools without a sign-in, but Bastion keeps the sign-in: sign in again to keep its access, or set up manually.";
 
 /** The own-app step of a catalog service: the guide is in the dialog, the values go here. */
 export function ownAppExplanation(service: string): string {
@@ -1553,17 +1551,9 @@ export class DirectAddFlow {
       flow.explanation = HOSTED_LOGIN_EXPLANATION;
       return;
     }
+    // A catalog own-app server (Google) keeps its sign-in even when it lists its tools without
+    // one (#applyCatalog); any other server that answers open is offered as open.
     if (flow.catalog && this.#applyCatalog(flow, flow.catalog, plan, result)) return;
-    if (result.kind === "open" && flow.savedForm === "login") {
-      // Connecting again a connection that signs in: an open listing never drops its sign-in
-      // (Google lists its tools without one and refuses every call).
-      flow.http = plan("oauth", result.transport);
-      flow.stage = "needs-login";
-      flow.canUseKey = true;
-      flow.config = this.#configView(flow, "login");
-      flow.explanation = flow.metadataClient ? HOSTED_LOGIN_EXPLANATION : SAVED_LOGIN_KEPT;
-      return;
-    }
     switch (result.kind) {
       case "open":
         flow.http = plan("open", result.transport);
