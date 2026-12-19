@@ -2,7 +2,7 @@
 schema_version: "product-change/1"
 product_id: "bastion"
 evolution_id: "chat-em-grupo"
-updated_at: "2026-12-19T13:30:00Z"
+updated_at: "2026-12-19T13:45:00Z"
 ---
 
 # Product Change — Chat em grupo de agentes
@@ -233,5 +233,5 @@ documentado, sem instalação de cada produto.
 
 ## Decisão do owner
 
-Pendente. O owner pediu a definição em 19/12/2026, aprovou o conceito e decidiu que as vozes podem
-usar ferramentas. Falta escolher o alvo inicial; a recomendação é a fase 01.
+`proceed`. O owner pediu a definição em 19/12/2026, aprovou o conceito, decidiu que as vozes podem
+usar ferramentas, aprovou a definição e liberou o desenvolvimento a partir da fase 01.
