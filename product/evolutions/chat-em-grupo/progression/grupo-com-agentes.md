@@ -27,7 +27,9 @@ sem mudar nenhuma conversa de origem.
 - **Intervir**: a mensagem da pessoa entra antes de qualquer outra fala e corrige a pergunta; uma
   resposta à versão antiga é descartada. **@nome** chama só os mencionados.
 - **Pausar** e **Retomar**, sem parar nenhuma conversa de origem.
-- Falas **só de texto** (se o owner confirmar): nenhuma ferramenta, conexão, arquivo ou envio.
+- As vozes **usam as ferramentas** que a origem já tem (pesquisa, navegador, leitura de conexões),
+  e a fala mostra o que foi usado. Uma ação com efeito (enviar, escrever, rodar workflow) aparece
+  como cartão no grupo e só acontece se a pessoa confirmar.
 - Falha de um provedor mostra "não respondeu", com pular ou tentar de novo.
 - O consumo da rodada fica visível (falas e tokens; custo quando o provedor informa).
 - Grupo, participantes e falas sobrevivem ao reinício; uma rodada interrompida volta pausada, sem
@@ -39,7 +41,9 @@ Na conversa da Bia, pede um plano de piloto para 40 clientes. No Caio, pergunta 
 suporte. Cria o grupo "Piloto" a partir da conversa da Bia, adiciona o Caio e a conversa dele,
 confere a prévia e toca em Iniciar. Vê o Caio responder ao plano da Bia citando a fala dela. No
 meio da rodada escreve "e se forem 5 clientes?" e confere que nenhuma resposta ao número antigo
-aparece depois. Pergunta "@caio, dá para atender?" e só o Caio responde. Pausa, fecha o app, abre
+aparece depois. Pergunta "@caio, dá para atender?" e só o Caio responde. Pede ao grupo "alguém
+confere a previsão do tempo de sexta?" e vê uma voz pesquisar, com o uso na fala. Pede "manda isso
+por e-mail ao time", vê o cartão de confirmação, recusa e confere que nada saiu. Pausa, fecha o app, abre
 de novo: o grupo está lá, pausado, na mesma ordem. Abre as conversas da Bia e do Caio e confere que
 nada do grupo apareceu nelas.
 
@@ -61,4 +65,4 @@ fica numa lista de grupos no mesmo lugar.
 
 [PRODUCT-CHANGE.md](../PRODUCT-CHANGE.md), "Experiência que muda" itens 1 a 4 e 7, e "Decisões,
 suposições e pontos abertos" · [TECHNICAL-DIRECTION.md](../TECHNICAL-DIRECTION.md), "O grupo é um
-dono de conversa próprio", "Fala só de texto" e "Rodada, intervenção e falha".
+dono de conversa próprio", "Fala com ferramentas, ações confirmadas" e "Rodada, intervenção e falha".

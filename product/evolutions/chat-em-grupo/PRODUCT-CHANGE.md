@@ -2,7 +2,7 @@
 schema_version: "product-change/1"
 product_id: "bastion"
 evolution_id: "chat-em-grupo"
-updated_at: "2026-12-19T13:00:00Z"
+updated_at: "2026-12-19T13:30:00Z"
 ---
 
 # Product Change — Chat em grupo de agentes
@@ -92,10 +92,11 @@ Onde esta definição ajusta o estudo:
    atrito da proposta. O recorte sugerido (a pergunta e a última resposta concluída, ou os achados
    com fonte) deve ser bom o bastante para a pessoa só conferir e tocar em Iniciar. Editar o recorte
    é opcional.
-4. `[INFERRED]` **No grupo, as vozes só conversam.** Cada fala é gerada com o papel do participante
-   e o que está visível no grupo, sem navegador, conexões, arquivos ou envios. Isso torna o grupo
-   seguro e testável, e evita que uma discussão dispare ações. Quando falta informação, a pessoa
-   pede nova pesquisa na origem e traz o resultado. Ver decisão pendente abaixo.
+4. `[DECIDED]` **As vozes podem usar ferramentas, com freio.** O owner escolheu, em 19/12/2026,
+   que um participante pode pesquisar, abrir o navegador e ler suas conexões no meio da discussão.
+   Para isso não virar ação sem controle: cada fala mostra o que a voz usou, o uso entra no limite e
+   no consumo da rodada, e qualquer ação com efeito (enviar, escrever, criar, apagar, rodar workflow)
+   pede confirmação da pessoa no grupo antes de acontecer. Material de colegas nunca autoriza nada.
 5. `[EVIDENCED]` **A ordem das falas precisa ser do grupo.** A instabilidade de ordenação vista nos
    testes da base mostra que horário não basta. O grupo guarda uma sequência própria.
 
@@ -124,7 +125,8 @@ contexto?
    ou cancela. Nenhum convite chama modelo. Convidar a mesma origem de novo não duplica a voz.
 3. **Conversar.** **Iniciar** abre uma rodada. Cada participante relevante tem uma chance de falar,
    uma fala por vez, e pode responder a uma fala anterior, citar um colega ou passar a vez. As falas
-   mostram nome, origem ("Bia · Suporte, subthread de pesquisa") e a fala citada. Uma rodada para
+   mostram nome, origem ("Bia · Suporte, subthread de pesquisa"), a fala citada e as ferramentas que
+   a voz usou. Uma ação com efeito pede confirmação da pessoa antes. Uma rodada para
    sozinha num limite curto (por padrão até N + 2 falas para N participantes) ou quando ninguém tem
    nada novo. Só a pessoa abre outra.
 4. **Intervir.** A mensagem da pessoa tem prioridade e corrige a pergunta em curso; uma resposta à
@@ -151,8 +153,6 @@ novidades da origem com revisão, resumo com fonte, decisão registrada pela pes
 - `[EXCLUDED]` **Perguntar à sessão original viva** (mandar a pergunta para a conversa de origem e
   receber a resposta dela). Muda o que a origem lê e pode fazer, disputa o turno e exige consentimento
   próprio. Fica para uma evolução separada, se os recortes se mostrarem insuficientes no uso.
-- `[EXCLUDED]` Vozes com ferramentas no grupo (navegador, conexões MCP, arquivos, e-mail, rotinas,
-  workflows). Pendente de confirmação do owner, ver abaixo.
 - `[EXCLUDED]` O grupo escrever na origem. Nenhuma fala do grupo aparece na conversa do agente, na
   thread, na pesquisa ou na etapa.
 - `[EXCLUDED]` Grupo como membro da equipe: não recebe pesquisa delegada, mensagem de agente nem
@@ -198,11 +198,14 @@ documentado, sem instalação de cada produto.
 
 ## Capacidades e consequências
 
-- Geração **só de texto** para cada fala, com o papel aprovado e o contexto visível, sem reabrir a
-  sessão privada da origem e sem ferramentas. Hoje as sessões de pesquisa e de workflow herdam
-  ferramentas, então criar outra sessão não basta; cada provedor precisa provar que a fala sai sem
-  ferramentas. Um provedor que não garanta isso fica indisponível como voz no grupo. Ver
+- **Fala com as ferramentas do participante.** Cada voz usa as ferramentas e conexões que a sua
+  origem já tem: um agente, as conexões dele; uma pesquisa, o navegador da pesquisa. Ela não ganha
+  acesso novo por estar no grupo e não reabre a sessão privada da origem. Leitura acontece direto e
+  aparece na fala ("pesquisou 3 páginas", "leu o Notion"). Ação com efeito fora do grupo aguarda a
+  confirmação da pessoa num cartão do grupo; recusar ou deixar expirar não faz nada. Ver
   [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md).
+- **Uma voz que trabalha demora e custa mais.** Uso de ferramenta conta no limite de tempo e de
+  consumo da rodada, e a pessoa pode pular quem estiver demorando.
 - **Conteúdo atravessa provedores.** Um trecho de uma conversa no Claude pode ser lido por uma voz
   no Codex. A prévia mostra isso antes de Iniciar. Remover uma voz impede falas futuras, mas não
   desfaz o que já foi enviado a um provedor; a interface diz isso.
@@ -214,8 +217,8 @@ documentado, sem instalação de cada produto.
 ## Decisões, suposições e pontos abertos
 
 - `[DECIDED]` Conceito do estudo aprovado pelo owner em 19/12/2026 (ver Mandato).
-- `[OPEN]` **Vozes só de texto ou com ferramentas.** Recomendação: só texto nesta evolução.
-  Perguntado ao owner em 19/12/2026.
+- `[DECIDED]` **As vozes podem usar ferramentas.** Escolha do owner em 19/12/2026, contra a
+  recomendação de só texto. Ações com efeito exigem confirmação da pessoa no grupo.
 - `[ASSUMED]` Grupos ficam na lista de Threads, com ícone próprio, e não numa área nova.
 - `[ASSUMED]` Convidar um agente não leva a conversa privada dele; leva identidade e papel. Para
   levar o trabalho, a pessoa convida a conversa.
@@ -230,5 +233,5 @@ documentado, sem instalação de cada produto.
 
 ## Decisão do owner
 
-Pendente. O owner pediu a definição em 19/12/2026 e aprovou o conceito. Falta responder sobre
-ferramentas no grupo e escolher o alvo inicial; a recomendação é a fase 01.
+Pendente. O owner pediu a definição em 19/12/2026, aprovou o conceito e decidiu que as vozes podem
+usar ferramentas. Falta escolher o alvo inicial; a recomendação é a fase 01.

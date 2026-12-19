@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "shaping"
-updated_at: "2026-12-19T13:00:00Z"
+updated_at: "2026-12-19T13:30:00Z"
 ---
 
 # Product Progression — Chat em grupo de agentes
@@ -23,7 +23,7 @@ está em [studies/](studies/ESTUDO.md).
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Conversar em grupo com agentes e conversas](progression/grupo-com-agentes.md) | A pessoa cria um grupo na lista de Threads ou a partir de um agente ou conversa, convida agentes e conversas de agentes com prévia do que cada um traz e vê, toca em Iniciar e acompanha uma rodada curta com réplicas citadas. Intervém, menciona, pausa e retoma. O grupo sobrevive ao reinício e nenhuma origem muda. | planned |
+| 01 | [Conversar em grupo com agentes e conversas](progression/grupo-com-agentes.md) | A pessoa cria um grupo na lista de Threads ou a partir de um agente ou conversa, convida agentes e conversas de agentes com prévia do que cada um traz e vê, toca em Iniciar e acompanha uma rodada curta com réplicas citadas. As vozes podem pesquisar e ler conexões; ações pedem confirmação. Intervém, menciona, pausa e retoma. O grupo sobrevive ao reinício e nenhuma origem muda. | planned |
 | 02 | [Trazer subthreads e novidades](progression/subthreads-e-novidades.md) | Pesquisas, tentativas de etapa e threads soltas entram no grupo como vozes próprias, inclusive duas do mesmo agente. Uma origem que conclui algo novo mostra "Há um resultado novo · Revisar", e a pessoa traz a nova versão sem duplicar. | planned |
 | 03 | [Concluir com fonte e decidir](progression/concluir-com-fonte.md) | Resumir mostra proposta, objeções, fonte vigente de cada ponto, fontes superadas e quem não respondeu. A pessoa registra a decisão; se uma premissa mudar, a decisão pede revisão. Remover voz e retirar fonte funcionam. | planned |
 | 04 | [Ouvir todos primeiro](progression/ouvir-todos-primeiro.md) | Numa pergunta, cada participante prepara a resposta sem ver as outras; o grupo revela todas juntas e abre réplicas só sobre as diferenças. | planned |
@@ -42,7 +42,7 @@ está em [studies/](studies/ESTUDO.md).
 | Prévia do que cada um traz e vê, sem chamar modelo | INFERRED | [01](progression/grupo-com-agentes.md), ampliada na [02](progression/subthreads-e-novidades.md) |
 | Iniciar, rodada com limite, réplica citada, passar a vez | DECIDED | [01](progression/grupo-com-agentes.md) |
 | Intervir, @menção, pausar e retomar | DECIDED | [01](progression/grupo-com-agentes.md) |
-| Falas só de texto, sem ferramentas | OPEN | [01](progression/grupo-com-agentes.md) |
+| Vozes com ferramentas da origem; ação com efeito pede confirmação | DECIDED | [01](progression/grupo-com-agentes.md) |
 | Ordem própria do grupo e recuperação após reinício | INFERRED | [01](progression/grupo-com-agentes.md) |
 | Novidade da origem com revisão e versão do trecho | DECIDED | [02](progression/subthreads-e-novidades.md) |
 | Resumo com fonte, divergência e quem não respondeu | DECIDED | [03](progression/concluir-com-fonte.md) |
@@ -57,8 +57,8 @@ está em [studies/](studies/ESTUDO.md).
 ## Ordem e interações
 
 - A fase 01 já é um grupo útil: a pessoa junta o trabalho de agentes que está em conversas e vê
-  uma objeção ser respondida, sem copiar e colar. É a maior, porque cria o grupo, a fala só de
-  texto e o controle de rodadas.
+  uma objeção ser respondida, sem copiar e colar. É a maior, porque cria o grupo, a fala com
+  ferramentas e confirmação de ações, e o controle de rodadas.
 - A fase 02 vem em seguida porque subthreads são o diferencial do pedido e dependem do grupo e do
   convite da 01. A thread solta entra aqui porque depende de Threads soltas 01, em desenvolvimento.
 - A fase 03 usa as versões de trecho da 02 para dizer qual fonte vale.

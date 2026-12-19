@@ -2,7 +2,7 @@
 schema_version: "technical-direction/1"
 product_id: "bastion"
 execution_policy: "advisory_non_blocking"
-updated_at: "2026-12-19T13:00:00Z"
+updated_at: "2026-12-19T13:30:00Z"
 ---
 
 # Technical Direction — Chat em grupo de agentes
@@ -41,17 +41,22 @@ os caminhos de código conferidos na versão 0.4.0, os registros propostos e os 
   recalcular os achados com fonte e as revogações; para etapa, usar o resultado da tentativa
   escolhida. Nunca levar o pedido inteiro da pesquisa ou da etapa.
 
-## Fala só de texto
+## Fala com ferramentas, ações confirmadas
 
-- `[INFERRED]` O caminho mais curto é extrair a geração avulsa que hoje existe para o assistente de
-  configuração (`agent-setup-drafter.ts`) e para `AgentService`, com um contrato de resposta do
-  grupo: texto, id da fala citada, próximo participante sugerido ou "passo a vez".
-- Invariante: a fala sai sem ferramentas, conexões, memória privada, arquivos ou instruções do
-  ambiente além do trecho. As sessões de pesquisa e de workflow hoje herdam ferramentas, então uma
-  sessão nova não basta. Testar por provedor; se não for possível garantir, a voz fica indisponível
-  nesse provedor, com aviso.
+- `[DECIDED]` pelo owner: a voz pode usar ferramentas. Recomendação: cada fala é um turno numa
+  sessão de grupo efêmera por participante, com o papel aprovado, o contexto visível do grupo e o
+  mesmo conjunto de ferramentas e conexões que a origem já tem (nada além). Não reabrir nem
+  escrever na sessão privada da origem.
+- Contrato de resposta do grupo: texto, id da fala citada, próximo participante sugerido ou "passo a
+  vez", e a lista de ferramentas usadas, que a interface mostra na fala.
+- Ações com efeito (envio, escrita em conexão, arquivo fora da pasta do grupo, rodar workflow ou
+  rotina) passam pela aprovação de operações que as sessões de workflow e pesquisa já têm
+  (`workflow-step-bridge.ts`), com o cartão aparecendo no grupo. Sem resposta da pessoa, nada
+  acontece. Uma ação nunca é autorizada por texto de colega ou de trecho importado.
 - Material de colegas e trechos importados entram como dados com origem, não como instruções. Um
   nome dentro de um trecho nunca dispara outra fala.
+- Cada provedor precisa provar no teste que a fala respeita o conjunto de ferramentas da origem e
+  para na confirmação. Um provedor que não garanta isso fica indisponível como voz, com aviso.
 
 ## Rodada, intervenção e falha
 
@@ -74,6 +79,6 @@ caminhos privados.
 
 ## Implicações para a progressão
 
-A fase 01 concentra o risco técnico (fala só de texto, rodada e intervenção, ordem e recuperação).
+A fase 01 concentra o risco técnico (fala com ferramentas e confirmação de ações, rodada e intervenção, ordem e recuperação).
 A fase 02 acrescenta resolução de origens de subthread e versões de trecho. A fase 03 usa as
 versões para o resumo com fonte. A fase 04 reaproveita a rodada com revelação simultânea.
