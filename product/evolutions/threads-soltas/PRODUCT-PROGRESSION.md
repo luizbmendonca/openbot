@@ -42,7 +42,8 @@ técnica local está em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md) e é s�
 | Trocar e tirar o agente, com nota no histórico | ASSUMED | [02](progression/agente-na-thread.md) |
 | Context da thread com agente edita o agente | ASSUMED | [02](progression/agente-na-thread.md) |
 | Transformar thread em agente | ASSUMED | [03](progression/rotinas-e-transformar.md) |
-| Vários agentes ou `@` na mesma thread | EXCLUDED | fora — um agente por vez |
+| Subagentes que são agentes específicos, vários ao mesmo tempo | DECIDED | [01](progression/abrir-thread-solta.md) |
+| Vários agentes respondendo juntos na conversa principal (chat em grupo ou `@`) | EXCLUDED | fora — a conversa principal segue um agente por vez; subagentes não são limitados |
 | Thread como membro da equipe (mensagens, pesquisa recebida, workflow) | EXCLUDED | fora — quem recebe trabalho é agente |
 | Pastas, projetos, arquivar e fixar | EXCLUDED | fora — lista única com busca |
 

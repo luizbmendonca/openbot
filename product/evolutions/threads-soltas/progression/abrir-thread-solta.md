@@ -18,7 +18,9 @@ faz tudo o que a conversa de um agente faz, inclusive delegar pesquisa e mostrá
 - O título nasce do primeiro pedido. A pessoa renomeia e apaga a thread, com confirmação para
   apagar. A lista põe as mais recentes em cima, com prévia e horário.
 - O painel da direita abre com **Subagents** e **Context**. Subagents mostra as pesquisas que a
-  thread delegou, ao vivo, com cancelamento e resultado com fontes. Context guarda um prompt e
+  thread delegou, ao vivo, com cancelamento e resultado com fontes. Cada subagente é um auxiliar
+  temporário ou um agente específico que aceita pesquisa, como hoje, e a pessoa pode pedir um
+  agente pelo nome. Context guarda um prompt e
   informações opcionais só desta thread.
 - A thread tem uma pasta de trabalho própria.
 - Nenhuma thread aparece na lista de agentes, em seletor de agentes, como destino de mensagem
@@ -27,8 +29,8 @@ faz tudo o que a conversa de um agente faz, inclusive delegar pesquisa e mostrá
 
 ## Como o owner exercita
 
-Abre Threads, cria uma thread e pede "compare estes três fornecedores" com três links. Vê a
-pesquisa em Subagents, recebe o resultado com fontes e confere que a lista de agentes não mudou.
+Abre Threads, cria uma thread e pede "compare estes três fornecedores" com três links. Pede também "peça à Lia para
+pesquisar o quarto fornecedor". Vê as duas subthreads em Subagents, uma delas com a Lia, recebe o resultado com fontes e confere que a lista de agentes não mudou.
 Escreve um prompt no Context ("responda sempre em tópicos") e vê a próxima resposta seguir. Troca
 de Claude para Codex no meio e a conversa continua. Reinicia o app e encontra a thread com o
 título, o histórico e a pesquisa. Apaga a thread.

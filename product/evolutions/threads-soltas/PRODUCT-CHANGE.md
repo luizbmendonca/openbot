@@ -76,7 +76,10 @@ na lista de agentes.
    prévia da última resposta e horário, com as mais recentes em cima. A pessoa apaga uma thread
    com confirmação.
 4. **Subthreads.** O painel da direita tem as mesmas abas. **Subagents** lista as pesquisas que a
-   thread delegou, ao vivo, com cancelamento e resultado com fontes. **Context** guarda um prompt e
+   thread delegou, ao vivo, com cancelamento e resultado com fontes. Como hoje, cada subagente é um
+   auxiliar temporário ou um agente específico da equipe que aceita pesquisa de outros agentes. A
+   pessoa pode pedir na thread um agente pelo nome ("peça à Lia para pesquisar isso"), e várias
+   subthreads com agentes diferentes podem rodar ao mesmo tempo. **Context** guarda um prompt e
    informações opcionais só desta thread. **Routines** cria rotinas que mandam o pedido para a
    thread.
 5. **Escolher um agente.** Ao criar a thread, ou depois, a pessoa escolhe um agente num seletor no
@@ -93,8 +96,10 @@ Dentro: a área Threads e sua lista, criar, renomear e apagar threads, a convers
 painel com Subagents, Context e Routines, escolher, trocar e tirar um agente, e transformar uma
 thread em agente.
 
-- `[EXCLUDED]` Vários agentes falando na mesma thread, ou chamar um agente com `@` no meio da
-  conversa. A thread segue um agente por vez. Ver [Evidência](#evidência-e-alternativas).
+- `[EXCLUDED]` Vários agentes respondendo juntos na conversa principal da thread, como um chat em
+  grupo, ou chamar um agente com `@` para responder ali. A conversa principal segue um agente por
+  vez. Isso **não** limita os subagentes: a thread delega trabalho a agentes específicos pela aba
+  Subagents, igual a um agente faz hoje. Ver [Evidência](#evidência-e-alternativas).
 - `[EXCLUDED]` Uma thread como membro da equipe. Agentes não mandam mensagem para threads e uma
   thread não aparece para receber pesquisa delegada. Quem recebe trabalho é agente.
 - `[EXCLUDED]` Thread como etapa de workflow. Etapas continuam escolhendo agentes.

@@ -32,7 +32,8 @@ A fase 01: thread solta com conversa completa, Subagents e Context.
 
 ## Fora desta fase
 
-- Vários agentes na mesma thread ou chamar um agente com `@` (fora da evolução).
+- Vários agentes respondendo juntos na conversa principal ou chamar um agente com `@` (fora da
+  evolução). Subagentes com agentes específicos já funcionam desde a fase 01.
 - Rotinas e "Transformar em agente" (fase 03).
 
 ## Direção e decisões aplicáveis
