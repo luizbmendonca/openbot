@@ -149,6 +149,24 @@ describe("WorkflowStore", () => {
         workflows: [{ ...WORKFLOW, active: { ...VERSION, round: { zone: 1, deadline: "09:00" } } }],
         runs: [],
       },
+      // Only a round has a source still expected, and a round must be whole.
+      {
+        version: 2,
+        workflows: [],
+        runs: [
+          {
+            ...run("run-1", "queued"),
+            inputs: [
+              { ...run("run-1", "queued").inputs[0], occurrenceId: null, state: "expected" },
+            ],
+          },
+        ],
+      },
+      {
+        version: 2,
+        workflows: [],
+        runs: [{ ...run("run-1", "queued"), round: { date: "2026-12-14", status: "odd" } }],
+      },
       // A version 1 file that is corrupt stays corrupt once read as version 2.
       { version: 1, workflows: [1], runs: [] },
       { version: 1, workflows: [{ ...v1Workflow(), paused: "no" }], runs: [] },

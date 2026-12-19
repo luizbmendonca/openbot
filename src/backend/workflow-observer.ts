@@ -92,7 +92,7 @@ export class WorkflowObserver {
         if (occurrence.state !== "delivered") continue;
         await this.#guard(() => this.#open(occurrence, board));
       }
-      const keys = new Set(this.#waitingInputs().map(runInputKey));
+      const keys = new Set(this.#waitingInputs().flatMap((input) => runInputKey(input) ?? []));
       // Here a delivery that is gone is final: nothing will ever tell how its turn ended.
       for (const key of keys) await this.#guard(() => this.#resolveFromMailbox(key, true));
     });
@@ -105,7 +105,7 @@ export class WorkflowObserver {
     );
     if (!orphans.length) return;
     void this.#run(async () => {
-      for (const key of new Set(orphans.map(runInputKey))) {
+      for (const key of new Set(orphans.flatMap((input) => runInputKey(input) ?? []))) {
         await this.#guard(() => this.#agentDeleted(key));
       }
     });
@@ -134,6 +134,7 @@ export class WorkflowObserver {
       routineId: occurrence.routineId,
       routineName: routine.name,
       occurrenceId: occurrence.id,
+      identity: occurrence.identity,
       trigger: occurrence.trigger,
       botId: occurrence.botId,
       createdAt: occurrence.createdAt,

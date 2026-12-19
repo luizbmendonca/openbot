@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DailySchedule } from "./routines";
+import { roundState } from "./workflow-rounds";
 import {
   activationBlock,
   canRetryStep,
@@ -9,6 +10,7 @@ import {
   observingSince,
   replyFrameSafe,
   reviewReason,
+  roundProgress,
   routinesLabel,
   runState,
   WORKFLOW_REVIEW_REASONS,
@@ -286,6 +288,48 @@ describe("runState and lastRun", () => {
     expect(canRetryStep({ ...two, step: { ...two.step, state: "failed" } })).toBe(true);
   });
 
+  it("reads a round by its status and deadline: a failed source leaves it waiting", () => {
+    const round = run("r", "completed", "pending");
+    round.inputs.push({
+      ...round.inputs[0],
+      routineId: "routine-2",
+      occurrenceId: null,
+      state: "expected",
+    });
+    round.round = {
+      date: "2026-12-14",
+      zone: "UTC",
+      opensAt: "2026-12-14T07:00:00.000Z",
+      deadlineAt: "2026-12-14T09:00:00.000Z",
+      cutAt: "2026-12-15T07:00:00.000Z",
+      status: "open",
+      extra: [],
+    };
+    const before = Date.parse("2026-12-14T08:59:00.000Z");
+    const after = Date.parse("2026-12-14T09:00:00.000Z");
+    expect(roundState(round, before)).toBe("waiting");
+    expect(runState(round, false, before)).toBe("waiting");
+    expect(roundProgress(round)).toEqual({ received: 1, total: 2, missing: ["Daily survey"] });
+    round.inputs[0].state = "failed";
+    expect(runState(round, false, before)).toBe("waiting");
+    expect(roundState(round, after)).toBe("incomplete");
+    expect(runState(round, false, after)).toBe("incomplete");
+    expect(isRunFinished(round)).toBe(false);
+    round.round.status = "archived";
+    expect(runState(round, false, before)).toBe("incomplete");
+    expect(isRunFinished(round)).toBe(true);
+    round.round.status = "closed";
+    expect(runState(round, false, before)).toBe("closed");
+    round.round.status = "ready";
+    round.inputs.forEach((input) => {
+      input.state = "completed";
+    });
+    expect(runState({ ...round, step: { ...round.step, state: "running" } }, false, after)).toBe(
+      "running",
+    );
+    expect(roundState(run("x", "waiting", "pending"), after)).toBeNull();
+  });
+
   it("finds the newest run of a workflow", () => {
     const board = {
       workflows: [],
@@ -439,6 +483,20 @@ describe("frameRoutineReply and workflowStepPrompt", () => {
     expect(prompt.match(/<\/routine_reply>/g)).toHaveLength(2);
     expect(prompt.indexOf("The reply.")).toBeLessThan(prompt.indexOf("Second reply."));
     expect(prompt).toContain('routine="routine-2" occurrence="occurrence-2"');
+  });
+
+  it("gives each source of a round its scheduled time", () => {
+    const slotted = {
+      ...INPUT,
+      slot: { identity: "daily.UTC.2026-12-14 09:00", at: "2026-12-14T09:00:00.000Z" },
+    };
+    const prompt = workflowStepPrompt({
+      version: VERSION,
+      inputs: [slotted, { ...slotted, routineId: "routine-2" }],
+    });
+    expect(prompt).toContain(
+      "(trigger: schedule; scheduled at 2026-12-14T09:00:00.000Z; replied at 2026-12-14T09:01:00.000Z).",
+    );
   });
 });
 

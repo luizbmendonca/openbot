@@ -9,7 +9,7 @@ import {
   wallOfDate,
   weekdayOf,
 } from "./schedule-time";
-import type { WorkflowRoundSettings } from "./workflows";
+import type { WorkflowRoundSettings, WorkflowRun } from "./workflows";
 
 /**
  * Rounds of a workflow that waits for several routines. A round gathers, for one date in the
@@ -417,8 +417,19 @@ export function roundOfOccurrence(
   return { kind: "slot", date: referenceDate(slot.instant, zone), instant: slot.instant };
 }
 
-// TODO(S4): roundState(run, now) — waiting / incomplete / ready / closed / archived, once a run
-// carries `round` (see the phase 02 execution map).
+/** Where a round stands; "ready" means every reply came and the step's own states apply. */
+export type RoundState = "waiting" | "incomplete" | "ready" | "closed" | "archived";
+
+/**
+ * A round's state at `now`: open before its deadline is "waiting", open after it "incomplete".
+ * Null for a run that is not a round.
+ */
+export function roundState(run: Pick<WorkflowRun, "round">, now: number): RoundState | null {
+  const { round } = run;
+  if (!round) return null;
+  if (round.status !== "open") return round.status;
+  return Date.parse(round.deadlineAt) <= now ? "incomplete" : "waiting";
+}
 // TODO(S5): roundSourceView(input, routineBoard) — scheduled / awaiting approval / delivery failed
 // / missed, read through the slot identity, manual.<requestId> and routine.missed.
 // TODO(S6): canRerunSource(run, input, routineBoard, now) — "Run again" rules (failed or

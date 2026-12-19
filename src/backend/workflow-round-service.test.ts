@@ -1,0 +1,446 @@
+// @vitest-environment node
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DailySchedule } from "../shared/routines";
+import {
+  roundProgress,
+  runState,
+  type WorkflowDefinition,
+  type WorkflowRun,
+  type WorkflowStepSession,
+} from "../shared/workflows";
+import {
+  type WorkflowRunSource,
+  WorkflowService,
+  type WorkflowServiceOptions,
+  type WorkflowStepOutcome,
+} from "./workflow-service";
+import { WorkflowStore } from "./workflow-store";
+
+const zone = "America/Sao_Paulo";
+const DAY = 24 * 3_600_000;
+
+let root: string;
+let now: number;
+let routines: Set<string>;
+let bots: Set<string>;
+let schedules: Record<string, DailySchedule>;
+
+/** 06:00 in São Paulo (UTC-3) on Monday, Dec 21: before both routines (07:00 and 08:00). */
+const MONDAY_0600 = Date.parse("2026-12-21T09:00:00.000Z");
+const at = (iso: string) => Date.parse(iso);
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "openbot-workflow-rounds-"));
+  now = MONDAY_0600;
+  routines = new Set(["routine-a", "routine-b"]);
+  bots = new Set(["writer", "chief"]);
+  schedules = {
+    "routine-a": { kind: "daily", times: ["07:00"], zone, missed: "skip" },
+    "routine-b": { kind: "daily", times: ["08:00"], zone, missed: "skip" },
+  };
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+/** A step runner the test drives: records each start; the test ends sessions by hand. */
+function fakeSteps() {
+  const started: Array<{ session: WorkflowStepSession; prompt: string }> = [];
+  let ended: (sessionId: string, outcome: WorkflowStepOutcome) => void = () => undefined;
+  return {
+    started,
+    end: (sessionId: string, outcome: WorkflowStepOutcome) => ended(sessionId, outcome),
+    runner: {
+      start: async (input: { session: WorkflowStepSession; prompt: string }) => {
+        started.push(input);
+        return { threadId: `thread-${input.session.id}` };
+      },
+      onEnded: (listener: typeof ended) => {
+        ended = listener;
+      },
+      interruptStep: () => undefined,
+    },
+  };
+}
+
+async function setup(options: WorkflowServiceOptions & { start?: boolean } = {}) {
+  const store = new WorkflowStore(root);
+  await store.load();
+  const steps = fakeSteps();
+  const service = new WorkflowService(
+    store,
+    {
+      routineExists: (id) => routines.has(id),
+      botExists: (id) => bots.has(id),
+      routineOf: (id) =>
+        routines.has(id)
+          ? {
+              name: id === "routine-a" ? "Prices" : "Stock",
+              schedule: schedules[id],
+              endsAt: null,
+              botId: "chief",
+            }
+          : null,
+      steps: steps.runner,
+    },
+    { clock: () => now, roundTickMs: 60 * 60_000, ...options },
+  );
+  if (options.start !== false) await service.start();
+  return { store, service, steps };
+}
+
+function both(patch: Partial<WorkflowDefinition> = {}): WorkflowDefinition {
+  return {
+    inputs: [
+      { kind: "routine-result", routineId: "routine-a" },
+      { kind: "routine-result", routineId: "routine-b" },
+    ],
+    step: { kind: "ask-agent", botId: "writer", request: "Combine ROUND-SYNTH-7" },
+    emailResult: true,
+    round: { zone, deadline: "09:00" },
+    ...patch,
+  };
+}
+
+async function activated(service: WorkflowService, patch: Partial<WorkflowDefinition> = {}) {
+  const saved = await service.save({ name: "Morning", definition: both(patch) });
+  return service.activate(saved.id, saved.revision);
+}
+
+/** The occurrence of a routine's daily slot ("YYYY-MM-DD HH:mm" in São Paulo). */
+function slot(routineId: string, wall: string, patch: Partial<WorkflowRunSource> = {}) {
+  return {
+    routineId,
+    routineName: routineId === "routine-a" ? "Prices" : "Stock",
+    occurrenceId: `${routineId}-${wall.replace(/\D/g, "")}`,
+    identity: `daily.${zone}.${wall}`,
+    trigger: "schedule",
+    botId: "chief",
+    createdAt: new Date(now).toISOString(),
+    ...patch,
+  } satisfies WorkflowRunSource;
+}
+
+async function reply(service: WorkflowService, occurrence: WorkflowRunSource, text: string) {
+  await service.settleInput(`routine.${occurrence.routineId}.${occurrence.occurrenceId}`, {
+    state: "completed",
+    text,
+    replyMessageId: `reply-${occurrence.occurrenceId}`,
+    turnId: `turn-${occurrence.occurrenceId}`,
+  });
+  await service.idle();
+}
+
+function rounds(service: WorkflowService): WorkflowRun[] {
+  return service.board().runs.filter((run) => run.round);
+}
+
+describe("WorkflowService rounds (several routines)", () => {
+  it("opens the round at the first scheduled time with every source expected: 0 of 2", async () => {
+    const { service, store } = await setup();
+    const workflow = await activated(service);
+    await service.tickRounds();
+    expect(rounds(service)).toEqual([]);
+
+    now = at("2026-12-21T10:00:00.000Z"); // 07:00 in São Paulo
+    await service.tickRounds();
+    await service.tickRounds();
+    const [round] = rounds(service);
+    expect(rounds(service)).toHaveLength(1);
+    expect(round).toMatchObject({
+      workflowId: workflow.id,
+      sourceKey: "round.2026-12-21",
+      round: {
+        date: "2026-12-21",
+        zone,
+        opensAt: "2026-12-21T10:00:00.000Z",
+        deadlineAt: "2026-12-21T12:00:00.000Z",
+        cutAt: "2026-12-22T10:00:00.000Z",
+        status: "open",
+        extra: [],
+      },
+      step: { state: "pending" },
+      emailKey: `workflow.${workflow.id}.${round.id}`,
+    });
+    expect(round.inputs).toMatchObject([
+      {
+        routineId: "routine-a",
+        routineName: "Prices",
+        occurrenceId: null,
+        state: "expected",
+        slot: { identity: `daily.${zone}.2026-12-21 07:00`, at: "2026-12-21T10:00:00.000Z" },
+      },
+      {
+        routineId: "routine-b",
+        occurrenceId: null,
+        state: "expected",
+        slot: { identity: `daily.${zone}.2026-12-21 08:00`, at: "2026-12-21T11:00:00.000Z" },
+      },
+    ]);
+    expect(roundProgress(round)).toEqual({ received: 0, total: 2, missing: ["Prices", "Stock"] });
+    expect(runState(round, false, now)).toBe("waiting");
+    // Written as it opened, and read back the same.
+    const persisted = JSON.parse(await readFile(store.path, "utf8"));
+    expect(persisted.runs[0].round.status).toBe("open");
+    const reloaded = new WorkflowStore(root);
+    await reloaded.load();
+    expect(reloaded.state.runs[0]).toEqual(round);
+  });
+
+  it("owner check A: replies in reverse order release one step with both replies, once", async () => {
+    const { service, steps, store } = await setup();
+    const completed: WorkflowRun[] = [];
+    service.onRunCompleted((run) => {
+      completed.push(run);
+    });
+    await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    await service.tickRounds();
+
+    // The routine of 08:00 answers first.
+    now = at("2026-12-21T11:00:30.000Z");
+    const b = slot("routine-b", "2026-12-21 08:00");
+    await service.openRuns(b);
+    await service.openRuns(b); // the same delivery seen twice
+    await reply(service, b, "Stock is low.");
+    let [round] = rounds(service);
+    expect(roundProgress(round)).toMatchObject({ received: 1, missing: ["Prices"] });
+    expect(round.step.state).toBe("pending");
+    expect(steps.started).toEqual([]);
+
+    // A's reply comes later still (its agent was busy): it releases the step at once.
+    const a = slot("routine-a", "2026-12-21 07:00", { createdAt: "2026-12-21T10:00:00.000Z" });
+    now = at("2026-12-21T11:10:00.000Z");
+    const write = vi.spyOn(store, "update");
+    await service.openRuns(a);
+    write.mockClear();
+    await service.settleInput(`routine.routine-a.${a.occurrenceId}`, {
+      state: "completed",
+      text: "Prices are up.",
+      replyMessageId: "reply-a",
+      turnId: "turn-a",
+    });
+    // Ready and queued in the one write that recorded the last reply.
+    const persisted = JSON.parse(await readFile(store.path, "utf8"));
+    expect(persisted.runs[0].round.status).toBe("ready");
+    expect(persisted.runs[0].step.state).toBe("queued");
+    await service.idle();
+    // A duplicate event later changes nothing.
+    await service.openRuns(a);
+    await reply(service, a, "Again.");
+
+    expect(steps.started).toHaveLength(1);
+    const { prompt, session } = steps.started[0];
+    expect(prompt.startsWith("Combine ROUND-SYNTH-7\n")).toBe(true);
+    // In the definition's order, whatever the order of arrival, each with its scheduled time.
+    expect(prompt.indexOf("Prices are up.")).toBeLessThan(prompt.indexOf("Stock is low."));
+    expect(prompt.match(/<routine_reply /g)).toHaveLength(2);
+    expect(prompt).toContain('occurrence="routine-a-202612210700"');
+    expect(prompt).toContain("scheduled at 2026-12-21T10:00:00.000Z");
+    expect(prompt).toContain("scheduled at 2026-12-21T11:00:00.000Z");
+    expect(prompt).not.toContain("Again.");
+
+    steps.end(session.id, { status: "completed", text: "Combined." });
+    await service.idle();
+    [round] = rounds(service);
+    expect(service.board().runs).toHaveLength(1);
+    expect(round.sessions).toHaveLength(1);
+    expect(round.result?.text).toBe("Combined.");
+    expect(round.inputs.map((input) => input.replyMessageId)).toEqual([
+      "reply-a",
+      `reply-${b.occurrenceId}`,
+    ]);
+    expect(completed).toHaveLength(1);
+    expect(completed[0].emailKey).toBe(`workflow.${round.workflowId}.${round.id}`);
+    expect(runState(round, false, now)).toBe("completed");
+  });
+
+  it("opens the due round when an occurrence arrives before the tick", async () => {
+    const { service } = await setup();
+    await activated(service);
+    now = at("2026-12-21T10:00:05.000Z");
+    const a = slot("routine-a", "2026-12-21 07:00");
+    const [filled] = await service.openRuns(a);
+    expect(filled.round?.date).toBe("2026-12-21");
+    expect(filled.inputs[0]).toMatchObject({
+      occurrenceId: a.occurrenceId,
+      trigger: "schedule",
+      state: "waiting",
+      botId: "chief",
+    });
+    expect(filled.inputs[1].state).toBe("expected");
+    expect(rounds(service)).toHaveLength(1);
+  });
+
+  it("ignores manual, webhook and other runs of the routines started elsewhere", async () => {
+    const { service, store } = await setup();
+    await activated(service);
+    now = at("2026-12-21T10:30:00.000Z");
+    await service.tickRounds();
+    const write = vi.spyOn(store, "update");
+    for (const identity of [
+      "manual.0b8f2a8e-4b9e-4d5e-9a51-1d6a0f2c3b4d",
+      "webhook.event-1",
+      `interval.${zone}.2026-12-21 07:30`,
+    ]) {
+      expect(await service.openRuns(slot("routine-a", "x", { identity }))).toEqual([]);
+    }
+    // A routine no round waits for, and an occurrence without identity, reach nothing either.
+    expect(await service.openRuns(slot("routine-c", "2026-12-21 07:00"))).toEqual([]);
+    expect(
+      await service.openRuns({ ...slot("routine-a", "2026-12-21 07:00"), identity: undefined }),
+    ).toEqual([]);
+    expect(write).not.toHaveBeenCalled();
+    expect(rounds(service)[0].inputs.map((input) => input.state)).toEqual(["expected", "expected"]);
+  });
+
+  it("records a second occurrence of a filled source without using it", async () => {
+    const { service, steps } = await setup();
+    await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    const a = slot("routine-a", "2026-12-21 07:00");
+    await service.openRuns(a);
+    // The same slot cannot give two occurrences, but a schedule edit can give another identity
+    // on the same date: the first valid one wins.
+    const other = slot("routine-a", "2026-12-21 07:30");
+    await service.openRuns(other);
+    await service.openRuns(other);
+    const [round] = rounds(service);
+    expect(round.inputs[0].occurrenceId).toBe(a.occurrenceId);
+    expect(round.round?.extra).toMatchObject([
+      { routineId: "routine-a", occurrenceId: other.occurrenceId, why: "source-filled" },
+    ]);
+    await reply(service, other, "Not used.");
+    expect(rounds(service)[0].inputs[0].state).toBe("waiting");
+    expect(steps.started).toEqual([]);
+  });
+
+  it("leaves the round open when a source fails, and archives it at the cut without a step", async () => {
+    const { service, steps } = await setup();
+    await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    const a = slot("routine-a", "2026-12-21 07:00");
+    await service.openRuns(a);
+    await service.settleInput(`routine.routine-a.${a.occurrenceId}`, {
+      state: "failed",
+      reason: "The routine's turn failed.",
+      whoActs: "You",
+    });
+    const [round] = rounds(service);
+    expect(round.round?.status).toBe("open");
+    expect(runState(round, false, now)).toBe("waiting");
+
+    const b = slot("routine-b", "2026-12-21 08:00");
+    now = at("2026-12-21T11:00:00.000Z");
+    await service.openRuns(b);
+    await reply(service, b, "Stock.");
+    expect(steps.started).toEqual([]);
+
+    // The next round opens at Tuesday 07:00: Monday's is archived, with no step and no e-mail.
+    now = at("2026-12-22T10:00:00.000Z");
+    await service.tickRounds();
+    const [tuesday, monday] = rounds(service);
+    expect(monday.round).toMatchObject({
+      status: "archived",
+      closedAt: "2026-12-22T10:00:00.000Z",
+    });
+    expect(monday.step.state).toBe("pending");
+    expect(runState(monday, false, now)).toBe("incomplete");
+    expect(tuesday.round).toMatchObject({ date: "2026-12-22", status: "open" });
+    expect(steps.started).toEqual([]);
+  });
+
+  it("keeps the round on the version it opened with; a pause stops only new rounds", async () => {
+    const { service } = await setup();
+    const workflow = await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    await service.tickRounds();
+    // Edited and activated again during the round: the round keeps version 1 and its deadline.
+    const saved = await service.save({
+      id: workflow.id,
+      expectedRevision: workflow.revision,
+      name: "Morning",
+      definition: both({ round: { zone, deadline: "10:30" } }),
+    });
+    const second = await service.activate(saved.id, saved.revision);
+    expect(second.active?.number).toBe(2);
+    let [round] = rounds(service);
+    expect(round.version.number).toBe(1);
+    expect(round.round?.deadlineAt).toBe("2026-12-21T12:00:00.000Z");
+
+    await service.setPaused(workflow.id, true);
+    const a = slot("routine-a", "2026-12-21 07:00");
+    await service.openRuns(a);
+    [round] = rounds(service);
+    expect(round.inputs[0].state).toBe("waiting");
+
+    now = at("2026-12-22T10:00:00.000Z");
+    await service.tickRounds();
+    // Paused: Monday's round is archived at its cut, and Tuesday's does not open.
+    expect(rounds(service)).toHaveLength(1);
+    expect(rounds(service)[0].round?.status).toBe("archived");
+    await service.openRuns(slot("routine-a", "2026-12-22 07:00"));
+    expect(rounds(service)).toHaveLength(1);
+  });
+
+  it("closes a round whose step has not started when the workflow asks for review", async () => {
+    const { service } = await setup();
+    await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    await service.tickRounds();
+    routines.delete("routine-b");
+    await service.ownersChanged();
+    const [round] = rounds(service);
+    expect(round.round).toMatchObject({ status: "closed" });
+    expect(round.round?.reason).toContain("was deleted");
+    expect(runState(round, false, now)).toBe("closed");
+    // A reply that comes after is only recorded.
+    const a = slot("routine-a", "2026-12-21 07:00");
+    await service.openRuns(a);
+    expect(rounds(service)[0].round?.extra).toMatchObject([{ why: "closed" }]);
+    expect(rounds(service)[0].inputs[0].state).toBe("expected");
+  });
+
+  it("opens nothing that came due before the workflow observed, and catches nothing up", async () => {
+    now = at("2026-12-21T10:30:00.000Z"); // after A's 07:00
+    const { service } = await setup();
+    await activated(service);
+    await service.tickRounds();
+    expect(rounds(service)).toEqual([]);
+    expect(await service.openRuns(slot("routine-b", "2026-12-21 08:00"))).toEqual([]);
+    now = at("2026-12-22T10:00:00.000Z");
+    await service.tickRounds();
+    expect(rounds(service).map((run) => run.round?.date)).toEqual(["2026-12-22"]);
+  });
+
+  it("ticks on its own timer while started, and stops with stop()", async () => {
+    const { service } = await setup({ roundTickMs: 5 });
+    await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    await vi.waitFor(() => expect(rounds(service)).toHaveLength(1));
+    await service.stop();
+    now += DAY;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(rounds(service)).toHaveLength(1);
+  });
+
+  it("tells the board once when a round passes its deadline, writing nothing", async () => {
+    const { service, store } = await setup();
+    await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    await service.tickRounds();
+    const boards: unknown[] = [];
+    service.onChanged((board) => boards.push(board));
+    const write = vi.spyOn(store, "update");
+    now = at("2026-12-21T12:00:00.000Z");
+    await service.tickRounds();
+    await service.tickRounds();
+    expect(boards).toHaveLength(1);
+    expect(write).not.toHaveBeenCalled();
+    expect(runState(rounds(service)[0], false, now)).toBe("incomplete");
+  });
+});

@@ -7,7 +7,10 @@ import type {
   Workflow,
   WorkflowDefinition,
   WorkflowReviewReason,
+  WorkflowRound,
+  WorkflowRoundArrival,
   WorkflowRun,
+  WorkflowRunAttempt,
   WorkflowRunInput,
   WorkflowStepSession,
   WorkflowVersion,
@@ -42,7 +45,20 @@ export const STEP_RESTART_REASON = "The app restarted while this step was workin
 /** Who acts on a step that did not complete. */
 export const STEP_RETRY_WHO = "You: retry the step. The routine does not run again.";
 
-const INPUT_STATES: readonly InputState[] = ["waiting", "completed", "failed", "needs-review"];
+const INPUT_STATES: readonly InputState[] = [
+  "expected",
+  "waiting",
+  "completed",
+  "failed",
+  "needs-review",
+];
+const ROUND_STATUSES: readonly WorkflowRound["status"][] = ["open", "ready", "closed", "archived"];
+const ARRIVAL_REASONS: readonly WorkflowRoundArrival["why"][] = [
+  "source-filled",
+  "ready",
+  "closed",
+  "archived",
+];
 const STEP_STATES: readonly StepState[] = [
   "pending",
   "queued",
@@ -278,13 +294,32 @@ function isStoredSession(value: unknown): value is WorkflowStepSession {
   );
 }
 
+function optionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === "boolean";
+}
+
+function isStoredAttempt(value: unknown): value is WorkflowRunAttempt {
+  return (
+    isRecord(value) &&
+    typeof value.occurrenceId === "string" &&
+    optionalString(value.trigger) &&
+    INPUT_STATES.includes(value.state as InputState) &&
+    optionalString(value.reason) &&
+    optionalString(value.endedAt) &&
+    optionalString(value.replyMessageId) &&
+    optionalString(value.requestId)
+  );
+}
+
 function isStoredRunInput(input: unknown): input is WorkflowRunInput {
   return (
     isRecord(input) &&
     typeof input.routineId === "string" &&
     typeof input.routineName === "string" &&
-    typeof input.occurrenceId === "string" &&
-    typeof input.trigger === "string" &&
+    nullableString(input.occurrenceId) &&
+    // Only a source of a round waits for its occurrence; every other input has one.
+    (input.occurrenceId !== null || input.state === "expected") &&
+    optionalString(input.trigger) &&
     typeof input.botId === "string" &&
     INPUT_STATES.includes(input.state as InputState) &&
     optionalString(input.reason) &&
@@ -295,7 +330,50 @@ function isStoredRunInput(input: unknown): input is WorkflowRunInput {
     optionalString(input.endedAt) &&
     optionalString(input.turnId) &&
     optionalString(input.replyMessageId) &&
-    optionalString(input.text)
+    optionalString(input.text) &&
+    (input.slot === undefined ||
+      (isRecord(input.slot) &&
+        typeof input.slot.identity === "string" &&
+        typeof input.slot.at === "string")) &&
+    (input.rerun === undefined ||
+      (isRecord(input.rerun) &&
+        typeof input.rerun.requestId === "string" &&
+        typeof input.rerun.at === "string" &&
+        optionalString(input.rerun.error))) &&
+    (input.previous === undefined ||
+      (Array.isArray(input.previous) && input.previous.every(isStoredAttempt))) &&
+    optionalBoolean(input.afterDeadline)
+  );
+}
+
+function isStoredArrival(value: unknown): value is WorkflowRoundArrival {
+  return (
+    isRecord(value) &&
+    typeof value.routineId === "string" &&
+    typeof value.occurrenceId === "string" &&
+    typeof value.identity === "string" &&
+    typeof value.trigger === "string" &&
+    typeof value.at === "string" &&
+    ARRIVAL_REASONS.includes(value.why as WorkflowRoundArrival["why"])
+  );
+}
+
+function isStoredRound(value: unknown): value is WorkflowRound {
+  return (
+    isRecord(value) &&
+    typeof value.date === "string" &&
+    typeof value.zone === "string" &&
+    typeof value.opensAt === "string" &&
+    typeof value.deadlineAt === "string" &&
+    nullableString(value.cutAt) &&
+    ROUND_STATUSES.includes(value.status as WorkflowRound["status"]) &&
+    optionalString(value.closedAt) &&
+    optionalString(value.reason) &&
+    (value.gapDates === undefined ||
+      (Array.isArray(value.gapDates) &&
+        value.gapDates.every((date) => typeof date === "string"))) &&
+    Array.isArray(value.extra) &&
+    value.extra.every(isStoredArrival)
   );
 }
 
@@ -310,6 +388,10 @@ function isStoredRun(value: unknown): value is WorkflowRun {
     typeof value.sourceKey === "string" &&
     inputs.length > 0 &&
     inputs.every(isStoredRunInput) &&
+    // Only a round has a source still expected.
+    (value.round === undefined
+      ? inputs.every((input) => input.state !== "expected")
+      : isStoredRound(value.round)) &&
     typeof step.botId === "string" &&
     STEP_STATES.includes(step.state as StepState) &&
     isCount(step.attempt) &&

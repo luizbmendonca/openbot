@@ -80,7 +80,7 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
   /** Why the routine's reply cannot be opened; null when it can. */
   const sourceReplyBlock = (input: WorkflowRunInput) => {
     if (!input.replyMessageId) {
-      return input.state === "waiting"
+      return input.state === "waiting" || input.state === "expected"
         ? "The routine's agent has not replied yet."
         : "This run has no reply from the routine's agent.";
     }
@@ -128,7 +128,7 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
               </div>
               <dl class="workflow-run-facts">
                 <Fact label="Agent">{agent(input.botId)}</Fact>
-                <Fact label="Trigger">{input.trigger}</Fact>
+                <Fact label="Trigger">{input.trigger ?? "—"}</Fact>
                 <Fact label="Triggered">{formatRunTime(input.triggeredAt)}</Fact>
                 <Fact label="Queued for the agent">{formatRunTime(input.deliveredAt)}</Fact>
                 <Fact label="Run opened">{formatRunTime(input.openedAt)}</Fact>
