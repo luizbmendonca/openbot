@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ResearchBoard, ResearchRun } from "../shared/research";
 import type { Occurrence, RoutineDraft } from "../shared/routines";
+import { roundProgressLabel } from "../shared/workflow-rounds";
 import {
   runState,
   type Workflow,
@@ -128,6 +129,11 @@ class App {
       workflowStore,
       {
         routineExists: (id) => routineStore.state.routines.some((routine) => routine.id === id),
+        routineOf: (id) => routineStore.state.routines.find((routine) => routine.id === id) ?? null,
+        routines: {
+          board: () => this.routines.board(),
+          fire: (routineId, requestId) => this.routines.fire(routineId, requestId),
+        },
         botExists: (botId) => this.bots.has(botId),
         steps: {
           start: async (input) => {
@@ -186,13 +192,35 @@ class App {
     const saved = await this.workflows.save({
       name: "After the survey",
       definition: {
-        input: { kind: "routine-result", routineId },
+        inputs: [{ kind: "routine-result", routineId }],
         step: { kind: "ask-agent", botId: "writer", request: "Summarize it in three lines." },
         emailResult: false,
         ...patch,
       },
     });
     return activate ? this.workflows.activate(saved.id, saved.revision) : saved;
+  }
+
+  /**
+   * Moves the clock to `target` a few minutes at a time, ticking the routines and the rounds at
+   * each step as the running app does (a bigger jump would read as the computer sleeping).
+   */
+  async advanceTo(target: number): Promise<void> {
+    while (now < target) {
+      now = Math.min(now + 4 * 60_000, target);
+      await this.routines.tick();
+      await this.workflows.tickRounds();
+      await this.settle();
+    }
+  }
+
+  /** The occurrence of a routine for a slot identity, once it exists. */
+  slotOccurrence(routineId: string, identity: string): Occurrence {
+    const found = this.routines
+      .board()
+      .occurrences.find((item) => item.routineId === routineId && item.identity === identity);
+    if (!found) throw new Error(`No occurrence for ${identity}.`);
+    return found;
   }
 
   async fire(routineId: string): Promise<Occurrence> {
@@ -289,14 +317,16 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
       workflowName: "After the survey",
       sourceKey: `routine.${routineId}.${occurrence.id}`,
       version: { number: 1, step: { botId: "writer", request: "Summarize it in three lines." } },
-      input: {
-        routineId,
-        routineName: "Supplier survey",
-        occurrenceId: occurrence.id,
-        trigger: "manual",
-        botId: "chief",
-        state: "waiting",
-      },
+      inputs: [
+        {
+          routineId,
+          routineName: "Supplier survey",
+          occurrenceId: occurrence.id,
+          trigger: "manual",
+          botId: "chief",
+          state: "waiting",
+        },
+      ],
       step: { botId: "writer", state: "pending", attempt: 0, sessionId: null },
       result: null,
       emailKey: `workflow.${workflow.id}.${waiting.id}`,
@@ -308,13 +338,13 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
 
     const result = await current.finishTurn(current.messageOf(occurrence), "completed", REPLY);
     const [run] = current.runs();
-    expect(run.input).toMatchObject({
+    expect(run.inputs[0]).toMatchObject({
       state: "completed",
       text: REPLY,
       replyMessageId: result.replyMessageId,
       turnId: result.turnId,
     });
-    expect(run.input.endedAt).toBeTruthy();
+    expect(run.inputs[0].endedAt).toBeTruthy();
     expect(run.step).toMatchObject({ state: "running", attempt: 1 });
     expect(current.started).toHaveLength(1);
   });
@@ -344,7 +374,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     await current.settle();
 
     expect(current.runs()).toHaveLength(1);
-    expect(current.runs()[0].input).toMatchObject({ state: "completed", text: REPLY });
+    expect(current.runs()[0].inputs[0]).toMatchObject({ state: "completed", text: REPLY });
     // One step session, however many times the reply was seen.
     expect(current.started).toHaveLength(1);
     expect(current.runs()[0].sessions).toHaveLength(1);
@@ -361,7 +391,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     expect(current.runs()).toHaveLength(1);
     expect(current.runs()[0]).toMatchObject({
       sourceKey: `routine.${routineId}.${occurrence.id}`,
-      input: { state: "completed", text: REPLY },
+      inputs: [{ state: "completed", text: REPLY }],
     });
     expect(current.started).toHaveLength(1);
   });
@@ -378,7 +408,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     const second = await restart(first);
     // The fake agent's memory of the turn is gone with the first run of the app.
     expect(second.runs()).toHaveLength(1);
-    expect(second.runs()[0].input).toMatchObject({
+    expect(second.runs()[0].inputs[0]).toMatchObject({
       state: "failed",
       reason: INPUT_NO_REPLY,
       turnId: turn.turnId,
@@ -394,7 +424,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     await first.createWorkflow(routineId);
     const occurrence = await first.fire(routineId);
     const turn = await first.finishTurn(first.messageOf(occurrence), "completed", REPLY, false);
-    expect(first.runs()[0].input.state).toBe("waiting");
+    expect(first.runs()[0].inputs[0].state).toBe("waiting");
     await first.close();
     app = null;
 
@@ -406,7 +436,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     app = await second.open();
 
     expect(second.runs()).toHaveLength(1);
-    expect(second.runs()[0].input).toMatchObject({
+    expect(second.runs()[0].inputs[0]).toMatchObject({
       state: "completed",
       text: REPLY,
       replyMessageId: turn.replyMessageId,
@@ -427,8 +457,8 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     await current.finishTurn(current.messageOf(occurrence), terminal);
 
     const [run] = current.runs();
-    expect(run.input).toMatchObject({ state: "failed", reason, whoActs: TRIGGER_AGAIN });
-    expect(run.input.text).toBeUndefined();
+    expect(run.inputs[0]).toMatchObject({ state: "failed", reason, whoActs: TRIGGER_AGAIN });
+    expect(run.inputs[0].text).toBeUndefined();
     expect(run.step).toMatchObject({ state: "pending", attempt: 0 });
     expect(runState(run)).toBe("failed");
     expect(current.started).toEqual([]);
@@ -455,7 +485,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     });
     await current.settle();
 
-    expect(current.runs()[0].input).toMatchObject({
+    expect(current.runs()[0].inputs[0]).toMatchObject({
       state: "failed",
       reason: INPUT_ENDED.cancelled,
       whoActs: TRIGGER_AGAIN,
@@ -471,7 +501,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
 
     await current.finishTurn(current.messageOf(occurrence), "completed", null);
 
-    expect(current.runs()[0].input).toMatchObject({
+    expect(current.runs()[0].inputs[0]).toMatchObject({
       state: "failed",
       reason: INPUT_NO_REPLY,
       whoActs: TRIGGER_AGAIN,
@@ -494,13 +524,13 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     await current.finishTurn(messageId, "completed", RESEARCH_NOTICE);
 
     const [run] = current.runs();
-    expect(run.input).toMatchObject({
+    expect(run.inputs[0]).toMatchObject({
       state: "needs-review",
       reason: INPUT_RESEARCH,
       whoActs: INPUT_RESEARCH_WHO,
     });
     // The notice that the research started never becomes the step's input.
-    expect(run.input.text).toBeUndefined();
+    expect(run.inputs[0].text).toBeUndefined();
     expect(JSON.stringify(run)).not.toContain(RESEARCH_NOTICE);
     expect(run.step.state).toBe("pending");
     expect(runState(run)).toBe("needs-review");
@@ -519,7 +549,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
 
     await current.finishTurn(current.messageOf(occurrence), "completed", REPLY);
 
-    expect(current.runs()[0].input).toMatchObject({ state: "completed", text: REPLY });
+    expect(current.runs()[0].inputs[0]).toMatchObject({ state: "completed", text: REPLY });
   });
 
   it("opens no run for a draft, a paused workflow or an occurrence from before the activation", async () => {
@@ -555,7 +585,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
 
     const after = await reopened.fire(routineId);
     expect(reopened.runs()).toHaveLength(1);
-    expect(reopened.runs()[0].input.occurrenceId).toBe(after.id);
+    expect(reopened.runs()[0].inputs[0].occurrenceId).toBe(after.id);
   });
 
   it("lets a run already open go on while the workflow is paused", async () => {
@@ -567,7 +597,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
 
     await current.finishTurn(current.messageOf(occurrence), "completed", REPLY);
 
-    expect(current.runs()[0].input.state).toBe("completed");
+    expect(current.runs()[0].inputs[0].state).toBe("completed");
     expect(current.started).toHaveLength(1);
   });
 
@@ -581,7 +611,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
       id: workflow.id,
       name: "After the survey, renamed",
       definition: {
-        input: { kind: "routine-result", routineId },
+        inputs: [{ kind: "routine-result", routineId }],
         step: { kind: "ask-agent", botId: "chief", request: "NEW REQUEST" },
         emailResult: true,
       },
@@ -608,7 +638,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     // The next occurrence runs on the new version.
     const next = await current.fire(routineId);
     const newest = current.runs()[0];
-    expect(newest.input.occurrenceId).toBe(next.id);
+    expect(newest.inputs[0].occurrenceId).toBe(next.id);
     expect(newest.version).toMatchObject({ number: 2, step: { request: "NEW REQUEST" } });
     expect(newest.emailKey).toBe(`workflow.${workflow.id}.${newest.id}`);
   });
@@ -627,7 +657,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
 
     const runs = current.runs();
     expect(runs.map((run) => run.workflowId).sort()).toEqual([first.id, second.id].sort());
-    expect(runs.every((run) => run.input.state === "completed")).toBe(true);
+    expect(runs.every((run) => run.inputs[0].state === "completed")).toBe(true);
     expect(current.started).toHaveLength(2);
   });
 
@@ -636,7 +666,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     const routineId = await first.createRoutine();
     await first.createWorkflow(routineId);
     const occurrence = await first.fire(routineId);
-    expect(first.runs()[0].input).toMatchObject({
+    expect(first.runs()[0].inputs[0]).toMatchObject({
       state: "waiting",
       triggeredAt: occurrence.createdAt,
       deliveredAt: first.mailbox.deliveryForMessage(first.messageOf(occurrence))?.createdAt,
@@ -645,7 +675,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     first.deliveryGone = true;
     await first.observer.handleDelivered(occurrence);
     await first.settle();
-    expect(first.runs()[0].input.state).toBe("waiting");
+    expect(first.runs()[0].inputs[0].state).toBe("waiting");
     await first.close();
     app = null;
 
@@ -656,12 +686,12 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
 
     const [run] = second.runs();
     expect(second.runs()).toHaveLength(1);
-    expect(run.input).toMatchObject({
+    expect(run.inputs[0]).toMatchObject({
       state: "failed",
       reason: INPUT_DELIVERY_GONE,
       whoActs: TRIGGER_AGAIN,
     });
-    expect(run.input.endedAt).toBeTruthy();
+    expect(run.inputs[0].endedAt).toBeTruthy();
     expect(runState(run)).toBe("failed");
     expect(second.started).toEqual([]);
   });
@@ -676,7 +706,7 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     current.observer.ownersChanged();
     await current.settle();
 
-    expect(current.runs()[0].input).toMatchObject({
+    expect(current.runs()[0].inputs[0]).toMatchObject({
       state: "failed",
       reason: INPUT_AGENT_DELETED,
     });
@@ -735,5 +765,112 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
     expect(run.result).toMatchObject({ text: "Summary.", sessionId: run.sessions[1].id });
     expect(second.runs()).toHaveLength(1);
     expect(second.routines.board().occurrences).toHaveLength(1);
+  });
+});
+
+describe.sequential("a workflow that waits for two routines", () => {
+  const zone = "America/Sao_Paulo";
+  const daily = (time: string) => ({
+    kind: "daily" as const,
+    times: [time],
+    zone,
+    missed: "skip" as const,
+  });
+
+  /** Two daily routines (07:00 and 07:05 in São Paulo) and a workflow that waits for both. */
+  async function morning(current: App) {
+    const prices = await current.createRoutine({ name: "Prices", schedule: daily("07:00") });
+    const stock = await current.createRoutine({ name: "Stock", schedule: daily("07:05") });
+    const workflow = await current.createWorkflow(prices, {
+      inputs: [
+        { kind: "routine-result", routineId: prices },
+        { kind: "routine-result", routineId: stock },
+      ],
+      round: { zone, deadline: "08:00" },
+      emailResult: true,
+    });
+    return { prices, stock, workflow };
+  }
+
+  it("owner check A: the routines finish in reverse order, one step gets both replies once", async () => {
+    now = Date.parse("2026-12-21T09:50:00.000Z"); // 06:50 in São Paulo
+    const current = await open();
+    const { prices, stock, workflow } = await morning(current);
+
+    await current.advanceTo(Date.parse("2026-12-21T10:00:30.000Z"));
+    let [round] = current.runs();
+    expect(round).toMatchObject({ workflowId: workflow.id, sourceKey: "round.2026-12-21" });
+    expect(round.inputs.map((input) => input.state)).toEqual(["waiting", "expected"]);
+
+    await current.advanceTo(Date.parse("2026-12-21T10:05:30.000Z"));
+    const a = current.slotOccurrence(prices, `daily.${zone}.2026-12-21 07:00`);
+    const b = current.slotOccurrence(stock, `daily.${zone}.2026-12-21 07:05`);
+    // Stock finishes first, then Prices.
+    await current.finishTurn(current.messageOf(b), "completed", "Stock is low.");
+    expect(current.started).toEqual([]);
+    await current.finishTurn(current.messageOf(a), "completed", "Prices are up.");
+    expect(current.started).toHaveLength(1);
+    const { prompt, session } = current.started[0];
+    expect(prompt.indexOf("Prices are up.")).toBeLessThan(prompt.indexOf("Stock is low."));
+
+    await current.endStep(session.id, { status: "completed", text: "Combined." });
+    // Again on restart: nothing runs twice.
+    const after = await restart(current);
+    expect(after.started).toEqual([]);
+    expect(after.runs()).toHaveLength(1);
+    [round] = after.runs();
+    expect(round.sessions).toHaveLength(1);
+    expect(round.result?.text).toBe("Combined.");
+    expect(round.inputs.map((input) => input.occurrenceId)).toEqual([a.id, b.id]);
+    expect(round.inputs.every((input) => input.replyMessageId)).toBe(true);
+    expect(round.emailKey).toBe(`workflow.${workflow.id}.${round.id}`);
+    expect(after.workflows.completedRuns()).toHaveLength(1);
+    // Each routine ran once, on its schedule: the workflow triggered nothing.
+    expect(after.routines.board().occurrences).toHaveLength(2);
+  });
+
+  it("owner checks B, C and D: a source that stopped reads 1 of 2 across a restart, and Run again finishes the same round once", async () => {
+    now = Date.parse("2026-12-22T09:50:00.000Z"); // Tuesday 06:50 in São Paulo
+    const current = await open();
+    const { prices, stock, workflow } = await morning(current);
+    await current.advanceTo(Date.parse("2026-12-22T10:05:30.000Z"));
+    const a = current.slotOccurrence(prices, `daily.${zone}.2026-12-22 07:00`);
+    const b = current.slotOccurrence(stock, `daily.${zone}.2026-12-22 07:05`);
+    await current.finishTurn(current.messageOf(a), "completed", "Prices are up.");
+    // Stock's run stops without a reply.
+    await current.finishTurn(current.messageOf(b), "failed");
+    let [round] = current.runs();
+    expect(roundProgressLabel(round)).toBe("1 of 2 — missing “Stock”");
+    expect(current.started).toEqual([]);
+
+    // After a restart past the deadline it still reads 1 of 2, and nothing fills it.
+    now = Date.parse("2026-12-22T11:30:00.000Z");
+    const after = await restart(current);
+    [round] = after.runs();
+    expect(roundProgressLabel(round)).toBe("1 of 2 — missing “Stock”");
+    expect(runState(round, false, now)).toBe("incomplete");
+    expect(after.started).toEqual([]);
+
+    // Run again on the missing source: the same round goes ahead, once.
+    await after.workflows.rerunSource(round.id, stock);
+    await after.settle();
+    const rerun = after.routines
+      .board()
+      .occurrences.find((item) => item.routineId === stock && item.trigger === "manual");
+    if (!rerun) throw new Error("Run again did not trigger the routine.");
+    [round] = after.runs();
+    expect(round.inputs[1]).toMatchObject({ occurrenceId: rerun.id, state: "waiting" });
+    await after.finishTurn(after.messageOf(rerun), "completed", "Stock is low.");
+    expect(after.started).toHaveLength(1);
+    expect(after.started[0].prompt).toContain("Stock is low.");
+    await after.endStep(after.started[0].session.id, { status: "completed", text: "Combined." });
+    [round] = after.runs();
+    expect(after.runs()).toHaveLength(1);
+    expect(round.sessions).toHaveLength(1);
+    expect(round.result?.text).toBe("Combined.");
+    expect(round.emailKey).toBe(`workflow.${workflow.id}.${round.id}`);
+    expect(after.workflows.completedRuns()).toHaveLength(1);
+    // One extra occurrence of Stock: the person's Run again, nothing else.
+    expect(after.routines.board().occurrences).toHaveLength(3);
   });
 });

@@ -1,9 +1,15 @@
 import { createHash } from "node:crypto";
 import type { RandomSchedule, RoutineSchedule } from "../shared/routines";
+import {
+  DAY,
+  formatWall,
+  HOUR,
+  MINUTE,
+  minuteOfDay,
+  offsetAt,
+  wallOf,
+} from "../shared/schedule-time";
 
-const MINUTE = 60_000;
-const HOUR = 3_600_000;
-const DAY = 86_400_000;
 /** How far back a schedule is evaluated: older slots are never run nor counted as missed. */
 export const SCHEDULE_LOOKBACK_MS = 3 * DAY;
 export const MIN_INTERVAL_MINUTES = 5;
@@ -12,49 +18,8 @@ export const MAX_INTERVAL_MINUTES = 1_440;
 export const MAX_RUNS_PER_DAY = 24;
 
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
-const LOCAL = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
 
-const formatters = new Map<string, Intl.DateTimeFormat>();
-function localMinute(stamp: number, zone: string): string {
-  let format = formatters.get(zone);
-  if (!format) {
-    format = new Intl.DateTimeFormat("sv-SE", {
-      timeZone: zone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    });
-    formatters.set(zone, format);
-  }
-  return format.format(stamp);
-}
-
-/** The local wall time of an instant, as epoch milliseconds of the same digits in UTC. */
-function wallOf(stamp: number, zone: string): number {
-  const match = LOCAL.exec(localMinute(stamp, zone));
-  if (!match) throw new Error(`Unexpected local time for ${zone}.`);
-  const [, year, month, day, hour, minute] = match.map(Number);
-  return Date.UTC(year, month - 1, day, hour, minute);
-}
-
-/** The zone's offset from UTC at an instant, in milliseconds. */
-function offsetAt(stamp: number, zone: string): number {
-  return wallOf(stamp, zone) - Math.floor(stamp / MINUTE) * MINUTE;
-}
-
-/** "YYYY-MM-DD HH:mm" of a wall time. */
-function formatWall(wall: number): string {
-  return new Date(wall).toISOString().slice(0, 16).replace("T", " ");
-}
-
-/** Minutes since midnight of an "HH:mm" time; NaN when invalid. */
-export function minuteOfDay(time: string): number {
-  const match = TIME.exec(time);
-  return match ? Number(match[1]) * 60 + Number(match[2]) : Number.NaN;
-}
+export { minuteOfDay };
 
 export function isTime(value: unknown): value is string {
   return typeof value === "string" && TIME.test(value);

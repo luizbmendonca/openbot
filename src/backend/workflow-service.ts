@@ -1,24 +1,49 @@
 import { randomUUID } from "node:crypto";
+import type { RoutineBoard } from "../shared/routines";
+import { minuteOfDay } from "../shared/schedule-time";
+import {
+  canCloseRound,
+  dueRound,
+  RERUN_NOT_TRIGGERED,
+  ROUND_CLOSED_BY_YOU,
+  ROUND_MISSED_GRACE_MS,
+  type RoundMeeting,
+  type RoundSource,
+  rerunSourceBlock,
+  roundOfOccurrence,
+  roundSourceIssue,
+  slotOnReferenceDate,
+} from "../shared/workflow-rounds";
 import {
   activationBlock,
+  allInputsCompleted,
   canRetryStep,
   canStopStep,
   definitionOf,
+  isMultiInput,
   isRunFinished,
   observingSince,
   retryStepBlock,
   reviewReason,
+  roundSourceKey,
   routineSourceKey,
+  runInputKey,
   sameDefinition,
   stepQueueOrder,
   stepSessionId,
+  WORKFLOW_INPUTS_MAX,
   WORKFLOW_NAME_MAX,
   WORKFLOW_REQUEST_MAX,
   WORKFLOW_REVIEW_REASONS,
   type Workflow,
   type WorkflowBoard,
   type WorkflowDefinition,
+  type WorkflowInputDefinition,
+  type WorkflowRound,
+  type WorkflowRoundArrival,
+  type WorkflowRoutineInfo,
   type WorkflowRun,
+  type WorkflowRunInput,
   type WorkflowSaveInput,
   type WorkflowStepSession,
   workflowEmailKey,
@@ -54,6 +79,19 @@ export interface WorkflowPorts {
   routineExists: (routineId: string) => boolean;
   /** Whether an agent with this id exists now. */
   botExists: (botId: string) => boolean;
+  /**
+   * A routine's name, schedule and end, or null when it does not exist: what a workflow that
+   * waits for several routines checks. Without it such a workflow cannot be activated.
+   */
+  routineOf?: (routineId: string) => WorkflowRoutineInfo | null;
+  /**
+   * The routines, for "Run again" on a source of a round: their occurrences, and firing one by
+   * hand with a request id the round recorded first. The workflow fires only on that click.
+   */
+  routines?: {
+    board(): Pick<RoutineBoard, "routines" | "occurrences">;
+    fire(routineId: string, requestId: string): Promise<unknown>;
+  };
   /** Runs the steps. Without it a step stays queued. */
   steps?: WorkflowStepRunner;
   /**
@@ -68,6 +106,12 @@ export interface WorkflowRunSource {
   routineId: string;
   routineName: string;
   occurrenceId: string;
+  /**
+   * The occurrence's identity (daily.<zone>.<date time>, manual.<requestId>…): what tells a
+   * workflow that waits for several routines which round it belongs to. Without it the occurrence
+   * fills no round.
+   */
+  identity?: string;
   trigger: string;
   /** The routine's agent. */
   botId: string;
@@ -99,7 +143,12 @@ const REVIEW_WHO =
 
 export interface WorkflowServiceOptions {
   clock?: () => number;
+  /** How often the rounds are moved along the clock (see tickRounds); 30 s by default. */
+  roundTickMs?: number;
 }
+
+/** How often, by default, rounds open, are archived at their cut and show their deadline. */
+export const ROUND_TICK_MS = 30_000;
 
 const MAX_ID = 200;
 export const STALE_REVISION_MESSAGE = "This workflow changed elsewhere. Reload before saving.";
@@ -119,11 +168,21 @@ export class WorkflowService {
   /** Sessions of runs dropped from the history, until their folders are asked to be deleted. */
   #droppedSessions: string[] = [];
   #started = false;
+  readonly #roundTickMs: number;
+  #roundTimer: ReturnType<typeof setInterval> | null = null;
+  /**
+   * Moments of open rounds already announced as passed: a deadline, a source's slot coming due, and
+   * the end of its grace for a missed run (see roundMoments). Only a board event tells them.
+   */
+  readonly #passedMoments = new Set<string>();
+  /** "Run again" requests whose routine is being fired now. */
+  readonly #firing = new Set<string>();
 
   constructor(store: WorkflowStore, ports: WorkflowPorts, options: WorkflowServiceOptions = {}) {
     this.#store = store;
     this.#ports = ports;
     this.#clock = options.clock ?? Date.now;
+    this.#roundTickMs = options.roundTickMs ?? ROUND_TICK_MS;
     ports.steps?.onEnded((sessionId, outcome) => {
       this.#track(this.#endStep(sessionId, outcome));
     });
@@ -164,9 +223,9 @@ export class WorkflowService {
     this.#forgetDropped();
   }
 
-  /** The runs whose routine has not replied yet, oldest first. */
+  /** The runs that wait for the reply of at least one of their routines, oldest first. */
   waitingRuns(): WorkflowRun[] {
-    return structuredClone(this.#store.state.runs.filter((run) => run.input.state === "waiting"));
+    return structuredClone(this.#store.state.runs.filter(isWaitingForInput));
   }
 
   getRun(runId: string): WorkflowRun | null {
@@ -200,6 +259,18 @@ export class WorkflowService {
   async start(): Promise<void> {
     this.#started = true;
     await this.ownersChanged();
+    // The round due now opens, and rounds whose cut passed while the app was closed are archived.
+    // Nothing is caught up: no routine is triggered, and no older round opens.
+    await this.tickRounds();
+    await this.#reconcileReruns();
+    if (!this.#roundTimer) {
+      this.#roundTimer = setInterval(() => {
+        void this.tickRounds().catch((error) =>
+          console.error("Workflow round tick failed:", error),
+        );
+      }, this.#roundTickMs);
+      this.#roundTimer.unref?.();
+    }
     // Steps queued when the app closed run now. One that was working then shows as interrupted
     // (see WorkflowStore.load) and waits for the person.
     this.#pump();
@@ -211,6 +282,8 @@ export class WorkflowService {
    */
   async stop(): Promise<void> {
     this.#started = false;
+    if (this.#roundTimer) clearInterval(this.#roundTimer);
+    this.#roundTimer = null;
     await this.#store
       .update(
         () => undefined,
@@ -281,7 +354,7 @@ export class WorkflowService {
       const workflow = requireWorkflow(state, id);
       if (workflow.revision !== expectedRevision) throw new Error(STALE_REVISION_MESSAGE);
       if (!workflow.draft) throw new Error("This workflow has no changes to activate.");
-      const blocked = activationBlock(workflow.draft, this.#ports);
+      const blocked = activationBlock(workflow.draft, this.#ports, this.#clock());
       if (blocked) throw new Error(blocked);
       workflow.active = {
         ...definitionOf(workflow.draft),
@@ -358,17 +431,19 @@ export class WorkflowService {
   }
 
   /**
-   * Opens one run per workflow that observes the routine of this occurrence: active, not paused,
-   * not asking for review, and observing since before the occurrence was created. A workflow
-   * that already has a run for the occurrence gets no other, however often and in whatever order
-   * this is called. Returns the runs opened by this call.
+   * Opens one run per single-input workflow that observes the routine of this occurrence: active,
+   * not paused, not asking for review, and observing since before the occurrence was created. A
+   * workflow that already has a run for the occurrence gets no other, however often and in
+   * whatever order this is called. A workflow that waits for several routines never opens a run
+   * per occurrence: the occurrence fills the source of its round (see #roundArrivals), and only
+   * then. Returns the runs opened, and the rounds filled, by this call.
    */
   async openRuns(source: WorkflowRunSource): Promise<WorkflowRun[]> {
     const sourceKey = routineSourceKey(source.routineId, source.occurrenceId);
     const created = Date.parse(source.createdAt);
     const eligible = (state: WorkflowStoreState) =>
       state.workflows.filter((workflow) => {
-        if (workflow.active?.input.routineId !== source.routineId) return false;
+        if (!observesAlone(workflow.active?.inputs, source.routineId)) return false;
         const since = observingSince(workflow);
         if (since === null || !(created >= Date.parse(since))) return false;
         if (state.prunedThrough && !(created > Date.parse(state.prunedThrough))) return false;
@@ -376,9 +451,17 @@ export class WorkflowService {
           (run) => run.workflowId === workflow.id && run.sourceKey === sourceKey,
         );
       });
+    // The round of this occurrence may be due and not opened yet: the tick runs first.
+    if (source.identity && this.#waitsInRounds(source.routineId)) await this.tickRounds();
     // The common case (no workflow observes this routine) writes nothing.
-    if (!eligible(this.#store.state).length) return [];
+    if (
+      !eligible(this.#store.state).length &&
+      !roundArrivals(this.#store.state, source, this.#ports.routineOf).length
+    ) {
+      return [];
+    }
     const stamp = this.#stamp();
+    const now = this.#clock();
     const opened = await this.#store.update(
       (state) => {
         const runs: WorkflowRun[] = [];
@@ -391,17 +474,19 @@ export class WorkflowService {
             workflowName: workflow.name,
             version: structuredClone(workflow.active),
             sourceKey,
-            input: {
-              routineId: source.routineId,
-              routineName: source.routineName,
-              occurrenceId: source.occurrenceId,
-              trigger: source.trigger,
-              botId: source.botId,
-              state: "waiting",
-              triggeredAt: source.createdAt,
-              openedAt: stamp,
-              ...(source.deliveredAt ? { deliveredAt: source.deliveredAt } : {}),
-            },
+            inputs: [
+              {
+                routineId: source.routineId,
+                routineName: source.routineName,
+                occurrenceId: source.occurrenceId,
+                trigger: source.trigger,
+                botId: source.botId,
+                state: "waiting",
+                triggeredAt: source.createdAt,
+                openedAt: stamp,
+                ...(source.deliveredAt ? { deliveredAt: source.deliveredAt } : {}),
+              },
+            ],
             step: {
               botId: workflow.active.step.botId,
               state: "pending",
@@ -417,41 +502,153 @@ export class WorkflowService {
           state.runs.push(run);
           runs.push(structuredClone(run));
         }
-        return runs;
+        let recorded = false;
+        for (const { run, input, why } of roundArrivals(state, source, this.#ports.routineOf)) {
+          if (why) {
+            // The first valid occurrence of a source wins; a later one, or one reaching a round
+            // that is over, is only recorded.
+            run.round?.extra.push({
+              routineId: source.routineId,
+              occurrenceId: source.occurrenceId,
+              identity: source.identity ?? "",
+              trigger: source.trigger,
+              at: stamp,
+              why,
+            });
+            recorded = true;
+            continue;
+          }
+          input.occurrenceId = source.occurrenceId;
+          input.trigger = source.trigger;
+          input.botId = source.botId;
+          input.state = "waiting";
+          input.triggeredAt = source.createdAt;
+          input.openedAt = stamp;
+          if (source.deliveredAt) input.deliveredAt = source.deliveredAt;
+          else delete input.deliveredAt;
+          if (run.round && Date.parse(run.round.deadlineAt) <= now) input.afterDeadline = true;
+          runs.push(structuredClone(run));
+        }
+        return { runs, recorded };
       },
-      (runs) => runs.length > 0,
+      ({ runs, recorded }) => runs.length > 0 || recorded,
     );
-    if (opened.length) this.#changed();
-    return opened;
+    if (opened.runs.length || opened.recorded) this.#changed();
+    return opened.runs;
   }
 
   /**
-   * Records how the routine's turn ended on every run still waiting for this occurrence. A run
-   * already settled keeps what it has. A reply queues the step; anything else ends the run with
-   * the reason and who has to act, and the step never starts.
+   * Moves the rounds along the clock, for the workflows that wait for several routines: a round
+   * open at its cut is archived (no step, no e-mail), and the round due now opens with every
+   * source expected, recording as gaps the meeting dates before it that never had a round. A round
+   * only opens for a workflow that observes now (active, not paused, not asking for review); one
+   * already open goes on to its end on its version. Called on start, every ROUND_TICK_MS, when the
+   * routines change and before an occurrence is matched to a round. Crossing a deadline, a source's
+   * slot coming due and the end of its grace for a missed run change nothing stored: the board is
+   * only sent again, so the round shows as incomplete and "Run again" is offered when it applies.
+   */
+  async tickRounds(): Promise<void> {
+    if (!this.#started) return;
+    // Time alone can call for review (a routine's schedule ended), and a workflow asking for
+    // review opens no round.
+    await this.#reviewChanged();
+    const now = this.#clock();
+    const routineOf = this.#ports.routineOf;
+    let changed = false;
+    if (hasRoundActions(roundActions(this.#store.state, now, routineOf))) {
+      const stamp = new Date(now).toISOString();
+      changed = await this.#store.update(
+        (state) => {
+          const actions = roundActions(state, now, routineOf);
+          if (!hasRoundActions(actions)) return false;
+          applyRoundActions(state, actions, stamp);
+          this.#prune(state);
+          return true;
+        },
+        (any) => any,
+      );
+    }
+    const crossed = this.#noticeMoments(now);
+    if (changed || crossed) this.#changed();
+  }
+
+  /**
+   * True when a moment of an open round newly passed since the last look: what the round shows
+   * then changes with no other event (incomplete, "Due at", Run again offered).
+   */
+  #noticeMoments(now: number): boolean {
+    let crossed = false;
+    const passed = new Set<string>();
+    for (const run of this.#store.state.runs) {
+      if (run.round?.status !== "open") continue;
+      for (const [key, at] of roundMoments(run, this.#ports.routineOf)) {
+        if (!(at <= now)) continue;
+        passed.add(key);
+        if (this.#passedMoments.has(key)) continue;
+        this.#passedMoments.add(key);
+        crossed = true;
+      }
+    }
+    for (const key of this.#passedMoments) if (!passed.has(key)) this.#passedMoments.delete(key);
+    return crossed;
+  }
+
+  /** True when a workflow that waits for several routines has this one among them. */
+  #waitsInRounds(routineId: string): boolean {
+    return this.#store.state.workflows.some(
+      (workflow) =>
+        workflow.active !== null &&
+        isMultiInput(workflow.active) &&
+        workflow.active.inputs.some((input) => input.routineId === routineId),
+    );
+  }
+
+  /**
+   * Records how the routine's turn ended on every run input still waiting for this occurrence
+   * (`sourceKey` is the occurrence's key, routine.<routineId>.<occurrenceId>). An input already
+   * settled keeps what it has. The reply that completes the last input of a run queues its step,
+   * in the same write; anything else ends the input with the reason and who has to act, and the
+   * step never starts.
    */
   async settleInput(sourceKey: string, outcome: WorkflowInputOutcome): Promise<void> {
-    const waiting = (run: WorkflowRun) =>
-      run.sourceKey === sourceKey && run.input.state === "waiting";
-    if (!this.#store.state.runs.some(waiting)) return;
+    const waiting = (input: WorkflowRunInput) =>
+      input.state === "waiting" && runInputKey(input) === sourceKey;
+    if (!this.#store.state.runs.some((run) => run.inputs.some(waiting))) return;
     const stamp = this.#stamp();
     const settled = await this.#store.update(
       (state) => {
         let any = false;
         for (const run of state.runs) {
-          if (!waiting(run)) continue;
+          const input = run.inputs.find(waiting);
+          if (!input) continue;
           any = true;
-          run.input.state = outcome.state;
-          run.input.endedAt = stamp;
-          if (outcome.turnId) run.input.turnId = outcome.turnId;
+          input.state = outcome.state;
+          input.endedAt = stamp;
+          if (outcome.turnId) input.turnId = outcome.turnId;
           if (outcome.state === "completed") {
-            run.input.text = outcome.text;
-            run.input.replyMessageId = outcome.replyMessageId;
-            run.step.state = "queued";
-            run.step.queuedAt = stamp;
+            input.text = outcome.text;
+            input.replyMessageId = outcome.replyMessageId;
+            // A reply to a round still open counts, even past its deadline. One to a round closed
+            // or archived meanwhile is only recorded: it never fills the round.
+            if (run.round?.status === "closed" || run.round?.status === "archived") {
+              input.afterRound = run.round.status;
+            } else if (run.round && Date.parse(run.round.deadlineAt) <= Date.parse(stamp)) {
+              input.afterDeadline = true;
+            }
+            // The last reply releases the step, in this same write: the round is ready and its
+            // step queued, once. A round that is over never queues it.
+            if (
+              allInputsCompleted(run) &&
+              run.step.state === "pending" &&
+              (!run.round || run.round.status === "open")
+            ) {
+              if (run.round) run.round.status = "ready";
+              run.step.state = "queued";
+              run.step.queuedAt = stamp;
+            }
           } else {
-            run.input.reason = outcome.reason;
-            run.input.whoActs = outcome.whoActs;
+            input.reason = outcome.reason;
+            input.whoActs = outcome.whoActs;
           }
         }
         if (any) this.#prune(state);
@@ -493,6 +690,152 @@ export class WorkflowService {
   }
 
   /**
+   * Closes a round still missing a reply after its deadline, without its step: no step runs and no
+   * e-mail is sent. A reply that arrives later is only recorded. Refused for anything else.
+   */
+  async closeRound(runId: string): Promise<WorkflowRun> {
+    requireId(runId, "run id");
+    const stamp = this.#stamp();
+    const now = this.#clock();
+    const run = await this.#store.update((state) => {
+      const found = state.runs.find((candidate) => candidate.id === runId);
+      if (!found) throw new Error("Unknown run.");
+      if (!found.round) throw new Error("Only a round of several routines can be closed.");
+      if (!canCloseRound(found, now)) {
+        throw new Error(
+          found.round.status === "open"
+            ? "This round can be closed once its deadline has passed."
+            : "This round is no longer waiting.",
+        );
+      }
+      found.round.status = "closed";
+      found.round.closedAt = stamp;
+      found.round.reason = ROUND_CLOSED_BY_YOU;
+      const copy = structuredClone(found);
+      this.#prune(state);
+      return copy;
+    });
+    this.#changed();
+    return run;
+  }
+
+  /**
+   * "Run again" for one source of an open round: the person's explicit trigger of that routine,
+   * which then counts for this round. The intent is written first, in one update: the attempt it
+   * replaces moves to `previous`, the source is expected again, and the request id is recorded.
+   * Only then is the routine fired, with that request id, so its occurrence (manual.<requestId>)
+   * fills this source and no other. If firing fails, the reason is recorded and Run again is
+   * offered again. Refused, with the reason, when the source cannot be run again (see
+   * rerunSourceBlock): a second click while the first is on its way is refused there.
+   */
+  async rerunSource(runId: string, routineId: string): Promise<WorkflowRun> {
+    requireId(runId, "run id");
+    requireId(routineId, "routine id");
+    const routines = this.#ports.routines;
+    if (!this.#started || !routines) {
+      throw new Error("Workflows are starting. Try again in a moment.");
+    }
+    const board = routines.board();
+    const requestId = randomUUID();
+    const stamp = this.#stamp();
+    const now = this.#clock();
+    await this.#store.update((state) => {
+      const run = state.runs.find((candidate) => candidate.id === runId);
+      if (!run) throw new Error("Unknown run.");
+      const blocked = rerunSourceBlock(run, routineId, board, now);
+      if (blocked) throw new Error(blocked);
+      const input = run.inputs.find((candidate) => candidate.routineId === routineId);
+      if (!input) throw new Error("This round does not wait for that routine.");
+      if (input.occurrenceId !== null) {
+        input.previous = [
+          ...(input.previous ?? []),
+          {
+            occurrenceId: input.occurrenceId,
+            ...(input.trigger ? { trigger: input.trigger } : {}),
+            state: input.state,
+            ...(input.reason ? { reason: input.reason } : {}),
+            ...(input.endedAt ? { endedAt: input.endedAt } : {}),
+            ...(input.replyMessageId ? { replyMessageId: input.replyMessageId } : {}),
+            ...(input.rerun ? { requestId: input.rerun.requestId } : {}),
+          },
+        ];
+      }
+      input.occurrenceId = null;
+      input.state = "expected";
+      for (const field of [
+        "trigger",
+        "reason",
+        "whoActs",
+        "triggeredAt",
+        "deliveredAt",
+        "endedAt",
+        "turnId",
+        "replyMessageId",
+        "text",
+        "afterDeadline",
+        "afterRound",
+      ] as const) {
+        delete input[field];
+      }
+      input.rerun = { requestId, at: stamp };
+    });
+    this.#changed();
+    this.#firing.add(requestId);
+    try {
+      await routines.fire(routineId, requestId);
+    } catch (error) {
+      await this.#store.update(
+        (state) => {
+          for (const run of state.runs) {
+            const input = run.inputs.find((candidate) => candidate.rerun?.requestId === requestId);
+            if (!input?.rerun || input.state !== "expected") continue;
+            input.rerun.error = `Run again did not start: ${errorText(error)}`;
+            return true;
+          }
+          return false;
+        },
+        (changed) => changed,
+      );
+      this.#changed();
+      throw error;
+    } finally {
+      this.#firing.delete(requestId);
+    }
+    const run = this.getRun(runId);
+    if (!run) throw new Error("Unknown run.");
+    return run;
+  }
+
+  /**
+   * On start: a "Run again" recorded before Bastion closed whose routine has no occurrence for it
+   * was never triggered. It is marked so, and offered again; it is never fired by itself.
+   */
+  async #reconcileReruns(): Promise<void> {
+    const routines = this.#ports.routines;
+    if (!routines) return;
+    const occurrences = new Set(
+      routines.board().occurrences.map((item) => `${item.routineId} ${item.identity}`),
+    );
+    const lost = (input: WorkflowRunInput) =>
+      input.state === "expected" &&
+      input.rerun !== undefined &&
+      !input.rerun.error &&
+      !this.#firing.has(input.rerun.requestId) &&
+      !occurrences.has(`${input.routineId} manual.${input.rerun.requestId}`);
+    const open = (run: WorkflowRun) => run.round?.status === "open";
+    if (!this.#store.state.runs.some((run) => open(run) && run.inputs.some(lost))) return;
+    await this.#store.update((state) => {
+      for (const run of state.runs) {
+        if (!open(run)) continue;
+        for (const input of run.inputs) {
+          if (lost(input) && input.rerun) input.rerun.error = RERUN_NOT_TRIGGERED;
+        }
+      }
+    });
+    this.#changed();
+  }
+
+  /**
    * Stops the step working now. It ends interrupted at once, even if the provider never answers:
    * no result, no e-mail, the next step queued for its agent starts, and the step can be retried.
    * This is not a cancellation of the run.
@@ -523,7 +866,16 @@ export class WorkflowService {
    * before start().
    */
   async ownersChanged(): Promise<void> {
-    if (!this.#started) return;
+    // The tick applies the reviews first; a routine's schedule may have changed, so the round due
+    // now may differ.
+    await this.tickRounds();
+  }
+
+  /**
+   * Asks for review, or stops asking, where what exists now says so, and ends the runs whose step
+   * has not started in a workflow that asks for review. Writes nothing when nothing differs.
+   */
+  async #reviewChanged(): Promise<void> {
     const differs = (workflow: Workflow) =>
       (this.#reviewOf(workflow) ?? null) !== (workflow.review?.reason ?? null);
     const inReview = (state: Readonly<WorkflowStoreState>) =>
@@ -729,7 +1081,7 @@ export class WorkflowService {
    * deleted stops nothing; activationBlock refuses to activate it, with the reason.
    */
   #reviewOf(workflow: Workflow) {
-    return workflow.active ? reviewReason(workflow.active, this.#ports) : null;
+    return workflow.active ? reviewReason(workflow.active, this.#ports, this.#clock()) : null;
   }
 
   #applyReview(workflow: Workflow, stamp: string): void {
@@ -787,10 +1139,28 @@ export class WorkflowService {
   }
 }
 
-/** True while the run's step has not started: the routine has not replied, or the step is queued. */
+/** True while some input of the run still waits for its routine's reply. */
+function isWaitingForInput(run: WorkflowRun): boolean {
+  return run.inputs.some((input) => input.state === "waiting");
+}
+
+/**
+ * True when these active inputs are exactly one, on this routine: a run opens per occurrence. A
+ * workflow that waits for several routines collects their occurrences in rounds instead.
+ */
+function observesAlone(
+  inputs: readonly WorkflowInputDefinition[] | undefined,
+  routineId: string,
+): boolean {
+  return inputs?.length === 1 && inputs[0].routineId === routineId;
+}
+
+/** True while the run's step has not started: a routine has not replied, or the step is queued. */
 function isUnstarted(run: WorkflowRun): boolean {
-  if (run.input.state === "waiting") return true;
-  return run.input.state === "completed" && run.step.state === "queued";
+  if (run.round?.status === "open") return true;
+  if (run.round && run.round.status !== "ready") return false;
+  if (isWaitingForInput(run)) return true;
+  return allInputsCompleted(run) && run.step.state === "queued";
 }
 
 /** Ends a run whose step has not started, with the reason. False when the step did start. */
@@ -801,11 +1171,21 @@ function failUnstarted(
   stamp: string,
 ): boolean {
   if (!isUnstarted(run)) return false;
-  if (run.input.state === "waiting") {
-    run.input.state = "failed";
-    run.input.reason = reason;
-    if (whoActs) run.input.whoActs = whoActs;
-    run.input.endedAt = stamp;
+  if (run.round?.status === "open") {
+    // The round ends here without its step; a reply that comes later is only recorded.
+    run.round.status = "closed";
+    run.round.closedAt = stamp;
+    run.round.reason = reason;
+    return true;
+  }
+  if (isWaitingForInput(run)) {
+    for (const input of run.inputs) {
+      if (input.state !== "waiting") continue;
+      input.state = "failed";
+      input.reason = reason;
+      if (whoActs) input.whoActs = whoActs;
+      input.endedAt = stamp;
+    }
     return true;
   }
   run.step.state = "failed";
@@ -823,15 +1203,36 @@ function isPrunable(run: WorkflowRun): boolean {
 }
 
 /**
- * Keeps every open run, every completed run whose e-mail send is not known to exist yet, and the
- * newest MAX_FINISHED_RUNS of the other finished ones. Returns the runs dropped.
+ * The newest run with a result of each workflow that still exists: its last complete result, kept
+ * for Results. A removed workflow's runs age out of the history like any other finished run, so
+ * removed workflows do not pile up kept results.
+ */
+function lastResults(state: Readonly<WorkflowStoreState>): Set<string> {
+  const existing = new Set(state.workflows.map((workflow) => workflow.id));
+  const newest = new Map<string, { id: string; at: string }>();
+  for (const run of state.runs) {
+    if (run.result === null || !existing.has(run.workflowId)) continue;
+    const kept = newest.get(run.workflowId);
+    if (!kept || run.result.at >= kept.at)
+      newest.set(run.workflowId, { id: run.id, at: run.result.at });
+  }
+  return new Set([...newest.values()].map((kept) => kept.id));
+}
+
+/**
+ * Keeps every open run, every completed run whose e-mail send is not known to exist yet, the last
+ * complete result of each existing workflow (however many runs other workflows or its incomplete
+ * rounds add), and the newest MAX_FINISHED_RUNS of the other finished ones. Returns the runs
+ * dropped.
  */
 function prune(state: WorkflowStoreState): WorkflowRun[] {
-  let finished = state.runs.filter(isPrunable).length;
+  const last = lastResults(state);
+  const prunable = (run: WorkflowRun) => isPrunable(run) && !last.has(run.id);
+  let finished = state.runs.filter(prunable).length;
   const dropped: WorkflowRun[] = [];
   if (finished <= MAX_FINISHED_RUNS) return dropped;
   state.runs = state.runs.filter((run) => {
-    if (finished <= MAX_FINISHED_RUNS || !isPrunable(run)) return true;
+    if (finished <= MAX_FINISHED_RUNS || !prunable(run)) return true;
     finished -= 1;
     if (!state.prunedThrough || run.createdAt > state.prunedThrough) {
       state.prunedThrough = run.createdAt;
@@ -840,6 +1241,279 @@ function prune(state: WorkflowStoreState): WorkflowRun[] {
     return false;
   });
   return dropped;
+}
+
+/** One round to open: the meeting due now for a workflow, with the dates it missed. */
+interface RoundOpening {
+  workflow: Workflow;
+  meeting: RoundMeeting;
+  gapDates: string[];
+  /** Per input, in order: the routine's name and agent now. */
+  routines: Array<{ name: string; botId: string }>;
+}
+
+interface RoundActions {
+  /** Open rounds to archive: their cut passed, or a newer round of their workflow opens. */
+  archive: string[];
+  open: RoundOpening[];
+}
+
+function hasRoundActions(actions: RoundActions): boolean {
+  return actions.archive.length > 0 || actions.open.length > 0;
+}
+
+/** What the clock asks of the rounds now; reads the state only. */
+function roundActions(
+  state: Readonly<WorkflowStoreState>,
+  now: number,
+  routineOf: WorkflowPorts["routineOf"],
+): RoundActions {
+  const archive = new Set<string>();
+  for (const run of state.runs) {
+    const cut = run.round?.status === "open" ? run.round.cutAt : null;
+    if (cut !== null && Date.parse(cut) <= now) archive.add(run.id);
+  }
+  const open: RoundOpening[] = [];
+  for (const workflow of state.workflows) {
+    let opening: RoundOpening | null = null;
+    try {
+      opening = dueOpening(state, workflow, now, routineOf);
+    } catch (error) {
+      // Settings this runtime cannot read (an unknown zone) stop this workflow's rounds only; it
+      // asks for review (see reviewReason).
+      console.error(`Workflow ${workflow.id}: its rounds cannot be worked out:`, error);
+    }
+    if (!opening) continue;
+    open.push(opening);
+    // One round at a time per workflow: the one still open is over.
+    for (const run of state.runs) {
+      if (run.workflowId === workflow.id && run.round?.status === "open") archive.add(run.id);
+    }
+  }
+  return { archive: [...archive], open };
+}
+
+/**
+ * The round a workflow should open now, or null: it observes, waits for several routines that
+ * all still qualify, a round came due since it observes, and no round of that date (or a later
+ * one) exists or was dropped from the history.
+ */
+function dueOpening(
+  state: Readonly<WorkflowStoreState>,
+  workflow: Workflow,
+  now: number,
+  routineOf: WorkflowPorts["routineOf"],
+): RoundOpening | null {
+  const version = workflow.active;
+  if (!version || !isMultiInput(version) || !version.round || !routineOf) return null;
+  const since = observingSince(workflow);
+  if (since === null) return null;
+  const sources: RoundSource[] = [];
+  const routines: RoundOpening["routines"] = [];
+  for (const { routineId } of version.inputs) {
+    const routine = routineOf(routineId);
+    // One that no longer qualifies asks for review (see reviewReason); nothing opens meanwhile.
+    if (routine?.schedule?.kind !== "daily" || roundSourceIssue(routine, now)) {
+      return null;
+    }
+    sources.push({ routineId, schedule: routine.schedule });
+    routines.push({ name: routine.name, botId: routine.botId ?? "" });
+  }
+  const due = dueRound(sources, version.round, now, Date.parse(since));
+  if (!due) return null;
+  const meeting = due.round;
+  const dates = new Set<string>();
+  for (const run of state.runs) {
+    if (run.workflowId === workflow.id && run.round) dates.add(run.round.date);
+  }
+  if ([...dates].some((date) => date >= meeting.date)) return null;
+  // A round dropped from the history never opens again.
+  if (state.prunedThrough && !(meeting.opensAt > Date.parse(state.prunedThrough))) return null;
+  return {
+    workflow,
+    meeting,
+    gapDates: due.earlier.filter((date) => !dates.has(date)),
+    routines,
+  };
+}
+
+function applyRoundActions(state: WorkflowStoreState, actions: RoundActions, stamp: string): void {
+  const archive = new Set(actions.archive);
+  for (const run of state.runs) {
+    if (!archive.has(run.id) || run.round?.status !== "open") continue;
+    run.round.status = "archived";
+    run.round.closedAt = stamp;
+  }
+  for (const { workflow, meeting, gapDates, routines } of actions.open) {
+    const version = workflow.active;
+    if (!version?.round) continue;
+    const id = randomUUID();
+    const iso = (instant: number) => new Date(instant).toISOString();
+    state.runs.push({
+      id,
+      workflowId: workflow.id,
+      workflowName: workflow.name,
+      version: structuredClone(version),
+      sourceKey: roundSourceKey(meeting.date),
+      inputs: version.inputs.map((input, index) => {
+        const slot = meeting.slots[index];
+        return {
+          routineId: input.routineId,
+          routineName: routines[index]?.name ?? "",
+          occurrenceId: null,
+          botId: routines[index]?.botId ?? "",
+          state: "expected" as const,
+          openedAt: stamp,
+          ...(slot ? { slot: { identity: slot.identity, at: iso(slot.instant) } } : {}),
+        };
+      }),
+      round: {
+        date: meeting.date,
+        zone: version.round.zone,
+        opensAt: iso(meeting.opensAt),
+        deadlineAt: iso(meeting.deadlineAt),
+        cutAt: meeting.cutAt === null ? null : iso(meeting.cutAt),
+        status: "open",
+        ...(gapDates.length ? { gapDates } : {}),
+        extra: [],
+      },
+      step: {
+        botId: version.step.botId,
+        state: "pending",
+        attempt: 0,
+        sessionId: null,
+        threadId: null,
+      },
+      sessions: [],
+      result: null,
+      emailKey: version.emailResult ? workflowEmailKey(workflow.id, id) : null,
+      createdAt: stamp,
+    });
+  }
+}
+
+interface RoundArrival {
+  run: WorkflowRun;
+  input: WorkflowRunInput;
+  why: WorkflowRoundArrival["why"] | null;
+}
+
+/**
+ * The rounds an occurrence reaches (matching rules 1 and 2), each with what it does there: fill
+ * the source (why null), or only be recorded (why set). A daily slot reaches the round that
+ * expects that very identity of its routine: the slot recorded when the round opened, or the one
+ * the routine's schedule gives that date now (its time was changed meanwhile). Another daily slot
+ * falling on a round's date (a clock change gave the routine two that day) is only recorded there
+ * ("other-slot"). A manual occurrence reaches the source whose "Run again" asked for it. Anything
+ * else, and an occurrence a round already saw, reaches none.
+ */
+function roundArrivals(
+  state: Readonly<WorkflowStoreState>,
+  source: WorkflowRunSource,
+  routineOf: WorkflowPorts["routineOf"],
+): RoundArrival[] {
+  const identity = source.identity;
+  if (!identity) return [];
+  const found: RoundArrival[] = [];
+  for (const run of state.runs as WorkflowRun[]) {
+    const round = run.round;
+    const input = round && run.inputs.find((candidate) => candidate.routineId === source.routineId);
+    if (!round || !input) continue;
+    const reruns = new Set(run.inputs.flatMap((candidate) => candidate.rerun?.requestId ?? []));
+    let where: ReturnType<typeof roundOfOccurrence>;
+    try {
+      where = roundOfOccurrence(
+        { routineId: source.routineId, identity },
+        run.inputs.map((candidate) => candidate.routineId),
+        round.zone,
+        reruns,
+      );
+    } catch {
+      // A zone this runtime cannot read: the occurrence reaches no round of it.
+      continue;
+    }
+    if (!where) continue;
+    let other = false;
+    if (where.kind === "rerun") {
+      if (input.rerun?.requestId !== where.requestId) continue;
+    } else if (!expectsSlot(round, input, where.identity, routineOf)) {
+      if (where.date !== round.date) continue;
+      other = true;
+    }
+    const seen =
+      input.occurrenceId === source.occurrenceId ||
+      input.previous?.some((attempt) => attempt.occurrenceId === source.occurrenceId) ||
+      round.extra.some((arrival) => arrival.occurrenceId === source.occurrenceId);
+    if (seen) continue;
+    const why = other
+      ? "other-slot"
+      : round.status !== "open"
+        ? round.status
+        : input.state === "expected"
+          ? null
+          : "source-filled";
+    found.push({ run, input, why });
+  }
+  return found;
+}
+
+/**
+ * The moments at which an open round shows otherwise with nothing stored changing, each with its
+ * key: its deadline, and for each source not arrived yet its slot's time (Scheduled → Due) and the
+ * end of the grace after it (Due → missed, Run again offered). The slot is the one recorded and,
+ * when the routine's time changed since, the one its schedule gives the round's date now.
+ */
+function roundMoments(
+  run: WorkflowRun,
+  routineOf: WorkflowPorts["routineOf"],
+): Array<[string, number]> {
+  const round = run.round;
+  if (!round) return [];
+  const moments: Array<[string, number]> = [[`${run.id} deadline`, Date.parse(round.deadlineAt)]];
+  for (const input of run.inputs) {
+    if (input.state !== "expected" || !input.slot || input.rerun) continue;
+    const slots = new Map([[input.slot.identity, Date.parse(input.slot.at)]]);
+    const schedule = routineOf?.(input.routineId)?.schedule;
+    if (schedule?.kind === "daily") {
+      try {
+        const current = slotOnReferenceDate(
+          { routineId: input.routineId, schedule },
+          round.date,
+          round.zone,
+        );
+        if (current) slots.set(current.identity, current.instant);
+      } catch {
+        // A zone this runtime cannot read: only the recorded slot.
+      }
+    }
+    for (const [identity, at] of slots) {
+      const key = `${run.id} ${input.routineId} ${identity}`;
+      moments.push([`${key} due`, at], [`${key} grace`, at + ROUND_MISSED_GRACE_MS]);
+    }
+  }
+  return moments;
+}
+
+/** True when a round expects this daily slot identity of a source (see roundArrivals). */
+function expectsSlot(
+  round: WorkflowRound,
+  input: WorkflowRunInput,
+  identity: string,
+  routineOf: WorkflowPorts["routineOf"],
+): boolean {
+  if (input.slot?.identity === identity) return true;
+  const schedule = routineOf?.(input.routineId)?.schedule;
+  if (schedule?.kind !== "daily") return false;
+  try {
+    const current = slotOnReferenceDate(
+      { routineId: input.routineId, schedule },
+      round.date,
+      round.zone,
+    );
+    return current?.identity === identity;
+  } catch {
+    return false;
+  }
 }
 
 function errorText(error: unknown): string {
@@ -865,12 +1539,40 @@ function optionalId(value: unknown, label: string): string {
   return value.trim();
 }
 
+/**
+ * A definition from the renderer. A draft may leave ids unset, repeat a routine or miss its round
+ * settings: activationBlock refuses to activate it, with the reason. Round settings are kept only
+ * with two or more inputs, so a single-input definition stays what it was in phase 01.
+ */
 function validateDefinition(value: unknown): WorkflowDefinition {
-  if (!isRecord(value) || !isRecord(value.input) || !isRecord(value.step)) {
+  if (!isRecord(value) || !Array.isArray(value.inputs) || !isRecord(value.step)) {
     throw new Error("Invalid workflow.");
   }
-  if (value.input.kind !== "routine-result") {
-    throw new Error("A workflow uses the result of one routine.");
+  if (
+    !value.inputs.length ||
+    !value.inputs.every((input) => isRecord(input) && input.kind === "routine-result")
+  ) {
+    throw new Error("A workflow uses the results of routines.");
+  }
+  if (value.inputs.length > WORKFLOW_INPUTS_MAX) {
+    throw new Error(`A workflow waits for at most ${WORKFLOW_INPUTS_MAX} routines.`);
+  }
+  const inputs = (value.inputs as Record<string, unknown>[]).map((input) => ({
+    kind: "routine-result" as const,
+    routineId: optionalId(input.routineId, "routine"),
+  }));
+  let round: WorkflowDefinition["round"];
+  if (inputs.length > 1 && value.round !== undefined) {
+    if (
+      !isRecord(value.round) ||
+      typeof value.round.zone !== "string" ||
+      value.round.zone.length > MAX_ID ||
+      typeof value.round.deadline !== "string" ||
+      (value.round.deadline !== "" && Number.isNaN(minuteOfDay(value.round.deadline)))
+    ) {
+      throw new Error("Invalid round settings.");
+    }
+    round = { zone: value.round.zone.trim(), deadline: value.round.deadline };
   }
   if (value.step.kind !== "ask-agent") throw new Error("A workflow has one “Ask the agent” step.");
   if (typeof value.step.request !== "string") throw new Error("Invalid request.");
@@ -878,9 +1580,10 @@ function validateDefinition(value: unknown): WorkflowDefinition {
   if (request.length > WORKFLOW_REQUEST_MAX) throw new Error("The request is too long.");
   if (typeof value.emailResult !== "boolean") throw new Error("Invalid e-mail option.");
   return {
-    input: { kind: "routine-result", routineId: optionalId(value.input.routineId, "routine") },
+    inputs,
     step: { kind: "ask-agent", botId: optionalId(value.step.botId, "agent"), request },
     emailResult: value.emailResult,
+    ...(round ? { round } : {}),
   };
 }
 

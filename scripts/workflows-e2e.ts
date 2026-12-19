@@ -24,6 +24,10 @@
  *    old request.
  * 6. A step that never ends is stopped: interrupted, no result, no e-mail, and the next step
  *    queued for the same agent runs.
+ * 7. Phase 02: two daily routines scheduled a minute or two ahead and a workflow that waits for
+ *    both. The round opens at the first time ("0 of 2"), each reply fills its source, and the last
+ *    one releases one step that receives both replies: one result, one e-mail. This step waits for
+ *    the clock, so it takes a few minutes.
  */
 import { spawnSync } from "node:child_process";
 import { chownSync, existsSync, readFileSync } from "node:fs";
@@ -475,7 +479,7 @@ async function waitForRun(
   } catch (error) {
     const runs = (await workflowBoard(page)).runs.map((run) => ({
       id: run.id,
-      input: { state: run.input.state, reason: run.input.reason },
+      input: { state: run.inputs[0].state, reason: run.inputs[0].reason },
       step: run.step,
       result: run.result?.text,
     }));
@@ -757,8 +761,8 @@ async function main(): Promise<void> {
       (run) => run.id === first.id && run.result !== null,
     );
     check(
-      firstDone.input.state === "completed" &&
-        firstDone.input.text === surveyReply(1) &&
+      firstDone.inputs[0].state === "completed" &&
+        firstDone.inputs[0].text === surveyReply(1) &&
         firstDone.step.state === "completed" &&
         firstDone.step.attempt === 1 &&
         firstDone.result?.text === stepReply(1),
@@ -904,7 +908,7 @@ async function main(): Promise<void> {
       retried.step.attempt === 2 &&
         retried.sessions.length === 2 &&
         retried.result?.text === stepReply(2) &&
-        retried.input.text === surveyReply(2) &&
+        retried.inputs[0].text === surveyReply(2) &&
         stepThreadStarts(context) === 3,
       "“Retry step” runs only the step again (attempt 2) with the same routine reply: one result",
     );
@@ -973,12 +977,12 @@ async function main(): Promise<void> {
     const refused = await waitForRun(
       page,
       "the third run to end without its step",
-      (run) => run.id === third.id && run.input.state === "failed",
+      (run) => run.id === third.id && run.inputs[0].state === "failed",
     );
     await sleep(1_500);
     check(
-      refused.input.reason === ROUTINE_INTERRUPTED &&
-        Boolean(refused.input.whoActs) &&
+      refused.inputs[0].reason === ROUTINE_INTERRUPTED &&
+        Boolean(refused.inputs[0].whoActs) &&
         refused.step.state === "pending" &&
         refused.step.attempt === 0 &&
         refused.sessions.length === 0 &&
@@ -1177,6 +1181,115 @@ async function main(): Promise<void> {
       finalB.messages.length === beforeB.messages.length,
       "agent B's main conversation is still unchanged after every step",
     );
+    await closePanel(page, "Results");
+
+    // --- 7. Phase 02: a workflow waits for two routines scheduled a minute or two ahead.
+    const hhmm = (date: Date) =>
+      `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")}`;
+    // Both times on one reference date (UTC here), with room for the deadline after them: close to
+    // midnight, wait for the next day first.
+    const slotTimes = () => {
+      const first = new Date(Math.ceil((Date.now() + 90_000) / 60_000) * 60_000);
+      return [first, new Date(first.getTime() + 60_000)] as const;
+    };
+    let [firstTime, secondTime] = slotTimes();
+    if (
+      secondTime.getUTCDate() !== firstTime.getUTCDate() ||
+      secondTime.getUTCHours() * 60 + secondTime.getUTCMinutes() > 23 * 60 + 50
+    ) {
+      const midnight = new Date(firstTime);
+      midnight.setUTCHours(24, 0, 5, 0);
+      await sleep(Math.max(0, midnight.getTime() - Date.now()));
+      [firstTime, secondTime] = slotTimes();
+    }
+    const roundRoutines = [
+      { name: "Price check", time: hhmm(firstTime) },
+      { name: "Stock check", time: hhmm(secondTime) },
+    ];
+    const routinesPanel = await openPanel(page, "Routines");
+    for (const { name, time } of roundRoutines) {
+      await routinesPanel.getByRole("button", { name: "New routine" }).click();
+      const form = routinesPanel.getByRole("form", { name: "New routine" });
+      await form.getByLabel("Name").fill(name);
+      await form.getByLabel("Agent").selectOption({ label: AGENT_A.name });
+      await form.getByLabel("Request").fill(`${name} for the CX-40 boxes.`);
+      await form.getByLabel("Schedule").selectOption({ label: "At set times" });
+      await form.getByLabel("Time 1").fill(time);
+      await form.getByRole("button", { name: "Save routine" }).click();
+      await form.waitFor({ state: "detached" });
+    }
+    await closePanel(page, "Routines");
+    const roundsPanel = await openPanel(page, "Workflows");
+    await roundsPanel.getByRole("button", { name: "New workflow" }).click();
+    const roundForm = roundsPanel.getByRole("form", { name: "New workflow" });
+    await roundForm.getByLabel("Name").fill("Morning round");
+    await roundForm.getByLabel("Routine", { exact: true }).selectOption({ label: "Price check" });
+    await roundForm.getByRole("button", { name: "+ Add routine" }).click();
+    await roundForm.getByLabel("Routine 2").selectOption({ label: "Stock check" });
+    await roundForm.getByLabel("Agent").selectOption({ label: AGENT_B.name });
+    await roundForm.getByLabel("Request").fill("Combine both checks (request ROUND-C3).");
+    await roundForm.getByLabel("Send the result by email").check();
+    const waitAll = roundForm.getByRole("listitem", { name: "Wait for all" });
+    const nextRound = await waitAll.getByText(/^Next round:/).innerText();
+    check(
+      nextRound.includes(`“Price check” ${roundRoutines[0].time}`) &&
+        nextRound.includes(`“Stock check” ${roundRoutines[1].time}`),
+      `the editor previews the next round: ${nextRound}`,
+    );
+    await shot(context, page, "16-rodada-editor.png");
+    await roundForm.getByRole("button", { name: "Activate" }).click();
+    await roundsPanel.getByText("After routines: Price check, Stock check").waitFor();
+    await closePanel(page, "Workflows");
+    const roundsBefore = (await workflowBoard(page)).runs.length;
+    const emailsBefore = totalEmails();
+    const roundStepsBefore = stepThreadStarts(context);
+    await setControl(context, { parentReply: "ROUND-REPLY", stepReply: stepReply(7) });
+    const opened = await waitFor(
+      "the round to open at the first scheduled time",
+      async () => (await workflowBoard(page)).runs.find((run) => run.round),
+      4 * 60_000,
+    );
+    check(
+      opened.inputs.length === 2 && opened.round?.status === "open",
+      `the round of ${opened.round?.date} opened at the first time, waiting for both routines`,
+    );
+    // The second routine runs a minute after the first: the step waits for it.
+    const roundDone = await waitFor(
+      "the round to complete with one step",
+      async () => {
+        const run = await runById(page, opened.id);
+        return run?.result ? run : undefined;
+      },
+      4 * 60_000,
+    );
+    const roundInput = stepInputs(context).at(-1) ?? "";
+    check(
+      roundDone.round?.status === "ready" &&
+        roundDone.inputs.every((input) => input.state === "completed" && input.replyMessageId) &&
+        roundDone.step.attempt === 1 &&
+        roundDone.result?.text === stepReply(7) &&
+        stepThreadStarts(context) === roundStepsBefore + 1 &&
+        (roundInput.match(/<routine_reply /g) ?? []).length === 2 &&
+        roundInput.includes("scheduled at"),
+      "the last reply released one step that received both replies, each with its scheduled time",
+    );
+    check(
+      (await workflowBoard(page)).runs.length === roundsBefore,
+      "the round is one run: no run per routine reply",
+    );
+    const roundSend = await waitForSend(
+      page,
+      roundDone,
+      "the round's e-mail",
+      (send) => send.state === "sent",
+    );
+    check(
+      countFor(roundSend.rfcMessageId as string) === 1 && totalEmails() === emailsBefore + 1,
+      "the round sent exactly one e-mail",
+    );
+    resultsPanel = await openPanel(page, "Results");
+    await resultsPanel.getByText("SUMMARY-7").first().waitFor();
+    await shot(context, page, "17-rodada-resultado.png");
     await closePanel(page, "Results");
   } catch (error) {
     failed = true;
