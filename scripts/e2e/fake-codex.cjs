@@ -27,6 +27,12 @@
 //   ({ "<Name>": { say, quote, next, pass } }) replaces a voice's answer. When the question asks
 //   for an email ("e-mail" or "email"), the first voice to answer it first calls
 //   bastion_group.request_action with a send_email proposal and waits for the app's answer.
+// - Codex's own MCP servers and apps: control "nativeServers" (["gmail_mcp"]) declares those
+//   servers in config/read and, with them, reports them and `codex_apps` as exposing tools in
+//   mcpServerStatus/list. Scoped to a thread (threadId), a declared server whose thread config has
+//   mcp_servers.<name>.enabled = false, and codex_apps with features.apps = false, report no tools
+//   and runtimeStatus "disabled", as Codex does, unless control "nativeLeak" names it: that one
+//   keeps its tools whatever the thread's config says.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
 // OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
 const fs = require("node:fs");
@@ -161,6 +167,8 @@ const LATE_SUBMIT = {
 };
 
 const researchThreads = new Set();
+/** threadId -> the config overrides of its thread/start */
+const threadConfigs = new Map();
 const stepThreads = new Set();
 /** Group voice threads: threadId -> the voice's name, from its instructions. */
 const voiceThreads = new Map();
@@ -187,6 +195,29 @@ function write(message) {
 
 function log(message) {
   if (logPath) fs.appendFileSync(logPath, `${JSON.stringify(message)}\n`);
+}
+
+/** Codex's own servers as mcpServerStatus/list reports them (see "nativeServers" above). */
+function nativeServerStatus(threadId) {
+  const settings = control();
+  const declared = settings.nativeServers || [];
+  if (!declared.length) return [];
+  const config = threadId ? threadConfigs.get(threadId) || {} : {};
+  const entry = (name, off) => {
+    const disabled = off && settings.nativeLeak !== name;
+    return {
+      name,
+      tools: disabled ? {} : { send: { name: "send", inputSchema: { type: "object" } } },
+      resources: [],
+      resourceTemplates: [],
+      authStatus: "oAuth",
+      runtimeStatus: disabled ? "disabled" : "running",
+    };
+  };
+  return [
+    ...declared.map((name) => entry(name, config[`mcp_servers.${name}.enabled`] === false)),
+    entry("codex_apps", config["features.apps"] === false),
+  ];
 }
 
 function control() {
@@ -648,12 +679,18 @@ function handle(message) {
       return write({ id, result: { data: MODELS } });
     case "plugin/list":
       return write({ id, result: { marketplaces: [] } });
-    case "config/read":
-      return write({ id, result: { config: { mcp_servers: {} } } });
+    case "config/read": {
+      const declared = control().nativeServers || [];
+      const servers = Object.fromEntries(
+        declared.map((name) => [name, { command: "native-mcp", enabled: true }]),
+      );
+      return write({ id, result: { config: { mcp_servers: servers } } });
+    }
     case "mcpServerStatus/list":
-      return write({ id, result: { data: [], nextCursor: null } });
+      return write({ id, result: { data: nativeServerStatus(params.threadId), nextCursor: null } });
     case "thread/start": {
       const threadId = nextId("thread");
+      threadConfigs.set(threadId, params.config || {});
       instructions.set(threadId, String(params.developerInstructions || ""));
       if ((params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) {
         researchThreads.add(threadId);

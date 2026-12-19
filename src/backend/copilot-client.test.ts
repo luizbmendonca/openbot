@@ -285,7 +285,7 @@ describe("CopilotAgentClient", () => {
     expect(config.tools?.map((tool) => tool.name)).toEqual(["openbot_browser__open"]);
   });
 
-  it("approves only reading and fetching for a group voice", async () => {
+  it("approves only fetching pages and reading inside its own folder for a group voice", async () => {
     const { client, sdk } = await createHarness();
     await client.request("model/list", {});
     await client.request("thread/start", {
@@ -302,12 +302,21 @@ describe("CopilotAgentClient", () => {
       includedBuiltinAgents: [],
       customAgents: [],
     });
-    const decide = (kind: string) =>
-      config.onPermissionRequest?.({ kind } as never, { sessionId: "s" } as never);
+    const decide = (kind: string, extra: Record<string, unknown> = {}) =>
+      config.onPermissionRequest?.({ kind, ...extra } as never, { sessionId: "s" } as never);
     expect(GROUP_VOICE_APPROVED_PERMISSIONS).toEqual(["read", "url"]);
-    for (const kind of ["read", "url"]) {
-      expect(await decide(kind)).toEqual({ kind: "approve-once" });
+    expect(await decide("url", { url: "https://example.com" })).toEqual({ kind: "approve-once" });
+    // Reading only inside the voice's own folder, never the person's files.
+    for (const path of ["/work/agent", "/work/agent/notes.md", "notes.md"]) {
+      expect(await decide("read", { path })).toEqual({ kind: "approve-once" });
     }
+    for (const path of ["/home/person/.ssh/id_rsa", "/work/agent/../other/x", "../x", "/work"]) {
+      expect(await decide("read", { path })).toMatchObject({ kind: "reject" });
+    }
+    expect(
+      await decide("read", { path: "/work/agent/link", resolvedPath: "/etc/passwd" }),
+    ).toMatchObject({ kind: "reject" });
+    expect(await decide("read", {})).toMatchObject({ kind: "reject" });
     for (const kind of ["shell", "write", "mcp", "custom-tool", "memory"]) {
       expect(await decide(kind)).toMatchObject({ kind: "reject" });
     }

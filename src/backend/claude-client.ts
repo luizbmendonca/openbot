@@ -49,27 +49,35 @@ interface ClientEvents {
  * "workflow-step": a workflow step session: like a research child (no `openbot` server, no
  * sub-agents, no question to the person) and without the `openbot_research` server.
  * "group-voice": a voice of a group chat, safe by construction: Claude Code's default permission
- * mode (never bypass), no settings files, no shell, writes, notebooks or sub-agents, and only the
- * reading tools of GROUP_VOICE_ALLOWED_TOOLS; every other tool is refused.
+ * mode (never bypass), no settings files, no shell, writes, notebooks, local file reading or
+ * sub-agents, and only the tools of GROUP_VOICE_ALLOWED_TOOLS; every other tool is refused.
  */
 export type ClaudeToolProfile = "agent" | "research-child" | "workflow-step" | "group-voice";
 
-/** Claude Code tools a group voice never has. */
+/**
+ * Claude Code tools a group voice never has: the shell, writes, notebooks, sub-agents, and local
+ * file reading (a voice reads the web and the person's connections, never the person's files).
+ */
 export const GROUP_VOICE_DISALLOWED_TOOLS = [
   "Bash",
   "Write",
   "Edit",
   "MultiEdit",
   "NotebookEdit",
+  "NotebookRead",
+  "Read",
+  "Glob",
+  "Grep",
+  "LS",
   "Task",
   "Agent",
 ] as const;
 
-/** Tools a group voice may use: reading, searching, the browser for reading, connections. */
+/**
+ * Tools a group voice may use, by exact name: web search and fetch, the browser for reading, the
+ * connections (read-only calls enforced by GroupVoiceBridge) and the group's own request_action.
+ */
 const GROUP_VOICE_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
-  "Read",
-  "Glob",
-  "Grep",
   "WebSearch",
   "WebFetch",
   "mcp__openbot_browser__open",
@@ -81,11 +89,12 @@ const GROUP_VOICE_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   "mcp__bastion_connections__list_connections",
   "mcp__bastion_connections__describe_connection_tool",
   "mcp__bastion_connections__call_connection_tool",
+  "mcp__bastion_group__request_action",
 ]);
 
 /** True for a tool a group voice may use. */
 export function isGroupVoiceAllowedTool(toolName: string): boolean {
-  return GROUP_VOICE_ALLOWED_TOOLS.has(toolName) || toolName.startsWith("mcp__bastion_group__");
+  return GROUP_VOICE_ALLOWED_TOOLS.has(toolName);
 }
 
 /** Claude Code's sub-agent tools: a research child does not delegate. */

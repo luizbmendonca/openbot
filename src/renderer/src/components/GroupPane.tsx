@@ -70,6 +70,17 @@ export function roundUsageText(round: Round): string {
   return `This round: ${parts.join(" · ")}`;
 }
 
+/** "Didn't respond: took too long", with the reason when there is one. */
+export function noResponseText(error: string | null): string {
+  const reason = error?.trim().replace(/\.$/, "");
+  if (!reason) return NO_RESPONSE_LABEL;
+  // "The provider could not answer" reads as "Didn't respond: the provider could not answer".
+  const lowered = /^(The|This|A|An) /.test(reason)
+    ? `${reason[0]?.toLowerCase()}${reason.slice(1)}`
+    : reason;
+  return `${NO_RESPONSE_LABEL}: ${lowered}`;
+}
+
 /** A group's messages for the shared message list, in sequence order. */
 function groupMessages(group: Group): BotMessage[] {
   return [...group.utterances]
@@ -78,9 +89,10 @@ function groupMessages(group: Group): BotMessage[] {
     .map((item) => ({
       id: item.id,
       author: item.author.kind === "person" ? "you" : "bot",
-      body: item.state === "no-response" ? NO_RESPONSE_LABEL : item.text,
+      body: item.state === "no-response" ? noResponseText(item.error) : item.text,
       time: formatTime(item.createdAt),
-      kind: "text",
+      // Bastion's own notices (why a round could not open) read as notes, not as a speaker.
+      kind: item.author.kind === "system" ? "notice" : "text",
       ...(item.state === "no-response" ? { itemType: "notice" } : {}),
     }));
 }
@@ -126,6 +138,17 @@ export function GroupPane(props: GroupPaneProps) {
   const api = () => window.openbot.groups;
 
   const round = createMemo(() => openRoundOf(props.group));
+  /**
+   * The participants and the preview: open before the first round, then folded away so the
+   * conversation stays in view (the person can unfold them). null follows that default.
+   */
+  const [setupOpen, setSetupOpen] = createSignal<boolean | null>(null);
+  createEffect(
+    on(
+      () => props.groupId,
+      () => setSetupOpen(null),
+    ),
+  );
   const lastRound = createMemo(() => props.group?.rounds.at(-1) ?? null);
   // An unchanged message keeps its object, so the list keeps its row (and its open cards).
   let shownMessages = new Map<string, { key: string; message: BotMessage }>();
@@ -158,6 +181,10 @@ export function GroupPane(props: GroupPaneProps) {
 
   const active = createMemo(
     () => props.group?.participations.filter((item) => item.removedAt === null) ?? [],
+  );
+  const hadRounds = createMemo(() => (props.group?.rounds.length ?? 0) > 0);
+  const setupShown = createMemo(
+    () => setupOpen() ?? (!hadRounds() || Boolean(props.reviewParticipationId)),
   );
   /** Why each open proposal can't be confirmed now; read from main on every group change. */
   const [blocked, setBlocked] = createSignal<Record<string, string | null>>({});
@@ -270,6 +297,9 @@ export function GroupPane(props: GroupPaneProps) {
   }
 
   function start() {
+    // The conversation takes the space: the participants, the review and the preview fold away.
+    setSetupOpen(null);
+    if (props.reviewParticipationId) props.onReview(null);
     control(() => api().start({ groupId: props.groupId, startKey: crypto.randomUUID() }));
   }
 
@@ -448,7 +478,11 @@ export function GroupPane(props: GroupPaneProps) {
         </Show>
         <div class="conversation-header-actions no-drag">
           <Show when={props.group}>
-            {(group) => <span class="group-state">{groupStateLabel(group().state)}</span>}
+            {(group) => (
+              <span class="group-state">
+                {groupStateLabel(group().state, group().rounds.length)}
+              </span>
+            )}
           </Show>
           <Show when={round()?.state === "running"}>
             <button
@@ -492,225 +526,261 @@ export function GroupPane(props: GroupPaneProps) {
           )}
         </Show>
 
-        <section class="group-section" aria-label="Participants">
-          <h2>Participants</h2>
-          <Show
-            when={active().length > 0}
-            fallback={
-              <p class="group-empty">
-                No participants yet. Add agents, or their conversations, to start talking as a
-                group.
-              </p>
-            }
-          >
-            <ul class="group-participants">
-              <For each={active()}>
-                {(participation) => (
-                  <li
-                    class="group-participant"
-                    classList={{
-                      "group-participant-active": props.reviewParticipationId === participation.id,
-                    }}
-                  >
-                    <AgentAvatar
-                      shape={participation.identity.avatarShape}
-                      color={participation.identity.avatarColor}
-                    />
-                    <span class="group-participant-copy">
-                      <strong>{participation.identity.name}</strong>
-                      <small>{kindLabel(participation.kind)}</small>
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Review ${participantLabel(participation)}`}
-                      onClick={() => props.onReview(participation.id)}
-                    >
-                      Review
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${participantLabel(participation)}`}
-                      disabled={busy()}
-                      onClick={() => removeParticipant(participation.id)}
-                    >
-                      Remove
-                    </button>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </Show>
-          <div class="group-add">
-            <select
-              aria-label="Add participant"
-              value={addChoice()}
-              onChange={(event) => setAddChoice(event.currentTarget.value)}
+        <Show when={hadRounds()}>
+          <div class="group-setup-bar">
+            <button
+              type="button"
+              class="group-setup-toggle"
+              aria-expanded={setupShown()}
+              aria-controls={`group-setup-${props.groupId}`}
+              onClick={() => setSetupOpen(!setupShown())}
             >
-              <option value="">Add participant…</option>
-              <For each={props.agents}>
-                {(agent) => (
-                  <>
-                    <option value={`agent|${agent.id}`}>{agent.name}</option>
-                    <option value={`agent-conversation|${agent.id}`}>
-                      {agent.name} · conversation
-                    </option>
-                  </>
-                )}
-              </For>
-            </select>
-            <button type="button" disabled={!addChoice() || busy()} onClick={addParticipant}>
-              Add
+              {setupShown() ? "Hide participants" : `Participants (${active().length})`}
             </button>
-          </div>
-        </section>
-
-        <Show when={reviewed()}>
-          {(participation) => (
-            <section class="group-section group-review" aria-label="Participant review">
-              <h2>Review {participantLabel(participation())}</h2>
-              <Show
-                when={participation().kind === "agent-conversation"}
-                fallback={
-                  <div class="group-identity">
-                    <p>
-                      <strong>{participation().identity.name}</strong>
-                      <Show when={participation().identity.role}>
-                        {(role) => <span> · {role()}</span>}
-                      </Show>
-                    </p>
-                    <p class="group-muted">
-                      Joins with its name, avatar, role, instructions and model. Its private
-                      conversation is not shared.
-                    </p>
-                  </div>
-                }
-              >
-                <Show
-                  when={excerptOf(participation())}
-                  fallback={<p class="group-muted">No excerpt yet.</p>}
-                >
-                  {(excerpt) => (
-                    <div class="group-excerpt">
-                      <div class="group-excerpt-controls">
-                        <label>
-                          <span>Exchanges</span>
-                          <select
-                            aria-label="Exchanges shared"
-                            value={String(excerpt().selection.exchanges)}
-                            disabled={busy() || excerpt().availableExchanges === 0}
-                            onChange={(event) =>
-                              changeExcerpt(
-                                participation(),
-                                Number(event.currentTarget.value),
-                                excerpt().selection.includeQuestion,
-                              )
-                            }
-                          >
-                            <For
-                              each={Array.from(
-                                {
-                                  length: Math.max(
-                                    1,
-                                    Math.min(EXCERPT_MAX_EXCHANGES, excerpt().availableExchanges),
-                                  ),
-                                },
-                                (_, index) => index + 1,
-                              )}
-                            >
-                              {(count) => <option value={String(count)}>Last {count}</option>}
-                            </For>
-                          </select>
-                        </label>
-                        <label class="group-checkbox">
-                          <input
-                            type="checkbox"
-                            checked={excerpt().selection.includeQuestion}
-                            disabled={busy() || excerpt().availableExchanges === 0}
-                            onChange={(event) =>
-                              changeExcerpt(
-                                participation(),
-                                excerpt().selection.exchanges,
-                                event.currentTarget.checked,
-                              )
-                            }
-                          />
-                          <span>Include the question</span>
-                        </label>
-                        <span class="group-muted">Version {excerpt().version}</span>
-                      </div>
-                      <Show
-                        when={excerpt().entries.length > 0}
-                        fallback={
-                          <p class="group-muted">
-                            No finished reply yet: nothing from this conversation is shared. A reply
-                            still being written never is.
-                          </p>
-                        }
-                      >
-                        <ol class="group-excerpt-entries" aria-label="Shared excerpt">
-                          <For each={excerpt().entries}>
-                            {(entry) => (
-                              <li class={`group-excerpt-${entry.author}`}>
-                                <small>
-                                  {entry.author === "question"
-                                    ? "Question"
-                                    : participation().identity.name}
-                                </small>
-                                <p>{entry.text}</p>
-                              </li>
-                            )}
-                          </For>
-                        </ol>
-                      </Show>
-                    </div>
-                  )}
-                </Show>
-              </Show>
-              <button type="button" class="group-review-close" onClick={() => props.onReview(null)}>
-                Done
-              </button>
-            </section>
-          )}
-        </Show>
-
-        <Show when={active().length > 0 && preview()}>
-          {(current) => (
-            <section class="group-section group-preview" aria-label="Before you start">
-              <h2>Before you start</h2>
-              <p class="group-muted">
-                Nothing is sent to any model until you start. Each participant gets:
-              </p>
-              <ul class="group-preview-list">
-                <For each={current().participants}>
-                  {(entry) => (
-                    <PreviewRow
-                      entry={entry}
-                      modelOptions={props.modelOptions}
-                      voiceModels={voiceModels()}
-                      busy={busy()}
-                      onChangeModel={(model) => changeModel(entry.participationId, model)}
-                    />
-                  )}
-                </For>
-              </ul>
+            <Show when={!setupShown() && !round()}>
               <button
                 type="button"
                 class="group-start"
                 disabled={!canStart() || busy()}
                 title={
-                  round()
-                    ? "A round is open: pause or resume it."
-                    : canStart()
-                      ? "Start a round: each participant may speak, one at a time."
-                      : "No participant can speak yet."
+                  canStart()
+                    ? "Start a round: each participant may speak, one at a time."
+                    : "No participant can speak yet."
                 }
                 onClick={start}
               >
                 Start
               </button>
-            </section>
-          )}
+            </Show>
+          </div>
         </Show>
+
+        <div class="group-setup" id={`group-setup-${props.groupId}`} hidden={!setupShown()}>
+          <section class="group-section" aria-label="Participants">
+            <h2>Participants</h2>
+            <Show
+              when={active().length > 0}
+              fallback={
+                <p class="group-empty">
+                  No participants yet. Add agents, or their conversations, to start talking as a
+                  group.
+                </p>
+              }
+            >
+              <ul class="group-participants">
+                <For each={active()}>
+                  {(participation) => (
+                    <li
+                      class="group-participant"
+                      classList={{
+                        "group-participant-active":
+                          props.reviewParticipationId === participation.id,
+                      }}
+                    >
+                      <AgentAvatar
+                        shape={participation.identity.avatarShape}
+                        color={participation.identity.avatarColor}
+                      />
+                      <span class="group-participant-copy">
+                        <strong>{participation.identity.name}</strong>
+                        <small>{kindLabel(participation.kind)}</small>
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Review ${participantLabel(participation)}`}
+                        onClick={() => props.onReview(participation.id)}
+                      >
+                        Review
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${participantLabel(participation)}`}
+                        disabled={busy()}
+                        onClick={() => removeParticipant(participation.id)}
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
+            <div class="group-add">
+              <select
+                aria-label="Add participant"
+                value={addChoice()}
+                onChange={(event) => setAddChoice(event.currentTarget.value)}
+              >
+                <option value="">Add participant…</option>
+                <For each={props.agents}>
+                  {(agent) => (
+                    <>
+                      <option value={`agent|${agent.id}`}>{agent.name}</option>
+                      <option value={`agent-conversation|${agent.id}`}>
+                        {agent.name} · conversation
+                      </option>
+                    </>
+                  )}
+                </For>
+              </select>
+              <button type="button" disabled={!addChoice() || busy()} onClick={addParticipant}>
+                Add
+              </button>
+            </div>
+          </section>
+
+          <Show when={reviewed()}>
+            {(participation) => (
+              <section class="group-section group-review" aria-label="Participant review">
+                <h2>Review {participantLabel(participation())}</h2>
+                <Show
+                  when={participation().kind === "agent-conversation"}
+                  fallback={
+                    <div class="group-identity">
+                      <p>
+                        <strong>{participation().identity.name}</strong>
+                        <Show when={participation().identity.role}>
+                          {(role) => <span> · {role()}</span>}
+                        </Show>
+                      </p>
+                      <p class="group-muted">
+                        Joins with its name, avatar, role, instructions and model. Its private
+                        conversation is not shared.
+                      </p>
+                    </div>
+                  }
+                >
+                  <Show
+                    when={excerptOf(participation())}
+                    fallback={<p class="group-muted">No excerpt yet.</p>}
+                  >
+                    {(excerpt) => (
+                      <div class="group-excerpt">
+                        <div class="group-excerpt-controls">
+                          <label>
+                            <span>Exchanges</span>
+                            <select
+                              aria-label="Exchanges shared"
+                              value={String(excerpt().selection.exchanges)}
+                              disabled={busy() || excerpt().availableExchanges === 0}
+                              onChange={(event) =>
+                                changeExcerpt(
+                                  participation(),
+                                  Number(event.currentTarget.value),
+                                  excerpt().selection.includeQuestion,
+                                )
+                              }
+                            >
+                              <For
+                                each={Array.from(
+                                  {
+                                    length: Math.max(
+                                      1,
+                                      Math.min(EXCERPT_MAX_EXCHANGES, excerpt().availableExchanges),
+                                    ),
+                                  },
+                                  (_, index) => index + 1,
+                                )}
+                              >
+                                {(count) => <option value={String(count)}>Last {count}</option>}
+                              </For>
+                            </select>
+                          </label>
+                          <label class="group-checkbox">
+                            <input
+                              type="checkbox"
+                              checked={excerpt().selection.includeQuestion}
+                              disabled={busy() || excerpt().availableExchanges === 0}
+                              onChange={(event) =>
+                                changeExcerpt(
+                                  participation(),
+                                  excerpt().selection.exchanges,
+                                  event.currentTarget.checked,
+                                )
+                              }
+                            />
+                            <span>Include the question</span>
+                          </label>
+                          <span class="group-muted">Version {excerpt().version}</span>
+                        </div>
+                        <Show
+                          when={excerpt().entries.length > 0}
+                          fallback={
+                            <p class="group-muted">
+                              No finished reply yet: nothing from this conversation is shared. A
+                              reply still being written never is.
+                            </p>
+                          }
+                        >
+                          <ol class="group-excerpt-entries" aria-label="Shared excerpt">
+                            <For each={excerpt().entries}>
+                              {(entry) => (
+                                <li class={`group-excerpt-${entry.author}`}>
+                                  <small>
+                                    {entry.author === "question"
+                                      ? "Question"
+                                      : participation().identity.name}
+                                  </small>
+                                  <p>{entry.text}</p>
+                                </li>
+                              )}
+                            </For>
+                          </ol>
+                        </Show>
+                      </div>
+                    )}
+                  </Show>
+                </Show>
+                <button
+                  type="button"
+                  class="group-review-close"
+                  onClick={() => props.onReview(null)}
+                >
+                  Done
+                </button>
+              </section>
+            )}
+          </Show>
+
+          <Show when={active().length > 0 && preview()}>
+            {(current) => (
+              <section class="group-section group-preview" aria-label="Before you start">
+                <h2>Before you start</h2>
+                <p class="group-muted">
+                  Nothing is sent to any model until you start. Each participant gets:
+                </p>
+                <ul class="group-preview-list">
+                  <For each={current().participants}>
+                    {(entry) => (
+                      <PreviewRow
+                        entry={entry}
+                        modelOptions={props.modelOptions}
+                        voiceModels={voiceModels()}
+                        busy={busy()}
+                        onChangeModel={(model) => changeModel(entry.participationId, model)}
+                      />
+                    )}
+                  </For>
+                </ul>
+                <button
+                  type="button"
+                  class="group-start"
+                  disabled={!canStart() || busy()}
+                  title={
+                    round()
+                      ? "A round is open: pause or resume it."
+                      : canStart()
+                        ? "Start a round: each participant may speak, one at a time."
+                        : "No participant can speak yet."
+                  }
+                  onClick={start}
+                >
+                  Start
+                </button>
+              </section>
+            )}
+          </Show>
+        </div>
 
         <Show when={messages().length > 0}>
           <section class="group-section group-conversation" aria-label="Group conversation">

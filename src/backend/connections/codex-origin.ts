@@ -168,12 +168,7 @@ export class CodexOriginBridge {
       detail: "toolsAndAuthOnly",
       threadId,
     });
-    return getArray(response, "data").flatMap((entry) => {
-      const name = getString(entry, "name");
-      const tools = Object.keys(getRecord(entry, "tools") ?? {}).length;
-      const runtime = normalizeEnum(getString(entry, "runtimeStatus"));
-      return name && tools > 0 && runtime !== "disabled" ? [name] : [];
-    });
+    return serversExposingTools(response);
   }
 
   async callTool(server: string, tool: string, args: unknown): Promise<McpCallResult> {
@@ -473,6 +468,21 @@ function readCallResult(value: unknown): McpCallResult {
       : {}),
     ...(value.isError === true ? { isError: true } : {}),
   };
+}
+
+/**
+ * The servers of an mcpServerStatus/list page that still expose tools: at least one tool and a
+ * runtime status other than disabled. An entry without a name that exposes tools is reported as
+ * "(unnamed)", so a caller that must fail closed never misses it.
+ */
+export function serversExposingTools(response: unknown): string[] {
+  return getArray(response, "data").flatMap((entry) => {
+    const name = getString(entry, "name");
+    const tools = Object.keys(getRecord(entry, "tools") ?? {}).length;
+    const runtime = normalizeEnum(getString(entry, "runtimeStatus"));
+    if (tools === 0 || runtime === "disabled") return [];
+    return [name ?? "(unnamed)"];
+  });
 }
 
 function normalizeEnum(value: string | null): string | null {

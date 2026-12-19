@@ -138,7 +138,8 @@ export class GroupStore {
 /**
  * After a restart: a running group and its round come back paused; a call that was pending or
  * running has no live provider turn any more, so it ends as discarded (its utterance, if one was
- * published under its id, stays and is never published twice). Returns true when anything changed.
+ * published under its id, stays and is never published twice); a discarded one is added to its
+ * round's usage as a call whose tokens are unknown. Returns true when anything changed.
  */
 export function recoverAfterRestart(state: GroupStoreState): boolean {
   let changed = false;
@@ -158,6 +159,15 @@ export function recoverAfterRestart(state: GroupStoreState): boolean {
       const published = group.utterances.some((utterance) => utterance.id === call.id);
       call.state = published ? "published" : "discarded";
       call.endedAt ??= call.startedAt;
+      if (!published) {
+        // It ran (and may have used tokens) but its outcome was never recorded: it counts as a
+        // call whose usage is unknown.
+        const round = group.rounds.find((candidate) => candidate.id === call.roundId);
+        if (round) {
+          round.usage.utterances += 1;
+          round.usage.unreportedCalls += 1;
+        }
+      }
       changed = true;
     }
   }

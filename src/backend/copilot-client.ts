@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { isAbsolute, relative, resolve as resolvePath } from "node:path";
 import {
   CopilotClient,
   type GetAuthStatusResponse,
@@ -106,11 +107,33 @@ interface ClientEvents {
  * to the person (depth 1). "workflow-step": a workflow step session, with the same restrictions.
  * "group-voice": a voice of a group chat: the same restrictions, and only reading and fetching
  * pages are approved (GROUP_VOICE_APPROVED_PERMISSIONS); a shell, a write or an MCP call is not.
+ * A read is approved only inside the voice's own (empty) folder: never the person's files.
  */
 export type CopilotToolProfile = "agent" | "research-child" | "workflow-step" | "group-voice";
 
-/** Permission kinds a group voice gets: reading files and fetching pages. */
+/** Permission kinds a group voice gets: fetching pages, and reading inside its own folder. */
 export const GROUP_VOICE_APPROVED_PERMISSIONS: readonly string[] = ["read", "url"];
+
+/**
+ * Whether a group voice's permission request is approved: a page fetch, or a read whose path is
+ * the voice's folder or inside it. Any other kind, or a read elsewhere, is refused.
+ */
+export function isGroupVoicePermissionApproved(
+  request: { kind?: unknown; path?: unknown; resolvedPath?: unknown },
+  cwd: string,
+): boolean {
+  if (request.kind === "url") return true;
+  if (request.kind !== "read") return false;
+  const raw =
+    typeof request.resolvedPath === "string" && request.resolvedPath
+      ? request.resolvedPath
+      : typeof request.path === "string"
+        ? request.path
+        : "";
+  if (!raw) return false;
+  const inside = relative(resolvePath(cwd), resolvePath(cwd, raw));
+  return inside === "" || (!inside.startsWith("..") && !isAbsolute(inside));
+}
 
 /**
  * Copilot's built-in tools a research child may not use: sub-agent delegation and its inbox, and
@@ -573,11 +596,11 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
             kind: "reject",
             feedback: `${APP_NAME} cannot show the approval your organization requires.`,
           }
-        : voice && !GROUP_VOICE_APPROVED_PERMISSIONS.includes(String(request.kind))
+        : voice && !isGroupVoicePermissionApproved(request, config?.cwd ?? "")
           ? {
               kind: "reject",
               feedback:
-                "A group voice can only read. Propose actions with effects to the person instead.",
+                "A group voice can only read the web and its connections, never local files or anything with effects. Propose actions with effects to the person instead.",
             }
           : { kind: "approve-once" };
     const onUserInputRequest: UserInputHandler = (request) =>

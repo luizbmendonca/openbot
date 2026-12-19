@@ -3,29 +3,75 @@ import { describe, expect, it } from "vitest";
 import type { BotSummary, McpConnection } from "../shared/ipc";
 import type { AgentClient } from "./agent-client";
 import {
+  GROUP_VOICE_CODEX_CONFIG,
   GroupVoiceBridge,
   type GroupVoiceBridgeOptions,
   type GroupVoiceOutcome,
   type GroupVoiceRequest,
   VOICE_EFFECT_REFUSED,
+  VOICE_NATIVE_TOOLS,
+  VOICE_NATIVE_TOOLS_UNKNOWN,
   VOICE_PROVIDER_EXITED,
   VOICE_UNAVAILABLE,
 } from "./group-voice-bridge";
 import type { DynamicToolCallParams } from "./protocol";
 import { RESEARCH_CHILD_CODEX_CONFIG } from "./research-bridge";
 
+/** Codex's own servers, as the fake reports them in config/read and mcpServerStatus/list. */
+interface NativeCodex {
+  declared?: readonly string[];
+  /** Server names that keep their tools whatever the thread's config says. */
+  leak?: readonly string[];
+  /** mcpServerStatus/list fails (an older Codex that cannot scope it to a thread). */
+  listFails?: boolean;
+}
+
 /** A provider client that records requests and responses. */
-function fakeClient(provider = "codex") {
+function fakeClient(provider = "codex", native: NativeCodex = {}) {
   const requests: { method: string; params: Record<string, unknown> }[] = [];
   const responses = new Map<string | number, unknown>();
+  const configs = new Map<string, Record<string, unknown>>();
   let threads = 0;
   const client = {
     provider,
     running: true,
     request: async (method: string, params: Record<string, unknown>) => {
       requests.push({ method, params });
-      if (method === "thread/start") return { thread: { id: `voice-${++threads}` } };
+      if (method === "thread/start") {
+        const id = `voice-${++threads}`;
+        configs.set(id, (params.config ?? {}) as Record<string, unknown>);
+        return { thread: { id } };
+      }
       if (method === "turn/start") return { turn: { id: `turn-${threads}` } };
+      if (method === "config/read") {
+        return {
+          config: {
+            mcp_servers: Object.fromEntries(
+              (native.declared ?? []).map((name) => [name, { command: "x", env: { TOKEN: "s" } }]),
+            ),
+          },
+        };
+      }
+      if (method === "mcpServerStatus/list") {
+        if (native.listFails) throw new Error("unknown field threadId");
+        const config = configs.get(String(params.threadId)) ?? {};
+        const servers = [...(native.declared ?? []), "codex_apps"];
+        return {
+          data: servers.map((name) => {
+            const off =
+              name === "codex_apps"
+                ? config["features.apps"] === false
+                : config[`mcp_servers.${name}.enabled`] === false;
+            const exposed = !off || (native.leak ?? []).includes(name);
+            return {
+              name,
+              tools: exposed ? { send: { name: "send" } } : {},
+              runtimeStatus: exposed ? "running" : "disabled",
+            };
+          }),
+          nextCursor: null,
+        };
+      }
       return {};
     },
     respond: (id: string | number, value: unknown) => responses.set(id, value),
@@ -46,6 +92,7 @@ function connection(tools: McpConnection["tools"]): McpConnection {
 }
 
 function setup(client: AgentClient, groupTools?: GroupVoiceBridgeOptions["groupTools"]) {
+  const voiceFolders: string[] = [];
   const browserCalls: string[] = [];
   const connectionCalls: string[] = [];
   const endedControls: string[] = [];
@@ -64,6 +111,10 @@ function setup(client: AgentClient, groupTools?: GroupVoiceBridgeOptions["groupT
       sandbox: "danger-full-access",
       developerInstructions: "You are Bia, the planner.",
     }),
+    voiceCwd: async (groupId) => {
+      voiceFolders.push(groupId);
+      return `/data/group-voices/${groupId}`;
+    },
     browser: {
       handleDynamicTool: async (params: DynamicToolCallParams) => {
         browserCalls.push(params.tool);
@@ -85,12 +136,13 @@ function setup(client: AgentClient, groupTools?: GroupVoiceBridgeOptions["groupT
     },
     ...(groupTools ? { groupTools } : {}),
   });
-  return { bridge, browserCalls, connectionCalls, endedControls, providers };
+  return { bridge, browserCalls, connectionCalls, endedControls, providers, voiceFolders };
 }
 
 function request(overrides: Partial<GroupVoiceRequest> = {}): GroupVoiceRequest {
   return {
     callId: "call-1",
+    groupId: "g1",
     agent: BIA,
     model: "gpt-5.6-luna",
     rules: "Group voice: you are Bia.",
@@ -118,8 +170,17 @@ describe("GroupVoiceBridge", () => {
       ephemeral: true,
       approvalPolicy: "never",
       sandbox: "read-only",
-      config: { ...RESEARCH_CHILD_CODEX_CONFIG },
-      cwd: "/work/bia",
+      config: { ...GROUP_VOICE_CODEX_CONFIG },
+      // The group's own empty folder: never the agent's workspace or the shared roots.
+      cwd: "/data/group-voices/g1",
+    });
+    expect(start.runtimeWorkspaceRoots).toBeUndefined();
+    expect(start.config).toMatchObject({
+      ...RESEARCH_CHILD_CODEX_CONFIG,
+      "features.shell_tool": false,
+      "features.unified_exec": false,
+      "features.apps": false,
+      "features.plugins": false,
     });
     expect(start.toolProfile).toBeUndefined();
     expect(start.developerInstructions).toBe(
@@ -134,7 +195,9 @@ describe("GroupVoiceBridge", () => {
       approvalPolicy: "never",
       sandboxPolicy: { type: "readOnly" },
       input: [{ type: "text", text: "Open question: plan?" }],
+      cwd: "/data/group-voices/g1",
     });
+    expect(turn.runtimeWorkspaceRoots).toBeUndefined();
     expect(bridge.isVoiceThread("voice-1")).toBe(true);
     bridge.handleNotification({
       method: "item/completed",
@@ -359,6 +422,7 @@ describe("GroupVoiceBridge", () => {
         sandbox: "danger-full-access",
         developerInstructions: "",
       }),
+      voiceCwd: async () => "/data/group-voices/g1",
       browser: {
         handleDynamicTool: async () => ({ success: true, contentItems: [] }),
         endControl: () => undefined,
@@ -375,6 +439,71 @@ describe("GroupVoiceBridge", () => {
     await bridge.settle();
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(requests.map((item) => item.method)).not.toContain("turn/start");
+  });
+
+  it("turns off Codex's own MCP servers and apps, and checks the thread before its turn", async () => {
+    const { client, requests } = fakeClient("codex", { declared: ["gmail", "drive.v2"] });
+    const { bridge } = setup(client);
+    // drive.v2 cannot be turned off by name and stays on: the voice fails closed, with no turn.
+    expect(await bridge.speak(request())).toMatchObject({
+      status: "failed",
+      reason: VOICE_NATIVE_TOOLS,
+    });
+    // Declared servers are read first; the thread is checked before any turn.
+    expect(requests.map((item) => item.method)).toEqual([
+      "config/read",
+      "thread/start",
+      "mcpServerStatus/list",
+    ]);
+    const start = requests.find((item) => item.method === "thread/start")?.params ?? {};
+    expect(start.config).toMatchObject({
+      "features.apps": false,
+      "mcp_servers.gmail.enabled": false,
+    });
+    // A name that cannot be a config key is not written (the check catches it if it stays on).
+    expect(Object.keys(start.config as object)).not.toContain("mcp_servers.drive.v2.enabled");
+    const list = requests.find((item) => item.method === "mcpServerStatus/list")?.params ?? {};
+    expect(list).toMatchObject({ threadId: "voice-1" });
+  });
+
+  it("runs a Codex voice once every native server is off", async () => {
+    const { client, requests } = fakeClient("codex", { declared: ["gmail"] });
+    const { bridge } = setup(client);
+    const outcome = bridge.speak(request());
+    await started(requests);
+    expect(requests.map((item) => item.method)).toEqual([
+      "config/read",
+      "thread/start",
+      "mcpServerStatus/list",
+      "turn/start",
+    ]);
+    bridge.handleNotification({
+      method: "item/completed",
+      params: { threadId: "voice-1", item: { type: "agentMessage", id: "m", text: "Hi" } },
+    });
+    bridge.handleNotification({
+      method: "turn/completed",
+      params: { threadId: "voice-1", turn: { id: "turn-1", status: "completed" } },
+    });
+    expect(await outcome).toMatchObject({ status: "completed", text: "Hi" });
+  });
+
+  it("fails a Codex voice closed when a native server still exposes tools or can't be checked", async () => {
+    for (const [native, reason] of [
+      [{ declared: ["gmail"], leak: ["gmail"] }, VOICE_NATIVE_TOOLS],
+      [{ leak: ["codex_apps"] }, VOICE_NATIVE_TOOLS],
+      [{ declared: ["gmail"], listFails: true }, VOICE_NATIVE_TOOLS_UNKNOWN],
+    ] as const) {
+      const { client, requests } = fakeClient("codex", native);
+      const { bridge } = setup(client);
+      const outcome = await bridge.speak(request());
+      expect(outcome).toMatchObject({ status: "failed", reason });
+      expect(requests.map((item) => item.method)).not.toContain("turn/start");
+      // The refused thread is no agent's, and none of its late events reach one.
+      expect(bridge.isVoiceThread("voice-1")).toBe(true);
+      expect(bridge.liveVoiceCount).toBe(0);
+    }
+    expect(VOICE_NATIVE_TOOLS).toContain("connected apps");
   });
 
   it("fails the voices of a provider that exits", async () => {

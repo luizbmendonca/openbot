@@ -4,6 +4,7 @@ import type { AgentModelId, BotSummary, McpConnection } from "../shared/ipc";
 import { AGENT_PROVIDERS, providerOfModel } from "../shared/providers";
 import type { AgentClient, AgentProvider } from "./agent-client";
 import { BROWSER_DYNAMIC_TOOLS, OPENBOT_BROWSER_NAMESPACE } from "./browser-host";
+import { serversExposingTools } from "./connections/codex-origin";
 import {
   BASTION_CONNECTIONS_DYNAMIC_TOOLS,
   BASTION_CONNECTIONS_NAMESPACE,
@@ -40,8 +41,54 @@ export const VOICE_PROVIDER_EXITED = "The provider stopped while this voice was 
 export const VOICE_TURN_FAILED = "The provider could not answer.";
 export const VOICE_NO_REPLY = "The voice finished without a reply.";
 export const VOICE_UNAVAILABLE = "This provider can't be limited to read-only tools yet.";
+export const VOICE_NATIVE_TOOLS =
+  "Codex has its own connected apps or MCP servers that a group voice can't use safely, and they could not be turned off for this voice.";
+export const VOICE_NATIVE_TOOLS_UNKNOWN =
+  "Codex could not confirm that its own connected apps and MCP servers are off for this voice, so it was not asked.";
 export const VOICE_EFFECT_REFUSED = `This tool can have effects, so a group voice cannot run it. Propose it with ${GROUP_TOOLS_NAMESPACE}.${GROUP_ACTION_TOOL} (or say it in your message): only the person can confirm it.`;
 const NOT_ACTIVE = "This group voice is no longer active.";
+
+/**
+ * Codex settings of a voice thread. Keys verified against Codex 0.144.1 and 0.171.0 for the
+ * connections setup thread (SETUP_CONFIG_OVERRIDES in connections/setup-session.ts), where unknown
+ * feature keys only log a warning:
+ * - features.shell_tool / features.unified_exec: no shell (exec_command, write_stdin), so a voice
+ *   cannot read the person's files through a command;
+ * - features.multi_agent: no native sub-agents;
+ * - features.apps: no `codex_apps` (ChatGPT apps such as Gmail or Drive), and features.plugins: no
+ *   plugin MCP servers. Both run inside Codex, outside item/tool/call, so Bastion could not hold
+ *   their effects for the person's confirmation;
+ * - features.computer_use / features.browser_use: no native computer or browser control (a voice
+ *   reads pages through Bastion's browser, read-only);
+ * - orchestrator.skills.enabled: no skills__list / skills__read.
+ * Servers declared in config.toml are turned off by name (mcp_servers.<name>.enabled = false), and
+ * the thread is checked before its turn: any server still exposing tools fails the voice closed.
+ * Web search stays: it only reads.
+ */
+export const GROUP_VOICE_CODEX_CONFIG: Readonly<Record<string, boolean>> = {
+  ...RESEARCH_CHILD_CODEX_CONFIG,
+  "features.shell_tool": false,
+  "features.unified_exec": false,
+  "features.multi_agent": false,
+  "features.apps": false,
+  "features.plugins": false,
+  "features.computer_use": false,
+  "features.browser_use": false,
+  "orchestrator.skills.enabled": false,
+};
+
+// Codex MCP server names are plain identifiers; anything else cannot be a dotted config key.
+const CONFIG_SAFE_SERVER = /^[A-Za-z0-9_-]+$/;
+
+/** Codex config of a voice thread: GROUP_VOICE_CODEX_CONFIG and each declared server off. */
+export function voiceCodexConfig(declaredServers: readonly string[]): Record<string, boolean> {
+  const config: Record<string, boolean> = { ...GROUP_VOICE_CODEX_CONFIG };
+  // A name that cannot be a config key stays on; the check before the turn then refuses the voice.
+  for (const name of declaredServers) {
+    if (CONFIG_SAFE_SERVER.test(name)) config[`mcp_servers.${name}.enabled`] = false;
+  }
+  return config;
+}
 
 /** Thread ids of finished voices kept so their late events are still swallowed. */
 const MAX_ENDED_VOICES = 64;
@@ -55,6 +102,8 @@ export interface GroupVoiceUsage {
 export interface GroupVoiceRequest {
   /** The group's call id: one voice thread and one turn. */
   callId: string;
+  /** The group: its voices run in the group's own empty folder, never the agent's workspace. */
+  groupId: string;
   /** The agent the participation represents. */
   agent: BotSummary;
   /** The participation's model override, else the agent's current model. */
@@ -82,6 +131,11 @@ export interface GroupVoiceBridgeOptions {
   clientFor: (provider: AgentProvider) => Promise<AgentClient>;
   /** The agent's own thread parameters; the bridge narrows them to read-only. */
   childThreadParams: (agent: BotSummary) => ChildThreadBase;
+  /**
+   * The group's voice folder: an empty folder of its own (created if needed), used as the voice's
+   * working directory instead of the agent's workspace. Voices never get the agent's folders.
+   */
+  voiceCwd: (groupId: string) => Promise<string>;
   browser: {
     handleDynamicTool: (
       params: DynamicToolCallParams,
@@ -203,13 +257,17 @@ export class GroupVoiceBridge implements GroupVoicePort {
     if (AGENT_PROVIDERS[provider].transport === "acp") throw new Error(VOICE_UNAVAILABLE);
     const client = await this.#options.clientFor(provider);
     if (this.#stoppedEarly.has(request.callId)) return finishInterrupted(finish);
-    const base = this.#options.childThreadParams({ ...request.agent, model: request.model });
+    const agentBase = this.#options.childThreadParams({ ...request.agent, model: request.model });
+    // The voice's own empty folder: the agent's workspace and shared roots are never given.
+    const { runtimeWorkspaceRoots: _roots, ...rest } = agentBase;
+    const base: ChildThreadBase = { ...rest, cwd: await this.#options.voiceCwd(request.groupId) };
     let response: ThreadResponse;
     this.#pendingStarts += 1;
     this.#startingOn.push(client);
     try {
+      const declared = provider === "codex" ? await declaredCodexServers(client, base.cwd) : [];
       response = await client.request<ThreadResponse>("thread/start", {
-        ...voiceThreadParams(base, provider),
+        ...voiceThreadParams(base, provider, declared),
         developerInstructions: `${base.developerInstructions}\n${request.rules}`,
         ephemeral: true,
         serviceName: "openbot",
@@ -220,6 +278,21 @@ export class GroupVoiceBridge implements GroupVoicePort {
       this.#startingOn.splice(this.#startingOn.indexOf(client), 1);
     }
     const threadId = response.thread.id;
+    if (provider === "codex") {
+      // Fail closed: Codex's own apps and MCP servers run inside Codex, where Bastion cannot hold
+      // their effects for the person. Any of them still exposing tools on this thread: no turn.
+      let exposed: string[];
+      try {
+        exposed = await nativeServersOnThread(client, threadId);
+      } catch {
+        this.#forget(client, threadId);
+        throw new Error(VOICE_NATIVE_TOOLS_UNKNOWN);
+      }
+      if (exposed.length > 0) {
+        this.#forget(client, threadId);
+        throw new Error(VOICE_NATIVE_TOOLS);
+      }
+    }
     const voice: VoiceThread = {
       callId: request.callId,
       client,
@@ -245,9 +318,6 @@ export class GroupVoiceBridge implements GroupVoicePort {
         ...(base.effort ? { effort: base.effort } : {}),
         input: [{ type: "text", text: request.prompt }],
         cwd: base.cwd,
-        ...(base.runtimeWorkspaceRoots
-          ? { runtimeWorkspaceRoots: base.runtimeWorkspaceRoots }
-          : {}),
         approvalPolicy: "never",
         sandboxPolicy: { type: "readOnly" },
       });
@@ -288,6 +358,27 @@ export class GroupVoiceBridge implements GroupVoicePort {
       toolsUsed: [...voice.tools],
       usage: voice.usage,
     });
+  }
+
+  /** A voice thread that never got a turn (it is ephemeral): its late events are swallowed. */
+  #forget(client: AgentClient, threadId: string): void {
+    this.#ended.set(threadId, {
+      callId: "",
+      client,
+      turnId: null,
+      error: null,
+      messages: [],
+      deltas: new Map(),
+      tools: new Set(),
+      usage: emptyUsage(),
+      stopped: true,
+      resolve: () => undefined,
+    });
+    while (this.#ended.size > MAX_ENDED_VOICES) {
+      const oldest = this.#ended.keys().next().value;
+      if (oldest === undefined) break;
+      this.#ended.delete(oldest);
+    }
   }
 
   #interruptTurn(voice: VoiceThread, threadId: string, turnId: string): void {
@@ -527,24 +618,56 @@ export class GroupVoiceBridge implements GroupVoicePort {
 }
 
 /**
- * Thread parameters of a voice: the agent's model and folder, read-only. Codex: a read-only
- * sandbox that never asks, without native sub-agents. Claude and Copilot: the group-voice profile.
+ * Thread parameters of a voice: the agent's model, the voice's own empty folder, read-only.
+ * Codex: a read-only sandbox that never asks, without a shell, native sub-agents, apps, plugins or
+ * the declared MCP servers. Claude and Copilot: the group-voice profile.
  */
 export function voiceThreadParams(
   base: ChildThreadBase,
   provider: AgentProvider,
+  declaredServers: readonly string[] = [],
 ): Record<string, unknown> {
   return {
     model: base.model,
     ...(base.effort ? { effort: base.effort } : {}),
     cwd: base.cwd,
-    ...(base.runtimeWorkspaceRoots ? { runtimeWorkspaceRoots: base.runtimeWorkspaceRoots } : {}),
     approvalPolicy: "never",
     sandbox: "read-only",
     ...(provider === "codex"
-      ? { config: { ...RESEARCH_CHILD_CODEX_CONFIG } }
+      ? { config: voiceCodexConfig(declaredServers) }
       : { toolProfile: GROUP_VOICE_TOOL_PROFILE }),
   };
+}
+
+/**
+ * Names of the MCP servers declared in the person's Codex config (config/read). Only the names
+ * leave here. Unreadable: none are turned off by name, and the check before the turn decides.
+ */
+async function declaredCodexServers(client: AgentClient, cwd: string): Promise<string[]> {
+  try {
+    const response: unknown = await client.request("config/read", { cwd }, 10_000);
+    return Object.keys(getRecord(getRecord(response, "config"), "mcp_servers") ?? {});
+  } catch {
+    return [];
+  }
+}
+
+/** Codex's own MCP servers and apps that still expose tools on the thread (thread-scoped list). */
+async function nativeServersOnThread(client: AgentClient, threadId: string): Promise<string[]> {
+  const exposed: string[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 50; page += 1) {
+    const response: unknown = await client.request(
+      "mcpServerStatus/list",
+      { detail: "toolsAndAuthOnly", threadId, ...(cursor ? { cursor } : {}) },
+      10_000,
+    );
+    exposed.push(...serversExposingTools(response));
+    cursor = getString(response, "nextCursor");
+    if (!cursor) return exposed;
+  }
+  // Pages without an end: nothing can be confirmed.
+  throw new Error("Codex listed too many MCP server pages.");
 }
 
 /** The browser for reading, the connections (read-only calls enforced here), the group's tools. */

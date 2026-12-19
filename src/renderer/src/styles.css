@@ -7444,6 +7444,34 @@ textarea {
   padding: 18px 28px 32px;
 }
 
+/* Participants and preview: their sections join the body's column; folded after the first round. */
+.group-setup {
+  display: contents;
+}
+
+.group-setup[hidden] {
+  display: none;
+}
+
+.group-setup-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.group-setup-bar .group-start {
+  margin-top: 0;
+}
+
+.group-setup-toggle {
+  border: 0.5px solid var(--openbot-line-strong);
+  border-radius: 7px;
+  background: transparent;
+  padding: 3px 9px;
+  color: var(--openbot-muted);
+  font-size: 12px;
+}
+
 .group-section h2 {
   margin-bottom: 8px;
   font-size: 13px;

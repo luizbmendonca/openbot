@@ -748,7 +748,7 @@ describe("ClaudeAgentClient tool profiles", () => {
     await client.stop();
   });
 
-  it("gives a group voice reading tools only: default permissions, no settings, no shell or writes", async () => {
+  it("gives a group voice web and connection reading only: default permissions, no settings, shell, writes or file reads", async () => {
     const harness = await createProfileHarness();
     const { client, options } = harness;
     await client.request("thread/start", {
@@ -770,7 +770,18 @@ describe("ClaudeAgentClient tool profiles", () => {
     expect(started.permissionMode).toBe("default");
     expect(started.allowDangerouslySkipPermissions).toBeUndefined();
     expect(started.disallowedTools).toEqual([...GROUP_VOICE_DISALLOWED_TOOLS]);
-    for (const tool of ["Bash", "Write", "Edit", "NotebookEdit", "Task", "Agent"]) {
+    // No shell, writes, sub-agents, and no reading the person's files: Read, Glob and Grep too.
+    for (const tool of [
+      "Bash",
+      "Write",
+      "Edit",
+      "NotebookEdit",
+      "Task",
+      "Agent",
+      "Read",
+      "Glob",
+      "Grep",
+    ]) {
       expect(started.disallowedTools).toContain(tool);
     }
     const canUseTool = started.canUseTool as NonNullable<Options["canUseTool"]>;
@@ -782,13 +793,16 @@ describe("ClaudeAgentClient tool profiles", () => {
       "mcp__openbot__send_message",
       "mcp__openbot_browser__act",
       "mcp__other_server__delete",
+      "Read",
+      "Glob",
+      "Grep",
+      // Only request_action of the group's server, by its exact name.
+      "mcp__bastion_group__confirm_action",
+      "mcp__bastion_group__",
     ]) {
       await expect(canUseTool(refused, {}, context)).resolves.toMatchObject({ behavior: "deny" });
     }
     for (const allowed of [
-      "Read",
-      "Glob",
-      "Grep",
       "WebSearch",
       "WebFetch",
       "mcp__openbot_browser__snapshot",

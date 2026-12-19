@@ -180,11 +180,12 @@ export function GroupMark(props: { class?: string }) {
   );
 }
 
-export function groupStateLabel(state: GroupState): string {
+/** A group's state; an idle group that already had rounds is "Idle", not "Not started". */
+export function groupStateLabel(state: GroupState, roundCount: number): string {
   if (state === "running") return "Running";
   if (state === "paused") return "Paused";
   if (state === "waiting") return "Waiting for you";
-  return "Not started";
+  return roundCount > 0 ? "Idle" : "Not started";
 }
 
 /** A group's row in the Threads list: its own mark, title, preview and state. */
@@ -204,7 +205,9 @@ function GroupRow(props: { group: GroupSummary; active: boolean; onSelect: () =>
       <span class="bot-row-copy">
         <span class="bot-row-heading">
           <strong>{props.group.title}</strong>
-          <span class="group-row-state">{groupStateLabel(props.group.state)}</span>
+          <span class="group-row-state">
+            {groupStateLabel(props.group.state, props.group.roundCount ?? 0)}
+          </span>
         </span>
         <span class="bot-row-preview">{props.group.preview}</span>
       </span>

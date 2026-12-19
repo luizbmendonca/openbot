@@ -326,6 +326,8 @@ export interface GroupSummary {
   /** The last utterance's text, or "No messages yet". */
   preview: string;
   participantCount: number;
+  /** Rounds the group has had: an idle group with rounds is "Idle", not "Not started". */
+  roundCount: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -453,7 +455,11 @@ export function memberLabel(participation: Pick<Participation, "kind" | "identit
 export function groupPreviewText(group: Pick<Group, "utterances">): string {
   for (let index = group.utterances.length - 1; index >= 0; index -= 1) {
     const utterance = group.utterances[index];
-    if (utterance?.state === "published" && utterance.text.trim()) {
+    if (
+      utterance?.state === "published" &&
+      utterance.author.kind !== "system" &&
+      utterance.text.trim()
+    ) {
       return utterance.text.trim().slice(0, 180);
     }
   }
@@ -467,6 +473,7 @@ export function summarizeGroup(group: Group): GroupSummary {
     state: group.state,
     preview: groupPreviewText(group),
     participantCount: group.participations.filter((item) => item.removedAt === null).length,
+    roundCount: group.rounds.length,
     createdAt: group.createdAt,
     updatedAt: group.updatedAt,
   };

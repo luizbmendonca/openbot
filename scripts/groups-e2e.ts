@@ -100,6 +100,7 @@ interface UtteranceView {
   state: string;
   quoteUtteranceId: string | null;
   toolsUsed: string[];
+  error?: string | null;
 }
 interface GroupView {
   id: string;
@@ -441,6 +442,7 @@ const MENTION_TEXT = ", dá para atender?";
 const WEATHER = "alguém confere a previsão do tempo de sexta?";
 const EMAIL = "manda isso por e-mail ao time";
 const BEFORE_PAUSE = "resumam o plano final";
+const WHILE_PAUSED = "e o orçamento?";
 const GROUP_ONLY = [OLD_QUESTION, CORRECTION, "dá para atender", WEATHER, EMAIL, BEFORE_PAUSE];
 let app: ElectronApplication | null = null;
 
@@ -528,8 +530,49 @@ try {
   await shot(page, "03-previa.png");
 
   // --- 5: Start; Caio answers Bia's plan, quoting her. ---
+  // From here the person's Codex declares its own MCP server and has ChatGPT apps (codex_apps):
+  // voices must turn both off, and Codex must confirm they are off before a voice's turn.
+  setControl({ nativeServers: ["gmail_mcp"] });
   await preview.getByRole("button", { name: "Start" }).click();
   let group = await waitIdle(page, groupId, "the first round to end");
+  const voiceStarts = codexMessages().filter(
+    (message) =>
+      message.method === "thread/start" &&
+      String(message.params?.developerInstructions ?? "").includes("Group voice:"),
+  );
+  check(
+    voiceStarts.length > 0 &&
+      voiceStarts.every((message) => {
+        const config = (message.params?.config ?? {}) as Record<string, unknown>;
+        return (
+          config["features.apps"] === false &&
+          config["features.plugins"] === false &&
+          config["features.shell_tool"] === false &&
+          config["features.unified_exec"] === false &&
+          config["mcp_servers.gmail_mcp.enabled"] === false
+        );
+      }),
+    "voice threads turn off Codex's own apps, plugins, declared MCP servers and shell",
+  );
+  check(
+    voiceStarts.every((message) => {
+      const cwd = String(message.params?.cwd ?? "");
+      return cwd.includes("group-voices") && !message.params?.runtimeWorkspaceRoots;
+    }),
+    "voices run in the group's own empty folder, never an agent's workspace",
+  );
+  check(
+    codexMessages().some(
+      (message) => message.method === "mcpServerStatus/list" && message.params?.threadId,
+    ),
+    "Codex's own servers are checked on the voice's thread before its turn",
+  );
+  check(
+    !(await preview.isVisible()) &&
+      (await pane.getByRole("button", { name: /^Participants \(\d+\)$/ }).isVisible()) &&
+      (await pane.getByRole("region", { name: "Group conversation" }).isVisible()),
+    "after Start the participants and preview fold away and the conversation is in view",
+  );
   const firstRound = shown(group);
   const biaLine = firstRound.find((item) => item.author.name === "Bia");
   const caioQuote = firstRound.find(
@@ -540,6 +583,17 @@ try {
   check(voiceThreadStarts() > 0, "each utterance ran on its own voice thread");
   await showLatest(page);
   await shot(page, "04-caio-cita-bia.png");
+  {
+    const threadList = await openSection(page, "Threads");
+    const groupRow = threadList.locator("button.group-row").filter({ hasText: "Piloto" }).first();
+    await groupRow.waitFor();
+    check(
+      (await groupRow.innerText()).includes("Idle"),
+      "a group whose round ended is listed as Idle, not Not started",
+    );
+    await groupRow.click();
+    await pane.waitFor();
+  }
 
   // --- 6: a voice held; the person intervenes; no reply to the old question appears. ---
   setControl({ voice: "hold" });
@@ -736,6 +790,41 @@ try {
     stores.every((text) => GROUP_ONLY.every((needle) => !text.includes(needle))),
     "no group text was written to the agents' stores",
   );
+
+  // --- 12: a native server Codex keeps on: a message while paused stays paused; on Resume the
+  // voice fails closed, with the reason, and no turn reaches Codex. ---
+  setControl({ nativeLeak: "gmail_mcp" });
+  const groupsList = await openSection(page, "Threads");
+  await groupsList.locator("button.group-row").filter({ hasText: "Piloto" }).first().click();
+  const groupPane = page.getByRole("region", { name: "Group", exact: true });
+  await groupPane.waitFor();
+  await groupComposerSend(page, WHILE_PAUSED);
+  group = await waitUntil("the message while paused to be recorded", async () => {
+    const current = await api.group(page, groupId);
+    return shown(current).some((item) => item.text === WHILE_PAUSED) ? current : undefined;
+  });
+  check(
+    group.state === "paused" && group.rounds.at(-1)?.state === "paused",
+    "a message while paused is recorded and the round stays paused",
+  );
+  const turnsBeforeLeak = turnStarts();
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  group = await waitUntil("the voice to fail closed", async () => {
+    const current = await api.group(page, groupId);
+    return current.utterances.some((item) => item.state === "no-response") ? current : undefined;
+  });
+  const failed = group.utterances.find((item) => item.state === "no-response");
+  check(
+    String(failed?.error ?? "").includes("connected apps"),
+    "a voice whose Codex keeps its own server on does not respond, and says why",
+  );
+  await groupPane
+    .getByText(/Didn't respond: Codex has its own connected apps/)
+    .first()
+    .waitFor();
+  check(turnStarts() === turnsBeforeLeak, "no voice turn reached Codex with its own server on");
+  await showLatest(page);
+  await shot(page, "15-servidor-nativo-recusado.png");
 } catch (error) {
   failures.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
 } finally {

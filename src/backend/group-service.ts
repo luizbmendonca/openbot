@@ -95,7 +95,8 @@ export interface ConversationExchange {
 
 export const DEFAULT_EXCERPT_SELECTION: ExcerptSelection = { exchanges: 1, includeQuestion: true };
 export const VOICE_TIMEOUT_MS = 5 * 60_000;
-export const VOICE_TIMED_OUT = "The voice took too long to answer.";
+/** Shown after "Didn't respond: ". */
+export const VOICE_TIMED_OUT = "took too long";
 /** A voice proposes at most this many actions per utterance. */
 export const MAX_ACTIONS_PER_CALL = 3;
 export const ACTION_REFUSED_DETAIL = "Refused: nothing was done.";
@@ -399,11 +400,13 @@ export class GroupService {
       const question = [...current.utterances]
         .sort((left, right) => right.seq - left.seq)
         .find((item) => item.author.kind === "person" && item.seq > lastRoundSeq);
+      // Mentions of no one who can speak (their message got a notice) leave Start to everyone.
+      const mentions = question?.mentions ?? [];
       this.#openRound(current, {
         startKey: input.startKey,
         question: question?.text ?? "",
         questionUtteranceId: question?.id ?? null,
-        mentions: question?.mentions ?? [],
+        mentions: mentions.length > 0 && this.#roundBlocker(current, mentions) ? [] : mentions,
       });
     });
     this.#kick(input.groupId);
@@ -411,10 +414,13 @@ export class GroupService {
   }
 
   /**
-   * The person's message. It is written with the next sequence, before any other utterance. While
-   * a round is open it corrects the question: the generation changes, the voice speaking now is
-   * stopped (only its own call) and a reply to the old question is discarded. Otherwise it opens a
-   * round; with @mentions only the mentioned get a turn.
+   * The person's message. It is written with the next sequence, before any other utterance, and
+   * always kept. While a round is open it corrects the question: the generation changes, the voice
+   * speaking now is stopped (only its own call) and a reply to the old question is discarded; a
+   * paused round stays paused, and Resume goes on with the corrected question. Otherwise it opens
+   * a round; with @mentions only the mentioned get a turn. When no round can open (for example
+   * only an unavailable participant was mentioned), the message stays and a notice from Bastion
+   * says why.
    */
   async say(input: SayInput): Promise<Group> {
     const group = this.#require(input.groupId);
@@ -446,11 +452,21 @@ export class GroupService {
           round.mentionOnly = true;
         }
         round.maxUtterances = roundBudget(round.eligibleParticipationIds.length);
+        if (round.state === "paused") {
+          // Paused stays paused: the correction waits for Resume.
+          current.state = "paused";
+          return;
+        }
         round.state = "running";
         current.state = "running";
         return;
       }
       if (!this.#voices) return;
+      const blocked = this.#roundBlocker(current, mentions);
+      if (blocked) {
+        current.utterances.push(this.#notice(current, `notice-${input.clientId}`, blocked));
+        return;
+      }
       opened = true;
       this.#openRound(current, {
         startKey: `say-${input.clientId}`,
@@ -517,7 +533,11 @@ export class GroupService {
     return this.#changed(groupId);
   }
 
-  /** Asks a voice that did not respond again; it counts as another attempt. */
+  /**
+   * Asks a voice that did not respond again. Retry is the person's override: it adds exactly one
+   * attempt to the round's budget (N + 2) for itself, so the retried call never takes the turn of
+   * a voice that has not spoken yet, and a retry on the last attempt still runs once.
+   */
   async retry(groupId: string, callId: string): Promise<Group> {
     this.#requireVoices();
     await this.#mutate(groupId, (group) => {
@@ -529,6 +549,7 @@ export class GroupService {
       if (!failed) throw new Error("That voice can't be retried now.");
       activeParticipation(group, failed.participationId);
       round.failedCallId = null;
+      round.maxUtterances += 1;
       round.state = "running";
       group.state = "running";
       this.#forced.set(groupId, failed.participationId);
@@ -899,6 +920,7 @@ export class GroupService {
     const snapshot = structuredClone(group);
     const request = {
       callId: planned.callId,
+      groupId,
       agent,
       model: self.modelOverride ?? agent.model,
       rules: groupVoiceRules(snapshot, self),
@@ -912,8 +934,10 @@ export class GroupService {
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<GroupVoiceOutcome>((resolve) => {
       timer = setTimeout(() => {
-        voices.interrupt(planned.callId);
+        // Settled before the interrupt: the bridge answers an interrupt at once as "interrupted",
+        // and the race must report the timeout, not that.
         resolve({ status: "failed", reason: VOICE_TIMED_OUT, toolsUsed: [], usage: empty });
+        voices.interrupt(planned.callId);
       }, this.#voiceTimeoutMs);
       timer.unref?.();
     });
@@ -1033,17 +1057,13 @@ export class GroupService {
       mentions: string[];
     },
   ): Round {
+    const blocked = this.#roundBlocker(group, input.mentions);
+    if (blocked) throw new Error(blocked);
     const available = this.#availableIds(group);
-    const mentioned = input.mentions.filter((id) => available.includes(id));
     const mentionOnly = input.mentions.length > 0;
-    const eligible = mentionOnly ? mentioned : available;
-    if (eligible.length === 0) {
-      throw new Error(
-        mentionOnly
-          ? "No one you mentioned can speak right now."
-          : "No participant can speak yet: add an agent whose provider is available.",
-      );
-    }
+    const eligible = mentionOnly
+      ? input.mentions.filter((id) => available.includes(id))
+      : available;
     const stamp = this.#stamp();
     const round: Round = {
       id: this.#id(),
@@ -1073,6 +1093,40 @@ export class GroupService {
     group.rounds.push(round);
     group.state = "running";
     return round;
+  }
+
+  /** Why a round with these mentions cannot open now, or null when it can. */
+  #roundBlocker(group: Group, mentions: string[]): string | null {
+    const available = this.#availableIds(group);
+    if (mentions.length > 0) {
+      return mentions.some((id) => available.includes(id))
+        ? null
+        : "No one you mentioned can speak right now.";
+    }
+    return available.length > 0
+      ? null
+      : "No participant can speak yet: add an agent whose provider is available.";
+  }
+
+  /** A notice from Bastion in the group (never sent to a voice as anyone's words). */
+  #notice(group: Group, id: string, text: string): Utterance {
+    return {
+      id,
+      seq: takeSeq(group),
+      author: { kind: "system" },
+      text,
+      quoteUtteranceId: null,
+      roundId: null,
+      generation: group.generation,
+      excerptIds: [],
+      toolsUsed: [],
+      state: "published",
+      callId: null,
+      mentions: [],
+      nextParticipationId: null,
+      error: null,
+      createdAt: this.#stamp(),
+    };
   }
 
   #endRound(group: Group, round: Round, reason: RoundStopReason): void {

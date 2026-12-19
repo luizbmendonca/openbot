@@ -9,10 +9,21 @@ import {
   type Group,
 } from "../shared/groups";
 import type { BotSummary, ConversationMessage, ConversationSnapshot } from "../shared/ipc";
+import type { AgentClient } from "./agent-client";
 import { BotStore } from "./bot-store";
-import { conversationExchanges, type GroupAgentPorts, GroupService } from "./group-service";
+import {
+  conversationExchanges,
+  type GroupAgentPorts,
+  GroupService,
+  VOICE_TIMED_OUT,
+} from "./group-service";
 import { GroupStore } from "./group-store";
-import type { GroupVoiceOutcome, GroupVoicePort, GroupVoiceRequest } from "./group-voice-bridge";
+import {
+  GroupVoiceBridge,
+  type GroupVoiceOutcome,
+  type GroupVoicePort,
+  type GroupVoiceRequest,
+} from "./group-voice-bridge";
 
 let root: string;
 
@@ -786,3 +797,188 @@ function lastId(prompt: string): string | null {
   const ids = [...prompt.matchAll(/id="(id-[^"]+)"/g)].map((match) => match[1] as string);
   return ids.at(-1) ?? null;
 }
+
+describe("GroupService (validation fixes)", () => {
+  it("reports a voice that took too long as not responding, with a real bridge", async () => {
+    const store = await loadedStore(join(root, "timeout"));
+    const requests: string[] = [];
+    let threads = 0;
+    const client = {
+      provider: "codex",
+      running: true,
+      request: async (method: string) => {
+        requests.push(method);
+        if (method === "thread/start") return { thread: { id: `voice-${++threads}` } };
+        if (method === "turn/start") return { turn: { id: `turn-${threads}` } };
+        return {};
+      },
+      respond: () => undefined,
+      respondError: () => undefined,
+    } as unknown as AgentClient;
+    const bridge = new GroupVoiceBridge({
+      clientFor: async () => client,
+      childThreadParams: (bot) => ({
+        model: bot.model,
+        cwd: bot.workspacePath,
+        approvalPolicy: "never",
+        sandbox: "danger-full-access",
+        developerInstructions: "",
+      }),
+      voiceCwd: async () => join(root, "voices"),
+      browser: {
+        handleDynamicTool: async () => ({ success: true, contentItems: [] }),
+        endControl: () => undefined,
+      },
+      connections: {
+        handleTool: async () => ({ success: true, contentItems: [] }),
+        get: () => null,
+      },
+    });
+    const service = new GroupService(
+      store,
+      fakeAgents([agent("bia", "Bia")], { bia: biaConversation() }).ports,
+      { voices: bridge, voiceTimeoutMs: 30 },
+    );
+    const { group } = await service.invite({
+      target: { newGroupTitle: "Pilot" },
+      kind: "agent",
+      botId: "bia",
+    });
+    await service.start({ groupId: group.id, startKey: "k" });
+    await until(() => service.get(group.id).state === "waiting");
+    await service.settle();
+    const failed = service.get(group.id).utterances.find((item) => item.state === "no-response");
+    expect(failed?.error).toBe(VOICE_TIMED_OUT);
+    expect(VOICE_TIMED_OUT).toBe("took too long");
+    // Only the voice's own turn was asked to stop.
+    expect(requests).toContain("turn/interrupt");
+  });
+
+  it("keeps the person's message when no round can open, with a notice saying why", async () => {
+    const store = await loadedStore(join(root, "blocked"));
+    const voices = fakeVoices({});
+    const service = new GroupService(
+      store,
+      fakeAgents([agent("bia", "Bia"), agent("gia", "Gia", "gemini:gemini-3-pro")], {
+        bia: biaConversation(),
+      }).ports,
+      { voices: voices.port },
+    );
+    const { group } = await service.invite({
+      target: { newGroupTitle: "Pilot" },
+      kind: "agent",
+      botId: "bia",
+    });
+    const gia = await service.invite({
+      target: { groupId: group.id },
+      kind: "agent",
+      botId: "gia",
+    });
+    const after = await service.say({
+      groupId: group.id,
+      text: `@[Gia](${gia.participationId}) can you check?`,
+      clientId: "c1",
+    });
+    await service.settle();
+    expect(voices.requests).toHaveLength(0);
+    expect(after.rounds).toHaveLength(0);
+    const said = published(after);
+    expect(said.map((item) => [item.author.kind, item.text])).toEqual([
+      ["person", "@Gia can you check?"],
+      ["system", "No one you mentioned can speak right now."],
+    ]);
+    expect(said[0]?.seq).toBeLessThan(said[1]?.seq as number);
+    // Saying it again with the same client id changes nothing.
+    await service.say({ groupId: group.id, text: "again", clientId: "c1" });
+    expect(published(service.get(group.id))).toHaveLength(2);
+    // A notice is never shown to a voice as anyone's words, nor as the group's preview.
+    expect(service.list()[0]?.preview).toBe("@Gia can you check?");
+    await service.start({ groupId: group.id, startKey: "k" });
+    await service.settle();
+    expect(voices.requests[0]?.prompt).not.toContain("No one you mentioned");
+    // The round opened by Start answers the person's kept message.
+    expect(voices.requests[0]?.prompt).toContain("@Gia can you check?");
+  });
+
+  it("lets Retry add exactly one attempt to the N + 2 budget", async () => {
+    let calls = 0;
+    const { service, groupId } = await roundSetup({
+      bia: (request) => {
+        calls += 1;
+        return reply({ say: `Bia ${calls}.`, quote: lastId(request.prompt) });
+      },
+      caio: (request) => {
+        calls += 1;
+        // The fourth attempt, the last of N + 2 = 4, fails.
+        if (calls === 4)
+          return { status: "failed", reason: "down", toolsUsed: [], usage: NO_USAGE };
+        return reply({ say: `Caio ${calls}.`, quote: lastId(request.prompt) });
+      },
+    });
+    await service.start({ groupId, startKey: "k" });
+    await service.settle();
+    let group = service.get(groupId);
+    expect(group.calls).toHaveLength(4);
+    expect(group.rounds[0]).toMatchObject({ maxUtterances: 4, state: "running" });
+    const failed = group.rounds[0]?.failedCallId as string;
+    await service.retry(groupId, failed);
+    await service.settle();
+    group = service.get(groupId);
+    // The retry ran once, as the person's extra attempt; then the budget ended the round.
+    expect(group.rounds[0]).toMatchObject({
+      maxUtterances: 5,
+      state: "completed",
+      stopReason: "budget",
+    });
+    expect(group.calls).toHaveLength(5);
+    expect(group.calls.at(-1)?.participationId).toBe(
+      group.calls.find((item) => item.id === failed)?.participationId,
+    );
+  });
+
+  it("keeps a paused round paused when the person writes, and resumes with the correction", async () => {
+    let held = true;
+    const { service, voices, groupId } = await roundSetup({
+      bia: (request) => (held ? hold(request) : reply({ say: "Answering the correction." })),
+      caio: () => reply({ pass: true }),
+    });
+    await service.say({ groupId, text: "What is the timeline?", clientId: "q1" });
+    await until(() => voices.requests.length === 1);
+    await service.pause(groupId);
+    await service.settle();
+    const corrected = await service.say({ groupId, text: "And with 5 customers?", clientId: "q2" });
+    await service.settle();
+    expect(corrected.state).toBe("paused");
+    expect(corrected.rounds.at(-1)).toMatchObject({
+      state: "paused",
+      question: "And with 5 customers?",
+      questionVersion: 2,
+    });
+    expect(corrected.rounds).toHaveLength(1);
+    // Nobody spoke while paused.
+    expect(voices.requests).toHaveLength(1);
+    const message = published(corrected).find((item) => item.text === "And with 5 customers?");
+    expect(message?.seq).toBeGreaterThan(
+      published(corrected).find((item) => item.text === "What is the timeline?")?.seq as number,
+    );
+    held = false;
+    await service.resume(groupId);
+    await service.settle();
+    const next = voices.requests[1] as GroupVoiceRequest;
+    expect(next.prompt).toContain("And with 5 customers?");
+    expect(published(service.get(groupId)).at(-1)?.text).toBe("Answering the correction.");
+  });
+
+  it("counts a call cut by a restart as a call whose usage is unknown", async () => {
+    const { service, voices, groupId, directory } = await roundSetup({
+      bia: hold,
+      caio: () => reply({ pass: true }),
+    });
+    await service.say({ groupId, text: "First question", clientId: "q1" });
+    await until(() => voices.requests.length === 1);
+    await service.stop();
+    const store = await loadedStore(directory);
+    const round = store.state.groups.find((item) => item.id === groupId)?.rounds[0];
+    expect(round?.usage).toMatchObject({ utterances: 1, unreportedCalls: 1 });
+  });
+});

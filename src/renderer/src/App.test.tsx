@@ -5746,11 +5746,100 @@ describe("OpenBot connected desktop shell", () => {
       within(pane).getByText(/This round: 2 replies · 2,400 tokens · cost unknown/),
     ).toBeInTheDocument();
 
+    // After Start the participants and the preview fold away; the person can unfold them.
+    expect(within(pane).queryByRole("region", { name: "Before you start" })).toBeNull();
+    expect(within(pane).queryByRole("region", { name: "Participants" })).toBeNull();
+    const fold = within(pane).getByRole("button", { name: "Participants (1)" });
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    await fireEvent.click(fold);
+    expect(within(pane).getByRole("region", { name: "Before you start" })).toBeInTheDocument();
+    const unfold = within(pane).getByRole("button", { name: "Hide participants" });
+    expect(unfold).toHaveAttribute("aria-expanded", "true");
+    await fireEvent.click(unfold);
+    expect(within(pane).queryByRole("region", { name: "Before you start" })).toBeNull();
+
     await fireEvent.click(within(pane).getByRole("button", { name: "Pause" }));
     expect(backend.api.pause).toHaveBeenCalledWith("group-1");
     expect(await within(pane).findByRole("button", { name: "Resume" })).toBeInTheDocument();
     expect(within(pane).getByText("Paused")).toBeInTheDocument();
     expect(window.openbot.agent.interrupt).not.toHaveBeenCalled();
+  });
+
+  it("lists an idle group that already had rounds as Idle, and shows Bastion's notices and why a voice didn't respond", async () => {
+    const backend = useGroupsBackend();
+    const created = await backend.api.create("Pilot");
+    const group = backend.groups.find((item) => item.id === created.id) as Group;
+    group.rounds.push({
+      id: "r-1",
+      seq: 1,
+      question: "",
+      questionUtteranceId: null,
+      startKey: "k",
+      generation: 0,
+      eligibleParticipationIds: [],
+      mentionOnly: false,
+      questionVersion: 1,
+      maxUtterances: 3,
+      state: "completed",
+      callId: null,
+      failedCallId: null,
+      usage: {
+        utterances: 1,
+        inputTokens: null,
+        outputTokens: null,
+        costUsd: null,
+        unreportedCalls: 1,
+      },
+      stopReason: "budget",
+      createdAt: group.createdAt,
+      endedAt: group.createdAt,
+    });
+    const base = {
+      quoteUtteranceId: null,
+      roundId: "r-1",
+      generation: 0,
+      excerptIds: [],
+      toolsUsed: [],
+      mentions: [],
+      nextParticipationId: null,
+      createdAt: group.createdAt,
+    };
+    group.utterances.push(
+      {
+        ...base,
+        id: "call-1",
+        seq: 1,
+        author: { kind: "participant", participationId: "p-1", name: "Chief" },
+        text: "",
+        state: "no-response",
+        callId: "call-1",
+        error: "took too long",
+      },
+      {
+        ...base,
+        id: "notice-1",
+        seq: 2,
+        author: { kind: "system" },
+        text: "No one you mentioned can speak right now.",
+        state: "published",
+        callId: null,
+        error: null,
+      },
+    );
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(railButton("Threads"));
+    const row = await screen.findByRole("button", { name: /Pilot/ });
+    expect(within(row).getByText("Idle")).toBeInTheDocument();
+    expect(within(row).queryByText("Not started")).toBeNull();
+    await fireEvent.click(row);
+    const pane = await screen.findByRole("region", { name: "Group" });
+    const conversation = await within(pane).findByRole("region", { name: "Group conversation" });
+    expect(within(conversation).getByText("Didn't respond: took too long")).toBeInTheDocument();
+    expect(
+      within(conversation).getByText("No one you mentioned can speak right now."),
+    ).toBeInTheDocument();
+    expect(within(pane).getByText("Idle")).toBeInTheDocument();
   });
 });
 

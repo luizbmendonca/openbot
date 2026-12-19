@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { APP_NAME } from "../shared/branding";
 import type {
@@ -2204,6 +2204,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         ...this.#threadParams(agent),
         developerInstructions: developerInstructions(agent, this.#store.sharedRoot),
       }),
+      // An empty folder per group under the app's data: a voice reads no one's files.
+      voiceCwd: async (groupId) => {
+        const folder = join(
+          this.#store.userDataPath,
+          "group-voices",
+          groupId.replace(/[^A-Za-z0-9_-]/g, "_") || "group",
+        );
+        await mkdir(folder, { recursive: true });
+        return folder;
+      },
       browser: this.#browser,
       connections: this.#connections,
       ...(groupTools ? { groupTools } : {}),
