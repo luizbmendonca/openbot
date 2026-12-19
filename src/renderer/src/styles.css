@@ -7241,8 +7241,21 @@ textarea {
 .catalog-guide ol,
 .catalog-codes {
   margin: 0;
-  padding-left: 18px;
+  padding-left: 20px;
   line-height: 1.5;
+}
+
+/* Tailwind's preflight removes list markers: the guide's steps are numbered, its lists bulleted. */
+.catalog-guide ol {
+  list-style: decimal;
+}
+
+.catalog-codes {
+  list-style: disc;
+}
+
+.catalog-guide li + li {
+  margin-top: 2px;
 }
 
 .catalog-codes code {
@@ -7318,6 +7331,12 @@ textarea {
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 10px;
+}
+
+/* "Add a connection" under the intro, so a long list need not be scrolled to add one. */
+.connections-add-top {
+  display: flex;
+  margin-top: 12px;
 }
 
 /* "Available at origins": one card per origin app, with "Link all" and a row per offered MCP. */

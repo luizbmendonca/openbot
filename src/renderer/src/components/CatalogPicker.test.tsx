@@ -174,6 +174,9 @@ describe("catalog of known services", () => {
     expect(screen.getByRole("textbox", { name: "Provider address" })).toHaveValue(
       "https://accounts.google.com",
     );
+    // Google requires the client secret: the field is not labelled optional.
+    expect(screen.getByText("Client secret")).toBeInTheDocument();
+    expect(screen.queryByText("Client secret (optional)")).toBeNull();
   });
 
   it("connects Stripe, its only server, and leaves the risk to the preview", async () => {
@@ -286,6 +289,7 @@ describe("catalog of known services", () => {
 
 function renderPicker(initialEntryId?: string | null) {
   const onStart = vi.fn();
+  const onCancel = vi.fn();
   render(() => {
     const [selected, setSelected] = createSignal<string | null>(null);
     return (
@@ -293,12 +297,13 @@ function renderPicker(initialEntryId?: string | null) {
         busy={false}
         selected={selected()}
         onSelect={setSelected}
+        onCancel={onCancel}
         onStart={onStart}
         initialEntryId={initialEntryId}
       />
     );
   });
-  return { onStart };
+  return { onStart, onCancel };
 }
 
 const rowNames = () =>
@@ -325,6 +330,7 @@ describe("catalog details", () => {
           busy={false}
           selected={selected()}
           onSelect={setSelected}
+          onCancel={vi.fn()}
           onStart={onStart}
           initialServerIds={["drive", "calendar"]}
         />
@@ -333,6 +339,20 @@ describe("catalog details", () => {
     expect(screen.getByRole("checkbox", { name: /Gmail/ })).not.toBeChecked();
     await fireEvent.click(screen.getByRole("button", { name: "Connect Google Drive" }));
     expect(onStart).toHaveBeenCalledWith("google", "drive", undefined, ["calendar"]);
+  });
+
+  it("closes the dialog from an entry's details with Cancel", async () => {
+    const { onCancel, onStart } = renderPicker("figma");
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onStart).not.toHaveBeenCalled();
+  });
+
+  it("numbers the steps of the own-app guide in an ordered list", () => {
+    renderPicker("google");
+    const guide = screen.getByRole("region", { name: "Create your app at Google" });
+    const steps = guide.querySelector("ol");
+    expect(steps?.children.length).toBeGreaterThan(1);
   });
 });
 

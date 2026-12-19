@@ -333,7 +333,9 @@ describe("catalog start", () => {
       canUseKey: false,
     });
     expect(HOSTED_UNAVAILABLE).toMatch(/bastion\.oddworks\.space/);
-    expect(HOSTED_UNAVAILABLE).toMatch(/Nothing was saved/);
+    expect(HOSTED_UNAVAILABLE).toMatch(/try again later/i);
+    // The dialog adds "Nothing was saved." itself: the explanation does not repeat it.
+    expect(HOSTED_UNAVAILABLE).not.toMatch(/Nothing was saved/);
     expect(checks).toBe(1);
     expect(server.requests).toEqual([]);
     expect(harness.service.list()).toEqual([]);

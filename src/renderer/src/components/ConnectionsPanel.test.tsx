@@ -780,7 +780,10 @@ describe("ConnectionsPanel origins", () => {
     const linked = await screen.findByRole("list", { name: "Linked to Bastion" });
     await fireEvent.click(within(linked).getByRole("button", { name: "Retest Docs" }));
     expect(window.openbot.connections.test).toHaveBeenCalledWith("conn_synthetic");
-    expect(screen.getByRole("button", { name: "Add by address or command" })).toBeEnabled();
+    const adds = screen.getAllByRole("button", { name: "Add a connection" });
+    // One under the intro, one in the footer: no scrolling needed to add.
+    expect(adds).toHaveLength(2);
+    for (const add of adds) expect(add).toBeEnabled();
   });
 
   it("opens the add dialog to set up an entry that needs sign-in directly", async () => {

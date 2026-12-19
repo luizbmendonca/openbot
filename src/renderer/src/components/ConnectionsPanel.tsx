@@ -896,6 +896,13 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
             their origin, which keeps the sign-in (Bastion stores only a link), or add a server
             directly by its address or command.
           </p>
+          <Show when={!directOpen() && !chatOpen()}>
+            <div class="connections-add-top">
+              <button type="button" class="mac-permission-action" onClick={openAdd}>
+                Add a connection
+              </button>
+            </div>
+          </Show>
         </header>
 
         <Show
@@ -1171,7 +1178,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                     Close
                   </button>
                   <button type="button" class="initial-setup-secondary" onClick={openAdd}>
-                    Add by address or command
+                    Add a connection
                   </button>
                   <button
                     type="button"

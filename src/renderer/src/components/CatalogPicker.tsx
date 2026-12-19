@@ -103,6 +103,8 @@ interface CatalogPickerProps {
   /** The entry whose details are open; null shows the search. */
   selected: string | null;
   onSelect: (entryId: string | null) => void;
+  /** Closes the add dialog from an entry's details (the dialog's own Cancel). */
+  onCancel: () => void;
   /**
    * Starts the add flow for one server of an entry (the answer is never a secret). queued: the
    * entry's other chosen servers, connected one after another once this one is saved.
@@ -218,6 +220,7 @@ export function CatalogPicker(props: CatalogPickerProps) {
             entry={current()}
             busy={props.busy}
             onBack={() => props.onSelect(null)}
+            onCancel={props.onCancel}
             onStart={props.onStart}
             initialServerIds={props.initialServerIds ?? null}
           />
@@ -231,6 +234,7 @@ function CatalogDetails(props: {
   entry: CatalogEntry;
   busy: boolean;
   onBack: () => void;
+  onCancel: () => void;
   onStart: (entryId: string, serverId: string, answer?: string, queued?: readonly string[]) => void;
   initialServerIds: readonly string[] | null;
 }) {
@@ -361,7 +365,17 @@ function CatalogDetails(props: {
             {props.entry.ownApp ? ", reusing the same app: you only sign in again" : ""}.
           </small>
         </Show>
-        <div class="initial-setup-actions">
+      </Show>
+      <div class="initial-setup-actions">
+        <button
+          type="button"
+          class="initial-setup-secondary"
+          disabled={props.busy}
+          onClick={props.onCancel}
+        >
+          Cancel
+        </button>
+        <Show when={isConnectable(props.entry)}>
           <button
             type="button"
             class="initial-setup-save"
@@ -370,8 +384,8 @@ function CatalogDetails(props: {
           >
             {props.busy ? "Checking…" : `Connect ${first()?.name ?? ""}`.trim()}
           </button>
-        </div>
-      </Show>
+        </Show>
+      </div>
     </div>
   );
 }

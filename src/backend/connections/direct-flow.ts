@@ -329,7 +329,7 @@ export const LOGIN_NOT_ACCEPTED =
 export const CATALOG_KEY_EXPLANATION =
   "This service connects with an access key you create on it. Enter it in the secure field; Bastion keeps it in this computer's secure storage.";
 export const HOSTED_UNAVAILABLE =
-  "This service signs Bastion in through Bastion's public page (bastion.oddworks.space), and that page is not online yet, or did not answer as expected. Without it the service cannot recognise Bastion, so the sign-in cannot start. Nothing was saved; try again later.";
+  "This service signs Bastion in through Bastion's public page (bastion.oddworks.space), and that page is not online yet, or did not answer as expected. Without it the service cannot recognise Bastion, so the sign-in cannot start. Try again later.";
 export const HOSTED_LOGIN_EXPLANATION =
   "This server signs in through the browser as Bastion, using Bastion's public page (bastion.oddworks.space). There is no app to create: sign in and approve Bastion on your server.";
 export const RISK_NOT_ACCEPTED =

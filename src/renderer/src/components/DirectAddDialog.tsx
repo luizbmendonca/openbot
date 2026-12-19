@@ -547,6 +547,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
           busy={busy()}
           selected={catalogSelected()}
           onSelect={setCatalogSelected}
+          onCancel={() => void cancel()}
           initialEntryId={props.initialEntryId ?? null}
           initialServerIds={retryServers()}
           onStart={(
@@ -687,6 +688,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
             config={flow().config}
             address={props.flow?.editOf ? props.flow.target : null}
             sharedApp={Boolean(props.flow?.editOf && catalogOf()?.entry.clientGroup)}
+            secretRequired={Boolean(catalogOf()?.entry.ownApp?.secretRequired)}
             explanation={flow().explanation}
             redirectUrl={flow().redirectUrl}
             busy={busy()}
@@ -925,6 +927,8 @@ interface MethodFormProps {
   onSubmit: (input: DirectConfigureInput) => void;
   /** Editing a connection whose app other catalog servers share (each keeps its own copy). */
   sharedApp?: boolean;
+  /** The catalog's own-app guide says the service requires the client secret (Google, Slack). */
+  secretRequired?: boolean;
 }
 
 interface HeaderRow {
@@ -1308,7 +1312,7 @@ function MethodForm(props: MethodFormProps) {
               />
             </label>
             <label>
-              <span>Client secret (optional)</span>
+              <span>{props.secretRequired ? "Client secret" : "Client secret (optional)"}</span>
               <input
                 ref={secretInput}
                 type="password"
