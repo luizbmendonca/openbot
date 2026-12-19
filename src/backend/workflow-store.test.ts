@@ -19,7 +19,7 @@ afterEach(async () => {
 const STAMP = "2026-12-14T00:00:00.000Z";
 
 const VERSION: WorkflowVersion = {
-  input: { kind: "routine-result", routineId: "routine-1" },
+  inputs: [{ kind: "routine-result", routineId: "routine-1" }],
   step: { kind: "ask-agent", botId: "writer", request: "Summarize WORKFLOW-SYNTH-3" },
   emailResult: true,
   number: 1,
@@ -46,17 +46,19 @@ function run(id: string, state: StepState): WorkflowRun {
     workflowName: WORKFLOW.name,
     version: VERSION,
     sourceKey: `routine.routine-1.${id}`,
-    input: {
-      routineId: "routine-1",
-      routineName: "Survey",
-      occurrenceId: id,
-      trigger: "manual",
-      botId: "chief",
-      state: "completed",
-      openedAt: STAMP,
-      endedAt: STAMP,
-      text: "reply",
-    },
+    inputs: [
+      {
+        routineId: "routine-1",
+        routineName: "Survey",
+        occurrenceId: id,
+        trigger: "manual",
+        botId: "chief",
+        state: "completed",
+        openedAt: STAMP,
+        endedAt: STAMP,
+        text: "reply",
+      },
+    ],
     step: {
       botId: "writer",
       state,
@@ -84,11 +86,42 @@ function run(id: string, state: StepState): WorkflowRun {
   };
 }
 
+const DEFINITION_ONLY = {
+  inputs: [{ kind: "routine-result" as const, routineId: "routine-1" }],
+  step: VERSION.step,
+  emailResult: true,
+};
+
+/** A workflow as a version 1 file stored it: one `input`. */
+function v1Workflow() {
+  const { inputs: _active, ...active } = VERSION;
+  return {
+    ...WORKFLOW,
+    draft: {
+      input: { kind: "routine-result", routineId: "routine-1" },
+      step: VERSION.step,
+      emailResult: false,
+    },
+    active: { ...active, input: { kind: "routine-result", routineId: "routine-1" } },
+  };
+}
+
+/** A run as a version 1 file stored it. */
+function v1Run(id: string) {
+  const { inputs, version, ...rest } = run(id, "completed");
+  const { inputs: _versionInputs, ...versionRest } = version;
+  return {
+    ...rest,
+    version: { ...versionRest, input: { kind: "routine-result", routineId: "routine-1" } },
+    input: inputs[0],
+  };
+}
+
 describe("WorkflowStore", () => {
   it("writes workflows.json atomically with mode 0600", async () => {
     const store = new WorkflowStore(root);
     await store.load();
-    expect(store.state).toEqual({ version: 1, workflows: [], runs: [] });
+    expect(store.state).toEqual({ version: 2, workflows: [], runs: [] });
     await store.update((state) => {
       state.workflows.push(structuredClone(WORKFLOW));
       state.runs.push(run("run-1", "completed"));
@@ -105,17 +138,89 @@ describe("WorkflowStore", () => {
   it("refuses a corrupt file or a newer version instead of overwriting it", async () => {
     const path = join(root, "workflows.json");
     for (const content of [
+      { version: 2, workflows: [1], runs: [] },
+      { version: 2, workflows: [{ ...WORKFLOW, paused: "no" }], runs: [] },
+      { version: 2, workflows: [{ ...WORKFLOW, active: { ...VERSION, number: 0 } }], runs: [] },
+      { version: 2, workflows: [], runs: [{ ...run("run-1", "queued"), step: { state: "odd" } }] },
+      { version: 2, workflows: [{ ...WORKFLOW, active: { ...VERSION, inputs: [] } }], runs: [] },
+      { version: 2, workflows: [], runs: [{ ...run("run-1", "queued"), inputs: [] }] },
+      {
+        version: 2,
+        workflows: [{ ...WORKFLOW, active: { ...VERSION, round: { zone: 1, deadline: "09:00" } } }],
+        runs: [],
+      },
+      // A version 1 file that is corrupt stays corrupt once read as version 2.
       { version: 1, workflows: [1], runs: [] },
-      { version: 1, workflows: [{ ...WORKFLOW, paused: "no" }], runs: [] },
-      { version: 1, workflows: [{ ...WORKFLOW, active: { ...VERSION, number: 0 } }], runs: [] },
-      { version: 1, workflows: [], runs: [{ ...run("run-1", "queued"), step: { state: "odd" } }] },
-      { version: 2, workflows: [], runs: [] },
+      { version: 1, workflows: [{ ...v1Workflow(), paused: "no" }], runs: [] },
+      { version: 1, workflows: [], runs: [{ ...v1Run("run-1"), input: { state: "odd" } }] },
+      { version: 3, workflows: [], runs: [] },
     ]) {
       const serialized = JSON.stringify(content);
       await writeFile(path, serialized);
       await expect(new WorkflowStore(root).load()).rejects.toThrow("corrupt or from a newer");
       expect(await readFile(path, "utf8")).toBe(serialized);
     }
+  });
+
+  it("reads a version 1 file as one input each, and writes it as version 2 on the next change", async () => {
+    const path = join(root, "workflows.json");
+    const v1 = {
+      version: 1,
+      workflows: [v1Workflow()],
+      runs: [v1Run("run-1")],
+      prunedThrough: STAMP,
+    };
+    const serialized = `${JSON.stringify(v1, null, 2)}\n`;
+    await writeFile(path, serialized);
+    const store = new WorkflowStore(root);
+    await store.load();
+    expect(store.state).toEqual({
+      version: 2,
+      workflows: [{ ...WORKFLOW, draft: { ...DEFINITION_ONLY, emailResult: false } }],
+      runs: [run("run-1", "completed")],
+      prunedThrough: STAMP,
+    });
+    // Reading alone writes nothing.
+    expect(await readFile(path, "utf8")).toBe(serialized);
+    await store.update(() => undefined);
+    const persisted = JSON.parse(await readFile(path, "utf8"));
+    expect(persisted.version).toBe(2);
+    expect(persisted.workflows[0].active.inputs).toEqual([
+      { kind: "routine-result", routineId: "routine-1" },
+    ]);
+    expect(persisted.workflows[0].active.input).toBeUndefined();
+    expect(persisted.runs[0].inputs[0]).toMatchObject({
+      routineId: "routine-1",
+      state: "completed",
+    });
+    expect(persisted.runs[0].version.inputs).toHaveLength(1);
+    expect(persisted.runs[0].input).toBeUndefined();
+    const reopened = new WorkflowStore(root);
+    await reopened.load();
+    expect(reopened.state).toEqual(store.state);
+  });
+
+  it("keeps a workflow's inputs and round settings", async () => {
+    const store = new WorkflowStore(root);
+    await store.load();
+    const twoInputs: Workflow = {
+      ...WORKFLOW,
+      draft: {
+        inputs: [
+          { kind: "routine-result", routineId: "routine-1" },
+          { kind: "routine-result", routineId: "routine-2" },
+        ],
+        step: VERSION.step,
+        emailResult: false,
+        round: { zone: "America/Sao_Paulo", deadline: "09:00" },
+      },
+    };
+    await store.update((state) => {
+      state.workflows.push(structuredClone(twoInputs));
+    });
+    const reopened = new WorkflowStore(root);
+    await reopened.load();
+    expect(reopened.state.workflows).toEqual([twoInputs]);
   });
 
   it("rolls back a change that throws and keeps serving updates", async () => {

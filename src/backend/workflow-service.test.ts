@@ -61,7 +61,7 @@ async function setup(options: { started?: boolean } = {}) {
 
 function definition(patch: Partial<WorkflowDefinition> = {}): WorkflowDefinition {
   return {
-    input: { kind: "routine-result", routineId: "routine-1" },
+    inputs: [{ kind: "routine-result", routineId: "routine-1" }],
     step: { kind: "ask-agent", botId: "writer", request: "Summarize WORKFLOW-SYNTH-9" },
     emailResult: false,
     ...patch,
@@ -95,20 +95,23 @@ describe("WorkflowService definitions", () => {
     expect(boards[0].workflows).toEqual([saved]);
     expect(service.board()).toEqual({ workflows: [saved], runs: [] });
     const persisted = JSON.parse(await readFile(store.path, "utf8"));
-    expect(persisted).toMatchObject({ version: 1, workflows: [{ id: saved.id }], runs: [] });
+    expect(persisted).toMatchObject({ version: 2, workflows: [{ id: saved.id }], runs: [] });
   });
 
   it("saves an unfinished draft but refuses to activate it, with the reason", async () => {
     const { service } = await setup();
     const empty = definition({
-      input: { kind: "routine-result", routineId: "" },
+      inputs: [{ kind: "routine-result", routineId: "" }],
       step: { kind: "ask-agent", botId: "", request: "" },
     });
     const saved = await service.save({ name: "Unfinished", definition: empty });
     await expect(service.activate(saved.id, saved.revision)).rejects.toThrow("Choose the routine");
 
     const cases: [Partial<WorkflowDefinition>, string][] = [
-      [{ input: { kind: "routine-result", routineId: "gone" } }, "routine this workflow uses no"],
+      [
+        { inputs: [{ kind: "routine-result", routineId: "gone" }] },
+        "routine this workflow uses no",
+      ],
       [{ step: { kind: "ask-agent", botId: "", request: "x" } }, "Choose the agent"],
       [{ step: { kind: "ask-agent", botId: "gone", request: "x" } }, "agent this workflow asks no"],
       [{ step: { kind: "ask-agent", botId: "writer", request: "   " } }, "Write what to ask"],
@@ -139,7 +142,7 @@ describe("WorkflowService definitions", () => {
     await expect(
       service.save({
         name: "A",
-        definition: { ...definition(), input: { kind: "webhook", routineId: "r" } } as never,
+        definition: { ...definition(), inputs: [{ kind: "webhook", routineId: "r" }] } as never,
       }),
     ).rejects.toThrow("result of one routine");
     await expect(
@@ -168,7 +171,7 @@ describe("WorkflowService definitions", () => {
         number: 1,
         activatedAt: "2026-12-14T10:00:00.000Z",
         emailResult: true,
-        input: { routineId: "routine-1" },
+        inputs: [{ routineId: "routine-1" }],
         step: { botId: "writer", request: "Summarize WORKFLOW-SYNTH-9" },
       },
     });
@@ -351,12 +354,12 @@ describe("WorkflowService review", () => {
       id: first.id,
       expectedRevision: first.revision,
       name: first.name,
-      definition: definition({ input: { kind: "routine-result", routineId: "routine-2" } }),
+      definition: definition({ inputs: [{ kind: "routine-result", routineId: "routine-2" }] }),
     });
     expect(fixed.review?.reason).toBe("routine-deleted");
     const reactivated = await service.activate(fixed.id, fixed.revision);
     expect(reactivated.review).toBeNull();
-    expect(reactivated.active).toMatchObject({ number: 2, input: { routineId: "routine-2" } });
+    expect(reactivated.active).toMatchObject({ number: 2, inputs: [{ routineId: "routine-2" }] });
   });
 
   it("asks for review only for the active version: a draft naming a deleted agent stops nothing", async () => {
@@ -373,7 +376,7 @@ describe("WorkflowService review", () => {
       definition: definition(),
     });
     const untouched = await activated(service, {
-      input: { kind: "routine-result", routineId: "routine-2" },
+      inputs: [{ kind: "routine-result", routineId: "routine-2" }],
       step: { kind: "ask-agent", botId: "editor", request: "Other" },
     });
     // Never activated: its draft naming the deleted agent is only an activation block.
@@ -551,6 +554,65 @@ describe("WorkflowService runs", () => {
     expect(service.waitingRuns()).toHaveLength(1);
   });
 
+  it("opens no run per occurrence for a workflow that waits for several routines", async () => {
+    const { service, store } = await setupRuns();
+    const single = await activated(service);
+    // Activating several inputs comes with rounds; here the stored version alone is what counts.
+    await store.update((state) => {
+      const workflow = state.workflows.find((candidate) => candidate.id === single.id);
+      if (!workflow?.active) throw new Error("not active");
+      workflow.active.inputs.push({ kind: "routine-result", routineId: "routine-2" });
+      workflow.active.round = { zone: "UTC", deadline: "10:00" };
+    });
+    now += 1_000;
+    expect(await service.openRuns(source())).toEqual([]);
+    expect(await service.openRuns(source({ routineId: "routine-2" }))).toEqual([]);
+    expect(service.board().runs).toEqual([]);
+  });
+
+  it("queues the step of a run with several inputs only once every input replied", async () => {
+    const { service, store, steps } = await setupRuns();
+    const workflow = await activated(service);
+    now += 1_000;
+    const [opened] = await service.openRuns(source());
+    const first = opened.inputs[0];
+    const second = { ...first, routineId: "routine-2", occurrenceId: "occurrence-b" };
+    await store.update((state) => {
+      const run = state.runs.find((candidate) => candidate.id === opened.id);
+      if (!run) throw new Error("no run");
+      run.inputs.push(structuredClone(second));
+    });
+    expect(service.waitingRuns().map((run) => run.id)).toEqual([opened.id]);
+
+    await service.settleInput("routine.routine-2.occurrence-b", {
+      state: "completed",
+      text: "Second.",
+      replyMessageId: "reply-b",
+      turnId: "turn-b",
+    });
+    await service.idle();
+    expect(service.getRun(opened.id)?.step.state).toBe("pending");
+    expect(service.getRun(opened.id)?.inputs.map((input) => input.state)).toEqual([
+      "waiting",
+      "completed",
+    ]);
+    expect(steps.started).toEqual([]);
+
+    await service.settleInput(opened.sourceKey, {
+      state: "completed",
+      text: "First.",
+      replyMessageId: "reply-a",
+      turnId: "turn-a",
+    });
+    await service.idle();
+    expect(service.waitingRuns()).toEqual([]);
+    expect(steps.started).toHaveLength(1);
+    expect(steps.started[0].prompt.indexOf("First.")).toBeLessThan(
+      steps.started[0].prompt.indexOf("Second."),
+    );
+    expect(workflow.active?.inputs).toHaveLength(1);
+  });
+
   it("settles an input once: what comes later does not change it", async () => {
     const { service, steps } = await setupRuns();
     await activated(service);
@@ -569,7 +631,7 @@ describe("WorkflowService runs", () => {
     });
     await service.idle();
 
-    expect(service.getRun(run.id)?.input).toMatchObject({
+    expect(service.getRun(run.id)?.inputs[0]).toMatchObject({
       state: "completed",
       text: "First reply.",
       replyMessageId: `reply-${run.id}`,
@@ -985,7 +1047,7 @@ describe("WorkflowService runs", () => {
 
     const reason = WORKFLOW_REVIEW_REASONS["agent-deleted"];
     expect(service.getRun(queued.id)?.step).toMatchObject({ state: "failed", reason });
-    expect(service.getRun(waiting.id)?.input).toMatchObject({ state: "failed", reason });
+    expect(service.getRun(waiting.id)?.inputs[0]).toMatchObject({ state: "failed", reason });
     // The step already working is left to finish.
     expect(service.getRun(running.id)?.step.state).toBe("running");
     steps.end(running.step.sessionId as string, { status: "completed", text: "ok" });
@@ -1029,7 +1091,7 @@ describe("WorkflowService runs", () => {
 
     expect(board.workflows).toEqual([]);
     expect(board.runs).toHaveLength(3);
-    expect(service.getRun(waiting.id)?.input).toMatchObject({
+    expect(service.getRun(waiting.id)?.inputs[0]).toMatchObject({
       state: "failed",
       reason: WORKFLOW_REMOVED,
     });
@@ -1066,7 +1128,7 @@ describe("WorkflowService runs", () => {
     expect(runs).toHaveLength(MAX_FINISHED_RUNS + 1);
     // The open run is the oldest of all and is still there.
     expect(runs.at(-1)?.id).toBe(open.id);
-    expect(runs.filter((run) => run.input.state === "failed")).toHaveLength(MAX_FINISHED_RUNS);
+    expect(runs.filter((run) => run.inputs[0].state === "failed")).toHaveLength(MAX_FINISHED_RUNS);
     expect(store.state.prunedThrough).toBeTruthy();
     // A sweep seeing the occurrences of dropped runs again opens nothing.
     for (const old of sources.slice(0, 3)) expect(await service.openRuns(old)).toEqual([]);

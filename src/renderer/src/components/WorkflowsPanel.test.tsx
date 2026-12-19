@@ -40,7 +40,7 @@ function routine(id: string, name: string): Routine {
 const ROUTINES = [routine("routine-1", "Daily survey"), routine("routine-2", "Weekly digest")];
 
 const DEFINITION: WorkflowDefinition = {
-  input: { kind: "routine-result", routineId: "routine-1" },
+  inputs: [{ kind: "routine-result", routineId: "routine-1" }],
   step: { kind: "ask-agent", botId: "writer", request: "Summarize it" },
   emailResult: false,
 };
@@ -432,15 +432,17 @@ describe("WorkflowsPanel", () => {
         workflowName: "After the survey",
         version: { ...DEFINITION, number: 1, activatedAt: STAMP },
         sourceKey: "routine.routine-1.o1",
-        input: {
-          routineId: "routine-1",
-          routineName: "Daily survey",
-          occurrenceId: "o1",
-          trigger: "manual",
-          botId: "chief",
-          state: "completed",
-          openedAt: STAMP,
-        },
+        inputs: [
+          {
+            routineId: "routine-1",
+            routineName: "Daily survey",
+            occurrenceId: "o1",
+            trigger: "manual",
+            botId: "chief",
+            state: "completed",
+            openedAt: STAMP,
+          },
+        ],
         step: { botId: "writer", state: "completed", attempt: 1, sessionId: "s1", threadId: null },
         sessions: [],
         result: { text: "Done", at: STAMP, sessionId: "s1" },
@@ -495,21 +497,23 @@ function run(patch: Partial<WorkflowRun> = {}): WorkflowRun {
     workflowName: "After the survey",
     version: { ...DEFINITION, number: 1, activatedAt: STAMP },
     sourceKey: "routine.routine-1.occurrence-1",
-    input: {
-      routineId: "routine-1",
-      routineName: "Daily survey",
-      occurrenceId: "occurrence-1",
-      trigger: "manual",
-      botId: "chief",
-      state: "completed",
-      triggeredAt: "2026-12-14T11:59:58.000Z",
-      deliveredAt: "2026-12-14T11:59:59.000Z",
-      openedAt: "2026-12-14T12:00:00.000Z",
-      endedAt: "2026-12-14T12:01:00.000Z",
-      turnId: "turn-1",
-      replyMessageId: "reply-1",
-      text: "The survey.",
-    },
+    inputs: [
+      {
+        routineId: "routine-1",
+        routineName: "Daily survey",
+        occurrenceId: "occurrence-1",
+        trigger: "manual",
+        botId: "chief",
+        state: "completed",
+        triggeredAt: "2026-12-14T11:59:58.000Z",
+        deliveredAt: "2026-12-14T11:59:59.000Z",
+        openedAt: "2026-12-14T12:00:00.000Z",
+        endedAt: "2026-12-14T12:01:00.000Z",
+        turnId: "turn-1",
+        replyMessageId: "reply-1",
+        text: "The survey.",
+      },
+    ],
     step: {
       botId: "writer",
       state: "queued",
@@ -552,7 +556,7 @@ describe("WorkflowsPanel runs", () => {
       run({ id: "run-2", createdAt: "2026-12-14T13:00:00.000Z" }),
       run({
         id: "run-1",
-        input: { ...run().input, state: "needs-review", reason: "Delegated a research." },
+        inputs: [{ ...run().inputs[0], state: "needs-review", reason: "Delegated a research." }],
         step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
       }),
       run({ id: "run-other", workflowId: "w2", workflowName: "Other" }),
@@ -629,28 +633,79 @@ describe("WorkflowsPanel runs", () => {
 
     await fireEvent.click(within(input).getByRole("button", { name: "Open source reply" }));
     expect(onOpenSourceReply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: "run-1",
-        input: expect.objectContaining({ replyMessageId: "reply-1" }),
-      }),
+      expect.objectContaining({ id: "run-1" }),
+      expect.objectContaining({ replyMessageId: "reply-1" }),
     );
 
     await fireEvent.click(within(view).getByRole("button", { name: "Back to runs" }));
     expect(await screen.findByRole("region", { name: "Runs" })).toBeVisible();
   });
 
+  it("shows one input line per routine of a run with several inputs, each with its reply", async () => {
+    stored = [workflow()];
+    const first = run().inputs[0];
+    runs = [
+      run({
+        inputs: [
+          first,
+          {
+            ...first,
+            routineId: "routine-2",
+            routineName: "Inbox",
+            occurrenceId: "occurrence-2",
+            state: "waiting",
+            replyMessageId: undefined,
+            endedAt: undefined,
+            text: undefined,
+          },
+        ],
+        step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
+      }),
+    ];
+    const { onOpenSourceReply } = renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Runs of After the survey" }));
+    const row = screen
+      .getByRole("region", { name: "Runs" })
+      .querySelector('[data-run-id="run-1"]') as HTMLElement;
+    expect(row).toHaveTextContent("Routines “Daily survey” and “Inbox” · version 1");
+    expect(within(row).getByTestId("workflow-run-state-run-1")).toHaveTextContent(
+      "Waiting for the routine",
+    );
+    await fireEvent.click(within(row).getByRole("button", { name: /^Open the run of / }));
+
+    const view = await screen.findByRole("region", { name: "Run of After the survey" });
+    const inputs = within(view).getAllByTestId("workflow-run-input");
+    expect(inputs.map((input) => input.dataset.state)).toEqual(["completed", "waiting"]);
+    expect(inputs[1]).toHaveTextContent("Input · routine “Inbox”");
+    expect(
+      within(view).getByRole("button", { name: "Open the reply of the routine “Inbox”" }),
+    ).toBeDisabled();
+    await fireEvent.click(
+      within(view).getByRole("button", { name: "Open the reply of the routine “Daily survey”" }),
+    );
+    expect(onOpenSourceReply).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "run-1" }),
+      expect.objectContaining({ routineId: "routine-1", replyMessageId: "reply-1" }),
+    );
+    expect(within(view).getByTestId("workflow-run-step")).toHaveTextContent(
+      "Waiting for the routine's reply",
+    );
+  });
+
   it("shows why the step did not run and who needs to act when the routine failed", async () => {
     stored = [workflow()];
     runs = [
       run({
-        input: {
-          ...run().input,
-          state: "failed",
-          reason: "The routine's turn was interrupted.",
-          whoActs: "You: trigger the routine again. Its next reply starts a new run.",
-          text: undefined,
-          replyMessageId: undefined,
-        },
+        inputs: [
+          {
+            ...run().inputs[0],
+            state: "failed",
+            reason: "The routine's turn was interrupted.",
+            whoActs: "You: trigger the routine again. Its next reply starts a new run.",
+            text: undefined,
+            replyMessageId: undefined,
+          },
+        ],
         step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
       }),
     ];
@@ -671,13 +726,15 @@ describe("WorkflowsPanel runs", () => {
     stored = [workflow()];
     runs = [
       run({
-        input: {
-          ...run().input,
-          state: "needs-review",
-          reason: "The routine's agent delegated a research in this turn.",
-          whoActs: "You: read the research result in the agent's conversation.",
-          text: undefined,
-        },
+        inputs: [
+          {
+            ...run().inputs[0],
+            state: "needs-review",
+            reason: "The routine's agent delegated a research in this turn.",
+            whoActs: "You: read the research result in the agent's conversation.",
+            text: undefined,
+          },
+        ],
         step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
       }),
     ];
@@ -969,13 +1026,15 @@ describe("WorkflowsPanel runs", () => {
     stored = [workflow()];
     runs = [
       run({
-        input: {
-          ...run().input,
-          state: "failed",
-          reason: "The routine's turn was interrupted.",
-          replyMessageId: undefined,
-          text: undefined,
-        },
+        inputs: [
+          {
+            ...run().inputs[0],
+            state: "failed",
+            reason: "The routine's turn was interrupted.",
+            replyMessageId: undefined,
+            text: undefined,
+          },
+        ],
         step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
       }),
     ];

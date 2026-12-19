@@ -1,6 +1,7 @@
 import { For, type JSX, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
 import {
+  allInputsCompleted,
   canRetryStep,
   canStopStep,
   runState,
@@ -9,6 +10,7 @@ import {
   WORKFLOW_RUN_STATE_LABELS,
   WORKFLOW_STEP_STATE_LABELS,
   type WorkflowRun,
+  type WorkflowRunInput,
 } from "../../../shared/workflows";
 import { EmailSendStatus } from "./EmailSendStatus";
 
@@ -22,8 +24,8 @@ export interface WorkflowRunViewProps {
   /** The send of this run's result by e-mail, once it exists. */
   emailSend?: EmailSend | null;
   onBack: () => void;
-  /** Opens the routine agent's conversation at the reply this run started from. */
-  onOpenSourceReply?: (run: WorkflowRun) => void;
+  /** Opens the routine agent's conversation at the reply of one of this run's inputs. */
+  onOpenSourceReply?: (run: WorkflowRun, input: WorkflowRunInput) => void;
   /** Opens a step session beside its agent. */
   onOpenStepSession?: (run: WorkflowRun, sessionId: string) => void;
   onRetryStep: (run: WorkflowRun) => void;
@@ -65,7 +67,7 @@ function Fact(props: { label: string; children: JSX.Element }) {
 }
 
 /**
- * One run of a workflow: a line for the input (the routine's reply) and a line for the step (the
+ * One run of a workflow: a line for each input (a routine's reply) and a line for the step (the
  * agent's session), each with its times, state, reason and who has to act, and what can be opened
  * from it.
  */
@@ -76,16 +78,17 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
   const position = () => stepQueuePosition(props.runs, run());
   const stepSession = () => run().step.sessionId;
   /** Why the routine's reply cannot be opened; null when it can. */
-  const sourceReplyBlock = () => {
-    if (!run().input.replyMessageId) {
-      return run().input.state === "waiting"
+  const sourceReplyBlock = (input: WorkflowRunInput) => {
+    if (!input.replyMessageId) {
+      return input.state === "waiting"
         ? "The routine's agent has not replied yet."
         : "This run has no reply from the routine's agent.";
     }
-    if (props.agentName(run().input.botId) === null) return "The routine's agent was deleted.";
+    if (props.agentName(input.botId) === null) return "The routine's agent was deleted.";
     return null;
   };
-  const stepNotStarted = () => run().input.state !== "completed" && run().step.state === "pending";
+  const anyWaiting = () => run().inputs.some((input) => input.state === "waiting");
+  const stepNotStarted = () => !allInputsCompleted(run()) && run().step.state === "pending";
 
   return (
     <section
@@ -109,59 +112,71 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
       </header>
 
       <ol class="workflow-run-lines">
-        <li
-          class="workflow-run-line"
-          data-testid="workflow-run-input"
-          data-state={run().input.state}
-        >
-          <div class="workflow-run-line-top">
-            <h3>Input · routine “{run().input.routineName}”</h3>
-            <span class={`connection-state workflow-line-state-${run().input.state}`}>
-              {WORKFLOW_INPUT_STATE_LABELS[run().input.state]}
-            </span>
-          </div>
-          <dl class="workflow-run-facts">
-            <Fact label="Agent">{agent(run().input.botId)}</Fact>
-            <Fact label="Trigger">{run().input.trigger}</Fact>
-            <Fact label="Triggered">{formatRunTime(run().input.triggeredAt)}</Fact>
-            <Fact label="Queued for the agent">{formatRunTime(run().input.deliveredAt)}</Fact>
-            <Fact label="Run opened">{formatRunTime(run().input.openedAt)}</Fact>
-            <Fact label={run().input.state === "completed" ? "Reply received" : "Ended"}>
-              {formatRunTime(run().input.endedAt)}
-            </Fact>
-          </dl>
-          <p class="connections-note workflow-run-note">
-            When the agent's turn started is not recorded. The last time is when this workflow
-            learned how the routine's turn ended.
-          </p>
-          <Show when={run().input.reason}>
-            {(reason) => (
-              <p class="connection-reason workflow-run-reason" role="status">
-                {reason()}
-              </p>
-            )}
-          </Show>
-          <Show when={run().input.whoActs}>
-            {(who) => <p class="connections-note workflow-run-who">Who needs to act: {who()}</p>}
-          </Show>
-          <div class="routine-row-actions">
-            <button
-              type="button"
-              class="mac-permission-action"
-              disabled={!props.onOpenSourceReply || sourceReplyBlock() !== null}
-              title={sourceReplyBlock() ?? undefined}
-              onClick={() => props.onOpenSourceReply?.(run())}
+        <For each={run().inputs}>
+          {(input) => (
+            <li
+              class="workflow-run-line"
+              data-testid="workflow-run-input"
+              data-routine-id={input.routineId}
+              data-state={input.state}
             >
-              Open source reply
-            </button>
-          </div>
-        </li>
+              <div class="workflow-run-line-top">
+                <h3>Input · routine “{input.routineName}”</h3>
+                <span class={`connection-state workflow-line-state-${input.state}`}>
+                  {WORKFLOW_INPUT_STATE_LABELS[input.state]}
+                </span>
+              </div>
+              <dl class="workflow-run-facts">
+                <Fact label="Agent">{agent(input.botId)}</Fact>
+                <Fact label="Trigger">{input.trigger}</Fact>
+                <Fact label="Triggered">{formatRunTime(input.triggeredAt)}</Fact>
+                <Fact label="Queued for the agent">{formatRunTime(input.deliveredAt)}</Fact>
+                <Fact label="Run opened">{formatRunTime(input.openedAt)}</Fact>
+                <Fact label={input.state === "completed" ? "Reply received" : "Ended"}>
+                  {formatRunTime(input.endedAt)}
+                </Fact>
+              </dl>
+              <p class="connections-note workflow-run-note">
+                When the agent's turn started is not recorded. The last time is when this workflow
+                learned how the routine's turn ended.
+              </p>
+              <Show when={input.reason}>
+                {(reason) => (
+                  <p class="connection-reason workflow-run-reason" role="status">
+                    {reason()}
+                  </p>
+                )}
+              </Show>
+              <Show when={input.whoActs}>
+                {(who) => (
+                  <p class="connections-note workflow-run-who">Who needs to act: {who()}</p>
+                )}
+              </Show>
+              <div class="routine-row-actions">
+                <button
+                  type="button"
+                  class="mac-permission-action"
+                  aria-label={
+                    run().inputs.length > 1
+                      ? `Open the reply of the routine “${input.routineName}”`
+                      : undefined
+                  }
+                  disabled={!props.onOpenSourceReply || sourceReplyBlock(input) !== null}
+                  title={sourceReplyBlock(input) ?? undefined}
+                  onClick={() => props.onOpenSourceReply?.(run(), input)}
+                >
+                  Open source reply
+                </button>
+              </div>
+            </li>
+          )}
+        </For>
 
         <li class="workflow-run-line" data-testid="workflow-run-step" data-state={run().step.state}>
           <div class="workflow-run-line-top">
             <h3>Step · ask {agent(run().step.botId)}</h3>
             <span class={`connection-state workflow-line-state-${run().step.state}`}>
-              {stepNotStarted() && run().input.state !== "waiting"
+              {stepNotStarted() && !anyWaiting()
                 ? "Not started"
                 : WORKFLOW_STEP_STATE_LABELS[run().step.state]}
             </span>

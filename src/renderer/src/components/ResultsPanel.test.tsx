@@ -8,7 +8,7 @@ import { ResultsPanel, resultsOf } from "./ResultsPanel";
 const ACCOUNT = "owner@gmail.com";
 const STAMP = "2026-12-14T12:00:00.000Z";
 const VERSION = {
-  input: { kind: "routine-result" as const, routineId: "routine-1" },
+  inputs: [{ kind: "routine-result" as const, routineId: "routine-1" }],
   step: { kind: "ask-agent" as const, botId: "writer", request: "Summarize it" },
   emailResult: false,
   number: 1,
@@ -46,18 +46,20 @@ function result(
     workflowName,
     version: VERSION,
     sourceKey: `routine.routine-1.occurrence-${id}`,
-    input: {
-      routineId: "routine-1",
-      routineName: "Daily survey",
-      occurrenceId: `occurrence-${id}`,
-      trigger: "manual",
-      botId: "chief",
-      state: "completed",
-      openedAt: STAMP,
-      endedAt: STAMP,
-      replyMessageId: `reply-${id}`,
-      text: "The survey.",
-    },
+    inputs: [
+      {
+        routineId: "routine-1",
+        routineName: "Daily survey",
+        occurrenceId: `occurrence-${id}`,
+        trigger: "manual",
+        botId: "chief",
+        state: "completed",
+        openedAt: STAMP,
+        endedAt: STAMP,
+        replyMessageId: `reply-${id}`,
+        text: "The survey.",
+      },
+    ],
     step: {
       botId: "writer",
       state: "completed",
@@ -251,7 +253,8 @@ describe("ResultsPanel", () => {
     await fireEvent.click(within(first).getByRole("button", { name: "Open step session" }));
     await fireEvent.click(within(first).getByRole("button", { name: "Open run" }));
     expect(handlers.onOpenSourceReply).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "run-b", input: expect.objectContaining({ botId: "chief" }) }),
+      expect.objectContaining({ id: "run-b" }),
+      expect.objectContaining({ botId: "chief" }),
     );
     expect(handlers.onOpenStepSession).toHaveBeenCalledWith(
       expect.objectContaining({ id: "run-b" }),

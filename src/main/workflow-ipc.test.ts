@@ -6,7 +6,7 @@ import type { WorkflowDefinition } from "../shared/workflows";
 import { registerWorkflowHandlers, type WorkflowIpcDependencies } from "./workflow-ipc";
 
 const DEFINITION: WorkflowDefinition = {
-  input: { kind: "routine-result", routineId: "routine-1" },
+  inputs: [{ kind: "routine-result", routineId: "routine-1" }],
   step: { kind: "ask-agent", botId: "writer", request: "Summarize" },
   emailResult: false,
 };

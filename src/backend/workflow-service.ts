@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   activationBlock,
+  allInputsCompleted,
   canRetryStep,
   canStopStep,
   definitionOf,
@@ -9,6 +10,7 @@ import {
   retryStepBlock,
   reviewReason,
   routineSourceKey,
+  runInputKey,
   sameDefinition,
   stepQueueOrder,
   stepSessionId,
@@ -18,7 +20,9 @@ import {
   type Workflow,
   type WorkflowBoard,
   type WorkflowDefinition,
+  type WorkflowInputDefinition,
   type WorkflowRun,
+  type WorkflowRunInput,
   type WorkflowSaveInput,
   type WorkflowStepSession,
   workflowEmailKey,
@@ -164,9 +168,9 @@ export class WorkflowService {
     this.#forgetDropped();
   }
 
-  /** The runs whose routine has not replied yet, oldest first. */
+  /** The runs that wait for the reply of at least one of their routines, oldest first. */
   waitingRuns(): WorkflowRun[] {
-    return structuredClone(this.#store.state.runs.filter((run) => run.input.state === "waiting"));
+    return structuredClone(this.#store.state.runs.filter(isWaitingForInput));
   }
 
   getRun(runId: string): WorkflowRun | null {
@@ -358,17 +362,18 @@ export class WorkflowService {
   }
 
   /**
-   * Opens one run per workflow that observes the routine of this occurrence: active, not paused,
-   * not asking for review, and observing since before the occurrence was created. A workflow
-   * that already has a run for the occurrence gets no other, however often and in whatever order
-   * this is called. Returns the runs opened by this call.
+   * Opens one run per single-input workflow that observes the routine of this occurrence: active,
+   * not paused, not asking for review, and observing since before the occurrence was created. A
+   * workflow that already has a run for the occurrence gets no other, however often and in
+   * whatever order this is called. A workflow that waits for several routines never opens a run
+   * per occurrence: it collects them in rounds. Returns the runs opened by this call.
    */
   async openRuns(source: WorkflowRunSource): Promise<WorkflowRun[]> {
     const sourceKey = routineSourceKey(source.routineId, source.occurrenceId);
     const created = Date.parse(source.createdAt);
     const eligible = (state: WorkflowStoreState) =>
       state.workflows.filter((workflow) => {
-        if (workflow.active?.input.routineId !== source.routineId) return false;
+        if (!observesAlone(workflow.active?.inputs, source.routineId)) return false;
         const since = observingSince(workflow);
         if (since === null || !(created >= Date.parse(since))) return false;
         if (state.prunedThrough && !(created > Date.parse(state.prunedThrough))) return false;
@@ -391,17 +396,19 @@ export class WorkflowService {
             workflowName: workflow.name,
             version: structuredClone(workflow.active),
             sourceKey,
-            input: {
-              routineId: source.routineId,
-              routineName: source.routineName,
-              occurrenceId: source.occurrenceId,
-              trigger: source.trigger,
-              botId: source.botId,
-              state: "waiting",
-              triggeredAt: source.createdAt,
-              openedAt: stamp,
-              ...(source.deliveredAt ? { deliveredAt: source.deliveredAt } : {}),
-            },
+            inputs: [
+              {
+                routineId: source.routineId,
+                routineName: source.routineName,
+                occurrenceId: source.occurrenceId,
+                trigger: source.trigger,
+                botId: source.botId,
+                state: "waiting",
+                triggeredAt: source.createdAt,
+                openedAt: stamp,
+                ...(source.deliveredAt ? { deliveredAt: source.deliveredAt } : {}),
+              },
+            ],
             step: {
               botId: workflow.active.step.botId,
               state: "pending",
@@ -426,32 +433,37 @@ export class WorkflowService {
   }
 
   /**
-   * Records how the routine's turn ended on every run still waiting for this occurrence. A run
-   * already settled keeps what it has. A reply queues the step; anything else ends the run with
-   * the reason and who has to act, and the step never starts.
+   * Records how the routine's turn ended on every run input still waiting for this occurrence
+   * (`sourceKey` is the occurrence's key, routine.<routineId>.<occurrenceId>). An input already
+   * settled keeps what it has. The reply that completes the last input of a run queues its step,
+   * in the same write; anything else ends the input with the reason and who has to act, and the
+   * step never starts.
    */
   async settleInput(sourceKey: string, outcome: WorkflowInputOutcome): Promise<void> {
-    const waiting = (run: WorkflowRun) =>
-      run.sourceKey === sourceKey && run.input.state === "waiting";
-    if (!this.#store.state.runs.some(waiting)) return;
+    const waiting = (input: WorkflowRunInput) =>
+      input.state === "waiting" && runInputKey(input) === sourceKey;
+    if (!this.#store.state.runs.some((run) => run.inputs.some(waiting))) return;
     const stamp = this.#stamp();
     const settled = await this.#store.update(
       (state) => {
         let any = false;
         for (const run of state.runs) {
-          if (!waiting(run)) continue;
+          const input = run.inputs.find(waiting);
+          if (!input) continue;
           any = true;
-          run.input.state = outcome.state;
-          run.input.endedAt = stamp;
-          if (outcome.turnId) run.input.turnId = outcome.turnId;
+          input.state = outcome.state;
+          input.endedAt = stamp;
+          if (outcome.turnId) input.turnId = outcome.turnId;
           if (outcome.state === "completed") {
-            run.input.text = outcome.text;
-            run.input.replyMessageId = outcome.replyMessageId;
-            run.step.state = "queued";
-            run.step.queuedAt = stamp;
+            input.text = outcome.text;
+            input.replyMessageId = outcome.replyMessageId;
+            if (allInputsCompleted(run) && run.step.state === "pending") {
+              run.step.state = "queued";
+              run.step.queuedAt = stamp;
+            }
           } else {
-            run.input.reason = outcome.reason;
-            run.input.whoActs = outcome.whoActs;
+            input.reason = outcome.reason;
+            input.whoActs = outcome.whoActs;
           }
         }
         if (any) this.#prune(state);
@@ -787,10 +799,26 @@ export class WorkflowService {
   }
 }
 
-/** True while the run's step has not started: the routine has not replied, or the step is queued. */
+/** True while some input of the run still waits for its routine's reply. */
+function isWaitingForInput(run: WorkflowRun): boolean {
+  return run.inputs.some((input) => input.state === "waiting");
+}
+
+/**
+ * True when these active inputs are exactly one, on this routine: a run opens per occurrence. A
+ * workflow that waits for several routines collects their occurrences in rounds instead.
+ */
+function observesAlone(
+  inputs: readonly WorkflowInputDefinition[] | undefined,
+  routineId: string,
+): boolean {
+  return inputs?.length === 1 && inputs[0].routineId === routineId;
+}
+
+/** True while the run's step has not started: a routine has not replied, or the step is queued. */
 function isUnstarted(run: WorkflowRun): boolean {
-  if (run.input.state === "waiting") return true;
-  return run.input.state === "completed" && run.step.state === "queued";
+  if (isWaitingForInput(run)) return true;
+  return allInputsCompleted(run) && run.step.state === "queued";
 }
 
 /** Ends a run whose step has not started, with the reason. False when the step did start. */
@@ -801,11 +829,14 @@ function failUnstarted(
   stamp: string,
 ): boolean {
   if (!isUnstarted(run)) return false;
-  if (run.input.state === "waiting") {
-    run.input.state = "failed";
-    run.input.reason = reason;
-    if (whoActs) run.input.whoActs = whoActs;
-    run.input.endedAt = stamp;
+  if (isWaitingForInput(run)) {
+    for (const input of run.inputs) {
+      if (input.state !== "waiting") continue;
+      input.state = "failed";
+      input.reason = reason;
+      if (whoActs) input.whoActs = whoActs;
+      input.endedAt = stamp;
+    }
     return true;
   }
   run.step.state = "failed";
@@ -866,10 +897,11 @@ function optionalId(value: unknown, label: string): string {
 }
 
 function validateDefinition(value: unknown): WorkflowDefinition {
-  if (!isRecord(value) || !isRecord(value.input) || !isRecord(value.step)) {
+  if (!isRecord(value) || !Array.isArray(value.inputs) || !isRecord(value.step)) {
     throw new Error("Invalid workflow.");
   }
-  if (value.input.kind !== "routine-result") {
+  const [input] = value.inputs;
+  if (value.inputs.length !== 1 || !isRecord(input) || input.kind !== "routine-result") {
     throw new Error("A workflow uses the result of one routine.");
   }
   if (value.step.kind !== "ask-agent") throw new Error("A workflow has one “Ask the agent” step.");
@@ -878,7 +910,7 @@ function validateDefinition(value: unknown): WorkflowDefinition {
   if (request.length > WORKFLOW_REQUEST_MAX) throw new Error("The request is too long.");
   if (typeof value.emailResult !== "boolean") throw new Error("Invalid e-mail option.");
   return {
-    input: { kind: "routine-result", routineId: optionalId(value.input.routineId, "routine") },
+    inputs: [{ kind: "routine-result", routineId: optionalId(input.routineId, "routine") }],
     step: { kind: "ask-agent", botId: optionalId(value.step.botId, "agent"), request },
     emailResult: value.emailResult,
   };

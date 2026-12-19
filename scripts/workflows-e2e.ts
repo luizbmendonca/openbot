@@ -475,7 +475,7 @@ async function waitForRun(
   } catch (error) {
     const runs = (await workflowBoard(page)).runs.map((run) => ({
       id: run.id,
-      input: { state: run.input.state, reason: run.input.reason },
+      input: { state: run.inputs[0].state, reason: run.inputs[0].reason },
       step: run.step,
       result: run.result?.text,
     }));
@@ -757,8 +757,8 @@ async function main(): Promise<void> {
       (run) => run.id === first.id && run.result !== null,
     );
     check(
-      firstDone.input.state === "completed" &&
-        firstDone.input.text === surveyReply(1) &&
+      firstDone.inputs[0].state === "completed" &&
+        firstDone.inputs[0].text === surveyReply(1) &&
         firstDone.step.state === "completed" &&
         firstDone.step.attempt === 1 &&
         firstDone.result?.text === stepReply(1),
@@ -904,7 +904,7 @@ async function main(): Promise<void> {
       retried.step.attempt === 2 &&
         retried.sessions.length === 2 &&
         retried.result?.text === stepReply(2) &&
-        retried.input.text === surveyReply(2) &&
+        retried.inputs[0].text === surveyReply(2) &&
         stepThreadStarts(context) === 3,
       "“Retry step” runs only the step again (attempt 2) with the same routine reply: one result",
     );
@@ -973,12 +973,12 @@ async function main(): Promise<void> {
     const refused = await waitForRun(
       page,
       "the third run to end without its step",
-      (run) => run.id === third.id && run.input.state === "failed",
+      (run) => run.id === third.id && run.inputs[0].state === "failed",
     );
     await sleep(1_500);
     check(
-      refused.input.reason === ROUTINE_INTERRUPTED &&
-        Boolean(refused.input.whoActs) &&
+      refused.inputs[0].reason === ROUTINE_INTERRUPTED &&
+        Boolean(refused.inputs[0].whoActs) &&
         refused.step.state === "pending" &&
         refused.step.attempt === 0 &&
         refused.sessions.length === 0 &&

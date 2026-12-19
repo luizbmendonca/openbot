@@ -6,6 +6,7 @@ import {
   draftProblem,
   lastRun,
   retryStepBlock,
+  runRoutinesLabel,
   runState,
   sameDefinition,
   WORKFLOW_APP_OPEN_NOTICE,
@@ -19,6 +20,7 @@ import {
   type WorkflowBoard,
   type WorkflowDefinition,
   type WorkflowRun,
+  type WorkflowRunInput,
   workflowPlanPreview,
   workflowState,
 } from "../../../shared/workflows";
@@ -46,8 +48,8 @@ interface WorkflowsPanelProps {
   startFromRoutineId?: string | null;
   /** Opens the panel on this run (a link from elsewhere in the app). */
   startFromRunId?: string | null;
-  /** Opens the routine agent's conversation at the reply a run started from. */
-  onOpenSourceReply?: (run: WorkflowRun) => void;
+  /** Opens the routine agent's conversation at the reply of one of a run's inputs. */
+  onOpenSourceReply?: (run: WorkflowRun, input: WorkflowRunInput) => void;
   /** Opens a step session beside its agent. */
   onOpenStepSession?: (run: WorkflowRun, sessionId: string) => void;
   onClose: () => void;
@@ -66,7 +68,7 @@ interface Form {
 
 function definitionOfForm(form: Form): WorkflowDefinition {
   return {
-    input: { kind: "routine-result", routineId: form.routineId },
+    inputs: [{ kind: "routine-result", routineId: form.routineId }],
     step: { kind: "ask-agent", botId: form.botId, request: form.request.trim() },
     emailResult: form.emailResult,
   };
@@ -75,6 +77,10 @@ function definitionOfForm(form: Form): WorkflowDefinition {
 /** What the workflow would do next: its draft, else its active version. */
 function editable(workflow: Workflow): WorkflowDefinition | null {
   return workflow.draft ?? workflow.active;
+}
+
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** "Version 2 active, draft not activated", "Version 1 active" or "Not activated yet". */
@@ -163,7 +169,7 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
 
   function formFor(workflow: Workflow): Form {
     const definition = editable(workflow);
-    const routineId = definition?.input.routineId ?? "";
+    const routineId = definition?.inputs[0]?.routineId ?? "";
     const botId = definition?.step.botId ?? "";
     return {
       id: workflow.id,
@@ -316,9 +322,12 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
   function describe(workflow: Workflow): string {
     const definition = editable(workflow);
     if (!definition) return "";
-    const routine = definition.input.routineId
-      ? (routineName(definition.input.routineId) ?? "Deleted routine")
-      : "no routine chosen";
+    const routine =
+      definition.inputs
+        .map(({ routineId }) =>
+          routineId ? (routineName(routineId) ?? "Deleted routine") : "no routine chosen",
+        )
+        .join(", ") || "no routine chosen";
     const agent = definition.step.botId
       ? (agentName(definition.step.botId) ?? "Deleted agent")
       : "no agent chosen";
@@ -410,9 +419,15 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                               <span class="connection-copy">
                                 <strong>{formatRunTime(run.createdAt)}</strong>
                                 <small>
-                                  Routine “{run.input.routineName}” · version {run.version.number}
+                                  {capitalized(runRoutinesLabel(run))} · version{" "}
+                                  {run.version.number}
                                 </small>
-                                <Show when={run.input.reason ?? run.step.reason}>
+                                <Show
+                                  when={
+                                    run.inputs.find((input) => input.reason)?.reason ??
+                                    run.step.reason
+                                  }
+                                >
                                   {(reason) => <small class="connection-reason">{reason()}</small>}
                                 </Show>
                               </span>

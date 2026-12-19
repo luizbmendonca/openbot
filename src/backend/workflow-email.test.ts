@@ -173,7 +173,7 @@ async function activate(app: App, emailResult = true) {
   const saved = await app.workflows.save({
     name: "After the survey",
     definition: {
-      input: { kind: "routine-result", routineId: "routine-1" },
+      inputs: [{ kind: "routine-result", routineId: "routine-1" }],
       step: { kind: "ask-agent", botId: "writer", request: "Summarize it" },
       emailResult,
     },
@@ -436,7 +436,7 @@ describe("WorkflowEmailBridge", () => {
       expectedRevision: workflow.revision,
       name: workflow.name,
       definition: {
-        input: { kind: "routine-result", routineId: "routine-1" },
+        inputs: [{ kind: "routine-result", routineId: "routine-1" }],
         step: { kind: "ask-agent", botId: "writer", request: "Summarize it" },
         emailResult: false,
       },

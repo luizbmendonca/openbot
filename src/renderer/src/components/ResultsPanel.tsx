@@ -6,6 +6,7 @@ import {
   WORKFLOW_RUN_STATE_LABELS,
   type WorkflowBoard,
   type WorkflowRun,
+  type WorkflowRunInput,
 } from "../../../shared/workflows";
 import { errorMessage } from "../errors";
 import { EmailSendStatus } from "./EmailSendStatus";
@@ -18,8 +19,8 @@ interface ResultsPanelProps {
   emailSends?: Readonly<Record<string, EmailSend>>;
   /** The agent's name, or null when it was deleted. */
   agentName: (botId: string) => string | null;
-  /** Opens the routine agent's conversation at the reply a run started from. */
-  onOpenSourceReply?: (run: WorkflowRun) => void;
+  /** Opens the routine agent's conversation at the reply of one of a run's inputs. */
+  onOpenSourceReply?: (run: WorkflowRun, input: WorkflowRunInput) => void;
   /** Opens a step session beside its agent. */
   onOpenStepSession?: (run: WorkflowRun, sessionId: string) => void;
   /** Opens the run in Workflows. */
@@ -150,25 +151,34 @@ export function ResultsPanel(props: ResultsPanelProps) {
                     )}
                   </Show>
                   <div class="routine-row-actions">
-                    <button
-                      type="button"
-                      class="mac-permission-action"
-                      disabled={
-                        !props.onOpenSourceReply ||
-                        !run.input.replyMessageId ||
-                        props.agentName(run.input.botId) === null
-                      }
-                      title={
-                        props.agentName(run.input.botId) === null
-                          ? "The routine's agent was deleted."
-                          : !run.input.replyMessageId
-                            ? "This run has no reply from the routine's agent."
-                            : undefined
-                      }
-                      onClick={() => props.onOpenSourceReply?.(run)}
-                    >
-                      Open source reply
-                    </button>
+                    <For each={run.inputs}>
+                      {(input) => (
+                        <button
+                          type="button"
+                          class="mac-permission-action"
+                          aria-label={
+                            run.inputs.length > 1
+                              ? `Open the reply of the routine “${input.routineName}”`
+                              : undefined
+                          }
+                          disabled={
+                            !props.onOpenSourceReply ||
+                            !input.replyMessageId ||
+                            props.agentName(input.botId) === null
+                          }
+                          title={
+                            props.agentName(input.botId) === null
+                              ? "The routine's agent was deleted."
+                              : !input.replyMessageId
+                                ? "This run has no reply from the routine's agent."
+                                : undefined
+                          }
+                          onClick={() => props.onOpenSourceReply?.(run, input)}
+                        >
+                          Open source reply
+                        </button>
+                      )}
+                    </For>
                     <button
                       type="button"
                       class="mac-permission-action"

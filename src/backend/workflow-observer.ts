@@ -1,7 +1,7 @@
 import type { QueueDelivery } from "../shared/ipc";
 import type { ResearchBoard } from "../shared/research";
 import type { Occurrence, RoutineBoard } from "../shared/routines";
-import { routineSourceKey, type WorkflowRun } from "../shared/workflows";
+import { routineSourceKey, runInputKey, type WorkflowRunInput } from "../shared/workflows";
 import type { TurnResult } from "./agent-service";
 import type { WorkflowService } from "./workflow-service";
 
@@ -92,7 +92,7 @@ export class WorkflowObserver {
         if (occurrence.state !== "delivered") continue;
         await this.#guard(() => this.#open(occurrence, board));
       }
-      const keys = new Set(this.#ports.workflows.waitingRuns().map((run) => run.sourceKey));
+      const keys = new Set(this.#waitingInputs().map(runInputKey));
       // Here a delivery that is gone is final: nothing will ever tell how its turn ended.
       for (const key of keys) await this.#guard(() => this.#resolveFromMailbox(key, true));
     });
@@ -100,12 +100,12 @@ export class WorkflowObserver {
 
   /** Agents changed: a run waiting for the reply of a deleted agent can no longer get one. */
   ownersChanged(): void {
-    const orphans = this.#ports.workflows
-      .waitingRuns()
-      .filter((run) => !this.#ports.agents.botExists(run.input.botId));
+    const orphans = this.#waitingInputs().filter(
+      (input) => !this.#ports.agents.botExists(input.botId),
+    );
     if (!orphans.length) return;
     void this.#run(async () => {
-      for (const key of new Set(orphans.map((run) => run.sourceKey))) {
+      for (const key of new Set(orphans.map(runInputKey))) {
         await this.#guard(() => this.#agentDeleted(key));
       }
     });
@@ -140,20 +140,28 @@ export class WorkflowObserver {
     });
   }
 
-  #waiting(key: string): WorkflowRun[] {
-    return this.#ports.workflows.waitingRuns().filter((run) => run.sourceKey === key);
+  /** Every run input still waiting for its routine's reply. */
+  #waitingInputs(): WorkflowRunInput[] {
+    return this.#ports.workflows
+      .waitingRuns()
+      .flatMap((run) => run.inputs.filter((input) => input.state === "waiting"));
+  }
+
+  /** The run inputs waiting for the reply of this occurrence (routine.<routineId>.<occurrenceId>). */
+  #waiting(key: string): WorkflowRunInput[] {
+    return this.#waitingInputs().filter((input) => runInputKey(input) === key);
   }
 
   /** Reads how the routine's mailbox delivery ended, for runs whose turn result was missed. */
   async #resolveFromMailbox(key: string, goneIsFinal = false): Promise<void> {
-    const [run] = this.#waiting(key);
-    if (!run) return;
+    const [input] = this.#waiting(key);
+    if (!input) return;
     const { mailbox, agents } = this.#ports;
     const messageId = mailbox.findByIdempotencyKey(key);
     const delivery = messageId ? mailbox.deliveryForMessage(messageId) : null;
     if (!delivery) {
       // Deliveries are removed with their agent.
-      if (!agents.botExists(run.input.botId)) await this.#agentDeleted(key);
+      if (!agents.botExists(input.botId)) await this.#agentDeleted(key);
       else if (goneIsFinal) {
         // The agent exists but its queue no longer holds the request: the run would wait forever.
         await this.#ports.workflows.settleInput(key, {
