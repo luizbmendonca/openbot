@@ -1,19 +1,26 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import type { DailySchedule } from "./routines";
+import type { DailySchedule, Occurrence, Routine } from "./routines";
 import { addDays, instantsOfWall, timeOfMinute, wallOfDate, weekdayOf } from "./schedule-time";
 import {
   defaultRoundSettings,
   describeNextRound,
   dueRound,
+  gapNote,
+  incompleteRoundNote,
   instantOnDate,
+  MISSED_ASK_PENDING,
+  MISSED_POLICY_EFFECT,
   nextMeeting,
   parseDailyIdentity,
   type RoundSource,
   referenceDate,
   roundOfOccurrence,
   roundPlan,
+  roundProgressLabel,
   roundSourceIssue,
+  roundSourceView,
+  roundTitle,
   slotOnReferenceDate,
   weekdayList,
 } from "./workflow-rounds";
@@ -337,5 +344,96 @@ describe("roundOfOccurrence", () => {
         zone,
       ),
     ).toBeNull();
+  });
+});
+
+describe("round words and the source view", () => {
+  const slotAt = "2026-12-21T08:00:00.000Z";
+  const expected = {
+    routineId: "r2",
+    state: "expected" as const,
+    slot: { identity: "daily.UTC.2026-12-21 08:00", at: slotAt },
+  };
+  function board(
+    patch: { missed?: Routine["missed"]; policy?: "ask" | "skip" | "latest" } = {},
+    occurrences: Occurrence[] = [],
+  ) {
+    const routine = {
+      id: "r2",
+      name: "Stock",
+      schedule: daily("08:00"),
+      ...(patch.missed ? { missed: patch.missed } : {}),
+    } as Routine;
+    if (patch.policy && routine.schedule?.kind === "daily") routine.schedule.missed = patch.policy;
+    return { routines: [routine], occurrences };
+  }
+  function occurrence(identity: string, state: Occurrence["state"]): Occurrence {
+    return { routineId: "r2", identity, state, detail: null } as Occurrence;
+  }
+
+  it("says what is missing and how many replied", () => {
+    const inputs = [
+      { routineName: "Prices", state: "completed" as const },
+      { routineName: "Stock", state: "expected" as const },
+    ];
+    expect(roundProgressLabel({ inputs } as never)).toBe("1 of 2 — missing “Stock”");
+    expect(
+      roundProgressLabel({
+        inputs: inputs.map((input) => ({ ...input, state: "completed" })),
+      } as never),
+    ).toBe("2 of 2");
+    expect(roundTitle({ date: "2026-12-21" })).toBe("Round Dec 21");
+    expect(gapNote({ gapDates: ["2026-12-20"] })).toBe(
+      "No round on Sun, Dec 20: Bastion was closed when it was due. Nothing is caught up.",
+    );
+    expect(gapNote({})).toBeNull();
+    expect(
+      incompleteRoundNote({
+        round: { cutAt: "2026-12-22T07:00:00.000Z", zone: "UTC" } as never,
+      }),
+    ).toBe(
+      "Incomplete — waiting until the next round opens (Tue, Dec 22 07:00). A missing reply that arrives meanwhile still releases the step, once.",
+    );
+  });
+
+  it("reads a source not arrived yet from its routine", () => {
+    const view = (b: ReturnType<typeof board> | null, now: string) =>
+      roundSourceView(expected, b, "UTC", at(now));
+    expect(view(board(), "2026-12-21T07:30:00.000Z")).toEqual({
+      kind: "scheduled",
+      label: "Scheduled 08:00",
+    });
+    expect(view(board(), "2026-12-21T08:01:00.000Z")?.kind).toBe("due");
+    for (const policy of ["skip", "latest", "ask"] as const) {
+      expect(view(board({ policy }), "2026-12-21T09:00:00.000Z")).toEqual({
+        kind: "missed",
+        label: "Missed while Bastion was closed",
+        detail: MISSED_POLICY_EFFECT[policy],
+      });
+    }
+    const pending = {
+      count: 1,
+      from: at(slotAt),
+      to: at(slotAt),
+      identity: expected.slot.identity,
+    };
+    expect(view(board({ missed: pending }), "2026-12-21T09:00:00.000Z")).toMatchObject({
+      kind: "missed",
+      detail: MISSED_ASK_PENDING,
+    });
+    const states: Array<[Occurrence["state"], string]> = [
+      ["awaiting-approval", "awaiting-approval"],
+      ["delivering", "delivering"],
+      ["uncertain", "delivering"],
+      ["failed", "delivery-failed"],
+      ["cancelled", "cancelled"],
+    ];
+    for (const [state, kind] of states) {
+      expect(
+        view(board({}, [occurrence(expected.slot.identity, state)]), "2026-12-21T09:00:00.000Z")
+          ?.kind,
+      ).toBe(kind);
+    }
+    expect(roundSourceView({ ...expected, state: "waiting" }, board(), "UTC", 0)).toBeNull();
   });
 });

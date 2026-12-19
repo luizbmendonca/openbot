@@ -331,6 +331,88 @@ describe("ResultsPanel", () => {
 });
 
 describe("resultsOf", () => {
+  it("lists an incomplete round, and keeps the last complete result of its workflow below it", async () => {
+    const complete = result("round-1", "w1", "After the survey", 1, {
+      sourceKey: "round.2026-12-13",
+      round: {
+        date: "2026-12-13",
+        zone: "UTC",
+        opensAt: "2026-12-13T07:00:00.000Z",
+        deadlineAt: "2026-12-13T09:00:00.000Z",
+        cutAt: "2026-12-14T07:00:00.000Z",
+        status: "ready",
+        extra: [],
+      },
+    });
+    const incomplete = result("round-2", "w1", "After the survey", 0, {
+      sourceKey: "round.2026-12-14",
+      result: null,
+      step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
+      sessions: [],
+      emailKey: "workflow.w1.round-2",
+      inputs: [
+        complete.inputs[0],
+        {
+          routineId: "routine-2",
+          routineName: "Inbox",
+          occurrenceId: null,
+          botId: "chief",
+          state: "expected",
+          openedAt: STAMP,
+        },
+      ],
+      round: {
+        date: "2026-12-14",
+        zone: "UTC",
+        opensAt: "2026-12-14T07:00:00.000Z",
+        deadlineAt: "2026-12-14T09:00:00.000Z",
+        cutAt: "2026-12-15T07:00:00.000Z",
+        status: "archived",
+        closedAt: "2026-12-15T07:00:00.000Z",
+        extra: [],
+      },
+    });
+    // Still open before its deadline: not listed yet.
+    const waiting = result("round-3", "w1", "After the survey", 0, {
+      result: null,
+      round: {
+        ...(incomplete.round as NonNullable<WorkflowRun["round"]>),
+        status: "open",
+        deadlineAt: "2999-01-01T00:00:00.000Z",
+        date: "2026-12-15",
+      },
+      inputs: incomplete.inputs,
+    });
+    stored = { workflows: stored.workflows, runs: [waiting, incomplete, complete] };
+    const { onOpenSourceReply } = renderPanel();
+    const rows = await items();
+    expect(rows.map((row) => row.dataset.runId)).toEqual(["round-2", "round-1"]);
+    expect(rows[0]).toHaveTextContent("Round Dec 14");
+    expect(rows[0]).toHaveTextContent("Incomplete");
+    expect(within(rows[0]).getByTestId("result-incomplete")).toHaveTextContent(
+      "1 of 2 — missing “Inbox”. No step ran and no e-mail was sent",
+    );
+    expect(within(rows[0]).queryByTestId("result-email")).toBeNull();
+    expect(within(rows[0]).getByRole("button", { name: "Open step session" })).toBeDisabled();
+    expect(
+      within(rows[0]).getByRole("button", { name: "Open the reply of the routine “Inbox”" }),
+    ).toBeDisabled();
+    await fireEvent.click(
+      within(rows[0]).getByRole("button", { name: "Open the reply of the routine “Daily survey”" }),
+    );
+    expect(onOpenSourceReply).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "round-2" }),
+      expect.objectContaining({ routineId: "routine-1" }),
+    );
+    expect(rows[1]).toHaveTextContent("Result of round-1");
+    expect(rows[1]).toHaveTextContent("Round Dec 13");
+    expect(resultsOf(stored, Date.parse("2999-01-02T00:00:00.000Z")).map((run) => run.id)).toEqual([
+      "round-3",
+      "round-2",
+      "round-1",
+    ]);
+  });
+
   it("is empty without a board", () => {
     expect(resultsOf(null)).toEqual([]);
   });

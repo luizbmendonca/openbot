@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DailySchedule } from "../shared/routines";
+import { ROUND_CLOSED_BY_YOU, roundProgressLabel } from "../shared/workflow-rounds";
 import {
   roundProgress,
   runState,
@@ -442,5 +443,158 @@ describe("WorkflowService rounds (several routines)", () => {
     expect(boards).toHaveLength(1);
     expect(write).not.toHaveBeenCalled();
     expect(runState(rounds(service)[0], false, now)).toBe("incomplete");
+  });
+});
+
+describe("WorkflowService incomplete rounds", () => {
+  /** Monday's round complete, then Tuesday's with only Prices. */
+  async function mondayDone(service: WorkflowService, steps: ReturnType<typeof fakeSteps>) {
+    now = at("2026-12-21T10:00:00.000Z");
+    const a = slot("routine-a", "2026-12-21 07:00");
+    await service.openRuns(a);
+    await reply(service, a, "Monday prices.");
+    now = at("2026-12-21T11:00:00.000Z");
+    const b = slot("routine-b", "2026-12-21 08:00");
+    await service.openRuns(b);
+    await reply(service, b, "Monday stock.");
+    steps.end(steps.started[0].session.id, { status: "completed", text: "Monday." });
+    await service.idle();
+    return { a, b };
+  }
+
+  it("owner checks B and C: yesterday's reply never fills today; after a reload it still reads 1 of 2", async () => {
+    const { service, steps } = await setup();
+    await activated(service);
+    const monday = await mondayDone(service, steps);
+
+    now = at("2026-12-22T10:00:00.000Z");
+    const a = slot("routine-a", "2026-12-22 07:00");
+    await service.openRuns(a);
+    await reply(service, a, "Tuesday prices.");
+    // Monday's Stock occurrence is seen again on Tuesday (a late event): it fills nothing today.
+    await service.openRuns({ ...monday.b, createdAt: new Date(now).toISOString() });
+    // Neither does any run of Stock started by hand.
+    await service.openRuns(
+      slot("routine-b", "x", { identity: "manual.4c1d3b9a-7f2e-4a51-8c3d-2b1e0f9a8d7c" }),
+    );
+    now = at("2026-12-22T12:30:00.000Z"); // past Tuesday's 09:00 deadline
+    await service.tickRounds();
+    let [tuesday, mondayRound] = rounds(service);
+    expect(roundProgressLabel(tuesday)).toBe("1 of 2 — missing “Stock”");
+    expect(runState(tuesday, false, now)).toBe("incomplete");
+    expect(tuesday.inputs[1]).toMatchObject({ state: "expected", occurrenceId: null });
+    expect(mondayRound.round?.status).toBe("ready");
+    expect(mondayRound.result?.text).toBe("Monday.");
+
+    // The app restarts: the round is read back the same and nothing fills it.
+    await service.stop();
+    const again = await setup();
+    [tuesday] = rounds(again.service);
+    expect(roundProgressLabel(tuesday)).toBe("1 of 2 — missing “Stock”");
+    expect(runState(tuesday, false, now)).toBe("incomplete");
+    expect(again.steps.started).toEqual([]);
+    expect(rounds(again.service)).toHaveLength(2);
+  });
+
+  it("lets a late reply to a round still waiting go ahead once, and only records one to a closed round", async () => {
+    const { service, steps } = await setup();
+    const completed: WorkflowRun[] = [];
+    service.onRunCompleted((run) => {
+      completed.push(run);
+    });
+    await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    const a = slot("routine-a", "2026-12-21 07:00");
+    await service.openRuns(a);
+    await reply(service, a, "Prices.");
+
+    // Before the deadline a round cannot be closed.
+    await expect(service.closeRound(rounds(service)[0].id)).rejects.toThrow("once its deadline");
+
+    // Stock replies at 10:00, an hour after the deadline: the round still waits, so it counts.
+    now = at("2026-12-21T13:00:00.000Z");
+    const b = slot("routine-b", "2026-12-21 08:00", { createdAt: "2026-12-21T11:00:00.000Z" });
+    await service.openRuns(b);
+    await reply(service, b, "Stock, late.");
+    expect(steps.started).toHaveLength(1);
+    expect(rounds(service)[0].inputs[1]).toMatchObject({ state: "completed", afterDeadline: true });
+    steps.end(steps.started[0].session.id, { status: "completed", text: "Combined." });
+    await service.idle();
+    expect(completed).toHaveLength(1);
+
+    // Tuesday: only Prices; the person closes the round after the deadline.
+    now = at("2026-12-22T10:00:00.000Z");
+    const a2 = slot("routine-a", "2026-12-22 07:00");
+    await service.openRuns(a2);
+    await reply(service, a2, "Prices again.");
+    now = at("2026-12-22T12:05:00.000Z");
+    const [tuesday] = rounds(service);
+    const closed = await service.closeRound(tuesday.id);
+    expect(closed.round).toMatchObject({
+      status: "closed",
+      closedAt: "2026-12-22T12:05:00.000Z",
+      reason: ROUND_CLOSED_BY_YOU,
+    });
+    expect(runState(closed, false, now)).toBe("closed");
+    await expect(service.closeRound(tuesday.id)).rejects.toThrow("no longer waiting");
+    await expect(service.closeRound(completed[0].id)).rejects.toThrow("no longer waiting");
+
+    // Stock's Tuesday reply arrives after that: recorded, no step, no e-mail.
+    const b2 = slot("routine-b", "2026-12-22 08:00");
+    await service.openRuns(b2);
+    await reply(service, b2, "Too late.");
+    const [after] = rounds(service);
+    expect(after.round?.extra).toMatchObject([{ occurrenceId: b2.occurrenceId, why: "closed" }]);
+    expect(after.inputs[1].state).toBe("expected");
+    expect(steps.started).toHaveLength(1);
+    expect(completed).toHaveLength(1);
+    expect(service.completedRuns()).toHaveLength(1);
+  });
+
+  it("archives on start a round whose cut passed while the app was closed, and shows the gap", async () => {
+    const first = await setup();
+    await activated(first.service);
+    now = at("2026-12-21T10:00:00.000Z");
+    await first.service.tickRounds();
+    await first.service.stop();
+
+    // Closed until Thursday 07:30 in São Paulo: Tuesday and Wednesday never had a round.
+    now = at("2026-12-24T10:30:00.000Z");
+    const { service, steps } = await setup();
+    const [thursday, monday] = rounds(service);
+    expect(monday.round).toMatchObject({
+      status: "archived",
+      closedAt: "2026-12-24T10:30:00.000Z",
+    });
+    expect(thursday.round).toMatchObject({
+      date: "2026-12-24",
+      status: "open",
+      gapDates: ["2026-12-22", "2026-12-23"],
+    });
+    expect(rounds(service)).toHaveLength(2);
+    expect(steps.started).toEqual([]);
+    // A Wednesday slot run late by its routine fills nothing: Wednesday has no round.
+    await service.openRuns(slot("routine-a", "2026-12-23 07:00"));
+    expect(rounds(service)).toHaveLength(2);
+    expect(rounds(service)[0].inputs[0].state).toBe("expected");
+  });
+
+  it("never opens again a round dropped from the history", async () => {
+    const { service, store } = await setup();
+    await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    await service.tickRounds();
+    const [round] = rounds(service);
+    await store.update((state) => {
+      state.runs = [];
+      state.prunedThrough = round.createdAt;
+    });
+    now = at("2026-12-21T10:30:00.000Z");
+    await service.tickRounds();
+    await service.openRuns(slot("routine-a", "2026-12-21 07:00"));
+    expect(rounds(service)).toEqual([]);
+    now = at("2026-12-22T10:00:00.000Z");
+    await service.tickRounds();
+    expect(rounds(service).map((run) => run.round?.date)).toEqual(["2026-12-22"]);
   });
 });

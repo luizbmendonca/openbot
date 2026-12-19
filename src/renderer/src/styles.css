@@ -5929,6 +5929,23 @@ textarea {
   font-size: 12px;
 }
 
+.workflow-round {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.workflow-round p {
+  margin: 0;
+}
+
+.workflow-round-progress {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
 .workflow-run-lines {
   display: flex;
   flex-direction: column;

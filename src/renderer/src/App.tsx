@@ -1201,6 +1201,7 @@ export function App() {
                 ...(bot.setup ? { settingUp: true } : {}),
               }))}
               routines={routineBoard()?.routines ?? null}
+              routineBoard={routineBoard()}
               board={workflowBoard()}
               onBoardChange={setWorkflowBoard}
               emailAccount={emailBoard()?.connector?.account ?? null}

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { minuteOfDay } from "../shared/schedule-time";
 import {
+  canCloseRound,
   dueRound,
+  ROUND_CLOSED_BY_YOU,
   type RoundMeeting,
   type RoundSource,
   roundOfOccurrence,
@@ -647,6 +649,36 @@ export class WorkflowService {
     });
     this.#changed();
     this.#pump();
+    return run;
+  }
+
+  /**
+   * Closes a round still missing a reply after its deadline, without its step: no step runs and no
+   * e-mail is sent. A reply that arrives later is only recorded. Refused for anything else.
+   */
+  async closeRound(runId: string): Promise<WorkflowRun> {
+    requireId(runId, "run id");
+    const stamp = this.#stamp();
+    const now = this.#clock();
+    const run = await this.#store.update((state) => {
+      const found = state.runs.find((candidate) => candidate.id === runId);
+      if (!found) throw new Error("Unknown run.");
+      if (!found.round) throw new Error("Only a round of several routines can be closed.");
+      if (!canCloseRound(found, now)) {
+        throw new Error(
+          found.round.status === "open"
+            ? "This round can be closed once its deadline has passed."
+            : "This round is no longer waiting.",
+        );
+      }
+      found.round.status = "closed";
+      found.round.closedAt = stamp;
+      found.round.reason = ROUND_CLOSED_BY_YOU;
+      const copy = structuredClone(found);
+      this.#prune(state);
+      return copy;
+    });
+    this.#changed();
     return run;
   }
 

@@ -1,4 +1,4 @@
-import type { DailySchedule, Routine } from "./routines";
+import type { DailySchedule, Occurrence, Routine, RoutineBoard } from "./routines";
 import {
   addDays,
   DAY,
@@ -9,7 +9,7 @@ import {
   wallOfDate,
   weekdayOf,
 } from "./schedule-time";
-import type { WorkflowRoundSettings, WorkflowRun } from "./workflows";
+import type { WorkflowRoundSettings, WorkflowRun, WorkflowRunInput } from "./workflows";
 
 /**
  * Rounds of a workflow that waits for several routines. A round gathers, for one date in the
@@ -353,6 +353,18 @@ export function weekdayList(days: readonly number[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
+/** "Mon, Dec 21" for a "YYYY-MM-DD" date; "Dec 21" without the weekday. */
+export function formatRoundDate(date: string, weekday = true): string {
+  const wall = wallOfDate(date);
+  if (Number.isNaN(wall)) return date;
+  return new Date(wall).toLocaleDateString("en-US", {
+    ...(weekday ? { weekday: "short" as const } : {}),
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
 /**
  * "Next round: Mon, Dec 21 — “A” 07:00, “B” 08:00 · deadline 09:00": the times in the reference
  * zone, the routines in the definition's order.
@@ -362,12 +374,7 @@ export function describeNextRound(
   names: readonly string[],
   settings: WorkflowRoundSettings,
 ): string {
-  const day = new Date(wallOfDate(meeting.date)).toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  });
+  const day = formatRoundDate(meeting.date);
   const times = meeting.slots
     .map(
       (slot, index) =>
@@ -430,7 +437,163 @@ export function roundState(run: Pick<WorkflowRun, "round">, now: number): RoundS
   if (round.status !== "open") return round.status;
   return Date.parse(round.deadlineAt) <= now ? "incomplete" : "waiting";
 }
-// TODO(S5): roundSourceView(input, routineBoard) — scheduled / awaiting approval / delivery failed
-// / missed, read through the slot identity, manual.<requestId> and routine.missed.
+/** Why a round was closed when the person closed it. */
+export const ROUND_CLOSED_BY_YOU = "You closed this round without its step. It sent no e-mail.";
+
+/** "Round Dec 21". */
+export function roundTitle(round: { date: string }): string {
+  return `Round ${formatRoundDate(round.date, false)}`;
+}
+
+/** "1 of 2 — missing “Stock”", or "2 of 2" once every reply came. */
+export function roundProgressLabel(run: Pick<WorkflowRun, "inputs">): string {
+  const missing = run.inputs.filter((input) => input.state !== "completed");
+  const counts = `${run.inputs.length - missing.length} of ${run.inputs.length}`;
+  if (!missing.length) return counts;
+  return `${counts} — missing ${missing.map((input) => `“${input.routineName}”`).join(", ")}`;
+}
+
+/** "HH:mm" of an instant in a zone. */
+export function timeIn(instant: string | number, zone: string): string {
+  const stamp = typeof instant === "number" ? instant : Date.parse(instant);
+  if (Number.isNaN(stamp)) return "—";
+  try {
+    return localMinute(stamp, zone).slice(11);
+  } catch {
+    return "—";
+  }
+}
+
+/** True for a round past its deadline and still open: the person may close it without its step. */
+export function canCloseRound(run: Pick<WorkflowRun, "round">, now: number): boolean {
+  return roundState(run, now) === "incomplete";
+}
+
+/** What an incomplete round says of itself: until when it waits, and what closing it does. */
+export function incompleteRoundNote(run: Pick<WorkflowRun, "round">): string {
+  const round = run.round;
+  if (!round) return "";
+  const until = round.cutAt
+    ? `until the next round opens (${formatRoundDate(referenceDate(Date.parse(round.cutAt), round.zone))} ${timeIn(round.cutAt, round.zone)})`
+    : "until the next round opens";
+  return `Incomplete — waiting ${until}. A missing reply that arrives meanwhile still releases the step, once.`;
+}
+
+/** "No round on Sat, Dec 19 or Sun, Dec 20: Bastion was closed when they were due." */
+export function gapNote(round: { gapDates?: string[] }): string | null {
+  const dates = round.gapDates ?? [];
+  if (!dates.length) return null;
+  const days = dates.map((date) => formatRoundDate(date));
+  const list =
+    days.length > 1 ? `${days.slice(0, -1).join(", ")} or ${days[days.length - 1]}` : days[0];
+  return `No round on ${list}: Bastion was closed when ${days.length > 1 ? "they were" : "it was"} due. Nothing is caught up.`;
+}
+
+/** How a routine's missed-run policy treats a slot missed while Bastion was closed. */
+export const MISSED_POLICY_EFFECT: Record<DailySchedule["missed"], string> = {
+  ask: "The routine asked whether to run it, and it was not run. Use Run again to fill this source.",
+  skip: "This routine skips runs missed while Bastion is closed, so this source stays missing. Use Run again to fill it.",
+  latest:
+    "This routine runs only its most recent missed run when Bastion opens, and that was not this one. Use Run again to fill this source.",
+};
+
+export const MISSED_ASK_PENDING =
+  "The routine asks whether to run it: choose Run now in Routines, and its reply counts for this round.";
+
+/** A source not filled yet, as the routine shows it: what is known of its slot or its rerun. */
+export interface RoundSourceView {
+  kind:
+    | "scheduled"
+    | "due"
+    | "awaiting-approval"
+    | "delivering"
+    | "delivered"
+    | "delivery-failed"
+    | "cancelled"
+    | "missed"
+    | "rerun-requested"
+    | "rerun-failed";
+  label: string;
+  detail?: string;
+}
+
+/** A slot whose occurrence is not there this long after its time was missed: the app was closed. */
+export const ROUND_MISSED_GRACE_MS = 3 * 60_000;
+
+function occurrenceView(occurrence: Occurrence, rerun: boolean): RoundSourceView {
+  const what = rerun ? "Run again" : "The routine's run";
+  switch (occurrence.state) {
+    case "awaiting-approval":
+      return {
+        kind: "awaiting-approval",
+        label: "Awaiting approval",
+        detail: `${what} waits for your approval in Routines; its reply then counts for this round.`,
+      };
+    case "delivering":
+    case "uncertain":
+      return { kind: "delivering", label: "Being delivered to its agent" };
+    case "delivered":
+      return { kind: "delivered", label: "Delivered to its agent" };
+    case "failed":
+      return {
+        kind: "delivery-failed",
+        label: "Delivery failed",
+        detail: occurrence.detail ?? `${what} could not reach its agent.`,
+      };
+    case "cancelled":
+      return {
+        kind: "cancelled",
+        label: "Cancelled",
+        detail: `${what} was rejected or cancelled before its agent answered.`,
+      };
+  }
+}
+
+/**
+ * What the routines tell of a round's source that has no occurrence yet ("expected"): scheduled,
+ * awaiting approval, being delivered, delivery failed, missed while Bastion was closed (with the
+ * effect of the routine's policy), or the state of a "Run again". Read through the slot identity,
+ * manual.<requestId> and routine.missed; never stored. Null for a source that has its occurrence.
+ */
+export function roundSourceView(
+  input: Pick<WorkflowRunInput, "routineId" | "state" | "slot" | "rerun">,
+  board: Pick<RoutineBoard, "routines" | "occurrences"> | null,
+  zone: string,
+  now: number,
+): RoundSourceView | null {
+  if (input.state !== "expected") return null;
+  const mine = board?.occurrences.filter((item) => item.routineId === input.routineId) ?? [];
+  if (input.rerun) {
+    if (input.rerun.error) {
+      return { kind: "rerun-failed", label: "Run again did not start", detail: input.rerun.error };
+    }
+    const identity = `manual.${input.rerun.requestId}`;
+    const occurrence = mine.find((item) => item.identity === identity);
+    return occurrence
+      ? occurrenceView(occurrence, true)
+      : { kind: "rerun-requested", label: "Run again requested" };
+  }
+  const slot = input.slot;
+  if (!slot) return null;
+  const occurrence = mine.find((item) => item.identity === slot.identity);
+  if (occurrence) return occurrenceView(occurrence, false);
+  const at = Date.parse(slot.at);
+  if (at > now) return { kind: "scheduled", label: `Scheduled ${timeIn(at, zone)}` };
+  const routine = board?.routines.find((candidate) => candidate.id === input.routineId);
+  const missed = routine?.missed;
+  if (missed && (missed.identity === slot.identity || (missed.from <= at && at <= missed.to))) {
+    return { kind: "missed", label: "Missed while Bastion was closed", detail: MISSED_ASK_PENDING };
+  }
+  if (now - at < ROUND_MISSED_GRACE_MS || !routine) {
+    return { kind: "due", label: `Due at ${timeIn(at, zone)}` };
+  }
+  const policy = routine.schedule?.missed ?? "skip";
+  return {
+    kind: "missed",
+    label: "Missed while Bastion was closed",
+    detail: MISSED_POLICY_EFFECT[policy],
+  };
+}
+
 // TODO(S6): canRerunSource(run, input, routineBoard, now) — "Run again" rules (failed or
 // needs-review; or expected with its slot passed and nothing pending for that slot).

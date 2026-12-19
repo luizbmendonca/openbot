@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EmailSend } from "../../../shared/email";
-import type { Routine } from "../../../shared/routines";
+import type { Routine, RoutineBoard } from "../../../shared/routines";
 import type {
   Workflow,
   WorkflowBoard,
@@ -79,6 +79,7 @@ function renderPanel(
     startFromRunId?: string;
     emailSends?: Record<string, EmailSend>;
     routines?: Routine[];
+    routineBoard?: RoutineBoard | null;
     bots?: typeof BOTS;
   } = {},
 ) {
@@ -93,6 +94,7 @@ function renderPanel(
       <WorkflowsPanel
         bots={options.bots ?? BOTS}
         routines={options.routines ?? ROUTINES}
+        routineBoard={options.routineBoard ?? null}
         board={value()}
         onBoardChange={setValue}
         emailAccount={options.emailAccount ?? null}
@@ -170,6 +172,7 @@ beforeEach(() => {
         }),
         retryStep: vi.fn(),
         stopStep: vi.fn(),
+        closeRound: vi.fn(async () => ({})),
         session: vi.fn(),
       },
     },
@@ -1314,6 +1317,188 @@ describe("WorkflowsPanel runs", () => {
     expect(email).toHaveTextContent("Sent");
     expect(email).toHaveTextContent("Sent from owner@gmail.com to owner@gmail.com");
     expect(email).toHaveTextContent("Gmail id 42");
+  });
+});
+
+function cleanupRender(): void {
+  cleanup();
+}
+
+describe("WorkflowsPanel rounds", () => {
+  const HOUR = 3_600_000;
+  const iso = (offset: number) => new Date(Date.now() + offset).toISOString();
+  const TWO: WorkflowDefinition = {
+    ...DEFINITION,
+    inputs: [
+      { kind: "routine-result", routineId: "routine-1" },
+      { kind: "routine-result", routineId: "routine-2" },
+    ],
+    round: { zone: "UTC", deadline: "09:00" },
+  };
+
+  /** A round of today: “Daily survey” replied, “Weekly digest” not arrived. */
+  function round(
+    options: { deadline?: number; second?: number; patch?: Partial<WorkflowRun> } = {},
+  ): WorkflowRun {
+    const first = run().inputs[0];
+    return run({
+      id: "round-1",
+      sourceKey: "round.2026-12-21",
+      version: { ...TWO, number: 1, activatedAt: STAMP },
+      inputs: [
+        { ...first, slot: { identity: "daily.UTC.2026-12-21 07:00", at: iso(-2 * HOUR) } },
+        {
+          routineId: "routine-2",
+          routineName: "Weekly digest",
+          occurrenceId: null,
+          botId: "chief",
+          state: "expected",
+          openedAt: iso(-2 * HOUR),
+          slot: {
+            identity: "daily.UTC.2026-12-21 08:00",
+            at: iso(options.second ?? -HOUR),
+          },
+        },
+      ],
+      step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
+      round: {
+        date: "2026-12-21",
+        zone: "UTC",
+        opensAt: iso(-2 * HOUR),
+        deadlineAt: iso(options.deadline ?? -HOUR / 2),
+        cutAt: iso(20 * HOUR),
+        status: "open",
+        gapDates: ["2026-12-19", "2026-12-20"],
+        extra: [],
+      },
+      ...options.patch,
+    });
+  }
+
+  function routineBoard(missed: "skip" | "latest" | "ask"): RoutineBoard {
+    const scheduled = (id: string, name: string, time: string): Routine => ({
+      ...routine(id, name),
+      schedule: { kind: "daily", times: [time], zone: "UTC", missed },
+    });
+    return {
+      routines: [
+        scheduled("routine-1", "Daily survey", "07:00"),
+        scheduled("routine-2", "Weekly digest", "08:00"),
+      ],
+      occurrences: [],
+      webhook: { origin: null, error: null },
+      started: true,
+      revision: 1,
+    };
+  }
+
+  async function openRound(): Promise<HTMLElement> {
+    await fireEvent.click(await screen.findByRole("button", { name: "Runs of After the survey" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Open the round dec 21" }));
+    return screen.findByRole("region", { name: "Run of After the survey" });
+  }
+
+  it("lists a round with what is missing, and closes it without step after the deadline", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    runs = [round()];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    expect(await screen.findByText(/Last round: Dec 21 · Incomplete · 1 of 2/)).toBeVisible();
+    await fireEvent.click(await screen.findByRole("button", { name: "Runs of After the survey" }));
+    const row = screen
+      .getByRole("region", { name: "Runs" })
+      .querySelector('[data-run-id="round-1"]') as HTMLElement;
+    expect(row).toHaveTextContent("Round Dec 21");
+    expect(within(row).getByTestId("workflow-round-progress-round-1")).toHaveTextContent(
+      "1 of 2 — missing “Weekly digest” · version 1",
+    );
+    expect(within(row).getByTestId("workflow-run-state-round-1")).toHaveTextContent("Incomplete");
+
+    await fireEvent.click(within(row).getByRole("button", { name: "Open the round dec 21" }));
+    const view = await screen.findByRole("region", { name: "Run of After the survey" });
+    expect(within(view).getByTestId("workflow-round-progress")).toHaveTextContent(
+      "1 of 2 — missing “Weekly digest”",
+    );
+    expect(within(view).getByTestId("workflow-round-incomplete")).toHaveTextContent(
+      /Incomplete — waiting until the next round opens/,
+    );
+    expect(within(view).getByTestId("workflow-round-gap")).toHaveTextContent(
+      "No round on Sat, Dec 19 or Sun, Dec 20: Bastion was closed when they were due.",
+    );
+    const inputs = within(view).getAllByTestId("workflow-run-input");
+    expect(within(inputs[1]).getByTestId("workflow-run-input-state")).toHaveTextContent(
+      "Missed while Bastion was closed",
+    );
+    expect(inputs[1]).toHaveTextContent("skips runs missed while Bastion is closed");
+    expect(inputs[1]).toHaveTextContent(/Scheduled\d{2}:\d{2} \(UTC\)/);
+
+    await fireEvent.click(within(view).getByRole("button", { name: "Close without step" }));
+    await waitFor(() =>
+      expect(window.openbot.workflows.closeRound).toHaveBeenCalledWith("round-1"),
+    );
+  });
+
+  it("shows the effect of each missed-run policy, and a source still scheduled", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    runs = [round()];
+    renderPanel({ routineBoard: routineBoard("latest") });
+    let view = await openRound();
+    expect(view).toHaveTextContent("runs only its most recent missed run");
+    cleanupRender();
+
+    runs = [round()];
+    const asked = routineBoard("ask");
+    asked.routines[1].missed = {
+      count: 1,
+      from: Date.parse(runs[0].inputs[1].slot?.at ?? ""),
+      to: Date.parse(runs[0].inputs[1].slot?.at ?? ""),
+      identity: "daily.UTC.2026-12-21 08:00",
+    };
+    renderPanel({ routineBoard: asked });
+    view = await openRound();
+    expect(view).toHaveTextContent("choose Run now in Routines");
+    cleanupRender();
+
+    // Before the deadline, with B still to come: waiting, nothing to close.
+    runs = [round({ deadline: 2 * HOUR, second: HOUR })];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    view = await openRound();
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent(
+      "Waiting for the routine",
+    );
+    expect(within(view).queryByRole("button", { name: "Close without step" })).toBeNull();
+    expect(within(view).getAllByTestId("workflow-run-input-state")[1]).toHaveTextContent(
+      /^Scheduled \d{2}:\d{2}$/,
+    );
+  });
+
+  it("shows an archived round with what arrived too late", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    const archived = round();
+    archived.round = {
+      ...(archived.round as NonNullable<WorkflowRun["round"]>),
+      status: "archived",
+      closedAt: iso(0),
+      gapDates: undefined,
+      extra: [
+        {
+          routineId: "routine-2",
+          occurrenceId: "late",
+          identity: "daily.UTC.2026-12-21 08:00",
+          trigger: "schedule",
+          at: iso(0),
+          why: "archived",
+        },
+      ],
+    };
+    runs = [archived];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    const view = await openRound();
+    expect(view).toHaveTextContent("Archived as incomplete");
+    expect(view).toHaveTextContent("No step ran and no e-mail was sent.");
+    expect(view).toHaveTextContent("“Weekly digest” also arrived (schedule, ");
+    expect(view).toHaveTextContent("only recorded: the round was archived");
+    expect(within(view).queryByRole("button", { name: "Close without step" })).toBeNull();
+    expect(within(view).queryByTestId("workflow-round-gap")).toBeNull();
   });
 });
 

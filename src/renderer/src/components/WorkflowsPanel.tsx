@@ -1,12 +1,14 @@
 import { createEffect, createMemo, createSignal, For, Index, onMount, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
-import type { DailySchedule, Routine } from "../../../shared/routines";
+import type { DailySchedule, Routine, RoutineBoard } from "../../../shared/routines";
 import {
   defaultRoundSettings,
   describeNextRound,
   type NamedRoundSource,
   roundPlan,
+  roundProgressLabel,
   roundSourceIssue,
+  roundTitle,
 } from "../../../shared/workflow-rounds";
 import {
   activationBlock,
@@ -46,6 +48,11 @@ interface WorkflowsPanelProps {
   bots: WorkflowAgent[];
   /** Every routine; null while they load. */
   routines: Routine[] | null;
+  /**
+   * The routines with their occurrences: what a round shows of a source that has not arrived
+   * (scheduled, awaiting approval, missed while Bastion was closed…).
+   */
+  routineBoard?: RoutineBoard | null;
   board: WorkflowBoard | null;
   onBoardChange: (board: WorkflowBoard) => void;
   /** The connected Gmail account; null when none is connected. */
@@ -155,6 +162,12 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
     const id = openRunId();
     return id ? (allRuns().find((run) => run.id === id) ?? null) : null;
   });
+  /** The listed workflow waits for several routines: its runs are rounds. */
+  const listedWaitsForAll = () => {
+    const listed = workflows().find((workflow) => workflow.id === runsOf());
+    const definition = listed?.active ?? listed?.draft;
+    return Boolean(definition && definition.inputs.length > 1);
+  };
   const runsTitle = () => {
     const id = runsOf();
     return (
@@ -400,9 +413,22 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
   function describeLastRun(workflow: Workflow): string {
     const run = props.board ? lastRun(props.board, workflow.id) : null;
     if (!run) return "No runs yet";
+    if (run.round) {
+      return `Last round: ${roundTitle(run.round).replace(/^Round /, "")} · ${
+        WORKFLOW_RUN_STATE_LABELS[stateOf(run)]
+      } · ${roundProgressLabel(run)}`;
+    }
     return `Last run: ${WORKFLOW_RUN_STATE_LABELS[stateOf(run)]} · ${new Date(
       run.createdAt,
     ).toLocaleString()}`;
+  }
+
+  /** Ends an incomplete round without its step: no step, no e-mail. */
+  async function closeRound(target: WorkflowRun): Promise<void> {
+    await act(
+      () => window.openbot.workflows.closeRound(target.id),
+      "Bastion could not close this round.",
+    );
   }
 
   /** Retries only the step: the routine is not triggered. */
@@ -469,7 +495,9 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                       when={listedRuns().length}
                       fallback={
                         <p class="connections-empty">
-                          No runs yet. A run opens when the routine gets its agent's reply.
+                          {listedWaitsForAll()
+                            ? "No rounds yet. A round opens at the first scheduled time of a day all the routines run."
+                            : "No runs yet. A run opens when the routine gets its agent's reply."}
                         </p>
                       }
                     >
@@ -478,13 +506,30 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                           {(run) => (
                             <li class="connection-row routine-row" data-run-id={run.id}>
                               <span class="connection-copy">
-                                <strong>{formatRunTime(run.createdAt)}</strong>
-                                <small>
-                                  {capitalized(runRoutinesLabel(run))} · version{" "}
-                                  {run.version.number}
-                                </small>
+                                <Show
+                                  when={run.round}
+                                  fallback={
+                                    <>
+                                      <strong>{formatRunTime(run.createdAt)}</strong>
+                                      <small>
+                                        {capitalized(runRoutinesLabel(run))} · version{" "}
+                                        {run.version.number}
+                                      </small>
+                                    </>
+                                  }
+                                >
+                                  {(round) => (
+                                    <>
+                                      <strong>{roundTitle(round())}</strong>
+                                      <small data-testid={`workflow-round-progress-${run.id}`}>
+                                        {roundProgressLabel(run)} · version {run.version.number}
+                                      </small>
+                                    </>
+                                  )}
+                                </Show>
                                 <Show
                                   when={
+                                    run.round?.reason ??
                                     run.inputs.find((input) => input.reason)?.reason ??
                                     run.step.reason
                                   }
@@ -502,7 +547,11 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                                 <button
                                   type="button"
                                   class="mac-permission-action"
-                                  aria-label={`Open the run of ${formatRunTime(run.createdAt)}`}
+                                  aria-label={
+                                    run.round
+                                      ? `Open the ${roundTitle(run.round).toLowerCase()}`
+                                      : `Open the run of ${formatRunTime(run.createdAt)}`
+                                  }
                                   onClick={() => setOpenRunId(run.id)}
                                 >
                                   Open run
@@ -540,6 +589,8 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                     onRetryStep={(target) => void retryStep(target)}
                     retryBlocked={retryStepBlock(run(), workflows())}
                     onStopStep={(target) => void stopStep(target)}
+                    routineBoard={props.routineBoard ?? null}
+                    onCloseRound={(target) => void closeRound(target)}
                   />
                 )}
               </Show>

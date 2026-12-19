@@ -293,6 +293,11 @@ export interface WorkflowDesktopApi {
    * the run.
    */
   stopStep(runId: string): Promise<WorkflowRun>;
+  /**
+   * Closes a round still missing a reply after its deadline, without its step: no step, no
+   * e-mail. A reply that arrives later is only recorded.
+   */
+  closeRound(runId: string): Promise<WorkflowRun>;
   /** The chat of one step session (same message shapes as an agent conversation). */
   session(sessionId: string): Promise<ConversationSnapshot>;
 }

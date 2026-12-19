@@ -17,6 +17,7 @@ export interface WorkflowIpcDependencies {
     | "remove"
     | "retryStep"
     | "stopStep"
+    | "closeRound"
   >;
   /** The chat of one step session. */
   session: (sessionId: string) => Promise<ConversationSnapshot>;
@@ -41,6 +42,9 @@ export function registerWorkflowHandlers(deps: WorkflowIpcDependencies): void {
   handle(IPC_CHANNELS.workflowsRemove, (id) => service.remove(requireId(id, "workflowId")));
   handle(IPC_CHANNELS.workflowsRetryStep, (runId) => service.retryStep(requireId(runId, "runId")));
   handle(IPC_CHANNELS.workflowsStopStep, (runId) => service.stopStep(requireId(runId, "runId")));
+  handle(IPC_CHANNELS.workflowsCloseRound, (runId) =>
+    service.closeRound(requireId(runId, "runId")),
+  );
   handle(IPC_CHANNELS.workflowsSession, (sessionId) =>
     deps.session(requireId(sessionId, "sessionId")),
   );
