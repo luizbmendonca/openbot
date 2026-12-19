@@ -17,6 +17,7 @@ import {
   retryStepBlock,
   runRoutinesLabel,
   runState,
+  runStateLabel,
   sameDefinition,
   WORKFLOW_APP_OPEN_NOTICE,
   WORKFLOW_DRAFT_PROBLEMS,
@@ -24,7 +25,6 @@ import {
   WORKFLOW_INPUTS_MAX,
   WORKFLOW_NAME_MAX,
   WORKFLOW_REVIEW_REASONS,
-  WORKFLOW_RUN_STATE_LABELS,
   WORKFLOW_STATE_LABELS,
   type Workflow,
   type WorkflowBoard,
@@ -432,11 +432,12 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
     const run = props.board ? lastRun(props.board, workflow.id) : null;
     if (!run) return "No runs yet";
     if (run.round) {
-      return `Last round: ${roundTitle(run.round).replace(/^Round /, "")} · ${
-        WORKFLOW_RUN_STATE_LABELS[stateOf(run)]
-      } · ${roundProgressLabel(run)}`;
+      return `Last round: ${roundTitle(run.round).replace(/^Round /, "")} · ${runStateLabel(
+        run,
+        stateOf(run),
+      )} · ${roundProgressLabel(run)}`;
     }
-    return `Last run: ${WORKFLOW_RUN_STATE_LABELS[stateOf(run)]} · ${new Date(
+    return `Last run: ${runStateLabel(run, stateOf(run))} · ${new Date(
       run.createdAt,
     ).toLocaleString()}`;
   }
@@ -567,7 +568,7 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                                 class={`connection-state workflow-run-state-${stateOf(run)}`}
                                 data-testid={`workflow-run-state-${run.id}`}
                               >
-                                {WORKFLOW_RUN_STATE_LABELS[stateOf(run)]}
+                                {runStateLabel(run, stateOf(run))}
                               </span>
                               <span class="routine-row-actions">
                                 <button

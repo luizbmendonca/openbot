@@ -15,6 +15,7 @@ import {
   parseDailyIdentity,
   type RoundSource,
   referenceDate,
+  rerunSourceBlock,
   roundOfOccurrence,
   roundPlan,
   roundProgressLabel,
@@ -453,6 +454,9 @@ describe("roundOfOccurrence", () => {
 
 describe("round words and the source view", () => {
   const slotAt = "2026-12-21T08:00:00.000Z";
+  /** Long after the slot's grace. */
+  const slotLater = "2026-12-21T09:00:00.000Z";
+  const monday = { date: "2026-12-21", zone: "UTC" };
   const expected = {
     routineId: "r2",
     state: "expected" as const,
@@ -502,7 +506,7 @@ describe("round words and the source view", () => {
 
   it("reads a source not arrived yet from its routine", () => {
     const view = (b: ReturnType<typeof board> | null, now: string) =>
-      roundSourceView(expected, b, "UTC", at(now));
+      roundSourceView(expected, b, monday, at(now));
     expect(view(board(), "2026-12-21T07:30:00.000Z")).toEqual({
       kind: "scheduled",
       label: "Scheduled 08:00",
@@ -538,6 +542,97 @@ describe("round words and the source view", () => {
           ?.kind,
       ).toBe(kind);
     }
-    expect(roundSourceView({ ...expected, state: "waiting" }, board(), "UTC", 0)).toBeNull();
+    expect(roundSourceView({ ...expected, state: "waiting" }, board(), monday, 0)).toBeNull();
+  });
+
+  it("counts a reply that came once the round was over as recorded only", () => {
+    const inputs = [
+      { routineName: "Prices", state: "completed" as const },
+      { routineName: "Stock", state: "completed" as const, afterRound: "closed" as const },
+    ];
+    expect(roundProgressLabel({ inputs } as never)).toBe("1 of 2 — missing “Stock”");
+  });
+
+  describe("what the routine's current state says of a missing source", () => {
+    const run = (input: typeof expected = expected) => ({
+      round: { status: "open", zone: "UTC", date: "2026-12-21" } as never,
+      inputs: [{ ...input, routineName: "Stock" } as never],
+    });
+    const routineWith = (patch: Partial<Routine>) => ({
+      routines: [{ ...board().routines[0], ...patch } as Routine],
+      occurrences: [] as Occurrence[],
+    });
+    const check = (b: ReturnType<typeof routineWith>, now: string) => ({
+      view: roundSourceView(expected, b, monday, at(now)),
+      block: rerunSourceBlock(run(), "r2", b, at(now)),
+    });
+
+    it("follows a time changed during the round: no Run again while the new time is to come", () => {
+      const later = routineWith({
+        schedule: daily("08:30"),
+        updatedAt: "2026-12-21T07:50:00.000Z",
+      });
+      const before = check(later, "2026-12-21T08:10:00.000Z");
+      expect(before.view).toMatchObject({ kind: "scheduled", label: "Scheduled 08:30" });
+      expect(before.block).toBe("The routine is scheduled at 08:30. Wait for it.");
+      // Its run at the new time shows as the source's.
+      const arrived = {
+        ...later,
+        occurrences: [occurrence("daily.UTC.2026-12-21 08:30", "delivering")],
+      };
+      expect(check(arrived, "2026-12-21T08:31:00.000Z")).toEqual({
+        view: { kind: "delivering", label: "Being delivered to its agent" },
+        block: "The routine's run for this round is on its way.",
+      });
+      // Within the grace of the new time it is due, not missed.
+      expect(check(later, "2026-12-21T08:31:00.000Z").view?.kind).toBe("due");
+    });
+
+    it("says a time changed after it passed did not run, and offers Run again at once", () => {
+      const earlier = routineWith({
+        schedule: daily("07:45"),
+        updatedAt: "2026-12-21T08:10:00.000Z",
+      });
+      const result = check(earlier, "2026-12-21T08:11:00.000Z");
+      expect(result.view).toMatchObject({ kind: "not-run", label: "Not run" });
+      expect(result.view?.detail).toContain("changed to 07:45 after that time had passed");
+      expect(result.block).toBeNull();
+    });
+
+    it("says a routine no longer scheduled that day is not scheduled, and offers Run again", () => {
+      // 2026-12-21 is a Monday; the routine now runs on Tuesdays only.
+      const moved = check(routineWith({ schedule: daily("08:00", "UTC", [2]) }), slotLater);
+      expect(moved.view).toMatchObject({ kind: "unscheduled", label: "Not scheduled" });
+      expect(moved.block).toBeNull();
+      const ends = check(
+        routineWith({ endsAt: at("2026-12-21T07:59:00.000Z") }),
+        "2026-12-21T07:30:00.000Z",
+      );
+      expect(ends.view).toMatchObject({ kind: "unscheduled" });
+      expect(ends.view?.detail).toContain("ends before its time");
+    });
+
+    it("never claims a closed-app miss, nor offers Run again, for a routine that cannot run", () => {
+      const cases: Array<[ReturnType<typeof routineWith>, string, string]> = [
+        [routineWith({ ownerDeleted: true }), "Agent deleted", "agent was deleted"],
+        [
+          routineWith({ endsAt: at("2026-12-21T08:30:00.000Z") }),
+          "Schedule ended",
+          "schedule has ended",
+        ],
+        [{ routines: [], occurrences: [] }, "Routine deleted", "no longer exists"],
+      ];
+      for (const [b, label, reason] of cases) {
+        const result = check(b, slotLater);
+        expect(result.view).toMatchObject({ kind: "unavailable", label });
+        expect(result.block).toContain(reason);
+      }
+    });
+
+    it("still says a slot of an unchanged schedule was missed while Bastion was closed", () => {
+      const result = check(routineWith({ updatedAt: "2026-12-20T12:00:00.000Z" }), slotLater);
+      expect(result.view?.label).toBe("Missed while Bastion was closed");
+      expect(result.block).toBeNull();
+    });
   });
 });

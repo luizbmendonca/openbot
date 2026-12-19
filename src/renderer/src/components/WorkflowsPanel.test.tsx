@@ -1528,7 +1528,7 @@ describe("WorkflowsPanel rounds", () => {
     renderPanel({ routineBoard: routineBoard("skip") });
     view = await openRound();
     expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent(
-      "Waiting for the routine",
+      "Waiting for the routines",
     );
     expect(within(view).queryByRole("button", { name: "Close without step" })).toBeNull();
     expect(within(view).getAllByTestId("workflow-run-input-state")[1]).toHaveTextContent(
@@ -1613,6 +1613,74 @@ describe("WorkflowsPanel rounds", () => {
     expect(view).toHaveTextContent("only recorded: the round was archived");
     expect(within(view).queryByRole("button", { name: "Close without step" })).toBeNull();
     expect(within(view).queryByTestId("workflow-round-gap")).toBeNull();
+  });
+
+  it("shows a reply that came once the round was closed as only recorded, not counted", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    const closed = round();
+    closed.round = {
+      ...(closed.round as NonNullable<WorkflowRun["round"]>),
+      status: "closed",
+      closedAt: iso(-HOUR / 4),
+      gapDates: undefined,
+    };
+    closed.inputs[1] = {
+      ...closed.inputs[1],
+      occurrenceId: "occurrence-2",
+      trigger: "schedule",
+      state: "completed",
+      endedAt: iso(0),
+      replyMessageId: "reply-2",
+      text: "Too late.",
+      afterRound: "closed",
+    };
+    runs = [closed];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    const view = await openRound();
+    expect(within(view).getByTestId("workflow-round-progress")).toHaveTextContent(
+      "1 of 2 — missing “Weekly digest”",
+    );
+    expect(within(view).getByTestId("workflow-run-after-round")).toHaveTextContent(
+      "This reply came after the round was closed. It is only recorded: it did not count for this round.",
+    );
+    expect(within(view).queryByTestId("workflow-run-after-deadline")).toBeNull();
+    expect(within(view).getByTestId("workflow-run-step")).toHaveTextContent("Not started");
+    expect(within(view).queryByRole("button", { name: /again for this round/ })).toBeNull();
+  });
+
+  it("words a round's waiting step for several routines", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    const working = round({ deadline: 2 * HOUR });
+    working.inputs[1] = {
+      ...working.inputs[1],
+      occurrenceId: "occurrence-2",
+      trigger: "schedule",
+      state: "waiting",
+    };
+    runs = [working];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    const view = await openRound();
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent(
+      "Waiting for the routines",
+    );
+    expect(within(view).getByTestId("workflow-run-step")).toHaveTextContent(
+      "Waiting for the routines' replies",
+    );
+  });
+
+  it("never says Missed while Bastion was closed of a routine whose agent was deleted", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    runs = [round()];
+    const board = routineBoard("skip");
+    board.routines[1].ownerDeleted = true;
+    renderPanel({ routineBoard: board });
+    const view = await openRound();
+    const source = within(view).getAllByTestId("workflow-run-input")[1];
+    expect(within(source).getByTestId("workflow-run-input-state")).toHaveTextContent(
+      "Agent deleted",
+    );
+    expect(source).not.toHaveTextContent("Missed while Bastion was closed");
+    expect(within(view).queryByRole("button", { name: /again for this round/ })).toBeNull();
   });
 });
 

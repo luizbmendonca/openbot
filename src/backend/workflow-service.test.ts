@@ -1326,22 +1326,26 @@ describe("WorkflowService runs", () => {
       await service.settleInput(run.sourceKey, { state: "failed", reason: "r", whoActs: "w" });
       await service.idle();
     };
-    // The history fills: the oldest run leaves, and both of its sessions with it.
-    for (let index = 0; index < MAX_FINISHED_RUNS - 1; index += 1) await fail();
+    // The history fills: the oldest run leaves, and both of its sessions with it. The newest
+    // complete result ("other") is the workflow's last one, kept apart from the cap.
+    for (let index = 0; index < MAX_FINISHED_RUNS; index += 1) await fail();
     expect(service.getRun(first.id)).toBeNull();
     expect(forgotten).toEqual([[firstSession, secondSession]]);
     expect(await saved(firstSession)).toBe(false);
     expect(await saved(secondSession)).toBe(false);
     expect(await saved(otherSession)).toBe(true);
 
-    // Deleting fails: the run still leaves, and the update does not fail.
+    // A newer result takes the place of "other", which then leaves. Deleting fails: the run
+    // still leaves, and the update does not fail.
     failForget = true;
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    await fail();
+    const newest = await replied(service);
+    steps.end(newest.step.sessionId as string, { status: "completed", text: "ok" });
+    await service.idle();
     errors.mockRestore();
     expect(service.getRun(other.id)).toBeNull();
     expect(forgotten[1]).toEqual([otherSession]);
-    expect(service.board().runs).toHaveLength(MAX_FINISHED_RUNS);
+    expect(service.board().runs).toHaveLength(MAX_FINISHED_RUNS + 1);
   }, 30_000);
 
   it("never drops a completed run whose result is still to be handed to the e-mail", async () => {
@@ -1363,11 +1367,19 @@ describe("WorkflowService runs", () => {
     expect(service.completedRuns().map((run) => run.id)).toEqual([first.id]);
     expect(service.board().runs).toHaveLength(MAX_FINISHED_RUNS + 1);
 
-    // Once its send exists the run is like any other finished run.
+    // Once its send exists the run is like any other finished run, except that it is the
+    // workflow's last complete result: that one stays for Results.
     now += 1_000;
     await service.emailHandedOver(first.id);
     await service.emailHandedOver(first.id);
+    expect(service.getRun(first.id)).toMatchObject({ result: { text: "The result." } });
+    expect(service.board().runs).toHaveLength(MAX_FINISHED_RUNS + 1);
+    // A newer result takes its place, and then it leaves the history.
+    const second = await replied(service);
+    steps.end(second.step.sessionId as string, { status: "completed", text: "Newer." });
+    await service.idle();
+    await service.emailHandedOver(second.id);
     expect(service.getRun(first.id)).toBeNull();
-    expect(service.board().runs).toHaveLength(MAX_FINISHED_RUNS);
+    expect(service.getRun(second.id)).toMatchObject({ result: { text: "Newer." } });
   });
 });

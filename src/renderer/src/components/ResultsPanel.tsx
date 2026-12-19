@@ -4,7 +4,7 @@ import { roundProgressLabel, roundState, roundTitle } from "../../../shared/work
 import {
   retryStepBlock,
   runState,
-  WORKFLOW_RUN_STATE_LABELS,
+  runStateLabel,
   type WorkflowBoard,
   type WorkflowRun,
   type WorkflowRunInput,
@@ -151,7 +151,7 @@ export function ResultsPanel(props: ResultsPanelProps) {
                       </small>
                     </div>
                     <span class={`connection-state workflow-run-state-${stateOf(run)}`}>
-                      {WORKFLOW_RUN_STATE_LABELS[stateOf(run)]}
+                      {runStateLabel(run, stateOf(run))}
                     </span>
                   </div>
                   <Show

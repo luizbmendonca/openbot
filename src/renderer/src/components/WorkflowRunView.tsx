@@ -13,14 +13,13 @@ import {
   timeIn,
 } from "../../../shared/workflow-rounds";
 import {
-  allInputsCompleted,
   canRetryStep,
   canStopStep,
   runState,
+  runStateLabel,
   stepQueuePosition,
+  stepStateLabel,
   WORKFLOW_INPUT_STATE_LABELS,
-  WORKFLOW_RUN_STATE_LABELS,
-  WORKFLOW_STEP_STATE_LABELS,
   type WorkflowRound,
   type WorkflowRun,
   type WorkflowRunInput,
@@ -107,7 +106,7 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
   const round = () => run().round ?? null;
   const zone = () => round()?.zone ?? "UTC";
   const view = (input: WorkflowRunInput) =>
-    roundSourceView(input, props.routineBoard ?? null, zone(), now());
+    roundSourceView(input, props.routineBoard ?? null, round(), now());
   const routineName = (routineId: string) =>
     run().inputs.find((input) => input.routineId === routineId)?.routineName ?? "a routine";
   const agent = (botId: string) => props.agentName(botId) ?? "Deleted agent";
@@ -123,8 +122,6 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
     if (props.agentName(input.botId) === null) return "The routine's agent was deleted.";
     return null;
   };
-  const anyWaiting = () => run().inputs.some((input) => input.state === "waiting");
-  const stepNotStarted = () => !allInputsCompleted(run()) && run().step.state === "pending";
 
   return (
     <section
@@ -144,7 +141,7 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
           class={`connection-state workflow-run-state-${state()}`}
           data-testid="workflow-run-state"
         >
-          {WORKFLOW_RUN_STATE_LABELS[state()]}
+          {runStateLabel(run(), state())}
         </span>
       </header>
 
@@ -259,11 +256,19 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                 When the agent's turn started is not recorded. The last time is when this workflow
                 learned how the routine's turn ended.
               </p>
-              <Show when={input.afterDeadline}>
+              <Show when={input.afterDeadline && !input.afterRound}>
                 <p class="connections-note" data-testid="workflow-run-after-deadline">
                   This reply came after the deadline. The round was still waiting, so it counted,
                   once.
                 </p>
+              </Show>
+              <Show when={input.afterRound}>
+                {(over) => (
+                  <p class="connections-note" data-testid="workflow-run-after-round">
+                    This reply came after the round was {over()}. It is only recorded: it did not
+                    count for this round.
+                  </p>
+                )}
               </Show>
               <Show when={input.previous?.length}>
                 <ul class="workflow-run-attempts" aria-label="Earlier attempts of this routine">
@@ -335,9 +340,7 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
           <div class="workflow-run-line-top">
             <h3>Step · ask {agent(run().step.botId)}</h3>
             <span class={`connection-state workflow-line-state-${run().step.state}`}>
-              {stepNotStarted() && !anyWaiting()
-                ? "Not started"
-                : WORKFLOW_STEP_STATE_LABELS[run().step.state]}
+              {stepStateLabel(run())}
             </span>
           </div>
           <dl class="workflow-run-facts">

@@ -553,8 +553,8 @@ describe("WorkflowEmailBridge", () => {
       state: "sent",
       text: RESULT,
     });
-    // Handed over: the run now leaves the history like any other, and nothing is sent again.
-    expect(second.workflows.getRun(run.id)).toBeNull();
+    // Handed over: it stays only as the workflow's last complete result, and nothing is sent again.
+    expect(second.workflows.getRun(run.id)).toMatchObject({ result: { text: RESULT } });
     const third = await open();
     await third.sweep();
     expect(gmail.accepted).toHaveLength(1);

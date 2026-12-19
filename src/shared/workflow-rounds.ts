@@ -11,7 +11,12 @@ import {
   wallOfDate,
   weekdayOf,
 } from "./schedule-time";
-import type { WorkflowRoundSettings, WorkflowRun, WorkflowRunInput } from "./workflows";
+import type {
+  WorkflowRound,
+  WorkflowRoundSettings,
+  WorkflowRun,
+  WorkflowRunInput,
+} from "./workflows";
 
 /**
  * Rounds of a workflow that waits for several routines. A round gathers, for one date in the
@@ -613,9 +618,12 @@ export function roundTitle(round: { date: string }): string {
   return `Round ${formatRoundDate(round.date, false)}`;
 }
 
-/** "1 of 2 — missing “Stock”", or "2 of 2" once every reply came. */
+/**
+ * "1 of 2 — missing “Stock”", or "2 of 2" once every reply came. A reply that came once the round
+ * was closed or archived (afterRound) is only recorded: it is missing, as in roundProgress.
+ */
 export function roundProgressLabel(run: Pick<WorkflowRun, "inputs">): string {
-  const missing = run.inputs.filter((input) => input.state !== "completed");
+  const missing = run.inputs.filter((input) => input.state !== "completed" || input.afterRound);
   const counts = `${run.inputs.length - missing.length} of ${run.inputs.length}`;
   if (!missing.length) return counts;
   return `${counts} — missing ${missing.map((input) => `“${input.routineName}”`).join(", ")}`;
@@ -686,6 +694,9 @@ export interface RoundSourceView {
     | "delivery-failed"
     | "cancelled"
     | "missed"
+    | "not-run"
+    | "unscheduled"
+    | "unavailable"
     | "rerun-requested"
     | "rerun-failed";
   label: string;
@@ -724,19 +735,88 @@ function occurrenceView(occurrence: Occurrence, rerun: boolean): RoundSourceView
   }
 }
 
+/** True once a routine's schedule has ended (as the scheduler counts it). */
+function routineHasEnded(routine: Pick<Routine, "endsAt">, now: number): boolean {
+  return routine.endsAt !== null && routine.endsAt !== undefined && now >= routine.endsAt;
+}
+
+/** What the routine's current schedule expects of a source on its round's date. */
+type ExpectedSlot =
+  /** Its slot: the one recorded when the round opened, or the new one if its time changed since. */
+  | { kind: "slot"; identity: string; at: number; moved: boolean }
+  /** No run on that date: the schedule changed ("moved"), or it ends before the slot ("ends"). */
+  | { kind: "none"; why: "moved" | "ends" };
+
+/**
+ * The slot the routine's current schedule gives a source on its round's date. A routine whose
+ * time was changed after the round opened runs at its new time, and that run fills the source
+ * (see roundArrivals in the service); one changed to another weekday or another kind of schedule
+ * has no run that date. A schedule this runtime cannot read keeps the recorded slot.
+ */
+function expectedSlot(
+  input: Pick<WorkflowRunInput, "routineId"> & { slot: { identity: string; at: string } },
+  routine: Pick<Routine, "schedule" | "endsAt">,
+  round: Pick<WorkflowRound, "date" | "zone">,
+): ExpectedSlot {
+  const recorded: ExpectedSlot = {
+    kind: "slot",
+    identity: input.slot.identity,
+    at: Date.parse(input.slot.at),
+    moved: false,
+  };
+  const { schedule } = routine;
+  let found: ExpectedSlot = recorded;
+  if (schedule?.kind !== "daily") {
+    found = { kind: "none", why: "moved" };
+  } else if (schedule.times.length === 1) {
+    try {
+      const slot = slotOnReferenceDate(
+        { routineId: input.routineId, schedule },
+        round.date,
+        round.zone,
+      );
+      found = !slot
+        ? { kind: "none", why: "moved" }
+        : slot.identity === recorded.identity
+          ? recorded
+          : { kind: "slot", identity: slot.identity, at: slot.instant, moved: true };
+    } catch {
+      found = recorded;
+    }
+  }
+  // No slot comes due at or after the end date.
+  if (found.kind === "slot" && routine.endsAt != null && routine.endsAt <= found.at) {
+    return { kind: "none", why: "ends" };
+  }
+  return found;
+}
+
+/** True when the routine asks whether to run a missed run that is this slot. */
+function askPending(routine: Pick<Routine, "missed">, identities: string[], at: number): boolean {
+  const missed = routine.missed;
+  return Boolean(
+    missed && (identities.includes(missed.identity) || (missed.from <= at && at <= missed.to)),
+  );
+}
+
 /**
  * What the routines tell of a round's source that has no occurrence yet ("expected"): scheduled,
  * awaiting approval, being delivered, delivery failed, missed while Bastion was closed (with the
- * effect of the routine's policy), or the state of a "Run again". Read through the slot identity,
- * manual.<requestId> and routine.missed; never stored. Null for a source that has its occurrence.
+ * effect of the routine's policy), not run because its time changed after it passed, not
+ * scheduled that date any more, unavailable (routine or agent deleted, schedule ended), or the
+ * state of a "Run again". Read through the slot identity, the routine's current schedule,
+ * manual.<requestId> and routine.missed; never stored. "Missed while Bastion was closed" is said
+ * only of a slot the current schedule still has, past its grace, with nothing of it on the
+ * routines' board. Null for a source that has its occurrence.
  */
 export function roundSourceView(
   input: Pick<WorkflowRunInput, "routineId" | "state" | "slot" | "rerun">,
   board: Pick<RoutineBoard, "routines" | "occurrences"> | null,
-  zone: string,
+  round: Pick<WorkflowRound, "date" | "zone"> | null,
   now: number,
 ): RoundSourceView | null {
-  if (input.state !== "expected") return null;
+  if (input.state !== "expected" || !round) return null;
+  const zone = round.zone;
   const mine = board?.occurrences.filter((item) => item.routineId === input.routineId) ?? [];
   if (input.rerun) {
     if (input.rerun.error) {
@@ -752,17 +832,74 @@ export function roundSourceView(
   if (!slot) return null;
   const occurrence = mine.find((item) => item.identity === slot.identity);
   if (occurrence) return occurrenceView(occurrence, false);
-  const at = Date.parse(slot.at);
-  if (at > now) return { kind: "scheduled", label: `Scheduled ${timeIn(at, zone)}` };
-  const routine = board?.routines.find((candidate) => candidate.id === input.routineId);
-  const missed = routine?.missed;
-  if (missed && (missed.identity === slot.identity || (missed.from <= at && at <= missed.to))) {
+  const recordedAt = Date.parse(slot.at);
+  if (!board) {
+    return recordedAt > now
+      ? { kind: "scheduled", label: `Scheduled ${timeIn(recordedAt, zone)}` }
+      : { kind: "due", label: `Due at ${timeIn(recordedAt, zone)}` };
+  }
+  const routine = board.routines.find((candidate) => candidate.id === input.routineId);
+  if (!routine) {
+    return {
+      kind: "unavailable",
+      label: "Routine deleted",
+      detail: "The routine was deleted, so this source cannot arrive.",
+    };
+  }
+  if (routine.ownerDeleted) {
+    return {
+      kind: "unavailable",
+      label: "Agent deleted",
+      detail:
+        "The routine's agent was deleted, so the routine does not run. Choose another agent in Routines.",
+    };
+  }
+  if (routineHasEnded(routine, now)) {
+    return {
+      kind: "unavailable",
+      label: "Schedule ended",
+      detail: "The routine's schedule has ended, so it does not run for this round.",
+    };
+  }
+  const expected = expectedSlot({ ...input, slot }, routine, round);
+  if (expected.kind === "none") {
+    return {
+      kind: "unscheduled",
+      label: "Not scheduled",
+      detail:
+        expected.why === "ends"
+          ? "The routine's schedule ends before its time on this date, so it does not run for this round. Use Run again to fill this source."
+          : "The routine's schedule changed: it no longer runs on this date. Use Run again to fill this source.",
+    };
+  }
+  const at = expected.at;
+  if (expected.moved) {
+    const moved = mine.find((item) => item.identity === expected.identity);
+    if (moved) return occurrenceView(moved, false);
+  }
+  if (at > now) {
+    return {
+      kind: "scheduled",
+      label: `Scheduled ${timeIn(at, zone)}`,
+      ...(expected.moved
+        ? { detail: "The routine's time changed. Its run at the new time counts for this round." }
+        : {}),
+    };
+  }
+  if (askPending(routine, [slot.identity, expected.identity], at)) {
     return { kind: "missed", label: "Missed while Bastion was closed", detail: MISSED_ASK_PENDING };
   }
-  if (now - at < ROUND_MISSED_GRACE_MS || !routine) {
+  if (expected.moved && Date.parse(routine.updatedAt) > at) {
+    return {
+      kind: "not-run",
+      label: "Not run",
+      detail: `The routine's time changed to ${timeIn(at, zone)} after that time had passed, so it did not run for this round. Use Run again to fill this source.`,
+    };
+  }
+  if (now - at < ROUND_MISSED_GRACE_MS) {
     return { kind: "due", label: `Due at ${timeIn(at, zone)}` };
   }
-  const policy = routine.schedule?.missed ?? "skip";
+  const policy = routine.schedule?.kind === "daily" ? routine.schedule.missed : "skip";
   return {
     kind: "missed",
     label: "Missed while Bastion was closed",
@@ -787,7 +924,9 @@ export const RERUN_NOT_TRIGGERED =
  * offered. It is offered while the round is open (past its deadline too) for a source that failed
  * or needs review, or that never arrived although its time passed and nothing of the routine is
  * on its way for it: no occurrence of its slot pending, no question about a missed run, no earlier
- * "Run again" still going. The workflow never runs it by itself.
+ * "Run again" still going, and no run still to come under the routine's current schedule (its time
+ * may have changed since the round opened). Refused when the routine cannot run: it was deleted,
+ * its agent was deleted or its schedule ended. The workflow never runs it by itself.
  */
 export function rerunSourceBlock(
   run: Pick<WorkflowRun, "round" | "inputs">,
@@ -806,6 +945,7 @@ export function rerunSourceBlock(
   const routine = board.routines.find((candidate) => candidate.id === routineId);
   if (!routine) return "The routine no longer exists.";
   if (routine.ownerDeleted) return "The routine's agent was deleted. Choose another in Routines.";
+  if (routineHasEnded(routine, now)) return "The routine's schedule has ended.";
   if (input.state !== "expected") return null;
   // An occurrence this source already took (and Run again replaced) no longer counts.
   const taken = new Set((input.previous ?? []).map((attempt) => attempt.occurrenceId));
@@ -822,19 +962,27 @@ export function rerunSourceBlock(
   }
   const slot = input.slot;
   if (!slot) return null;
-  const at = Date.parse(slot.at);
-  if (at > now) return `The routine is scheduled at ${timeIn(at, round.zone)}. Wait for it.`;
-  const scheduled = pending(slot.identity);
+  const expected = expectedSlot({ ...input, slot }, routine, round);
+  const identities = [
+    slot.identity,
+    ...(expected.kind === "slot" && expected.moved ? [expected.identity] : []),
+  ];
+  const scheduled = identities.map(pending).find((item) => item !== undefined);
   if (scheduled?.state === "awaiting-approval") {
     return "The routine's run waits for your approval in Routines.";
   }
   if (scheduled) return "The routine's run for this round is on its way.";
-  const missed = routine.missed;
-  if (missed && (missed.identity === slot.identity || (missed.from <= at && at <= missed.to))) {
+  // The routine's current schedule has no run on this date: nothing else will come.
+  if (expected.kind === "none") return null;
+  const at = expected.at;
+  if (at > now) return `The routine is scheduled at ${timeIn(at, round.zone)}. Wait for it.`;
+  if (askPending(routine, identities, at)) {
     return "The routine asks whether to run its missed run: answer in Routines.";
   }
+  // Its time changed after the new time had passed: that run never comes.
+  if (expected.moved && Date.parse(routine.updatedAt) > at) return null;
   const triggered = board.occurrences.some(
-    (item) => item.routineId === routineId && item.identity === slot.identity,
+    (item) => item.routineId === routineId && identities.includes(item.identity),
   );
   if (!triggered && now - at < ROUND_MISSED_GRACE_MS) {
     return "The routine is due now. Wait a moment.";

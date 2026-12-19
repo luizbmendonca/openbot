@@ -6,6 +6,7 @@ import {
   dueRound,
   RERUN_NOT_TRIGGERED,
   ROUND_CLOSED_BY_YOU,
+  ROUND_MISSED_GRACE_MS,
   type RoundMeeting,
   type RoundSource,
   rerunSourceBlock,
@@ -169,8 +170,11 @@ export class WorkflowService {
   #started = false;
   readonly #roundTickMs: number;
   #roundTimer: ReturnType<typeof setInterval> | null = null;
-  /** Open rounds already announced as past their deadline (only a board event tells it). */
-  readonly #pastDeadline = new Set<string>();
+  /**
+   * Moments of open rounds already announced as passed: a deadline, a source's slot coming due, and
+   * the end of its grace for a missed run (see roundMoments). Only a board event tells them.
+   */
+  readonly #passedMoments = new Set<string>();
   /** "Run again" requests whose routine is being fired now. */
   readonly #firing = new Set<string>();
 
@@ -539,8 +543,9 @@ export class WorkflowService {
    * source expected, recording as gaps the meeting dates before it that never had a round. A round
    * only opens for a workflow that observes now (active, not paused, not asking for review); one
    * already open goes on to its end on its version. Called on start, every ROUND_TICK_MS, when the
-   * routines change and before an occurrence is matched to a round. Crossing a deadline changes
-   * nothing stored: the board is only sent again, so the round shows as incomplete.
+   * routines change and before an occurrence is matched to a round. Crossing a deadline, a source's
+   * slot coming due and the end of its grace for a missed run change nothing stored: the board is
+   * only sent again, so the round shows as incomplete and "Run again" is offered when it applies.
    */
   async tickRounds(): Promise<void> {
     if (!this.#started) return;
@@ -563,22 +568,28 @@ export class WorkflowService {
         (any) => any,
       );
     }
-    const crossed = this.#noticeDeadlines(now);
+    const crossed = this.#noticeMoments(now);
     if (changed || crossed) this.#changed();
   }
 
-  /** True when some round newly passed its deadline since the last look. */
-  #noticeDeadlines(now: number): boolean {
+  /**
+   * True when a moment of an open round newly passed since the last look: what the round shows
+   * then changes with no other event (incomplete, "Due at", Run again offered).
+   */
+  #noticeMoments(now: number): boolean {
     let crossed = false;
-    const open = new Set<string>();
+    const passed = new Set<string>();
     for (const run of this.#store.state.runs) {
       if (run.round?.status !== "open") continue;
-      open.add(run.id);
-      if (Date.parse(run.round.deadlineAt) > now || this.#pastDeadline.has(run.id)) continue;
-      this.#pastDeadline.add(run.id);
-      crossed = true;
+      for (const [key, at] of roundMoments(run, this.#ports.routineOf)) {
+        if (!(at <= now)) continue;
+        passed.add(key);
+        if (this.#passedMoments.has(key)) continue;
+        this.#passedMoments.add(key);
+        crossed = true;
+      }
     }
-    for (const id of this.#pastDeadline) if (!open.has(id)) this.#pastDeadline.delete(id);
+    for (const key of this.#passedMoments) if (!passed.has(key)) this.#passedMoments.delete(key);
     return crossed;
   }
 
@@ -617,7 +628,11 @@ export class WorkflowService {
           if (outcome.state === "completed") {
             input.text = outcome.text;
             input.replyMessageId = outcome.replyMessageId;
-            if (run.round && Date.parse(run.round.deadlineAt) <= Date.parse(stamp)) {
+            // A reply to a round still open counts, even past its deadline. One to a round closed
+            // or archived meanwhile is only recorded: it never fills the round.
+            if (run.round?.status === "closed" || run.round?.status === "archived") {
+              input.afterRound = run.round.status;
+            } else if (run.round && Date.parse(run.round.deadlineAt) <= Date.parse(stamp)) {
               input.afterDeadline = true;
             }
             // The last reply releases the step, in this same write: the round is ready and its
@@ -758,6 +773,7 @@ export class WorkflowService {
         "replyMessageId",
         "text",
         "afterDeadline",
+        "afterRound",
       ] as const) {
         delete input[field];
       }
@@ -1186,16 +1202,31 @@ function isPrunable(run: WorkflowRun): boolean {
   return !(run.result && run.emailKey && !run.emailHandedAt);
 }
 
+/** The newest run with a result of each workflow: its last complete result, kept for Results. */
+function lastResults(runs: readonly WorkflowRun[]): Set<string> {
+  const newest = new Map<string, { id: string; at: string }>();
+  for (const run of runs) {
+    if (run.result === null) continue;
+    const kept = newest.get(run.workflowId);
+    if (!kept || run.result.at >= kept.at)
+      newest.set(run.workflowId, { id: run.id, at: run.result.at });
+  }
+  return new Set([...newest.values()].map((kept) => kept.id));
+}
+
 /**
- * Keeps every open run, every completed run whose e-mail send is not known to exist yet, and the
- * newest MAX_FINISHED_RUNS of the other finished ones. Returns the runs dropped.
+ * Keeps every open run, every completed run whose e-mail send is not known to exist yet, the last
+ * complete result of each workflow (however many runs other workflows or its incomplete rounds
+ * add), and the newest MAX_FINISHED_RUNS of the other finished ones. Returns the runs dropped.
  */
 function prune(state: WorkflowStoreState): WorkflowRun[] {
-  let finished = state.runs.filter(isPrunable).length;
+  const last = lastResults(state.runs);
+  const prunable = (run: WorkflowRun) => isPrunable(run) && !last.has(run.id);
+  let finished = state.runs.filter(prunable).length;
   const dropped: WorkflowRun[] = [];
   if (finished <= MAX_FINISHED_RUNS) return dropped;
   state.runs = state.runs.filter((run) => {
-    if (finished <= MAX_FINISHED_RUNS || !isPrunable(run)) return true;
+    if (finished <= MAX_FINISHED_RUNS || !prunable(run)) return true;
     finished -= 1;
     if (!state.prunedThrough || run.createdAt > state.prunedThrough) {
       state.prunedThrough = run.createdAt;
@@ -1418,6 +1449,43 @@ function roundArrivals(
     found.push({ run, input, why });
   }
   return found;
+}
+
+/**
+ * The moments at which an open round shows otherwise with nothing stored changing, each with its
+ * key: its deadline, and for each source not arrived yet its slot's time (Scheduled → Due) and the
+ * end of the grace after it (Due → missed, Run again offered). The slot is the one recorded and,
+ * when the routine's time changed since, the one its schedule gives the round's date now.
+ */
+function roundMoments(
+  run: WorkflowRun,
+  routineOf: WorkflowPorts["routineOf"],
+): Array<[string, number]> {
+  const round = run.round;
+  if (!round) return [];
+  const moments: Array<[string, number]> = [[`${run.id} deadline`, Date.parse(round.deadlineAt)]];
+  for (const input of run.inputs) {
+    if (input.state !== "expected" || !input.slot || input.rerun) continue;
+    const slots = new Map([[input.slot.identity, Date.parse(input.slot.at)]]);
+    const schedule = routineOf?.(input.routineId)?.schedule;
+    if (schedule?.kind === "daily") {
+      try {
+        const current = slotOnReferenceDate(
+          { routineId: input.routineId, schedule },
+          round.date,
+          round.zone,
+        );
+        if (current) slots.set(current.identity, current.instant);
+      } catch {
+        // A zone this runtime cannot read: only the recorded slot.
+      }
+    }
+    for (const [identity, at] of slots) {
+      const key = `${run.id} ${input.routineId} ${identity}`;
+      moments.push([`${key} due`, at], [`${key} grace`, at + ROUND_MISSED_GRACE_MS]);
+    }
+  }
+  return moments;
 }
 
 /** True when a round expects this daily slot identity of a source (see roundArrivals). */

@@ -349,7 +349,10 @@ function isStoredRunInput(input: unknown): input is WorkflowRunInput {
         optionalString(input.rerun.error))) &&
     (input.previous === undefined ||
       (Array.isArray(input.previous) && input.previous.every(isStoredAttempt))) &&
-    optionalBoolean(input.afterDeadline)
+    optionalBoolean(input.afterDeadline) &&
+    (input.afterRound === undefined ||
+      input.afterRound === "closed" ||
+      input.afterRound === "archived")
   );
 }
 

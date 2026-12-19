@@ -63,9 +63,17 @@ A round gives at most one step session, one result and one e-mail.
 - When the next round opens, a round still incomplete is archived: no step, no e-mail. **Results**
   lists it as incomplete, and the last complete result stays listed below it.
 - A reply that reaches a round already ready, closed or archived is only recorded on the round.
+  So is a reply whose routine was already working when the round was closed or archived: the run
+  shows it, but it does not count ("1 of 2" stays) and no step runs.
 - **Run again** on a source that failed, or that never arrived although its time passed, triggers
   that routine once, by hand; its reply counts for that round. It is offered only while the round is
-  open and nothing of that routine is on its way. The workflow never triggers a routine by itself.
+  open and nothing of that routine is on its way; for a source that never arrived, from three
+  minutes after the routine's time. The workflow never triggers a routine by itself.
+- If a routine's time is changed during a round, its run at the new time counts for that round: the
+  source shows **Scheduled** at the new time, and **Run again** waits for it. A new time that had
+  already passed when it was changed shows **Not run**, and a routine that no longer runs that day
+  shows **Not scheduled**; both offer **Run again**. A routine whose agent was deleted, that was
+  deleted, or whose schedule ended shows that instead, without **Run again**.
 - With Bastion closed at a routine's time, its source shows **Missed while Bastion was closed** with
   what its missed-run policy does: **skip** leaves it missing, **latest** runs only the most recent
   missed run, **ask** waits for your answer in **Routines**. Days on which no round opened because
@@ -105,8 +113,8 @@ A round gives at most one step session, one result and one e-mail.
 | Run **Failed**: "The workflow was removed before this step started." | You removed the workflow while the run waited for the routine's reply or for its turn with the agent. A step already working finishes and keeps its result. | Nothing. The run stays readable under **Removed workflows** in **Workflows**; its step cannot be retried. |
 
 Runs of a workflow you removed are listed under **Removed workflows** in **Workflows**, with the
-reason each one ended. The history keeps the newest 200 finished runs; an older run leaves it with
-its step sessions.
+reason each one ended. The history keeps the newest 200 finished runs, and the last complete result
+of each workflow however many runs follow it; an older run leaves it with its step sessions.
 
 If the result's e-mail cannot be prepared, Results shows **Email: being prepared** and Bastion
 tries again by itself, at the next result and after a short wait. A run still gets one e-mail.

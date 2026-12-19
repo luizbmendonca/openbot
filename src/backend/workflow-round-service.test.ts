@@ -18,6 +18,7 @@ import {
   type WorkflowStepSession,
 } from "../shared/workflows";
 import {
+  MAX_FINISHED_RUNS,
   type WorkflowPorts,
   type WorkflowRunSource,
   WorkflowService,
@@ -568,6 +569,29 @@ describe("WorkflowService rounds (several routines)", () => {
     expect(write).not.toHaveBeenCalled();
     expect(runState(rounds(service)[0], false, now)).toBe("incomplete");
   });
+
+  it("tells the board when a source comes due and when its grace for a missed run ends", async () => {
+    const { service, store } = await setup();
+    await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    await service.tickRounds();
+    const boards: unknown[] = [];
+    service.onChanged((board) => boards.push(board));
+    const write = vi.spyOn(store, "update");
+    now = at("2026-12-21T10:02:00.000Z");
+    await service.tickRounds();
+    expect(boards).toHaveLength(0);
+    // Prices' grace ends at 07:03: "Run again" may be offered now, and nothing else tells it.
+    now = at("2026-12-21T10:03:00.000Z");
+    await service.tickRounds();
+    await service.tickRounds();
+    expect(boards).toHaveLength(1);
+    // Stock comes due at 08:00: "Scheduled" turns into "Due at".
+    now = at("2026-12-21T11:00:00.000Z");
+    await service.tickRounds();
+    expect(boards).toHaveLength(2);
+    expect(write).not.toHaveBeenCalled();
+  });
 });
 
 describe("WorkflowService incomplete rounds", () => {
@@ -674,6 +698,71 @@ describe("WorkflowService incomplete rounds", () => {
     expect(completed).toHaveLength(1);
     expect(service.completedRuns()).toHaveLength(1);
   });
+
+  it("only records a reply that ends once its round was closed or archived, and never counts it", async () => {
+    const { service, steps } = await setup();
+    await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    const a = slot("routine-a", "2026-12-21 07:00");
+    await service.openRuns(a);
+    await reply(service, a, "Prices.");
+    // Stock's agent is still working when the person closes the round after its deadline.
+    now = at("2026-12-21T11:00:00.000Z");
+    const b = slot("routine-b", "2026-12-21 08:00");
+    await service.openRuns(b);
+    now = at("2026-12-21T12:05:00.000Z");
+    await service.closeRound(rounds(service)[0].id);
+    await reply(service, b, "Stock, after the close.");
+    const [closed] = rounds(service);
+    expect(closed.round?.status).toBe("closed");
+    expect(closed.inputs[1]).toMatchObject({ state: "completed", afterRound: "closed" });
+    expect(closed.inputs[1].afterDeadline).toBeUndefined();
+    expect(roundProgressLabel(closed)).toBe("1 of 2 — missing “Stock”");
+    expect(roundProgress(closed)).toEqual({ received: 1, total: 2, missing: ["Stock"] });
+
+    // Tuesday: Stock is still working when Wednesday's round opens and archives Tuesday's.
+    now = at("2026-12-22T10:00:00.000Z");
+    const a2 = slot("routine-a", "2026-12-22 07:00");
+    await service.openRuns(a2);
+    await reply(service, a2, "Prices again.");
+    now = at("2026-12-22T11:00:00.000Z");
+    const b2 = slot("routine-b", "2026-12-22 08:00");
+    await service.openRuns(b2);
+    now = at("2026-12-23T10:00:00.000Z");
+    await service.tickRounds();
+    await reply(service, b2, "Stock, after the archive.");
+    const tuesday = rounds(service).find((run) => run.round?.date === "2026-12-22");
+    expect(tuesday?.round?.status).toBe("archived");
+    expect(tuesday?.inputs[1]).toMatchObject({ state: "completed", afterRound: "archived" });
+    expect(tuesday?.inputs[1].afterDeadline).toBeUndefined();
+    expect(roundProgressLabel(tuesday as WorkflowRun)).toBe("1 of 2 — missing “Stock”");
+    expect(steps.started).toEqual([]);
+    expect(service.completedRuns()).toEqual([]);
+    // Read back the same after a reload.
+    const reloaded = new WorkflowStore(root);
+    await reloaded.load();
+    const stored = reloaded.state.runs.find((run) => run.id === closed.id);
+    expect(stored?.inputs[1].afterRound).toBe("closed");
+  });
+
+  it("keeps the last complete result however many incomplete rounds follow it", async () => {
+    const { service, steps } = await setup();
+    await activated(service, { emailResult: false });
+    await mondayDone(service, steps);
+    const [complete] = service.completedRuns();
+    // A round a day for longer than the history keeps, none complete: each archives the one before.
+    for (let day = 1; day <= MAX_FINISHED_RUNS + 2; day += 1) {
+      now = at("2026-12-21T10:00:00.000Z") + day * DAY;
+      await service.tickRounds();
+    }
+    expect(service.getRun(complete.id)).toMatchObject({ result: { text: "Monday." } });
+    const archived = rounds(service).filter((run) => run.round?.status === "archived");
+    expect(archived).toHaveLength(MAX_FINISHED_RUNS);
+    expect(rounds(service)).toHaveLength(MAX_FINISHED_RUNS + 2);
+    // The round dropped from the history (Tuesday's) never opens again.
+    await service.openRuns(slot("routine-a", "2026-12-22 07:00"));
+    expect(rounds(service).filter((run) => run.round?.date === "2026-12-22")).toEqual([]);
+  }, 60_000);
 
   it("archives on start a round whose cut passed while the app was closed, and shows the gap", async () => {
     const first = await setup();
@@ -905,6 +994,31 @@ describe("WorkflowService Run again", () => {
     expect(routinesFake.fired).toEqual([]);
     expect(canRerunSource(current, "routine-b", routinesFake.port.board(), now)).toBe(true);
     expect(current.id).toBe(round.id);
+  });
+
+  it("never offers Run again while the routine's changed time is still to come: it runs once", async () => {
+    const routinesFake = fakeRoutines();
+    const { service, steps } = await setup({ routines: routinesFake.port });
+    await activated(service);
+    now = at("2026-12-21T10:00:00.000Z");
+    const a = slot("routine-a", "2026-12-21 07:00");
+    await service.openRuns(a);
+    await reply(service, a, "Prices.");
+    // Stock's time changes from 08:00 to 08:30 during the round; at 08:10 nothing ran yet.
+    schedules["routine-b"] = { ...schedules["routine-b"], times: ["08:30"] };
+    now = at("2026-12-21T11:10:00.000Z");
+    await service.ownersChanged();
+    const [round] = rounds(service);
+    expect(canRerunSource(round, "routine-b", routinesFake.port.board(), now)).toBe(false);
+    await expect(service.rerunSource(round.id, "routine-b")).rejects.toThrow("scheduled at 08:30");
+    expect(routinesFake.fired).toEqual([]);
+    // Its run at 08:30 fills the source: one run of the routine, one step.
+    now = at("2026-12-21T11:30:00.000Z");
+    const b = slot("routine-b", "2026-12-21 08:30");
+    await service.openRuns(b);
+    await reply(service, b, "Stock at 08:30.");
+    expect(steps.started).toHaveLength(1);
+    expect(rounds(service)[0].round?.extra).toEqual([]);
   });
 
   it("refuses Run again for a source that replied, one still running, or a round that is over", async () => {

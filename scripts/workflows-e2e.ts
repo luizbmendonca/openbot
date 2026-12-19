@@ -1186,8 +1186,22 @@ async function main(): Promise<void> {
     // --- 7. Phase 02: a workflow waits for two routines scheduled a minute or two ahead.
     const hhmm = (date: Date) =>
       `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")}`;
-    const firstTime = new Date(Math.ceil((Date.now() + 90_000) / 60_000) * 60_000);
-    const secondTime = new Date(firstTime.getTime() + 60_000);
+    // Both times on one reference date (UTC here), with room for the deadline after them: close to
+    // midnight, wait for the next day first.
+    const slotTimes = () => {
+      const first = new Date(Math.ceil((Date.now() + 90_000) / 60_000) * 60_000);
+      return [first, new Date(first.getTime() + 60_000)] as const;
+    };
+    let [firstTime, secondTime] = slotTimes();
+    if (
+      secondTime.getUTCDate() !== firstTime.getUTCDate() ||
+      secondTime.getUTCHours() * 60 + secondTime.getUTCMinutes() > 23 * 60 + 50
+    ) {
+      const midnight = new Date(firstTime);
+      midnight.setUTCHours(24, 0, 5, 0);
+      await sleep(Math.max(0, midnight.getTime() - Date.now()));
+      [firstTime, secondTime] = slotTimes();
+    }
     const roundRoutines = [
       { name: "Price check", time: hhmm(firstTime) },
       { name: "Stock check", time: hhmm(secondTime) },

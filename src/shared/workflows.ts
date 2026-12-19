@@ -160,8 +160,13 @@ export interface WorkflowRunInput {
   rerun?: { requestId: string; at: string; error?: string };
   /** In a round: the attempts "Run again" replaced, oldest first. */
   previous?: WorkflowRunAttempt[];
-  /** In a round: the reply came after the deadline. */
+  /** In a round: the reply came after the deadline, while the round was still open; it counted. */
   afterDeadline?: boolean;
+  /**
+   * In a round: the reply came once the round was already closed or archived. It is only
+   * recorded: it never fills the round, and the round's progress does not count it.
+   */
+  afterRound?: "closed" | "archived";
 }
 
 /** An occurrence that reached a round it could no longer fill: recorded, never used. */
@@ -711,13 +716,16 @@ export function roundSourceKey(date: string): string {
   return `round.${date}`;
 }
 
-/** How many sources of a round replied, of how many, and the names of those still missing. */
+/**
+ * How many sources of a round replied, of how many, and the names of those still missing. A reply
+ * that came once the round was closed or archived (afterRound) is only recorded: it is missing.
+ */
 export function roundProgress(run: Pick<WorkflowRun, "inputs">): {
   received: number;
   total: number;
   missing: string[];
 } {
-  const missing = run.inputs.filter((input) => input.state !== "completed");
+  const missing = run.inputs.filter((input) => input.state !== "completed" || input.afterRound);
   return {
     received: run.inputs.length - missing.length,
     total: run.inputs.length,
@@ -735,6 +743,28 @@ export function routinesLabel(names: readonly string[]): string {
 /** The routines of a run, as routinesLabel words them. */
 export function runRoutinesLabel(run: Pick<WorkflowRun, "inputs">): string {
   return routinesLabel(run.inputs.map((input) => input.routineName));
+}
+
+/**
+ * A run's state in words. A round waits for several routines, so its "waiting" says so; every
+ * other state reads as WORKFLOW_RUN_STATE_LABELS.
+ */
+export function runStateLabel(run: Pick<WorkflowRun, "round">, state: WorkflowRunState): string {
+  if (state === "waiting" && run.round) return "Waiting for the routines";
+  return WORKFLOW_RUN_STATE_LABELS[state];
+}
+
+/**
+ * A run's step state in words. A step that has not started reads "Not started" unless a reply it
+ * waits for is on its way (then "Waiting for the routine's reply", or "the routines' replies" in a
+ * round still open); in a round closed or archived it never starts.
+ */
+export function stepStateLabel(run: Pick<WorkflowRun, "inputs" | "step" | "round">): string {
+  const { state } = run.step;
+  if (state !== "pending") return WORKFLOW_STEP_STATE_LABELS[state];
+  const over = run.round !== undefined && run.round.status !== "open";
+  if (over || !run.inputs.some((input) => input.state === "waiting")) return "Not started";
+  return run.round ? "Waiting for the routines' replies" : WORKFLOW_STEP_STATE_LABELS.pending;
 }
 
 /** True when every input of the run has its routine's reply. */
