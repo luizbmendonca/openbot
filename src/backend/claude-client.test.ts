@@ -160,7 +160,11 @@ fi
 
 describe("ClaudeAgentClient tool steps", () => {
   it("reports each main tool use as a toolCall item, never a sub-agent's", async () => {
-    const { client, notifications, output, threadId } = await createHarness();
+    // In a research child, whose chat shows each tool use as a step, Bastion's tools included.
+    // An agent's own conversation reports only Claude's own tools: see "native tools" below.
+    const { client, notifications, output, threadId } = await createHarness({
+      toolProfile: "research-child",
+    });
     const turnId = "66666666-6666-4666-8666-666666666666";
     await startTurn(client, threadId, turnId);
 
@@ -775,6 +779,1035 @@ describe("ClaudeAgentClient tool profiles", () => {
   });
 });
 
+describe("ClaudeAgentClient dynamic namespaces", () => {
+  it("offers an agent the tools of a namespace the service passes, beside its own servers", async () => {
+    const harness = await createProfileHarness();
+    const { client, options } = harness;
+    await client.request("thread/start", agentThread(harness.root, AGENT_TOOLS));
+
+    const started = options[0];
+    expect(Object.keys(started.mcpServers as object)).toEqual([
+      "openbot_browser",
+      "openbot",
+      "bastion_connections",
+      "bastion_memory",
+    ]);
+    const mcp = await connect(started, "bastion_memory");
+    const listed = (await mcp.listTools()).tools;
+    expect(listed.map((tool) => [tool.name, tool.description])).toEqual([
+      ["search", "Search the record of this conversation."],
+      ["open", "Read one entry in full."],
+      ["timeline", "List what happened in a period."],
+    ]);
+    for (const spec of MEMORY_NAMESPACE.tools) {
+      const schema = listed.find((tool) => tool.name === spec.name)?.inputSchema;
+      expect(Object.keys(schema?.properties ?? {})).toEqual(
+        Object.keys(spec.inputSchema.properties),
+      );
+      expect(schema?.required).toEqual(spec.inputSchema.required);
+    }
+    // Every argument is described to the model, the optional ones too.
+    const search = listed.find((tool) => tool.name === "search")?.inputSchema.properties;
+    expect(search).toMatchObject({
+      query: { type: "string", description: "Words to look for." },
+      from: { type: "string", description: "First day, as YYYY-MM-DD." },
+      types: {
+        type: "array",
+        description: "Who said it.",
+        items: { type: "string", enum: ["person", "agent", "tool", "other"] },
+      },
+      limit: { description: "How many entries." },
+    });
+    // Always in the prompt, not behind Claude Code's tool search.
+    expect(listed.map((tool) => tool._meta)).toEqual(
+      listed.map(() => ({ "anthropic/alwaysLoad": true })),
+    );
+
+    // The adapter's own servers stay as they were: nothing in them comes from the declaration.
+    const openbot = await connect(started, "openbot");
+    const ownTools = (await openbot.listTools()).tools;
+    expect(ownTools.map((tool) => tool.name)).toEqual(["list_agents", "send_message"]);
+    expect(ownTools.map((tool) => tool._meta)).toEqual([undefined, undefined]);
+    await mcp.close();
+    await openbot.close();
+    await client.stop();
+  });
+
+  it("gives none to a research child, a workflow step or a setup session", async () => {
+    const harness = await createProfileHarness();
+    const { client, options } = harness;
+    const started = async (session: Record<string, unknown>) => {
+      const thread = await client.request<{ thread: { id: string } }>("thread/start", {
+        ...agentThread(harness.root, AGENT_TOOLS),
+        ...session,
+      });
+      return { threadId: thread.thread.id, servers: serverNames(options.at(-1)) };
+    };
+
+    expect((await started({ toolProfile: "research-child", ephemeral: true })).servers).toEqual([
+      "openbot_browser",
+      "bastion_connections",
+      "openbot_research",
+    ]);
+    expect((await started({ toolProfile: "workflow-step", ephemeral: true })).servers).toEqual([
+      "openbot_browser",
+      "bastion_connections",
+    ]);
+    // A child is one by its profile, whatever else its start says.
+    expect((await started({ toolProfile: "research-child", ephemeral: false })).servers).toEqual([
+      "openbot_browser",
+      "bastion_connections",
+      "openbot_research",
+    ]);
+    // A setup session has no profile of its own: it is a one-off session, not an agent's.
+    const setup = await started({ ephemeral: true });
+    expect(setup.servers).toEqual(["openbot_browser", "openbot", "bastion_connections"]);
+
+    // It stays one when it is resumed without saying so again.
+    await client.request("thread/resume", {
+      ...agentThread(harness.root, AGENT_TOOLS),
+      ephemeral: undefined,
+      threadId: setup.threadId,
+      developerInstructions: "Other instructions.",
+    });
+    expect(options).toHaveLength(5);
+    expect(options[4].resume).toBe(setup.threadId);
+    expect(serverNames(options[4])).toEqual(["openbot_browser", "openbot", "bastion_connections"]);
+
+    // So does a one-off session that is first seen when it is resumed.
+    const unseen = "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0e";
+    await client.request("thread/resume", {
+      ...agentThread(harness.root, AGENT_TOOLS),
+      ephemeral: true,
+      threadId: unseen,
+    });
+    expect(serverNames(options[5])).toEqual(OWN_SERVERS);
+    await client.request("thread/resume", {
+      ...agentThread(harness.root, AGENT_TOOLS),
+      ephemeral: undefined,
+      threadId: unseen,
+      developerInstructions: "Other instructions.",
+    });
+    expect(options).toHaveLength(7);
+    expect(options[6].resume).toBe(unseen);
+    expect(serverNames(options[6])).toEqual(OWN_SERVERS);
+    await client.stop();
+  });
+
+  it("sends a call to the service like one of its own tools and returns the result to the model", async () => {
+    const found = [
+      '1 entry for "licitacao".',
+      "#12 [2026-12-01 09:30 Tue] person: A licitação 2026/001.234-5 abre amanhã.",
+    ];
+    const harness = await createProfileHarness((client, requestId) =>
+      client.respond(requestId, {
+        success: true,
+        contentItems: found.map((text) => ({ type: "inputText", text })),
+      }),
+    );
+    const { client, options, requests } = harness;
+    const thread = await client.request<{ thread: { id: string } }>(
+      "thread/start",
+      agentThread(harness.root, AGENT_TOOLS),
+    );
+    const turnId = "7a7a7a7a-7a7a-4a7a-8a7a-7a7a7a7a7a7a";
+    await startTurn(client, thread.thread.id, turnId);
+    const mcp = await connect(options[0], "bastion_memory");
+
+    const result = await mcp.callTool({
+      name: "search",
+      arguments: { query: "licitacao", types: ["person", "tool"], limit: 5 },
+    });
+
+    expect(result).toMatchObject({
+      content: found.map((text) => ({ type: "text", text })),
+      isError: false,
+    });
+    // The same request as a tool of the adapter's own servers, with nothing added.
+    expect(requests).toEqual([
+      {
+        id: expect.any(String),
+        method: "item/tool/call",
+        params: {
+          threadId: thread.thread.id,
+          turnId,
+          callId: expect.any(String),
+          namespace: "bastion_memory",
+          tool: "search",
+          arguments: { query: "licitacao", types: ["person", "tool"], limit: 5 },
+        },
+      },
+    ]);
+    await mcp.close();
+    await client.stop();
+  });
+
+  it("returns a failing result to the model as an error, with its text", async () => {
+    const unavailable =
+      "Memory is unavailable right now. Answer from what you can see and tell the person you could not check memory.";
+    const harness = await createProfileHarness((client, requestId) =>
+      client.respond(requestId, {
+        success: false,
+        contentItems: [{ type: "inputText", text: unavailable }],
+      }),
+    );
+    const { client, options, requests } = harness;
+    await client.request("thread/start", agentThread(harness.root, AGENT_TOOLS));
+    const mcp = await connect(options[0], "bastion_memory");
+
+    const result = await mcp.callTool({ name: "open", arguments: { id: 12 } });
+
+    expect(result).toMatchObject({ content: [{ type: "text", text: unavailable }], isError: true });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.params).toMatchObject({
+      namespace: "bastion_memory",
+      tool: "open",
+      arguments: { id: 12 },
+    });
+    await mcp.close();
+    await client.stop();
+  });
+
+  it("tells the model when the service refuses the call or the arguments are not the declared ones", async () => {
+    const harness = await createProfileHarness((client, requestId) =>
+      client.respondError(requestId, {
+        code: -32603,
+        message: "Unsupported dynamic tool namespace: bastion_memory",
+      }),
+    );
+    const { client, options, requests } = harness;
+    await client.request("thread/start", agentThread(harness.root, AGENT_TOOLS));
+    const mcp = await connect(options[0], "bastion_memory");
+
+    // Refused by the service: the model gets the refusal as an error result.
+    const refused = await mcp.callTool({ name: "timeline", arguments: { from: "2026-12-01" } });
+    expect(refused).toMatchObject({
+      content: [{ type: "text", text: expect.stringContaining("Unsupported dynamic tool") }],
+      isError: true,
+    });
+    expect(requests).toHaveLength(1);
+
+    // Arguments of another type, or a required one missing, never reach the service.
+    for (const badArguments of [{ query: "x", limit: 99 }, { query: 7 }, { limit: 3 }]) {
+      await expect(
+        mcp.callTool({ name: "search", arguments: badArguments }),
+      ).resolves.toMatchObject({ isError: true });
+    }
+    expect(requests).toHaveLength(1);
+    await mcp.close();
+    await client.stop();
+  });
+
+  it("leaves out a tool it cannot offer and anything that is not a namespace, and starts with the rest", async () => {
+    const harness = await createProfileHarness();
+    const { client, options, requests } = harness;
+    const diagnostics: string[] = [];
+    client.on("diagnostic", (message) => diagnostics.push(message));
+    const text = { type: "object", properties: { text: { type: "string" } }, required: ["text"] };
+
+    await client.request(
+      "thread/start",
+      agentThread(harness.root, [
+        {
+          type: "namespace",
+          name: "bastion_notes",
+          tools: [
+            // Declared without a schema: it takes no arguments.
+            { type: "function", name: "list", description: "List the notes." },
+            { type: "function", name: "count", inputSchema: null },
+            { type: "function", name: "add", description: "Add a note.", inputSchema: text },
+            // A schema that is not an object, and one that cannot be built.
+            { type: "function", name: "broken", inputSchema: { type: "string" } },
+            {
+              type: "function",
+              name: "unresolved",
+              inputSchema: { type: "object", properties: { note: { $ref: "#/missing" } } },
+            },
+            // Declared twice: the first one stands.
+            { type: "function", name: "list", description: "Declared again.", inputSchema: text },
+            { type: "function", description: "No name." },
+            null,
+            "text",
+          ],
+        },
+        // The same namespace again adds what is new in it.
+        {
+          type: "namespace",
+          name: "bastion_notes",
+          tools: [
+            { type: "function", name: "add", description: "Declared again." },
+            { type: "function", name: "remove", description: "Remove a note.", inputSchema: text },
+          ],
+        },
+        // Nothing Claude can be offered: no server.
+        { type: "namespace", name: "bastion_empty", tools: [] },
+        {
+          type: "namespace",
+          name: "bastion_refused",
+          tools: [{ type: "function", name: "only", inputSchema: { type: "array" } }],
+        },
+        { type: "namespace", name: "bastion_toolless" },
+        { type: "namespace", name: "", tools: [{ name: "nameless" }] },
+        { type: "namespace", tools: [{ name: "nameless" }] },
+        { type: "function", name: "bare", description: "A tool outside any namespace." },
+        { name: "bastion_untyped", tools: [{ name: "only" }] },
+        null,
+        "text",
+      ]),
+    );
+
+    expect(serverNames(options[0])).toEqual([...OWN_SERVERS, "bastion_notes"]);
+    const mcp = await connect(options[0], "bastion_notes");
+    expect((await mcp.listTools()).tools.map((tool) => [tool.name, tool.description])).toEqual([
+      ["list", "List the notes."],
+      ["count", ""],
+      ["add", "Add a note."],
+      ["remove", "Remove a note."],
+    ]);
+    await mcp.callTool({ name: "list", arguments: {} });
+    await mcp.callTool({ name: "add", arguments: { text: "Buy paper." } });
+    expect(requests.map((request) => request.params)).toEqual([
+      expect.objectContaining({ namespace: "bastion_notes", tool: "list", arguments: {} }),
+      expect.objectContaining({
+        namespace: "bastion_notes",
+        tool: "add",
+        arguments: { text: "Buy paper." },
+      }),
+    ]);
+    // Said once, as a count, and not in words the service shows the person as an error.
+    expect(diagnostics).toEqual([
+      "Claude was not offered 3 Bastion tools: the input schema is not one the adapter converts.",
+    ]);
+    expect(diagnostics[0]).not.toMatch(/error|failed|warning/i);
+    await mcp.close();
+    await client.stop();
+  });
+
+  it("says nothing when every declared tool can be offered", async () => {
+    const harness = await createProfileHarness();
+    const diagnostics: string[] = [];
+    harness.client.on("diagnostic", (message) => diagnostics.push(message));
+    await harness.client.request("thread/start", agentThread(harness.root, AGENT_TOOLS));
+    expect(diagnostics).toEqual([]);
+    await harness.client.stop();
+  });
+});
+
+describe("ClaudeAgentClient dynamic namespaces of a running session", () => {
+  it("restarts the session and resumes it under the same id when a namespace is added or removed", async () => {
+    const { client, queries, threadId, exits } = await createMultiQueryHarness({
+      dynamicTools: AGENT_NAMESPACES,
+    });
+    expect(serverNames(queries[0]?.options)).toEqual(OWN_SERVERS);
+
+    // Added: the same instructions, one more namespace.
+    await client.request("thread/resume", resumeWithTools(threadId, AGENT_TOOLS));
+    expect(queries).toHaveLength(2);
+    expect(queries[0]?.closed).toBe(true);
+    expect(queries[1]?.options).toMatchObject({
+      resume: threadId,
+      systemPrompt: { append: "Be concise." },
+    });
+    expect(queries[1]?.options).not.toHaveProperty("sessionId");
+    expect(serverNames(queries[1]?.options)).toEqual([...OWN_SERVERS, "bastion_memory"]);
+
+    // Removed: the session restarts again, still the same one.
+    await client.request("thread/resume", resumeWithTools(threadId, AGENT_NAMESPACES));
+    expect(queries).toHaveLength(3);
+    expect(queries[1]?.closed).toBe(true);
+    expect(queries[2]?.closed).toBe(false);
+    expect(queries[2]?.options).toMatchObject({ resume: threadId });
+    expect(queries[2]?.options).not.toHaveProperty("sessionId");
+    expect(serverNames(queries[2]?.options)).toEqual(OWN_SERVERS);
+    expect(exits).toEqual([]);
+    await client.stop();
+  });
+
+  it("keeps the running session when the namespaces stay the same", async () => {
+    const notes = {
+      type: "namespace",
+      name: "bastion_notes",
+      tools: [{ type: "function", name: "list", description: "List the notes." }],
+    };
+    const { client, queries, threadId } = await createMultiQueryHarness({
+      dynamicTools: [...AGENT_NAMESPACES, MEMORY_NAMESPACE, notes],
+    });
+    expect(serverNames(queries[0]?.options)).toEqual([
+      ...OWN_SERVERS,
+      "bastion_memory",
+      "bastion_notes",
+    ]);
+
+    // Declared anew, in another order, with a change in a namespace the adapter builds itself
+    // and with a namespace that has nothing to offer: what the running session offers is what
+    // was asked for.
+    await client.request(
+      "thread/resume",
+      resumeWithTools(threadId, [
+        structuredClone(notes),
+        structuredClone(MEMORY_NAMESPACE),
+        { type: "namespace", name: "openbot_browser", tools: [{ name: "other" }] },
+        { type: "namespace", name: "bastion_empty", tools: [] },
+      ]),
+    );
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.closed).toBe(false);
+
+    // A namespace that offers something else is another set of tools.
+    const changed = structuredClone(MEMORY_NAMESPACE);
+    changed.tools[0].description = "Search the whole record.";
+    await client.request("thread/resume", resumeWithTools(threadId, [changed, notes]));
+    expect(queries).toHaveLength(2);
+    expect(queries[0]?.closed).toBe(true);
+    expect(queries[1]?.options).toMatchObject({ resume: threadId });
+    const mcp = await connect(queries[1]?.options as Options, "bastion_memory");
+    expect((await mcp.listTools()).tools[0]?.description).toBe("Search the whole record.");
+    await mcp.close();
+    await client.stop();
+  });
+
+  it("applies a namespace added during a turn before the next turn", async () => {
+    const { client, queries, threadId, notifications } = await createMultiQueryHarness();
+    const turnId = "0f7ec6f9-7a39-4e8a-9a3c-2f6d6f1f0b11";
+    await startTurn(client, threadId, turnId);
+
+    await client.request("thread/resume", resumeWithTools(threadId, AGENT_TOOLS));
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.closed).toBe(false);
+
+    queries[0]?.output.push(resultMessage(threadId, turnId, "Done"));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+    expect(queries).toHaveLength(1);
+
+    const nextTurnId = "6a1d0c43-5b8e-4f4e-9d0a-3c2b1a0f9e88";
+    await startTurn(client, threadId, nextTurnId);
+    expect(queries).toHaveLength(2);
+    expect(queries[0]?.closed).toBe(true);
+    expect(queries[1]?.options).toMatchObject({ resume: threadId });
+    expect(serverNames(queries[1]?.options)).toEqual([...OWN_SERVERS, "bastion_memory"]);
+    // The turn runs in the resumed session.
+    const prompt = queries[1]?.prompt as AsyncIterable<SDKUserMessage>;
+    expect((await prompt[Symbol.asyncIterator]().next()).value).toMatchObject({
+      uuid: nextTurnId,
+      session_id: threadId,
+    });
+    await client.stop();
+  });
+});
+
+describe("ClaudeAgentClient native tools", () => {
+  it("reports one of Claude's own tool calls and its result as two linked items", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    const turnId = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1";
+    await startTurn(client, threadId, turnId);
+
+    output.push(
+      assistantBlocks(threadId, "message-1", [
+        { type: "text", text: "Let me look." },
+        toolUse("toolu_1", "Bash", { command: "ls -la", description: "List files" }),
+      ]),
+    );
+    output.push(
+      toolResults(threadId, [toolResult("toolu_1", "file-a\nfile-b")], {
+        // The SDK's own copy of the output is not what the model was given.
+        tool_use_result: { stdout: "file-a\nfile-b", stderr: "", interrupted: false },
+      }),
+    );
+    output.push(assistantMessage(threadId, "message-2", "Two files."));
+    output.push(resultMessage(threadId, turnId, "Two files."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    // In the order they happened: the call, its result, then the answer.
+    expect(completedItems(notifications)).toStrictEqual([
+      {
+        threadId,
+        turnId,
+        item: {
+          type: "toolCall",
+          id: "toolu_1",
+          name: "Bash",
+          input: { command: "ls -la", description: "List files" },
+        },
+      },
+      {
+        threadId,
+        turnId,
+        item: {
+          type: "toolResult",
+          id: "toolu_1:result",
+          callId: "toolu_1",
+          name: "Bash",
+          output: "file-a\nfile-b",
+          isError: false,
+        },
+      },
+      {
+        threadId,
+        turnId,
+        item: {
+          id: `${turnId}:assistant`,
+          type: "agentMessage",
+          text: "Let me look.\n\nTwo files.",
+        },
+      },
+    ]);
+    await client.stop();
+  });
+
+  it("links each result to its call when tools run at the same time", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    const turnId = "a2a2a2a2-a2a2-4a2a-8a2a-a2a2a2a2a2a2";
+    await startTurn(client, threadId, turnId);
+
+    output.push(
+      assistantBlocks(threadId, "message-1", [
+        toolUse("toolu_1", "Read", { file_path: "/work/agent/a.md" }),
+        toolUse("toolu_2", "Grep", { pattern: "TODO" }),
+      ]),
+    );
+    // A tool of an MCP server the person set up in Claude Code is Claude's own tool too.
+    output.push(
+      assistantBlocks(threadId, "message-2", [
+        toolUse("toolu_3", "mcp__github__list_issues", { state: "open" }),
+      ]),
+    );
+    output.push(
+      toolResults(threadId, [
+        toolResult("toolu_2", "a.md:3: TODO"),
+        toolResult("toolu_1", [{ type: "text", text: "# A" }]),
+      ]),
+    );
+    output.push(toolResults(threadId, [toolResult("toolu_3", "No open issues.")]));
+    output.push(resultMessage(threadId, turnId, "Done."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    expect(toolItems(notifications)).toStrictEqual([
+      { type: "toolCall", id: "toolu_1", name: "Read", input: { file_path: "/work/agent/a.md" } },
+      { type: "toolCall", id: "toolu_2", name: "Grep", input: { pattern: "TODO" } },
+      {
+        type: "toolCall",
+        id: "toolu_3",
+        name: "mcp__github__list_issues",
+        input: { state: "open" },
+      },
+      {
+        type: "toolResult",
+        id: "toolu_2:result",
+        callId: "toolu_2",
+        name: "Grep",
+        output: "a.md:3: TODO",
+        isError: false,
+      },
+      {
+        type: "toolResult",
+        id: "toolu_1:result",
+        callId: "toolu_1",
+        name: "Read",
+        output: "# A",
+        isError: false,
+      },
+      {
+        type: "toolResult",
+        id: "toolu_3:result",
+        callId: "toolu_3",
+        name: "mcp__github__list_issues",
+        output: "No open issues.",
+        isError: false,
+      },
+    ]);
+    await client.stop();
+  });
+
+  it("passes a 300,000-character input and output through in full", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    const turnId = "a3a3a3a3-a3a3-4a3a-8a3a-a3a3a3a3a3a3";
+    await startTurn(client, threadId, turnId);
+    const log = `${"a line of the log with words\n".repeat(11_000)}last line`;
+    const written = `${"a line of the file with words\n".repeat(11_000)}last line`;
+    expect(log.length).toBeGreaterThan(300_000);
+    expect(written.length).toBeGreaterThan(300_000);
+
+    output.push(
+      assistantBlocks(threadId, "message-1", [
+        toolUse("toolu_1", "Bash", { command: "cat build.log" }),
+        toolUse("toolu_2", "Write", { file_path: "/work/agent/copy.log", content: written }),
+      ]),
+    );
+    output.push(
+      toolResults(threadId, [
+        toolResult("toolu_1", log),
+        toolResult("toolu_2", [{ type: "text", text: log }]),
+      ]),
+    );
+    output.push(resultMessage(threadId, turnId, "Done."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    const [, write, asText, asBlocks] = toolItems(notifications);
+    expect(write).toMatchObject({ id: "toolu_2", input: { content: written } });
+    expect(asText).toStrictEqual({
+      type: "toolResult",
+      id: "toolu_1:result",
+      callId: "toolu_1",
+      name: "Bash",
+      output: log,
+      isError: false,
+    });
+    expect((asBlocks as { output: string }).output).toBe(log);
+    await client.stop();
+  });
+
+  it("reports a failing tool as an error result with what it returned", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    const turnId = "a4a4a4a4-a4a4-4a4a-8a4a-a4a4a4a4a4a4";
+    await startTurn(client, threadId, turnId);
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ".repeat(60);
+
+    output.push(
+      assistantBlocks(threadId, "message-1", [
+        toolUse("toolu_1", "Read", { file_path: "/work/agent/missing.md" }),
+        toolUse("toolu_2", "Bash", { command: "screencapture shot.png" }),
+        toolUse("toolu_3", "Bash", { command: "true" }),
+      ]),
+    );
+    output.push(
+      toolResults(threadId, [
+        toolResult("toolu_1", "File does not exist: missing.md", true),
+        toolResult(
+          "toolu_2",
+          [
+            { type: "text", text: "Could not save all of it." },
+            { type: "image", source: { type: "base64", media_type: "image/png", data: image } },
+          ],
+          true,
+        ),
+        // A tool that returned nothing.
+        { type: "tool_result", tool_use_id: "toolu_3" },
+      ]),
+    );
+    output.push(resultMessage(threadId, turnId, "Done."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    expect(toolItems(notifications).slice(3)).toStrictEqual([
+      {
+        type: "toolResult",
+        id: "toolu_1:result",
+        callId: "toolu_1",
+        name: "Read",
+        output: "File does not exist: missing.md",
+        isError: true,
+      },
+      {
+        type: "toolResult",
+        id: "toolu_2:result",
+        callId: "toolu_2",
+        name: "Bash",
+        // An image is a placeholder, never its data.
+        output: "Could not save all of it.\n[image image/png]",
+        isError: true,
+      },
+      {
+        type: "toolResult",
+        id: "toolu_3:result",
+        callId: "toolu_3",
+        name: "Bash",
+        output: "",
+        isError: false,
+      },
+    ]);
+    expect(JSON.stringify(notifications)).not.toContain(image.slice(0, 40));
+    await client.stop();
+  });
+
+  it("does not report Bastion's own tools or the question to the person", async () => {
+    const { client, notifications, output, threadId } = await createHarness({
+      dynamicTools: AGENT_TOOLS,
+    });
+    const turnId = "a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5";
+    await startTurn(client, threadId, turnId);
+
+    // They are recorded where Bastion answers them (item/tool/call and the prompt).
+    const own: Array<[string, string]> = [
+      ["toolu_1", "mcp__openbot__send_message"],
+      ["toolu_2", "mcp__openbot_browser__open"],
+      ["toolu_3", "mcp__bastion_connections__list_connections"],
+      ["toolu_4", "mcp__bastion_memory__search"],
+      ["toolu_5", "AskUserQuestion"],
+    ];
+    output.push(
+      assistantBlocks(
+        threadId,
+        "message-1",
+        own.map(([id, name]) => toolUse(id, name, { query: "licitacao" })),
+      ),
+    );
+    output.push(
+      toolResults(
+        threadId,
+        own.map(([id]) => toolResult(id, '1 entry for "licitacao".')),
+      ),
+    );
+    // A tool of Claude's own between them is still reported, and so is a tool whose name only
+    // looks like one of Bastion's.
+    output.push(
+      assistantBlocks(threadId, "message-2", [
+        toolUse("toolu_6", "Bash", { command: "git status" }),
+        toolUse("toolu_7", "mcp__bastion_memory_export__search", {}),
+        toolUse("toolu_8", "mcp__openbot_browser__open", { url: "https://a.example/" }),
+      ]),
+    );
+    output.push(
+      toolResults(threadId, [
+        toolResult("toolu_8", "Opened."),
+        toolResult("toolu_7", "No such tool available.", true),
+        toolResult("toolu_6", "clean"),
+      ]),
+    );
+    output.push(resultMessage(threadId, turnId, "Done."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    expect(toolItems(notifications).map((item) => [item.id, item.name])).toEqual([
+      ["toolu_6", "Bash"],
+      ["toolu_7", "mcp__bastion_memory_export__search"],
+      ["toolu_7:result", "mcp__bastion_memory_export__search"],
+      ["toolu_6:result", "Bash"],
+    ]);
+    expect(JSON.stringify(completedItems(notifications))).not.toContain("licitacao");
+    await client.stop();
+  });
+
+  it("reports nothing new for a research child, a workflow step or a setup session", async () => {
+    for (const session of [
+      { toolProfile: "research-child", ephemeral: true },
+      { toolProfile: "workflow-step", ephemeral: true },
+      // A setup session has no profile of its own: it is a one-off session, not an agent's.
+      { ephemeral: true },
+    ]) {
+      const { client, notifications, output, threadId } = await createHarness({
+        ...session,
+        dynamicTools: AGENT_TOOLS,
+      });
+      const turnId = "a6a6a6a6-a6a6-4a6a-8a6a-a6a6a6a6a6a6";
+      await startTurn(client, threadId, turnId);
+
+      output.push(
+        assistantBlocks(threadId, "message-1", [
+          toolUse("toolu_1", "Bash", { command: "ls" }),
+          toolUse("toolu_2", "mcp__openbot_browser__open", { url: "https://a.example/" }),
+        ]),
+      );
+      output.push(
+        toolResults(threadId, [toolResult("toolu_1", "file-a"), toolResult("toolu_2", "Opened.")]),
+      );
+      output.push(assistantMessage(threadId, "message-2", "Done."));
+      output.push(resultMessage(threadId, turnId, "Done."));
+      await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+      // Every tool use as the step its chat shows, as before; no result.
+      expect(completedItems(notifications)).toStrictEqual([
+        {
+          threadId,
+          turnId,
+          item: { id: "toolu_1", type: "toolCall", name: "Bash", input: { command: "ls" } },
+        },
+        {
+          threadId,
+          turnId,
+          item: {
+            id: "toolu_2",
+            type: "toolCall",
+            name: "mcp__openbot_browser__open",
+            input: { url: "https://a.example/" },
+          },
+        },
+        {
+          threadId,
+          turnId,
+          item: { id: `${turnId}:assistant`, type: "agentMessage", text: "Done." },
+        },
+      ]);
+      await client.stop();
+    }
+  });
+
+  it("leaves out what a sub-agent calls and gets, and what a resumed session replays", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    const turnId = "a7a7a7a7-a7a7-4a7a-8a7a-a7a7a7a7a7a7";
+    await startTurn(client, threadId, turnId);
+
+    output.push(
+      assistantBlocks(threadId, "message-1", [
+        toolUse("toolu_task", "Task", { description: "Count files", prompt: "Count them." }),
+      ]),
+    );
+    // The sub-agent's own call and result: internals of the Task call.
+    output.push(
+      assistantBlocks(
+        threadId,
+        "message-2",
+        [toolUse("toolu_nested", "Bash", { command: "ls | wc -l" })],
+        "toolu_task",
+      ),
+    );
+    output.push(
+      toolResults(threadId, [toolResult("toolu_nested", "42")], {
+        parent_tool_use_id: "toolu_task",
+      }),
+    );
+    // Not even a result that names the main call, when a sub-agent or a replay carries it.
+    output.push(
+      toolResults(threadId, [toolResult("toolu_task", "From the sub-agent.")], {
+        parent_tool_use_id: "toolu_task",
+      }),
+    );
+    output.push(toolResults(threadId, [toolResult("toolu_task", "Replayed.")], { isReplay: true }));
+    output.push(toolResults(threadId, [toolResult("toolu_task", "42 files.")]));
+    output.push(resultMessage(threadId, turnId, "42 files."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    expect(toolItems(notifications)).toStrictEqual([
+      {
+        type: "toolCall",
+        id: "toolu_task",
+        name: "Task",
+        input: { description: "Count files", prompt: "Count them." },
+      },
+      {
+        type: "toolResult",
+        id: "toolu_task:result",
+        callId: "toolu_task",
+        name: "Task",
+        output: "42 files.",
+        isError: false,
+      },
+    ]);
+    await client.stop();
+  });
+
+  it("leaves the call without a result when the turn is interrupted", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    const turnId = "a8a8a8a8-a8a8-4a8a-8a8a-a8a8a8a8a8a8";
+    await startTurn(client, threadId, turnId);
+
+    output.push(
+      assistantBlocks(threadId, "message-1", [
+        toolUse("toolu_1", "Bash", { command: "git status" }),
+        toolUse("toolu_2", "Bash", { command: "sleep 600" }),
+      ]),
+    );
+    // One tool had ended; the other was running when the person stopped the turn.
+    output.push(toolResults(threadId, [toolResult("toolu_1", "clean")]));
+    await waitFor(() => toolItems(notifications).length === 3);
+    await client.request("turn/interrupt", { threadId, turnId });
+    // What Claude Code sends then: its own notice in place of the result of the tool it stopped,
+    // a line for the person, and the end of the turn.
+    output.push(toolResults(threadId, [toolResult("toolu_2", STOPPED_TOOL_NOTICE, true)]));
+    output.push(
+      toolResults(threadId, [{ type: "text", text: "[Request interrupted by user for tool use]" }]),
+    );
+    output.push(interruptedResult(threadId, turnId));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    expect(turnStatuses(notifications)).toEqual([[turnId, "interrupted"]]);
+    expect(completedItems(notifications).map((params) => params.item)).toStrictEqual([
+      { type: "toolCall", id: "toolu_1", name: "Bash", input: { command: "git status" } },
+      { type: "toolCall", id: "toolu_2", name: "Bash", input: { command: "sleep 600" } },
+      {
+        type: "toolResult",
+        id: "toolu_1:result",
+        callId: "toolu_1",
+        name: "Bash",
+        output: "clean",
+        isError: false,
+      },
+      { id: `${turnId}:assistant`, type: "agentMessage", text: "" },
+    ]);
+
+    // An end that arrives late, after the turn and during the next one, belongs to neither;
+    // the next turn reports its own tools as usual.
+    output.push(toolResults(threadId, [toolResult("toolu_2", "Interrupted.", true)]));
+    const nextTurnId = "b8b8b8b8-b8b8-4b8b-8b8b-b8b8b8b8b8b8";
+    await startTurn(client, threadId, nextTurnId);
+    output.push(toolResults(threadId, [toolResult("toolu_2", "Interrupted.", true)]));
+    output.push(
+      assistantBlocks(threadId, "message-2", [toolUse("toolu_3", "Bash", { command: "ls" })]),
+    );
+    output.push(toolResults(threadId, [toolResult("toolu_3", "file-a")]));
+    output.push(resultMessage(threadId, nextTurnId, "Stopped."));
+    await waitFor(() => turnStatuses(notifications).length === 2);
+
+    expect(turnStatuses(notifications)).toEqual([
+      [turnId, "interrupted"],
+      [nextTurnId, "completed"],
+    ]);
+    expect(toolItems(notifications).map((item) => item.id)).toEqual([
+      "toolu_1",
+      "toolu_2",
+      "toolu_1:result",
+      "toolu_3",
+      "toolu_3:result",
+    ]);
+    expect(JSON.stringify(notifications)).not.toContain("want to proceed");
+    await client.stop();
+  });
+
+  it("reports a call and its result once, and nothing outside a turn", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    const call = assistantBlocks(threadId, "message-1", [
+      toolUse("toolu_1", "Bash", { command: "ls" }),
+    ]);
+    const result = toolResults(threadId, [toolResult("toolu_1", "file-a")]);
+    // No turn yet.
+    output.push(call);
+    output.push(result);
+
+    const turnId = "a9a9a9a9-a9a9-4a9a-8a9a-a9a9a9a9a9a9";
+    await startTurn(client, threadId, turnId);
+    // A result without a call, then the call and its result, each told twice.
+    output.push(toolResults(threadId, [toolResult("toolu_0", "orphan")]));
+    output.push(call);
+    output.push(call);
+    output.push(result);
+    output.push(result);
+    // Messages that are not what the SDK documents.
+    output.push(assistantBlocks(threadId, "message-2", [null, { type: "tool_use" }, "text"]));
+    output.push(toolResults(threadId, [null, { type: "tool_result" }, "text"]));
+    output.push({
+      type: "user",
+      parent_tool_use_id: null,
+      message: "text",
+    } as unknown as SDKMessage);
+    output.push(resultMessage(threadId, turnId, "Done."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    expect(toolItems(notifications).map((item) => item.id)).toEqual(["toolu_1", "toolu_1:result"]);
+    expect(turnStatuses(notifications)).toEqual([[turnId, "completed"]]);
+    await client.stop();
+  });
+
+  it("reports them in a resumed session too, the one a new namespace restarted included", async () => {
+    const { client, queries, notifications } = await createMultiQueryHarness();
+    const threadId = "5e55105e-5510-4e55-8e55-105e55105e55";
+    await client.request("thread/resume", resumeWithTools(threadId, AGENT_NAMESPACES));
+    await client.request("thread/resume", resumeWithTools(threadId, AGENT_TOOLS));
+    expect(queries).toHaveLength(3);
+    const resumed = queries[2]?.output as TestQueue<SDKMessage>;
+    const turnId = "b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1";
+    await startTurn(client, threadId, turnId);
+
+    resumed.push(
+      assistantBlocks(threadId, "message-1", [
+        toolUse("toolu_1", "Bash", { command: "ls" }),
+        toolUse("toolu_2", "mcp__bastion_memory__open", { id: 12 }),
+      ]),
+    );
+    resumed.push(
+      toolResults(threadId, [toolResult("toolu_1", "file-a"), toolResult("toolu_2", "#12 …")]),
+    );
+    resumed.push(resultMessage(threadId, turnId, "Done."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    expect(toolItems(notifications).map((item) => item.id)).toEqual(["toolu_1", "toolu_1:result"]);
+    await client.stop();
+  });
+});
+
+/** The memory tools as the service declares a namespace: JSON Schema, not Zod. */
+const MEMORY_NAMESPACE = {
+  type: "namespace",
+  name: "bastion_memory",
+  description: "Search the dated record of this conversation.",
+  tools: [
+    {
+      type: "function",
+      name: "search",
+      description: "Search the record of this conversation.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Words to look for." },
+          from: { type: "string", description: "First day, as YYYY-MM-DD." },
+          types: {
+            type: "array",
+            description: "Who said it.",
+            items: { type: "string", enum: ["person", "agent", "tool", "other"] },
+          },
+          limit: { type: "integer", minimum: 1, maximum: 20, description: "How many entries." },
+        },
+        required: ["query"],
+        additionalProperties: false,
+      },
+    },
+    {
+      type: "function",
+      name: "open",
+      description: "Read one entry in full.",
+      inputSchema: {
+        type: "object",
+        properties: { id: { type: "integer", description: "The entry's number." } },
+        required: ["id"],
+        additionalProperties: false,
+      },
+    },
+    {
+      type: "function",
+      name: "timeline",
+      description: "List what happened in a period.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          from: { type: "string", description: "First day, as YYYY-MM-DD." },
+          to: { type: "string", description: "Last day, as YYYY-MM-DD." },
+        },
+        required: ["from"],
+        additionalProperties: false,
+      },
+    },
+  ],
+};
+
+/**
+ * The namespaces the service passes for every agent. The adapter has its own servers for them,
+ * so a tool that only this declaration names (`declared_only`) is never offered.
+ */
+const AGENT_NAMESPACES = ["openbot_browser", "openbot", "bastion_connections"].map((name) => ({
+  type: "namespace",
+  name,
+  tools: [
+    {
+      type: "function",
+      name: "declared_only",
+      description: "In the declaration only.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    },
+  ],
+}));
+
+/** What an agent with memory tools is started and resumed with. */
+const AGENT_TOOLS = [...AGENT_NAMESPACES, MEMORY_NAMESPACE];
+
+const OWN_SERVERS = ["openbot_browser", "openbot", "bastion_connections"];
+
+/** The thread/start of an agent's own conversation, as the service sends it. */
+function agentThread(cwd: string, dynamicTools: unknown[]): Record<string, unknown> {
+  return {
+    cwd,
+    model: "claude-sonnet-5",
+    developerInstructions: "",
+    ephemeral: false,
+    serviceName: "openbot",
+    dynamicTools,
+  };
+}
+
+/** A thread/resume with the instructions the harness started with and these dynamic tools. */
+function resumeWithTools(threadId: string, dynamicTools: unknown[]): Record<string, unknown> {
+  return { ...resumeParams(threadId, "Be concise."), dynamicTools };
+}
+
+function serverNames(options: unknown): string[] {
+  return Object.keys((options as Options | undefined)?.mcpServers ?? {});
+}
+
 interface RecordedQuery {
   options: Record<string, unknown>;
   prompt: unknown;
@@ -782,7 +1815,8 @@ interface RecordedQuery {
   closed: boolean;
 }
 
-async function createMultiQueryHarness(): Promise<{
+/** `threadParams`: what the thread/start adds or replaces (dynamic tools). */
+async function createMultiQueryHarness(threadParams: Record<string, unknown> = {}): Promise<{
   client: ClaudeAgentClient;
   queries: RecordedQuery[];
   notifications: Array<{ method: string; params: unknown }>;
@@ -826,6 +1860,7 @@ async function createMultiQueryHarness(): Promise<{
     model: "claude-sonnet-5",
     developerInstructions: "Be concise.",
     runtimeWorkspaceRoots: [root],
+    ...threadParams,
   });
   return { client, queries, notifications, exits, threadId: thread.thread.id };
 }
@@ -840,7 +1875,14 @@ function resumeParams(threadId: string, developerInstructions: string): Record<s
   };
 }
 
-async function createProfileHarness(): Promise<{
+/** `answer`: how the service answers a tool call; by default it succeeds with "ok". */
+async function createProfileHarness(
+  answer: (client: ClaudeAgentClient, requestId: string | number) => void = (client, requestId) =>
+    client.respond(requestId, {
+      success: true,
+      contentItems: [{ type: "inputText", text: "ok" }],
+    }),
+): Promise<{
   client: ClaudeAgentClient;
   options: Options[];
   requests: Array<{ id: string | number; method: string; params: unknown }>;
@@ -865,10 +1907,7 @@ async function createProfileHarness(): Promise<{
   const requests: Array<{ id: string | number; method: string; params: unknown }> = [];
   client.on("request", (request) => {
     requests.push(request);
-    client.respond(request.id, {
-      success: true,
-      contentItems: [{ type: "inputText", text: "ok" }],
-    });
+    answer(client, request.id);
   });
   client.start();
   return { client, options, requests, root };
@@ -883,7 +1922,8 @@ async function connect(options: Options, name: string): Promise<Client> {
   return mcp;
 }
 
-async function createHarness(): Promise<{
+/** `threadParams`: what the thread/start adds or replaces (a tool profile, dynamic tools). */
+async function createHarness(threadParams: Record<string, unknown> = {}): Promise<{
   client: ClaudeAgentClient;
   notifications: Array<{ method: string; params: unknown }>;
   output: TestQueue<SDKMessage>;
@@ -911,6 +1951,7 @@ async function createHarness(): Promise<{
     model: "claude-sonnet-5",
     developerInstructions: "Be concise.",
     runtimeWorkspaceRoots: [root],
+    ...threadParams,
   });
   return { client, notifications, output, threadId: thread.thread.id };
 }
@@ -969,6 +2010,103 @@ function resultMessage(threadId: string, turnId: string, result: string): SDKMes
     session_id: threadId,
     uuid: turnId,
   } as unknown as SDKMessage;
+}
+
+/** What Claude Code gives the model as the result of a tool the person stopped. */
+const STOPPED_TOOL_NOTICE =
+  "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+
+/** The result of a turn the person stopped while a tool was running, as Claude Code sends it. */
+function interruptedResult(threadId: string, turnId: string): SDKMessage {
+  return {
+    type: "result",
+    subtype: "error_during_execution",
+    is_error: true,
+    terminal_reason: "aborted_tools",
+    result: "",
+    errors: ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"],
+    session_id: threadId,
+    uuid: turnId,
+  } as unknown as SDKMessage;
+}
+
+/** An assistant message with these content blocks; a sub-agent's has the call that started it. */
+function assistantBlocks(
+  threadId: string,
+  messageId: string,
+  content: unknown[],
+  parentToolUseId: string | null = null,
+): SDKMessage {
+  return {
+    type: "assistant",
+    parent_tool_use_id: parentToolUseId,
+    session_id: threadId,
+    uuid: messageId,
+    message: { role: "assistant", content },
+  } as unknown as SDKMessage;
+}
+
+function toolUse(id: string, name: string, input: unknown): Record<string, unknown> {
+  return { type: "tool_use", id, name, input };
+}
+
+/** The user message the SDK sends once tools ran: what each one returned to the model. */
+function toolResults(
+  threadId: string,
+  content: unknown[],
+  extra: Record<string, unknown> = {},
+): SDKMessage {
+  return {
+    type: "user",
+    parent_tool_use_id: null,
+    session_id: threadId,
+    message: { role: "user", content },
+    ...extra,
+  } as unknown as SDKMessage;
+}
+
+function toolResult(toolUseId: string, content: unknown, isError = false): Record<string, unknown> {
+  return {
+    type: "tool_result",
+    tool_use_id: toolUseId,
+    content,
+    ...(isError ? { is_error: true } : {}),
+  };
+}
+
+interface CompletedItem {
+  threadId: string;
+  turnId: string;
+  item: Record<string, unknown>;
+}
+
+/** The params of every item/completed, in the order they were emitted. */
+function completedItems(
+  notifications: Array<{ method: string; params: unknown }>,
+): CompletedItem[] {
+  return notifications
+    .filter((event) => event.method === "item/completed")
+    .map((event) => event.params as CompletedItem);
+}
+
+/** The tool calls and results reported, in the order they were emitted. */
+function toolItems(
+  notifications: Array<{ method: string; params: unknown }>,
+): Array<Record<string, unknown>> {
+  return completedItems(notifications)
+    .map((params) => params.item)
+    .filter((item) => item.type === "toolCall" || item.type === "toolResult");
+}
+
+function turnStatuses(
+  notifications: Array<{ method: string; params: unknown }>,
+): Array<[string, string]> {
+  return notifications
+    .filter((event) => event.method === "turn/completed")
+    .map((event) => {
+      const turn = (event.params as { turn: { id: string; status: string } }).turn;
+      return [turn.id, turn.status];
+    });
 }
 
 function notificationDeltas(notifications: Array<{ method: string; params: unknown }>): string[] {

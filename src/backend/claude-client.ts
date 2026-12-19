@@ -6,9 +6,11 @@ import {
   type CanUseTool,
   createSdkMcpServer,
   getSessionMessages,
+  type McpSdkServerConfigWithInstance,
   type PermissionResult,
   type Query,
   query,
+  type SDKAssistantMessage,
   type SDKMessage,
   type SDKUserMessage,
   tool,
@@ -18,6 +20,12 @@ import { z } from "zod";
 import { APP_NAME } from "../shared/branding";
 import type { AgentProvider } from "./agent-client";
 import type { ClaudeCliInfo } from "./cli";
+import {
+  claudeNativeToolCalls,
+  claudeNativeToolResults,
+  isClaudeMcpToolOf,
+  type NativeToolItem,
+} from "./memory/native-tools";
 import {
   type AppServerNotification,
   type AppServerRequest,
@@ -43,7 +51,8 @@ interface ClientEvents {
 }
 
 /**
- * "agent": a person's agent with the OpenBot servers and Claude Code's own tools.
+ * "agent": a person's agent with the OpenBot servers and Claude Code's own tools; in its own
+ * conversation, also a server for each other namespace the service passes (`bastion_memory`).
  * "research-child": a delegated research child: the agent's tools and settings plus the
  * `openbot_research` server, without the `openbot` server and without sub-agents (depth 1).
  * "workflow-step": a workflow step session: like a research child (no `openbot` server, no
@@ -62,11 +71,41 @@ export function isResearchChildRefusedTool(toolName: string): boolean {
   );
 }
 
+/** Claude Code's question to the person; Bastion answers it through its own prompt. */
+const ASK_USER_TOOL = "AskUserQuestion";
+
+/** The namespaces this adapter has servers of its own for (`#createOpenBotServers`). */
+const OWN_SERVER_NAMESPACES: ReadonlySet<string> = new Set([
+  "openbot_browser",
+  "openbot",
+  "bastion_connections",
+]);
+
+/** A namespace of the thread's dynamicTools, as the service declared it. */
+interface DynamicNamespace {
+  name: string;
+  tools: DynamicTool[];
+}
+
+interface DynamicTool {
+  name: string;
+  description: string;
+  /** The JSON Schema of the arguments, as declared. */
+  inputSchema: unknown;
+}
+
 interface ThreadConfig {
   cwd: string;
   toolProfile: ClaudeToolProfile;
+  /** A one-off session that is no agent's conversation (a setup assistant, a child, a step). */
+  ephemeral: boolean;
   /** The parent's `openbot.research` tool is attached (it is in the thread's dynamicTools). */
   research: boolean;
+  /**
+   * The namespaces of the thread's dynamicTools that the adapter has no server of its own for
+   * (`bastion_memory`). Only a person's agent gets them; any other session has none.
+   */
+  dynamicNamespaces: DynamicNamespace[];
   model?: string;
   effort?: string;
   developerInstructions: string;
@@ -80,6 +119,13 @@ interface ActiveTurn {
   assistantMessages: Map<string, string>;
   /** Set when a new text block started after earlier text; its first delta gets a separator. */
   pendingSeparator?: boolean;
+  /**
+   * Claude's own tool calls reported in this turn for the agent's memory, by call id: the name
+   * (a result block carries none) and whether the result was reported too.
+   */
+  nativeTools: Map<string, { name: string; answered: boolean }>;
+  /** The turn was asked to stop: what Claude Code says of a tool from then on is not reported. */
+  interrupted?: boolean;
 }
 
 /** Between text blocks and assistant messages of one turn, so they never run together. */
@@ -88,6 +134,8 @@ const TEXT_SEPARATOR = "\n\n";
 interface ThreadRuntime {
   id: string;
   config: ThreadConfig;
+  /** The MCP servers Bastion runs in this session; Claude calls their tools `mcp__<server>__*`. */
+  ownServers: string[];
   input: AsyncMessageQueue;
   query: Query;
   activeTurn: ActiveTurn | null;
@@ -132,6 +180,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
   /** Kept across stop/start, so a resumed thread keeps the profile it started with. */
   readonly #toolProfiles = new Map<string, ClaudeToolProfile>();
+  /** Kept the same way: a thread started as a one-off session stays one when it is resumed. */
+  readonly #ephemeralThreads = new Set<string>();
   #running = false;
 
   constructor(cli: ClaudeCliInfo, createQuery: QueryFactory = query) {
@@ -184,13 +234,19 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         const threadId = randomUUID();
         const config = readThreadConfig(params);
         this.#toolProfiles.set(threadId, config.toolProfile);
+        if (config.ephemeral) this.#ephemeralThreads.add(threadId);
         this.#startThread(threadId, config, false);
         return { thread: { id: threadId } } as T;
       }
       case "thread/resume": {
         const threadId = requiredString(params, "threadId");
-        const config = readThreadConfig(params, this.#toolProfiles.get(threadId));
+        const config = readThreadConfig(
+          params,
+          this.#toolProfiles.get(threadId),
+          this.#ephemeralThreads.has(threadId),
+        );
         this.#toolProfiles.set(threadId, config.toolProfile);
+        if (config.ephemeral) this.#ephemeralThreads.add(threadId);
         // A resume that arrives while the runtime is being replaced waits for the new one, so it
         // never starts a second query for the same session.
         let runtime = this.#threads.get(threadId);
@@ -202,12 +258,13 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           this.#failedThreads.delete(threadId);
           this.#startThread(threadId, config, true);
         } else if (standingConfigChanged(runtime.config, config)) {
-          // The system prompt is fixed when a Claude query starts, so new instructions need a new
-          // query that resumes the same session: the conversation is kept.
+          // The system prompt and the servers are fixed when a Claude query starts, so new
+          // instructions or another set of tools need a new query that resumes the same session:
+          // the conversation is kept.
           if (runtime.activeTurn) runtime.pendingConfig = config;
           else await this.#restartThread(runtime, config);
         } else {
-          // Back to the instructions the running query already has: nothing to apply.
+          // Back to the instructions and tools the running query already has: nothing to apply.
           runtime.pendingConfig = undefined;
         }
         return { thread: { id: threadId } } as T;
@@ -218,6 +275,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         return (await this.#startTurn(params)) as T;
       case "turn/interrupt": {
         const runtime = this.#requireThread(requiredString(params, "threadId"));
+        // Before the request: Claude Code answers the tools it stops while this is awaited.
+        if (runtime.activeTurn) runtime.activeTurn.interrupted = true;
         await runtime.query.interrupt();
         return {} as T;
       }
@@ -336,7 +395,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const step = config.toolProfile === "workflow-step";
     const child = step || config.toolProfile === "research-child";
     const canUseTool: CanUseTool = async (toolName, toolInput, options) => {
-      if (child && (isResearchChildRefusedTool(toolName) || toolName === "AskUserQuestion")) {
+      if (child && (isResearchChildRefusedTool(toolName) || toolName === ASK_USER_TOOL)) {
         // Defense in depth: depth 1, and the child does not talk to the person.
         return {
           behavior: "deny",
@@ -345,17 +404,22 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
             : "A research session cannot delegate, message agents or ask the person.",
         };
       }
-      if (toolName !== "AskUserQuestion") {
+      if (toolName !== ASK_USER_TOOL) {
         return { behavior: "allow", updatedInput: toolInput } satisfies PermissionResult;
       }
       return this.#requestUserInput(threadId, toolInput, options.toolUseID ?? randomUUID());
     };
-    const mcpServers = child
+    const mcpServers: Record<string, McpSdkServerConfigWithInstance> = child
       ? {
           ...this.#createOpenBotServers(threadId, false, false),
           ...(step ? {} : this.#createResearchChildServers(threadId)),
         }
       : this.#createOpenBotServers(threadId, config.research);
+    const dynamicServers = this.#createDynamicServers(threadId, config.dynamicNamespaces);
+    for (const [name, server] of Object.entries(dynamicServers)) {
+      // Beside the adapter's own servers, never in place of one.
+      mcpServers[name] ??= server;
+    }
     const claudeQuery = this.#createQuery({
       prompt: input,
       options: {
@@ -386,6 +450,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const runtime: ThreadRuntime = {
       id: threadId,
       config,
+      ownServers: Object.keys(mcpServers),
       input,
       query: claudeQuery,
       activeTurn: null,
@@ -479,11 +544,12 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const clientId = getString(params, "clientUserMessageId");
     const turnId = clientId && isUuid(clientId) ? clientId : randomUUID();
     const text = readInputText(params);
-    const activeTurn = {
+    const activeTurn: ActiveTurn = {
       id: turnId,
       itemId: `${turnId}:assistant`,
       text: "",
       assistantMessages: new Map<string, string>(),
+      nativeTools: new Map(),
     };
     runtime.activeTurn = activeTurn;
     this.emit("notification", {
@@ -576,7 +642,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     if (message.type === "assistant") {
       if (message.parent_tool_use_id !== null) return;
       const turn = runtime.activeTurn;
-      if (turn) this.#emitToolUses(runtime, turn.id, message.message);
+      if (turn) this.#emitToolUses(runtime, turn, message);
       const text = messageText(message.message);
       if (!turn || !text) return;
       turn.assistantMessages.set(message.uuid, text);
@@ -584,6 +650,12 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       if (completeText.startsWith(turn.text)) {
         this.#appendDelta(runtime, completeText.slice(turn.text.length));
       }
+      return;
+    }
+
+    if (message.type === "user") {
+      // What the tools returned to the model; the person's own message is not read from here.
+      this.#emitToolResults(runtime, message);
       return;
     }
 
@@ -608,16 +680,35 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     this.#completeTurn(runtime, status, "errors" in message ? message.errors.join("\n") : null);
   }
 
-  /** Each tool_use block as an item/completed {type: "toolCall"}; agents' snapshots ignore it. */
-  #emitToolUses(runtime: ThreadRuntime, turnId: string, message: unknown): void {
-    const content = isRecord(message) && Array.isArray(message.content) ? message.content : [];
+  /**
+   * Each tool_use block of a top-level assistant message as an item/completed {type: "toolCall"}.
+   *
+   * In a person's agent the item is the call half of the pair the agent's memory records (see
+   * memory/native-tools), so it is reported once and only for Claude's own tools: Bastion's tools
+   * and the question to the person are recorded where Bastion answers them. An agent's
+   * conversation shows no tool step, so nothing changes on screen.
+   *
+   * Any other session (a research child, a workflow step, a one-off session) reports every block
+   * as it always did: their chats show each one as a tool step.
+   */
+  #emitToolUses(runtime: ThreadRuntime, turn: ActiveTurn, message: SDKAssistantMessage): void {
+    if (isPersonAgent(runtime.config)) {
+      for (const call of claudeNativeToolCalls(message)) {
+        if (turn.nativeTools.has(call.id) || this.#isOwnTool(runtime, call.name)) continue;
+        turn.nativeTools.set(call.id, { name: call.name, answered: false });
+        this.#emitNativeTool(runtime, turn, call);
+      }
+      return;
+    }
+    const inner: unknown = message.message;
+    const content = isRecord(inner) && Array.isArray(inner.content) ? inner.content : [];
     for (const block of content) {
       if (!isRecord(block) || block.type !== "tool_use" || typeof block.id !== "string") continue;
       this.emit("notification", {
         method: "item/completed",
         params: {
           threadId: runtime.id,
-          turnId,
+          turnId: turn.id,
           item: {
             id: block.id,
             type: "toolCall",
@@ -627,6 +718,41 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         },
       });
     }
+  }
+
+  /**
+   * The result half of the pair: each tool_result block that answers a call reported in this
+   * turn, once, with the text the model was given. A session that reports no call has none to
+   * answer; a sub-agent's results and the messages a resumed session replays are not read; and a
+   * result that comes after its turn ended belongs to no turn.
+   *
+   * A tool that was running when the person stopped the turn returned nothing: Claude Code
+   * answers it with a notice of its own ("The user doesn't want to proceed with this tool
+   * use…"), which is not a result. From the request to stop on, the turn reports none, so an
+   * interrupted call stays without one.
+   */
+  #emitToolResults(runtime: ThreadRuntime, message: SDKMessage): void {
+    const turn = runtime.activeTurn;
+    if (!turn?.nativeTools.size || turn.interrupted) return;
+    const nameOf = (callId: string) => turn.nativeTools.get(callId)?.name;
+    for (const result of claudeNativeToolResults(message, nameOf)) {
+      const call = turn.nativeTools.get(result.callId);
+      if (!call || call.answered) continue;
+      call.answered = true;
+      this.#emitNativeTool(runtime, turn, result);
+    }
+  }
+
+  /** Whether Bastion answers the tool itself: one of its servers in the session, or a question. */
+  #isOwnTool(runtime: ThreadRuntime, name: string): boolean {
+    return name === ASK_USER_TOOL || isClaudeMcpToolOf(name, runtime.ownServers);
+  }
+
+  #emitNativeTool(runtime: ThreadRuntime, turn: ActiveTurn, item: NativeToolItem): void {
+    this.emit("notification", {
+      method: "item/completed",
+      params: { threadId: runtime.id, turnId: turn.id, item },
+    });
   }
 
   #appendDelta(runtime: ThreadRuntime, delta: string): void {
@@ -834,6 +960,52 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     return withoutOpenBot;
   }
 
+  /**
+   * A server for each namespace the service passed that the adapter has none of its own for,
+   * built from the namespace's declaration. Claude calls its tools `mcp__<namespace>__<tool>`,
+   * and a call reaches the service as the same item/tool/call request as the servers above. A
+   * tool whose arguments cannot be offered is left out; the session starts with the others.
+   */
+  #createDynamicServers(
+    threadId: string,
+    namespaces: DynamicNamespace[],
+  ): Record<string, McpSdkServerConfigWithInstance> {
+    const servers: Record<string, McpSdkServerConfigWithInstance> = {};
+    let refused = 0;
+    for (const namespace of namespaces) {
+      const tools = namespace.tools.flatMap((spec) => {
+        const shape = dynamicToolShape(spec.inputSchema);
+        if (!shape) {
+          refused += 1;
+          return [];
+        }
+        return [
+          tool(spec.name, spec.description, shape, (args) =>
+            this.#callDynamicTool(threadId, namespace.name, spec.name, args),
+          ),
+        ];
+      });
+      if (!tools.length) continue;
+      servers[namespace.name] = createSdkMcpServer({
+        name: namespace.name,
+        version: "0.1.0",
+        tools,
+        // Claude Code keeps an MCP server's tools out of the prompt until the model searches
+        // for them. A namespace the service passes is one the agent has at hand on every other
+        // provider, so here its tools are always in the prompt too.
+        alwaysLoad: true,
+      });
+    }
+    if (refused) {
+      // A count only: the declaration is Bastion's own, and the person has nothing to act on.
+      this.emit(
+        "diagnostic",
+        `Claude was not offered ${refused} ${APP_NAME} tool${refused === 1 ? "" : "s"}: the input schema is not one the adapter converts.`,
+      );
+    }
+    return servers;
+  }
+
   async #callDynamicTool(
     threadId: string,
     namespace: string,
@@ -974,6 +1146,7 @@ const CLAUDE_MODELS = [
 function readThreadConfig(
   params: unknown,
   rememberedProfile: ClaudeToolProfile = "agent",
+  rememberedEphemeral = false,
 ): ThreadConfig {
   const roots =
     isRecord(params) && Array.isArray(params.runtimeWorkspaceRoots)
@@ -987,24 +1160,73 @@ function readThreadConfig(
     requestedProfile === "agent"
       ? requestedProfile
       : rememberedProfile;
-  return {
+  const config: ThreadConfig = {
     cwd,
     toolProfile,
+    ephemeral: rememberedEphemeral || (isRecord(params) && params.ephemeral === true),
     research: toolProfile === "agent" && hasParentResearchTool(params),
+    dynamicNamespaces: [],
     model: getString(params, "model") ?? undefined,
     effort: getString(params, "effort") ?? undefined,
     developerInstructions: getString(params, "developerInstructions") ?? "",
     additionalDirectories: [...new Set([cwd, ...roots])],
   };
+  if (isPersonAgent(config)) config.dynamicNamespaces = readDynamicNamespaces(params);
+  return config;
+}
+
+/**
+ * A person's agent in its own conversation: the only session that is offered the namespaces the
+ * service passes and whose own tool calls are reported for the agent's memory. A research child,
+ * a workflow step and a one-off session (a setup assistant) are not.
+ */
+function isPersonAgent(config: ThreadConfig): boolean {
+  return config.toolProfile === "agent" && !config.ephemeral;
 }
 
 function standingConfigChanged(current: ThreadConfig, next: ThreadConfig): boolean {
   return (
     current.developerInstructions !== next.developerInstructions ||
     current.research !== next.research ||
+    dynamicNamespacesKey(current.dynamicNamespaces) !==
+      dynamicNamespacesKey(next.dynamicNamespaces) ||
     current.cwd !== next.cwd ||
     current.additionalDirectories.join("\n") !== next.additionalDirectories.join("\n")
   );
+}
+
+/**
+ * The namespaces of the thread's dynamicTools that the adapter has no server of its own for,
+ * with their tools as declared. A namespace or a tool declared twice counts once, as first
+ * declared; an entry that is not a namespace, or a tool without a name, is not one Claude can
+ * be offered.
+ */
+function readDynamicNamespaces(params: unknown): DynamicNamespace[] {
+  if (!isRecord(params) || !Array.isArray(params.dynamicTools)) return [];
+  const namespaces = new Map<string, DynamicNamespace>();
+  for (const entry of params.dynamicTools) {
+    if (!isRecord(entry) || entry.type !== "namespace") continue;
+    if (typeof entry.name !== "string" || !entry.name) continue;
+    if (OWN_SERVER_NAMESPACES.has(entry.name)) continue;
+    const namespace = namespaces.get(entry.name) ?? { name: entry.name, tools: [] };
+    namespaces.set(entry.name, namespace);
+    for (const spec of Array.isArray(entry.tools) ? entry.tools : []) {
+      if (!isRecord(spec) || typeof spec.name !== "string" || !spec.name) continue;
+      if (namespace.tools.some((known) => known.name === spec.name)) continue;
+      namespace.tools.push({
+        name: spec.name,
+        description: typeof spec.description === "string" ? spec.description : "",
+        inputSchema: spec.inputSchema,
+      });
+    }
+  }
+  return [...namespaces.values()].filter((namespace) => namespace.tools.length > 0);
+}
+
+/** What these namespaces offer the model, whatever the order they were passed in. */
+function dynamicNamespacesKey(namespaces: DynamicNamespace[]): string {
+  const ordered = [...namespaces].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return JSON.stringify(ordered);
 }
 
 /** True when the thread's dynamicTools attach `research` to the `openbot` namespace, as for Codex. */
@@ -1019,11 +1241,35 @@ function hasParentResearchTool(params: unknown): boolean {
   );
 }
 
-/** The SDK's `tool()` takes a Zod shape; the research schemas are shared JSON Schema. */
+/**
+ * The SDK's `tool()` takes a Zod shape; the research schemas and the namespaces the service
+ * passes are JSON Schema. The SDK lists an argument's description only when it sits on the
+ * argument's own schema, and Zod keeps the description of an optional argument one level below:
+ * it is put back where the SDK reads it, so the model sees every argument described.
+ */
 function zodShape(schema: unknown): z.ZodRawShape {
   const parsed = z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]);
   if (!(parsed instanceof z.ZodObject)) throw new Error("Tool input schema must be an object.");
-  return parsed.shape;
+  const declared = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
+  const shape: Record<string, z.ZodType> = { ...parsed.shape };
+  for (const [key, argument] of Object.entries(shape)) {
+    const description = getString(declared[key], "description");
+    if (description && !argument.description) shape[key] = argument.describe(description);
+  }
+  return shape;
+}
+
+/**
+ * The arguments of a tool the service declared, as a Zod shape: none for a tool declared
+ * without a schema, null for a schema Zod cannot build (the tool is then not offered).
+ */
+function dynamicToolShape(schema: unknown): z.ZodRawShape | null {
+  if (!isRecord(schema)) return {};
+  try {
+    return zodShape(schema);
+  } catch {
+    return null;
+  }
 }
 
 function requiredString(value: unknown, key: string): string {
