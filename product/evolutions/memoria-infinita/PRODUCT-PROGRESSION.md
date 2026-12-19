@@ -1,8 +1,8 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "ready_for_development"
-updated_at: "2026-12-19T13:30:00Z"
+status: "in_development"
+updated_at: "2026-12-19T13:45:00Z"
 ---
 
 # Product Progression — Memória infinita
@@ -10,7 +10,8 @@ updated_at: "2026-12-19T13:30:00Z"
 > **Próximo alvo:** [Nada se perde e o agente procura](progression/nada-se-perde-e-o-agente-procura.md)
 >
 > Em 19/12/2026 o owner aprovou o plano e mandou construir as fases 01, 02 e 03 em sequência, no
-> mesmo ramo, com um teste curto ao fechar cada uma. A fase 01 é o alvo. As fases 02 e 03 já têm o
+> mesmo ramo, com um teste curto ao fechar cada uma. A fase 01 é o alvo e está `in_development`
+> desde 19/12/2026. As fases 02 e 03 já têm o
 > sinal do owner para virar alvo quando a anterior fechar, sem novo pedido. As fases 04 a 06 seguem
 > `planned`, e nenhuma começa sem o owner pedir. As outras evoluções têm lifecycle e alvo próprios.
 
@@ -25,7 +26,7 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Nada se perde e o agente procura](progression/nada-se-perde-e-o-agente-procura.md) | A pessoa pergunta por qualquer coisa antiga da conversa, inclusive o que uma ferramenta devolveu, e o agente encontra e responde literal, com a data e a origem, mesmo depois de a compactação ter apagado aquilo. O agente sabe que dia é hoje. | ready_for_development |
+| 01 | [Nada se perde e o agente procura](progression/nada-se-perde-e-o-agente-procura.md) | A pessoa pergunta por qualquer coisa antiga da conversa, inclusive o que uma ferramenta devolveu, e o agente encontra e responde literal, com a data e a origem, mesmo depois de a compactação ter apagado aquilo. O agente sabe que dia é hoje. | in_development |
 | 02 | [O agente retoma sozinho](progression/o-agente-retoma-sozinho.md) | Depois de compactação, reinício, perda de sessão ou troca de provedor, o agente segue o trabalho sem a pessoa reexplicar e sem repetir o que já fez. "Lembre disso" fica lembrado, com vigência, e um valor corrigido não volta como atual. | planned |
 | 03 | [O agente lembra como fez](progression/o-agente-lembra-como-fez.md) | A pessoa pede de novo um trabalho já feito, e o agente segue o que funcionou, com as correções que ela fez, e não aplica a lembrança às cegas quando o caso é uma exceção. | planned |
 | 04 | [A pessoa vê, corrige e apaga](progression/a-pessoa-ve-corrige-e-apaga.md) | Na aba Context a pessoa vê o caderno e as lembranças com a fonte, corrige, retira e apaga. Apagar remove tudo o que deriva, e nada apagado reaparece. | planned |

@@ -20,7 +20,7 @@ apagado aquilo do contexto do modelo.
   pessoa disse, o que o agente respondeu, o que uma ferramenta devolveu).
 - A resposta que vem da memória diz quando aquilo aconteceu e de onde veio. Quando a busca não
   acha, o agente diz que não achou.
-- A conversa mostra que o agente consultou a memória, como mostra o uso das outras ferramentas.
+- A conversa mostra quando o agente consultou a memória.
 - O agente sabe a data e a hora locais em cada turno.
 - Cada agente procura só na própria conversa. Auxiliares de pesquisa delegada e etapas de workflow
   não recebem as ferramentas de memória.

@@ -52,7 +52,7 @@ cache.
   tipo (mensagem, resposta, chamada, resultado, compactação, troca de sessão) e o texto inteiro. O
   registro atual da conversa é migrado para ele na primeira abertura, sem perda. Candidato:
   `node:sqlite` com índice de texto FTS5, que dispensa módulo nativo. A busca sem acentos foi
-  conferida no Node 22; a fase 01 confere o mesmo no runtime do Electron.
+  conferida no Node 22 e no runtime do Electron 43 (Node 24).
 - **Por quê:** sem os originais a precisão cai, e um índice mecânico preserva muito mais detalhe
   literal que um resumo. Um banco de arquivo único mantém backup e apagamento simples.
 - **Escolha do desenvolvimento:** o banco, o esquema, se a tela passa a ler do registro novo ou se o
@@ -176,10 +176,15 @@ cache.
   entram ao lado dela, e o que não cabe na transcrição passa a ser alcançável pela busca.
 - A aba Context continua mostrando o que a pessoa escreveu. A memória aparece em seção separada.
 - Auxiliares de pesquisa delegada e sessões de etapa de workflow não recebem o caderno nem as
-  ferramentas de memória do agente. O que eles devolvem entra no registro do agente como resultado.
-- Turnos disparados por rotina, workflow ou mensagem de outro agente também entram no registro,
-  com a origem marcada. Pela regra 3, eles não criam decisão.
-- Apagar um agente apaga a memória dele. Backup e restauração levam o registro junto.
+  ferramentas de memória do agente. O resultado de uma pesquisa delegada volta para a conversa do
+  agente e entra no registro com a origem marcada. Uma etapa de workflow roda em sessão própria, e
+  o resultado dela fica com a rodada do workflow, fora do registro do agente.
+- Turnos disparados por rotina ou por mensagem de outro agente também entram no registro, com a
+  origem marcada. Pela regra 3, eles não criam decisão.
+- Apagar um agente apaga a memória dele. Backup e restauração levam o registro junto. O backup de
+  hoje copia arquivos JSON versionados, pula arquivos acima de 1 GiB e recusa totais muito grandes;
+  o registro precisa entrar nele de forma consistente, e o que ficar de fora por tamanho tem de
+  aparecer para a pessoa.
 
 ## Porta de teste
 
