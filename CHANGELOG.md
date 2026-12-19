@@ -8,19 +8,23 @@ All notable changes to Bastion will be documented here. The project follows
 ### Added
 
 - Workflows: when a routine gets its reply, another agent continues the work with it. Create one
-  from Workflows in the account menu or from "Use in workflow" on a routine, read the plan in
+  from Workflows in the side menu or from "Use in workflow" on a routine, read the plan in
   plain words, then activate. Later edits stay a draft until activated again. Workflows run only
   while Bastion is open.
 - Each run's step works in a session of its own, listed in the agent's Subagents tab; the agent's
   main conversation receives nothing. A failed or interrupted step is retried alone ("Retry
   step"), and a step that does not end can be stopped ("Stop step").
-- Results in the account menu lists what each run produced, with links to the routine's reply and
+- Results in the side menu lists what each run produced, with links to the routine's reply and
   to the step session.
 - A workflow can send each result to your own Gmail, exactly once per run, with a receipt. A send
   cut by a restart is checked in Gmail before anything is sent again.
 
 ### Changed
 
+- A side menu of icons at the left edge of the window, always visible, opens Agents, Workflows,
+  Routines, Results, Connections (MCP servers), Providers and Email in one click; these left the
+  account menu, which keeps usage, updates, backup and feedback. Agents shows or hides the agent
+  list.
 - First-run setup asks you to add your providers instead of choosing one. Connect at least one
   to start, add as many as you like, and pick which one new agents use. Each provider connects
   with the same steps as the Providers screen.

@@ -287,7 +287,9 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         cwd: request.cwd,
         pathToClaudeCodeExecutable: this.#cli.executable,
         model: normalizeClaudeModel(request.model),
-        ...(request.effort ? { effort: normalizeClaudeEffort(request.effort) } : {}),
+        ...(request.effort && supportsEffort(request.model)
+          ? { effort: normalizeClaudeEffort(request.effort) }
+          : {}),
         systemPrompt: request.system,
         tools: [],
         allowedTools: [],
@@ -360,7 +362,9 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         cwd: config.cwd,
         pathToClaudeCodeExecutable: this.#cli.executable,
         ...(config.model ? { model: normalizeClaudeModel(config.model) } : {}),
-        ...(config.effort ? { effort: normalizeClaudeEffort(config.effort) } : {}),
+        ...(config.effort && supportsEffort(config.model)
+          ? { effort: normalizeClaudeEffort(config.effort) }
+          : {}),
         ...(resume ? { resume: threadId } : { sessionId: threadId }),
         systemPrompt: {
           type: "preset",
@@ -953,6 +957,12 @@ const CLAUDE_MODELS = [
       reasoningEffort,
     })),
   },
+  {
+    model: "claude-haiku-4-5",
+    displayName: "Claude Haiku 4.5",
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: [{ reasoningEffort: "medium" }],
+  },
 ];
 
 function readThreadConfig(
@@ -1050,6 +1060,11 @@ function dynamicContent(value: unknown): CallToolResult["content"] {
 
 function normalizeClaudeModel(model: string): string {
   return model.startsWith("claude-") ? model : "claude-opus-5";
+}
+
+/** Haiku takes no effort level; sending one would ask the CLI for a setting the model lacks. */
+function supportsEffort(model: string | undefined): boolean {
+  return !model || !normalizeClaudeModel(model).startsWith("claude-haiku-");
 }
 
 function normalizeClaudeEffort(effort: string): "low" | "medium" | "high" | "xhigh" | "max" {

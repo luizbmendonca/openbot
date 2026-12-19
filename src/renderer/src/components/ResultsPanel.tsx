@@ -82,7 +82,6 @@ export function ResultsPanel(props: ResultsPanelProps) {
       <section
         class="initial-setup connections-panel routines-panel workflows-panel results-panel"
         role="dialog"
-        aria-modal="true"
         aria-labelledby="results-title"
       >
         <header class="initial-setup-header">

@@ -356,7 +356,6 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
       <section
         class="initial-setup connections-panel routines-panel workflows-panel"
         role="dialog"
-        aria-modal="true"
         aria-labelledby="workflows-title"
       >
         <header class="initial-setup-header">

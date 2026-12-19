@@ -354,6 +354,14 @@ const FALLBACK_MODELS: AgentModelOption[] = [
     supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
   },
   {
+    // Haiku has no effort levels: one entry keeps the picker from offering a choice it ignores.
+    id: "claude-haiku-4-5",
+    name: "Claude Haiku 4.5",
+    description: "Fastest Claude model for quick, simple tasks.",
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: ["medium"],
+  },
+  {
     // Copilot's own routing; listed before Copilot connects so choosing it connects Copilot.
     id: "copilot:auto",
     name: "Auto",

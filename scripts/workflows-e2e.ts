@@ -509,8 +509,10 @@ async function waitForSend(
 type Panel = "Email" | "Routines" | "Workflows" | "Results";
 
 async function openPanel(page: Page, item: Panel): Promise<Locator> {
-  await page.getByRole("button", { name: "Open account menu" }).click();
-  await page.getByRole("menuitem", { name: item }).click();
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("button", { name: item, exact: true })
+    .click();
   const dialog = page.getByRole("dialog", { name: item });
   await dialog.waitFor();
   return dialog;
