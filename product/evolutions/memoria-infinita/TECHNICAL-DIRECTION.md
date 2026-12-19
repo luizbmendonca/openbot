@@ -1,0 +1,213 @@
+---
+schema_version: "technical-direction/1"
+product_id: "bastion"
+execution_policy: "advisory_non_blocking"
+updated_at: "2026-12-19T13:30:00Z"
+---
+
+# Technical Direction — Memória infinita
+
+> **Direção em uma linha:** um registro local que guarda tudo e só recebe acréscimos, uma busca que
+> o agente aciona por ferramenta, um caderno pequeno nas instruções permanentes e um trabalho de
+> manutenção que roda fora do turno. O Bastion não edita a janela do modelo: ele usa as alavancas
+> que já tem.
+
+Recomendação, não decisão. O desenvolvimento pode escolher outro caminho se o código mostrar um
+melhor, desde que o resultado de produto e as oito regras do
+[PRODUCT-CHANGE.md](PRODUCT-CHANGE.md) se mantenham.
+
+## Leitura e autoridade
+
+Vale o [Product Prototype](../../PRODUCT-PROTOTYPE.md), depois o Product Change desta evolução,
+depois este documento. Ele não escolhe stack nem cria etapa obrigatória. Nenhum estudo, teste ou
+incerteza aqui bloqueia uma fase. Os arquivos citados são pontos de partida na `main` de
+19/12/2026, e não um desenho obrigatório.
+
+## O que o Bastion controla
+
+`[EVIDENCED]` O Bastion dirige CLIs e SDKs que guardam e compactam o próprio contexto. Ele tem cinco
+alavancas, e todas já existem na `main`:
+
+- **Instruções permanentes do agente.** Vão em toda sessão, e o provedor não as compacta
+  (`developerInstructions` em `src/backend/agent-service.ts`; `systemPrompt.append` no Claude,
+  `systemMessage` em modo de acréscimo no Copilot, `systemPrompt` no ACP quando o agente aceita).
+- **Texto oculto na frente da mensagem da pessoa.** É por aí que a transcrição chega ao novo
+  provedor numa troca (`src/backend/conversation-transcript.ts`).
+- **Ferramentas próprias nos quatro provedores**, pelo mesmo mecanismo (`dynamicTools`).
+- **O ciclo da sessão:** iniciar, retomar e trocar. No Codex, também o momento de compactar.
+- **Geração avulsa sem ferramentas** no provedor do agente (`generateOnce` em cada cliente).
+
+Ficam fora do alcance o conteúdo da janela, o que a compactação do provedor decide guardar e o
+cache.
+
+## Direções por capacidade
+
+### Registro
+
+- **Necessidade:** nada se perde. Qualquer mensagem ou resultado de ferramenta volta literal.
+- **Invariante do produto:** só recebe acréscimos, é local, e tudo o mais é derivado e pode ser
+  refeito a partir dele (regras 1 e 8 do Product Change).
+- **Direção recomendada:** um registro de eventos por agente, sem teto, num banco local de arquivo
+  único. Cada evento guarda quando aconteceu, quem falou (pessoa, agente, ferramenta, Bastion), o
+  tipo (mensagem, resposta, chamada, resultado, compactação, troca de sessão) e o texto inteiro. O
+  registro atual da conversa é migrado para ele na primeira abertura, sem perda. Candidato:
+  `node:sqlite` com índice de texto FTS5, que dispensa módulo nativo. A busca sem acentos foi
+  conferida no Node 22 e no runtime do Electron 43 (Node 24).
+- **Por quê:** sem os originais a precisão cai, e um índice mecânico preserva muito mais detalhe
+  literal que um resumo. Um banco de arquivo único mantém backup e apagamento simples.
+- **Escolha do desenvolvimento:** o banco, o esquema, se a tela passa a ler do registro novo ou se o
+  registro atual continua servindo a tela, e o corte de resultados gigantes (guardar inteiro em
+  disco e indexar uma parte).
+- **Falha e degradação:** se o registro não puder ser gravado, o turno segue como hoje e o Bastion
+  avisa. A memória nunca impede uma resposta.
+
+### Busca pelo agente
+
+- **Necessidade:** o agente acha o que a compactação apagou e responde com a fonte.
+- **Direção recomendada:** três ferramentas, iguais nos quatro provedores: buscar por texto com
+  filtro de período e de tipo, abrir um trecho com os vizinhos, e ver a linha do tempo de um
+  período. A busca ignora acentos e maiúsculas. Cada resultado traz um identificador, a data, quem
+  falou e um trecho curto; o texto inteiro vem ao abrir. As respostas das ferramentas têm teto de
+  tamanho para não encher a janela.
+- **Por quê:** quem sabe o que falta é o agente. Ele pode reformular a busca, e a seleção feita
+  pelo aplicativo foi o que injetou ruído no piloto.
+- **Escolha do desenvolvimento:** nomes, parâmetros, ordenação e tetos.
+- **Falha e degradação:** busca sem resultado diz isso com clareza, para o agente admitir que não
+  achou em vez de inventar.
+
+### Relógio
+
+- **Direção recomendada:** a data e a hora locais, com o fuso, vão junto de cada turno, no texto
+  oculto e não nas instruções permanentes. Assim as instruções ficam estáveis e o cache do provedor
+  é preservado. A partir da fase 02, o mesmo lugar lista os compromissos anotados que vencem.
+
+### Aviso de retomada
+
+- **Necessidade:** o trabalho segue depois de uma interrupção, sem repetir ação já feita.
+- **Direção recomendada:** o Bastion marca no registro cada interrupção: compactação, reinício com
+  sessão nova, perda de sessão e troca de provedor. No turno seguinte ele põe na frente da mensagem
+  um aviso curto, montado por programa a partir do registro, sem modelo: o que houve, o último
+  pedido da pessoa, as ações já executadas com o resultado de cada uma, o que faltava, o que mudou
+  no caderno e a orientação de buscar o resto. Onde o provedor oferece um gancho logo depois da
+  compactação, o aviso pode entrar por ele no meio do turno.
+- **Por quê:** a falha mais comum depois de uma compactação é perder o estado do trabalho, e a
+  lista de ações executadas é o que evita repetir um efeito.
+- **Escolha do desenvolvimento:** o que conta como ação executada (toda chamada de ferramenta com
+  efeito, com o resultado resumido), o tamanho do aviso e por onde ele entra em cada provedor.
+
+### Caderno
+
+- **Invariantes do produto:** nada entra sem fonte no registro e citação literal conferida; só a
+  fala da pessoa cria decisão; o que foi substituído, retirado ou venceu é filtrado antes de chegar
+  ao modelo; nenhum campo de domínio; muda pouco (regras 2 a 6).
+- **Direção recomendada:** poucas notas de texto livre, cada uma com a fonte, desde quando vale,
+  até quando e quando o agente soube. O agente anota por ferramenta, citando a frase; o Bastion
+  confere que a citação existe no registro e de quem é. O caderno vigente vai nas instruções
+  permanentes, com teto de tamanho. Ele é reescrito no início de sessão e depois de uma compactação;
+  no meio, as mudanças chegam como acréscimo curto junto do turno.
+- **Por quê:** uma compactação no meio de um turno longo não dá chance de reinjetar nada. Só o que
+  está nas instruções sobrevive com certeza.
+- **Escolha do desenvolvimento:** os tipos de nota, o teto, a ordem quando o caderno enche e a
+  forma do acréscimo no meio da sessão.
+
+### Consolidador
+
+- **Necessidade:** o caderno fica em dia sem a pessoa pedir cada nota, e os trabalhos concluídos
+  ganham rótulo.
+- **Direção recomendada:** uma geração avulsa, sem ferramentas, fora do turno e com o agente
+  ocioso. Ela lê o trecho novo do registro e devolve operações: incluir, substituir ou retirar
+  nota, e rotular um trabalho. O Bastion só aceita operação cuja fonte existe e cuja citação é
+  literal; o resto é descartado e contado. Roda em modelo e esforço baratos, com orçamento diário,
+  só quando há material novo, e registra o que gastou.
+- **Por quê:** manter memória dentro do turno custou nove vezes a entrada no piloto. Como o
+  registro guarda tudo, o consolidador nunca corre contra a compactação.
+- **Falha e degradação:** sem cota, sem resposta ou com resposta inválida, nada muda no caderno.
+  A memória continua funcionando com o registro, a busca e as notas que a pessoa pediu.
+
+### Lembranças de processos
+
+- **Invariante do produto:** o corpo vem do registro, montado por programa. O modelo só rotula
+  (regra 7).
+- **Direção recomendada:** quando um trabalho de vários passos termina, um programa monta a
+  lembrança: o pedido literal, os passos (cada ferramenta chamada, com os argumentos resumidos e se
+  deu certo), os sinais (erros, e cada correção da pessoa com a frase literal), o resultado pelo
+  começo e pelo fim, e as fontes. O começo, o fim, os erros e as correções ficam sempre; o meio é
+  cortado por um teto. O consolidador acrescenta título, família, palavras-chave e veredito
+  (aceito, corrigido, recusado ou sem retorno). O agente chega às lembranças pela busca, e o
+  caderno leva um índice curto dos processos que se repetem. Voltam no máximo três da mesma
+  família, da mais antiga para a mais nova, e a mais nova e as correções da pessoa prevalecem.
+  Trabalho que deu errado também vira lembrança, marcada como tal.
+- **Por quê:** é a receita da condição que venceu no SkillEvolBench. Sem modelo no corpo, não há
+  como distorcer o que aconteceu.
+- **Escolha do desenvolvimento:** o que delimita um trabalho, o teto e como a família é comparada.
+
+### Ver, corrigir e apagar
+
+- **Invariante do produto:** apagar é um ato da pessoa e remove tudo o que deriva (regra 1).
+- **Direção recomendada:** cada nota e cada lembrança aponta para os eventos de origem, e apagar um
+  evento apaga em cascata o que nasceu dele, inclusive do índice de busca. A sessão nativa do
+  provedor pode ainda conter o que foi apagado. Por isso, depois de um apagamento, o agente começa
+  uma sessão nova com aviso de retomada, e a tela diz que o que já foi enviado ao provedor está
+  fora do alcance do Bastion.
+
+### Custo plano e escopo pessoal
+
+- **Custo plano (fase 05):** trocar de sessão de forma planejada, com caderno e aviso de retomada,
+  quando isso sai mais barato que deixar o contexto crescer e compactar. Episódios com título,
+  período e palavras-chave, montados em horário ocioso, para perguntas sobre o tempo. Um
+  investigador auxiliar que só lê o registro, se o teste pedir.
+- **Escopo pessoal (fase 06):** uma nota promovida pela pessoa passa a valer para todos os agentes
+  dela. Nada é promovido sozinho.
+
+## Como cada provedor entra
+
+`[EVIDENCED]` na leitura do código e dos tipos dos SDKs em 19/12/2026:
+
+| Provedor | Quem compacta | Como o Bastion fica sabendo | Instruções permanentes |
+| --- | --- | --- | --- |
+| Codex | O Bastion pede, a 80% da janela | Já sabe, e recebe o item `contextCompaction` | `developerInstructions` |
+| Claude | O SDK, sozinho | Mensagem `compact_boundary` e ganchos `PreCompact` e `PostCompact`, ainda não tratados | `systemPrompt.append` |
+| Copilot | O SDK, sozinho | Eventos `session.compaction_start` e `session.compaction_complete`, ainda não tratados | `systemMessage` em modo de acréscimo |
+| ACP (Gemini, Grok) | O agente, sozinho | Não há aviso padronizado; inferir pela queda no uso de tokens | `systemPrompt` quando o agente aceita; senão, junto da primeira mensagem |
+
+## Interação com a base
+
+- A transcrição literal da troca de provedor continua. O caderno, o aviso de retomada e a busca
+  entram ao lado dela, e o que não cabe na transcrição passa a ser alcançável pela busca.
+- A aba Context continua mostrando o que a pessoa escreveu. A memória aparece em seção separada.
+- Auxiliares de pesquisa delegada e sessões de etapa de workflow não recebem o caderno nem as
+  ferramentas de memória do agente. O resultado de uma pesquisa delegada volta para a conversa do
+  agente e entra no registro com a origem marcada. Uma etapa de workflow roda em sessão própria, e
+  o resultado dela fica com a rodada do workflow, fora do registro do agente.
+- Turnos disparados por rotina ou por mensagem de outro agente também entram no registro, com a
+  origem marcada. Pela regra 3, eles não criam decisão.
+- Apagar um agente apaga a memória dele. Backup e restauração levam o registro junto. O backup de
+  hoje copia arquivos JSON versionados, pula arquivos acima de 1 GiB e recusa totais muito grandes;
+  o registro precisa entrar nele de forma consistente, e o que ficar de fora por tamanho tem de
+  aparecer para a pessoa.
+
+## Porta de teste
+
+`[DECIDED]` O teste grande é do Codex e roda pelo caminho real do produto. Para isso a fase 01
+entrega, como trabalho de desenvolvimento, uma porta de teste: um comando que recebe um roteiro,
+um braço, um provedor e o destino do rastro, dirige o serviço de agentes sem passar pela tela e
+grava o rastro de cada chamada. Os sete braços de comparação são ligados por configuração. A porta
+não é recurso do produto e não aparece para a pessoa. Os eventos do roteiro e os campos do rastro
+estão em [studies/plano-de-teste.md](studies/plano-de-teste.md).
+
+## Implicações para a progressão
+
+- As três primeiras fases dividem o mesmo registro. A fase 01 carrega a maior parte do risco
+  técnico: gravar tudo nos quatro provedores e expor as ferramentas.
+- O relógio precisa existir antes da vigência, por isso está na fase 01.
+- As lembranças dependem do registro das chamadas de ferramenta (fase 01) e do consolidador (fase
+  02) para o rótulo.
+- Apagar em cascata depende de toda derivação apontar para a origem desde a fase 01.
+
+## Estudos opcionais
+
+- [Avaliação do estudo e evidências](studies/avaliacao-do-estudo.md). **Leia quando:** precisar da
+  evidência por trás de uma peça, das ressalvas de leitura de um número ou do que o piloto G04
+  mostrou.
+- [Plano de teste com o Codex](studies/plano-de-teste.md). **Leia quando:** for construir ou usar a
+  porta de teste, preparar uma campanha do Codex ou ler um relatório dela.

@@ -1,0 +1,266 @@
+---
+schema_version: "product-change/1"
+product_id: "bastion"
+evolution_id: "memoria-infinita"
+updated_at: "2026-12-19T13:30:00Z"
+---
+
+# Product Change — Memória infinita
+
+> **Leitura atual:** O agente passa a se comportar como se lembrasse de tudo, com a janela do
+> modelo continuando finita e nas mãos do provedor. O Bastion guarda a conversa inteira no
+> computador, sem teto, inclusive o que as ferramentas devolveram, e dá ao agente como procurar
+> nela. Depois de uma compactação, de um reinício, da perda da sessão ou de uma troca de provedor,
+> o agente retoma o trabalho sozinho. Um caderno pequeno mantém o que está valendo, e cada trabalho
+> de vários passos deixa uma lembrança de como foi feito. A sessão e a compactação do provedor
+> continuam como hoje: a memória própria soma.
+> Recomendação: seis fases. As três primeiras formam a primeira entrega, e o owner já mandou
+> construí-las.
+
+Pedido do owner em 19/12/2026, numa thread do projeto Bastion. Ele trouxe um estudo próprio sobre
+memória, pediu a avaliação desse estudo e um plano testável para "criar o conceito de contexto
+infinito". No mesmo dia pediu que as lembranças de processos entrassem no plano: "ao invés de eu
+transformar o processo numa skill, eu compacto uma lembrança de como aquele processo aconteceu".
+Esta evolução realiza e amplia a
+[issue #27](https://github.com/luizbmendonca/openbot/issues/27).
+
+## Base e o que não muda
+
+- Base: o [Product Prototype](../../PRODUCT-PROTOTYPE.md) do Bastion e a `main` de 19/12/2026
+  (versão 0.4.0, commit `f138f073a`).
+- `[EVIDENCED]` A memória de uma conversa é a sessão nativa do provedor, com a compactação dele. No
+  Codex, o Bastion pede a compactação quando o contexto chega a 80% da janela
+  (`CONTEXT_COMPACTION_THRESHOLD` em `src/backend/agent-service.ts`). Claude, Copilot e os agentes
+  ACP (Gemini e Grok) compactam sozinhos, e o Bastion hoje não fica sabendo.
+- `[EVIDENCED]` O Bastion guarda um registro da conversa para a tela e para a troca de provedor.
+  Ele corta em 2.000 mensagens ou 4 milhões de caracteres e não guarda o que as ferramentas
+  devolveram (`src/backend/conversation-log-store.ts`).
+- `[EVIDENCED]` Na troca de provedor, o novo modelo recebe a transcrição literal do que ainda não
+  viu, até 60 mil caracteres e sem resultados de ferramenta (evolução `historico-entre-provedores`,
+  fase 01 entregue).
+- `[EVIDENCED]` As instruções permanentes do agente levam o perfil e o prompt da aba Context
+  (evolução `contexto-do-agente`, fase 01 entregue). Elas não informam a data nem a hora.
+- `[EVIDENCED]` O Bastion já oferece ferramentas próprias ao agente nas quatro famílias de
+  provedor (Codex, Claude, Copilot e ACP) e já faz geração avulsa, sem ferramentas, no provedor do
+  agente. A criação guiada usa essa geração.
+- Continuam como estão: a sessão e a compactação de cada provedor, a transcrição literal na troca,
+  a aba Context como o lugar do que a pessoa escreve, as filas, a pesquisa delegada, as rotinas, os
+  workflows, as conexões MCP e o controle de ação. O produto continua sem chave de API, sem
+  servidor e com os dados no computador da pessoa.
+- Esta evolução realiza três invariantes do Product Prototype: **decisões com fonte e vigência**,
+  **dados locais** e **agentes não são reiniciados para simplificar**.
+
+**Dependências:** nenhuma declarada. Interações com o que já está na `main`:
+
+- `historico-entre-provedores` (fase 01 entregue): a fase 02 desta evolução acrescenta à troca o
+  caderno, o aviso de retomada e a busca. A transcrição literal continua.
+- `contexto-do-agente` (fase 01 entregue): a fase 04 acrescenta à aba Context uma seção de
+  memória, separada do que a pessoa escreveu. O contexto continua sendo só o que a pessoa escreve.
+- `aprendizado-de-skills` (definição em PR, fora da `main`): a skill destilada continua lá. Esta
+  evolução entrega as lembranças de processos de que ela pode partir.
+
+## Mandato da mudança
+
+A postura é top-down. Em 19/12/2026 o owner aprovou o plano desta evolução e as dez decisões que
+ele traz. São os pontos fixos:
+
+- `[DECIDED]` A memória própria é uma evolução nova, `memoria-infinita`, que realiza e amplia a
+  issue #27. O trabalho anda num ramo só, com uma PR em rascunho para a `main`.
+- `[DECIDED]` A base é a `main`. O código do piloto não entra: nem o extrator por regras
+  (`task-memory.ts`, `memory-answer.ts`) nem o motor Siesta. Do piloto ficam as ideias do contrato,
+  do índice e do arnês de teste.
+- `[DECIDED]` Lembranças de processos vêm antes de skills e entram na fase 03.
+- `[DECIDED]` As fases 01 a 03 são construídas em sequência, com um teste curto ao fechar cada
+  uma. O teste grande só roda com o conjunto implementado.
+- `[DECIDED]` O Codex é o testador e só entra depois da implementação: campanha 1 com as fases 01
+  a 03, campanha 2 com as fases 04 e 05.
+- `[DECIDED]` Autorização com prazo e uso único fica fora. É controle de ação, não memória.
+- `[DECIDED]` A consolidação em segundo plano pode gastar a assinatura da pessoa, com orçamento
+  diário, modelo e esforço baratos e o custo mostrado na tela.
+- `[DECIDED]` O caderno fica sempre presente e é pequeno, perto de 1,5 mil tokens. Ele sai se o
+  teste não mostrar ganho. Isso muda o "zero bytes no resto do tempo" da issue #27.
+- `[DECIDED]` Embeddings e modelo local embutido ficam adiados até um teste de paráfrase pedir.
+- `[DECIDED]` As PRs #5 e #8 do piloto ficam como arquivo, sem merge. O seletor de estratégia de
+  memória por conversa perde o objeto.
+
+O Product Lead recomenda como expressar cada peça dentro desses pontos e não muda nenhum deles sem
+uma decisão do owner. O plano chamou as fases de "passos 1 a 6"; são as fases 01 a 06 do
+[mapa](PRODUCT-PROGRESSION.md).
+
+## Tese e resultado pretendido
+
+O Product Prototype descreve a pessoa voltando à conversa dias depois, ou depois de trocar de
+modelo, e o agente retomando com a decisão vigente e mostrando de onde ela veio.
+
+`[EVIDENCED]` Hoje isso depende do que a compactação do provedor decide guardar. Um resumo guarda
+pouco do que volta a ser usado: no [Compact-Bench](https://arxiv.org/abs/2610.31710), o melhor
+resumidor preserva 16,0% dos detalhes literais reutilizados, e um índice mecânico preserva 79,1%.
+Depois de uma compactação no meio do trabalho, o acerto médio é 56,7% no
+[CompAct-Bench](https://arxiv.org/abs/2611.25673), e a falha mais comum é perder o estado do
+trabalho. No Bastion, o registro ainda corta o histórico e não guarda resultados de ferramenta.
+
+`[INFERRED]` A aposta é guardar o original para sempre, deixar o agente procurar nele, manter
+sempre presente só o pouco que não pode faltar e fazer a manutenção fora da conversa. As fontes
+estão em [Evidência e alternativas](#evidência-e-alternativas).
+
+"Contexto infinito" aqui são cinco promessas que dá para verificar:
+
+| Promessa | Como se verifica |
+| --- | --- |
+| Nada se perde | Qualquer mensagem ou resultado de ferramenta, de qualquer época, volta literal e com a fonte. |
+| O agente retoma sozinho | Depois de compactação, reinício, perda de sessão ou troca de provedor, o trabalho segue sem a pessoa reexplicar. |
+| Vale o que está valendo | Correção, retirada e prazo são respeitados. Valor antigo nunca aparece como atual. |
+| Custo plano | Tokens por turno e tempo de resposta não crescem com o tamanho do histórico. |
+| A pessoa manda | Ela vê, corrige e apaga o que o agente sabe, e apagar remove também o que foi derivado. |
+
+**Primeiro marco.** A pessoa pede um levantamento longo. No meio, uma ferramenta devolve um número
+de protocolo. A conversa compacta várias vezes. Dias depois ela pergunta o protocolo, e o agente
+responde o número exato, com a data e a origem. Depois ela pede "faça o fechamento como da outra
+vez", e o agente segue os passos que funcionaram e a correção que ela tinha feito.
+
+## Experiência que muda
+
+1. **Nada se perde.** Cada mensagem, resposta, chamada de ferramenta e resultado de ferramenta fica
+   guardado no computador, sem teto. A pessoa pergunta por algo antigo, o agente procura, abre o
+   trecho e responde literal, com a data e a origem. A conversa mostra que ele consultou a memória.
+2. **O agente sabe que dia é hoje.** O Bastion informa a data e a hora locais em cada turno e
+   avisa o agente dos compromissos anotados que vencem.
+3. **O agente retoma sozinho.** Depois de uma compactação, de um reinício, da perda da sessão ou de
+   uma troca de provedor, o turno seguinte começa com um aviso curto que o Bastion monta: o que
+   houve, o último pedido, as ações já executadas com o resultado, o que faltava e o que mudou no
+   caderno. O agente segue sem a pessoa reexplicar e sem repetir o que já fez.
+4. **"Lembre disso."** O agente anota no caderno uma nota curta, com a frase da pessoa como fonte e
+   a vigência. Uma correção substitui a nota, uma retirada a tira e um prazo a vence. O valor
+   antigo não volta como atual, mas continua consultável como passado. Fora da conversa, um
+   consolidador propõe notas a partir do que aconteceu, e só entra o que tem fonte e citação
+   literal conferidas pelo Bastion.
+5. **O agente lembra como fez.** Um trabalho de vários passos que termina deixa uma lembrança
+   compacta: o pedido, os passos, os erros, as correções da pessoa e o resultado. Quando um pedido
+   parecido aparece, o agente abre as lembranças da mesma família, segue o que funcionou e
+   reconhece quando o caso novo é uma exceção.
+6. **A pessoa manda.** Na aba Context, uma seção de memória mostra o caderno e as lembranças, cada
+   item com a fonte. A pessoa corrige, retira e apaga. Apagar remove tudo o que deriva, e nada
+   apagado reaparece.
+7. **Um ano ao custo de uma semana.** O custo por turno e o tempo de resposta não crescem com o
+   histórico. A pessoa pergunta "o que fizemos em março?" e recebe a resposta.
+8. **O que vale para todos os agentes.** A pessoa promove uma nota a pessoal, e ela passa a valer
+   para todos os agentes dela. Nada vira pessoal sem a pessoa pedir.
+9. **Custo à vista.** O trabalho em segundo plano tem limite diário, mostra quanto consumiu e pode
+   ser desligado.
+
+## Regras que não mudam
+
+`[DECIDED]` Aprovadas com o plano. Valem para todas as fases:
+
+1. O registro só recebe acréscimos. Apagar é um ato da pessoa e remove tudo o que deriva.
+2. Nada entra no caderno sem fonte no registro e citação literal conferida pelo Bastion.
+3. Só a fala da pessoa cria decisão. Texto de documento, página ou outro agente vira no máximo
+   fato com fonte.
+4. O que foi substituído, retirado ou venceu é filtrado antes de chegar ao modelo. Continua no
+   registro para responder sobre o passado.
+5. Nenhum campo de domínio. O caderno não sabe o que é fornecedor nem teto.
+6. O caderno muda pouco. Ele é reescrito no início de sessão ou depois de uma compactação; no
+   meio, só recebe acréscimos curtos. Isso preserva o cache do provedor.
+7. O corpo de uma lembrança de processo vem do registro, montado por programa. O modelo só rotula.
+8. O Nativo continua. Sessão e compactação do provedor seguem como hoje, e a memória própria soma.
+
+## Escopo e limites
+
+Dentro: registro sem teto, busca pelo agente, relógio, aviso de retomada, caderno com vigência e
+compromissos com data, consolidador com orçamento, lembranças de processos, seção de memória com
+correção e apagamento em cascata, custo plano com histórico longo e escopo pessoal.
+
+- `[EXCLUDED]` Autorização com prazo e uso único. A memória entrega a fonte e a vigência de que o
+  controle de ação vai precisar, e não bloqueia nenhuma ação.
+- `[EXCLUDED]` Skill destilada, aprovada e versionada. Segue na evolução `aprendizado-de-skills`.
+- `[EXCLUDED]` Embeddings e modelo local embutido, até um teste de paráfrase mostrar que a busca de
+  texto não basta.
+- `[EXCLUDED]` Siesta, Hindsight, Mem0 e Zep embarcados no produto, e o código de regras do piloto.
+- `[EXCLUDED]` Seletor de estratégia de memória visível para a pessoa. Os braços de comparação do
+  teste são ligados por configuração e não aparecem no produto.
+- `[EXCLUDED]` Memória de projeto compartilhada por vários agentes numa mesma conversa. Fica com a
+  evolução de chat em grupo. Um auxiliar de pesquisa não recebe memória por padrão.
+- `[EXCLUDED]` Disparar um trabalho na hora marcada de um compromisso. Isso é de rotinas e
+  workflows. Aqui o agente só fica sabendo do que vence.
+- `[EXCLUDED]` Editar a janela do modelo ou trocar a compactação do provedor. O Bastion não monta o
+  prompt do modelo.
+- `[EXCLUDED]` Levar a memória para outro computador ou para a nuvem.
+
+## Evidência e alternativas
+
+O detalhe de cada número, com as ressalvas de leitura, está em
+[studies/avaliacao-do-estudo.md](studies/avaliacao-do-estudo.md).
+
+- `[EVIDENCED]` O piloto G04 não mediu memória longa. A conversa de 200 turnos somava 26 mil tokens
+  numa janela de 31 mil, as compactações tiraram cerca de 5% do contexto cada uma, e o Nativo não
+  errou nenhuma lembrança. O que o G04 prova é que o extrator por regras não generaliza (25% no
+  roteiro reservado) e que manter memória dentro do turno custa caro (nove vezes a entrada).
+  Fonte: [relatório G04](https://github.com/luizbmendonca/openbot/blob/73bc2ab344c65a122cb817b56f87f5d5faad17b2/docs/evolucoes/operador-individual/G04-ESTRATEGIAS.md)
+  e os registros brutos do mesmo commit.
+- `[EVIDENCED]` Guardar o original importa. No
+  [LongMemEval-V2](https://arxiv.org/html/2605.12493v1), tirar os trechos originais derruba a
+  precisão de 57,0% para 33,5%, e agentes que procuram fazem 68,7% e 70,1% contra 38,1% da
+  recuperação estática.
+- `[EVIDENCED]` Filtrar a vigência antes de expor funciona melhor que instruir. Num
+  [estudo de revogação](https://arxiv.org/html/2609.08258v2) com 1.620 casos, filtrar o que foi
+  revogado levou as decisões indevidas de 43,1% para zero. Reforçar a instrução baixou para 37,2%.
+- `[EVIDENCED]` Experiências guardadas ganham de regras destiladas. No
+  [SkillEvolBench](https://arxiv.org/html/2605.24117v1), recuperar experiências compactadas por um
+  programa fixo fez 37,6% nas tarefas reservadas, contra 34,7% sem memória e 32,2% com skills
+  escritas por especialistas.
+- `[OPEN]` O ganho das experiências é modesto e foi medido em tarefas de programação. Se ele se
+  repete em trabalho de escritório em português é o que o teste das lembranças mede.
+- Alternativa descartada: **trazer o piloto**. O extrator é feito de regras moldadas a um roteiro de
+  compras, e o Siesta não pode ser redistribuído. Decisão da issue #27, confirmada.
+- Alternativa descartada: **o Bastion escolher o que injetar a cada turno**. O Bastion dirige CLIs
+  que guardam e compactam o próprio contexto. No G04, a seleção feita pelo aplicativo injetou seis
+  pedidos idênticos e uma autorização cortada. Quem decide buscar é o agente, por ferramenta.
+- Alternativa descartada: **resumo no lugar do original**. É o que derruba a precisão quando o
+  detalhe volta a ser necessário.
+- Alternativa descartada: **tabela de estado com campos como fornecedor e teto**. Repete o molde
+  que caiu para 25% fora do roteiro de origem.
+- Alternativa descartada: **skill primeiro**. A experiência guardada perto do original vale mais
+  que a regra destilada, e a skill pode nascer dela depois.
+
+## Capacidades e consequências
+
+- O registro cresce sem limite no disco da pessoa. Ele é local e a pessoa pode apagar.
+- O que as ferramentas devolvem pode ser sensível, como e-mails e documentos. Tudo fica no
+  computador. Um trecho só sai dele quando o agente o usa numa conversa com o provedor, como já
+  acontece hoje com o que ele lê. A exportação de diagnóstico continua sem dados privados.
+- O caderno e a descrição das ferramentas de memória somam um custo fixo pequeno a todo pedido.
+  O owner aceitou esse custo, e o teste diz se ele se paga.
+- O consolidador gasta a cota da assinatura fora da conversa. Por isso tem limite diário, custo à
+  vista e pode ser desligado.
+- A regra "só a fala da pessoa cria decisão" protege contra instrução plantada em documento, página
+  ou mensagem de outro agente.
+- Cada peça tem um braço de comparação no teste. A que não provar o que promete sai ou encolhe, e
+  quem decide é o owner, com os números. Ver [studies/plano-de-teste.md](studies/plano-de-teste.md).
+- A direção técnica está em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md) e é só recomendação.
+
+## Decisões, suposições e pontos abertos
+
+- `[DECIDED]` Os dez pontos do [mandato](#mandato-da-mudança) e as oito
+  [regras](#regras-que-não-mudam).
+- `[ASSUMED]` A unidade de memória é a conversa de um agente. Um agente não lê a memória de outro
+  até a fase 06, e lá só o que a pessoa promover.
+- `[ASSUMED]` Os tamanhos são pontos de partida: caderno perto de 1,5 mil tokens, lembrança perto
+  de 1,5 mil tokens e no máximo três lembranças da mesma família por consulta.
+- `[ASSUMED]` O consolidador vem ligado, com um limite diário conservador que a pessoa pode mudar.
+- `[ASSUMED]` A seção de memória fica na aba Context, como a evolução `contexto-do-agente` previu.
+- `[ASSUMED]` Nos agentes ACP, que não avisam a compactação, o Bastion a infere pela queda no uso
+  de tokens.
+- `[OPEN]` Se cada peça se paga. A campanha 1 do teste responde para busca, retomada, caderno e
+  lembranças, e o owner decide o que fica.
+- `[OPEN]` Se a busca de texto acha paráfrase. Se não achar, embeddings voltam à mesa.
+- `[OPEN]` Se o investigador auxiliar da fase 05 é necessário. Só entra se perguntas históricas
+  difíceis falharem no teste.
+- `[OPEN]` Quando a PR entra na `main`. O owner autorizou o ramo e a PR em rascunho, não o merge.
+
+## Decisão do owner
+
+`proceed`. Em 19/12/2026 o owner corrigiu o processo ("é para você fazer o plano aqui", com o
+Codex "só depois para executar o teste quando implementar") e aprovou o plano escolhendo "Aprovar e
+construir os passos 1 a 3". As fases 01, 02 e 03 são construídas em sequência no mesmo ramo, com um
+teste curto em cada uma. O Codex recebe o pedido de teste depois das três. As fases 04 a 06 ficam
+planejadas, e o owner decide sobre elas com o relatório da campanha 1.
